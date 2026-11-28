@@ -184,3 +184,40 @@ func TestRenderPlan(t *testing.T) {
 		t.Fatalf("an unchanged plan: %s", buf.String())
 	}
 }
+
+func TestRenameHints(t *testing.T) {
+	t.Parallel()
+
+	change := func(action, kind, name string) gitops.ResourceChange {
+		return gitops.ResourceChange{Kind: kind, Name: name, Action: action}
+	}
+
+	tests := []struct {
+		name string
+		plan gitops.ReleasePlan
+		want []string
+	}{
+		{
+			name: "one job renamed",
+			plan: planWith("upgrade", change("delete", "job", "api"), change("create", "job", "api-v2"), change("create", "variable", "cfg")).Releases[0],
+			want: []string{"the delete of the job api and the create of the job api-v2 may be a rename"},
+		},
+		{
+			name: "several",
+			plan: planWith("upgrade", change("delete", "variable", "a"), change("delete", "variable", "b"), change("create", "variable", "c")).Releases[0],
+			want: []string{"2 deletes and 1 creates of variable: some may be renames"},
+		},
+		{name: "another kind", plan: planWith("upgrade", change("delete", "job", "api"), change("create", "variable", "api")).Releases[0]},
+		{name: "a removed release", plan: planWith("remove", change("delete", "job", "a"), change("create", "job", "b")).Releases[0]},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := RenameHints(tt.plan); strings.Join(got, "|") != strings.Join(tt.want, "|") {
+				t.Fatalf("RenameHints = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
 // The signs of the actions of a plan (design §7.2).
@@ -65,6 +67,10 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 					fmt.Fprintf(w, "        %s\n", d)
 				}
 			}
+
+			for _, hint := range RenameHints(rp) {
+				fmt.Fprintf(w, "    note: %s\n", hint)
+			}
 		}
 
 		for _, sp := range p.Plan.Secrets {
@@ -99,4 +105,50 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 	}
 
 	return changes > 0
+}
+
+// RenameHints says where a delete and a create of the same kind in one
+// release may be a renamed file (design §7.4): the plan carries no content
+// to compare, so it is a hint, and the delete still needs its flags.
+func RenameHints(rp gitops.ReleasePlan) []string {
+	if rp.Action == actionRemove {
+		return nil
+	}
+
+	created, deleted := map[string][]string{}, map[string][]string{}
+
+	var kinds []string
+
+	for _, c := range rp.Changes {
+		switch c.Action {
+		case "create":
+			if created[c.Kind] == nil && deleted[c.Kind] == nil {
+				kinds = append(kinds, c.Kind)
+			}
+
+			created[c.Kind] = append(created[c.Kind], c.Name)
+		case actionDelete:
+			if created[c.Kind] == nil && deleted[c.Kind] == nil {
+				kinds = append(kinds, c.Kind)
+			}
+
+			deleted[c.Kind] = append(deleted[c.Kind], c.Name)
+		}
+	}
+
+	var out []string
+
+	for _, kind := range kinds {
+		c, d := created[kind], deleted[kind]
+
+		switch {
+		case len(c) == 0 || len(d) == 0:
+		case len(c) == 1 && len(d) == 1:
+			out = append(out, fmt.Sprintf("the delete of the %s %s and the create of the %s %s may be a rename", kind, d[0], kind, c[0]))
+		default:
+			out = append(out, fmt.Sprintf("%d deletes and %d creates of %s: some may be renames", len(d), len(c), kind))
+		}
+	}
+
+	return out
 }

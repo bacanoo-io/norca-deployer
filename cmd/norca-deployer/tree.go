@@ -791,6 +791,9 @@ type stackPlanJSON struct {
 	Plan      *gitops.StackPlan `json:"plan"`
 	Warnings  []string          `json:"warnings,omitempty"`
 	Blocked   string            `json:"blocked,omitempty"`
+	// Hints are notes for the reader, such as a delete and a create that
+	// may be a rename.
+	Hints []string `json:"hints,omitempty"`
 }
 
 // writePlan writes the plans as text or JSON and reports whether there is
@@ -813,6 +816,11 @@ func writePlan(w io.Writer, f *treeFlags, s *treeSetup, plans []*tree.Planned, y
 		sp := stackPlanJSON{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Plan: p.Plan, Warnings: p.Warnings}
 		if p.Blocked != nil {
 			sp.Blocked = p.Blocked.Error()
+		}
+		for _, rp := range p.Plan.Releases {
+			for _, hint := range tree.RenameHints(rp) {
+				sp.Hints = append(sp.Hints, "release "+rp.Release.Name+": "+hint)
+			}
 		}
 		doc.Stacks = append(doc.Stacks, sp)
 		doc.Changes += tree.Changes(p)
