@@ -20,6 +20,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [Rigger stacks](rigger.md) | A stack of Rigger modules applied by `apply`: the base services of a new cluster |
 | [GitOps](gitops.md) | Rigger stacks applied from Git repositories: `gitops run`, `apply` and the webhook daemon |
 | [Platform tree](tree.md) | Experimental: the objects of a running platform from a directory tree, applied as Rigger stacks (`tree plan`, `tree apply`) |
+| [Platform tree runbook](tree-runbook.md) | From an empty or existing cluster to a GitOps daemon that applies the tree, step by step |
 | [Several datacenters with NATS](multi-datacenter.md) | One region over several datacenters, the event stream on the system bus, a NATS cluster for the applications |
 | [Multi-region](multi-region.md) | Federated regions with ACL replication |
 | [Windows nodes](windows.md) | What differs on Windows clients and servers |

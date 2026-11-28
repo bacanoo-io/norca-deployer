@@ -6,7 +6,7 @@ external services, objects, and Rigger stacks written by hand. The tree is appli
 stacks: the deployer turns each part of the tree into a stack and sends it to the servers, and the release
 engine of the servers applies it, owns what it created, and finds drift. The deployer keeps no state.
 
-The commands are experimental and hidden. They run only when the environment variable
+The [runbook](tree-runbook.md) takes a platform under a tree step by step. The commands are experimental and hidden. They run only when the environment variable
 `NORCA_DEPLOYER_EXPERIMENTAL` names them:
 
 ```sh

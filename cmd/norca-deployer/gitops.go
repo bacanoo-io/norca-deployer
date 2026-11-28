@@ -672,6 +672,20 @@ func writeBindingStatus(cmd *cobra.Command, out io.Writer, store gitops.StatusSt
 		}
 		fmt.Fprintf(out, "    %-9s %d in a row, %s\n", "Failures:", st.ConsecutiveFailures, retry)
 	}
+	for _, s := range st.Stacks {
+		line := s.Stack + " " + s.Outcome
+		if s.Reason != "" {
+			line += ": " + s.Reason
+		}
+		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
+	}
+	for _, d := range st.Drifted {
+		var res []string
+		for _, r := range d.Resources {
+			res = append(res, r.Type+" "+r.Name+" "+r.Reason)
+		}
+		fmt.Fprintf(out, "    %-9s %s/%s: %s\n", "Drifted:", d.Namespace, d.Release, strings.Join(res, ", "))
+	}
 }
 
 // newGitOpsPauseCmd is gitops pause and gitops resume: they stop and start
