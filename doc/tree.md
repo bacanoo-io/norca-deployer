@@ -69,6 +69,12 @@ tree {
 
 # Stacks applied right after tree-global, in this order; the others follow by name.
 stack_order = ["tree-ns-platform", "data"]
+
+# Optional: the versions the files were written for, checked before every run.
+requires {
+  norca    = ">=0.3.0 <0.5.0"
+  deployer = ">=0.9.0"
+}
 ```
 
 `tree.hcl` (or `tree.yaml`) holds only what the files mean. How the program reaches the cluster and what it
@@ -115,9 +121,12 @@ values {
 }
 
 limits {
-  kinds       = ["foundation", "job"] # the kinds a run may change
-  prune       = false                 # refuse --prune
-  max_changes = 50                    # a larger run needs --yes-really
+  kinds          = ["foundation", "job"] # the kinds a run may change
+  prune          = false                 # refuse --prune
+  max_changes    = 50                    # a larger run needs --yes-really
+  on_failure     = "rollback"            # rollback (generated stacks atomic) or stop
+  rollback_scope = "release"             # release or run
+  test           = "off"                 # off or after-apply
 }
 ```
 
@@ -156,6 +165,10 @@ limits {
   is a resource removed from the release `tree-apps`, deleted by the next apply with `--prune`. A namespace
   directory removed altogether leaves its release behind: the plan shows it as `remove`, and an apply with
   `--prune` uninstalls it.
+- **A written stack directory removed** leaves its releases installed: the servers do not know that the
+  stack is gone, and the deployer cannot tell its releases from those of other stacks yet. Retire it with
+  `tree destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
+- **A secret block removed** leaves the secret in the store: a stack never deletes a secret.
 
 ## Secrets and value forms
 
@@ -193,6 +206,48 @@ Every stack is planned before any is applied. Nothing is applied when the run is
 
 The plan the apply of each stack is made of passes the same guards again.
 
+A delete and a create of the same kind in one release are noted as a possible rename: the plan carries no
+content to compare, and the delete still needs its flags.
+
+### Versions
+
+Before the plans, the deployer reads the agent of the endpoint and the servers of the region (it needs
+`agent:read` and `node:read`; a token without them skips the check with a warning, unless the tree has a `requires` block):
+
+- an endpoint that answers for another region than the run's is an error,
+- the `requires` block of `tree.hcl` must hold for every server of the region (`norca`) and for this program
+  (`deployer`; a build without a version is not checked). A range is written as `">=0.3.0 <0.5.0"`; a
+  prerelease counts as its version,
+- servers on different `major.minor` versions mean an upgrade runs: `plan` warns, `apply` is blocked unless
+  `--allow-mixed-versions`.
+
+`tree status --versions` shows the versions of the region.
+
+### When a stack fails
+
+- `--on-failure rollback` (default, `limits.on_failure`): the generated stacks are applied atomic, so the
+  servers restore a failed release to what it was. `stop`: the release stays as far as it got. Written
+  stacks are sent with their own settings.
+- `--rollback-scope release` (default, `limits.rollback_scope`): the run stops, the stacks applied before
+  stay. `run`: the releases the run upgraded before the failure are rolled back to the revisions they had
+  before the run, newest first. A release the run installed stays installed, and the output says so. The
+  list is kept in memory only: if the deployer itself stops, the next run simply goes forward.
+- `--test` or `limits.test = "after-apply"`: after each stack's operation succeeded, the test hooks of the
+  releases it installed or upgraded run; a failed test fails the run, and with `on_failure = rollback` those
+  releases are rolled back (with scope `run`, the earlier ones too). A release without test hooks passes.
+- A rollback that fails ends the run with exit code 4. The next `plan` shows the live state against the tree.
+
+### Saved plans
+
+`tree plan --out plan.json` saves the plan: a hash of the built stacks, the versions of the program and of
+the servers, the prune flags, the time, and per stack the changes the servers planned. No secret value is in
+it. `tree apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
+same tree, region and changes, the same `major.minor` versions, flags no wider, and not older than
+`--max-plan-age` (24 hours). Otherwise it names the differences as a stale plan (exit code 3). The plan of each
+stack's apply is compared with the saved one again. `--replan` only says whether the saved plan still holds.
+A pull request flow: CI runs `tree validate --changed-since origin/main` and
+`tree plan --detailed-exitcode --format json --out plan.json`; the merge job runs `tree apply plan.json`.
+
 ## Commands
 
 | Command | What it does |
@@ -200,11 +255,20 @@ The plan the apply of each stack is made of passes the same guards again.
 | `tree init [-d DIR]` | writes `tree.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
 | `tree validate [--rigger] [--format json]` | checks the tree offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack |
 | `tree build --out DIR` | writes the stacks the tree is applied as, to read or to validate |
-| `tree plan [--detailed-exitcode] [--format json]` | the servers' plan of every stack and what is blocked |
-| `tree apply [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really]` | plans, shows the plans, asks, and applies the stacks in order |
-| `tree status [--format json]` | the releases of each stack, their revision, status and drift, its last operation, and orphan releases |
+| `tree validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
+| `tree graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
+| `tree plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
+| `tree apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
+| `tree status [--versions] [--format json]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions |
+| `tree diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
+| `tree runs` | the operations of the tree's stacks, the newest first |
+| `tree test` | runs the test hooks of every release of the tree's stacks (exit code 1 when one failed) |
+| `tree cancel` | cancels the running operation of each stack; the servers stop it before its next release |
+| `tree rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
+| `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
 
-`--stack` and `--namespace` narrow `plan`, `apply` and `status` to whole stacks; the order of the tree is kept.
+`--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
+is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
 
 **Exit codes**
 
@@ -213,11 +277,13 @@ The plan the apply of each stack is made of passes the same guards again.
 | 0 | done; with `plan --detailed-exitcode`: nothing to change |
 | 1 | an error |
 | 2 | a command line the program could not use; with `plan --detailed-exitcode`: changes pending |
-| 3 | the run is blocked by a guard |
+| 3 | the run is blocked: a guard, mixed versions, or a stale saved plan |
+| 4 | a rollback after a failure failed |
 
-`--format json` writes the plan as `norca.io/tree/plan/v1`, the status as `norca.io/tree/status/v1` and the
-result of `validate` as `norca.io/tree/validate/v1`. In CI: `tree validate` and
-`tree plan --detailed-exitcode --format json` on every pull request.
+`--format json` writes the plan as `norca.io/tree/plan/v1`, the status as `norca.io/tree/status/v1`, the
+result of `validate` as `norca.io/tree/validate/v1`, of `test` as `norca.io/tree/test/v1`, the drift as
+`norca.io/tree/diff/v1` and the operations as `norca.io/tree/runs/v1`; a saved plan is
+`norca.io/tree/savedplan/v1`.
 
 ## Tokens on the servers
 
@@ -230,5 +296,5 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 ## Not yet
 
 A tree binding of the GitOps controller (applied on every push), `tree import` and adoption, `tree watch`,
-saved plans, rollback across stacks, the version preflight of `requires`, and the kinds listed above as not
-supported.
+`--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
+and the kinds listed above as not supported.
