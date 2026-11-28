@@ -1,6 +1,9 @@
 package plan
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // DeploymentPlan represents the entire cluster deployment plan.
 type DeploymentPlan struct {
@@ -701,6 +704,47 @@ type GitOpsPolicy struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool `yaml:"prune,omitempty" json:"prune,omitempty"`
+	// PollInterval is how often the daemon asks the Git host for the head
+	// of the branch or tag, next to the webhook (default 60s; "off" polls
+	// never).
+	PollInterval string `yaml:"poll_interval,omitempty" json:"poll_interval,omitempty"`
+	// MaxFailures is how many failed runs in a row make the binding
+	// Degraded: it keeps watching and stops retrying (default 3).
+	MaxFailures *int `yaml:"max_failures,omitempty" json:"max_failures,omitempty"`
+}
+
+// The defaults of a policy.
+const (
+	DefaultGitOpsPollInterval = 60 * time.Second
+	DefaultGitOpsMaxFailures  = 3
+	// MinGitOpsPollInterval keeps a poll from hammering the Git host.
+	MinGitOpsPollInterval = 10 * time.Second
+	// GitOpsPollOff turns the poll off.
+	GitOpsPollOff = "off"
+)
+
+// PollInterval returns how often the binding is polled; 0 when never.
+func (b *GitOpsBinding) PollInterval() time.Duration {
+	if b.Policy == nil || b.Policy.PollInterval == "" {
+		return DefaultGitOpsPollInterval
+	}
+	if b.Policy.PollInterval == GitOpsPollOff {
+		return 0
+	}
+	d, err := time.ParseDuration(b.Policy.PollInterval)
+	if err != nil {
+		return DefaultGitOpsPollInterval
+	}
+	return d
+}
+
+// MaxFailures returns how many failed runs in a row make the binding
+// Degraded; 0 never.
+func (b *GitOpsBinding) MaxFailures() int {
+	if b.Policy == nil || b.Policy.MaxFailures == nil {
+		return DefaultGitOpsMaxFailures
+	}
+	return *b.Policy.MaxFailures
 }
 
 // The values of the mode of a policy.

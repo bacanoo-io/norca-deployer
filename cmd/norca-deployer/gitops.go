@@ -308,6 +308,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 
 // daemonFlags are the flags of gitops daemon.
 type daemonFlags struct {
+	noPoll      bool
 	cluster     clusterFlags
 	addr        string
 	apiTokenEnv string
@@ -347,13 +348,19 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		APIToken:    os.Getenv(f.apiTokenEnv),
 		TLSCertFile: f.tlsCert,
 		TLSKeyFile:  f.tlsKey,
+		Store:       &gitops.VariableStore{Client: client},
+		NoPoll:      f.noPoll,
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
-	fmt.Fprintf(out, "Endpoints:  POST /v1/gitops/webhook, GET /v1/gitops/logs, GET /v1/gitops/status\n")
+	fmt.Fprintf(out, "Endpoints:  POST /v1/gitops/webhook, GET /v1/gitops/logs, GET /v1/gitops/status, POST /v1/gitops/sync/<binding>\n")
 	fmt.Fprintf(out, "Bindings registered: %d\n", len(bindings))
 	for _, b := range bindings {
-		fmt.Fprintf(out, "  - %s: namespace %q, mode %s (%s, %s)\n", b.Name, b.Namespace, b.Mode(), b.EffectiveProvider(), gitops.SanitizeURL(b.EffectiveRepo().URL))
+		poll := "off"
+		if every := b.PollInterval(); every > 0 && !f.noPoll {
+			poll = every.String()
+		}
+		fmt.Fprintf(out, "  - %s: namespace %q, mode %s, poll %s (%s, %s)\n", b.Name, b.Namespace, b.Mode(), poll, b.EffectiveProvider(), gitops.SanitizeURL(b.EffectiveRepo().URL))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -536,8 +543,10 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd.Flags().StringVar(&daemon.tlsCert, "tls-cert", "", "TLS certificate file of the daemon")
 	daemonCmd.Flags().StringVar(&daemon.tlsKey, "tls-key", "", "TLS key file of the daemon")
 	daemonCmd.MarkFlagsRequiredTogether("tls-cert", "tls-key")
+	daemonCmd.Flags().BoolVar(&daemon.noPoll, "no-poll", false, "Do not poll the Git hosts: run on webhooks only")
 
 	// 3. norca-deployer gitops status
+	var statusCluster clusterFlags
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "Display status of configured GitOps bindings",
@@ -546,6 +555,10 @@ func newGitOpsCmd() *cobra.Command {
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {
 				return err
+			}
+			var store gitops.StatusStore
+			if client, err := statusCluster.client(); err == nil {
+				store = &gitops.VariableStore{Client: client}
 			}
 
 			bindings := plan.AllGitOpsBindings()
@@ -563,11 +576,15 @@ func newGitOpsCmd() *cobra.Command {
 				if b.Webhook != nil && len(b.Webhook.Events) > 0 {
 					fmt.Fprintf(out, "  Webhook: events: %v, branches: %v\n", b.Webhook.Events, b.Webhook.FilterBranches)
 				}
+				if store != nil {
+					writeBindingStatus(cmd, out, store, &b)
+				}
 				fmt.Fprintln(out)
 			}
 			return nil
 		},
 	}
+	statusCluster.register(statusCmd)
 
 	// 4. norca-deployer gitops logs
 	logs := &logsFlags{}
@@ -587,6 +604,151 @@ func newGitOpsCmd() *cobra.Command {
 	logsCmd.Flags().StringVar(&logs.addr, "addr", ":9095", "Address of the running GitOps daemon")
 	logsCmd.Flags().StringVar(&logs.apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the logs API")
 
-	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd)
+	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd())
+	return cmd
+}
+
+// writeBindingStatus writes the status of a binding as the cluster keeps it.
+func writeBindingStatus(cmd *cobra.Command, out io.Writer, store gitops.StatusStore, b *config.GitOpsBinding) {
+	st, err := store.Load(cmd.Context(), b)
+	if err != nil {
+		fmt.Fprintf(out, "  Status:  not read: %v\n", err)
+		return
+	}
+	phase := st.Phase
+	if phase == "" {
+		phase = "no run yet"
+	}
+	if st.Paused {
+		phase = gitops.PhasePaused + " (" + phase + ")"
+	}
+	fmt.Fprintf(out, "  Status:  %s\n", phase)
+	for _, row := range []struct{ name, value string }{
+		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
+		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
+		{"Poll", st.LastPollError},
+	} {
+		if row.value != "" {
+			fmt.Fprintf(out, "    %-9s %s\n", row.name+":", row.value)
+		}
+	}
+	if st.ConsecutiveFailures > 0 {
+		retry := "not retried until a new commit"
+		if st.Retryable && !st.NextRetry.IsZero() {
+			retry = "retried from " + st.NextRetry.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(out, "    %-9s %d in a row, %s\n", "Failures:", st.ConsecutiveFailures, retry)
+	}
+}
+
+// newGitOpsPauseCmd is gitops pause and gitops resume: they stop and start
+// the runs of a binding, which keeps being watched (5.4). The status is in
+// the cluster, so a running daemon sees it before its next run. Resume also
+// clears the failures, so a Degraded binding runs again.
+func newGitOpsPauseCmd(pause bool) *cobra.Command {
+	var (
+		cluster clusterFlags
+		why     string
+	)
+	use, short := "resume <binding>", "Let a paused or Degraded binding run again"
+	if pause {
+		use, short = "pause <binding>", "Stop the runs of a binding; it is still watched"
+	}
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			plan, err := config.LoadFromFile(configFile)
+			if err != nil {
+				return err
+			}
+			var binding *config.GitOpsBinding
+			for _, b := range plan.AllGitOpsBindings() {
+				if b.Name == args[0] {
+					binding = &b
+					break
+				}
+			}
+			if binding == nil {
+				return fmt.Errorf("binding %q is not in %s", args[0], configFile)
+			}
+			client, err := cluster.client()
+			if err != nil {
+				return err
+			}
+			store := &gitops.VariableStore{Client: client}
+			st, err := store.Load(cmd.Context(), binding)
+			if err != nil {
+				return err
+			}
+			if pause {
+				st.Paused, st.PauseReason = true, why
+			} else {
+				st.Paused, st.PauseReason = false, ""
+				st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
+				if st.Phase == gitops.PhaseDegraded || st.Phase == gitops.PhaseFailed {
+					st.Phase = gitops.PhaseOutOfSync
+				}
+			}
+			st.Updated = time.Now()
+			if err := store.Save(cmd.Context(), binding, st); err != nil {
+				return err
+			}
+			if pause {
+				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: its next poll or push runs it (gitops sync runs it now)\n", binding.Name)
+			}
+			return nil
+		},
+	}
+	cluster.register(cmd)
+	if pause {
+		cmd.Flags().StringVar(&why, "reason", "", "Why the binding is paused, for the status")
+	}
+	return cmd
+}
+
+// newGitOpsSyncCmd is gitops sync: a run of a binding now, by the daemon.
+func newGitOpsSyncCmd() *cobra.Command {
+	var addr, apiTokenEnv string
+	cmd := &cobra.Command{
+		Use:   "sync <binding>",
+		Short: "Have the running daemon run a binding now",
+		Long: `Have the running GitOps daemon run a binding now, as a push would. It runs a
+Degraded binding and a failed commit before its retry; a paused binding does
+not run (gitops resume first).`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			base := addr
+			if strings.HasPrefix(base, ":") {
+				base = "127.0.0.1" + base
+			}
+			if !strings.Contains(base, "://") {
+				base = "http://" + base
+			}
+			req, err := http.NewRequestWithContext(cmd.Context(), http.MethodPost, strings.TrimRight(base, "/")+"/v1/gitops/sync/"+url.PathEscape(args[0]), nil)
+			if err != nil {
+				return err
+			}
+			if token := os.Getenv(apiTokenEnv); token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return fmt.Errorf("the daemon at %s: %w", addr, err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			if resp.StatusCode != http.StatusAccepted {
+				return fmt.Errorf("the daemon at %s: HTTP %d: %s", addr, resp.StatusCode, strings.TrimSpace(string(body)))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "binding %s scheduled; gitops logs %s shows the run\n", args[0], args[0])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
+	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
 	return cmd
 }

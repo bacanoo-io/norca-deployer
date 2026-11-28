@@ -140,8 +140,10 @@ relative to the plan, for `ca_cert_pem`, `ssh_private_key`, `known_hosts`, `auth
 
 ```hcl
 policy {
-  mode  = "plan-only"   # apply (default) | plan-only
-  prune = true          # default false
+  mode          = "plan-only"   # apply (default) | plan-only
+  prune         = true          # default false
+  poll_interval = "60s"         # default 60s, at least 10s; "off" polls never
+  max_failures  = 3             # failed runs in a row before the binding is Degraded; 0 never
 }
 ```
 
@@ -154,6 +156,35 @@ policy {
 a stack that exhausts its memory ends the leader, and applying on every push would put that within reach of
 everyone who can push. So the servers are sent to apply only what a signed commit or tag vouches for. A
 binding with `plan-only` needs no `verify`.
+
+## Status, retries and pause
+
+The daemon keeps the status of each binding in the cluster, in the Variable `gitops/<binding>/status` of the
+binding's namespace, so that a restarted daemon (or one on another machine) goes on where the last stopped. Its
+token needs `read` and `write` on that Variable path. The status holds the phase (`InSync`, `OutOfSync` after a
+plan-only run with changes, `Applying`, `Failed`, `Degraded`), the last commit seen, applied and good, the last
+operation, the last error and the failures in a row.
+
+- **Poll.** Next to the webhook the daemon asks the Git host for the head of the binding's branch or tag every
+  `poll_interval` (with a jitter), the way `git ls-remote` does, with the credentials of the binding. A head that
+  is not the good commit starts a run, as a push would; a lost webhook is caught up this way. `--no-poll` turns
+  polling off for the whole daemon.
+- **Retries.** A failure that may pass by itself (the servers or the Git host unreachable, a 5xx or 429 answer, a
+  time-out) is retried after 1 minute, doubling up to 30. A stack the servers refuse, a failed operation, a
+  signature that does not verify wait for a new commit.
+- **Degraded.** After `max_failures` failed runs of a commit in a row the binding is `Degraded`: it keeps being
+  watched and stops retrying that commit. A new commit runs, and so does `gitops sync`.
+- **Pause.** `gitops pause` stops the runs of a binding, pushes and polls included; it is still watched.
+
+```shell
+norca-deployer gitops pause platform --reason "database migration"   # writes the status in the cluster
+norca-deployer gitops resume platform                                 # also clears the failures of a Degraded binding
+norca-deployer gitops sync platform                                   # the running daemon runs it now
+norca-deployer gitops status                                          # the configuration and the status of each binding
+```
+
+`gitops pause`, `resume` and `status` talk to the cluster (`--server`, `NORCA_ADDR`, `NORCA_TOKEN`); `gitops sync`
+talks to the daemon (`--addr`, `POST /v1/gitops/sync/<binding>`, with the token of the daemon API).
 
 ## Signed commits and tags
 
@@ -228,7 +259,8 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
 - **What runs.** The pushed commit, or the tag.
-- **Logs and status.** `GET /v1/gitops/logs` and `/v1/gitops/status` need `Authorization: Bearer <token>` with the
+- **Logs and status.** `GET /v1/gitops/logs`, `/v1/gitops/status` (with the binding status of each binding) and
+  `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the
   token of `NORCA_GITOPS_API_TOKEN` (`--api-token-env`). Without one they answer on the loopback interface only.
   Behind a reverse proxy on the same host set a token: every client looks local.
 
@@ -242,4 +274,4 @@ Its phases are `TRIGGER`, `FETCH`, `VERIFY`, `PLAN`, `APPLY`, `OPERATION` (a rec
 and `SUCCESS` or `FAILED`.
 
 The logs are in memory (`log_buffer_size` entries, shared by the bindings) and are lost when the daemon stops, as
-are pending events. The daemon runs where you start it; it isn't installed into the cluster by `apply`.
+are pending events; the binding status is in the cluster and stays. The daemon runs where you start it; it isn't installed into the cluster by `apply`.

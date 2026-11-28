@@ -276,6 +276,9 @@ func TestGitOpsValidation(t *testing.T) {
 		"pattern":     {bind(good + "      webhook:\n        secret_key: s\n        filter_branches: ['[']\n"), "invalid filter"},
 		"debounce":    {"gitops:\n  enabled: true\n  debounce_duration: soon\n", "debounce_duration"},
 		"mode":        {bind("    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: dry-run\n"), `mode "dry-run"`},
+		"poll":        {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: 2s\n"), `poll_interval "2s": a duration of at least 10s`},
+		"poll text":   {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: often\n"), `poll_interval "often"`},
+		"failures":    {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        max_failures: -1\n"), "max_failures can't be negative"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan))
@@ -340,14 +343,14 @@ func TestGitOpsUnknownKeysAreRefused(t *testing.T) {
 	jsonPlan := `{"inventory":{"masters":[{"host":"10.0.0.1"}]},"gitops":{"enabled":true,"bindings":[` +
 		`{"name":"a","forgejo":{"url":"u"},"policy":{"mode":"plan-only","window":"x"}}]}}`
 	for name, tc := range map[string]struct{ file, plan, key string }{
-		"yaml: a key of the policy": {"p.yaml", yamlPlan("", "        poll_interval: 60s\n"), "poll_interval"},
+		"yaml: a key of the policy": {"p.yaml", yamlPlan("", "        window: Mon-Fri\n"), "window"},
 		"yaml: drift":               {"p.yaml", yamlPlan("", "        drift: heal\n"), "drift"},
 		"yaml: release_name":        {"p.yaml", yamlPlan("      release_name: r\n", ""), "release_name"},
 		"yaml: atomic":              {"p.yaml", yamlPlan("      atomic: true\n", ""), "atomic"},
 		"yaml: max_history":         {"p.yaml", yamlPlan("      max_history: 5\n", ""), "max_history"},
 		"yaml: a published stack":   {"p.yaml", yamlPlan("      source: acme/data\n", ""), "source"},
 		"yaml: not enabled":         {"p.yaml", strings.Replace(yamlPlan("      release_name: r\n", ""), "enabled: true", "enabled: false", 1), "release_name"},
-		"hcl: a key of the policy":  {"p.hcl", hclPlan("", "      poll_interval = \"60s\"\n"), "poll_interval"},
+		"hcl: a key of the policy":  {"p.hcl", hclPlan("", "      window = \"Mon-Fri\"\n"), "window"},
 		"hcl: release_name":         {"p.hcl", hclPlan("    release_name = \"r\"\n", ""), "release_name"},
 		"hcl: atomic":               {"p.hcl", hclPlan("    atomic = true\n", ""), "atomic"},
 		"hcl: max_history":          {"p.hcl", hclPlan("    max_history = 5\n", ""), "max_history"},
@@ -496,5 +499,26 @@ gitops {
 	// The default policy applies, and prunes nothing.
 	if got[0].PlanOnly() || got[0].Prune() {
 		t.Fatalf("policy %+v", got[0].Policy)
+	}
+}
+
+// The poll interval and the failures of a policy, with their defaults.
+func TestGitOpsPolicyPollAndFailures(t *testing.T) {
+	zero := 0
+	for name, tc := range map[string]struct {
+		policy   *GitOpsPolicy
+		poll     time.Duration
+		failures int
+	}{
+		"defaults": {nil, DefaultGitOpsPollInterval, DefaultGitOpsMaxFailures},
+		"set":      {&GitOpsPolicy{PollInterval: "5m", MaxFailures: &zero}, 5 * time.Minute, 0},
+		"off":      {&GitOpsPolicy{PollInterval: GitOpsPollOff}, 0, DefaultGitOpsMaxFailures},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &GitOpsBinding{Policy: tc.policy}
+			if b.PollInterval() != tc.poll || b.MaxFailures() != tc.failures {
+				t.Fatalf("poll %s, failures %d", b.PollInterval(), b.MaxFailures())
+			}
+		})
 	}
 }

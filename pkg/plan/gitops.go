@@ -174,6 +174,18 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
+	if p := b.Policy; p != nil {
+		if p.PollInterval != "" && p.PollInterval != GitOpsPollOff {
+			d, err := time.ParseDuration(p.PollInterval)
+			if err != nil || d < MinGitOpsPollInterval {
+				return fmt.Errorf("gitops binding %s: policy poll_interval %q: a duration of at least %s, or %q", b.Name, p.PollInterval, MinGitOpsPollInterval, GitOpsPollOff)
+			}
+		}
+		if p.MaxFailures != nil && *p.MaxFailures < 0 {
+			return fmt.Errorf("gitops binding %s: policy max_failures can't be negative", b.Name)
+		}
+	}
+
 	if w := b.Webhook; w != nil {
 		if w.SecretKey == "" {
 			return fmt.Errorf("gitops binding %s: the webhook needs a secret_key", b.Name)

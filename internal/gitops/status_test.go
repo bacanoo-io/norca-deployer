@@ -1,0 +1,358 @@
+package gitops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+func TestBackoff(t *testing.T) {
+	for failures, want := range map[int]time.Duration{1: time.Minute, 2: 2 * time.Minute, 3: 4 * time.Minute, 5: 16 * time.Minute, 6: 30 * time.Minute, 20: 30 * time.Minute} {
+		if got := backoff(failures); got != want {
+			t.Errorf("backoff(%d) = %s, want %s", failures, got, want)
+		}
+	}
+}
+
+func TestIsTransient(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("plan: %w", &apiError{Status: http.StatusBadGateway}), true},
+		{fmt.Errorf("plan: %w", &apiError{Status: http.StatusTooManyRequests}), true},
+		{fmt.Errorf("plan: %w", &apiError{Status: http.StatusBadRequest, Body: "stack invalid"}), false},
+		{&answerError{err: errors.New("cannot unmarshal")}, false},
+		{errors.New("dial tcp 10.0.0.1:4646: connect: connection refused"), true},
+		{fmt.Errorf("run: %w", context.DeadlineExceeded), true},
+		{errors.New("signature verification failed: no key"), false},
+		{errors.New("operation demo-1: failed (release cache: rejected)"), false},
+		{errors.New("operation demo-1: interrupted, as the 2 before it"), true},
+		{nil, false},
+	} {
+		if got := IsTransient(tc.err); got != tc.want {
+			t.Errorf("IsTransient(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+// The status of a binding through its runs: a good commit is not run
+// again, a failure that may pass is retried after the backoff, one that
+// can't waits for a new commit, max_failures makes the binding Degraded,
+// and pause stops every run.
+func TestBindingStatus_Runs(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Binding: "b"}
+
+	if ok, _ := st.ShouldRun("a1", 3, now); !ok {
+		t.Fatal("a new binding does not run")
+	}
+
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "a1", Operation: "op-1"}, now)
+	if st.Phase != PhaseInSync || st.LastAppliedCommit != "a1" || st.LastGoodCommit != "a1" || st.NeedsRun("a1", 3, now) {
+		t.Fatalf("after an apply %+v", st)
+	}
+
+	// A transient failure of b2: retried after a minute.
+	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
+	if st.Phase != PhaseFailed || !st.Retryable || st.ConsecutiveFailures != 1 || !st.NextRetry.Equal(now.Add(time.Minute)) {
+		t.Fatalf("after a transient failure %+v", st)
+	}
+
+	if st.NeedsRun("b2", 3, now.Add(30*time.Second)) || !st.NeedsRun("b2", 3, now.Add(time.Minute)) {
+		t.Fatal("the retry is not at its time")
+	}
+
+	// Two more: Degraded, and not retried even after the backoff.
+	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
+	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
+
+	if ok, why := st.ShouldRun("b2", 3, now.Add(time.Hour)); st.Phase != PhaseDegraded || ok || !strings.Contains(why, "Degraded after 3 failed runs") {
+		t.Fatalf("Degraded: %+v, %v %q", st, ok, why)
+	}
+
+	// A new commit runs, and a failure that can't pass is not retried.
+	if !st.NeedsRun("c3", 3, now) {
+		t.Fatal("a new commit of a Degraded binding does not run")
+	}
+
+	st.Failed("c3", errors.New("signature verification failed"), 3, now)
+	if st.ConsecutiveFailures != 1 || st.Retryable || st.NeedsRun("c3", 3, now.Add(24*time.Hour)) {
+		t.Fatalf("a failure that can't pass %+v", st)
+	}
+
+	// The good commit again (a revert): it runs, the failure is past.
+	if !st.NeedsRun("a1", 3, now) {
+		t.Fatal("a revert to the good commit does not run")
+	}
+
+	st.Paused, st.PauseReason = true, "maintenance"
+	if ok, why := st.ShouldRun("d4", 3, now); ok || why != "the binding is paused: maintenance" {
+		t.Fatalf("paused: %v %q", ok, why)
+	}
+}
+
+// vars is a fake of the Variables API.
+type vars struct {
+	mu    sync.Mutex
+	items map[string]map[string]string
+	puts  int
+}
+
+func (v *vars) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	u, err := url.Parse(path)
+	if err != nil {
+		return 0, "", err
+	}
+
+	key := u.Query().Get("namespace") + "/" + strings.TrimPrefix(u.Path, "/v1/var/")
+
+	switch method {
+	case http.MethodGet:
+		items, ok := v.items[key]
+		if !ok {
+			return http.StatusNotFound, "variable not found", nil
+		}
+
+		data, _ := json.Marshal(map[string]any{"Items": items})
+
+		return http.StatusOK, string(data), nil
+	case http.MethodPut:
+		var in struct {
+			Namespace, Path string
+			Items           map[string]string
+		}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return http.StatusBadRequest, err.Error(), nil
+		}
+
+		if in.Namespace+"/"+in.Path != key {
+			return http.StatusBadRequest, "path", nil
+		}
+
+		if v.items == nil {
+			v.items = map[string]map[string]string{}
+		}
+
+		v.items[key] = in.Items
+		v.puts++
+
+		return http.StatusOK, "{}", nil
+	}
+
+	return http.StatusMethodNotAllowed, "", nil
+}
+
+func TestVariableStore(t *testing.T) {
+	api := &vars{}
+	store := &VariableStore{Client: api}
+	b := &config.GitOpsBinding{Name: "platform", Namespace: "ops"}
+
+	st, err := store.Load(t.Context(), b)
+	if err != nil || st.Binding != "platform" || st.Phase != "" {
+		t.Fatalf("a binding without a status: %+v, %v", st, err)
+	}
+
+	st.Phase, st.LastGoodCommit, st.Paused = PhaseInSync, "a1", true
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+
+	if api.items["ops/gitops/platform/status"] == nil {
+		t.Fatalf("stored at %v", api.items)
+	}
+
+	back, err := store.Load(t.Context(), b)
+	if err != nil || back.Phase != PhaseInSync || back.LastGoodCommit != "a1" || !back.Paused {
+		t.Fatalf("read back %+v, %v", back, err)
+	}
+
+	// The default namespace.
+	if err := store.Save(t.Context(), &config.GitOpsBinding{Name: "x"}, &BindingStatus{}); err != nil || api.items["default/gitops/x/status"] == nil {
+		t.Fatalf("default namespace: %v %v", err, api.items)
+	}
+}
+
+func TestHeadCommit(t *testing.T) {
+	dir, first, second := localRepo(t)
+	url := "file://" + filepath.ToSlash(dir)
+	branch := branchOf(t, dir)
+
+	for name, tc := range map[string]struct {
+		opts FetchOptions
+		want string
+		err  string
+	}{
+		"the default branch": {FetchOptions{}, second, ""},
+		"a branch":           {FetchOptions{Branch: branch}, second, ""},
+		"a tag":              {FetchOptions{Tag: "v1"}, first, ""},
+		"a ref":              {FetchOptions{Ref: "v1"}, first, ""},
+		"a pinned commit":    {FetchOptions{Branch: branch, CommitSHA: first}, first, ""},
+		"a missing branch":   {FetchOptions{Branch: "nope"}, "", "branch nope: not in the repository"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := tc.opts
+			opts.URL = url
+
+			got, err := HeadCommit(t.Context(), &opts)
+
+			switch {
+			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+				t.Fatalf("HeadCommit error %v, want %q", err, tc.err)
+			case tc.err == "" && (err != nil || got != tc.want):
+				t.Fatalf("HeadCommit = %s, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// pollFixture is a reconciler of one plan-only binding with a Git server, a
+// fake cluster, a clock and a head the test moves.
+type pollFixture struct {
+	r     *Reconciler
+	norca *fakeNorca
+	store *MemoryStore
+	head  atomic.Value
+	now   atomic.Value
+}
+
+func newPollFixture(t *testing.T, maxFailures int) *pollFixture {
+	t.Helper()
+
+	gitSrv := newTarballServer(t)
+	f := &pollFixture{norca: &fakeNorca{}, store: &MemoryStore{}}
+	f.head.Store("")
+	f.now.Store(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+
+	f.r = NewReconciler(nil, f.norca, 10*time.Millisecond)
+	f.r.SetStore(f.store)
+	f.r.now = func() time.Time { return f.now.Load().(time.Time) }
+	f.r.head = func(context.Context, *FetchOptions) (string, error) { return f.head.Load().(string), nil }
+	f.r.RegisterBinding(config.GitOpsBinding{
+		Name: "b", Namespace: "production",
+		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly, MaxFailures: &maxFailures},
+		Forgejo: &config.RepoConfig{URL: gitSrv + "/o/r.git", Branch: "main"},
+	})
+	t.Cleanup(f.r.Close)
+
+	return f
+}
+
+// poll moves the head and the clock, polls, and waits for the plans.
+func (f *pollFixture) poll(t *testing.T, head string, later time.Duration, plans int) *BindingStatus {
+	t.Helper()
+
+	f.head.Store(head)
+	f.now.Store(f.now.Load().(time.Time).Add(later))
+	f.r.PollOnce(t.Context(), "b")
+	waitFor(t, func() bool { return f.norca.count(planCall) == plans })
+	time.Sleep(50 * time.Millisecond)
+
+	if n := f.norca.count(planCall); n != plans {
+		t.Fatalf("%d plans, want %d", n, plans)
+	}
+
+	return f.status(t)
+}
+
+func (f *pollFixture) status(t *testing.T) *BindingStatus {
+	t.Helper()
+
+	waitFor(t, func() bool {
+		st, _ := f.store.Load(t.Context(), &config.GitOpsBinding{Name: "b"})
+		return st.Phase != PhaseApplying
+	})
+
+	st, _ := f.store.Load(t.Context(), &config.GitOpsBinding{Name: "b"})
+
+	return st
+}
+
+func TestReconciler_Poll(t *testing.T) {
+	f := newPollFixture(t, 2)
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+
+	// A new head runs once; the same head again does not.
+	st := f.poll(t, a, 0, 1)
+	if st.LastGoodCommit != a || st.Phase != PhaseOutOfSync || st.LastPoll.IsZero() {
+		t.Fatalf("after the first poll %+v", st)
+	}
+
+	f.poll(t, a, time.Minute, 1)
+
+	// The servers fail: retried after the backoff, Degraded after two.
+	f.norca.mu.Lock()
+	f.norca.refuse = http.StatusServiceUnavailable
+	f.norca.mu.Unlock()
+
+	st = f.poll(t, b, 0, 2)
+	if st.Phase != PhaseFailed || st.LastFailedCommit != b || !st.Retryable {
+		t.Fatalf("after a failure %+v", st)
+	}
+
+	f.poll(t, b, 30*time.Second, 2)
+
+	st = f.poll(t, b, time.Minute, 3)
+	if st.Phase != PhaseDegraded || st.ConsecutiveFailures != 2 {
+		t.Fatalf("after two failures %+v", st)
+	}
+
+	f.poll(t, b, time.Hour, 3)
+
+	// gitops sync runs a Degraded binding; pause stops it as well.
+	f.norca.mu.Lock()
+	f.norca.refuse = 0
+	f.norca.mu.Unlock()
+
+	f.r.ScheduleTrigger("b", TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: b})
+	waitFor(t, func() bool { return f.norca.count(planCall) == 4 })
+
+	if st = f.status(t); st.Phase != PhaseOutOfSync || st.LastGoodCommit != b || st.ConsecutiveFailures != 0 {
+		t.Fatalf("after gitops sync %+v", st)
+	}
+
+	paused := *st
+	paused.Paused = true
+	_ = f.store.Save(t.Context(), &config.GitOpsBinding{Name: "b"}, &paused)
+
+	c := strings.Repeat("c", 40)
+	f.poll(t, c, time.Minute, 4)
+	f.r.ScheduleTrigger("b", TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: c})
+	time.Sleep(100 * time.Millisecond)
+
+	if n := f.norca.count(planCall); n != 4 {
+		t.Fatalf("a paused binding ran: %d plans", n)
+	}
+
+	if st = f.status(t); st.LastPoll.IsZero() || !st.Paused || st.LastSeenCommit != c || st.LastGoodCommit != b {
+		t.Fatalf("a paused binding is not watched %+v", st)
+	}
+}
+
+// newTarballServer is a Git host whose archive API answers the stack of
+// the fake cluster's tests.
+func newTarballServer(t *testing.T) string {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/stack.hcl": stackHCL}))
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv.URL
+}

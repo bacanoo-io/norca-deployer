@@ -3,6 +3,7 @@ package gitops
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,15 @@ type Reconciler struct {
 	locks      map[string]*sync.Mutex
 	closed     bool
 
+	// store keeps the status of the bindings; statusLocks serialize its
+	// read-change-write per binding (a poll and a run both change it).
+	store       StatusStore
+	statusLocks map[string]*sync.Mutex
+	// now and head are the clock and the look at the head of a
+	// repository; tests replace them.
+	now  func() time.Time
+	head func(ctx context.Context, opts *FetchOptions) (string, error)
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -35,7 +45,8 @@ type Reconciler struct {
 type debouncer struct {
 	timer   *time.Timer
 	pending *WebhookEvent
-	waiting bool // the timer is set
+	trigger string // what the pending event came from
+	waiting bool   // the timer is set
 	running bool
 }
 
@@ -50,15 +61,71 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Reconciler{
-		logger:     logger,
-		client:     client,
-		debounce:   debounce,
-		bindings:   make(map[string]config.GitOpsBinding),
-		debouncers: make(map[string]*debouncer),
-		locks:      make(map[string]*sync.Mutex),
-		ctx:        ctx,
-		cancel:     cancel,
+		logger:      logger,
+		client:      client,
+		debounce:    debounce,
+		bindings:    make(map[string]config.GitOpsBinding),
+		debouncers:  make(map[string]*debouncer),
+		locks:       make(map[string]*sync.Mutex),
+		store:       &MemoryStore{},
+		statusLocks: make(map[string]*sync.Mutex),
+		now:         time.Now,
+		head:        HeadCommit,
+		ctx:         ctx,
+		cancel:      cancel,
 	}
+}
+
+// SetStore sets where the status of the bindings is kept (MemoryStore by
+// default). Call it before the first run.
+func (r *Reconciler) SetStore(s StatusStore) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.store = s
+}
+
+// binding returns a registered binding.
+func (r *Reconciler) binding(name string) (config.GitOpsBinding, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b, ok := r.bindings[name]
+	return b, ok
+}
+
+// updateStatus reads the status of a binding, lets change change it, and
+// writes it, holding the binding's status lock.
+func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	r.mu.Lock()
+	lock, ok := r.statusLocks[b.Name]
+	if !ok {
+		lock = &sync.Mutex{}
+		r.statusLocks[b.Name] = lock
+	}
+	store := r.store
+	r.mu.Unlock()
+
+	lock.Lock()
+	defer lock.Unlock()
+
+	st, err := store.Load(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	if change == nil {
+		return st, nil
+	}
+	change(st)
+	st.Updated = r.now()
+	return st, store.Save(ctx, b, st)
+}
+
+// Status returns the status of a binding.
+func (r *Reconciler) Status(ctx context.Context, name string) (*BindingStatus, error) {
+	b, ok := r.binding(name)
+	if !ok {
+		return nil, fmt.Errorf("binding %q not found", name)
+	}
+	return r.updateStatus(ctx, &b, nil)
 }
 
 // RegisterBinding adds a binding whose secrets are resolved to the reconciler.
@@ -87,6 +154,20 @@ func (r *Reconciler) Close() {
 // Schedule runs a binding for an event after the debounce window: rapid
 // sequential events become one run against the latest of them.
 func (r *Reconciler) Schedule(name string, event *WebhookEvent) {
+	r.ScheduleTrigger(name, triggerWebhook, event)
+}
+
+// The triggers of a run (gitops-rigger-design.md 5.3).
+const (
+	triggerWebhook = "webhook"
+	triggerPoll    = "poll"
+	// TriggerManual is gitops sync: it runs a Degraded binding, or a failed
+	// commit before its retry, but not a paused binding.
+	TriggerManual = "manual"
+)
+
+// ScheduleTrigger is Schedule with the name of what the event came from.
+func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -97,7 +178,10 @@ func (r *Reconciler) Schedule(name string, event *WebhookEvent) {
 		d = &debouncer{}
 		r.debouncers[name] = d
 	}
-	d.pending = event
+	if event == nil {
+		event = &WebhookEvent{}
+	}
+	d.pending, d.trigger = event, trigger
 	if d.timer != nil {
 		d.timer.Stop()
 	}
@@ -112,15 +196,15 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		r.mu.Unlock()
 		return
 	}
-	event := d.pending
+	event, trigger := d.pending, d.trigger
 	d.pending, d.running = nil, true
 	r.wg.Add(1)
 	r.mu.Unlock()
 
 	go func() {
 		defer r.wg.Done()
-		// The outcome is in the log.
-		_ = r.ReconcileBinding(r.ctx, name, "webhook", event)
+		// The outcome is in the log and the status.
+		_ = r.ReconcileBinding(r.ctx, name, trigger, event)
 
 		r.mu.Lock()
 		d.running = false
@@ -164,6 +248,27 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}
 	log("TRIGGER", fmt.Sprintf("Reconciliation triggered via %s", trigger), nil)
 
+	// The status decides whether this run may start: a paused binding, a
+	// failed commit before its retry or a Degraded one do not run.
+	st, err := r.updateStatus(ctx, &binding, nil)
+	if err != nil {
+		log("WARN", "The binding status was not read; the run goes on", err)
+		st = &BindingStatus{Binding: binding.Name}
+	}
+	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
+		if trigger != TriggerManual || st.Paused {
+			log("SKIPPED", why, nil)
+			return nil
+		}
+		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
+	}
+	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+		st.Phase = PhaseApplying
+		if c := getEventCommit(event); c != "" {
+			st.LastSeenCommit = c
+		}
+	})
+
 	// One run of a stack directory at a time: two bindings may name the
 	// same one. The servers run one operation of a stack at a time too.
 	lockKey := stackKey(&binding)
@@ -196,11 +301,106 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		log("FAILED", "The run failed", err)
+		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
+			if entry.Operation != "" {
+				st.LastOperation = entry.Operation
+			}
+		})
 		return err
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
+	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.Succeeded(res, r.now()) })
 	return nil
+}
+
+// saveStatus changes the status of a binding; a status that can't be kept
+// is logged, it does not fail the run. The context of a run that was
+// cancelled still lets the status be written.
+func (r *Reconciler) saveStatus(ctx context.Context, b *config.GitOpsBinding, log func(phase, details string, err error), change func(*BindingStatus)) {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := r.updateStatus(ctx, b, change); err != nil {
+		log("WARN", "The binding status was not written", err)
+	}
+}
+
+// StartPolling starts a poll of every binding that has a poll interval
+// (gitops-rigger-design.md 5.3): it asks the Git host for the head of the
+// binding's branch or tag and starts a run when the head is a commit the
+// binding has not applied, as a webhook would. Close stops it.
+func (r *Reconciler) StartPolling() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, b := range r.bindings {
+		every := b.PollInterval()
+		if every <= 0 {
+			continue
+		}
+		r.wg.Go(func() { r.pollLoop(name, every) })
+	}
+}
+
+// pollLoop polls a binding until the reconciler closes, the first time
+// after a random part of the interval, so that many bindings do not ask at
+// once, then every interval with a jitter of a tenth.
+func (r *Reconciler) pollLoop(name string, every time.Duration) {
+	wait := time.Duration(rand.Int64N(int64(every))) //nolint:gosec // G404: the jitter of a poll, no secret
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		r.PollOnce(r.ctx, name)
+		wait = every + time.Duration(rand.Int64N(int64(every)/10+1)) //nolint:gosec // G404: the jitter of a poll, no secret
+	}
+}
+
+// PollOnce looks at the head of a binding once, records it, and schedules a
+// run when the head needs one.
+func (r *Reconciler) PollOnce(ctx context.Context, name string) {
+	b, ok := r.binding(name)
+	if !ok {
+		return
+	}
+	opts := FetchOptionsFor(&b)
+	head, err := r.head(ctx, opts)
+
+	var run bool
+	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		st.LastPoll = r.now()
+		if err != nil {
+			st.LastPollError = clip(err.Error(), maxMessageBytes)
+			return
+		}
+		st.LastPollError = ""
+		run = st.NeedsRun(head, b.MaxFailures(), r.now())
+		// Watched also while paused or Degraded.
+		st.LastSeenCommit = head
+	})
+	switch {
+	case err != nil:
+		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The poll failed", Error: err.Error()})
+		return
+	case serr != nil:
+		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The binding status was not read", Error: serr.Error()})
+	}
+	if !run {
+		return
+	}
+
+	event := &WebhookEvent{Provider: b.EffectiveProvider(), Event: "poll", CommitSHA: head}
+	switch {
+	case opts.Tag != "":
+		event.Tag = opts.Tag
+	case opts.Branch != "":
+		event.Branch = opts.Branch
+	default:
+		// A ref or the default branch: the commit pins the run.
+		event.Branch = namedRef(opts, defaultBranch)
+	}
+	r.ScheduleTrigger(name, triggerPoll, event)
 }
 
 // stackKey names the stack directory of a binding and where it goes.

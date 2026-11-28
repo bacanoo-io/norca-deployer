@@ -36,10 +36,15 @@ type DaemonConfig struct {
 	// TLSCertFile and TLSKeyFile serve HTTPS.
 	TLSCertFile string
 	TLSKeyFile  string
+	// Store keeps the status of the bindings; nil keeps it in memory.
+	Store StatusStore
+	// NoPoll turns the polls of all bindings off.
+	NoPoll bool
 }
 
 // Daemon represents the active GitOps HTTP service.
 type Daemon struct {
+	poll        bool
 	server      *http.Server
 	reconciler  *Reconciler
 	logger      *RingLogger
@@ -56,11 +61,15 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	}
 
 	reconciler := NewReconciler(cfg.Logger, cfg.Client, cfg.Debounce)
+	if cfg.Store != nil {
+		reconciler.SetStore(cfg.Store)
+	}
 	for _, b := range cfg.Bindings {
 		reconciler.RegisterBinding(b)
 	}
 
 	d := &Daemon{
+		poll:        !cfg.NoPoll,
 		reconciler:  reconciler,
 		logger:      cfg.Logger,
 		bindings:    cfg.Bindings,
@@ -74,6 +83,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	mux.HandleFunc("/webhook", d.handleWebhook) // Convenience route
 	mux.HandleFunc("/v1/gitops/logs", d.protected(d.handleLogs))
 	mux.HandleFunc("/v1/gitops/status", d.protected(d.handleStatus))
+	mux.HandleFunc("/v1/gitops/sync/", d.protected(d.handleSync))
 
 	addr := cfg.ListenAddr
 	if addr == "" {
@@ -93,6 +103,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 
 // Start begins listening for webhook events.
 func (d *Daemon) Start() error {
+	if d.poll {
+		d.reconciler.StartPolling()
+	}
 	if d.tlsCertFile != "" {
 		return d.server.ListenAndServeTLS(d.tlsCertFile, d.tlsKeyFile)
 	}
@@ -256,7 +269,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 			lastStack, lastOperation = recent[0].Stack, recent[0].Operation
 		}
 
-		status = append(status, map[string]any{
+		entry := map[string]any{
 			"name":           b.Name,
 			"namespace":      b.Namespace,
 			"region":         b.Region,
@@ -271,9 +284,35 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"last_commit":    lastCommit,
 			"last_stack":     lastStack,
 			"last_operation": lastOperation,
-		})
+			"poll_interval":  b.PollInterval().String(),
+		}
+		if st, err := d.reconciler.Status(r.Context(), b.Name); err == nil {
+			entry["binding_status"] = st
+		} else {
+			entry["binding_status_error"] = err.Error()
+		}
+		status = append(status, entry)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(status)
+}
+
+// handleSync starts a run of a binding now (gitops sync): POST
+// /v1/gitops/sync/<binding>. It runs a Degraded binding and a failed commit
+// before its retry, not a paused binding.
+func (d *Daemon) handleSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/v1/gitops/sync/")
+	if _, ok := d.reconciler.binding(name); !ok || name == "" {
+		http.Error(w, fmt.Sprintf("binding %q not found", name), http.StatusNotFound)
+		return
+	}
+	d.reconciler.ScheduleTrigger(name, TriggerManual, nil)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "scheduled", "binding": name})
 }

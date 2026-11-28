@@ -1,0 +1,341 @@
+package gitops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The phases of a binding (gitops-rigger-design.md 5.6).
+const (
+	PhaseInSync    = "InSync"
+	PhaseOutOfSync = "OutOfSync"
+	PhaseApplying  = "Applying"
+	PhaseFailed    = "Failed"
+	PhaseDegraded  = "Degraded"
+	PhasePaused    = "Paused"
+)
+
+// BindingStatus is what the controller knows of a binding between its runs:
+// the last commit it saw, the last it applied, the last good one, and how
+// its last runs failed. It is kept in the cluster, so a restarted daemon,
+// or another machine, goes on from it; never on a local disk.
+type BindingStatus struct {
+	Binding string `json:"binding"`
+	Phase   string `json:"phase"`
+
+	LastSeenCommit    string `json:"lastSeenCommit,omitempty"`
+	LastAppliedCommit string `json:"lastAppliedCommit,omitempty"`
+	// LastGoodCommit is the last commit whose run succeeded: applied, in
+	// sync, or planned.
+	LastGoodCommit   string    `json:"lastGoodCommit,omitempty"`
+	LastOperation    string    `json:"lastOperation,omitempty"`
+	LastRun          time.Time `json:"lastRun,omitzero"`
+	LastPoll         time.Time `json:"lastPoll,omitzero"`
+	LastPollError    string    `json:"lastPollError,omitempty"`
+	LastFailedCommit string    `json:"lastFailedCommit,omitempty"`
+	LastError        string    `json:"lastError,omitempty"`
+	// Retryable says that the last failure was transient: the same commit
+	// is tried again from NextRetry on. A rejected or invalid stack is not
+	// retried until a new commit.
+	Retryable           bool      `json:"retryable,omitempty"`
+	NextRetry           time.Time `json:"nextRetry,omitzero"`
+	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
+
+	Paused      bool      `json:"paused,omitempty"`
+	PauseReason string    `json:"pauseReason,omitempty"`
+	Updated     time.Time `json:"updated,omitzero"`
+}
+
+// StatusStore keeps the status of the bindings.
+type StatusStore interface {
+	Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error)
+	Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error
+}
+
+// The backoff of a failed run that may be retried (5.4): 1 minute,
+// doubling, at most 30.
+const (
+	backoffFirst = time.Minute
+	backoffMax   = 30 * time.Minute
+)
+
+// backoff is the wait after failures failed runs in a row.
+func backoff(failures int) time.Duration {
+	d := backoffFirst
+	for i := 1; i < failures && d < backoffMax; i++ {
+		d *= 2
+	}
+
+	return min(d, backoffMax)
+}
+
+// ShouldRun says whether a run of commit may start now, and if not why.
+// commit is "" when it is not known before the fetch (a manual run).
+func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time) (bool, string) {
+	switch {
+	case st.Paused:
+		return false, "the binding is paused" + reason(st.PauseReason)
+	case commit == "" || commit != st.LastFailedCommit:
+		// A new commit, or one that is not known yet, always gets a run.
+		return true, ""
+	case maxFailures > 0 && st.ConsecutiveFailures >= maxFailures:
+		return false, fmt.Sprintf("the binding is Degraded after %d failed runs: it waits for a new commit or gitops resume", st.ConsecutiveFailures)
+	case !st.Retryable:
+		return false, "the commit " + shortCommit(commit) + " failed and is not retried until a new commit"
+	case now.Before(st.NextRetry):
+		return false, "the commit " + shortCommit(commit) + " is retried from " + st.NextRetry.UTC().Format(time.RFC3339)
+	}
+
+	return true, ""
+}
+
+// NeedsRun says whether a poll that found head should start a run: not
+// for the good commit while the last run was good. After a failed run of
+// another commit the good one runs again (a branch reset to it), as the
+// cluster may be left in between.
+func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) bool {
+	if head == st.LastGoodCommit && st.LastFailedCommit == "" {
+		return false
+	}
+
+	ok, _ := st.ShouldRun(head, maxFailures, now)
+
+	return ok
+}
+
+func reason(r string) string {
+	if r == "" {
+		return ""
+	}
+
+	return ": " + r
+}
+
+// Succeeded records a run that ended without an error.
+func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
+	st.LastRun, st.Updated = now, now
+	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
+
+	if res.Commit != "" {
+		st.LastSeenCommit, st.LastGoodCommit = res.Commit, res.Commit
+	}
+
+	if res.Operation != "" {
+		st.LastOperation = res.Operation
+	}
+
+	switch res.Outcome {
+	case OutcomeApplied:
+		st.LastAppliedCommit = res.Commit
+		st.Phase = PhaseInSync
+	case OutcomeInSync:
+		st.Phase = PhaseInSync
+	case OutcomePlanned:
+		st.Phase = PhaseOutOfSync
+	}
+}
+
+// Failed records a run that failed for commit ("" when the fetch did not
+// get as far as a commit).
+func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now time.Time) {
+	st.LastRun, st.Updated = now, now
+
+	if commit != "" && commit != st.LastFailedCommit {
+		// The count is of the failures of one commit in a row.
+		st.ConsecutiveFailures = 0
+	}
+
+	if commit != "" {
+		st.LastSeenCommit, st.LastFailedCommit = commit, commit
+	}
+
+	st.ConsecutiveFailures++
+	st.LastError = clip(err.Error(), maxMessageBytes)
+	st.Retryable = IsTransient(err)
+	st.NextRetry = time.Time{}
+
+	if st.Retryable {
+		st.NextRetry = now.Add(backoff(st.ConsecutiveFailures))
+	}
+
+	st.Phase = PhaseFailed
+	if maxFailures > 0 && st.ConsecutiveFailures >= maxFailures {
+		st.Phase = PhaseDegraded
+	}
+}
+
+// IsTransient reports whether a failed run may pass by itself, so the same
+// commit is tried again after a backoff: the servers answered 5xx or 429,
+// the servers or the Git host could not be reached, the run timed out or
+// was stopped, an operation was interrupted again and again. A stack the
+// servers refused, a failed operation, a signature that does not verify
+// are not: they wait for a new commit.
+func IsTransient(err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return true
+	}
+
+	if e, ok := errors.AsType[*apiError](err); ok {
+		return e.Status >= http.StatusInternalServerError || e.Status == http.StatusTooManyRequests
+	}
+
+	if _, ok := errors.AsType[*answerError](err); ok {
+		return false
+	}
+
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return true
+	}
+
+	text := strings.ToLower(err.Error())
+	for _, s := range []string{"connection refused", "connection reset", "no such host", "i/o timeout", "tls handshake timeout", "unexpected eof", "interrupted"} {
+		if strings.Contains(text, s) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// statusPath is the path of the Variable of a binding's status, in the
+// namespace of the binding: the step of a workflow, not desired state,
+// until the binding is a custom object (step G6).
+func statusPath(binding string) string { return "gitops/" + binding + "/status" }
+
+// statusItem is the item of the Variable that holds the status as JSON.
+const statusItem = "status"
+
+// VariableStore keeps the status of each binding in a Norca Variable
+// gitops/<binding>/status of the binding's namespace. Its token needs
+// variables read and write on that path.
+type VariableStore struct {
+	Client APIClient
+}
+
+// namespaceOf is the namespace of a binding.
+func namespaceOf(b *config.GitOpsBinding) string {
+	if b.Namespace == "" {
+		return "default"
+	}
+
+	return b.Namespace
+}
+
+// query is the namespace and region of a binding.
+func storeQuery(b *config.GitOpsBinding) string {
+	q := url.Values{"namespace": {namespaceOf(b)}}
+	if b.Region != "" {
+		q.Set("region", b.Region)
+	}
+
+	return q.Encode()
+}
+
+// Load reads the status of a binding; a binding that has none starts with
+// an empty one.
+func (v *VariableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := v.Client.API(ctx, http.MethodGet, "/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b), nil)
+	if err != nil {
+		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
+	}
+
+	if status == http.StatusNotFound {
+		return &BindingStatus{Binding: b.Name}, nil
+	}
+
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, &apiError{Status: status, Body: body})
+	}
+
+	var variable struct{ Items map[string]string }
+	if err := json.Unmarshal([]byte(body), &variable); err != nil {
+		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
+	}
+
+	st := &BindingStatus{Binding: b.Name}
+	if raw := variable.Items[statusItem]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), st); err != nil {
+			return nil, fmt.Errorf("the status of the binding %s is not readable: %w", b.Name, err)
+		}
+	}
+
+	return st, nil
+}
+
+// Save writes the status of a binding.
+func (v *VariableStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"Namespace": namespaceOf(b), "Path": statusPath(b.Name), "Items": map[string]string{statusItem: string(raw)},
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, answer, err := v.Client.API(ctx, http.MethodPut, "/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b), body)
+	if err != nil {
+		return fmt.Errorf("writing the status of the binding %s: %w", b.Name, err)
+	}
+
+	if status != http.StatusOK {
+		return fmt.Errorf("writing the status of the binding %s: %w", b.Name, &apiError{Status: status, Body: answer})
+	}
+
+	return nil
+}
+
+// MemoryStore keeps the status in memory: for tests, and for a daemon
+// whose token may not write it (it then starts afresh after a restart).
+type MemoryStore struct {
+	mu sync.Mutex
+	m  map[string]BindingStatus
+}
+
+// Load returns the status of a binding.
+func (m *MemoryStore) Load(_ context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if st, ok := m.m[b.Name]; ok {
+		return &st, nil
+	}
+
+	return &BindingStatus{Binding: b.Name}, nil
+}
+
+// Save keeps the status of a binding.
+func (m *MemoryStore) Save(_ context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.m == nil {
+		m.m = map[string]BindingStatus{}
+	}
+
+	m.m[b.Name] = *st
+
+	return nil
+}
