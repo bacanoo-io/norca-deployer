@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -314,3 +316,57 @@ type TokenSource struct {
 
 // IsZero reports whether no source is given.
 func (t TokenSource) IsZero() bool { return t.Value == "" && t.File == "" && t.Env == "" }
+
+// ValueOverrides are the flags that win over the values block.
+type ValueOverrides struct {
+	KeyFile string
+	Dir     string
+	Env     []string
+}
+
+// Resolver is the resolver of the value forms of the configuration's values
+// block, the overrides winning. The returned function releases the values
+// directory.
+func (c *Config) Resolver(o ValueOverrides) (*values.Resolver, func(), error) {
+	r := &values.Resolver{Env: c.Values.Env}
+	if len(o.Env) > 0 {
+		r.Env = o.Env
+	}
+
+	keyFile := o.KeyFile
+	if keyFile == "" {
+		keyFile = c.Path(c.Values.KeyFile)
+	}
+
+	if keyFile != "" {
+		key, err := crypto.ReadKeyFile(keyFile)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		vault, err := crypto.NewVault(key)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		r.Decrypt = vault.Decrypt
+	}
+
+	dir := o.Dir
+	if dir == "" {
+		dir = c.Path(c.Values.Dir)
+	}
+
+	if dir == "" {
+		return r, func() {}, nil
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	r.Files = root
+
+	return r, func() { _ = root.Close() }, nil
+}

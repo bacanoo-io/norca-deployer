@@ -40,6 +40,8 @@ type DaemonConfig struct {
 	Store StatusStore
 	// NoPoll turns the polls of all bindings off.
 	NoPoll bool
+	// Tree runs the tree bindings.
+	Tree TreeApplier
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -63,6 +65,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	reconciler := NewReconciler(cfg.Logger, cfg.Client, cfg.Debounce)
 	if cfg.Store != nil {
 		reconciler.SetStore(cfg.Store)
+	}
+	if cfg.Tree != nil {
+		reconciler.SetTreeApplier(cfg.Tree)
 	}
 	for _, b := range cfg.Bindings {
 		reconciler.RegisterBinding(b)

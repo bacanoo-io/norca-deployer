@@ -186,6 +186,9 @@ norca-deployer gitops status                                          # the conf
 `gitops pause`, `resume` and `status` talk to the cluster (`--server`, `NORCA_ADDR`, `NORCA_TOKEN`); `gitops sync`
 talks to the daemon (`--addr`, `POST /v1/gitops/sync/<binding>`, with the token of the daemon API).
 
+A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` instead of one stack: see
+[Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon).
+
 ## Signed commits and tags
 
 A `verify` block runs a stack only from a commit or tag signed with one of its keys:

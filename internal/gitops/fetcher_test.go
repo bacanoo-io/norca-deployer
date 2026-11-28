@@ -53,7 +53,7 @@ func TestExtractTarGzStream(t *testing.T) {
 		t.Errorf("variables.hcl content mismatch: %s", string(files["variables.hcl"]))
 	}
 
-	res, err := buildFetchResult("forgejo", "main", "", "", files)
+	res, err := buildFetchResult("forgejo", "main", "", "", files, "")
 	if err != nil {
 		t.Fatalf("buildFetchResult failed: %v", err)
 	}
@@ -63,10 +63,10 @@ func TestExtractTarGzStream(t *testing.T) {
 
 	// A directory without a stack.hcl is no stack.
 	delete(files, "stack.hcl")
-	if _, err := buildFetchResult("forgejo", "main", "stacks/a", "", files); err == nil || !strings.Contains(err.Error(), `no stack.hcl in "stacks/a"`) {
+	if _, err := buildFetchResult("forgejo", "main", "stacks/a", "", files, ""); err == nil || !strings.Contains(err.Error(), `no stack.hcl in "stacks/a"`) {
 		t.Errorf("got %v", err)
 	}
-	if _, err := buildFetchResult("forgejo", "main", "", "", nil); err == nil {
+	if _, err := buildFetchResult("forgejo", "main", "", "", nil, ""); err == nil {
 		t.Error("no files must be refused")
 	}
 }

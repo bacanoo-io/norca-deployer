@@ -41,6 +41,10 @@ type FetchOptions struct {
 	// signed commit or tag of one of them. An archive has no signatures, so
 	// it is always cloned.
 	VerifyKeys []string
+
+	// RootFile is the file the subpath must have at its root: stack.hcl
+	// when empty, tree.hcl for a tree binding.
+	RootFile string
 }
 
 // FetchResult is a fetched stack directory, in memory.

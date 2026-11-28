@@ -34,6 +34,8 @@ type Reconciler struct {
 	// repository; tests replace them.
 	now  func() time.Time
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
+	// tree runs the tree bindings.
+	tree TreeApplier
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -82,6 +84,14 @@ func (r *Reconciler) SetStore(s StatusStore) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.store = s
+}
+
+// SetTreeApplier sets what runs the tree bindings. Call it before the first
+// run.
+func (r *Reconciler) SetTreeApplier(t TreeApplier) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tree = t
 }
 
 // binding returns a registered binding.
@@ -285,7 +295,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	opts := FetchOptionsFor(&binding)
 	applyEvent(opts, event)
 
-	runner := Runner{Client: r.client, Report: func(e Event) {
+	r.mu.Lock()
+	treeApplier := r.tree
+	r.mu.Unlock()
+	runner := Runner{Client: r.client, Tree: treeApplier, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit

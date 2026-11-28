@@ -241,38 +241,7 @@ func (f *treeFlags) narrow(stacks []*tree.Stack) ([]*tree.Stack, error) {
 // block of the startup configuration. The returned function releases the
 // values directory.
 func (f *treeFlags) resolver(cfg *tree.Config) (*values.Resolver, func(), error) {
-	r := &values.Resolver{Env: cfg.Values.Env}
-	if len(f.valuesEnv) > 0 {
-		r.Env = f.valuesEnv
-	}
-
-	keyFile := firstOf(f.keyFile, cfg.Path(cfg.Values.KeyFile))
-	if keyFile != "" {
-		key, err := crypto.ReadKeyFile(keyFile)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		vault, err := crypto.NewVault(key)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		r.Decrypt = vault.Decrypt
-	}
-
-	dir := firstOf(f.valuesDir, cfg.Path(cfg.Values.Dir))
-	if dir == "" {
-		return r, func() {}, nil
-	}
-
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	r.Files = root
-	return r, func() { _ = root.Close() }, nil
+	return cfg.Resolver(tree.ValueOverrides{KeyFile: f.keyFile, Dir: f.valuesDir, Env: f.valuesEnv})
 }
 
 // runner is the runner of the stacks: a client per stack, from the scoped

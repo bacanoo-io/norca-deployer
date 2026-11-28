@@ -522,3 +522,38 @@ func TestGitOpsPolicyPollAndFailures(t *testing.T) {
 		})
 	}
 }
+
+// A tree binding: the tree block, in YAML and HCL; it has no keys and the
+// binding no namespace.
+func TestGitOpsTreeBinding(t *testing.T) {
+	hcl := "rigger {\n  gitops {\n    enabled = true\n    binding \"cluster\" {\n      region = \"eu-1\"\n" +
+		"      forgejo {\n        url     = \"https://f/o/r.git\"\n        subpath = \"cluster-config\"\n      }\n      tree {}\n" +
+		"      policy {\n        mode = \"plan-only\"\n      }\n    }\n  }\n}\n"
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", hcl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := plan.AllGitOpsBindings(); len(b) != 1 || !b[0].IsTree() || b[0].Region != "eu-1" {
+		t.Fatalf("bindings %+v", b)
+	}
+
+	yaml := "gitops:\n  enabled: true\n  bindings:\n    - name: cluster\n      forgejo:\n        url: https://f/o/r.git\n      tree: {}\n      policy:\n        mode: plan-only\n"
+	plan, err = LoadFromFile(writePlan(t, "p.yaml", yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := plan.AllGitOpsBindings(); len(b) != 1 || !b[0].IsTree() {
+		t.Fatalf("yaml bindings %+v", b)
+	}
+
+	for name, tc := range map[string]struct{ file, plan, want string }{
+		"a namespace": {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "      namespace: apps\n      tree: {}\n", 1), "a tree binding has no namespace"},
+		"a key":       {"p.yaml", strings.Replace(yaml, "tree: {}", "tree:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, tc.file, tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

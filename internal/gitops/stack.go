@@ -90,6 +90,11 @@ const (
 	OutcomeDestroyed = "destroyed"
 )
 
+// ErrRetryLater marks a failure that passes by itself, such as an upgrade
+// of the servers in progress: the binding retries the commit after its
+// backoff.
+var ErrRetryLater = errors.New("retry later")
+
 // Event is a step of a run, for the log of the caller. Stack, Commit and
 // Operation are set once the run knows them.
 type Event struct {
@@ -108,6 +113,15 @@ type Result struct {
 	Operation string
 	// Releases are what the operation did to each release, as it ended.
 	Releases []ReleaseOutcome
+	// Stacks are the outcomes of the stacks of a tree binding.
+	Stacks []StackOutcome `json:"stacks,omitempty"`
+}
+
+// StackOutcome is how a stack of a tree binding's run ended.
+type StackOutcome struct {
+	Stack     string `json:"stack"`
+	Outcome   string `json:"outcome"`
+	Operation string `json:"operation,omitempty"`
 }
 
 // ReleaseOutcome is what an operation did to a release: its action
@@ -126,13 +140,20 @@ func (r *Result) String() string {
 	if r.Commit != "" {
 		at = " at commit " + shortCommit(r.Commit)
 	}
+	what := "stack " + r.Stack
+	if r.Stacks != nil {
+		what = fmt.Sprintf("tree %s (%d stacks)", r.Stack, len(r.Stacks))
+	}
 	switch r.Outcome {
 	case OutcomeInSync:
-		return fmt.Sprintf("stack %s%s is in sync", r.Stack, at)
+		return fmt.Sprintf("%s%s is in sync", what, at)
 	case OutcomePlanned:
-		return fmt.Sprintf("stack %s%s planned, nothing applied", r.Stack, at)
+		return fmt.Sprintf("%s%s planned, nothing applied", what, at)
 	}
-	return fmt.Sprintf("stack %s%s applied by the operation %s", r.Stack, at, r.Operation)
+	if r.Stacks != nil {
+		return fmt.Sprintf("%s%s applied, the last operation %s", what, at, r.Operation)
+	}
+	return fmt.Sprintf("%s%s applied by the operation %s", what, at, r.Operation)
 }
 
 // Origin is where the files of a stack came from, as the servers record it
@@ -417,7 +438,20 @@ type Runner struct {
 	Client APIClient
 	// Report receives the steps of a run; nil drops them.
 	Report func(Event)
+	// Tree runs a tree binding; without it one is refused.
+	Tree TreeApplier
 }
+
+// TreeApplier applies a fetched tree: a tree binding's run after the fetch
+// and the verification (platform-management-design.md §11). The tree is
+// built into stacks by norca-deployer tree, which this package does not
+// know.
+type TreeApplier interface {
+	ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event)) (*Result, error)
+}
+
+// treeManifest is the file at the root of a tree.
+const treeManifest = "tree.hcl"
 
 // ErrApplyNeedsVerify refuses a run that would have the servers apply a
 // stack nobody signed.
@@ -433,18 +467,34 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, ErrApplyNeedsVerify)
 	}
 
+	what := "the stack"
+	if b.IsTree() {
+		if r.Tree == nil {
+			return nil, fmt.Errorf("gitops binding %s: a tree binding needs the tree commands of this program", b.Name)
+		}
+		what, opts.RootFile = "the tree", treeManifest
+	}
+
 	source := fmt.Sprintf("%s (%s)", SanitizeURL(opts.URL), resolveRef(opts))
 	if opts.Subpath != "" {
 		source += ", directory " + opts.Subpath
 	}
-	r.report(Event{Phase: PhaseFetch, Details: "fetching the stack from " + source + " into memory", Commit: wantedCommit(opts)})
+	r.report(Event{Phase: PhaseFetch, Details: "fetching " + what + " from " + source + " into memory", Commit: wantedCommit(opts)})
 
 	res, err := FetchStackInMemory(ctx, opts)
 	if err != nil {
-		return nil, fmt.Errorf("gitops binding %s: fetching the stack from %s: %w", b.Name, source, err)
+		return nil, fmt.Errorf("gitops binding %s: fetching %s from %s: %w", b.Name, what, source, err)
 	}
 	if res.Signer != "" {
 		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
+	}
+
+	if b.IsTree() {
+		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report)
+		if err != nil {
+			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
+		}
+		return out, nil
 	}
 
 	return r.Sync(ctx, &StackRun{

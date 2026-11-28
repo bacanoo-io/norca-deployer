@@ -51,6 +51,10 @@ type BindingStatus struct {
 	NextRetry           time.Time `json:"nextRetry,omitzero"`
 	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
 
+	// Stacks are the outcomes of the stacks of the last run of a tree
+	// binding.
+	Stacks []StackOutcome `json:"stacks,omitempty"`
+
 	Paused      bool      `json:"paused,omitempty"`
 	PauseReason string    `json:"pauseReason,omitempty"`
 	Updated     time.Time `json:"updated,omitzero"`
@@ -133,6 +137,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	if res.Operation != "" {
 		st.LastOperation = res.Operation
 	}
+	st.Stacks = res.Stacks
 
 	switch res.Outcome {
 	case OutcomeApplied:
@@ -184,7 +189,7 @@ func IsTransient(err error) bool {
 	switch {
 	case err == nil:
 		return false
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrRetryLater):
 		return true
 	}
 

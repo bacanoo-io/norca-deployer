@@ -206,6 +206,10 @@ type Runner struct {
 	// (on_failure rollback with tests).
 	RollbackRun   bool
 	RollbackTests bool
+	// Commit and Origin are where the tree came from, for a run of a tree
+	// binding: the servers record them in the operation and the releases.
+	Commit string
+	Origin *gitops.Origin
 	// Approved, when set, is the saved plan an apply carries out: the plan
 	// each stack's apply is made of must be its plan there (design §7.13).
 	Approved map[string]SavedStack
@@ -271,6 +275,8 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Values:    s.Values,
 		Prune:     r.Guards.Prune,
 		PlanOnly:  planOnly,
+		Commit:    r.Commit,
+		Origin:    r.Origin,
 		// The plan the apply is made of passes the same guards, with the
 		// resources of the releases it removes.
 		Check: func(p *gitops.StackPlan) error {

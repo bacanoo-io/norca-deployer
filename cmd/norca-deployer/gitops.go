@@ -19,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -103,7 +104,27 @@ type runFlags struct {
 	vars       []string
 	verifyKeys []string
 	noVerify   bool
+	treeConfig string
 }
+
+// treeApplier is the applier of the tree bindings, with the startup
+// configuration of the tree commands that --tree-config names (its values
+// block and limits).
+func treeApplier(path string) (*tree.BindingApplier, error) {
+	a := &tree.BindingApplier{Deployer: buildVersion()}
+	if path == "" {
+		return a, nil
+	}
+	cfg, _, err := tree.LoadConfig(path, "")
+	if err != nil {
+		return nil, err
+	}
+	a.Config = cfg
+	return a, nil
+}
+
+// treeConfigUsage is the help of --tree-config.
+const treeConfigUsage = "Startup configuration of the tree commands for tree bindings: its values block (the tree's key, directory, variables) and limits"
 
 // flagsBinding names the binding that is made of the flags, in the output
 // and the errors.
@@ -295,7 +316,11 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
-	runner := gitops.Runner{Client: client, Report: func(e gitops.Event) {
+	applier, err := treeApplier(f.treeConfig)
+	if err != nil {
+		return err
+	}
+	runner := gitops.Runner{Client: client, Tree: applier, Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
 	res, err := runner.Run(ctx, b, opts, b.Values)
@@ -309,6 +334,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 // daemonFlags are the flags of gitops daemon.
 type daemonFlags struct {
 	noPoll      bool
+	treeConfig  string
 	cluster     clusterFlags
 	addr        string
 	apiTokenEnv string
@@ -338,6 +364,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	applier, err := treeApplier(f.treeConfig)
+	if err != nil {
+		return err
+	}
 
 	d := gitops.NewDaemon(gitops.DaemonConfig{
 		ListenAddr:  f.addr,
@@ -350,6 +380,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		TLSKeyFile:  f.tlsKey,
 		Store:       &gitops.VariableStore{Client: client},
 		NoPoll:      f.noPoll,
+		Tree:        applier,
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
@@ -527,6 +558,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.StringArrayVar(&run.verifyKeys, "verify-key-file", nil, "Armored PGP public key file: require a commit or tag signed with it (can be repeated)")
 	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (with --mode plan-only)")
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
+	f.StringVar(&run.treeConfig, "tree-config", "", treeConfigUsage)
 
 	// 2. norca-deployer gitops daemon
 	daemon := &daemonFlags{}
@@ -544,6 +576,7 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd.Flags().StringVar(&daemon.tlsKey, "tls-key", "", "TLS key file of the daemon")
 	daemonCmd.MarkFlagsRequiredTogether("tls-cert", "tls-key")
 	daemonCmd.Flags().BoolVar(&daemon.noPoll, "no-poll", false, "Do not poll the Git hosts: run on webhooks only")
+	daemonCmd.Flags().StringVar(&daemon.treeConfig, "tree-config", "", treeConfigUsage)
 
 	// 3. norca-deployer gitops status
 	var statusCluster clusterFlags

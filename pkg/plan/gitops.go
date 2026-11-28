@@ -75,6 +75,14 @@ func (b *GitOpsBinding) UnmarshalYAML(node *yaml.Node) error {
 	return node.Decode((*plain)(b))
 }
 
+// UnmarshalYAML reads the tree block of a binding, which has no keys.
+func (t *GitOpsTree) UnmarshalYAML(node *yaml.Node) error {
+	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding tree"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // UnmarshalYAML reads a policy and refuses a key it does not have.
 func (p *GitOpsPolicy) UnmarshalYAML(node *yaml.Node) error {
 	if err := knownKeys(node, reflect.TypeFor[GitOpsPolicy](), "gitops binding policy"); err != nil {
@@ -172,6 +180,10 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		}
 	default:
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
+	}
+
+	if b.IsTree() && b.Namespace != "" {
+		return fmt.Errorf("gitops binding %s: a tree binding has no namespace: each stack of the tree has its own", b.Name)
 	}
 
 	if p := b.Policy; p != nil {

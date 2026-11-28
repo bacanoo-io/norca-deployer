@@ -695,7 +695,19 @@ type GitOpsBinding struct {
 
 	// Policy is what a run does with the stack.
 	Policy *GitOpsPolicy `yaml:"policy,omitempty" json:"policy,omitempty"`
+
+	// Tree makes the binding a tree binding: its subpath is the root of a
+	// tree of norca-deployer tree (tree.hcl), and a run applies every stack
+	// of the tree in order (platform-management-design.md §11).
+	Tree *GitOpsTree `yaml:"tree,omitempty" json:"tree,omitempty"`
 }
+
+// GitOpsTree is the tree block of a binding. It has no keys: what the tree
+// means is in its tree.hcl, what the run may do in the policy.
+type GitOpsTree struct{}
+
+// IsTree reports whether the binding applies a whole tree.
+func (b *GitOpsBinding) IsTree() bool { return b.Tree != nil }
 
 // GitOpsPolicy is what a run of a binding does with its stack.
 type GitOpsPolicy struct {

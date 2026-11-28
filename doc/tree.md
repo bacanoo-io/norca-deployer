@@ -285,6 +285,53 @@ result of `validate` as `norca.io/tree/validate/v1`, of `test` as `norca.io/tree
 `norca.io/tree/diff/v1` and the operations as `norca.io/tree/runs/v1`; a saved plan is
 `norca.io/tree/savedplan/v1`.
 
+## A tree binding of the GitOps daemon
+
+A tree in Git is applied by the GitOps daemon of [GitOps](gitops.md) through a **tree binding**: a binding whose
+`subpath` is the root of a tree (its `tree.hcl`) and that has a `tree {}` block. A push or a poll fetches the tree
+into memory, verifies the commit, builds the stacks, checks the whole tree, plans every stack and applies them in
+order, as `tree apply` does; the commit goes into each operation and release.
+
+```hcl
+rigger {
+  gitops {
+    enabled = true
+
+    binding "cluster" {
+      region = "eu-1"
+      values = { replicas = 3 } # the values of the written stacks
+
+      forgejo {
+        url     = "https://git.example.com/acme/platform.git"
+        branch  = "main"
+        subpath = "cluster-config"
+      }
+
+      tree {}
+
+      verify {
+        public_keys = ["!file:keys/ops.asc"]
+      }
+
+      policy {
+        mode          = "apply"
+        poll_interval = "60s"
+        prune         = false
+      }
+    }
+  }
+}
+```
+
+- A tree binding has no `namespace`: each stack has its own.
+- `gitops daemon --tree-config FILE` (and `gitops run --tree-config FILE`) reads a startup configuration of the
+  tree commands: its `values` block is what the value forms of the tree may read, its `limits` what a run may do
+  (`kinds`, `prune`, `max_changes`, `on_failure`, `rollback_scope`, `test`). Without it a tree may hold plain and
+  generated values only. The token is the daemon's for every stack.
+- Stage A holds for the whole tree: an invalid file, a version outside `requires`, or a stack a guard blocks
+  applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
+- The binding status keeps the outcome and the operation of each stack.
+
 ## Tokens on the servers
 
 The servers check the request of each stack in its namespace and write each release with the caller's token.
@@ -295,6 +342,6 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 
 ## Not yet
 
-A tree binding of the GitOps controller (applied on every push), `tree import` and adoption, `tree watch`,
+`auto_apply` and `heal` per kind and scoped tokens in a tree binding, `tree import` and adoption, `tree watch`,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

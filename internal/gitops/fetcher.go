@@ -82,7 +82,7 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 		var commit string
 		files, commit, archiveErr = fetchArchiveStream(ctx, provider, opts, ref, subpath)
 		if archiveErr == nil && len(files) > 0 {
-			return buildFetchResult(provider, namedRef(opts, defaultBranch), subpath, commitOf(opts, commit), files)
+			return buildFetchResult(provider, namedRef(opts, defaultBranch), subpath, commitOf(opts, commit), files, opts.RootFile)
 		}
 	}
 
@@ -94,7 +94,7 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 		}
 		return nil, fmt.Errorf("in-memory fetch failed for %s (%s): %w", SanitizeURL(opts.URL), ref, err)
 	}
-	res, err := buildFetchResult(provider, namedRef(opts, c.head), subpath, c.commit, c.files)
+	res, err := buildFetchResult(provider, namedRef(opts, c.head), subpath, c.commit, c.files, opts.RootFile)
 	if err != nil {
 		return nil, err
 	}
@@ -670,15 +670,22 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	return res, nil
 }
 
-func buildFetchResult(provider, ref, subpath, commit string, files map[string][]byte) (*FetchResult, error) {
+func buildFetchResult(provider, ref, subpath, commit string, files map[string][]byte, rootFile string) (*FetchResult, error) {
 	if len(files) == 0 {
 		return nil, errors.New("no files found in the repository or its subpath")
 	}
 
 	// The stack is at the root of the subpath: that is where the servers
-	// are told it is.
-	if _, ok := files[stackFile]; !ok {
-		return nil, fmt.Errorf("no %s in %q of the repository: the subpath is the directory of a stack", stackFile, subpath)
+	// are told it is. A tree has its manifest there.
+	if rootFile == "" {
+		rootFile = stackFile
+	}
+	if _, ok := files[rootFile]; !ok {
+		what := "the directory of a stack"
+		if rootFile != stackFile {
+			what = "the root of a tree"
+		}
+		return nil, fmt.Errorf("no %s in %q of the repository: the subpath is %s", rootFile, subpath, what)
 	}
 
 	return &FetchResult{Provider: provider, CommitSHA: commit, Ref: ref, Files: files}, nil
