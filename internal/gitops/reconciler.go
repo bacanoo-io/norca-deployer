@@ -38,6 +38,10 @@ type Reconciler struct {
 	tree TreeApplier
 	// noPoll turns the polls off; the drift checks go on.
 	noPoll bool
+	// metrics and notifier record and announce what the bindings do; nil
+	// records and sends nothing.
+	metrics  *Metrics
+	notifier *Notifier
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -96,6 +100,29 @@ func (r *Reconciler) SetTreeApplier(t TreeApplier) {
 	r.tree = t
 }
 
+// SetMetrics sets the metrics the reconciler records. Call it before the
+// first run.
+func (r *Reconciler) SetMetrics(m *Metrics) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.metrics = m
+}
+
+// SetNotifier sets the notifier of the events of the bindings. Call it
+// before the first run.
+func (r *Reconciler) SetNotifier(n *Notifier) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notifier = n
+}
+
+// observers returns the metrics and the notifier.
+func (r *Reconciler) observers() (*Metrics, *Notifier) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.metrics, r.notifier
+}
+
 // binding returns a registered binding.
 func (r *Reconciler) binding(name string) (config.GitOpsBinding, bool) {
 	r.mu.Lock()
@@ -113,7 +140,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		lock = &sync.Mutex{}
 		r.statusLocks[b.Name] = lock
 	}
-	store := r.store
+	store, metrics := r.store, r.metrics
 	r.mu.Unlock()
 
 	lock.Lock()
@@ -124,11 +151,16 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		return nil, err
 	}
 	if change == nil {
+		metrics.observe(b.Name, st)
 		return st, nil
 	}
 	change(st)
 	st.Updated = r.now()
-	return st, store.Save(ctx, b, st)
+	if err := store.Save(ctx, b, st); err != nil {
+		return st, err
+	}
+	metrics.observe(b.Name, st)
+	return st, nil
 }
 
 // Status returns the status of a binding.
@@ -301,9 +333,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		log("WARN", "The binding status was not read; the run goes on", err)
 		st = &BindingStatus{Binding: binding.Name}
 	}
+	metrics, notifier := r.observers()
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
 		if trigger != TriggerManual || st.Paused {
 			log("SKIPPED", why, nil)
+			metrics.ran(binding.Name, "skipped", 0)
 			return nil
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
@@ -350,17 +384,37 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		log("FAILED", "The run failed", err)
+		var degraded bool
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+			was := st.Phase
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
 			}
+			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
 		})
+		metrics.ran(binding.Name, "failed", time.Since(start))
+		note := Notification{Event: config.NotifyFailed, Binding: binding.Name, Commit: entry.CommitSHA, Operation: entry.Operation,
+			Summary: "the run failed", Error: clip(err.Error(), maxMessageBytes)}
+		notifier.Notify(note)
+		if degraded {
+			note.Event = config.NotifyDegraded
+			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", binding.MaxFailures())
+			notifier.Notify(note)
+		}
 		return err
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.Succeeded(res, r.now()) })
+	metrics.ran(binding.Name, res.Outcome, time.Since(start))
+	if res.Outcome == OutcomeApplied {
+		note := Notification{Event: config.NotifyApplied, Binding: binding.Name, Commit: res.Commit, Operation: res.Operation, Summary: res.String()}
+		if trigger == triggerHeal {
+			note.Event, note.Summary = config.NotifyHealed, "the drift is healed: "+res.String()
+		}
+		notifier.Notify(note)
+	}
 	return nil
 }
 
@@ -438,13 +492,16 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		// Watched also while paused or Degraded.
 		st.LastSeenCommit = head
 	})
+	metrics, _ := r.observers()
 	switch {
 	case err != nil:
+		metrics.polled(b.Name, "error")
 		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The poll failed", Error: err.Error()})
 		return
 	case serr != nil:
 		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The binding status was not read", Error: serr.Error()})
 	}
+	metrics.polled(b.Name, "ok")
 	if !run {
 		return
 	}

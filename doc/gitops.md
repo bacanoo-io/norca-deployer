@@ -324,3 +324,90 @@ and `SUCCESS` or `FAILED`.
 
 The logs are in memory (`log_buffer_size` entries, shared by the bindings) and are lost when the daemon stops, as
 are pending events; the binding status is in the cluster and stays. The daemon runs where you start it; it isn't installed into the cluster by `apply`.
+
+## Notifications
+
+The daemon posts an outgoing webhook when a binding is `applied`, a run `failed`, a binding turns `degraded` (it
+failed `max_failures` times and waits for a new commit or `gitops sync`), its releases `drifted` (when the drift
+changes, not at every check), or a drift is `healed`.
+
+```hcl
+rigger {
+  gitops {
+    enabled = true
+
+    notification "ops" {
+      url      = "!enc:..."              # a secret: the URL of a Slack webhook holds its token
+      format   = "slack"                 # json (default), slack or mattermost
+      events   = ["failed", "degraded", "drifted"]   # default: all
+      bindings = ["platform"]            # default: all
+    }
+  }
+}
+```
+
+- `json` posts the notification as an object: `event`, `binding`, `commit`, `operation`, `summary`, `error`,
+  `drifted` (the drifted releases and resources) and `time`. `slack` and `mattermost` post a text message.
+- `url` takes `!enc:` and `!file:` like the other secrets, and it is never logged: a delivery that failed is logged
+  with the name of the notification.
+- A delivery never holds a run up. A network error, a 5xx or a 429 is tried again twice; a 4xx is not. The
+  deliveries under way are waited for when the daemon stops.
+
+## Metrics
+
+`GET /metrics` of the daemon serves Prometheus metrics, behind the API token as the status is (a scraper sends
+`Authorization: Bearer <token>`).
+
+| Metric | Type | Labels |
+|---|---|---|
+| `norca_deployer_gitops_runs_total` | counter | `binding`, `result`: `applied`, `in-sync`, `planned`, `failed`, `skipped` |
+| `norca_deployer_gitops_run_duration_seconds` | histogram | `binding` |
+| `norca_deployer_gitops_last_applied_timestamp_seconds` | gauge | `binding` |
+| `norca_deployer_gitops_drifted_releases` | gauge | `binding` |
+| `norca_deployer_gitops_consecutive_failures` | gauge | `binding` |
+| `norca_deployer_gitops_degraded`, `norca_deployer_gitops_paused` | gauge (0 or 1) | `binding` |
+| `norca_deployer_gitops_polls_total` | counter | `binding`, `result`: `ok`, `error` |
+| `norca_deployer_gitops_webhook_deliveries_total` | counter | `provider`, `result`: `accepted`, `ignored`, `unauthorized`, `invalid` |
+| `norca_deployer_gitops_notifications_total` | counter | `notification`, `result`: `sent`, `failed` |
+
+The gauges come from the binding status whenever the daemon reads or writes it, so after a restart they appear with
+the first poll or drift check. The time since the last good apply is
+`time() - norca_deployer_gitops_last_applied_timestamp_seconds`; an alert on
+`norca_deployer_gitops_degraded == 1` catches a binding that stopped trying.
+
+## Pull requests: checks in CI
+
+A pull request is checked before it is merged, by the `rigger` program in the CI of the repository. The first checks
+need no cluster:
+
+```shell
+rigger fmt --check .                       # every .hcl file formatted
+rigger stack validate stacks/platform      # the stack evaluates, its lock file fits
+rigger module test modules/web             # the tests of the stack's own modules
+```
+
+A plan against the cluster needs a token that may read (the plan-only token of the binding is enough):
+
+```shell
+NORCA_ADDR=https://norca.example:4646 NORCA_TOKEN=$PLAN_TOKEN \
+  rigger stack plan stacks/platform --server --values values/prod.vars.hcl
+```
+
+`rigger stack plan` exits with 0 when nothing would change, 2 when something would, and 1 on an error; a CI step
+that should fail on an error only treats 2 as a success. For a tree, `norca-deployer tree plan --detailed-exitcode --out plan.json`
+does the same for every stack and keeps the plan for the apply (doc/tree.md).
+
+## Without a network: bundles
+
+A cluster that reaches no module source gets its modules from a bundle; the daemon needs a Git server it can reach
+and nothing else.
+
+1. Where the sources are reachable, after `rigger stack sync` has written the lock file:
+   `rigger bundle create stacks/platform -o platform.riggerbundle`.
+2. Carry the bundle across, and import it into the cluster: `rigger bundle import platform.riggerbundle --server`
+   (with `NORCA_ADDR` and a token that may write). Each module is checked against the digest the bundle names.
+3. Push the stack, with its lock file, to the Git server the daemon watches. The servers fetch the modules of the
+   lock file from the imported bundle as from a synced registry; `sync_registries` stays empty.
+
+A new version of a module needs a new bundle, imported before the commit that names it is pushed: a run whose
+module is in no bundle fails at the plan, and is tried again on the next commit.

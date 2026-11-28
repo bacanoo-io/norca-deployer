@@ -35,6 +35,8 @@ type BindingStatus struct {
 
 	LastSeenCommit    string `json:"lastSeenCommit,omitempty"`
 	LastAppliedCommit string `json:"lastAppliedCommit,omitempty"`
+	// LastApplied is when a commit was last applied.
+	LastApplied time.Time `json:"lastApplied,omitzero"`
 	// PreviousAppliedCommit is the commit applied before the last one:
 	// where gitops rollback goes back to.
 	PreviousAppliedCommit string `json:"previousAppliedCommit,omitempty"`
@@ -183,7 +185,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		if st.LastAppliedCommit != "" && st.LastAppliedCommit != res.Commit {
 			st.PreviousAppliedCommit = st.LastAppliedCommit
 		}
-		st.LastAppliedCommit = res.Commit
+		st.LastAppliedCommit, st.LastApplied = res.Commit, now
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
 			st.Outputs = res.Outputs

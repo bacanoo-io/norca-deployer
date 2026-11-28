@@ -240,3 +240,17 @@ func matchAny(patterns []string, name string) bool {
 	}
 	return false
 }
+
+// claimedProvider is the provider whose signature header a request has,
+// before it is verified: only for counting deliveries.
+func claimedProvider(r *http.Request) string {
+	for _, h := range []struct{ header, provider string }{
+		{"X-Forgejo-Signature", "forgejo"}, {"X-Gitea-Signature", "gitea"},
+		{"X-Hub-Signature-256", "github"}, {"X-Gitlab-Token", "gitlab"},
+	} {
+		if r.Header.Get(h.header) != "" {
+			return h.provider
+		}
+	}
+	return ""
+}

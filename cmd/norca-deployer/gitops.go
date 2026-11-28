@@ -361,6 +361,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 			return err
 		}
 	}
+	notifications, err := plan.ResolvedGitOpsNotifications(secretResolver())
+	if err != nil {
+		return err
+	}
 	client, err := f.cluster.client()
 	if err != nil {
 		return err
@@ -371,21 +375,23 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	}
 
 	d := gitops.NewDaemon(gitops.DaemonConfig{
-		ListenAddr:  f.addr,
-		Bindings:    bindings,
-		Logger:      gitops.NewRingLogger(plan.GitOpsLogBufferSize()),
-		Client:      client,
-		Debounce:    plan.GitOpsDebounce(),
-		APIToken:    os.Getenv(f.apiTokenEnv),
-		TLSCertFile: f.tlsCert,
-		TLSKeyFile:  f.tlsKey,
-		Store:       &gitops.VariableStore{Client: client},
-		NoPoll:      f.noPoll,
-		Tree:        applier,
+		ListenAddr:    f.addr,
+		Bindings:      bindings,
+		Logger:        gitops.NewRingLogger(plan.GitOpsLogBufferSize()),
+		Client:        client,
+		Debounce:      plan.GitOpsDebounce(),
+		APIToken:      os.Getenv(f.apiTokenEnv),
+		TLSCertFile:   f.tlsCert,
+		TLSKeyFile:    f.tlsKey,
+		Store:         &gitops.VariableStore{Client: client},
+		NoPoll:        f.noPoll,
+		Tree:          applier,
+		Notifications: notifications,
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
-	fmt.Fprintf(out, "Endpoints:  POST /v1/gitops/webhook, GET /v1/gitops/logs, GET /v1/gitops/status, POST /v1/gitops/sync/<binding>\n")
+	fmt.Fprintf(out, "Endpoints:  POST /v1/gitops/webhook, GET /v1/gitops/logs, GET /v1/gitops/status, POST /v1/gitops/sync/<binding>, GET /metrics\n")
+	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
 	fmt.Fprintf(out, "Bindings registered: %d\n", len(bindings))
 	for _, b := range bindings {
 		poll := "off"

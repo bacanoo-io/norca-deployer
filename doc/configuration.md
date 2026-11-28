@@ -348,6 +348,11 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `enabled` | `false` | Run the bindings |
 | `debounce_duration` | `5s` | Pushes within it become one run of the daemon |
 | `log_buffer_size` | `200` | Entries of the log of the daemon |
+| `notifications[]` (`notification "name"` in HCL) | | Outgoing webhooks of the daemon, see [Notifications](gitops.md#notifications) |
+| `notifications[].url` | | Where the notification is posted; a secret (`!enc:`, `!file:`), an http or https URL |
+| `notifications[].format` | `json` | `json`, `slack` or `mattermost` |
+| `notifications[].events` | all | Of `applied`, `failed`, `degraded`, `drifted`, `healed` |
+| `notifications[].bindings` | all | The bindings whose events are sent |
 | `bindings[].name` | | Name of the binding; each name once |
 | `bindings[].namespace` | `default` | Namespace the stack is sent to: the one of its `rigger` block |
 | `bindings[].region` | the region of the server asked | Region the stack is sent to: the one of its `rigger` block |

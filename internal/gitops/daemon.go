@@ -42,6 +42,8 @@ type DaemonConfig struct {
 	NoPoll bool
 	// Tree runs the tree bindings.
 	Tree TreeApplier
+	// Notifications are the outgoing webhooks, their URLs resolved.
+	Notifications []config.GitOpsNotification
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -50,6 +52,8 @@ type Daemon struct {
 	server      *http.Server
 	reconciler  *Reconciler
 	logger      *RingLogger
+	metrics     *Metrics
+	notifier    *Notifier
 	bindings    []config.GitOpsBinding
 	apiToken    string
 	tlsCertFile string
@@ -69,6 +73,10 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	if cfg.Tree != nil {
 		reconciler.SetTreeApplier(cfg.Tree)
 	}
+	metrics := NewMetrics()
+	notifier := NewNotifier(cfg.Notifications, cfg.Logger, metrics)
+	reconciler.SetMetrics(metrics)
+	reconciler.SetNotifier(notifier)
 	for _, b := range cfg.Bindings {
 		reconciler.RegisterBinding(b)
 	}
@@ -77,6 +85,8 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		poll:        !cfg.NoPoll,
 		reconciler:  reconciler,
 		logger:      cfg.Logger,
+		metrics:     metrics,
+		notifier:    notifier,
 		bindings:    cfg.Bindings,
 		apiToken:    cfg.APIToken,
 		tlsCertFile: cfg.TLSCertFile,
@@ -89,6 +99,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	mux.HandleFunc("/v1/gitops/logs", d.protected(d.handleLogs))
 	mux.HandleFunc("/v1/gitops/status", d.protected(d.handleStatus))
 	mux.HandleFunc("/v1/gitops/sync/", d.protected(d.handleSync))
+	mux.HandleFunc("/metrics", d.protected(metrics.ServeHTTP))
 
 	addr := cfg.ListenAddr
 	if addr == "" {
@@ -120,6 +131,7 @@ func (d *Daemon) Start() error {
 func (d *Daemon) Shutdown(ctx context.Context) error {
 	err := d.server.Shutdown(ctx)
 	d.reconciler.Close()
+	d.notifier.Wait(ctx)
 	return err
 }
 
@@ -203,6 +215,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			Details: fmt.Sprintf("Webhook verification failed from %s: %v", r.RemoteAddr, lastErr),
 			Error:   lastErr.Error(),
 		})
+		d.metrics.webhook(claimedProvider(r), "unauthorized")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -210,6 +223,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// 2. Parse event
 	event, err := ParseWebhookPayload(provider, WebhookEventType(provider, r), payload)
 	if err != nil {
+		d.metrics.webhook(provider, "invalid")
 		http.Error(w, "Bad request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -228,6 +242,11 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if matched > 0 {
+		d.metrics.webhook(provider, "accepted")
+	} else {
+		d.metrics.webhook(provider, "ignored")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"accepted","matched_bindings":%d,"provider":%q}`, matched, provider)))
 }

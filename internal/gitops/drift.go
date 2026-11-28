@@ -201,6 +201,14 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 	}
 
 	logEntry("DRIFT", "Drifted: "+now, nil)
+	if _, notifier := r.observers(); notifier != nil {
+		var commit string
+		if st != nil {
+			commit = st.LastGoodCommit
+		}
+		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: commit,
+			Summary: fmt.Sprintf("releases drifted: %d", len(drifted)), Drifted: drifted})
+	}
 
 	heal, err := r.healAllowed(&b, drifted)
 	switch {

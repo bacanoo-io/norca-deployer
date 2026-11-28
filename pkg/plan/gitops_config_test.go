@@ -611,6 +611,63 @@ func TestPlanTreeLine(t *testing.T) {
 	}
 }
 
+// Notifications in HCL and YAML, and what the plan refuses of them; the
+// URL is resolved as a secret.
+func TestGitOpsNotifications(t *testing.T) {
+	hclPlan := `
+gitops {
+  enabled = true
+  binding "shop" {
+    forgejo { url = "u" }
+    policy { mode = "plan-only" }
+  }
+  notification "ops" {
+    url      = "https://hooks.example/T0/secret"
+    format   = "slack"
+    events   = ["failed", "drifted"]
+    bindings = ["shop"]
+  }
+}
+`
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", hclPlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := plan.GitOps.AllNotifications()
+	if len(ns) != 1 || ns[0].Name != "ops" || ns[0].Format != NotificationFormatSlack || !ns[0].Wants(NotifyFailed, "shop") ||
+		ns[0].Wants(NotifyApplied, "shop") || ns[0].Wants(NotifyFailed, "other") {
+		t.Fatalf("notifications %+v", ns)
+	}
+
+	base := "gitops:\n  enabled: true\n  bindings:\n    - name: shop\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n  notifications:\n    - name: ops\n"
+	plan, err = LoadFromFile(writePlan(t, "p.yaml", base+"      url: \"!enc:abc\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := plan.ResolvedGitOpsNotifications(func(v string) (string, error) {
+		return strings.Replace(v, "!enc:abc", "https://hooks.example/x", 1), nil
+	})
+	if err != nil || resolved[0].URL != "https://hooks.example/x" || plan.GitOps.Notifications[0].URL != "!enc:abc" {
+		t.Fatalf("resolved %+v, %v", resolved, err)
+	}
+
+	for name, tc := range map[string]struct{ plan, want string }{
+		"no url":      {base, "url is required"},
+		"not http":    {base + "      url: ftp://x\n", "an http or https URL with a host"},
+		"format":      {base + "      url: https://x\n      format: teams\n", `format "teams" is not json, slack or mattermost`},
+		"event":       {base + "      url: https://x\n      events: [started]\n", `event "started" is not one of`},
+		"binding":     {base + "      url: https://x\n      bindings: [nope]\n", `binding "nope" is not in the plan`},
+		"unknown key": {base + "      url: https://x\n      channel: ops\n", `unknown key "channel"`},
+		"name twice":  {base + "      url: https://x\n    - name: ops\n      url: https://y\n", "the name is given twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // values_files, sync_registries and cancel_on_shutdown of a binding.
 func TestGitOpsBindingAdditions(t *testing.T) {
 	base := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n"

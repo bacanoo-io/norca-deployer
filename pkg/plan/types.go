@@ -656,6 +656,10 @@ type GitOpsConfig struct {
 	DebounceDuration string          `yaml:"debounce_duration,omitempty" json:"debounce_duration,omitempty"`
 	Bindings         []GitOpsBinding `yaml:"bindings,omitempty" json:"bindings,omitempty"`
 	Binding          []GitOpsBinding `yaml:"binding,omitempty" json:"binding,omitempty"`
+	// Notifications (notification blocks in HCL) are the outgoing webhooks
+	// of the daemon.
+	Notifications []GitOpsNotification `yaml:"notifications,omitempty" json:"notifications,omitempty"`
+	Notification  []GitOpsNotification `yaml:"notification,omitempty" json:"notification,omitempty"`
 }
 
 // AllBindings returns the GitOps bindings regardless of syntax; none when
