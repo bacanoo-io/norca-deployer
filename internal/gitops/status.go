@@ -148,6 +148,13 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	case OutcomePlanned:
 		st.Phase = PhaseOutOfSync
 	}
+
+	// A tree with stacks left for a person is not in sync.
+	for _, s := range res.Stacks {
+		if s.Outcome == OutcomeHeld || s.Outcome == OutcomePlanned {
+			st.Phase = PhaseOutOfSync
+		}
+	}
 }
 
 // Failed records a run that failed for commit ("" when the fetch did not

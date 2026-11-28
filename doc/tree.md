@@ -317,6 +317,7 @@ rigger {
         mode          = "apply"
         poll_interval = "60s"
         prune         = false
+        auto_apply    = ["job", "data", "custom-object"] # the kinds a run applies by itself
       }
     }
   }
@@ -327,7 +328,16 @@ rigger {
 - `gitops daemon --tree-config FILE` (and `gitops run --tree-config FILE`) reads a startup configuration of the
   tree commands: its `values` block is what the value forms of the tree may read, its `limits` what a run may do
   (`kinds`, `prune`, `max_changes`, `on_failure`, `rollback_scope`, `test`). Without it a tree may hold plain and
-  generated values only. The token is the daemon's for every stack.
+  generated values only.
+- **Tokens per stack.** With a `region` block of the binding's region in the tree configuration, each stack is
+  planned and applied with its `scoped_token` (the plans with a `for = ["plan"]` one), else with the token of
+  the region block, else with the daemon's. A token that is named and gives nothing (an empty variable, a file
+  that can't be read) blocks the run: a stack is never applied with another token. An encrypted token is not
+  read by a tree binding: use `token_env` or `token_file`.
+- **`auto_apply`** (kind identifiers and groups) decides per stack, as a release is applied whole: a stack whose
+  plan changes only those kinds is applied; a stack whose plan changes another kind is planned and **held** for
+  a `tree apply` by a person, and every stack after it is held too, as it may rely on it. Unset applies every
+  stack; `[]` holds them all. The binding status names the held stacks and why; the binding is `OutOfSync` then.
 - Stage A holds for the whole tree: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.
@@ -342,6 +352,6 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 
 ## Not yet
 
-`auto_apply` and `heal` per kind and scoped tokens in a tree binding, `tree import` and adoption, `tree watch`,
+`heal` per kind in a tree binding, `tree import` and adoption, `tree watch`,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

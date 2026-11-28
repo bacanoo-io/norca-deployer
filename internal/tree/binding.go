@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing/fstest"
 
@@ -103,8 +104,18 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		return nil, fmt.Errorf("%w: the servers of the region %s run %s: an upgrade runs, the tree is applied after it", gitops.ErrRetryLater, region, rep.ServerList())
 	}
 
+	auto, err := autoApply(b)
+	if err != nil {
+		return nil, err
+	}
+
+	clientFor, err := scopedClients(cfg, region, client)
+	if err != nil {
+		return nil, err
+	}
+
 	runner := &Runner{
-		Client: client, Report: report, Tree: t.Manifest.Tree.Name,
+		Client: client, ClientFor: clientFor, Report: report, Tree: t.Manifest.Tree.Name,
 		Guards: Guards{Prune: b.Prune(), Kinds: kinds}, Commit: fetched.CommitSHA, Origin: origin,
 		TestAfterApply: cfg.Limits.Test == TestAfterApply,
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
@@ -168,7 +179,51 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		return res, nil
 	}
 
-	applied, err := runner.Apply(ctx, pending)
+	// The policy per stack: a stack whose plan changes a kind outside
+	// auto_apply is held for a person, and so is every stack after it.
+	var apply []*Stack
+
+	held := ""
+
+	for _, p := range plans {
+		if !HasChanges(p) {
+			continue
+		}
+
+		reason := ""
+
+		switch {
+		case held != "":
+			reason = "the stack " + held + " before it is held"
+		default:
+			if kind := outside(p, auto); kind != "" {
+				reason = "its plan changes the kind " + kind + ", which policy.auto_apply does not name"
+				held = p.Stack.Name
+			}
+		}
+
+		if reason == "" {
+			apply = append(apply, p.Stack)
+
+			continue
+		}
+
+		for i := range res.Stacks {
+			if res.Stacks[i].Stack == p.Stack.Name {
+				res.Stacks[i].Outcome, res.Stacks[i].Reason = gitops.OutcomeHeld, reason
+			}
+		}
+
+		say(gitops.PhasePlan, "stack %s is held for tree apply: %s", p.Stack.Name, reason)
+	}
+
+	if len(apply) == 0 {
+		res.Outcome = gitops.OutcomePlanned
+
+		return res, nil
+	}
+
+	applied, err := runner.Apply(ctx, apply)
 
 	for _, ar := range applied {
 		for i := range res.Stacks {
@@ -220,4 +275,118 @@ func planLine(p *Planned) string {
 	}
 
 	return line
+}
+
+// autoApply is the set of kinds the policy of a binding applies by
+// itself: nil (every kind) when the policy names none, empty for [].
+func autoApply(b *config.GitOpsBinding) (map[string]bool, error) {
+	if b.Policy == nil || b.Policy.AutoApply == nil {
+		return nil, nil
+	}
+
+	if len(b.Policy.AutoApply) == 0 {
+		return map[string]bool{}, nil
+	}
+
+	set, err := KindSelector(b.Policy.AutoApply)
+	if err != nil {
+		return nil, fmt.Errorf("policy auto_apply: %w", err)
+	}
+
+	return set, nil
+}
+
+// outside is a kind the plan changes that auto is without; "" when every
+// kind it changes is in it, or auto is nil.
+func outside(p *Planned, auto map[string]bool) string {
+	if auto == nil {
+		return ""
+	}
+
+	for _, rp := range p.Plan.Releases {
+		for _, c := range rp.Changes {
+			if kind := resourceKind(c.Kind); !auto[kind] {
+				return kind
+			}
+		}
+	}
+
+	for _, sp := range p.Plan.Secrets {
+		if sp.Action != secretKeep && !auto[KindSecret] {
+			return KindSecret
+		}
+	}
+
+	if len(p.Plan.Generate) > 0 && !auto[KindSecret] {
+		return KindSecret
+	}
+
+	return ""
+}
+
+// scopedClients gives each stack the token of the tree configuration's
+// region block (design §5.3): its scoped token, else the region's token,
+// else the daemon's own. A token that is named and gives nothing blocks the
+// stack: it is never applied with another token.
+func scopedClients(cfg *Config, region string, base gitops.APIClient) (func(stack string, plan bool) (gitops.APIClient, error), error) {
+	if len(cfg.Regions) == 0 {
+		return nil, nil
+	}
+
+	reg, err := cfg.Region(region)
+	if err != nil {
+		return nil, err
+	}
+
+	hc, ok := base.(*gitops.HTTPClient)
+	if !ok {
+		return nil, nil
+	}
+
+	return func(stack string, plan bool) (gitops.APIClient, error) {
+		source, name := reg.TokenFor(stack, plan)
+		if source.IsZero() {
+			return base, nil
+		}
+
+		token, err := source.resolve(cfg)
+		if err != nil || token == "" {
+			what := "the token of the region " + reg.Name
+			if name != "" {
+				what = "the scoped token " + name
+			}
+
+			if err == nil {
+				err = errors.New("it is empty")
+			}
+
+			return nil, fmt.Errorf("%w: %s gives no token (%w): the stack is never applied with another token", ErrBlocked, what, err)
+		}
+
+		scoped := *hc
+		scoped.Token = token
+
+		return &scoped, nil
+	}, nil
+}
+
+// resolve reads a token: an environment variable, a file next to the
+// configuration, or a plain value. An encrypted value needs the master
+// key of the deployer, which a tree binding does not read.
+func (t TokenSource) resolve(cfg *Config) (string, error) {
+	switch {
+	case t.Env != "":
+		return os.Getenv(t.Env), nil
+	case t.File != "":
+		data, err := os.ReadFile(cfg.Path(t.File))
+		if err != nil {
+			return "", err
+		}
+
+		return strings.TrimSpace(string(data)), nil
+	case strings.HasPrefix(strings.TrimSpace(t.Value), "!enc:"):
+		return "", errors.New("an encrypted token is not read by a tree binding: use token_env or token_file")
+	}
+
+	return t.Value, nil
 }

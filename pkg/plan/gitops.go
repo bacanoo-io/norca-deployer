@@ -182,6 +182,10 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
+	if !b.IsTree() && b.Policy != nil && b.Policy.AutoApply != nil {
+		return fmt.Errorf("gitops binding %s: policy auto_apply is a key of a tree binding", b.Name)
+	}
+
 	if b.IsTree() && b.Namespace != "" {
 		return fmt.Errorf("gitops binding %s: a tree binding has no namespace: each stack of the tree has its own", b.Name)
 	}

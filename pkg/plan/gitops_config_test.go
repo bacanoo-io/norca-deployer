@@ -547,8 +547,9 @@ func TestGitOpsTreeBinding(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ file, plan, want string }{
-		"a namespace": {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "      namespace: apps\n      tree: {}\n", 1), "a tree binding has no namespace"},
-		"a key":       {"p.yaml", strings.Replace(yaml, "tree: {}", "tree:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		"a namespace":                   {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "      namespace: apps\n      tree: {}\n", 1), "a tree binding has no namespace"},
+		"a key":                         {"p.yaml", strings.Replace(yaml, "tree: {}", "tree:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		"auto_apply of a stack binding": {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "", 1) + "        auto_apply: [job]\n", "auto_apply is a key of a tree binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, tc.file, tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -723,6 +723,11 @@ type GitOpsPolicy struct {
 	// MaxFailures is how many failed runs in a row make the binding
 	// Degraded: it keeps watching and stops retrying (default 3).
 	MaxFailures *int `yaml:"max_failures,omitempty" json:"max_failures,omitempty"`
+	// AutoApply, of a tree binding, are the kinds (identifiers and groups
+	// of the tree) a stack's plan may change to be applied by the run;
+	// another stack is planned and left for a tree apply, and the stacks
+	// after it wait too. Unset applies every stack; [] none.
+	AutoApply []string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
 }
 
 // The defaults of a policy.

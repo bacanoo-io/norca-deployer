@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -161,5 +164,147 @@ func TestBindingApplier(t *testing.T) {
 
 	if _, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, broken, origin, c, report); err == nil || !strings.Contains(err.Error(), "the extension names no kind") {
 		t.Fatalf("invalid: %v", err)
+	}
+}
+
+// auto_apply decides per stack: a stack whose plan changes a kind outside
+// it is held, and so is every stack after it; [] holds them all.
+func TestBindingApplier_AutoApply(t *testing.T) {
+	t.Parallel()
+
+	origin := &gitops.Origin{Commit: strings.Repeat("a", 40)}
+	binding := func(auto []string) *config.GitOpsBinding {
+		return &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, AutoApply: auto}}
+	}
+	newCluster := func() *cluster {
+		return &cluster{members: oneServer, plans: map[string]string{
+			"default": planOf("tree-global", "default", "unchanged", ""),
+			"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("tree-ns-web", "web", "upgrade", `{"kind":"variable","name":"cfg","action":"update"}`),
+		}}
+	}
+	outcomes := func(res *gitops.Result) string {
+		var parts []string
+		for _, s := range res.Stacks {
+			parts = append(parts, s.Stack+"="+s.Outcome)
+		}
+
+		return strings.Join(parts, " ")
+	}
+
+	for _, tt := range []struct {
+		name    string
+		auto    []string
+		applies string
+		want    string
+		reason  string
+	}{
+		{name: "jobs", auto: []string{"job"}, applies: "apps",
+			want: "tree-global=in-sync tree-ns-apps=applied tree-ns-web=held", reason: "changes the kind variable"},
+		{name: "Variables only", auto: []string{"data"}, applies: "",
+			want: "tree-global=in-sync tree-ns-apps=held tree-ns-web=held", reason: "the stack tree-ns-apps before it is held"},
+		{name: "none", auto: []string{}, applies: "", want: "tree-global=in-sync tree-ns-apps=held tree-ns-web=held"},
+		{name: "unset", auto: nil, applies: "apps,web", want: "tree-global=in-sync tree-ns-apps=applied tree-ns-web=applied"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCluster()
+
+			res, err := (&BindingApplier{}).ApplyTree(context.Background(), binding(tt.auto), fetchedTree(), origin, c, func(gitops.Event) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := strings.Join(c.applies, ","); got != tt.applies {
+				t.Errorf("applies %q, want %q", got, tt.applies)
+			}
+
+			if got := outcomes(res); got != tt.want {
+				t.Errorf("outcomes %q, want %q", got, tt.want)
+			}
+
+			if tt.reason != "" && !strings.Contains(res.Stacks[2].Reason, tt.reason) {
+				t.Errorf("reason %q, want %q", res.Stacks[2].Reason, tt.reason)
+			}
+
+			// A run with held stacks leaves the binding out of sync.
+			st := &gitops.BindingStatus{}
+			st.Succeeded(res, time.Now())
+
+			if strings.Contains(tt.want, "held") && st.Phase != gitops.PhaseOutOfSync {
+				t.Errorf("phase %s", st.Phase)
+			}
+		})
+	}
+
+	if _, err := (&BindingApplier{}).ApplyTree(context.Background(), binding([]string{"jobs"}), fetchedTree(), origin, newCluster(), func(gitops.Event) {}); err == nil ||
+		!strings.Contains(err.Error(), `policy auto_apply: "jobs" is no kind`) {
+		t.Fatalf("a wrong kind: %v", err)
+	}
+}
+
+// The scoped tokens of the tree configuration's region: each stack is
+// planned and applied with its own; one that gives nothing blocks the run.
+func TestBindingApplier_ScopedTokens(t *testing.T) {
+	c := &cluster{members: oneServer, plans: map[string]string{
+		"default": planOf("tree-global", "default", "unchanged", ""),
+		"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+		"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+	}}
+
+	tokens := map[string]map[string]bool{}
+
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		mu.Lock()
+		ns := r.URL.Query().Get("namespace")
+		if strings.HasPrefix(r.URL.Path, "/v1/rigger/stack/") {
+			if tokens[ns] == nil {
+				tokens[ns] = map[string]bool{}
+			}
+			tokens[ns][r.Header.Get("X-Nomad-Token")] = true
+		}
+		mu.Unlock()
+
+		status, answer, _ := c.API(r.Context(), r.Method, r.URL.RequestURI(), body)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := gitops.NewHTTPClient(srv.URL, "daemon-token", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("T_APPS", "apps-token")
+
+	cfg := &Config{Regions: []RegionConfig{{Name: "global", ScopedTokens: []ScopedToken{
+		{Name: "apps", TokenEnv: "T_APPS", Stacks: []string{"tree-ns-apps"}},
+	}}}}
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+
+	if _, err := (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	if !tokens["apps"]["apps-token"] || tokens["apps"]["daemon-token"] || !tokens["default"]["daemon-token"] {
+		t.Errorf("tokens %v", tokens)
+	}
+	mu.Unlock()
+
+	// The scoped token gives nothing: blocked, nothing applied.
+	t.Setenv("T_APPS", "")
+
+	c.applies = nil
+
+	_, err = (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {})
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "the scoped token apps gives no token") || len(c.applies) != 0 {
+		t.Fatalf("an empty scoped token: %v, applies %v", err, c.applies)
 	}
 }

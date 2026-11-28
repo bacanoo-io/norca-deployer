@@ -122,7 +122,14 @@ type StackOutcome struct {
 	Stack     string `json:"stack"`
 	Outcome   string `json:"outcome"`
 	Operation string `json:"operation,omitempty"`
+	// Reason says why a stack with changes was not applied (OutcomeHeld).
+	Reason string `json:"reason,omitempty"`
 }
+
+// OutcomeHeld is a stack of a tree binding that the run planned and left
+// for a person: its plan changes a kind outside the policy's auto_apply,
+// or a stack before it was held.
+const OutcomeHeld = "held"
 
 // ReleaseOutcome is what an operation did to a release: its action
 // (install, upgrade, remove, ...) and the revision it made.
