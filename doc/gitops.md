@@ -340,6 +340,10 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
 - **What runs.** The pushed commit, or the tag.
+- **Proxies.** With `--tree-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
+  that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
+  ([Placement and proxies](tree.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can
+  reach the daemon: the bindings poll.
 - **Logs and status.** `GET /v1/gitops/logs`, `/v1/gitops/status` (with the binding status of each binding) and
   `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the
   token of `NORCA_GITOPS_API_TOKEN` (`--api-token-env`). Without one they answer on the loopback interface only.

@@ -139,6 +139,97 @@ limits {
   the plan does not decrypt in the tree. An encrypted `token` of the configuration is the operator's
   credential and is decrypted with the master key (`--secret-key`, `--secret-key-file`).
 
+## Placement and proxies
+
+Where the tool runs decides how it reaches the cluster (platform design §11b). The startup configuration says it
+once, and the tree commands, `gitops run` and `gitops daemon` (with `--tree-config`) follow it.
+
+| Placement | Where the tool runs | How it reaches the API |
+| --- | --- | --- |
+| `local` | on a machine with a Norca agent | the agent at `127.0.0.1`, no proxy |
+| `proxy` | a workstation, a CI runner, a management host | the region's `address`, directly or through a proxy |
+| `node` | on a client node of the cluster (an OS service, or a job) | the node's agent at `127.0.0.1`, which must be a client |
+
+`auto` (the default) is `node` inside a Norca task (`NORCA_ALLOC_ID`), `local` for a loopback address, `proxy`
+otherwise. `local` and `node` with a remote address, or with a proxy, are refused.
+
+```hcl
+placement {
+  type    = "proxy"   # auto | local | proxy | node
+  proxy   = "corp"    # a proxy block below; none: direct
+  inbound = "none"    # can a webhook reach the daemon? direct | none (polling only)
+}
+
+proxy "corp" {
+  type         = "http"                      # HTTP CONNECT
+  url          = "http://proxy.corp.example:3128"
+  username     = "svc-norca"
+  password     = "!enc:v1:aes-gcm:..."       # decrypted with the master key
+  no_proxy     = ["127.0.0.1", "*.internal", "10.0.0.0/8"]
+  ca_cert      = "certs/proxy-ca.pem"        # a TLS proxy, or one that inspects TLS
+  idle_timeout = "60s"                       # what the proxy cuts, if known
+}
+
+proxy "socks" {
+  type       = "socks5"
+  url        = "socks5://10.0.0.5:1080"
+  remote_dns = true                          # the proxy resolves the names (default)
+}
+
+proxy "bastion" {
+  type              = "ssh"
+  host              = "bastion.example.com"
+  ssh_user          = "deploy"
+  ssh_key_path      = "~/.ssh/norca_deployer"
+  host_key_checking = "strict"               # strict | tofu (with tofu_file) | off
+  known_hosts_file  = "known_hosts"
+}
+
+git {
+  proxy = "none"      # the Git servers of the GitOps bindings; often outside the cluster's proxy
+}
+
+region "eu-1" {
+  address = "https://10.0.0.11:4646"   # as the bastion's network sees it, for an ssh proxy
+  placement {
+    proxy           = "bastion"
+    tls_server_name = "server.eu-1.norca"  # an address by IP, a load balancer, a tunnel end
+  }
+}
+```
+
+- **TLS stays end to end** through every hop: the proxy sees only `host:port`. The certificate is checked against
+  `tls_server_name`, else the host of the address.
+- **The order:** `--proxy NAME` (or `none`), then the region's placement, then the process's. `--placement`
+  overrides the type for one run.
+- **The environment** (`HTTPS_PROXY`, `NO_PROXY`) is read only by a profile with `use_env = true`. A configuration
+  without `placement`, `proxy` and `git` blocks changes nothing: the flows connect directly or through the
+  variables of the environment, as before.
+- **A bastion** is one SSH session per region with a keepalive; each request is a `direct-tcpip` channel. The
+  bastion needs no SFTP. A session that broke is opened again at the next request.
+- **Not supported:** NTLM and Kerberos proxy authentication, and PAC scripts (Basic only; use an SSH bastion or a
+  reverse proxy). A reverse proxy or a load balancer in front of the API is no hop: give its address, and
+  `tls_server_name` when it terminates TLS.
+
+`tree connect test [--region R] [--wait D] [--format json]` probes each region through its placement, read-only:
+
+| Probe | Why |
+| --- | --- |
+| TLS name | a wrong `tls_server_name` is the most common failure behind a load balancer; the probe names the fix |
+| identity | the endpoint is of the region; for `node`, the local agent is a client |
+| blocking query | held past the proxy's `idle_timeout` (20s when not known): a proxy that cuts idle answers is found |
+| event stream | a buffering proxy swallows its heartbeats |
+
+The results go into `placement.json` in the cache directory of the user, by region, and `tree status` shows how
+the last probe reached the region; a changed placement makes the record stale. A probe that failed exits with 1.
+
+| | `local` | `proxy` | `node` |
+| --- | --- | --- | --- |
+| Source changes | webhook on loopback or a reverse proxy, or polling | polling, unless an inbound path exists | polling, or a webhook through the node |
+| Token | the file of the deployer's ACL bootstrap | `!enc:` in the startup configuration, a file, a variable | a local token file |
+| High availability | none | the operator form (later) | the operator form (later) |
+| Main risk | the host is the single point | proxy limits: timeouts, body size, ports | the tool dies with the cluster |
+
 ## How the tree is applied
 
 | Part of the tree | Becomes | Namespace of the stack | Releases |
@@ -267,9 +358,11 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
 | `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
 | `tree import [--kind K]` | writes the live objects of the region as the files of the tree (below) |
+| `tree connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
 is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
+`--placement` and `--proxy` choose how the region is reached for one run.
 
 **Exit codes**
 
