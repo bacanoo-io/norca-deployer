@@ -63,7 +63,8 @@ with ` + experimentalEnv + `=tree.`,
 		},
 	}
 
-	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd())
+	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
+		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd())
 	return cmd
 }
 
@@ -660,6 +661,7 @@ func newTreeApplyCmd() *cobra.Command {
 		f         treeFlags
 		yes       bool
 		yesReally bool
+		test      bool
 	)
 
 	cmd := &cobra.Command{
@@ -699,6 +701,7 @@ without --yes-really): exit code 3. The first stack that fails stops the run.`,
 				}
 			}
 
+			runner.TestAfterApply = test || s.cfg.Limits.Test == tree.TestAfterApply
 			_, err = runner.Apply(cmd.Context(), stacks)
 			return err
 		},
@@ -707,6 +710,7 @@ without --yes-really): exit code 3. The first stack that fails stops the run.`,
 	f.register(cmd, true)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
+	cmd.Flags().BoolVar(&test, "test", false, "Run the release tests after each stack's operation (as limits.test = \"after-apply\")")
 	return cmd
 }
 

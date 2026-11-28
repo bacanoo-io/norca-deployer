@@ -86,6 +86,8 @@ const (
 	OutcomePlanned = "planned"
 	// OutcomeApplied: an operation applied the stack.
 	OutcomeApplied = "applied"
+	// OutcomeDestroyed: an operation uninstalled the releases of the stack.
+	OutcomeDestroyed = "destroyed"
 )
 
 // Event is a step of a run, for the log of the caller. Stack, Commit and
@@ -104,6 +106,18 @@ type Result struct {
 	Stack     string
 	Commit    string
 	Operation string
+	// Releases are what the operation did to each release, as it ended.
+	Releases []ReleaseOutcome
+}
+
+// ReleaseOutcome is what an operation did to a release: its action
+// (install, upgrade, remove, ...) and the revision it made.
+type ReleaseOutcome struct {
+	Release  ReleaseRef
+	Action   string
+	Revision uint64
+	Skipped  bool
+	Failed   bool
 }
 
 // String says how the run ended, for a log.
@@ -643,7 +657,9 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		switch end.Status.Phase {
 		case opSucceeded:
 			s.report(PhaseApply, "operation %s succeeded", op.Name)
-			return s.result(OutcomeApplied), nil
+			res := s.result(OutcomeApplied)
+			res.Releases = releaseOutcomes(end)
+			return res, nil
 		case opInterrupted:
 			// The releases already done come back unchanged.
 			if applies >= maxApplies {
@@ -656,6 +672,67 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		default:
 			return nil, s.errorf("%s", ending(end))
 		}
+	}
+}
+
+// releaseOutcomes are the outcomes of an operation by release.
+func releaseOutcomes(op *operation) []ReleaseOutcome {
+	out := make([]ReleaseOutcome, 0, len(op.Status.Outcomes))
+	for _, o := range op.Status.Outcomes {
+		out = append(out, ReleaseOutcome{
+			Release: ReleaseRef{Namespace: o.Namespace, Name: o.Release}, Action: o.Action,
+			Revision: uint64(o.Revision), Skipped: o.Skipped, Failed: o.Failed,
+		})
+	}
+	return out
+}
+
+// Destroy has the servers uninstall every release the stack owns, and
+// follows the operation. Nothing is planned first: the operation is the
+// servers' StackDestroy. While another operation of the stack runs it
+// waits, as Sync does.
+func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
+	s, err := r.newSync(run)
+	if err != nil {
+		return nil, err
+	}
+
+	for {
+		var op operation
+		err := s.call(ctx, requestTimeout, http.MethodPut, "/v1/rigger/stack/destroy", s.query(), s.body, &op)
+		if isConflict(err) {
+			if err := s.waitForOther(ctx, PhaseApply, err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err != nil {
+			return nil, s.errorf("destroy: %w", err)
+		}
+		if op.Name == "" {
+			return nil, s.errorf("destroy: the servers answered without an operation")
+		}
+
+		s.operation = op.Name
+		s.report(PhaseApply, "operation %s destroys the stack: %d releases", op.Name, len(op.Status.Plan))
+
+		end, err := s.follow(ctx, op.Name)
+		if err != nil {
+			return nil, s.errorf("%w", err)
+		}
+		for _, o := range end.Status.Outcomes {
+			if line, ok := outcomeLine(o); ok {
+				s.report(PhaseApply, "%s", line)
+			}
+		}
+		if end.Status.Phase != opSucceeded {
+			return nil, s.errorf("%s", ending(end))
+		}
+
+		s.report(PhaseApply, "operation %s succeeded", op.Name)
+		res := s.result(OutcomeDestroyed)
+		res.Releases = releaseOutcomes(end)
+		return res, nil
 	}
 }
 

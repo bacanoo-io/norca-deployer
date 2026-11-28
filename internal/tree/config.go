@@ -87,7 +87,16 @@ type LimitsConfig struct {
 	Prune *bool `yaml:"prune"`
 	// MaxChanges bounds the changes of one run; 0 is the default (50).
 	MaxChanges int `yaml:"max_changes"`
+	// Test is "off" (default) or "after-apply": the release tests run after
+	// each stack's operation succeeded.
+	Test string `yaml:"test"`
 }
+
+// The values of limits.test.
+const (
+	TestOff        = "off"
+	TestAfterApply = "after-apply"
+)
 
 // LoadConfig reads the startup configuration: the file named, else the one
 // ConfigEnv names, else ./norca-tree.hcl when it exists. No file is an
@@ -178,6 +187,10 @@ func (c *Config) check() error {
 				}
 			}
 		}
+	}
+
+	if t := c.Limits.Test; t != "" && t != TestOff && t != TestAfterApply {
+		errs = append(errs, fmt.Errorf("limits.test %q: off or after-apply", t))
 	}
 
 	if c.Limits.MaxChanges < 0 {

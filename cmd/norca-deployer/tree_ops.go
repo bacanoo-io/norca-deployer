@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bacanoo-io/norca-deployer/internal/tree"
+)
+
+// newTreeTestCmd is tree test: the release tests of the tree's stacks.
+func newTreeTestCmd() *cobra.Command {
+	var f treeFlags
+
+	cmd := &cobra.Command{
+		Use:   "test",
+		Short: "Run the release tests of the tree's stacks",
+		Long: `Run the test hooks of every release the stacks of the tree own, and show the
+result of each. A release without test hooks passes. Exit code 1 when a test
+failed.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.format != "text" && f.format != "json" {
+				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
+			}
+
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			results, err := runner.Test(cmd.Context(), s.stacks)
+			if err != nil {
+				return err
+			}
+
+			failed := 0
+			for _, r := range results {
+				if !r.Succeeded {
+					failed++
+				}
+			}
+
+			out := cmd.OutOrStdout()
+			if f.format == "json" {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				if err := enc.Encode(struct {
+					Schema  string             `json:"schema"`
+					Results []*tree.TestResult `json:"results"`
+				}{testSchema, append([]*tree.TestResult{}, results...)}); err != nil {
+					return err
+				}
+			} else {
+				for _, r := range results {
+					state := "PASS"
+					if !r.Succeeded {
+						state = "FAIL"
+					}
+					fmt.Fprintf(out, "%s  release %s/%s revision %d\n", state, r.Release.Namespace, r.Release.Name, r.Revision)
+					for _, h := range r.Hooks {
+						line := fmt.Sprintf("      %s %s", h.Job, h.Status)
+						if h.Message != "" {
+							line += ": " + h.Message
+						}
+						fmt.Fprintln(out, line)
+					}
+				}
+				fmt.Fprintf(out, "%d releases tested, %d failed\n", len(results), failed)
+			}
+
+			if failed > 0 {
+				return silentError{fmt.Errorf("%d release tests failed", failed)}
+			}
+			return nil
+		},
+	}
+
+	f.register(cmd, true)
+	return cmd
+}
+
+// testSchema names the shape of the JSON of tree test.
+const testSchema = "norca.io/tree/test/v1"
+
+// newTreeCancelCmd is tree cancel: cancel the running operations of the
+// tree's stacks.
+func newTreeCancelCmd() *cobra.Command {
+	var f treeFlags
+
+	cmd := &cobra.Command{
+		Use:   "cancel",
+		Short: "Cancel the running operation of the tree's stacks",
+		Long: `Cancel the running operation of each stack of the tree (narrow with --stack or
+--namespace). The servers stop an operation before its next release; what it
+applied stays, a release in progress finishes or is restored as it would be.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			names, err := runner.Cancel(cmd.Context(), s.stacks)
+			out := cmd.OutOrStdout()
+			for _, n := range names {
+				fmt.Fprintf(out, "cancelled %s\n", n)
+			}
+			if err == nil && len(names) == 0 {
+				fmt.Fprintln(out, "no stack of the tree has a running operation")
+			}
+			return err
+		},
+	}
+
+	f.register(cmd, true)
+	return cmd
+}
+
+// newTreeDestroyCmd is tree destroy: uninstall every release of one stack.
+func newTreeDestroyCmd() *cobra.Command {
+	var (
+		f         treeFlags
+		yes       bool
+		namespace string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "destroy --stack S",
+		Short: "Uninstall every release of one stack",
+		Long: `Uninstall every release one stack owns, through the servers' stack destroy.
+It is never part of a plan, an apply or a watcher: name the stack with --stack.
+A stack whose directory is gone can be destroyed too: a generated stack
+tree-ns-<ns> by its name, a written one with --stack-namespace. Without --yes it
+shows the releases and asks.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			names := append(append([]string{}, f.onlyStacks...), namespaceStacks(f.onlyNamespaces)...)
+			if len(names) != 1 {
+				return usageError{errors.New("tree destroy takes exactly one stack: --stack S")}
+			}
+			f.onlyStacks, f.onlyNamespaces = nil, nil
+
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			stack, err := destroyTarget(s, names[0], namespace)
+			if err != nil {
+				return err
+			}
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			states, err := runner.Status(cmd.Context(), []*tree.Stack{stack})
+			if err != nil {
+				return err
+			}
+			if len(states[0].Status.Releases) == 0 {
+				fmt.Fprintf(out, "the stack %s owns no release\n", stack.Name)
+				return nil
+			}
+
+			fmt.Fprintf(out, "The stack %s (namespace %s) owns these releases, which are uninstalled with their resources:\n", stack.Name, stack.Namespace)
+			for _, rs := range states[0].Status.Releases {
+				fmt.Fprintf(out, "  - release %s/%s (revision %d)\n", rs.Revision.Release.Namespace, rs.Revision.Release.Name, rs.Revision.Number)
+			}
+			if !yes && !confirmWith(cmd, "Destroy the stack "+stack.Name+"?") {
+				return errors.New("not destroyed")
+			}
+
+			_, err = runner.Destroy(cmd.Context(), stack)
+			return err
+		},
+	}
+
+	f.register(cmd, true)
+	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
+	cmd.Flags().StringVar(&namespace, "stack-namespace", "", "The namespace of a written stack whose directory is gone")
+	return cmd
+}
+
+// namespaceStacks are the generated stacks of namespace directories.
+func namespaceStacks(namespaces []string) []string {
+	out := make([]string, 0, len(namespaces))
+	for _, ns := range namespaces {
+		out = append(out, tree.NamespaceStack(ns))
+	}
+	return out
+}
+
+// destroyTarget is the stack tree destroy names: the one of the tree, else
+// an empty stack of a generated name or of --stack-namespace.
+func destroyTarget(s *treeSetup, name, namespace string) (*tree.Stack, error) {
+	for _, st := range s.stacks {
+		if st.Name == name {
+			return st, nil
+		}
+	}
+
+	if namespace == "" {
+		namespace, _ = strings.CutPrefix(name, tree.NamespaceStack(""))
+		if namespace == name {
+			namespace = ""
+		}
+	}
+	if namespace == "" {
+		return nil, usageError{fmt.Errorf("%s is no stack of the tree: give --stack-namespace for a written stack whose directory is gone", name)}
+	}
+
+	orphans := tree.OrphanStacks([]tree.Orphan{{Namespace: namespace, Owner: namespace + "/" + name}}, s.region.Name)
+	return orphans[0], nil
+}
+
+// confirmWith asks a question on the terminal of a command.
+func confirmWith(cmd *cobra.Command, question string) bool {
+	fmt.Fprint(cmd.ErrOrStderr(), question+" ")
+	return confirm(cmd.InOrStdin(), &discard{})
+}
+
+// discard swallows the question confirm writes itself.
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }

@@ -196,6 +196,10 @@ type Runner struct {
 	// Tree names the tree in the errors.
 	Tree   string
 	Guards Guards
+	// Test runs the tests of the releases each stack's operation installed
+	// or upgraded, after it succeeded; a failed test stops the run
+	// (limits.test = "after-apply", --test).
+	TestAfterApply bool
 }
 
 // stacks is the stack client of a stack.
@@ -336,6 +340,12 @@ func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, 
 		res, err := runner.Sync(ctx, r.run(ctx, runner.Client, s, false))
 		if err != nil {
 			return out, redact(err, s)
+		}
+
+		if r.TestAfterApply && res.Outcome == gitops.OutcomeApplied {
+			if err := r.testOutcomes(ctx, runner.Client, s, res); err != nil {
+				return append(out, res), err
+			}
 		}
 
 		out = append(out, res)

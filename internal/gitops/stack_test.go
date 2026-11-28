@@ -939,3 +939,30 @@ func TestStackSync_Errorf(t *testing.T) {
 		})
 	}
 }
+
+// An apply that succeeds carries what it did to each release; a destroy
+// starts the servers' StackDestroy without a plan and follows it.
+func TestRunner_OutcomesAndDestroy(t *testing.T) {
+	f := &fakeNorca{}
+	res, _, err := syncStack(t.Context(), f, stackRun())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Releases) != 2 || res.Releases[0].Release.Name != "cache" || res.Releases[0].Action != "install" || res.Releases[0].Revision != 1 ||
+		res.Releases[1].Revision != 4 {
+		t.Fatalf("releases %+v", res.Releases)
+	}
+
+	f = &fakeNorca{}
+	r := &Runner{Client: f}
+	res, err = r.Destroy(t.Context(), stackRun())
+	if err != nil || res.Outcome != OutcomeDestroyed || f.count("PUT /v1/rigger/stack/destroy") != 1 || f.count("PUT /v1/rigger/stack/plan") != 0 {
+		t.Fatalf("destroy = %+v, %v, calls %v", res, err, f.called())
+	}
+
+	f = &fakeNorca{ends: []string{"Failed"}, opError: "release cache: namespace in use"}
+	r = &Runner{Client: f}
+	if _, err := r.Destroy(t.Context(), stackRun()); err == nil || !strings.Contains(err.Error(), "namespace in use") {
+		t.Fatalf("a failed destroy: %v", err)
+	}
+}

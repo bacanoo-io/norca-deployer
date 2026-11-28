@@ -142,7 +142,7 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		if a = next(&f.plans); a == (fakeAnswer{}) {
 			a = planOf("", fakeRelease{name: "cache", action: "install"})
 		}
-	case method == http.MethodPut && u.Path == "/v1/rigger/stack/apply":
+	case method == http.MethodPut && (u.Path == "/v1/rigger/stack/apply" || u.Path == "/v1/rigger/stack/destroy"):
 		f.record(path, body)
 		if a = next(&f.applies); a == (fakeAnswer{}) {
 			a = f.start()
