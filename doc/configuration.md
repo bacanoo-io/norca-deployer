@@ -357,6 +357,9 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].namespace` | `default` | Namespace the stack is sent to: the one of its `rigger` block |
 | `bindings[].region` | the region of the server asked | Region the stack is sent to: the one of its `rigger` block |
 | `bindings[].values` | | Values of the variables of the stack; they win over `values_files` |
+| `bindings[].source` | | A published stack instead of a repository: `<namespace>/<name>` in the global registry, `<name>` in another; see [A published stack](gitops.md#a-published-stack) |
+| `bindings[].version` | newest | Version constraint of the published stack |
+| `bindings[].registry` | `global` | Registry of the published stack |
 | `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; not of a tree binding |
 | `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run |
 | `bindings[].forgejo`, `gitea`, `github`, `gitlab` | | The repository, exactly one: `url`, `branch` or `ref`, `subpath` (the directory with the `stack.hcl`), `auth_secret`, `ssh_private_key`, `known_hosts`, `ca_cert_pem`, `insecure_skip_verify`; `api_url` (`github`), `project_path` (`gitlab`) |

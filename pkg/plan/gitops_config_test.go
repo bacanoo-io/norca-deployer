@@ -348,7 +348,7 @@ func TestGitOpsUnknownKeysAreRefused(t *testing.T) {
 		"yaml: release_name":        {"p.yaml", yamlPlan("      release_name: r\n", ""), "release_name"},
 		"yaml: atomic":              {"p.yaml", yamlPlan("      atomic: true\n", ""), "atomic"},
 		"yaml: max_history":         {"p.yaml", yamlPlan("      max_history: 5\n", ""), "max_history"},
-		"yaml: a published stack":   {"p.yaml", yamlPlan("      source: acme/data\n", ""), "source"},
+		"yaml: a chart":             {"p.yaml", yamlPlan("      chart: acme/data\n", ""), "chart"},
 		"yaml: not enabled":         {"p.yaml", strings.Replace(yamlPlan("      release_name: r\n", ""), "enabled: true", "enabled: false", 1), "release_name"},
 		"hcl: a key of the policy":  {"p.hcl", hclPlan("", "      window = \"Mon-Fri\"\n"), "window"},
 		"hcl: release_name":         {"p.hcl", hclPlan("    release_name = \"r\"\n", ""), "release_name"},
@@ -659,6 +659,45 @@ gitops {
 		"binding":     {base + "      url: https://x\n      bindings: [nope]\n", `binding "nope" is not in the plan`},
 		"unknown key": {base + "      url: https://x\n      channel: ops\n", `unknown key "channel"`},
 		"name twice":  {base + "      url: https://x\n    - name: ops\n      url: https://y\n", "the name is given twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A binding of a published stack: source, version and registry, without a
+// repository, a webhook, verify or values files; mode apply needs no verify.
+func TestGitOpsSourceBinding(t *testing.T) {
+	base := "gitops:\n  enabled: true\n  bindings:\n    - name: data\n      namespace: data\n"
+	plan, err := LoadFromFile(writePlan(t, "p.yaml", base+"      source: acme/data-platform\n      version: \"~> 1.2\"\n      policy:\n        mode: apply\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := plan.AllGitOpsBindings()[0]
+	if !b.IsSource() || b.Version != "~> 1.2" || b.RegistryName() != DefaultGitOpsRegistry || b.PlanOnly() {
+		t.Fatalf("binding %+v", b)
+	}
+
+	hclPlan := "gitops {\n  enabled = true\n  binding \"data\" {\n    source   = \"data-platform\"\n    registry = \"acme\"\n  }\n}\n"
+	plan, err = LoadFromFile(writePlan(t, "p.hcl", hclPlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := plan.AllGitOpsBindings()[0]; b.RegistryName() != "acme" || b.Source != "data-platform" {
+		t.Fatalf("hcl binding %+v", b)
+	}
+
+	for name, tc := range map[string]struct{ plan, want string }{
+		"a repository":  {base + "      source: acme/data\n      forgejo:\n        url: u\n", "has no repository"},
+		"a webhook":     {base + "      source: acme/data\n      webhook:\n        secret_key: s\n", "has no webhook"},
+		"verify":        {base + "      source: acme/data\n      verify:\n        public_keys: [k]\n", "has no verify block"},
+		"values files":  {base + "      source: acme/data\n      values_files: [v.vars.hcl]\n", "takes values, not values_files"},
+		"a tree":        {base + "      source: acme/data\n      tree: {}\n", "a tree binding has a repository"},
+		"a bad name":    {base + "      source: \"https://x/y\"\n", "is not <namespace>/<name> or <name>"},
+		"version alone": {base + "      version: \"1.0\"\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n", "version and registry are keys of a binding of a published stack"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {

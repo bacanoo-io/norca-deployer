@@ -177,6 +177,15 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 			blocks++
 		}
 	}
+	if b.IsSource() {
+		if err := validateSourceBinding(b, blocks); err != nil {
+			return err
+		}
+		return validatePolicy(b)
+	}
+	if b.Version != "" || b.Registry != "" {
+		return fmt.Errorf("gitops binding %s: version and registry are keys of a binding of a published stack, which has a source", b.Name)
+	}
 	if blocks != 1 {
 		return fmt.Errorf("gitops binding %s: needs exactly one of forgejo, gitea, github and gitlab", b.Name)
 	}
@@ -207,6 +216,43 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
+	return validatePolicy(b)
+}
+
+// sourceNameRe is the name of a published stack: <namespace>/<name> or
+// <name>, as the registries name them.
+var sourceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)?$`)
+
+// validateSourceBinding checks a binding of a published stack: the servers
+// fetch it and check its signatures, so it has no repository, no webhook,
+// no verify block, no values files and no tree.
+func validateSourceBinding(b *GitOpsBinding, blocks int) error {
+	switch {
+	case !sourceNameRe.MatchString(b.Source):
+		return fmt.Errorf("gitops binding %s: source %q is not <namespace>/<name> or <name> of a registry", b.Name, b.Source)
+	case blocks > 0 || b.Provider != "":
+		return fmt.Errorf("gitops binding %s: a binding of a published stack (source) has no repository: the servers fetch the stack from the registry", b.Name)
+	case b.Webhook != nil:
+		return fmt.Errorf("gitops binding %s: a binding of a published stack has no webhook: its poll looks for new versions", b.Name)
+	case b.Verify.Active():
+		return fmt.Errorf("gitops binding %s: a binding of a published stack has no verify block: the servers check the signatures of the stack (trusted keys of the registry)", b.Name)
+	case len(b.ValuesFiles) > 0:
+		return fmt.Errorf("gitops binding %s: a binding of a published stack takes values, not values_files", b.Name)
+	case b.IsTree():
+		return fmt.Errorf("gitops binding %s: a tree binding has a repository, not a source", b.Name)
+	case strings.ContainsAny(b.Version, "\n\r"):
+		return fmt.Errorf("gitops binding %s: version %q is not a constraint", b.Name, b.Version)
+	}
+	switch b.Mode() {
+	case GitOpsModePlanOnly, GitOpsModeApply:
+	default:
+		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
+	}
+	return nil
+}
+
+// validatePolicy checks the policy of a binding.
+func validatePolicy(b *GitOpsBinding) error {
 	if p := b.Policy; p != nil {
 		switch {
 		case !b.IsTree() && p.AutoApply != nil:

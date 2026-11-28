@@ -403,7 +403,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 			return err
 		}
 		fmt.Printf("    Running the GitOps binding %s (%s, %s, mode %s)...\n",
-			b.Name, b.EffectiveProvider(), gitops.SanitizeURL(b.EffectiveRepo().URL), b.Mode())
+			b.Name, b.EffectiveProvider(), gitops.BindingSource(b), b.Mode())
 		// The errors of a run name the binding, the stack, the commit and
 		// the operation.
 		res, err := runner.Run(r.abortCtx(), b, gitops.FetchOptionsFor(b), values)

@@ -233,6 +233,10 @@ type StackRun struct {
 	Region    string
 	// Files are the files of the stack directory, by their paths below it.
 	Files map[string][]byte
+	// Source and Version name a published stack instead of files: the
+	// address the servers fetch it from and the exact version.
+	Source  string
+	Version string
 	// Values are the values of the variables of the stack.
 	Values map[string]any
 	// Prune uninstalls the releases the stack owns and no longer has.
@@ -264,7 +268,9 @@ func (run *StackRun) label() string {
 
 // stackRequest is the body of a plan and of an apply.
 type stackRequest struct {
-	Files      []byte
+	Source     string          `json:",omitempty"`
+	Version    string          `json:",omitempty"`
+	Files      []byte          `json:",omitempty"`
 	ValuesJSON json.RawMessage `json:",omitempty"`
 	Prune      bool
 	Adopt      bool    `json:",omitempty"`
@@ -490,6 +496,10 @@ var ErrApplyNeedsVerify = errors.New(config.GitOpsApplyNeedsVerify)
 // apply it (Sync). The secrets of the binding are resolved; opts are its
 // fetch options, as an event or a flag changed them.
 func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
+	if b.IsSource() {
+		return r.runSource(ctx, b, opts, values)
+	}
+
 	// Asked again here: the options of a run may not be those of the plan.
 	if !b.PlanOnly() && len(opts.VerifyKeys) == 0 {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, ErrApplyNeedsVerify)
@@ -725,11 +735,15 @@ func (r *Runner) Status(ctx context.Context, run *StackRun) (*StackStatus, error
 func (r *Runner) newSync(run *StackRun) (*stackSync, error) {
 	s := &stackSync{runner: r, run: run}
 
-	archive, err := StackArchive(run.Files)
-	if err != nil {
-		return nil, s.errorf("%w", err)
+	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
+	if run.Source == "" {
+		archive, err := StackArchive(run.Files)
+		if err != nil {
+			return nil, s.errorf("%w", err)
+		}
+		req.Files = archive
 	}
-	req := stackRequest{Files: archive, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
+	var err error
 	if len(run.Values) > 0 {
 		if req.ValuesJSON, err = json.Marshal(run.Values); err != nil {
 			return nil, s.errorf("values: %w", err)
@@ -1252,29 +1266,33 @@ func (s *stackSync) reportOutputs(outputs []Output) map[string]json.RawMessage {
 // order before the plan; a sync that fails stops the run.
 func (r *Runner) syncRegistries(ctx context.Context, b *config.GitOpsBinding) error {
 	for _, name := range b.SyncRegistries {
-		q := url.Values{}
-		if b.Region != "" {
-			q.Set("region", b.Region)
-		}
-
-		path := "/v1/rigger/registry/" + url.PathEscape(name) + "/sync"
-		if len(q) > 0 {
-			path += "?" + q.Encode()
-		}
-
-		ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-		status, body, err := r.Client.API(ctx, http.MethodPut, path, nil)
-		cancel()
-
-		if err != nil {
-			return fmt.Errorf("syncing the registry %s: %w", name, err)
-		}
-
-		if status/100 != 2 {
-			return fmt.Errorf("syncing the registry %s: %w", name, &apiError{Status: status, Body: body})
+		if err := syncRegistry(ctx, r.Client, name, b.Region); err != nil {
+			return err
 		}
 
 		r.report(Event{Phase: PhasePlan, Details: "the registry " + name + " is synced"})
+	}
+
+	return nil
+}
+
+// syncRegistry has the servers sync one registry.
+func syncRegistry(ctx context.Context, client APIClient, name, region string) error {
+	path := "/v1/rigger/registry/" + url.PathEscape(name) + "/sync"
+	if region != "" {
+		path += "?" + url.Values{"region": {region}}.Encode()
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := client.API(ctx, http.MethodPut, path, nil)
+	if err != nil {
+		return fmt.Errorf("syncing the registry %s: %w", name, err)
+	}
+
+	if status/100 != 2 {
+		return fmt.Errorf("syncing the registry %s: %w", name, &apiError{Status: status, Body: body})
 	}
 
 	return nil

@@ -686,6 +686,15 @@ type GitOpsBinding struct {
 	Region    string `yaml:"region,omitempty" json:"region,omitempty"`
 	// Values are values of the variables of the stack.
 	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"`
+	// Source makes the binding one of a published stack
+	// (gitops-rigger-design.md 5.2 (b)): <namespace>/<name> in the global
+	// registry, <name> in another registry the servers have synced. The
+	// servers fetch it and check its signatures; the binding has no
+	// repository. Version is a constraint (default: the newest), Registry
+	// the registry (default global).
+	Source   string `yaml:"source,omitempty" json:"source,omitempty"`
+	Version  string `yaml:"version,omitempty" json:"version,omitempty"`
+	Registry string `yaml:"registry,omitempty" json:"registry,omitempty"`
 	// ValuesFiles are values files (*.vars.hcl) of the fetched subpath,
 	// merged in their order; Values win per variable
 	// (gitops-rigger-design.md 5.10).
@@ -861,6 +870,20 @@ const (
 // who can push.
 const GitOpsApplyNeedsVerify = "mode apply needs a verify block with public_keys: the servers evaluate a stack in their own process, " +
 	"so they are sent to apply only what a signed commit or tag vouches for; mode plan-only needs none"
+
+// DefaultGitOpsRegistry is the registry of a published stack by default.
+const DefaultGitOpsRegistry = "global"
+
+// IsSource reports whether the binding is one of a published stack.
+func (b *GitOpsBinding) IsSource() bool { return b.Source != "" }
+
+// RegistryName returns the registry of a published stack.
+func (b *GitOpsBinding) RegistryName() string {
+	if b.Registry == "" {
+		return DefaultGitOpsRegistry
+	}
+	return b.Registry
+}
 
 // Mode returns the mode of the binding: the one of its policy, apply when
 // the policy names none.

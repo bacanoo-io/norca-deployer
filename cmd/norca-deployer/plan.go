@@ -172,6 +172,10 @@ func newPlanCmd() *cobra.Command {
 				fmt.Fprintf(out, "GitOps Bindings (%d):\n", len(bindings))
 				for _, b := range bindings {
 					repo := b.EffectiveRepo()
+					if b.IsSource() {
+						fmt.Fprintf(out, "  - %s: namespace=%s source=%s mode=%s prune=%t\n", b.Name, b.Namespace, gitops.BindingSource(&b), b.Mode(), b.Prune())
+						continue
+					}
 					fmt.Fprintf(out, "  - %s: namespace=%s provider=%s url=%s branch=%s subpath=%s mode=%s prune=%t\n",
 						b.Name, b.Namespace, b.EffectiveProvider(), gitops.SanitizeURL(repo.URL), repo.Branch, repo.Subpath, b.Mode(), b.Prune())
 				}

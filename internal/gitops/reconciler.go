@@ -364,6 +364,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	opts := FetchOptionsFor(&binding)
 	applyEvent(opts, event)
+	if binding.IsSource() && event != nil {
+		// The version the poll or a heal saw: the run applies that one.
+		opts.CommitSHA = event.CommitSHA
+	}
 
 	r.mu.Lock()
 	treeApplier := r.tree
@@ -478,7 +482,13 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		return
 	}
 	opts := FetchOptionsFor(&b)
-	head, err := r.head(ctx, opts)
+	var head string
+	var err error
+	if b.IsSource() {
+		head, err = r.sourceHead(ctx, &b)
+	} else {
+		head, err = r.head(ctx, opts)
+	}
 
 	var run bool
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
@@ -521,6 +531,9 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 
 // stackKey names the stack directory of a binding and where it goes.
 func stackKey(b *config.GitOpsBinding) string {
+	if b.IsSource() {
+		return strings.Join([]string{b.Region, b.Namespace, "source", b.RegistryName(), b.Source}, "/")
+	}
 	repo := b.EffectiveRepo()
 	host, _ := repoHostPath(repo.URL)
 	subpath, _ := cleanSubpath(repo.Subpath)

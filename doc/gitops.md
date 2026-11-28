@@ -52,14 +52,46 @@ modules have the commit.
 - **One operation of a stack runs at a time.** While another one runs (the servers answer 409 and name it) the
   run waits, plans again every 5 seconds, and fails after 10 minutes.
 - A stack with a module of a registry that the servers have never synced is refused, and the run fails at once:
-  sync the registry first (`rigger registry sync <name>`). The deployer syncs no registry for a binding.
+  sync the registry first (`rigger registry sync <name>`), or name it in `sync_registries` of the binding.
 - A read of the log that fails is tried again after 2 seconds: a change of leader fails some. The tenth read
   in a row that fails ends the run.
 - The records of the log below `INFO` are not passed on. The servers keep the full log:
   `rigger operation follow <name>`.
 - The wait for the end of an operation has no time limit of its own. Stopping the deployer leaves a running
   operation running; `rigger operation cancel <name>` stops it.
-- A release that another stack owns or another tool applied is not taken over: the run fails and names it.
+- A release that another stack owns or another tool applied is not taken over: the run fails and names it
+  (`gitops run --adopt` takes it over for one run).
+
+## A published stack
+
+A binding with `source` instead of a repository applies a stack published in a registry
+(gitops-rigger-design.md 5.2 (b)): the servers fetch it and check its signatures against the trusted keys of the
+registry, so the binding needs no `verify` block, even in mode `apply`.
+
+```hcl
+binding "data" {
+  namespace       = "data"
+  source          = "acme/data-platform"   # <namespace>/<name> in the global registry
+  version         = "~> 1.2"               # a constraint; default: the newest
+  # registry      = "acme"                 # another registry the servers synced: source is then <name>
+  sync_registries = ["global"]             # the poll syncs the registry to see new versions
+  values          = { tier = "prod" }
+  policy {
+    mode          = "apply"
+    poll_interval = "5m"
+  }
+}
+```
+
+- **What a run applies.** The deployer asks the servers which version the constraint names (the newest that
+  meets it in the registry as last synced, `GET /v1/rigger/registry/<registry>/stack`) and sends the source with
+  that exact version; plan and apply agree on it. The version takes the place of the commit in the status, the
+  log and the notifications.
+- **New versions.** The poll resolves the constraint and runs a version the binding has not applied. The servers
+  sync no registry by themselves: with the registry in `sync_registries` the poll syncs it first (the token then
+  needs to sync registries); without, a new version is seen after someone syncs it (`rigger registry sync`).
+- A published stack has no webhook, no `verify` block, no `values_files` and no `tree`; `values` give its
+  variables. `gitops rollback` takes a version for `--commit`, and by default the version applied before.
 
 ## Configuration
 

@@ -398,7 +398,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		if every := b.PollInterval(); every > 0 && !f.noPoll {
 			poll = every.String()
 		}
-		fmt.Fprintf(out, "  - %s: namespace %q, mode %s, poll %s (%s, %s)\n", b.Name, b.Namespace, b.Mode(), poll, b.EffectiveProvider(), gitops.SanitizeURL(b.EffectiveRepo().URL))
+		fmt.Fprintf(out, "  - %s: namespace %q, mode %s, poll %s (%s)\n", b.Name, b.Namespace, b.Mode(), poll, gitops.BindingSource(&b))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -614,9 +614,14 @@ func newGitOpsCmd() *cobra.Command {
 			for _, b := range bindings {
 				repo := b.EffectiveRepo()
 				fmt.Fprintf(out, "Binding:   %s\n", b.Name)
-				fmt.Fprintf(out, "  Stack:   %s (Namespace: %s, Region: %s)\n", stackDir(repo.Subpath), b.Namespace, b.Region)
-				fmt.Fprintf(out, "  Policy:  mode: %s, prune: %t, verify: %t\n", b.Mode(), b.Prune(), b.Verify.Active())
-				fmt.Fprintf(out, "  Repo:    %s (%s, branch: %s)\n", gitops.SanitizeURL(repo.URL), b.EffectiveProvider(), repo.Branch)
+				if b.IsSource() {
+					fmt.Fprintf(out, "  Stack:   %s (Namespace: %s, Region: %s)\n", gitops.BindingSource(&b), b.Namespace, b.Region)
+					fmt.Fprintf(out, "  Policy:  mode: %s, prune: %t\n", b.Mode(), b.Prune())
+				} else {
+					fmt.Fprintf(out, "  Stack:   %s (Namespace: %s, Region: %s)\n", stackDir(repo.Subpath), b.Namespace, b.Region)
+					fmt.Fprintf(out, "  Policy:  mode: %s, prune: %t, verify: %t\n", b.Mode(), b.Prune(), b.Verify.Active())
+					fmt.Fprintf(out, "  Repo:    %s (%s, branch: %s)\n", gitops.SanitizeURL(repo.URL), b.EffectiveProvider(), repo.Branch)
+				}
 				if b.Webhook != nil && len(b.Webhook.Events) > 0 {
 					fmt.Fprintf(out, "  Webhook: events: %v, branches: %v\n", b.Webhook.Events, b.Webhook.FilterBranches)
 				}
@@ -987,8 +992,14 @@ release is rigger release rollback, or tree rollback for a tree.`,
 				return errors.New("the status names no good commit to go back to: give --commit")
 			}
 			opts := gitops.FetchOptionsFor(b)
-			head, err := gitops.HeadCommit(cmd.Context(), opts)
-			if err != nil {
+			var head string
+			if b.IsSource() {
+				v, err := gitops.ResolveSource(cmd.Context(), client, b, "")
+				if err != nil {
+					return err
+				}
+				head = v.Version
+			} else if head, err = gitops.HeadCommit(cmd.Context(), opts); err != nil {
 				return err
 			}
 			opts.CommitSHA = commit
