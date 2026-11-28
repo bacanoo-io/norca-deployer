@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -511,5 +512,78 @@ and tree apply), and the next plan shows it. Without --yes it asks.`,
 	cmd.Flags().StringVar(&release, "release", "", "Only this release of the stack")
 	cmd.Flags().Uint64Var(&revision, "revision", 0, "The revision to re-apply (default: the one before the deployed one)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Roll back without asking")
+	return cmd
+}
+
+// newTreeImportCmd is tree import: the live objects of a region written as
+// the plain files of a tree.
+func newTreeImportCmd() *cobra.Command {
+	var f treeFlags
+
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Write the live objects of the region as the files of the tree",
+		Long: `Read the live objects of the region and write them as the plain files of the tree
+(-d): namespaces, quotas and ACL policies from the API, jobs from the HCL source the
+servers keep of them. Variables only with --kind variable: their items are written in
+plain text. An object a release owns is of its stack and is left out, so is the
+default namespace; a file that exists is not overwritten. The first tree apply then
+takes the objects over: a release takes an object no release owns as it is.
+tree plan right after an import should show no change to them.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			kinds, err := tree.KindSelector(f.kinds)
+			if err != nil {
+				return usageError{fmt.Errorf("--kind: %w", err)}
+			}
+
+			cfg, _, err := tree.LoadConfig(f.config, f.dir)
+			if err != nil {
+				return err
+			}
+			region, err := cfg.Region(f.region)
+			if err != nil {
+				return err
+			}
+			s := &treeSetup{cfg: cfg, region: region}
+			client, err := f.client(s, region.TokenSource())
+			if err != nil {
+				return err
+			}
+
+			res, err := (&tree.Importer{Client: client, Region: region.Name, Kinds: kinds}).Import(cmd.Context())
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			written := 0
+			for _, name := range slices.Sorted(maps.Keys(res.Files)) {
+				p := filepath.Join(f.dir, filepath.FromSlash(name))
+				if _, err := os.Stat(p); err == nil {
+					fmt.Fprintf(out, "kept   %s (it exists)\n", name)
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					return err
+				}
+				if err := os.WriteFile(p, res.Files[name], 0o600); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "wrote  %s\n", name)
+				written++
+			}
+			for _, s := range res.Skipped {
+				fmt.Fprintf(out, "left   %s\n", s)
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
+			}
+			fmt.Fprintf(out, "%d files written. Next: tree validate, then tree plan: it should show no change to the imported objects.\n", written)
+			return nil
+		},
+	}
+
+	f.register(cmd, true)
 	return cmd
 }

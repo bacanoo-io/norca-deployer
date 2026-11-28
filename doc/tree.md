@@ -266,6 +266,7 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree cancel` | cancels the running operation of each stack; the servers stop it before its next release |
 | `tree rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
 | `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
+| `tree import [--kind K]` | writes the live objects of the region as the files of the tree (below) |
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
 is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
@@ -284,6 +285,30 @@ is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (
 result of `validate` as `norca.io/tree/validate/v1`, of `test` as `norca.io/tree/test/v1`, the drift as
 `norca.io/tree/diff/v1` and the operations as `norca.io/tree/runs/v1`; a saved plan is
 `norca.io/tree/savedplan/v1`.
+
+## Taking over an existing platform
+
+`tree import` reads the live objects of the region and writes them as the plain files of the tree:
+
+```sh
+norca-deployer tree init -d cluster-config
+norca-deployer tree import -d cluster-config            # namespaces, quotas, ACL policies, jobs
+norca-deployer tree import -d cluster-config --kind variable   # Variables, on request
+norca-deployer tree plan -d cluster-config
+norca-deployer tree apply -d cluster-config
+```
+
+- Namespaces, quotas and ACL policies are written from the API; jobs from the HCL source the servers keep of
+  them (a job submitted as JSON, or through the API without its source, is listed and left for you to write).
+- Variables are imported only with `--kind variable`: their items are written in plain text, so move the secret
+  ones into `secrets/` of their namespace before the tree goes into Git.
+- An object a release owns is of its stack and is left out, as is the `default` namespace. A file that exists is
+  not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer. Admission policies,
+  object kinds, external services and objects are not imported yet.
+- **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
+  right after an import shows no change to the imported objects. A job gets the owner marks of its release
+  (`norca.owner`, `pack.release`) in its meta, which the plan shows; that is the only change. An object of another
+  release is never taken over: the servers refuse it.
 
 ## A tree binding of the GitOps daemon
 
@@ -352,6 +377,7 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 
 ## Not yet
 
-`heal` per kind in a tree binding, `tree import` and adoption, `tree watch`,
+`heal` per kind in a tree binding, the import of admission policies, object kinds, external services and objects,
+`tree watch`,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

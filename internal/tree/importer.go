@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package tree
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+)
+
+// importKinds are the kinds tree import writes by default; Variables only
+// when asked for (their values would go into the tree in plain text).
+var importKinds = []string{KindNamespace, KindACLPolicy, KindQuota, KindJob}
+
+// Importer reads the live objects of a region and writes them as the plain
+// files of a tree (design §3, §12 T3-3), so that an existing platform can
+// be taken over by the tree's releases.
+type Importer struct {
+	Client gitops.APIClient
+	Region string
+	// Kinds are the kinds to import; nil is the default set.
+	Kinds map[string]bool
+}
+
+// Imported is what an import wrote and what it left out, and why.
+type Imported struct {
+	// Files are the files by their paths below the root of the tree.
+	Files map[string][]byte
+	// Skipped are the objects that were not written, with the reason.
+	Skipped []string
+	// Warnings are what the person must know about what was written.
+	Warnings []string
+}
+
+// refused is an answer of the servers that refuses a request: 4xx.
+var refused = regexp.MustCompile(`^HTTP 4[0-9][0-9]: `)
+
+// skippedNames are objects of the cluster that a tree never writes.
+var skippedNames = map[string]bool{"namespace/default": true}
+
+// Import reads the cluster. An object a release owns is left out: it is of
+// its stack, and the servers would refuse to take it over.
+func (im *Importer) Import(ctx context.Context) (*Imported, error) {
+	out := &Imported{Files: map[string][]byte{}}
+
+	kinds := im.Kinds
+	if kinds == nil {
+		kinds = map[string]bool{}
+		for _, k := range importKinds {
+			kinds[k] = true
+		}
+	}
+
+	owned, err := im.owned(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	steps := []struct {
+		kind string
+		run  func(context.Context, *Imported, map[string]bool) error
+	}{
+		{KindNamespace, im.namespaces},
+		{KindQuota, im.quotas},
+		{KindACLPolicy, im.policies},
+		{KindVariable, im.variables},
+		{KindJob, im.jobs},
+	}
+
+	for _, step := range steps {
+		if !kinds[step.kind] {
+			continue
+		}
+
+		if err := step.run(ctx, out, owned); err != nil {
+			// A kind the servers refuse to list (ACLs off, a kind of a
+			// newer version) is left out; anything else stops the import.
+			if refused.MatchString(err.Error()) {
+				out.skip("the %s objects: the servers answer %v", step.kind, err)
+
+				continue
+			}
+
+			return out, fmt.Errorf("importing the %s objects: %w", step.kind, err)
+		}
+	}
+
+	for _, k := range []string{KindAdmissionPolicy, KindObjectKind, KindExternalService, KindCustomObject} {
+		if kinds[k] {
+			out.Skipped = append(out.Skipped, "the "+k+" objects: not imported by this version, write them by hand")
+		}
+	}
+
+	if kinds[KindVariable] {
+		out.Warnings = append(out.Warnings, "the items of the Variables are written in plain text: move the secret ones into secrets/ of their namespace before you commit the tree")
+	}
+
+	return out, nil
+}
+
+// query is a query of the region with more values.
+func (im *Importer) query(kv ...string) string {
+	q := url.Values{}
+	if im.Region != "" {
+		q.Set("region", im.Region)
+	}
+
+	for i := 0; i+1 < len(kv); i += 2 {
+		q.Set(kv[i], kv[i+1])
+	}
+
+	return q.Encode()
+}
+
+// owned is the set of the objects releases own, as type/namespace/name.
+func (im *Importer) owned(ctx context.Context) (map[string]bool, error) {
+	var releases []struct {
+		Status struct {
+			Resources []struct {
+				Type      string `json:"type"`
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"resources"`
+		}
+	}
+
+	if err := getJSON(ctx, im.Client, "/v1/releases?"+im.query("namespace", "*"), &releases); err != nil {
+		return nil, fmt.Errorf("the releases: %w", err)
+	}
+
+	out := map[string]bool{}
+
+	for _, rel := range releases {
+		for _, r := range rel.Status.Resources {
+			out[resourceKind(r.Type)+"/"+r.Namespace+"/"+r.Name] = true
+			out[resourceKind(r.Type)+"//"+r.Name] = true
+		}
+	}
+
+	return out, nil
+}
+
+// skip records an object that is not written.
+func (out *Imported) skip(format string, args ...any) {
+	out.Skipped = append(out.Skipped, fmt.Sprintf(format, args...))
+}
+
+func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[string]bool) error {
+	var list []map[string]any
+	if err := getJSON(ctx, im.Client, "/v1/namespaces?"+im.query(), &list); err != nil {
+		return err
+	}
+
+	for _, ns := range list {
+		name, _ := ns["Name"].(string)
+
+		switch {
+		case skippedNames["namespace/"+name]:
+			continue
+		case owned[KindNamespace+"//"+name]:
+			out.skip("namespace %s: a release owns it", name)
+
+			continue
+		}
+
+		data, err := renderObject("namespace", name, ns)
+		if err != nil {
+			return err
+		}
+
+		out.Files["global/namespaces/"+fileName(name)+".namespace.hcl"] = data
+	}
+
+	return nil
+}
+
+func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]bool) error {
+	var list []map[string]any
+	if err := getJSON(ctx, im.Client, "/v1/quotas?"+im.query(), &list); err != nil {
+		return err
+	}
+
+	for _, q := range list {
+		name, _ := q["Name"].(string)
+		if owned[KindQuota+"//"+name] {
+			out.skip("quota %s: a release owns it", name)
+
+			continue
+		}
+
+		data, err := renderObject("quota", name, q)
+		if err != nil {
+			return err
+		}
+
+		out.Files["global/quotas/"+fileName(name)+".quota.hcl"] = data
+	}
+
+	return nil
+}
+
+func (im *Importer) policies(ctx context.Context, out *Imported, owned map[string]bool) error {
+	var list []struct{ Name string }
+	if err := getJSON(ctx, im.Client, "/v1/acl/policies?"+im.query(), &list); err != nil {
+		return err
+	}
+
+	for _, stub := range list {
+		if owned[KindACLPolicy+"//"+stub.Name] {
+			out.skip("acl-policy %s: a release owns it", stub.Name)
+
+			continue
+		}
+
+		var p map[string]any
+		if err := getJSON(ctx, im.Client, "/v1/acl/policy/"+url.PathEscape(stub.Name)+"?"+im.query(), &p); err != nil {
+			return err
+		}
+
+		// RulesJSON is made from Rules when a policy is read.
+		delete(p, "RulesJSON")
+
+		data, err := renderObject("policy", stub.Name, p)
+		if err != nil {
+			return err
+		}
+
+		out.Files["global/acl/policies/"+fileName(stub.Name)+".acl.hcl"] = data
+	}
+
+	return nil
+}
+
+func (im *Importer) variables(ctx context.Context, out *Imported, owned map[string]bool) error {
+	var list []struct{ Namespace, Path string }
+	if err := getJSON(ctx, im.Client, "/v1/vars?"+im.query("namespace", "*"), &list); err != nil {
+		return err
+	}
+
+	for _, stub := range list {
+		if owned[KindVariable+"/"+stub.Namespace+"/"+stub.Path] {
+			out.skip("variable %s/%s: a release owns it", stub.Namespace, stub.Path)
+
+			continue
+		}
+
+		if !namespaceName.MatchString(stub.Namespace) {
+			out.skip("variable %s/%s: the namespace is no name of a namespace directory", stub.Namespace, stub.Path)
+
+			continue
+		}
+
+		var v struct{ Items map[string]string }
+		if err := getJSON(ctx, im.Client, "/v1/var/"+stub.Path+"?"+im.query("namespace", stub.Namespace), &v); err != nil {
+			return err
+		}
+
+		items := map[string]any{}
+		for k, val := range v.Items {
+			items[k] = val
+		}
+
+		data, err := renderObject("variable", fileName(stub.Path), map[string]any{"Path": stub.Path, "Items": items})
+		if err != nil {
+			return err
+		}
+
+		out.Files["namespaces/"+stub.Namespace+"/variables/"+fileName(stub.Path)+".var.hcl"] = data
+	}
+
+	return nil
+}
+
+func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bool) error {
+	var list []struct {
+		ID, Namespace, ParentID string
+		Version                 uint64
+	}
+	if err := getJSON(ctx, im.Client, "/v1/jobs?"+im.query("namespace", "*"), &list); err != nil {
+		return err
+	}
+
+	for _, j := range list {
+		switch {
+		case j.ParentID != "":
+			continue // a launch of a periodic or a dispatched job
+		case owned[KindJob+"/"+j.Namespace+"/"+j.ID]:
+			out.skip("job %s/%s: a release owns it", j.Namespace, j.ID)
+
+			continue
+		case !namespaceName.MatchString(j.Namespace):
+			out.skip("job %s/%s: the namespace is no name of a namespace directory", j.Namespace, j.ID)
+
+			continue
+		}
+
+		var sub struct{ Source, Format string }
+
+		path := "/v1/job/" + url.PathEscape(j.ID) + "/submission?" + im.query("namespace", j.Namespace, "version", strconv.FormatUint(j.Version, 10))
+		if err := getJSON(ctx, im.Client, path, &sub); err != nil || sub.Source == "" || sub.Format != "hcl2" {
+			out.skip("job %s/%s: the servers keep no HCL source of it (submitted as JSON or through the API): write its file by hand", j.Namespace, j.ID)
+
+			continue
+		}
+
+		out.Files["namespaces/"+j.Namespace+"/jobs/"+fileName(j.ID)+".norca.hcl"] = []byte(sub.Source)
+	}
+
+	return nil
+}
+
+// fileName is a name safe as a file name: the characters a tree refuses
+// and slashes become "-".
+var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func fileName(name string) string {
+	return strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
+}
+
+// leftOut are the fields of the API objects that are state, not desired
+// content: indexes, hashes, times, the name (the label of the block).
+var leftOut = map[string]bool{
+	"Name": true, "ID": true, "CreateIndex": true, "ModifyIndex": true, "Hash": true,
+	"CreateTime": true, "ModifyTime": true, "JobModifyIndex": true,
+}
+
+// renderObject writes an API object as a block of the tree: its non-empty
+// fields as attributes, named in snake_case as Rigger maps them onto the
+// fields of the API types.
+func renderObject(block, name string, obj map[string]any) ([]byte, error) {
+	f := hclwrite.NewEmptyFile()
+	body := f.Body().AppendNewBlock(block, []string{name}).Body()
+
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
+		if leftOut[k] || empty(obj[k]) {
+			continue
+		}
+
+		v, err := ctyOf(obj[k])
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %s: %w", block, name, k, err)
+		}
+
+		body.SetAttributeValue(snakeCase(k), v)
+	}
+
+	return hclwrite.Format(f.Bytes()), nil
+}
+
+// empty reports a value that is its zero: left out of a file.
+func empty(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case bool:
+		return !t
+	case float64:
+		return t == 0
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+
+	return false
+}
+
+// ctyOf is the cty value of a decoded JSON value.
+func ctyOf(v any) (cty.Value, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return cty.NilVal, err
+	}
+
+	t, err := ctyjson.ImpliedType(data)
+	if err != nil {
+		return cty.NilVal, err
+	}
+
+	return ctyjson.Unmarshal(data, t)
+}
+
+// snakeCase is a Go field name in snake_case: NodePoolConfiguration is
+// node_pool_configuration, JobACL job_acl.
+func snakeCase(s string) string {
+	var b strings.Builder
+
+	runes := []rune(s)
+
+	for i, r := range runes {
+		if unicode.IsUpper(r) && i > 0 {
+			prevLower := unicode.IsLower(runes[i-1])
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+
+			if prevLower || (nextLower && unicode.IsUpper(runes[i-1])) {
+				b.WriteByte('_')
+			}
+		}
+
+		b.WriteRune(unicode.ToLower(r))
+	}
+
+	return b.String()
+}

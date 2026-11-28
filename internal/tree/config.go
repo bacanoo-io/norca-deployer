@@ -370,3 +370,8 @@ func (c *Config) Resolver(o ValueOverrides) (*values.Resolver, func(), error) {
 
 	return r, func() { _ = root.Close() }, nil
 }
+
+// TokenSource is the region's own token.
+func (r *RegionConfig) TokenSource() TokenSource {
+	return TokenSource{Value: r.Token, File: r.TokenFile, Env: r.TokenEnv}
+}
