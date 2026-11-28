@@ -66,7 +66,7 @@ with ` + experimentalEnv + `=tree.`,
 	}
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
-		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd())
+		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd(), newTreeConnectCmd())
 	return cmd
 }
 
@@ -332,7 +332,7 @@ func (f *treeFlags) client(s *treeSetup, source tree.TokenSource) (*gitops.HTTPC
 	}
 
 	c, err := gitops.NewHTTPClient(server, token, caPEM, f.insecure || s.region.Insecure)
-	if err != nil || (!s.cfg.HasConnectionLayer() && f.placement == "" && f.proxy == "") {
+	if err != nil || (s.place == nil && !s.cfg.HasConnectionLayer() && f.placement == "" && f.proxy == "") {
 		return c, err
 	}
 	if s.place == nil {
@@ -694,6 +694,14 @@ them). Nothing is changed.`,
 				fmt.Fprintln(out)
 			}
 			tree.RenderStatus(out, s.tree, s.region.Name, states, orphans)
+			if r := tree.Remembered(tree.PlacementCache(), s.region.Name, s.cfg.PlacementHash(s.region, f.placement, f.proxy)); r != nil {
+				state := "the probes passed"
+				if r.Failed() {
+					state = "a probe failed"
+				}
+				fmt.Fprintf(out, "\nReached via %s (placement %s), probed %s: %s; source changes: %s\n",
+					r.Path, r.Placement, r.Time.Local().Format(time.RFC3339), state, r.SourceChanges)
+			}
 			return nil
 		},
 	}
