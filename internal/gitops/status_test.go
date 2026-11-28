@@ -488,12 +488,21 @@ func TestReconciler_Drift(t *testing.T) {
 		t.Fatalf("no heal recorded %+v", st)
 	}
 
-	// The same drift again is not healed a second time.
+	// The same drift again is not healed a second time. The heal run ends
+	// first: its later entries are not a second heal.
+	waitFor(t, func() bool {
+		for _, e := range r.logger.Tail(50, "applies") {
+			if e.Trigger == triggerHeal && (e.Phase == "SUCCESS" || e.Phase == "FAILED") {
+				return true
+			}
+		}
+		return false
+	})
 	before := len(r.logger.Tail(100, "applies"))
 	r.CheckDrift(t.Context(), "applies")
 	time.Sleep(100 * time.Millisecond)
 	for _, e := range r.logger.Tail(100, "applies")[before:] {
-		if e.Trigger == triggerHeal {
+		if e.Trigger == triggerHeal && e.Phase == "TRIGGER" {
 			t.Fatalf("healed again for the same drift: %+v", e)
 		}
 	}
