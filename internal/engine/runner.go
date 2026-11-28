@@ -787,7 +787,10 @@ func (r *Runner) postClusterTasks(first *target) error {
 	if err := r.deployRigger(first, token); err != nil {
 		return err
 	}
-	return r.deployGitOps(first, token)
+	if err := r.deployGitOps(first, token); err != nil {
+		return err
+	}
+	return r.deployTree(first, token)
 }
 
 // aclBootstrap bootstraps the ACL system once and stores the management

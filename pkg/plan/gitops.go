@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -73,6 +74,25 @@ func (b *GitOpsBinding) UnmarshalYAML(node *yaml.Node) error {
 	}
 	type plain GitOpsBinding
 	return node.Decode((*plain)(b))
+}
+
+// UnmarshalYAML reads the tree line of a plan and refuses a key it does
+// not have.
+func (t *TreeStage) UnmarshalYAML(node *yaml.Node) error {
+	if err := knownKeys(node, reflect.TypeFor[TreeStage](), "tree"); err != nil {
+		return err
+	}
+	type plain TreeStage
+	if err := node.Decode((*plain)(t)); err != nil {
+		return err
+	}
+	switch {
+	case t.Path == "":
+		return errors.New("tree: path is the root of the tree")
+	case t.Mode != "" && t.Mode != GitOpsModeApply && t.Mode != GitOpsModePlanOnly:
+		return fmt.Errorf("tree: mode %q is not %s or %s", t.Mode, GitOpsModeApply, GitOpsModePlanOnly)
+	}
+	return nil
 }
 
 // UnmarshalYAML reads the tree block of a binding, which has no keys.

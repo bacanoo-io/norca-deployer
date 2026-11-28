@@ -69,6 +69,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `secrets` | | Secrets and Variables written after the cluster is up |
 | `rigger` | | A Rigger stack applied after the cluster is up; `rigger.gitops` holds GitOps bindings |
 | `gitops` | | GitOps bindings, the same as `rigger.gitops` |
+| `tree` | | A tree of `norca-deployer tree` applied as the last stage, after the `rigger` section |
 | `inventory` | | Servers and clients |
 
 ## metadata
@@ -360,8 +361,32 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding; without it no tag does |
 | `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack, which needs `verify`; `plan-only`: they plan it, and the plan is logged |
 | `bindings[].policy.prune` | `false` | Uninstall the releases the stack owns and no longer has |
+| `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
+| `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
+| `bindings[].policy.drift` | `report` | `heal`: a binding that applies runs its last good commit again when a release drifted (a stack binding) |
+| `bindings[].policy.drift_interval` | `5m` | How often the drift of the releases is looked at; at least `1m`, `off` never |
+| `bindings[].tree` | | `tree {}`: the binding applies a whole tree; its `subpath` is the root of the tree. See [Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon) |
+| `bindings[].policy.auto_apply` | every kind | Of a tree binding: the kinds a stack's plan may change to be applied by the run; `[]` none |
+| `bindings[].policy.heal` | | Of a tree binding: the kinds whose drift is healed |
 
 A binding and its `policy` take no other key. See [GitOps](gitops.md).
+
+## tree
+
+A tree of `norca-deployer tree` ([Platform tree](tree.md)) that `apply` applies as its last stage, after the `rigger`
+section and the GitOps bindings, through the first server with the management token.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `path` | | The root of the tree (its `tree.hcl`), relative to the plan; required |
+| `config` | | A startup configuration of the tree commands, relative to the plan: its `values` block and `limits` |
+| `region` | `metadata.region` | The region of the stacks |
+| `mode` | `apply` | `plan-only` plans the stacks and applies nothing |
+| `prune` | `false` | Allow deletes |
+| `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, with `prune` |
+
+An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, or the stack of the `rigger`
+section that the tree has too stops the stage before anything is sent: two tools never own one object.
 
 ## node_scaling
 

@@ -587,3 +587,26 @@ func TestGitOpsDriftPolicy(t *testing.T) {
 		})
 	}
 }
+
+// The tree line of a plan.
+func TestPlanTreeLine(t *testing.T) {
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", "tree {\n  path       = \"cluster-config\"\n  prune      = true\n  prune_jobs = true\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Tree == nil || plan.Tree.Path != "cluster-config" || !plan.Tree.Prune || !plan.Tree.PruneJobs || plan.Tree.PruneData {
+		t.Fatalf("tree %+v", plan.Tree)
+	}
+
+	for name, tc := range map[string]struct{ plan, want string }{
+		"no path":    {"tree:\n  prune: true\n", "path is the root of the tree"},
+		"a bad mode": {"tree:\n  path: t\n  mode: dry\n", `mode "dry"`},
+		"a key":      {"tree:\n  path: t\n  watch: true\n", `unknown key "watch"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

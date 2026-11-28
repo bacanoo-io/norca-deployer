@@ -373,6 +373,26 @@ rigger {
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.
 
+## Next to a node plan
+
+The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, the stack of `rigger`) and a
+tree must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`, `plan` and `apply`
+makes such an object an error: an ACL policy, a secret or Variable path, or a stack name both have. The stacks of the
+plan's GitOps bindings are in their repositories and are not checked.
+
+A node plan can also apply the tree as its last stage, after the `rigger` section, with its management token:
+
+```hcl
+tree {
+  path   = "./cluster-config"
+  config = "./norca-tree.hcl" # optional: values block and limits
+  prune  = false
+}
+```
+
+The same checks run there, before anything is sent ([configuration](configuration.md#tree)). The sections
+`security.acl.policies` and `secrets.bootstrap` keep working, and their objects can move into the tree one by one.
+
 ## Tokens on the servers
 
 The servers check the request of each stack in its namespace and write each release with the caller's token.

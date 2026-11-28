@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // experimentalEnv names the experimental command groups that are turned on,
@@ -92,6 +93,8 @@ type treeFlags struct {
 	// limits.rollback_scope.
 	onFailure     string
 	rollbackScope string
+	// deployPlan is a node plan whose objects the tree must not claim.
+	deployPlan string
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -102,6 +105,7 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.StringVar(&f.keyFile, "key-file", "", "The key of the tree's encrypted values; never the master key of the node plan")
 	fl.StringVar(&f.valuesDir, "values-dir", "", "The directory @path values are read from")
 	fl.StringSliceVar(&f.valuesEnv, "values-env", nil, "The environment variables !env: values may read (names or patterns)")
+	fl.StringVar(&f.deployPlan, "deploy-plan", "", "A node plan of norca-deployer apply: an ACL policy, secret, Variable or stack it has is an error in the tree")
 
 	if !cluster {
 		return
@@ -197,6 +201,17 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 		return nil, err
 	}
 	tree.SetAtomic(stacks, onFailure == tree.OnFailureRollback)
+
+	if f.deployPlan != "" {
+		p, err := config.LoadFromFile(f.deployPlan)
+		if err == nil {
+			err = tree.PlanConflicts(t, stacks, p)
+		}
+		if err != nil {
+			done()
+			return nil, fmt.Errorf("--deploy-plan %s: %w", f.deployPlan, err)
+		}
+	}
 
 	return &treeSetup{cfg: cfg, region: region, tree: t, stacks: stacks, warnings: warnings, done: done}, nil
 }

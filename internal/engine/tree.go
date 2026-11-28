@@ -1,0 +1,71 @@
+package engine
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/tree"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// deployTree applies the tree the plan's tree line names, as the last
+// stage after the rigger section (platform-management-design.md §3): the
+// same run as a tree binding's, with the management token of the plan. An
+// ACL policy, secret, Variable or stack the plan has too is an error, and
+// stage A holds for the whole tree.
+func (r *Runner) deployTree(first *target, token string) error {
+	ts := r.plan.Tree
+	if ts == nil {
+		return nil
+	}
+	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
+		fmt.Println("    [WARN] No management token: the tree is not applied")
+		return nil
+	}
+
+	root := ts.Path
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(r.plan.BaseDir(), root)
+	}
+
+	applier := &tree.BindingApplier{PruneJobs: ts.PruneJobs, PruneData: ts.PruneData, Plan: r.plan}
+	if ts.Config != "" {
+		path := ts.Config
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(r.plan.BaseDir(), path)
+		}
+		cfg, _, err := tree.LoadConfig(path, root)
+		if err != nil {
+			return fmt.Errorf("tree: %w", err)
+		}
+		applier.Config = cfg
+	}
+
+	cli := first.cli(r, token)
+	if cli.isWindows() {
+		return fmt.Errorf("tree: a tree can't be sent through a Windows server; run the first master on Linux or use norca-deployer tree apply")
+	}
+
+	mode := ts.Mode
+	if mode == "" {
+		mode = config.GitOpsModeApply
+	}
+	region := ts.Region
+	if region == "" {
+		region = r.plan.Metadata.Region
+	}
+	b := &config.GitOpsBinding{Name: "tree", Region: region, Tree: &config.GitOpsTree{},
+		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune}}
+
+	fmt.Printf("    Applying the tree %s (mode %s)...\n", ts.Path, mode)
+	res, err := applier.ApplyFS(r.abortCtx(), b, os.DirFS(root), "", nil, remoteAPI{cli}, func(e gitops.Event) {
+		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
+	})
+	if err != nil {
+		return fmt.Errorf("tree %s: %w", ts.Path, err)
+	}
+	fmt.Printf("    [OK] %s\n", res)
+	return nil
+}

@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// treeDir is a tree with a namespace and, when policy is set, the ACL
+// policy of that name.
+func treeDir(t *testing.T, policy string) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"tree.hcl":                             "tree {\n  name    = \"prod\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
+		"global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+	}
+	if policy != "" {
+		files["global/acl/policies/"+policy+".acl.hcl"] = "policy \"" + policy + "\" {\n  rules = \"node { policy = \\\"read\\\" }\"\n}\n"
+	}
+	for name, data := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// The tree line of a plan: the tree is planned through the first server in
+// the plan's region, after the rigger section; a policy the plan has too
+// stops it before anything is sent.
+func TestDeployTree(t *testing.T) {
+	dir := treeDir(t, "")
+	r, first, api := bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(dir)+"\n  mode: plan-only\n")
+	api.answers["GET /v1/agent/self"] = "< HTTP/1.1 200 OK\n" + `{"config":{"Region":"eu"}}`
+	api.answers["GET /v1/agent/members"] = "< HTTP/1.1 200 OK\n" + `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
+	api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
+	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
+		`{"Plan":{"stack":"tree-global","region":"eu","releases":[{"release":{"namespace":"default","name":"tree-global"},"action":"install","module":{"name":"tree-global"}}]}}`
+
+	if err := r.deployTree(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(api.calls, func(c string) bool {
+		return strings.HasPrefix(c, "PUT /v1/rigger/stack/plan") && strings.Contains(c, "region=eu")
+	}) {
+		t.Fatalf("calls %v", api.calls)
+	}
+	if slices.ContainsFunc(api.calls, func(c string) bool { return strings.HasPrefix(c, "PUT /v1/rigger/stack/apply") }) {
+		t.Fatal("a plan-only tree was applied")
+	}
+
+	// The policy audit of the plan is in the tree too.
+	r, first, api = bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(treeDir(t, "audit"))+"\n")
+	err := r.deployTree(first, "token")
+	if err == nil || !strings.Contains(err.Error(), "the ACL policy audit is in security.acl.policies of the plan") {
+		t.Fatalf("a conflict: %v", err)
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("calls before the conflict was found: %v", api.calls)
+	}
+
+	// No management token: not applied.
+	r, first, api = bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(dir)+"\n")
+	if err := r.deployTree(first, ""); err != nil || len(api.calls) != 0 {
+		t.Fatalf("without a token: %v, %v", err, api.calls)
+	}
+}

@@ -21,6 +21,9 @@ type DeploymentPlan struct {
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.
 	Bus *BusConfig `yaml:"bus,omitempty" json:"bus,omitempty"`
+	// Tree is a tree of norca-deployer tree that apply applies after the
+	// rigger section (platform-management-design.md §3).
+	Tree *TreeStage `yaml:"tree,omitempty" json:"tree,omitempty"`
 	// Rigger is a stack of Rigger, the package manager of Norca, and the
 	// GitOps bindings (rigger.gitops).
 	Rigger *RiggerConfig `yaml:"rigger,omitempty" json:"rigger,omitempty"`
@@ -1233,4 +1236,23 @@ func (m *NodeMachineConfig) MachineArch() string {
 		return "amd64"
 	}
 	return m.Arch
+}
+
+// TreeStage is the tree line of a plan: apply applies the tree as its last
+// stage, with the management token of the plan.
+type TreeStage struct {
+	// Path is the root of the tree (its tree.hcl), relative to the plan.
+	Path string `yaml:"path" json:"path"`
+	// Config is a startup configuration of the tree commands, relative to
+	// the plan: its values block and limits.
+	Config string `yaml:"config,omitempty" json:"config,omitempty"`
+	// Region is the region of the stacks (default global).
+	Region string `yaml:"region,omitempty" json:"region,omitempty"`
+	// Mode is apply (default) or plan-only.
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// Prune allows deletes; PruneJobs and PruneData those of jobs and
+	// Variables too.
+	Prune     bool `yaml:"prune,omitempty" json:"prune,omitempty"`
+	PruneJobs bool `yaml:"prune_jobs,omitempty" json:"prune_jobs,omitempty"`
+	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"testing/fstest"
@@ -28,6 +29,13 @@ type BindingApplier struct {
 	// (--tree-config): the values block for the value forms and the
 	// limits. Nil allows plain values only and the default limits.
 	Config *Config
+	// PruneJobs and PruneData allow the deletes of jobs and Variables with
+	// the policy's prune: the tree line of a node plan sets them.
+	PruneJobs bool
+	PruneData bool
+	// Plan, when set, is the node plan whose objects the tree must not
+	// claim (PlanConflicts).
+	Plan *config.DeploymentPlan
 }
 
 // ApplyTree is the run of a tree binding after the fetch and the
@@ -36,13 +44,19 @@ type BindingApplier struct {
 // nothing. Mixed server versions are retried later. A plan-only binding
 // stops after the plans.
 func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event)) (*gitops.Result, error) {
-	say := func(phase, format string, args ...any) {
-		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: fetched.CommitSHA})
-	}
-
 	fsys := fstest.MapFS{}
 	for name, data := range fetched.Files {
 		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
+	}
+
+	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report)
+}
+
+// ApplyFS is ApplyTree of a tree in a file system: a fetched one, or the
+// directory the tree line of a node plan names (commit and origin empty).
+func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event)) (*gitops.Result, error) {
+	say := func(phase, format string, args ...any) {
+		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
 	}
 
 	t, err := Load(fsys)
@@ -88,6 +102,12 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		return nil, fmt.Errorf("the tree: %w", err)
 	}
 
+	if a.Plan != nil {
+		if err := PlanConflicts(t, stacks, a.Plan); err != nil {
+			return nil, fmt.Errorf("the tree and the plan: %w", err)
+		}
+	}
+
 	for _, w := range t.Warnings {
 		say(gitops.PhasePlan, "warning: %s", w)
 	}
@@ -116,7 +136,7 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 
 	runner := &Runner{
 		Client: client, ClientFor: clientFor, Report: report, Tree: t.Manifest.Tree.Name,
-		Guards: Guards{Prune: b.Prune(), Kinds: kinds}, Commit: fetched.CommitSHA, Origin: origin,
+		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: kinds}, Commit: commit, Origin: origin,
 		TestAfterApply: cfg.Limits.Test == TestAfterApply,
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
 	}
@@ -134,7 +154,7 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		return nil, err
 	}
 
-	res := &gitops.Result{Stack: t.Manifest.Tree.Name, Commit: fetched.CommitSHA, Stacks: []gitops.StackOutcome{}}
+	res := &gitops.Result{Stack: t.Manifest.Tree.Name, Commit: commit, Stacks: []gitops.StackOutcome{}}
 	pending := []*Stack{}
 
 	for _, p := range plans {
