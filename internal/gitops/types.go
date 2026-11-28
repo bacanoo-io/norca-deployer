@@ -2,6 +2,8 @@ package gitops
 
 import (
 	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 )
 
 // AuthCredentials holds authentication details for Git repositories.
@@ -32,6 +34,10 @@ type FetchOptions struct {
 	Auth      *AuthCredentials
 	TLS       *TLSConfig
 	APIURL    string // Custom base API URL for GitHub Enterprise or GitLab
+	// Path is the hop of the connection layer to the Git server; nil
+	// connects directly, or through the proxy variables of the
+	// environment.
+	Path *netpath.Path
 
 	// ProjectPath is the project of a GitLab repository, by default the path
 	// of its URL.

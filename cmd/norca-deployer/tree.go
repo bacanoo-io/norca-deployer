@@ -95,6 +95,10 @@ type treeFlags struct {
 	rollbackScope string
 	// deployPlan is a node plan whose objects the tree must not claim.
 	deployPlan string
+	// placement and proxy win over the placement of the startup
+	// configuration (design §11b).
+	placement string
+	proxy     string
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -115,6 +119,8 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.StringVar(&f.tokenEnv, "norca-token-env", "", "Environment variable with the Norca ACL token (default: the region's token, then NORCA_TOKEN)")
 	fl.StringVar(&f.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: the region's, then NORCA_CACERT)")
 	fl.BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
+	fl.StringVar(&f.placement, "placement", "", "Where this process runs: auto, local, proxy or node (default: the placement of the startup configuration)")
+	fl.StringVar(&f.proxy, "proxy", "", "A proxy block of the startup configuration the API is reached through, or none (default: the placement's)")
 	fl.StringSliceVar(&f.kinds, "kind", nil, "Only stacks whose plans change these kinds (kind identifiers and groups); others are blocked")
 	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the tree)")
 	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (tree-ns-<ns>)")
@@ -150,6 +156,9 @@ type treeSetup struct {
 	done     func()
 	// versions is what the version preflight found; nil before it ran.
 	versions *tree.VersionReport
+	// place is how the region is reached, once a client needed it; the
+	// clients of the region share its path (one session of a bastion).
+	place *tree.Placement
 }
 
 // offlineRegion is the region of an offline command (validate, build) when
@@ -322,7 +331,16 @@ func (f *treeFlags) client(s *treeSetup, source tree.TokenSource) (*gitops.HTTPC
 		caPEM = string(data)
 	}
 
-	return gitops.NewHTTPClient(server, token, caPEM, f.insecure || s.region.Insecure)
+	c, err := gitops.NewHTTPClient(server, token, caPEM, f.insecure || s.region.Insecure)
+	if err != nil || (!s.cfg.HasConnectionLayer() && f.placement == "" && f.proxy == "") {
+		return c, err
+	}
+	if s.place == nil {
+		if s.place, err = s.cfg.RegionPlacement(s.region, server, f.placement, f.proxy, secretResolver()); err != nil {
+			return nil, usageError{err}
+		}
+	}
+	return c, c.Over(s.place.Path, caPEM, f.insecure || s.region.Insecure, s.place.TLSServerName)
 }
 
 // token resolves a token: --norca-token-env first, then the source of the

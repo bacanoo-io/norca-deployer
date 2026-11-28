@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 )
 
 // maxAnswerBytes bounds the answer of the API that is read: a plan of a
@@ -44,6 +46,22 @@ func NewHTTPClient(baseURL, token, caPEM string, insecure bool) (*HTTPClient, er
 		c.HTTP.Transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg}
 	}
 	return c, nil
+}
+
+// Over sends the requests of the client through a path of the connection
+// layer, the endpoint's certificate checked with caPEM (else the system
+// CAs) against serverName (else the host of the address).
+func (c *HTTPClient) Over(p *netpath.Path, caPEM string, insecure bool, serverName string) error {
+	cfg := &tls.Config{InsecureSkipVerify: insecure, ServerName: serverName, MinVersion: tls.VersionTLS12} //nolint:gosec // G402: --norca-insecure-skip-tls-verify is the user's explicit choice
+	if caPEM != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+			return errors.New("the CA certificate of the cluster has no certificates")
+		}
+		cfg.RootCAs = pool
+	}
+	c.HTTP.Transport = netpath.Transport(p, cfg)
+	return nil
 }
 
 // API sends a request to the cluster.

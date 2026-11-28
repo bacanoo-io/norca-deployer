@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -42,6 +43,8 @@ type Reconciler struct {
 	// records and sends nothing.
 	metrics  *Metrics
 	notifier *Notifier
+	// gitPath is the hop to the Git servers; nil connects directly.
+	gitPath *netpath.Path
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -114,6 +117,23 @@ func (r *Reconciler) SetNotifier(n *Notifier) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.notifier = n
+}
+
+// SetGitPath sets the hop of the connection layer to the Git servers.
+// Call it before the first run.
+func (r *Reconciler) SetGitPath(p *netpath.Path) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gitPath = p
+}
+
+// fetchOptions are the fetch options of a binding over the Git path.
+func (r *Reconciler) fetchOptions(b *config.GitOpsBinding) *FetchOptions {
+	opts := FetchOptionsFor(b)
+	r.mu.Lock()
+	opts.Path = r.gitPath
+	r.mu.Unlock()
+	return opts
 }
 
 // observers returns the metrics and the notifier.
@@ -362,7 +382,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	lock.Lock()
 	defer lock.Unlock()
 
-	opts := FetchOptionsFor(&binding)
+	opts := r.fetchOptions(&binding)
 	applyEvent(opts, event)
 	if binding.IsSource() && event != nil {
 		// The version the poll or a heal saw: the run applies that one.
@@ -481,7 +501,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	if !ok {
 		return
 	}
-	opts := FetchOptionsFor(&b)
+	opts := r.fetchOptions(&b)
 	var head string
 	var err error
 	if b.IsSource() {

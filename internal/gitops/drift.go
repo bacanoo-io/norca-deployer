@@ -224,7 +224,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 	logEntry("DRIFT", "Healing: the commit "+shortCommit(st.LastGoodCommit)+" is applied again", nil)
 	r.saveStatus(ctx, &b, logEntry, func(st *BindingStatus) { st.LastHeal = r.now() })
 
-	opts := FetchOptionsFor(&b)
+	opts := r.fetchOptions(&b)
 	event := &WebhookEvent{Provider: b.EffectiveProvider(), Event: "heal", CommitSHA: st.LastGoodCommit}
 	switch {
 	case opts.Tag != "":

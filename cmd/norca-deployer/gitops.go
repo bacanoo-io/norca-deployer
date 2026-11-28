@@ -19,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -40,6 +41,12 @@ func (f *clusterFlags) register(cmd *cobra.Command) {
 }
 
 func (f *clusterFlags) client() (*gitops.HTTPClient, error) {
+	return f.clientOver(nil)
+}
+
+// clientOver is the client of the cluster over the placement of a startup
+// configuration (--tree-config), when it has a connection layer.
+func (f *clusterFlags) clientOver(cfg *tree.Config) (*gitops.HTTPClient, error) {
 	server := f.server
 	if server == "" {
 		server = os.Getenv("NORCA_ADDR")
@@ -59,7 +66,24 @@ func (f *clusterFlags) client() (*gitops.HTTPClient, error) {
 		}
 		caPEM = string(data)
 	}
-	return gitops.NewHTTPClient(server, os.Getenv(f.tokenEnv), caPEM, f.insecure)
+	c, err := gitops.NewHTTPClient(server, os.Getenv(f.tokenEnv), caPEM, f.insecure)
+	if err != nil || !cfg.HasConnectionLayer() {
+		return c, err
+	}
+	pl, err := cfg.RegionPlacement(nil, server, "", "", secretResolver())
+	if err != nil {
+		return nil, err
+	}
+	return c, c.Over(pl.Path, caPEM, f.insecure, pl.TLSServerName)
+}
+
+// gitPath is the hop to the Git servers of a startup configuration; nil
+// without a connection layer.
+func gitPath(cfg *tree.Config) (*netpath.Path, error) {
+	if !cfg.HasConnectionLayer() {
+		return nil, nil
+	}
+	return cfg.GitPath(secretResolver())
 }
 
 // secretResolver decrypts !enc: values; one that can't be decrypted is an
@@ -286,7 +310,11 @@ func (f *runFlags) options(b *config.GitOpsBinding) (*gitops.FetchOptions, error
 
 func (f *runFlags) run(cmd *cobra.Command) error {
 	out := cmd.OutOrStdout()
-	client, err := f.cluster.client()
+	applier, err := treeApplier(f.treeConfig)
+	if err != nil {
+		return err
+	}
+	client, err := f.cluster.clientOver(applier.Config)
 	if err != nil {
 		return err
 	}
@@ -296,6 +324,9 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	}
 	opts, err := f.options(b)
 	if err != nil {
+		return err
+	}
+	if opts.Path, err = gitPath(applier.Config); err != nil {
 		return err
 	}
 	// The rule of a binding of the plan, for one of the flags too: the
@@ -317,10 +348,6 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
-	applier, err := treeApplier(f.treeConfig)
-	if err != nil {
-		return err
-	}
 	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
@@ -365,11 +392,15 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := f.cluster.client()
+	applier, err := treeApplier(f.treeConfig)
 	if err != nil {
 		return err
 	}
-	applier, err := treeApplier(f.treeConfig)
+	client, err := f.cluster.clientOver(applier.Config)
+	if err != nil {
+		return err
+	}
+	git, err := gitPath(applier.Config)
 	if err != nil {
 		return err
 	}
@@ -387,6 +418,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		NoPoll:        f.noPoll,
 		Tree:          applier,
 		Notifications: notifications,
+		GitPath:       git,
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)

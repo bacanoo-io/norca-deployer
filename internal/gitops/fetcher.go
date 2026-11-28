@@ -26,6 +26,8 @@ import (
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v6/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v6/storage/memory"
+
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
@@ -220,13 +222,10 @@ func SanitizeURL(repoURL string) string {
 	return u.String()
 }
 
-func buildHTTPClient(tlsCfg *TLSConfig) *http.Client {
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
-
+func buildHTTPClient(tlsCfg *TLSConfig, path *netpath.Path) *http.Client {
+	var tConfig *tls.Config
 	if tlsCfg != nil {
-		tConfig := &tls.Config{
+		tConfig = &tls.Config{
 			InsecureSkipVerify: tlsCfg.InsecureSkipVerify, //nolint:gosec // G402: --insecure-skip-tls-verify is the user's explicit choice
 		}
 		if tlsCfg.CACertPEM != "" {
@@ -235,9 +234,20 @@ func buildHTTPClient(tlsCfg *TLSConfig) *http.Client {
 				pool = x509.NewCertPool()
 			}
 			pool.AppendCertsFromPEM([]byte(tlsCfg.CACertPEM))
+			if path != nil && path.Profile != nil && path.Profile.CACertPEM != "" {
+				// A proxy that inspects TLS signs with its own CA.
+				pool.AppendCertsFromPEM([]byte(path.Profile.CACertPEM))
+			}
 			tConfig.RootCAs = pool
 		}
-		transport.TLSClientConfig = tConfig
+	}
+
+	var transport *http.Transport
+	if path != nil {
+		// The connection layer says the hop: the environment is not read.
+		transport = netpath.Transport(path, tConfig)
+	} else {
+		transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tConfig}
 	}
 
 	return &http.Client{
@@ -281,7 +291,7 @@ func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions
 		req.Header.Set(k, v)
 	}
 
-	resp, err := buildHTTPClient(opts.TLS).Do(req)
+	resp, err := buildHTTPClient(opts.TLS, opts.Path).Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -513,6 +523,13 @@ func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
 
 func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {
 	var clientOpts []client.Option
+	if opts.Path != nil {
+		// The connection layer: the git and ssh protocols dial through
+		// the path, HTTP(S) takes a client over it with the TLS settings
+		// of the options (the client's own TLS options don't reach it).
+		clientOpts = append(clientOpts, client.WithDialer(opts.Path.DialContext),
+			client.WithHTTPClient(buildHTTPClient(opts.TLS, opts.Path)))
+	}
 	if a := opts.Auth; a != nil {
 		if a.SSHPrivateKey != "" {
 			auth, err := sshAuth(a, opts.URL)
@@ -532,7 +549,7 @@ func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {
 			clientOpts = append(clientOpts, client.WithHTTPAuth(&githttp.BasicAuth{Username: user, Password: pass}))
 		}
 	}
-	if opts.TLS != nil {
+	if opts.TLS != nil && opts.Path == nil {
 		if opts.TLS.InsecureSkipVerify {
 			clientOpts = append(clientOpts, client.WithInsecureSkipTLS())
 		}

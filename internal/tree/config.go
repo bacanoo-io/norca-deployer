@@ -36,6 +36,10 @@ type Config struct {
 	SyncRegistries []string       `yaml:"sync_registries"`
 	Values         ValuesConfig   `yaml:"values"`
 	Limits         LimitsConfig   `yaml:"limits"`
+	// Placement, Proxies and Git are the connection layer (design §11b).
+	Placement *PlacementConfig `yaml:"placement"`
+	Proxies   []ProxyConfig    `yaml:"proxy"`
+	Git       *FlowConfig      `yaml:"git"`
 
 	// dir is the directory of the file: relative paths are below it.
 	dir string
@@ -54,6 +58,8 @@ type RegionConfig struct {
 	// Values are the values of the runs in this region (design §6.1).
 	Values       map[string]any `yaml:"values"`
 	ScopedTokens []ScopedToken  `yaml:"scoped_token"`
+	// Placement is how this region's endpoint is reached (design §11b).
+	Placement *PlacementConfig `yaml:"placement"`
 }
 
 // LabelledBlock makes region "eu-1" { ... } a region named eu-1.
@@ -215,6 +221,8 @@ func (c *Config) check() error {
 	if _, err := KindSelector(c.Limits.Kinds); err != nil {
 		errs = append(errs, fmt.Errorf("limits.kinds: %w", err))
 	}
+
+	errs = append(errs, c.checkPlacement()...)
 
 	return errors.Join(errs...)
 }

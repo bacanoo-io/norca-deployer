@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -44,6 +45,8 @@ type DaemonConfig struct {
 	Tree TreeApplier
 	// Notifications are the outgoing webhooks, their URLs resolved.
 	Notifications []config.GitOpsNotification
+	// GitPath is the hop of the connection layer to the Git servers.
+	GitPath *netpath.Path
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -76,6 +79,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	metrics := NewMetrics()
 	notifier := NewNotifier(cfg.Notifications, cfg.Logger, metrics)
 	reconciler.SetMetrics(metrics)
+	reconciler.SetGitPath(cfg.GitPath)
 	reconciler.SetNotifier(notifier)
 	for _, b := range cfg.Bindings {
 		reconciler.RegisterBinding(b)
