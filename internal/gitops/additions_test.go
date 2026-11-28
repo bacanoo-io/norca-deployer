@@ -159,3 +159,70 @@ func (r fakeRequest) Adopt() bool {
 	}
 	return adopt
 }
+
+// A rollback pauses the binding until a new commit: the head of the
+// rollback does not run, another commit does and ends the pause; a pause
+// without a head (destroy, gitops pause) holds until resume.
+func TestBindingStatus_PauseUntilNewCommit(t *testing.T) {
+	now := time.Now()
+	head, next := strings.Repeat("h", 40), strings.Repeat("n", 40)
+
+	st := &BindingStatus{}
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "a"}, now)
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "b"}, now)
+	if st.PreviousAppliedCommit != "a" || st.LastAppliedCommit != "b" {
+		t.Fatalf("applied %+v", st)
+	}
+
+	st.Paused, st.PausedHead = true, head
+	if st.NeedsRun(head, 3, now) {
+		t.Fatal("the head of the rollback runs")
+	}
+	if !st.NeedsRun(next, 3, now) {
+		t.Fatal("a new commit does not run")
+	}
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: next}, now)
+	if st.Paused || st.PausedHead != "" {
+		t.Fatalf("the pause did not end %+v", st)
+	}
+
+	st.Paused, st.PausedHead = true, ""
+	if st.NeedsRun(strings.Repeat("x", 40), 3, now) {
+		t.Fatal("a hard pause lets a commit run")
+	}
+}
+
+// gitops destroy sends a stack destroy per stack of the status, a tree's in
+// reverse order; the status lists the releases they own.
+func TestDestroyStacksAndOwnedReleases(t *testing.T) {
+	f := &fakeNorca{}
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "tree-global", Namespace: "default"}, {Stack: "tree-ns-apps", Namespace: "apps"}}}
+
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, c := range f.called() {
+		if strings.HasPrefix(c, "PUT /v1/rigger/stack/destroy") {
+			order = append(order, c)
+		}
+	}
+	if len(order) != 2 || !strings.Contains(order[0], "namespace=apps") || !strings.Contains(order[1], "namespace=default") {
+		t.Fatalf("destroys %v", order)
+	}
+
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, &BindingStatus{}); err == nil || !strings.Contains(err.Error(), "has not run yet") {
+		t.Fatalf("no stacks: %v", err)
+	}
+
+	api := statusAPIFunc(func(_, path string) (int, string) {
+		return http.StatusOK, `[` +
+			`{"Namespace":"apps","Name":"tree-apps","Spec":{"owner":{"kind":"stack","namespace":"apps","name":"tree-ns-apps"}},"Status":{"phase":"deployed","revision":4}},` +
+			`{"Namespace":"apps","Name":"other","Spec":{"owner":{"kind":"stack","namespace":"apps","name":"someone"}}}]`
+	})
+	owned, err := OwnedReleases(t.Context(), api, b, st)
+	if err != nil || len(owned) != 1 || owned[0].Release != "tree-apps" || owned[0].Revision != 4 {
+		t.Fatalf("owned %+v, %v", owned, err)
+	}
+}

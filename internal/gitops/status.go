@@ -35,6 +35,9 @@ type BindingStatus struct {
 
 	LastSeenCommit    string `json:"lastSeenCommit,omitempty"`
 	LastAppliedCommit string `json:"lastAppliedCommit,omitempty"`
+	// PreviousAppliedCommit is the commit applied before the last one:
+	// where gitops rollback goes back to.
+	PreviousAppliedCommit string `json:"previousAppliedCommit,omitempty"`
 	// LastGoodCommit is the last commit whose run succeeded: applied, in
 	// sync, or planned.
 	LastGoodCommit   string    `json:"lastGoodCommit,omitempty"`
@@ -65,9 +68,12 @@ type BindingStatus struct {
 	LastDriftCheck time.Time                  `json:"lastDriftCheck,omitzero"`
 	LastHeal       time.Time                  `json:"lastHeal,omitzero"`
 
-	Paused      bool      `json:"paused,omitempty"`
-	PauseReason string    `json:"pauseReason,omitempty"`
-	Updated     time.Time `json:"updated,omitzero"`
+	Paused      bool   `json:"paused,omitempty"`
+	PauseReason string `json:"pauseReason,omitempty"`
+	// PausedHead, when set, ends the pause with a commit other than it: a
+	// rollback pauses the binding until a new commit (5.10).
+	PausedHead string    `json:"pausedHead,omitempty"`
+	Updated    time.Time `json:"updated,omitzero"`
 }
 
 // StatusStore keeps the status of the bindings.
@@ -97,7 +103,7 @@ func backoff(failures int) time.Duration {
 // commit is "" when it is not known before the fetch (a manual run).
 func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time) (bool, string) {
 	switch {
-	case st.Paused:
+	case st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead):
 		return false, "the binding is paused" + reason(st.PauseReason)
 	case commit == "" || commit != st.LastFailedCommit:
 		// A new commit, or one that is not known yet, always gets a run.
@@ -111,6 +117,14 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	}
 
 	return true, ""
+}
+
+// endPause ends a pause until a new commit when a run of another commit
+// ran.
+func (st *BindingStatus) endPause(commit string) {
+	if st.Paused && st.PausedHead != "" && commit != "" && commit != st.PausedHead {
+		st.Paused, st.PauseReason, st.PausedHead = false, "", ""
+	}
 }
 
 // NeedsRun says whether a poll that found head should start a run: not
@@ -138,6 +152,7 @@ func reason(r string) string {
 // Succeeded records a run that ended without an error.
 func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
+	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
 
 	if res.Commit != "" {
@@ -154,6 +169,9 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 
 	switch res.Outcome {
 	case OutcomeApplied:
+		if st.LastAppliedCommit != "" && st.LastAppliedCommit != res.Commit {
+			st.PreviousAppliedCommit = st.LastAppliedCommit
+		}
 		st.LastAppliedCommit = res.Commit
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
@@ -177,6 +195,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 // get as far as a commit).
 func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now time.Time) {
 	st.LastRun, st.Updated = now, now
+	st.endPause(commit)
 
 	if commit != "" && commit != st.LastFailedCommit {
 		// The count is of the failures of one commit in a row.

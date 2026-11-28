@@ -322,3 +322,90 @@ func CancelOperations(ctx context.Context, client APIClient, b *config.GitOpsBin
 
 	return out, nil
 }
+
+// OwnedRelease is a release a binding's stack owns: its revision and phase.
+type OwnedRelease struct {
+	Stack     string `json:"stack"`
+	Namespace string `json:"namespace"`
+	Release   string `json:"release"`
+	Revision  uint64 `json:"revision"`
+	Phase     string `json:"phase"`
+}
+
+// OwnedReleases lists the releases the stacks of a binding own.
+func OwnedReleases(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus) ([]OwnedRelease, error) {
+	q := url.Values{"namespace": {"*"}}
+	if b.Region != "" {
+		q.Set("region", b.Region)
+	}
+
+	var releases []struct {
+		Namespace string
+		Name      string
+		Spec      struct {
+			Owner *struct {
+				Kind      string `json:"kind"`
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"owner"`
+		}
+		Status struct {
+			Phase    string `json:"phase"`
+			Revision uint64 `json:"revision"`
+		}
+	}
+	if err := getAPI(ctx, client, "/v1/releases?"+q.Encode(), &releases); err != nil {
+		return nil, fmt.Errorf("the releases: %w", err)
+	}
+
+	refs := st.stackRefs(b)
+
+	var out []OwnedRelease
+
+	for _, rel := range releases {
+		o := rel.Spec.Owner
+		if o == nil || o.Kind != "stack" {
+			continue
+		}
+
+		if slices.ContainsFunc(refs, func(r [2]string) bool { return r[0] == o.Namespace && r[1] == o.Name }) {
+			out = append(out, OwnedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision, Phase: rel.Status.Phase})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b OwnedRelease) int {
+		return strings.Compare(a.Namespace+"/"+a.Release, b.Namespace+"/"+b.Release)
+	})
+
+	return out, nil
+}
+
+// DestroyStacks uninstalls every release the stacks of a binding own
+// through the servers' stack destroy (5.10, gitops destroy), the stacks of
+// a tree binding in reverse order. A stack is sent with its rigger block
+// alone: the servers find its releases by their owner.
+func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *BindingStatus) error {
+	refs := st.stackRefs(b)
+	if len(refs) == 0 {
+		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
+	}
+
+	for _, ref := range slices.Backward(refs) {
+		var region string
+		if b.Region != "" {
+			region = fmt.Sprintf("  region    = %q\n", b.Region)
+		}
+
+		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n%s}\n", ref[1], ref[0], region)
+		run := &StackRun{
+			Binding: b.Name, Label: "gitops binding " + b.Name + ": stack " + ref[1],
+			Namespace: ref[0], Region: b.Region, Files: map[string][]byte{"stack.hcl": []byte(stackHCL)},
+		}
+
+		if _, err := r.Destroy(ctx, run); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}

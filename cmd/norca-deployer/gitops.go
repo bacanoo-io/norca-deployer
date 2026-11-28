@@ -581,7 +581,10 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd.Flags().StringVar(&daemon.treeConfig, "tree-config", "", treeConfigUsage)
 
 	// 3. norca-deployer gitops status
-	var statusCluster clusterFlags
+	var (
+		statusCluster clusterFlags
+		withReleases  bool
+	)
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "Display status of configured GitOps bindings",
@@ -614,12 +617,16 @@ func newGitOpsCmd() *cobra.Command {
 				if store != nil {
 					writeBindingStatus(cmd, out, store, &b)
 				}
+				if store != nil && withReleases {
+					writeBindingReleases(cmd, out, &statusCluster, &b)
+				}
 				fmt.Fprintln(out)
 			}
 			return nil
 		},
 	}
 	statusCluster.register(statusCmd)
+	statusCmd.Flags().BoolVar(&withReleases, "releases", false, "Also list the releases the stacks of each binding own, with their revisions")
 
 	// 4. norca-deployer gitops logs
 	logs := &logsFlags{}
@@ -639,7 +646,8 @@ func newGitOpsCmd() *cobra.Command {
 	logsCmd.Flags().StringVar(&logs.addr, "addr", ":9095", "Address of the running GitOps daemon")
 	logsCmd.Flags().StringVar(&logs.apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the logs API")
 
-	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd(), newGitOpsCancelCmd())
+	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd(), newGitOpsCancelCmd(),
+		newGitOpsDestroyCmd(), newGitOpsRollbackCmd())
 	return cmd
 }
 
@@ -854,4 +862,172 @@ or gitops sync.`,
 	}
 	cluster.register(cmd)
 	return cmd
+}
+
+// resolvedBinding is a binding of the plan with its secrets resolved, for a
+// command that fetches or applies.
+func resolvedBinding(name string) (*config.GitOpsBinding, error) {
+	plan, err := config.LoadFromFile(configFile)
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := plan.ResolvedGitOpsBindings(secretResolver())
+	if err != nil {
+		return nil, err
+	}
+	for i := range bindings {
+		if bindings[i].Name == name {
+			return &bindings[i], gitops.CheckBinding(&bindings[i])
+		}
+	}
+	return nil, fmt.Errorf("binding %q is not in %s", name, configFile)
+}
+
+// newGitOpsDestroyCmd is gitops destroy: uninstall every release of a
+// binding's stacks, by hand only, and pause the binding (5.10).
+func newGitOpsDestroyCmd() *cobra.Command {
+	var (
+		cluster clusterFlags
+		yes     bool
+	)
+	cmd := &cobra.Command{
+		Use:   "destroy <binding>",
+		Short: "Uninstall every release of a binding's stacks and pause the binding",
+		Long: `Uninstall every release the stack of a binding owns (each stack of a tree binding,
+in reverse order) through the servers' stack destroy, then pause the binding, so
+that the next push or poll does not install it again; gitops resume lets it run.
+Never started by a push, a poll or a drift. Without --yes it lists the releases
+and asks.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := planBinding(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := cluster.client()
+			if err != nil {
+				return err
+			}
+			store := &gitops.VariableStore{Client: client}
+			st, err := store.Load(cmd.Context(), b)
+			if err != nil {
+				return err
+			}
+			owned, err := gitops.OwnedReleases(cmd.Context(), client, b, st)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "The binding %s owns these releases, which are uninstalled with their resources:\n", b.Name)
+			for _, o := range owned {
+				fmt.Fprintf(out, "  - release %s/%s of the stack %s (revision %d)\n", o.Namespace, o.Release, o.Stack, o.Revision)
+			}
+			if !yes && !confirmWith(cmd, "Destroy the stacks of the binding "+b.Name+"?") {
+				return errors.New("not destroyed")
+			}
+			runner := &gitops.Runner{Client: client, Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) }}
+			if err := gitops.DestroyStacks(cmd.Context(), runner, b, st); err != nil {
+				return err
+			}
+			st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
+			st.Updated = time.Now()
+			if err := store.Save(cmd.Context(), b, st); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "binding %s destroyed and paused\n", b.Name)
+			return nil
+		},
+	}
+	cluster.register(cmd)
+	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
+	return cmd
+}
+
+// newGitOpsRollbackCmd is gitops rollback: apply an earlier commit of a
+// binding and pause it until a new commit (5.10).
+func newGitOpsRollbackCmd() *cobra.Command {
+	var (
+		cluster    clusterFlags
+		commit     string
+		treeConfig string
+	)
+	cmd := &cobra.Command{
+		Use:   "rollback <binding>",
+		Short: "Apply the commit a binding applied before, and pause it until a new commit",
+		Long: `Apply the commit the binding applied before the last one (or --commit), verified as
+a run does, and pause the binding until a new commit arrives, so that the next poll
+does not apply the head again; gitops resume ends the pause at once. A rollback of
+one release is rigger release rollback, or tree rollback for a tree.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := resolvedBinding(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := cluster.client()
+			if err != nil {
+				return err
+			}
+			store := &gitops.VariableStore{Client: client}
+			st, err := store.Load(cmd.Context(), b)
+			if err != nil {
+				return err
+			}
+			if commit == "" {
+				commit = st.PreviousAppliedCommit
+			}
+			if commit == "" {
+				return errors.New("the status names no commit applied before the last one: give --commit")
+			}
+			opts := gitops.FetchOptionsFor(b)
+			head, err := gitops.HeadCommit(cmd.Context(), opts)
+			if err != nil {
+				return err
+			}
+			opts.CommitSHA = commit
+
+			applier, err := treeApplier(treeConfig)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			runner := &gitops.Runner{Client: client, Tree: applier, Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) }}
+			res, err := runner.Run(cmd.Context(), b, opts, b.Values)
+			if err != nil {
+				return err
+			}
+			st.Succeeded(res, time.Now())
+			st.Paused, st.PausedHead = true, head
+			st.PauseReason = "rolled back to " + commit + " by gitops rollback: paused until a commit other than " + head
+			if err := store.Save(cmd.Context(), b, st); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "binding %s rolled back to %s and paused until a new commit\n", b.Name, commit)
+			return nil
+		},
+	}
+	cluster.register(cmd)
+	cmd.Flags().StringVar(&commit, "commit", "", "The commit to apply (default: the one applied before the last)")
+	cmd.Flags().StringVar(&treeConfig, "tree-config", "", treeConfigUsage)
+	return cmd
+}
+
+// writeBindingReleases writes the releases the stacks of a binding own.
+func writeBindingReleases(cmd *cobra.Command, out io.Writer, cluster *clusterFlags, b *config.GitOpsBinding) {
+	client, err := cluster.client()
+	if err != nil {
+		return
+	}
+	st, err := (&gitops.VariableStore{Client: client}).Load(cmd.Context(), b)
+	if err != nil {
+		return
+	}
+	owned, err := gitops.OwnedReleases(cmd.Context(), client, b, st)
+	if err != nil {
+		fmt.Fprintf(out, "  Releases: not read: %v\n", err)
+		return
+	}
+	for _, o := range owned {
+		fmt.Fprintf(out, "  Release: %s/%s (stack %s): revision %d, %s\n", o.Namespace, o.Release, o.Stack, o.Revision, o.Phase)
+	}
 }

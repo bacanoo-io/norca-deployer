@@ -210,6 +210,18 @@ A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` i
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.
 
+## Destroy and rollback
+
+- `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a tree binding,
+  in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
+  pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run. It is
+  never started by a push, a poll or a drift.
+- `gitops rollback <binding>` applies the commit the binding applied before the last one (or `--commit C`),
+  verified as a run is, and pauses the binding until a commit other than the head of that moment arrives, so the
+  next poll does not apply the head again; `gitops resume` ends the pause at once. A rollback of one release is
+  `rigger release rollback`, or `tree rollback` for a tree.
+- `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.
+
 ## Signed commits and tags
 
 A `verify` block runs a stack only from a commit or tag signed with one of its keys:
