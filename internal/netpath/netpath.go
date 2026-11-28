@@ -326,18 +326,6 @@ func (d *proxyDialer) dialSOCKS5(ctx context.Context, via *url.URL, network, add
 		auth = &proxy.Auth{User: user, Password: pass}
 	}
 
-	if remote := d.p.RemoteDNS; remote != nil && !*remote && via.Scheme != "socks5h" {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, fmt.Errorf("resolving %s for the proxy %s: %w", host, via.Host, err)
-		}
-		addr = net.JoinHostPort(ips[0].IP.String(), port)
-	}
-
 	s, err := proxy.SOCKS5("tcp", via.Host, auth, d.direct)
 	if err != nil {
 		return nil, fmt.Errorf("the proxy %s: %w", via.Host, err)
@@ -346,11 +334,52 @@ func (d *proxyDialer) dialSOCKS5(ctx context.Context, via *url.URL, network, add
 	if !ok {
 		return nil, fmt.Errorf("the proxy %s: no dialer with a context", via.Host)
 	}
-	conn, err := cd.DialContext(ctx, network, addr)
-	if err != nil {
-		return nil, fmt.Errorf("through the proxy %s: %w", via.Host, err)
+
+	targets := []string{addr}
+	if remote := d.p.RemoteDNS; remote != nil && !*remote && via.Scheme != "socks5h" {
+		if targets, err = resolveHere(ctx, addr); err != nil {
+			return nil, fmt.Errorf("resolving %s for the proxy %s: %w", addr, via.Host, err)
+		}
 	}
-	return conn, nil
+
+	// A name resolved here may have several addresses (IPv6 and IPv4):
+	// each is asked for until one connects.
+	var errs []error
+	for _, target := range targets {
+		conn, err := cd.DialContext(ctx, network, target)
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, fmt.Errorf("through the proxy %s: %w", via.Host, errors.Join(errs...))
+}
+
+// lookupIPAddr resolves a name on this machine; tests replace it.
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+// resolveHere resolves the host of addr on this machine: its addresses
+// with the port.
+func resolveHere(ctx context.Context, addr string) ([]string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("no address")
+	}
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, net.JoinHostPort(ip.IP.String(), port))
+	}
+	return out, nil
 }
 
 // Bypass reports whether no_proxy names the host of addr.

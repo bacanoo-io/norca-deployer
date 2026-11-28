@@ -211,6 +211,10 @@ func (s *socksServer) serve(conn net.Conn) {
 		if host == "api.norca.test" {
 			host = "127.0.0.1"
 		}
+	case 4:
+		ip := make([]byte, 16)
+		_, _ = io.ReadFull(conn, ip)
+		host = net.IP(ip).String()
 	default:
 		return
 	}

@@ -136,8 +136,15 @@ func TestSOCKS5RemoteDNS(t *testing.T) {
 		t.Fatalf("names at the proxy %v", socks.names)
 	}
 
+	// The name resolves here to an IPv6 address first, where the endpoint
+	// does not listen (as localhost does on hosts with IPv6), then to the
+	// IPv4 one: the second is tried.
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("::1")}, {IP: net.ParseIP("127.0.0.1")}}, nil
+	}
+	t.Cleanup(func() { lookupIPAddr = net.DefaultResolver.LookupIPAddr })
 	path, _ = New(&Profile{Name: "s", Type: TypeSOCKS5, URL: proxyURL, RemoteDNS: new(false)})
-	conn, err = path.DialContext(context.Background(), "tcp", "localhost:"+p)
+	conn, err = path.DialContext(context.Background(), "tcp", "api.local.test:"+p)
 	if err != nil {
 		t.Fatal(err)
 	}
