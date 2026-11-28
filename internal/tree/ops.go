@@ -5,107 +5,29 @@ package tree
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
-// testTimeout bounds one release test request: the servers answer when the
-// test hooks ended or their own timeout passed.
-const testTimeout = 30 * time.Minute
-
-// ErrTestFailed is a release test that failed.
-var ErrTestFailed = errors.New("a release test failed")
-
-// TestResult is the result of the tests of a release.
-type TestResult struct {
-	Release   gitops.ReleaseRef `json:"release"`
-	Revision  uint64            `json:"revision"`
-	Succeeded bool              `json:"succeeded"`
-	Hooks     []HookResult      `json:"hooks,omitempty"`
-}
-
-// HookResult is the result of one test hook job.
-type HookResult struct {
-	Job     string `json:"job"`
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
-}
-
-// failure is the text of a failed test result.
-func (t *TestResult) failure() string {
-	var parts []string
-
-	for _, h := range t.Hooks {
-		if h.Status != "succeeded" {
-			part := h.Job + " " + h.Status
-			if h.Message != "" {
-				part += ": " + h.Message
-			}
-
-			parts = append(parts, part)
-		}
-	}
-
-	return fmt.Sprintf("the test of the release %s/%s failed (%s)", t.Release.Namespace, t.Release.Name, strings.Join(parts, "; "))
-}
-
-// testRelease runs the test hooks of a release (PUT /v1/release/<name>/test)
-// and returns their result. A release without test hooks passes.
-func testRelease(ctx context.Context, client gitops.APIClient, ref gitops.ReleaseRef, region string) (*TestResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, testTimeout)
-	defer cancel()
-
-	q := url.Values{"namespace": {ref.Namespace}}
-	if region != "" {
-		q.Set("region", region)
-	}
-
-	status, body, err := client.API(ctx, http.MethodPut, "/v1/release/"+url.PathEscape(ref.Name)+"/test?"+q.Encode(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("testing the release %s/%s: %w", ref.Namespace, ref.Name, err)
-	}
-
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("testing the release %s/%s: HTTP %d: %s", ref.Namespace, ref.Name, status, strings.TrimSpace(body))
-	}
-
-	res := &TestResult{Release: ref, Succeeded: true}
-
-	if strings.TrimSpace(body) == "" || strings.TrimSpace(body) == "null" {
-		return res, nil
-	}
-
-	if err := json.Unmarshal([]byte(body), res); err != nil {
-		return nil, fmt.Errorf("testing the release %s/%s: %w", ref.Namespace, ref.Name, err)
-	}
-
-	res.Release = ref
-
-	return res, nil
-}
-
 // testOutcomes runs the tests of the releases an operation installed or
-// upgraded; the first failure is returned, wrapped in ErrTestFailed.
+// upgraded; the first failure is returned, wrapped in gitops.ErrTestFailed.
 func (r *Runner) testOutcomes(ctx context.Context, client gitops.APIClient, s *Stack, res *gitops.Result) error {
 	for _, o := range res.Releases {
 		if o.Skipped || o.Failed || (o.Action != "install" && o.Action != "upgrade") {
 			continue
 		}
 
-		tr, err := testRelease(ctx, client, o.Release, s.Region)
+		tr, err := gitops.TestRelease(ctx, client, o.Release, s.Region)
 		if err != nil {
 			return fmt.Errorf("stack %s: %w", s.Name, err)
 		}
 
 		if !tr.Succeeded {
-			return fmt.Errorf("stack %s: %w: %s", s.Name, ErrTestFailed, tr.failure())
+			return fmt.Errorf("stack %s: %w: %s", s.Name, gitops.ErrTestFailed, tr.Failure())
 		}
 
 		r.report(gitops.PhaseApply, "the test of the release %s/%s passed", o.Release.Namespace, o.Release.Name)
@@ -123,8 +45,8 @@ func (r *Runner) report(phase, format string, args ...any) {
 
 // Test runs the tests of every release the stacks own and returns their
 // results; a failed test does not stop the others.
-func (r *Runner) Test(ctx context.Context, stacks []*Stack) ([]*TestResult, error) {
-	var out []*TestResult
+func (r *Runner) Test(ctx context.Context, stacks []*Stack) ([]*gitops.TestResult, error) {
+	var out []*gitops.TestResult
 
 	for _, s := range stacks {
 		runner, err := r.stacks(s.Name, false)
@@ -138,7 +60,7 @@ func (r *Runner) Test(ctx context.Context, stacks []*Stack) ([]*TestResult, erro
 		}
 
 		for _, rs := range st.Releases {
-			tr, err := testRelease(ctx, runner.Client, rs.Revision.Release, s.Region)
+			tr, err := gitops.TestRelease(ctx, runner.Client, rs.Revision.Release, s.Region)
 			if err != nil {
 				return out, fmt.Errorf("stack %s: %w", s.Name, err)
 			}

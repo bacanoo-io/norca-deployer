@@ -953,11 +953,12 @@ func newGitOpsRollbackCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rollback <binding>",
-		Short: "Apply the commit a binding applied before, and pause it until a new commit",
-		Long: `Apply the commit the binding applied before the last one (or --commit), verified as
-a run does, and pause the binding until a new commit arrives, so that the next poll
-does not apply the head again; gitops resume ends the pause at once. A rollback of
-one release is rigger release rollback, or tree rollback for a tree.`,
+		Short: "Apply the last good commit of a binding, and pause it until a new commit",
+		Long: `Apply the last good commit of the binding (or --commit): the last applied one when a
+later commit failed, else the one applied before the last. It is verified as a run
+is, and the binding is paused until a new commit arrives, so that the next poll does
+not apply the head again; gitops resume ends the pause at once. A rollback of one
+release is rigger release rollback, or tree rollback for a tree.`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			b, err := resolvedBinding(args[0])
@@ -974,10 +975,10 @@ one release is rigger release rollback, or tree rollback for a tree.`,
 				return err
 			}
 			if commit == "" {
-				commit = st.PreviousAppliedCommit
+				commit = st.RollbackCommit()
 			}
 			if commit == "" {
-				return errors.New("the status names no commit applied before the last one: give --commit")
+				return errors.New("the status names no good commit to go back to: give --commit")
 			}
 			opts := gitops.FetchOptionsFor(b)
 			head, err := gitops.HeadCommit(cmd.Context(), opts)
@@ -1007,7 +1008,7 @@ one release is rigger release rollback, or tree rollback for a tree.`,
 		},
 	}
 	cluster.register(cmd)
-	cmd.Flags().StringVar(&commit, "commit", "", "The commit to apply (default: the one applied before the last)")
+	cmd.Flags().StringVar(&commit, "commit", "", "The commit to apply (default: the last good one)")
 	cmd.Flags().StringVar(&treeConfig, "tree-config", "", treeConfigUsage)
 	return cmd
 }

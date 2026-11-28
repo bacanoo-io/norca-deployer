@@ -3,7 +3,10 @@ package gitops
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +177,14 @@ func TestBindingStatus_PauseUntilNewCommit(t *testing.T) {
 		t.Fatalf("applied %+v", st)
 	}
 
+	if st.RollbackCommit() != "a" {
+		t.Fatalf("rollback after a success: %q", st.RollbackCommit())
+	}
+	st.Failed("c", ErrTestFailed, 3, now)
+	if st.RollbackCommit() != "b" {
+		t.Fatalf("rollback after a failure: %q", st.RollbackCommit())
+	}
+
 	st.Paused, st.PausedHead = true, head
 	if st.NeedsRun(head, 3, now) {
 		t.Fatal("the head of the rollback runs")
@@ -224,5 +235,81 @@ func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 	owned, err := OwnedReleases(t.Context(), api, b, st)
 	if err != nil || len(owned) != 1 || owned[0].Release != "tree-apps" || owned[0].Revision != 4 {
 		t.Fatalf("owned %+v, %v", owned, err)
+	}
+}
+
+// testingNorca answers the release tests, the rollbacks and the stack
+// status on top of the fake cluster; its operations upgrade cache and
+// install web.
+type testingNorca struct {
+	*fakeNorca
+	mu        sync.Mutex
+	failTest  string
+	tested    []string
+	rolled    []string
+	statusRev uint64
+}
+
+func (s *testingNorca) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	u, _ := url.Parse(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case strings.HasPrefix(u.Path, "/v1/release/") && strings.HasSuffix(u.Path, "/test"):
+		name := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/v1/release/"), "/test")
+		s.tested = append(s.tested, name)
+		if name == s.failTest {
+			return http.StatusOK, `{"Succeeded":false,"Hooks":[{"Job":"smoke","Status":"failed","Message":"connection refused"}]}`, nil
+		}
+		return http.StatusOK, `{"Succeeded":true}`, nil
+	case strings.HasPrefix(u.Path, "/v1/release/") && strings.HasSuffix(u.Path, "/rollback"):
+		name := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/v1/release/"), "/rollback")
+		var req struct{ Revision uint64 }
+		_ = json.Unmarshal(body, &req)
+		s.rolled = append(s.rolled, fmt.Sprintf("%s@%d", name, req.Revision))
+		return http.StatusOK, `{"Revision":9}`, nil
+	case u.Path == "/v1/rigger/stack/status":
+		return http.StatusOK, fmt.Sprintf(`{"Releases":[{"revision":{"release":{"namespace":"production","name":"cache"},"number":%d}}]}`, s.statusRev), nil
+	case strings.HasPrefix(u.Path, "/v1/object/rigger.norca.io/Operation/"):
+		s.mu.Unlock()
+		status, answer, err := s.fakeNorca.API(ctx, method, path, body)
+		s.mu.Lock()
+		answer = strings.Replace(answer, `"action":"install","namespace":"production","release":"cache","revision":1`,
+			`"action":"upgrade","namespace":"production","release":"cache","revision":3},{"action":"install","namespace":"production","release":"web","revision":1`, 1)
+		return status, answer, err
+	}
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	return s.fakeNorca.API(ctx, method, path, body)
+}
+
+// policy.test runs the tests of the releases the operation installed or
+// upgraded; a failure fails the run and is not transient, and with
+// on_test_failure = rollback the upgraded release goes back to its
+// revision before the run while the installed one stays.
+func TestRunner_TestsAfterApply(t *testing.T) {
+	binding := func(onFailure string) *config.GitOpsBinding {
+		return &config.GitOpsBinding{Name: "b", Namespace: "production",
+			Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Test: config.GitOpsTestAfterApply, OnTestFailure: onFailure}}
+	}
+	run := func(api *testingNorca, b *config.GitOpsBinding) (*Result, error) {
+		return (&Runner{Client: api}).syncAndTest(t.Context(), b, stackRun())
+	}
+
+	api := &testingNorca{fakeNorca: &fakeNorca{}}
+	if res, err := run(api, binding("")); err != nil || res.Outcome != OutcomeApplied || strings.Join(api.tested, ",") != "cache,web" {
+		t.Fatalf("passing tests: %v, %v, tested %v", res, err, api.tested)
+	}
+
+	api = &testingNorca{fakeNorca: &fakeNorca{}, failTest: "web"}
+	_, err := run(api, binding(config.GitOpsOnTestReport))
+	if !errors.Is(err, ErrTestFailed) || IsTransient(err) || len(api.rolled) != 0 || !strings.Contains(err.Error(), "smoke failed: connection refused") {
+		t.Fatalf("report: %v (transient %v), rolled %v", err, IsTransient(err), api.rolled)
+	}
+
+	api = &testingNorca{fakeNorca: &fakeNorca{}, failTest: "web", statusRev: 2}
+	_, err = run(api, binding(config.GitOpsOnTestRollback))
+	if !errors.Is(err, ErrTestFailed) || strings.Join(api.rolled, ",") != "cache@2" || !strings.Contains(err.Error(), "the releases were rolled back") {
+		t.Fatalf("rollback: %v, rolled %v", err, api.rolled)
 	}
 }

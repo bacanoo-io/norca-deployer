@@ -68,7 +68,7 @@ func TestRunner_Test(t *testing.T) {
 		t.Fatalf("results %+v", results)
 	}
 
-	if got := results[0].failure(); got != "the test of the release apps/tree-apps failed (smoke failed: exit 1)" {
+	if got := results[0].Failure(); got != "the test of the release apps/tree-apps failed (smoke failed: exit 1)" {
 		t.Errorf("failure = %q", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestRunner_TestOutcomes(t *testing.T) {
 	}}
 
 	err := r.testOutcomes(context.Background(), api, s, res)
-	if !errors.Is(err, ErrTestFailed) || !strings.Contains(err.Error(), "the test of the release apps/db failed (db-check timeout)") {
+	if !errors.Is(err, gitops.ErrTestFailed) || !strings.Contains(err.Error(), "the test of the release apps/db failed (db-check timeout)") {
 		t.Fatalf("testOutcomes = %v", err)
 	}
 

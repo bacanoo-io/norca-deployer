@@ -534,7 +534,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
-	return r.Sync(ctx, &StackRun{
+	run := &StackRun{
 		Binding:   b.Name,
 		Namespace: b.Namespace,
 		Region:    b.Region,
@@ -545,7 +545,115 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		PlanOnly:  b.PlanOnly(),
 		Commit:    res.CommitSHA,
 		Origin:    OriginOf(opts.URL, res),
-	})
+	}
+
+	return r.syncAndTest(ctx, b, run)
+}
+
+// syncAndTest syncs the stack of a binding and, with policy.test, tests
+// what the apply changed; with on_test_failure = rollback it first reads
+// the revisions to go back to.
+func (r *Runner) syncAndTest(ctx context.Context, b *config.GitOpsBinding, run *StackRun) (*Result, error) {
+	var before map[ReleaseRef]uint64
+	if b.RollsBackTests() && !run.PlanOnly {
+		var err error
+		if before, err = r.revisions(ctx, run); err != nil {
+			return nil, fmt.Errorf("gitops binding %s: the revisions before the run: %w", b.Name, err)
+		}
+	}
+
+	out, err := r.Sync(ctx, run)
+	if err != nil || out.Outcome != OutcomeApplied || !b.TestsAfterApply() {
+		return out, err
+	}
+
+	return out, r.testApplied(ctx, b, out, before)
+}
+
+// revisions reads the deployed revision of each release a stack owns.
+func (r *Runner) revisions(ctx context.Context, run *StackRun) (map[ReleaseRef]uint64, error) {
+	st, err := r.Status(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[ReleaseRef]uint64, len(st.Releases))
+	for _, rs := range st.Releases {
+		out[rs.Revision.Release] = rs.Revision.Number
+	}
+
+	return out, nil
+}
+
+// testApplied runs the tests of the releases an applied operation
+// installed or upgraded (policy.test, 5.10); the first failure ends it,
+// wrapped in ErrTestFailed. With before (on_test_failure = rollback) the
+// upgraded releases are then rolled back to those revisions, newest first;
+// a release the run installed is left installed: removing it is a prune.
+func (r *Runner) testApplied(ctx context.Context, b *config.GitOpsBinding, res *Result, before map[ReleaseRef]uint64) error {
+	var failure error
+
+	for _, o := range res.Releases {
+		if o.Skipped || o.Failed || (o.Action != "install" && o.Action != "upgrade") {
+			continue
+		}
+
+		tr, err := TestRelease(ctx, r.Client, o.Release, b.Region)
+		if err != nil {
+			failure = err
+
+			break
+		}
+
+		if !tr.Succeeded {
+			failure = fmt.Errorf("%w: %s", ErrTestFailed, tr.Failure())
+
+			break
+		}
+
+		r.report(Event{Phase: PhaseApply, Details: "the test of the release " + o.Release.Namespace + "/" + o.Release.Name + " passed"})
+	}
+
+	if failure == nil {
+		return nil
+	}
+
+	failure = fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.Commit), failure)
+	if before == nil {
+		return failure
+	}
+
+	var errs []error
+
+	for _, o := range slices.Backward(res.Releases) {
+		if o.Skipped || (o.Action != "install" && o.Action != "upgrade") {
+			continue
+		}
+
+		name := o.Release.Namespace + "/" + o.Release.Name
+
+		rev := before[o.Release]
+		if rev == 0 {
+			r.report(Event{Phase: PhaseApply, Details: "the release " + name + " was installed by this run and is left installed"})
+
+			continue
+		}
+
+		now, err := RollbackRelease(ctx, r.Client, o.Release, b.Region, rev)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("rolled the release %s back to revision %d (now revision %d)", name, rev, now)})
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w; the rollback failed: %w", failure, err)
+	}
+
+	return fmt.Errorf("%w; the releases were rolled back", failure)
 }
 
 func (r *Runner) report(e Event) {

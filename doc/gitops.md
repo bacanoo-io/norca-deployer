@@ -210,14 +210,25 @@ A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` i
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.
 
+## Release tests
+
+`policy.test = "after-apply"` runs, after an applied operation, the tests of every release it installed or upgraded
+(`PUT /v1/release/<name>/test`, the `test` hooks of the module); a release without test hooks passes. A failed
+test fails the run: it is reported, counts toward `max_failures`, and is not retried on the same commit.
+`policy.on_test_failure = "rollback"` then rolls the upgraded releases back to the revision they had before the
+run, newest first; a release the run installed stays installed, since removing it is a prune. The default,
+`report`, leaves them as they are. A tree binding has `limits.test` and `limits.on_failure` in its tree
+configuration instead.
+
 ## Destroy and rollback
 
 - `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a tree binding,
   in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
   pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run. It is
   never started by a push, a poll or a drift.
-- `gitops rollback <binding>` applies the commit the binding applied before the last one (or `--commit C`),
-  verified as a run is, and pauses the binding until a commit other than the head of that moment arrives, so the
+- `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
+  when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
+  is, and pauses the binding until a commit other than the head of that moment arrives, so the
   next poll does not apply the head again; `gitops resume` ends the pause at once. A rollback of one release is
   `rigger release rollback`, or `tree rollback` for a tree.
 - `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.

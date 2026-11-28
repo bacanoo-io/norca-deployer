@@ -5,13 +5,9 @@ package tree
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclwrite"
@@ -108,45 +104,6 @@ func applied(res *gitops.Result, before map[gitops.ReleaseRef]uint64, client git
 	return out
 }
 
-// rollbackRequest is the body of PUT /v1/release/<name>/rollback.
-type rollbackRequest struct {
-	Revision uint64
-	Wait     bool
-}
-
-// RollbackRelease re-applies a revision of a release (0: the one before
-// the deployed one) and returns the revision it made.
-func RollbackRelease(ctx context.Context, client gitops.APIClient, ref gitops.ReleaseRef, region string, revision uint64) (uint64, error) {
-	body, err := json.Marshal(rollbackRequest{Revision: revision, Wait: true})
-	if err != nil {
-		return 0, err
-	}
-
-	q := url.Values{"namespace": {ref.Namespace}}
-	if region != "" {
-		q.Set("region", region)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, testTimeout)
-	defer cancel()
-
-	status, answer, err := client.API(ctx, http.MethodPut, "/v1/release/"+url.PathEscape(ref.Name)+"/rollback?"+q.Encode(), body)
-	if err != nil {
-		return 0, fmt.Errorf("rolling the release %s/%s back: %w", ref.Namespace, ref.Name, err)
-	}
-
-	if status != http.StatusOK {
-		return 0, fmt.Errorf("rolling the release %s/%s back: HTTP %d: %s", ref.Namespace, ref.Name, status, strings.TrimSpace(answer))
-	}
-
-	var out struct{ Revision uint64 }
-	if err := json.Unmarshal([]byte(answer), &out); err != nil {
-		return 0, fmt.Errorf("rolling the release %s/%s back: %w", ref.Namespace, ref.Name, err)
-	}
-
-	return out.Revision, nil
-}
-
 // rollBack rolls the releases a run changed back to the revisions they had
 // before it, newest first. A release the run installed is left installed
 // and reported: removing it is a prune, which a rollback does not do.
@@ -162,7 +119,7 @@ func (r *Runner) rollBack(ctx context.Context, releases []appliedRelease) error 
 			continue
 		}
 
-		rev, err := RollbackRelease(ctx, a.client, a.Release, a.region, a.Before)
+		rev, err := gitops.RollbackRelease(ctx, a.client, a.Release, a.region, a.Before)
 		if err != nil {
 			errs = append(errs, err)
 

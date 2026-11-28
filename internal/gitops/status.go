@@ -119,6 +119,17 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	return true, ""
 }
 
+// RollbackCommit is the commit gitops rollback applies by default: the
+// last applied one when a later commit failed (a failed apply or test), else
+// the one applied before the last.
+func (st *BindingStatus) RollbackCommit() string {
+	if st.LastFailedCommit != "" && st.LastFailedCommit != st.LastAppliedCommit && st.LastAppliedCommit != "" {
+		return st.LastAppliedCommit
+	}
+
+	return st.PreviousAppliedCommit
+}
+
 // endPause ends a pause until a new commit when a run of another commit
 // ran.
 func (st *BindingStatus) endPause(commit string) {
@@ -230,6 +241,10 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 func IsTransient(err error) bool {
 	switch {
 	case err == nil:
+		return false
+	case errors.Is(err, ErrTestFailed):
+		// A test that failed fails again on the same commit, whatever its
+		// hook printed.
 		return false
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrRetryLater):
 		return true

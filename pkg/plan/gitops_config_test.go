@@ -627,6 +627,10 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 		"a file outside": {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
 		"not vars.hcl":   {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
 		"a tree":         {base + "      tree: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n", "a tree binding takes no values_files"},
+		"test value":     {base + "      policy:\n        mode: plan-only\n        test: always\n", `policy test "always" is not off or after-apply`},
+		"on_test alone":  {base + "      policy:\n        mode: plan-only\n        on_test_failure: rollback\n", "policy on_test_failure needs test"},
+		"on_test value":  {base + "      policy:\n        mode: plan-only\n        test: after-apply\n        on_test_failure: retry\n", `policy on_test_failure "retry" is not report or rollback`},
+		"test of a tree": {base + "      tree: {}\n      policy:\n        mode: plan-only\n        test: after-apply\n", "policy test and on_test_failure are keys of a stack binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {

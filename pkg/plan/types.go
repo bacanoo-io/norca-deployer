@@ -752,6 +752,32 @@ type GitOpsPolicy struct {
 	// CancelOnShutdown cancels the running operation of the binding when
 	// the daemon stops; by default it runs on.
 	CancelOnShutdown bool `yaml:"cancel_on_shutdown,omitempty" json:"cancel_on_shutdown,omitempty"`
+	// Test is off (default) or after-apply: the tests of every release an
+	// applied operation installed or upgraded run after it, and a failed
+	// one fails the run (gitops-rigger-design.md 5.10).
+	Test string `yaml:"test,omitempty" json:"test,omitempty"`
+	// OnTestFailure is report (default) or rollback: a failed test also
+	// rolls the upgraded releases back to their revision before the run.
+	OnTestFailure string `yaml:"on_test_failure,omitempty" json:"on_test_failure,omitempty"`
+}
+
+// The values of a policy's test and on_test_failure.
+const (
+	GitOpsTestOff        = "off"
+	GitOpsTestAfterApply = "after-apply"
+	GitOpsOnTestReport   = "report"
+	GitOpsOnTestRollback = "rollback"
+)
+
+// TestsAfterApply reports whether a stack binding tests the releases an
+// apply changed.
+func (b *GitOpsBinding) TestsAfterApply() bool {
+	return b.Policy != nil && b.Policy.Test == GitOpsTestAfterApply
+}
+
+// RollsBackTests reports whether a failed test rolls the releases back.
+func (b *GitOpsBinding) RollsBackTests() bool {
+	return b.TestsAfterApply() && b.Policy.OnTestFailure == GitOpsOnTestRollback
 }
 
 // The values of a policy's drift.

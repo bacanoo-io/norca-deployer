@@ -212,6 +212,14 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 			return fmt.Errorf("gitops binding %s: policy drift is a key of a stack binding: a tree binding names the kinds it heals in heal", b.Name)
 		case p.Drift != "" && p.Drift != GitOpsDriftReport && p.Drift != GitOpsDriftHeal:
 			return fmt.Errorf("gitops binding %s: policy drift %q is not %s or %s", b.Name, p.Drift, GitOpsDriftReport, GitOpsDriftHeal)
+		case b.IsTree() && (p.Test != "" || p.OnTestFailure != ""):
+			return fmt.Errorf("gitops binding %s: policy test and on_test_failure are keys of a stack binding: a tree binding has limits.test and limits.on_failure in its tree configuration", b.Name)
+		case p.Test != "" && p.Test != GitOpsTestOff && p.Test != GitOpsTestAfterApply:
+			return fmt.Errorf("gitops binding %s: policy test %q is not %s or %s", b.Name, p.Test, GitOpsTestOff, GitOpsTestAfterApply)
+		case p.OnTestFailure != "" && p.OnTestFailure != GitOpsOnTestReport && p.OnTestFailure != GitOpsOnTestRollback:
+			return fmt.Errorf("gitops binding %s: policy on_test_failure %q is not %s or %s", b.Name, p.OnTestFailure, GitOpsOnTestReport, GitOpsOnTestRollback)
+		case p.OnTestFailure != "" && p.Test != GitOpsTestAfterApply:
+			return fmt.Errorf("gitops binding %s: policy on_test_failure needs test = %q", b.Name, GitOpsTestAfterApply)
 		}
 		if p.DriftInterval != "" && p.DriftInterval != GitOpsPollOff {
 			d, err := time.ParseDuration(p.DriftInterval)
