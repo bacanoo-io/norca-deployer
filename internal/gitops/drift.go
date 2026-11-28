@@ -1,0 +1,260 @@
+package gitops
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// DriftedRelease is a release of a binding's stack whose live resources
+// differ from what it applied (gitops-rigger-design.md 5.5).
+type DriftedRelease struct {
+	Stack     string          `json:"stack"`
+	Namespace string          `json:"namespace"`
+	Release   string          `json:"release"`
+	Resources []DriftResource `json:"resources"`
+}
+
+// DriftResource is a drifted resource: missing or modified.
+type DriftResource struct {
+	Type   string `json:"type"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// HealDecider says whether the drift of a tree binding's stack is healed:
+// the tree applier implements it with the kinds of its policy.heal.
+type HealDecider interface {
+	HealAllowed(b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error)
+}
+
+// triggerHeal is a run that applies the last good commit again because a
+// release drifted.
+const triggerHeal = "heal"
+
+// stackNames are the stacks of a binding as its last good run left them.
+func (st *BindingStatus) stackNames() []string {
+	if st.Stack != "" {
+		return []string{st.Stack}
+	}
+
+	names := make([]string, 0, len(st.Stacks))
+	for _, s := range st.Stacks {
+		names = append(names, s.Stack)
+	}
+
+	return names
+}
+
+// releaseOwners is a release with its owner, as the list of releases
+// answers it.
+type releaseOwners struct {
+	Namespace string
+	Name      string
+	Spec      struct {
+		Owner *struct {
+			Kind      string `json:"kind"`
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"owner"`
+	}
+}
+
+// Drifted asks the servers for the drift of the releases the stacks own
+// (GET /v1/release/<name>/drift checks a release at once).
+func Drifted(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, error) {
+	if len(stacks) == 0 {
+		return nil, nil
+	}
+
+	q := url.Values{"namespace": {"*"}}
+	if region != "" {
+		q.Set("region", region)
+	}
+
+	var releases []releaseOwners
+	if err := getAPI(ctx, client, "/v1/releases?"+q.Encode(), &releases); err != nil {
+		return nil, fmt.Errorf("the releases: %w", err)
+	}
+
+	var out []DriftedRelease
+
+	for _, rel := range releases {
+		o := rel.Spec.Owner
+		if o == nil || o.Kind != "stack" || !slices.Contains(stacks, o.Name) {
+			continue
+		}
+
+		rq := url.Values{"namespace": {rel.Namespace}}
+		if region != "" {
+			rq.Set("region", region)
+		}
+
+		var d struct {
+			Drifted   bool
+			Resources []DriftResource
+		}
+		if err := getAPI(ctx, client, "/v1/release/"+url.PathEscape(rel.Name)+"/drift?"+rq.Encode(), &d); err != nil {
+			return nil, fmt.Errorf("the drift of the release %s/%s: %w", rel.Namespace, rel.Name, err)
+		}
+
+		if d.Drifted && len(d.Resources) > 0 {
+			out = append(out, DriftedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Resources: d.Resources})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b DriftedRelease) int {
+		return strings.Compare(a.Namespace+"/"+a.Release, b.Namespace+"/"+b.Release)
+	})
+
+	return out, nil
+}
+
+// getAPI reads the answer of a GET into out.
+func getAPI(ctx context.Context, c APIClient, path string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := c.API(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+
+	if status != http.StatusOK {
+		return &apiError{Status: status, Body: body}
+	}
+
+	return json.Unmarshal([]byte(body), out)
+}
+
+// driftText is a drift for the log: "apps/tree-apps: job api modified".
+func driftText(drifted []DriftedRelease) string {
+	parts := make([]string, 0, len(drifted))
+
+	for _, d := range drifted {
+		var res []string
+		for _, r := range d.Resources {
+			res = append(res, r.Type+" "+r.Name+" "+r.Reason)
+		}
+
+		parts = append(parts, d.Namespace+"/"+d.Release+": "+strings.Join(res, ", "))
+	}
+
+	return strings.Join(parts, "; ")
+}
+
+// CheckDrift looks at the drift of a binding's releases once, records it in
+// the status, logs it when it changed, and schedules a heal when the
+// policy heals that drift: the last good commit is applied again.
+func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
+	b, ok := r.binding(name)
+	if !ok {
+		return
+	}
+
+	logEntry := func(phase, details string, err error) {
+		e := LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "drift", Phase: phase, Details: details}
+		if err != nil {
+			e.Error = err.Error()
+		}
+		r.logger.Log(e)
+	}
+
+	st, err := r.updateStatus(ctx, &b, nil)
+	if err != nil {
+		logEntry("WARN", "The binding status was not read", err)
+		return
+	}
+
+	drifted, err := Drifted(ctx, r.client, b.Region, st.stackNames())
+	if err != nil {
+		logEntry("WARN", "The drift was not read", err)
+		return
+	}
+
+	var before string
+
+	st, err = r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		before = driftText(st.Drifted)
+		st.Drifted, st.LastDriftCheck = drifted, r.now()
+	})
+	if err != nil {
+		logEntry("WARN", "The binding status was not written", err)
+	}
+
+	now := driftText(drifted)
+	if now == before {
+		return
+	}
+
+	if len(drifted) == 0 {
+		logEntry("DRIFT", "No release of the binding drifts any more", nil)
+		return
+	}
+
+	logEntry("DRIFT", "Drifted: "+now, nil)
+
+	heal, err := r.healAllowed(&b, drifted)
+	switch {
+	case err != nil:
+		logEntry("WARN", "The heal policy was not read", err)
+	case !heal || b.PlanOnly():
+		return
+	case st == nil || st.LastGoodCommit == "" || st.Paused:
+		logEntry("DRIFT", "Not healed: the binding has no good commit, or it is paused", nil)
+		return
+	}
+
+	logEntry("DRIFT", "Healing: the commit "+shortCommit(st.LastGoodCommit)+" is applied again", nil)
+	r.saveStatus(ctx, &b, logEntry, func(st *BindingStatus) { st.LastHeal = r.now() })
+
+	opts := FetchOptionsFor(&b)
+	event := &WebhookEvent{Provider: b.EffectiveProvider(), Event: "heal", CommitSHA: st.LastGoodCommit}
+	switch {
+	case opts.Tag != "":
+		event.Tag = opts.Tag
+	default:
+		event.Branch = namedRef(opts, defaultBranch)
+	}
+	r.ScheduleTrigger(name, triggerHeal, event)
+}
+
+// healAllowed says whether the policy of a binding heals a drift.
+func (r *Reconciler) healAllowed(b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error) {
+	if !b.IsTree() {
+		return b.Heals(), nil
+	}
+
+	r.mu.Lock()
+	decider, ok := r.tree.(HealDecider)
+	r.mu.Unlock()
+
+	if !ok {
+		return false, nil
+	}
+
+	return decider.HealAllowed(b, drifted)
+}
+
+// driftLoop checks the drift of a binding until the reconciler closes,
+// the first time after a random part of the interval.
+func (r *Reconciler) driftLoop(name string, every time.Duration) {
+	wait := time.Duration(rand.Int64N(int64(every))) //nolint:gosec // G404: the jitter of a timer, no secret
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		r.CheckDrift(r.ctx, name)
+		wait = every
+	}
+}

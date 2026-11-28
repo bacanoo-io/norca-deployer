@@ -343,6 +343,7 @@ rigger {
         poll_interval = "60s"
         prune         = false
         auto_apply    = ["job", "data", "custom-object"] # the kinds a run applies by itself
+        heal          = ["admission-policy", "acl"]      # the kinds whose drift is healed
       }
     }
   }
@@ -363,6 +364,11 @@ rigger {
   plan changes only those kinds is applied; a stack whose plan changes another kind is planned and **held** for
   a `tree apply` by a person, and every stack after it is held too, as it may rely on it. Unset applies every
   stack; `[]` holds them all. The binding status names the held stacks and why; the binding is `OutOfSync` then.
+- **Drift** of the releases of the tree's stacks is checked every `drift_interval` and recorded in the status, as
+  for a stack binding. **`heal`** (kind identifiers and groups) decides whether a drift is healed: when every
+  drifted resource is of a kind it names, the last good commit is applied again. Jobs are not healed unless
+  named, so an operator's emergency `job scale` or `job stop` is not undone. The heal run follows `auto_apply`
+  like any run, so a kind in `heal` belongs in `auto_apply` too.
 - Stage A holds for the whole tree: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.
@@ -377,7 +383,7 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 
 ## Not yet
 
-`heal` per kind in a tree binding, the import of admission policies, object kinds, external services and objects,
+the import of admission policies, object kinds, external services and objects,
 `tree watch`,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

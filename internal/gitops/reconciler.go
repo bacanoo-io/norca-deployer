@@ -36,6 +36,8 @@ type Reconciler struct {
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
 	// tree runs the tree bindings.
 	tree TreeApplier
+	// noPoll turns the polls off; the drift checks go on.
+	noPoll bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -338,7 +340,15 @@ func (r *Reconciler) saveStatus(ctx context.Context, b *config.GitOpsBinding, lo
 	}
 }
 
-// StartPolling starts a poll of every binding that has a poll interval
+// SetNoPoll turns the polls off; the drift checks still run.
+func (r *Reconciler) SetNoPoll(off bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.noPoll = off
+}
+
+// StartPolling starts a poll of every binding that has a poll interval, and
+// a drift check of every binding that has a drift interval
 // (gitops-rigger-design.md 5.3): it asks the Git host for the head of the
 // binding's branch or tag and starts a run when the head is a commit the
 // binding has not applied, as a webhook would. Close stops it.
@@ -346,11 +356,13 @@ func (r *Reconciler) StartPolling() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for name, b := range r.bindings {
-		every := b.PollInterval()
-		if every <= 0 {
-			continue
+		if every := b.PollInterval(); every > 0 && !r.noPoll {
+			r.wg.Go(func() { r.pollLoop(name, every) })
 		}
-		r.wg.Go(func() { r.pollLoop(name, every) })
+		// The drift of a plan-only binding is reported too.
+		if every := b.DriftInterval(); every > 0 {
+			r.wg.Go(func() { r.driftLoop(name, every) })
+		}
 	}
 }
 

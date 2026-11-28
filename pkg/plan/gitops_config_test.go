@@ -344,7 +344,7 @@ func TestGitOpsUnknownKeysAreRefused(t *testing.T) {
 		`{"name":"a","forgejo":{"url":"u"},"policy":{"mode":"plan-only","window":"x"}}]}}`
 	for name, tc := range map[string]struct{ file, plan, key string }{
 		"yaml: a key of the policy": {"p.yaml", yamlPlan("", "        window: Mon-Fri\n"), "window"},
-		"yaml: drift":               {"p.yaml", yamlPlan("", "        drift: heal\n"), "drift"},
+		"yaml: notify":              {"p.yaml", yamlPlan("", "        notify: chat\n"), "notify"},
 		"yaml: release_name":        {"p.yaml", yamlPlan("      release_name: r\n", ""), "release_name"},
 		"yaml: atomic":              {"p.yaml", yamlPlan("      atomic: true\n", ""), "atomic"},
 		"yaml: max_history":         {"p.yaml", yamlPlan("      max_history: 5\n", ""), "max_history"},
@@ -554,6 +554,35 @@ func TestGitOpsTreeBinding(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, tc.file, tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The drift policy: drift for a stack binding, heal for a tree binding, the
+// interval.
+func TestGitOpsDriftPolicy(t *testing.T) {
+	stack := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n"
+	tree := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      tree: {}\n      policy:\n        mode: plan-only\n"
+	for name, tc := range map[string]struct{ plan, want string }{
+		"drift of a stack binding": {stack + "        drift: heal\n", ""},
+		"a bad drift":              {stack + "        drift: fix\n", `drift "fix" is not report or heal`},
+		"heal of a stack binding":  {stack + "        heal: [job]\n", "heal is a key of a tree binding"},
+		"heal of a tree binding":   {tree + "        heal: [admission-policy]\n", ""},
+		"drift of a tree binding":  {tree + "        drift: heal\n", "drift is a key of a stack binding"},
+		"a short interval":         {stack + "        drift_interval: 10s\n", "drift_interval \"10s\": a duration of at least 1m0s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan))
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatal(err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("got %v, want %q", err, tc.want)
+			case tc.want == "" && name == "drift of a stack binding":
+				if b := plan.AllGitOpsBindings()[0]; !b.Heals() || b.DriftInterval() != DefaultGitOpsDriftInterval {
+					t.Fatalf("heals %v, interval %s", b.Heals(), b.DriftInterval())
+				}
 			}
 		})
 	}

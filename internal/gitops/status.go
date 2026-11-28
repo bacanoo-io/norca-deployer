@@ -52,8 +52,15 @@ type BindingStatus struct {
 	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
 
 	// Stacks are the outcomes of the stacks of the last run of a tree
-	// binding.
+	// binding; Stack is the stack of a stack binding.
 	Stacks []StackOutcome `json:"stacks,omitempty"`
+	Stack  string         `json:"stack,omitempty"`
+
+	// Drifted are the releases of the binding's stacks that differ from
+	// what they applied, as the last drift check found them.
+	Drifted        []DriftedRelease `json:"drifted,omitempty"`
+	LastDriftCheck time.Time        `json:"lastDriftCheck,omitzero"`
+	LastHeal       time.Time        `json:"lastHeal,omitzero"`
 
 	Paused      bool      `json:"paused,omitempty"`
 	PauseReason string    `json:"pauseReason,omitempty"`
@@ -138,6 +145,9 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.LastOperation = res.Operation
 	}
 	st.Stacks = res.Stacks
+	if res.Stacks == nil && res.Stack != "" {
+		st.Stack = res.Stack
+	}
 
 	switch res.Outcome {
 	case OutcomeApplied:

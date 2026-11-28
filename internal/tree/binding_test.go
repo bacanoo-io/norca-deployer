@@ -308,3 +308,36 @@ func TestBindingApplier_ScopedTokens(t *testing.T) {
 		t.Fatalf("an empty scoped token: %v, applies %v", err, c.applies)
 	}
 }
+
+func TestBindingApplier_HealAllowed(t *testing.T) {
+	t.Parallel()
+
+	drift := func(types ...string) []gitops.DriftedRelease {
+		d := gitops.DriftedRelease{Release: "tree-global"}
+		for _, ty := range types {
+			d.Resources = append(d.Resources, gitops.DriftResource{Type: ty, Name: "x", Reason: "modified"})
+		}
+
+		return []gitops.DriftedRelease{d}
+	}
+	b := &config.GitOpsBinding{Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Heal: []string{"admission-policy", "acl"}}}
+	a := &BindingApplier{}
+
+	for name, tc := range map[string]struct {
+		drifted []gitops.DriftedRelease
+		want    bool
+	}{
+		"all of heal":    {drift("admission-policy", "acl-policy"), true},
+		"a job among":    {drift("acl-policy", "job"), false},
+		"an object kind": {drift("object"), false},
+		"nothing":        {nil, false},
+	} {
+		if got, err := a.HealAllowed(b, tc.drifted); err != nil || got != tc.want {
+			t.Errorf("%s: HealAllowed = %v, %v, want %v", name, got, err, tc.want)
+		}
+	}
+
+	if ok, _ := a.HealAllowed(&config.GitOpsBinding{Tree: &config.GitOpsTree{}}, drift("acl-policy")); ok {
+		t.Error("a binding without heal heals")
+	}
+}

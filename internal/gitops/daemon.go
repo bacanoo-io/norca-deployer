@@ -108,9 +108,8 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 
 // Start begins listening for webhook events.
 func (d *Daemon) Start() error {
-	if d.poll {
-		d.reconciler.StartPolling()
-	}
+	d.reconciler.SetNoPoll(!d.poll)
+	d.reconciler.StartPolling()
 	if d.tlsCertFile != "" {
 		return d.server.ListenAndServeTLS(d.tlsCertFile, d.tlsKeyFile)
 	}

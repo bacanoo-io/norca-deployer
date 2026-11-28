@@ -390,3 +390,28 @@ func (t TokenSource) resolve(cfg *Config) (string, error) {
 
 	return t.Value, nil
 }
+
+// HealAllowed is the heal policy of a tree binding (design §11): a drift is
+// healed when every drifted resource of every drifted release is of a kind
+// policy.heal names. Jobs are not healed unless named: an operator's
+// emergency job scale or stop should not be undone.
+func (a *BindingApplier) HealAllowed(b *config.GitOpsBinding, drifted []gitops.DriftedRelease) (bool, error) {
+	if b.Policy == nil || len(b.Policy.Heal) == 0 {
+		return false, nil
+	}
+
+	heal, err := KindSelector(b.Policy.Heal)
+	if err != nil {
+		return false, fmt.Errorf("policy heal: %w", err)
+	}
+
+	for _, d := range drifted {
+		for _, r := range d.Resources {
+			if !heal[resourceKind(r.Type)] {
+				return false, nil
+			}
+		}
+	}
+
+	return len(drifted) > 0, nil
+}

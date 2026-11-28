@@ -728,6 +728,47 @@ type GitOpsPolicy struct {
 	// another stack is planned and left for a tree apply, and the stacks
 	// after it wait too. Unset applies every stack; [] none.
 	AutoApply []string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
+	// Drift is what the daemon does when a release of the stack drifted
+	// (gitops-rigger-design.md 5.5): report (default) or heal, which
+	// applies the last good commit again. A tree binding names the kinds
+	// it heals in Heal instead.
+	Drift string `yaml:"drift,omitempty" json:"drift,omitempty"`
+	// Heal, of a tree binding, are the kinds whose drift is healed: a stack
+	// is applied again when every drifted resource of it is of one of them.
+	Heal []string `yaml:"heal,omitempty" json:"heal,omitempty"`
+	// DriftInterval is how often the daemon asks the servers for the drift
+	// of the binding's releases (default 5m, at least 1m; "off" never).
+	DriftInterval string `yaml:"drift_interval,omitempty" json:"drift_interval,omitempty"`
+}
+
+// The values of a policy's drift.
+const (
+	GitOpsDriftReport = "report"
+	GitOpsDriftHeal   = "heal"
+	// DefaultGitOpsDriftInterval is the drift timer of the servers.
+	DefaultGitOpsDriftInterval = 5 * time.Minute
+	MinGitOpsDriftInterval     = time.Minute
+)
+
+// DriftInterval returns how often the drift of the binding is looked at; 0
+// never.
+func (b *GitOpsBinding) DriftInterval() time.Duration {
+	if b.Policy == nil || b.Policy.DriftInterval == "" {
+		return DefaultGitOpsDriftInterval
+	}
+	if b.Policy.DriftInterval == GitOpsPollOff {
+		return 0
+	}
+	d, err := time.ParseDuration(b.Policy.DriftInterval)
+	if err != nil {
+		return DefaultGitOpsDriftInterval
+	}
+	return d
+}
+
+// Heals reports whether a stack binding heals its drift.
+func (b *GitOpsBinding) Heals() bool {
+	return b.Policy != nil && b.Policy.Drift == GitOpsDriftHeal
 }
 
 // The defaults of a policy.

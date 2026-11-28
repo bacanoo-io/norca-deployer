@@ -397,3 +397,104 @@ func TestRunner_TreeBinding(t *testing.T) {
 		t.Fatalf("no manifest: %v", err)
 	}
 }
+
+// driftAPI answers the releases of two stacks, the drift of each release,
+// and a stack plan that is in sync (for a heal run).
+type driftAPI struct {
+	*fakeNorca
+	mu    sync.Mutex
+	drift map[string]string
+	gets  int
+}
+
+func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	u, _ := url.Parse(path)
+	switch {
+	case u.Path == "/v1/releases":
+		return http.StatusOK, `[` +
+			`{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}}},` +
+			`{"Namespace":"production","Name":"other","Spec":{"owner":{"kind":"stack","namespace":"production","name":"someone"}}}]`, nil
+	case strings.HasSuffix(u.Path, "/drift"):
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.gets++
+		name := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/v1/release/"), "/drift")
+		if body, ok := d.drift[name]; ok {
+			return http.StatusOK, body, nil
+		}
+		return http.StatusOK, `{"Drifted":false,"Resources":[]}`, nil
+	}
+	return d.fakeNorca.API(ctx, method, path, body)
+}
+
+// The drift of the releases of a binding's stack is recorded in the status;
+// with drift = "heal" the last good commit is applied again; another
+// stack's releases are not looked at.
+func TestReconciler_Drift(t *testing.T) {
+	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+		"other": `{"Drifted":true,"Resources":[{"type":"job","name":"x","reason":"missing"}]}`,
+	}}
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, 10*time.Millisecond)
+	r.SetStore(store)
+	t.Cleanup(r.Close)
+
+	gitSrv := newTarballServer(t)
+	good := strings.Repeat("a", 40)
+	for _, b := range []config.GitOpsBinding{
+		{Name: "report", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}, Forgejo: &config.RepoConfig{URL: gitSrv + "/o/r.git"}},
+		{Name: "heal", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly, Drift: config.GitOpsDriftHeal}, Forgejo: &config.RepoConfig{URL: gitSrv + "/o/r.git"}},
+	} {
+		r.RegisterBinding(b)
+		_ = store.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Stack: "demo", LastGoodCommit: good, Phase: PhaseInSync})
+	}
+
+	r.CheckDrift(t.Context(), "report")
+	st, _ := store.Load(t.Context(), &config.GitOpsBinding{Name: "report"})
+	if len(st.Drifted) != 1 || st.Drifted[0].Release != "cache" || st.Drifted[0].Resources[0].Reason != "modified" || st.LastDriftCheck.IsZero() {
+		t.Fatalf("drift %+v", st)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := api.count(planCall); n != 0 {
+		t.Fatalf("a report binding ran: %d plans", n)
+	}
+
+	// A plan-only binding is never healed, even with drift = "heal".
+	r.CheckDrift(t.Context(), "heal")
+	time.Sleep(50 * time.Millisecond)
+	if n := api.count(planCall); n != 0 {
+		t.Fatalf("a plan-only binding was healed: %d plans", n)
+	}
+
+	// A binding that applies and heals: the good commit runs again.
+	applies := config.GitOpsBinding{Name: "applies", Namespace: "production",
+		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+		Verify:  &config.VerifyConfig{PublicKeys: []string{"key"}},
+		Forgejo: &config.RepoConfig{URL: gitSrv + "/o/r.git"}}
+	r.RegisterBinding(applies)
+	_ = store.Save(t.Context(), &applies, &BindingStatus{Binding: "applies", Stack: "demo", LastGoodCommit: good})
+
+	r.CheckDrift(t.Context(), "applies")
+	waitFor(t, func() bool {
+		for _, e := range r.logger.Tail(20, "applies") {
+			if e.Trigger == triggerHeal && e.Phase == "TRIGGER" && e.CommitSHA == good {
+				return true
+			}
+		}
+		return false
+	})
+	if st, _ := store.Load(t.Context(), &applies); st.LastHeal.IsZero() {
+		t.Fatalf("no heal recorded %+v", st)
+	}
+
+	// The same drift again is not healed a second time.
+	before := len(r.logger.Tail(100, "applies"))
+	r.CheckDrift(t.Context(), "applies")
+	time.Sleep(100 * time.Millisecond)
+	for _, e := range r.logger.Tail(100, "applies")[before:] {
+		if e.Trigger == triggerHeal {
+			t.Fatalf("healed again for the same drift: %+v", e)
+		}
+	}
+}

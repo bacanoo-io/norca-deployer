@@ -182,8 +182,23 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
-	if !b.IsTree() && b.Policy != nil && b.Policy.AutoApply != nil {
-		return fmt.Errorf("gitops binding %s: policy auto_apply is a key of a tree binding", b.Name)
+	if p := b.Policy; p != nil {
+		switch {
+		case !b.IsTree() && p.AutoApply != nil:
+			return fmt.Errorf("gitops binding %s: policy auto_apply is a key of a tree binding", b.Name)
+		case !b.IsTree() && p.Heal != nil:
+			return fmt.Errorf("gitops binding %s: policy heal is a key of a tree binding: a stack binding has drift = \"heal\"", b.Name)
+		case b.IsTree() && p.Drift != "":
+			return fmt.Errorf("gitops binding %s: policy drift is a key of a stack binding: a tree binding names the kinds it heals in heal", b.Name)
+		case p.Drift != "" && p.Drift != GitOpsDriftReport && p.Drift != GitOpsDriftHeal:
+			return fmt.Errorf("gitops binding %s: policy drift %q is not %s or %s", b.Name, p.Drift, GitOpsDriftReport, GitOpsDriftHeal)
+		}
+		if p.DriftInterval != "" && p.DriftInterval != GitOpsPollOff {
+			d, err := time.ParseDuration(p.DriftInterval)
+			if err != nil || d < MinGitOpsDriftInterval {
+				return fmt.Errorf("gitops binding %s: policy drift_interval %q: a duration of at least %s, or %q", b.Name, p.DriftInterval, MinGitOpsDriftInterval, GitOpsPollOff)
+			}
+		}
 	}
 
 	if b.IsTree() && b.Namespace != "" {
