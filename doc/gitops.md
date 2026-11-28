@@ -252,6 +252,30 @@ run, newest first; a release the run installed stays installed, since removing i
 `report`, leaves them as they are. A tree binding has `limits.test` and `limits.on_failure` in its tree
 configuration instead.
 
+## Pending image updates
+
+An image updater (a separate tool, not part of the deployer) opens a pull request when a newer image appears.
+The daemon and the updater meet in a marker per image, the Norca Variable `gitops/<binding>/image-updates` in
+the namespace of the binding, item `entries`, a JSON list:
+
+```json
+[{"image": "registry.example/acme/api", "from": "1.4.2", "to": "1.4.3",
+  "pull_request": "https://git.example/acme/env/pulls/7", "proposed": "2026-11-28T10:00:00Z",
+  "state": "applying", "failures": 0}]
+```
+
+- **The updater** writes `proposed` when it opens the pull request and `applying` when it is merged, removes the
+  entry of a pull request closed without a merge, and proposes no version that has an entry.
+- **The daemon** looks at the `applying` entries after each run of a binding that applies. When a task of a job of
+  the binding's releases runs the image (the same repository, or one ending in `/<image>`) at the new tag and the
+  job's latest deployment succeeded (it waits up to 5 minutes for a running one), the entry is deleted, logged
+  (phase `IMAGE`) and notified (`image-updated`). An image that does not run yet stays `applying`.
+- **A failure** of the operation or of a [release test](#release-tests), or a deployment that failed or did not end,
+  marks the entry `failed` and counts it; it is logged and notified (`image-failed`). A run that failed before the
+  servers' operation (a fetch, a signature) leaves the entries alone. The updater does not propose a failed version
+  again until someone deletes the marker: `gitops images <binding> --delete <image>`.
+- `gitops images <binding>` lists the markers with their state, failures and pull request.
+
 ## Destroy and rollback
 
 - `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a tree binding,
@@ -365,7 +389,8 @@ are pending events; the binding status is in the cluster and stays. The daemon r
 
 The daemon posts an outgoing webhook when a binding is `applied`, a run `failed`, a binding turns `degraded` (it
 failed `max_failures` times and waits for a new commit or `gitops sync`), its releases `drifted` (when the drift
-changes, not at every check), or a drift is `healed`.
+changes, not at every check), a drift is `healed`, or a [pending image update](#pending-image-updates) is
+applied (`image-updated`) or failed (`image-failed`).
 
 ```hcl
 rigger {

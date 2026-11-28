@@ -690,7 +690,7 @@ func newGitOpsCmd() *cobra.Command {
 	logsCmd.Flags().StringVar(&logs.apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the logs API")
 
 	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd(), newGitOpsCancelCmd(),
-		newGitOpsDestroyCmd(), newGitOpsRollbackCmd())
+		newGitOpsDestroyCmd(), newGitOpsRollbackCmd(), newGitOpsImagesCmd())
 	return cmd
 }
 
@@ -1080,4 +1080,72 @@ func writeBindingReleases(cmd *cobra.Command, out io.Writer, cluster *clusterFla
 	for _, o := range owned {
 		fmt.Fprintf(out, "  Release: %s/%s (stack %s): revision %d, %s\n", o.Namespace, o.Release, o.Stack, o.Revision, o.Phase)
 	}
+}
+
+// newGitOpsImagesCmd is gitops images: the pending image updates of a
+// binding (gitops-rigger-design.md 5.11), and the deletion of one by hand.
+func newGitOpsImagesCmd() *cobra.Command {
+	var (
+		cluster clusterFlags
+		remove  string
+	)
+	cmd := &cobra.Command{
+		Use:   "images <binding>",
+		Short: "Show the pending image updates of a binding, or delete one",
+		Long: `Show the markers of pending image updates of a binding: written by an image updater
+when it opens a pull request (proposed) and when it is merged (applying); cleared by the
+daemon once the image runs at its new tag in a healthy deployment; marked failed when the
+operation or the test of it failed, so the updater does not propose it again. --delete
+IMAGE removes the marker of an image by hand, after a failure was dealt with.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := planBinding(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := cluster.client()
+			if err != nil {
+				return err
+			}
+			entries, err := gitops.LoadImageUpdates(cmd.Context(), client, b)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if remove != "" {
+				kept := entries[:0]
+				for _, u := range entries {
+					if u.Image != remove {
+						kept = append(kept, u)
+					}
+				}
+				if len(kept) == len(entries) {
+					return fmt.Errorf("the binding %s has no pending update of the image %s", b.Name, remove)
+				}
+				if err := gitops.SaveImageUpdates(cmd.Context(), client, b, kept); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "the marker of the image %s is deleted\n", remove)
+				return nil
+			}
+			if len(entries) == 0 {
+				fmt.Fprintf(out, "the binding %s has no pending image update\n", b.Name)
+				return nil
+			}
+			for _, u := range entries {
+				fmt.Fprintf(out, "%s  %s", u.String(), u.State)
+				if u.Failures > 0 {
+					fmt.Fprintf(out, " (%d failures: %s)", u.Failures, u.LastError)
+				}
+				if u.PullRequest != "" {
+					fmt.Fprintf(out, "  %s", u.PullRequest)
+				}
+				fmt.Fprintln(out)
+			}
+			return nil
+		},
+	}
+	cluster.register(cmd)
+	cmd.Flags().StringVar(&remove, "delete", "", "Delete the marker of this image by hand")
+	return cmd
 }

@@ -351,7 +351,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `notifications[]` (`notification "name"` in HCL) | | Outgoing webhooks of the daemon, see [Notifications](gitops.md#notifications) |
 | `notifications[].url` | | Where the notification is posted; a secret (`!enc:`, `!file:`), an http or https URL |
 | `notifications[].format` | `json` | `json`, `slack` or `mattermost` |
-| `notifications[].events` | all | Of `applied`, `failed`, `degraded`, `drifted`, `healed` |
+| `notifications[].events` | all | Of `applied`, `failed`, `degraded`, `drifted`, `healed`, `image-updated`, `image-failed` |
 | `notifications[].bindings` | all | The bindings whose events are sent |
 | `bindings[].name` | | Name of the binding; each name once |
 | `bindings[].namespace` | `default` | Namespace the stack is sent to: the one of its `rigger` block |

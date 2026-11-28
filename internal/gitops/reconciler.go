@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -426,6 +427,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", binding.MaxFailures())
 			notifier.Notify(note)
 		}
+		if entry.Operation != "" || errors.Is(err, ErrTestFailed) {
+			// A failed operation or test fails the pending image updates;
+			// a run that did not reach the servers' operation does not.
+			r.settleImages(ctx, &binding, entry.CommitSHA, err, log)
+		}
 		return err
 	}
 
@@ -438,8 +444,39 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			note.Event, note.Summary = config.NotifyHealed, "the drift is healed: "+res.String()
 		}
 		notifier.Notify(note)
+		r.settleImages(ctx, &binding, res.Commit, nil, log)
 	}
 	return nil
+}
+
+// settleImages settles the pending image updates of a binding after a run
+// that applied (runErr nil) or failed (5.11): it logs and notifies what it
+// cleared and what failed. A binding that only plans settles nothing.
+func (r *Reconciler) settleImages(ctx context.Context, b *config.GitOpsBinding, commit string, runErr error, log func(phase, details string, err error)) {
+	if b.PlanOnly() {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	st, err := r.updateStatus(ctx, b, nil)
+	if err != nil {
+		log("WARN", "The pending image updates were not looked at: the status was not read", err)
+		return
+	}
+	cleared, failed, err := settleImageUpdates(ctx, r.client, b, st, runErr)
+	if err != nil {
+		log("WARN", "The pending image updates were not settled", err)
+	}
+	_, notifier := r.observers()
+	for _, u := range cleared {
+		log("IMAGE", "The image update "+u.String()+" runs and is healthy: its marker is cleared", nil)
+		notifier.Notify(Notification{Event: config.NotifyImageUpdated, Binding: b.Name, Commit: commit,
+			Summary: "the image update " + u.String() + " is applied and healthy"})
+	}
+	for _, u := range failed {
+		log("IMAGE", fmt.Sprintf("The image update %s failed (%d times): the updater proposes it no more until its marker is deleted", u.String(), u.Failures), nil)
+		notifier.Notify(Notification{Event: config.NotifyImageFailed, Binding: b.Name, Commit: commit,
+			Summary: "the image update " + u.String() + " failed", Error: u.LastError})
+	}
 }
 
 // saveStatus changes the status of a binding; a status that can't be kept

@@ -54,10 +54,15 @@ const (
 	NotifyDegraded = "degraded"
 	NotifyDrifted  = "drifted"
 	NotifyHealed   = "healed"
+	// NotifyImageUpdated and NotifyImageFailed are the pending image
+	// updates (gitops-rigger-design.md 5.11) cleared and failed.
+	NotifyImageUpdated = "image-updated"
+	NotifyImageFailed  = "image-failed"
 )
 
 // NotificationEvents are the events a notification can name.
-var NotificationEvents = []string{NotifyApplied, NotifyFailed, NotifyDegraded, NotifyDrifted, NotifyHealed}
+var NotificationEvents = []string{NotifyApplied, NotifyFailed, NotifyDegraded, NotifyDrifted, NotifyHealed,
+	NotifyImageUpdated, NotifyImageFailed}
 
 // AllNotifications returns the notifications regardless of syntax; none
 // when GitOps is not enabled.
