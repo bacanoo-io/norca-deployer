@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -637,6 +638,7 @@ func newTreePlanCmd() *cobra.Command {
 	var (
 		f        treeFlags
 		detailed bool
+		out      string
 	)
 
 	cmd := &cobra.Command{
@@ -648,14 +650,24 @@ and what a guard would block. Exit codes: 0 the plan was made; with
 blocked; 1 an error.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, plans, _, err := treePlan(cmd, &f)
+			s, plans, runner, err := treePlan(cmd, &f)
 			if err != nil {
 				return err
 			}
 
 			changes, err := writePlan(cmd.OutOrStdout(), &f, s, plans, false)
-			if err != nil || !detailed {
+			if err != nil {
 				return err
+			}
+			if out != "" {
+				sp := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, s.versions, buildVersion(), time.Now())
+				if err := tree.WriteSavedPlan(out, sp); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "saved the plan to %s (fingerprint %s)\n", out, short(sp.Fingerprint))
+			}
+			if !detailed {
+				return nil
 			}
 			if blocked := firstBlocked(plans, s, false); blocked != nil {
 				return silentBlocked{blocked}
@@ -669,6 +681,7 @@ blocked; 1 an error.`,
 
 	f.register(cmd, true)
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when there are changes and 3 when the run is blocked")
+	cmd.Flags().StringVar(&out, "out", "", "Save the plan to this file, for tree apply FILE")
 	return cmd
 }
 
@@ -681,20 +694,35 @@ func newTreeApplyCmd() *cobra.Command {
 		yesReally  bool
 		test       bool
 		allowMixed bool
+		maxAge     time.Duration
+		replan     bool
 	)
 
 	cmd := &cobra.Command{
-		Use:   "apply",
+		Use:   "apply [PLAN_FILE]",
 		Short: "Plan the stacks of the tree and apply them in order",
 		Long: `Plan every stack of the tree, show the plans, and apply the stacks in order.
 Nothing is applied when the run is blocked (a delete without its --prune flag,
 a kind outside limits.kinds or --kind, more changes than limits.max_changes
-without --yes-really): exit code 3. The first stack that fails stops the run.`,
-		Args: usageArgs(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error {
+without --yes-really): exit code 3. The first stack that fails stops the run.
+
+With PLAN_FILE (from tree plan --out) the plan is made again and must be the
+saved one: the same tree, versions and changes, flags no wider, not older than
+--max-plan-age. Then it is applied without asking; else the run is a stale plan
+(exit code 3). Each stack's apply checks its plan against the saved one again.`,
+		Args: usageArgs(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			s, plans, runner, err := treePlan(cmd, &f)
 			if err != nil {
 				return err
+			}
+
+			if len(args) == 1 {
+				approved, err := checkSavedPlan(cmd, args[0], s, plans, runner, maxAge, replan)
+				if err != nil || replan {
+					return err
+				}
+				runner.Approved, yes = approved, true
 			}
 
 			changes, err := writePlan(cmd.OutOrStdout(), &f, s, plans, yesReally)
@@ -735,7 +763,50 @@ without --yes-really): exit code 3. The first stack that fails stops the run.`,
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-versions", false, "Apply although the servers of the region run different major.minor versions")
 	cmd.Flags().BoolVar(&test, "test", false, "Run the release tests after each stack's operation (as limits.test = \"after-apply\")")
+	cmd.Flags().DurationVar(&maxAge, "max-plan-age", tree.DefaultMaxPlanAge, "How old a saved plan may be")
+	cmd.Flags().BoolVar(&replan, "replan", false, "With PLAN_FILE: show the plan made now against the saved one, apply nothing")
 	return cmd
+}
+
+// checkSavedPlan compares the plan made now with a saved one and returns
+// the saved plans of the stacks, which the apply of each stack is checked
+// against. A stale plan is blocked; with replan the result is only shown.
+func checkSavedPlan(cmd *cobra.Command, path string, s *treeSetup, plans []*tree.Planned, runner *tree.Runner, maxAge time.Duration, replan bool) (map[string]tree.SavedStack, error) {
+	saved, err := tree.ReadSavedPlan(path)
+	if err != nil {
+		return nil, err
+	}
+
+	fresh := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, s.versions, buildVersion(), time.Now())
+	stale := tree.CheckApply(saved, fresh, maxAge, time.Now())
+
+	if replan {
+		out := cmd.OutOrStdout()
+		if stale != nil {
+			fmt.Fprintf(out, "The saved plan %s (fingerprint %s) no longer holds: %v\n", path, short(saved.Fingerprint), stale)
+			return nil, silentBlocked{stale}
+		}
+		fmt.Fprintf(out, "The saved plan %s (fingerprint %s) still holds.\n", path, short(saved.Fingerprint))
+		return nil, nil
+	}
+	if stale != nil {
+		return nil, stale
+	}
+
+	approved := map[string]tree.SavedStack{}
+	for _, st := range saved.Stacks {
+		approved[st.Stack] = st
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "applying the saved plan %s (fingerprint %s)\n", path, short(saved.Fingerprint))
+	return approved, nil
+}
+
+// short is the first 12 characters of a fingerprint.
+func short(fp string) string {
+	if len(fp) > 12 {
+		return fp[:12]
+	}
+	return fp
 }
 
 // silentBlocked is a blocked plan: exit code 3, its reason already shown by

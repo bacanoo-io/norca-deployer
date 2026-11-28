@@ -200,6 +200,28 @@ type Runner struct {
 	// or upgraded, after it succeeded; a failed test stops the run
 	// (limits.test = "after-apply", --test).
 	TestAfterApply bool
+	// Approved, when set, is the saved plan an apply carries out: the plan
+	// each stack's apply is made of must be its plan there (design §7.13).
+	Approved map[string]SavedStack
+}
+
+// checkApproved refuses the apply of a stack whose plan is not the one of
+// the saved plan.
+func (r *Runner) checkApproved(s *Stack, p *gitops.StackPlan) error {
+	if r.Approved == nil {
+		return nil
+	}
+
+	saved, ok := r.Approved[s.Name]
+	if !ok {
+		return fmt.Errorf("%w: %w: the stack %s was not in the plan", ErrBlocked, ErrStale, s.Name)
+	}
+
+	if diffs := StackDiff(saved, savedStack(s, p)); len(diffs) > 0 {
+		return fmt.Errorf("%w: %w: %s", ErrBlocked, ErrStale, strings.Join(diffs, "; "))
+	}
+
+	return nil
 }
 
 // stacks is the stack client of a stack.
@@ -247,6 +269,10 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		// resources of the releases it removes.
 		Check: func(p *gitops.StackPlan) error {
 			if err := removedResources(ctx, client, p); err != nil {
+				return err
+			}
+
+			if err := r.checkApproved(s, p); err != nil {
 				return err
 			}
 

@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package tree
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/values"
+)
+
+// SavedPlanSchema names the shape of a saved plan.
+const SavedPlanSchema = "norca.io/tree/savedplan/v1"
+
+// DefaultMaxPlanAge is how old a saved plan may be when it is applied.
+const DefaultMaxPlanAge = 24 * time.Hour
+
+// SavedPlan is a plan saved to be applied later as approved (design
+// §7.13): what the tree was, which versions answered, and per stack the
+// changes the servers planned. It holds no secret value, only digests and
+// names; an apply builds and plans everything again and compares.
+type SavedPlan struct {
+	Schema      string    `json:"schema"`
+	Tree        string    `json:"tree"`
+	Region      string    `json:"region"`
+	TreeHash    string    `json:"tree_hash"`
+	Deployer    string    `json:"deployer"`
+	Norca       []string  `json:"norca,omitempty"`
+	Created     time.Time `json:"created"`
+	Prune       bool      `json:"prune"`
+	PruneJobs   bool      `json:"prune_jobs"`
+	PruneData   bool      `json:"prune_data"`
+	Fingerprint string    `json:"fingerprint"`
+
+	Stacks []SavedStack `json:"stacks"`
+}
+
+// SavedStack is the plan of one stack.
+type SavedStack struct {
+	Stack     string              `json:"stack"`
+	Namespace string              `json:"namespace"`
+	Digest    string              `json:"digest"`
+	Releases  []SavedRelease      `json:"releases"`
+	Secrets   []gitops.SecretPlan `json:"secrets,omitempty"`
+	Generate  []string            `json:"generate,omitempty"`
+}
+
+// SavedRelease is the plan of a release.
+type SavedRelease struct {
+	Release gitops.ReleaseRef `json:"release"`
+	Action  string            `json:"action"`
+	Module  gitops.ModuleRef  `json:"module"`
+	Changes []SavedChange     `json:"changes,omitempty"`
+}
+
+// SavedChange is a planned change of a resource; Diff the lines of a job's
+// diff, with the resolved secret values of the stack redacted.
+type SavedChange struct {
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	Action string   `json:"action"`
+	Diff   []string `json:"diff,omitempty"`
+}
+
+// stackDigest is the digest of the files of a built stack. The resolved
+// values are left out: they are secrets, and what they change is in the
+// plan of the stack's secrets.
+func stackDigest(s *Stack) string {
+	h := sha256.New()
+
+	for _, name := range slices.Sorted(maps.Keys(s.Files)) {
+		fmt.Fprintf(h, "%s\x00%d\x00", name, len(s.Files[name]))
+		h.Write(s.Files[name])
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// savedStack is the saved form of the plan of a stack.
+func savedStack(s *Stack, p *gitops.StackPlan) SavedStack {
+	out := SavedStack{
+		Stack: s.Name, Namespace: s.Namespace, Digest: stackDigest(s),
+		Releases: []SavedRelease{}, Secrets: p.Secrets, Generate: p.Generate,
+	}
+
+	for _, rp := range p.Releases {
+		sr := SavedRelease{Release: rp.Release, Action: rp.Action, Module: rp.Module}
+
+		for _, c := range rp.Changes {
+			sc := SavedChange{Kind: c.Kind, Name: c.Name, Action: c.Action}
+			for _, d := range c.Diff {
+				sc.Diff = append(sc.Diff, values.Redact(d, s.Sensitive))
+			}
+
+			sr.Changes = append(sr.Changes, sc)
+		}
+
+		out.Releases = append(out.Releases, sr)
+	}
+
+	return out
+}
+
+// NewSavedPlan is the saved form of the plans of a run.
+func NewSavedPlan(t *Tree, region string, plans []*Planned, g Guards, versions *VersionReport, deployer string, now time.Time) *SavedPlan {
+	sp := &SavedPlan{
+		Schema: SavedPlanSchema, Tree: t.Manifest.Tree.Name, Region: region, Deployer: deployer, Created: now.UTC(),
+		Prune: g.Prune, PruneJobs: g.PruneJobs, PruneData: g.PruneData, Stacks: []SavedStack{},
+	}
+
+	if versions != nil {
+		sp.Norca = slices.Sorted(maps.Keys(versions.Servers))
+	}
+
+	h := sha256.New()
+
+	for _, p := range plans {
+		ss := savedStack(p.Stack, p.Plan)
+		sp.Stacks = append(sp.Stacks, ss)
+		fmt.Fprintf(h, "%s\x00%s\x00", ss.Stack, ss.Digest)
+	}
+
+	sp.TreeHash = hex.EncodeToString(h.Sum(nil))
+	sp.Fingerprint = fingerprint(sp.Stacks)
+
+	return sp
+}
+
+// fingerprint is the digest of the changes of a plan.
+func fingerprint(stacks []SavedStack) string {
+	data, err := json.Marshal(stacks)
+	if err != nil {
+		return ""
+	}
+
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:])
+}
+
+// WriteSavedPlan writes a saved plan to a file with mode 0600.
+func WriteSavedPlan(path string, sp *SavedPlan) error {
+	data, err := json.MarshalIndent(sp, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+// ReadSavedPlan reads a saved plan. It is data to compare with, never
+// instructions: an edited file can only make the apply refuse.
+func ReadSavedPlan(path string) (*SavedPlan, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var sp SavedPlan
+	if err := json.Unmarshal(data, &sp); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	if sp.Schema != SavedPlanSchema {
+		return nil, fmt.Errorf("%s: no saved plan of this program (schema %q, want %q)", path, sp.Schema, SavedPlanSchema)
+	}
+
+	return &sp, nil
+}
+
+// minor is the major.minor of a version; the text itself when it is none.
+func minor(v string) string {
+	sv, err := parseVersion(v)
+	if err != nil {
+		return v
+	}
+
+	return fmt.Sprintf("%d.%d", sv[0], sv[1])
+}
+
+// minors is the set of major.minor of versions, as a sorted text.
+func minors(vs []string) string {
+	set := map[string]bool{}
+	for _, v := range vs {
+		set[minor(v)] = true
+	}
+
+	return strings.Join(slices.Sorted(maps.Keys(set)), ",")
+}
+
+// CheckApply checks that a fresh plan may apply a saved one (design §7.13):
+// the same tree, region, versions (major.minor) and changes, flags no wider
+// than at plan time, and a plan not older than maxAge. The differences come
+// back wrapped in ErrBlocked as a stale plan.
+func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) error {
+	var diffs []string
+
+	if maxAge > 0 && now.Sub(saved.Created) > maxAge {
+		diffs = append(diffs, fmt.Sprintf("the plan was made %s ago, more than --max-plan-age %s", now.Sub(saved.Created).Round(time.Minute), maxAge))
+	}
+
+	if saved.Tree != fresh.Tree || saved.Region != fresh.Region {
+		diffs = append(diffs, fmt.Sprintf("the plan is of the tree %s in %s, this run of %s in %s", saved.Tree, saved.Region, fresh.Tree, fresh.Region))
+	}
+
+	if minor(saved.Deployer) != minor(fresh.Deployer) {
+		diffs = append(diffs, fmt.Sprintf("the plan was made by norca-deployer %s, this is %s", saved.Deployer, fresh.Deployer))
+	}
+
+	if len(saved.Norca) > 0 && len(fresh.Norca) > 0 && minors(saved.Norca) != minors(fresh.Norca) {
+		diffs = append(diffs, fmt.Sprintf("the servers ran Norca %s, now %s", strings.Join(saved.Norca, ", "), strings.Join(fresh.Norca, ", ")))
+	}
+
+	for _, wider := range []struct {
+		flag         string
+		saved, fresh bool
+	}{{"--prune", saved.Prune, fresh.Prune}, {"--prune-jobs", saved.PruneJobs, fresh.PruneJobs}, {"--prune-data", saved.PruneData, fresh.PruneData}} {
+		if wider.fresh && !wider.saved {
+			diffs = append(diffs, "the plan was made without "+wider.flag)
+		}
+	}
+
+	if saved.TreeHash != fresh.TreeHash {
+		diffs = append(diffs, "the tree changed since the plan")
+	}
+
+	diffs = append(diffs, stackDiffs(saved.Stacks, fresh.Stacks)...)
+
+	if len(diffs) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: stale plan: %s", ErrBlocked, strings.Join(diffs, "; "))
+}
+
+// stackDiffs are the differences of the plans of the stacks.
+func stackDiffs(saved, fresh []SavedStack) []string {
+	var diffs []string
+
+	byName := map[string]SavedStack{}
+	for _, s := range fresh {
+		byName[s.Stack] = s
+	}
+
+	for _, s := range saved {
+		f, ok := byName[s.Stack]
+		if !ok {
+			diffs = append(diffs, "the stack "+s.Stack+" is no longer planned")
+
+			continue
+		}
+
+		delete(byName, s.Stack)
+		diffs = append(diffs, StackDiff(s, f)...)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		diffs = append(diffs, "the stack "+name+" was not in the plan")
+	}
+
+	return diffs
+}
+
+// StackDiff is what differs between two plans of one stack.
+func StackDiff(saved, fresh SavedStack) []string {
+	var diffs []string
+
+	if saved.Digest != fresh.Digest {
+		diffs = append(diffs, "the files of the stack "+saved.Stack+" changed")
+	}
+
+	if a, b := releaseLines(saved), releaseLines(fresh); !slices.Equal(a, b) {
+		for _, line := range a {
+			if !slices.Contains(b, line) {
+				diffs = append(diffs, fmt.Sprintf("stack %s: %s is no longer planned", saved.Stack, line))
+			}
+		}
+
+		for _, line := range b {
+			if !slices.Contains(a, line) {
+				diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
+			}
+		}
+	}
+
+	return diffs
+}
+
+// releaseLines are the planned changes of a stack, one line each, sorted.
+func releaseLines(s SavedStack) []string {
+	var lines []string
+
+	for _, r := range s.Releases {
+		rel := r.Release.Namespace + "/" + r.Release.Name
+		module := r.Module.Name
+		if r.Module.Version != "" {
+			module += " " + r.Module.Version
+		}
+
+		lines = append(lines, fmt.Sprintf("release %s %s (module %s)", rel, r.Action, module))
+
+		for _, c := range r.Changes {
+			line := fmt.Sprintf("%s of %s %s in %s", c.Action, c.Kind, c.Name, rel)
+			if len(c.Diff) > 0 {
+				line += " [" + strings.Join(c.Diff, "; ") + "]"
+			}
+
+			lines = append(lines, line)
+		}
+	}
+
+	for _, sec := range s.Secrets {
+		lines = append(lines, fmt.Sprintf("secret %s %s", sec.Path, sec.Action))
+	}
+
+	for _, g := range s.Generate {
+		lines = append(lines, "generated value "+g)
+	}
+
+	slices.Sort(lines)
+
+	return lines
+}
+
+// ErrStale is a stack whose plan at apply time is not the approved one.
+var ErrStale = errors.New("stale plan")

@@ -177,4 +177,32 @@ func TestTreePlanCommand(t *testing.T) {
 	if code, stdout, _ := execute(t, args("tree", "plan", "--detailed-exitcode")...); code != exitOK || !strings.Contains(stdout, "nothing to do") {
 		t.Fatalf("in sync = %d, stdout %q", code, stdout)
 	}
+
+	// A saved plan: it still holds while the servers plan the same, and is
+	// stale (3) once they plan something else.
+	srv.mu.Lock()
+	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`)
+	srv.mu.Unlock()
+
+	saved := filepath.Join(dir, "plan.json")
+	if code, _, stderr := execute(t, args("tree", "plan", "--out", saved)...); code != exitOK || !strings.Contains(stderr, "saved the plan") {
+		t.Fatalf("plan --out = %d, stderr %q", code, stderr)
+	}
+
+	if code, stdout, stderr := execute(t, args("tree", "apply", saved, "--replan")...); code != exitOK || !strings.Contains(stdout, "still holds") {
+		t.Fatalf("apply --replan of a fresh plan = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	srv.mu.Lock()
+	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"},{"kind":"variable","name":"cfg","action":"create"}`)
+	srv.mu.Unlock()
+
+	code, stdout, _ = execute(t, args("tree", "apply", saved, "--replan")...)
+	if code != exitBlocked || !strings.Contains(stdout, "create of variable cfg in apps/r was not in the plan") {
+		t.Fatalf("apply --replan of a stale plan = %d, stdout %q", code, stdout)
+	}
+
+	if code, _, stderr := execute(t, args("tree", "apply", saved)...); code != exitBlocked || !strings.Contains(stderr, "stale plan") {
+		t.Fatalf("apply of a stale plan = %d, stderr %q", code, stderr)
+	}
 }
