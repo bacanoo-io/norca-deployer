@@ -22,8 +22,10 @@ type treeServer struct {
 	plans  map[string]string
 	tokens map[string]string
 	synced []string
-	// releases is the answer of the list of releases.
+	// releases is the answer of the list of releases, members that of the
+	// servers.
 	releases string
+	members  string
 }
 
 func (s *treeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +36,10 @@ func (s *treeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/v1/rigger/registry/") && strings.HasSuffix(r.URL.Path, "/sync"):
 		s.synced = append(s.synced, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/rigger/registry/"), "/sync"))
 		_, _ = w.Write([]byte(`{}`))
+	case r.URL.Path == "/v1/agent/self":
+		_, _ = fmt.Fprint(w, `{"config":{"Region":"global"},"norca_version":"0.3.0"}`)
+	case r.URL.Path == "/v1/agent/members":
+		_, _ = fmt.Fprint(w, s.members)
 	case r.URL.Path == "/v1/releases":
 		_, _ = fmt.Fprint(w, s.releases)
 	case r.URL.Path == "/v1/rigger/stack/plan":
@@ -43,6 +49,16 @@ func (s *treeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "not in the fake", http.StatusNotFound)
 	}
+}
+
+// membersOf is the answer of the servers of the region global, one per
+// version.
+func membersOf(versions ...string) string {
+	var list []string
+	for i, v := range versions {
+		list = append(list, fmt.Sprintf(`{"Name":"s%d","Status":"alive","Tags":{"role":"nomad","region":"global","norca_vsn":%q}}`, i, v))
+	}
+	return `{"Members":[` + strings.Join(list, ",") + `]}`
 }
 
 // stackPlanOf is the answer of a plan of one release.
@@ -59,7 +75,7 @@ func TestTreePlanCommand(t *testing.T) {
 	t.Setenv("T_DEFAULT", "token-default")
 	t.Setenv("T_APPS", "token-apps")
 
-	srv := &treeServer{releases: "[]", tokens: map[string]string{}, plans: map[string]string{
+	srv := &treeServer{releases: "[]", members: membersOf("0.3.0", "0.3.1"), tokens: map[string]string{}, plans: map[string]string{
 		"default": stackPlanOf("tree-global", "default", "unchanged", ""),
 		"apps":    stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`),
 	}}
@@ -134,6 +150,24 @@ func TestTreePlanCommand(t *testing.T) {
 	if code, _, stderr := execute(t, args("tree", "plan", "--kind", "jobs")...); code != exitUsage || !strings.Contains(stderr, `"jobs" is no kind`) {
 		t.Fatalf("--kind jobs = %d, stderr %q", code, stderr)
 	}
+
+	// Servers on different major.minor versions: plan warns, apply is
+	// blocked unless --allow-mixed-versions.
+	srv.mu.Lock()
+	srv.members = membersOf("0.3.0", "0.4.0")
+	srv.mu.Unlock()
+
+	if code, _, stderr := execute(t, args("tree", "plan")...); code != exitOK || !strings.Contains(stderr, "an upgrade runs") {
+		t.Fatalf("plan with mixed versions = %d, stderr %q", code, stderr)
+	}
+
+	if code, _, stderr := execute(t, args("tree", "apply", "--yes")...); code != exitBlocked || !strings.Contains(stderr, "--allow-mixed-versions") {
+		t.Fatalf("apply with mixed versions = %d, stderr %q", code, stderr)
+	}
+
+	srv.mu.Lock()
+	srv.members = membersOf("0.3.0")
+	srv.mu.Unlock()
 
 	// Nothing to change: 0.
 	srv.mu.Lock()

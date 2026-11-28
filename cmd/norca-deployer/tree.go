@@ -124,6 +124,8 @@ type treeSetup struct {
 	stacks   []*tree.Stack
 	warnings []string
 	done     func()
+	// versions is what the version preflight found; nil before it ran.
+	versions *tree.VersionReport
 }
 
 // offlineRegion is the region of an offline command (validate, build) when
@@ -551,7 +553,10 @@ credentials and stays out of Git. A directory that has a tree is refused.`,
 // newTreeStatusCmd is tree status: the releases of each stack of a tree,
 // their drift and last operation, and the orphan releases.
 func newTreeStatusCmd() *cobra.Command {
-	var f treeFlags
+	var (
+		f        treeFlags
+		versions bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -577,6 +582,13 @@ them). Nothing is changed.`,
 				return err
 			}
 
+			var rep *tree.VersionReport
+			if versions {
+				if rep, err = tree.Preflight(cmd.Context(), runner.Client, s.region.Name, s.tree.Manifest.Requires, buildVersion()); err != nil {
+					return err
+				}
+			}
+
 			states, err := runner.Status(cmd.Context(), s.stacks)
 			if err != nil {
 				return err
@@ -594,20 +606,26 @@ them). Nothing is changed.`,
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
 				return enc.Encode(struct {
-					Schema  string             `json:"schema"`
-					Tree    string             `json:"tree"`
-					Region  string             `json:"region"`
-					Stacks  []*tree.StackState `json:"stacks"`
-					Orphans []tree.Orphan      `json:"orphans,omitempty"`
-				}{statusSchema, s.tree.Manifest.Tree.Name, s.region.Name, states, orphans})
+					Schema   string              `json:"schema"`
+					Tree     string              `json:"tree"`
+					Region   string              `json:"region"`
+					Stacks   []*tree.StackState  `json:"stacks"`
+					Orphans  []tree.Orphan       `json:"orphans,omitempty"`
+					Versions *tree.VersionReport `json:"versions,omitempty"`
+				}{statusSchema, s.tree.Manifest.Tree.Name, s.region.Name, states, orphans, rep})
 			}
 
+			if rep != nil {
+				tree.RenderVersions(out, rep)
+				fmt.Fprintln(out)
+			}
 			tree.RenderStatus(out, s.tree, s.region.Name, states, orphans)
 			return nil
 		},
 	}
 
 	f.register(cmd, true)
+	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the tree")
 	return cmd
 }
 
@@ -658,10 +676,11 @@ blocked; 1 an error.`,
 // blocks one, then apply them in order.
 func newTreeApplyCmd() *cobra.Command {
 	var (
-		f         treeFlags
-		yes       bool
-		yesReally bool
-		test      bool
+		f          treeFlags
+		yes        bool
+		yesReally  bool
+		test       bool
+		allowMixed bool
 	)
 
 	cmd := &cobra.Command{
@@ -684,6 +703,10 @@ without --yes-really): exit code 3. The first stack that fails stops the run.`,
 			}
 			if blocked := firstBlocked(plans, s, yesReally); blocked != nil {
 				return blocked
+			}
+			if s.versions != nil && s.versions.Mixed && !allowMixed {
+				return fmt.Errorf("%w: the servers of the region %s run %s: an upgrade runs; give --allow-mixed-versions to apply anyway",
+					tree.ErrBlocked, s.versions.Region, s.versions.ServerList())
 			}
 			if !changes {
 				return nil
@@ -710,6 +733,7 @@ without --yes-really): exit code 3. The first stack that fails stops the run.`,
 	f.register(cmd, true)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
+	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-versions", false, "Apply although the servers of the region run different major.minor versions")
 	cmd.Flags().BoolVar(&test, "test", false, "Run the release tests after each stack's operation (as limits.test = \"after-apply\")")
 	return cmd
 }
@@ -759,6 +783,10 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 		return nil, nil, nil, err
 	}
 
+	if s.versions, err = preflight(cmd, s, runner); err != nil {
+		return nil, nil, nil, err
+	}
+
 	if err := runner.SyncRegistries(cmd.Context(), s.cfg.SyncRegistries); err != nil {
 		return nil, nil, nil, err
 	}
@@ -779,14 +807,15 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 
 // planJSON is the JSON of a plan (design §10, §7.13).
 type planJSON struct {
-	Schema      string          `json:"schema"`
-	Tree        string          `json:"tree"`
-	Environment string          `json:"environment,omitempty"`
-	Region      string          `json:"region"`
-	Warnings    []string        `json:"warnings,omitempty"`
-	Stacks      []stackPlanJSON `json:"stacks"`
-	Changes     int             `json:"changes"`
-	Blocked     string          `json:"blocked,omitempty"`
+	Schema      string              `json:"schema"`
+	Tree        string              `json:"tree"`
+	Environment string              `json:"environment,omitempty"`
+	Region      string              `json:"region"`
+	Warnings    []string            `json:"warnings,omitempty"`
+	Stacks      []stackPlanJSON     `json:"stacks"`
+	Changes     int                 `json:"changes"`
+	Blocked     string              `json:"blocked,omitempty"`
+	Versions    *tree.VersionReport `json:"versions,omitempty"`
 }
 
 type stackPlanJSON struct {
@@ -813,7 +842,7 @@ func writePlan(w io.Writer, f *treeFlags, s *treeSetup, plans []*tree.Planned, y
 
 	doc := planJSON{
 		Schema: planSchema, Tree: s.tree.Manifest.Tree.Name, Environment: s.tree.Manifest.Tree.Environment,
-		Region: s.region.Name, Warnings: s.tree.Warnings, Stacks: []stackPlanJSON{},
+		Region: s.region.Name, Warnings: s.tree.Warnings, Stacks: []stackPlanJSON{}, Versions: s.versions,
 	}
 	pending := false
 	for _, p := range plans {
@@ -859,4 +888,34 @@ func confirm(in io.Reader, out io.Writer) bool {
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes"
+}
+
+// preflight runs the version preflight (design §7.7): a version outside
+// the requires block of the tree, or an endpoint of another region, is an
+// error; mixed versions are a warning here and block an apply. A token
+// that may not read the agent skips it with a warning, unless the tree
+// requires versions.
+func preflight(cmd *cobra.Command, s *treeSetup, runner *tree.Runner) (*tree.VersionReport, error) {
+	stderr := cmd.ErrOrStderr()
+
+	rep, err := tree.Preflight(cmd.Context(), runner.Client, s.region.Name, s.tree.Manifest.Requires, buildVersion())
+	if err != nil {
+		req := s.tree.Manifest.Requires
+		if strings.Contains(err.Error(), "HTTP 403") && (req == nil || (req.Norca == "" && req.Deployer == "")) {
+			fmt.Fprintf(stderr, "[WARN] the versions of the region are not checked: %v\n", err)
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	for _, w := range rep.Warnings {
+		fmt.Fprintf(stderr, "[WARN] %s\n", w)
+	}
+	if rep.Mixed {
+		fmt.Fprintf(stderr, "[WARN] the servers of the region %s run %s: an upgrade runs, an apply is blocked\n", rep.Region, rep.ServerList())
+	}
+	if len(rep.Problems) > 0 {
+		return rep, fmt.Errorf("version preflight: %s", strings.Join(rep.Problems, "; "))
+	}
+	return rep, nil
 }
