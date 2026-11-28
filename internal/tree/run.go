@@ -200,6 +200,12 @@ type Runner struct {
 	// or upgraded, after it succeeded; a failed test stops the run
 	// (limits.test = "after-apply", --test).
 	TestAfterApply bool
+	// RollbackRun rolls back the releases the run changed before a failed
+	// stack, to their revisions before the run (rollback_scope run);
+	// RollbackTests rolls back the releases of a stack whose test failed
+	// (on_failure rollback with tests).
+	RollbackRun   bool
+	RollbackTests bool
 	// Approved, when set, is the saved plan an apply carries out: the plan
 	// each stack's apply is made of must be its plan there (design §7.13).
 	Approved map[string]SavedStack
@@ -357,27 +363,63 @@ func (r *Runner) Plan(ctx context.Context, stacks []*Stack) ([]*Planned, error) 
 func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, error) {
 	out := make([]*gitops.Result, 0, len(stacks))
 
+	// What this run changed, for the rollback of scope run.
+	var changed []appliedRelease
+
 	for _, s := range stacks {
 		runner, err := r.stacks(s.Name, false)
 		if err != nil {
 			return out, err
 		}
 
+		var before map[gitops.ReleaseRef]uint64
+		if r.RollbackRun || r.RollbackTests {
+			if before, err = revisionsOf(ctx, runner, r.run(ctx, runner.Client, s, true)); err != nil {
+				return out, redact(err, s)
+			}
+		}
+
 		res, err := runner.Sync(ctx, r.run(ctx, runner.Client, s, false))
 		if err != nil {
-			return out, redact(err, s)
+			return out, r.failed(ctx, redact(err, s), changed)
 		}
+
+		mine := applied(res, before, runner.Client, s.Region)
 
 		if r.TestAfterApply && res.Outcome == gitops.OutcomeApplied {
 			if err := r.testOutcomes(ctx, runner.Client, s, res); err != nil {
-				return append(out, res), err
+				if r.RollbackTests {
+					changed = append(changed, mine...)
+				}
+
+				return append(out, res), r.failed(ctx, err, changed)
 			}
+		}
+
+		if r.RollbackRun {
+			changed = append(changed, mine...)
 		}
 
 		out = append(out, res)
 	}
 
 	return out, nil
+}
+
+// failed rolls back what a run changed before its failure, when its policy
+// says so, and returns the failure with what the rollback did wrong.
+func (r *Runner) failed(ctx context.Context, cause error, changed []appliedRelease) error {
+	if len(changed) == 0 {
+		return cause
+	}
+
+	r.report(gitops.PhaseApply, "the run failed: rolling back the %d releases it changed, newest first", len(changed))
+
+	if err := r.rollBack(ctx, changed); err != nil {
+		return errors.Join(cause, err)
+	}
+
+	return cause
 }
 
 // redact removes the resolved secret values of a stack from an error: the

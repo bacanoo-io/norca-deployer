@@ -23,14 +23,15 @@ import (
 // The tree commands add two (design/platform-management-design.md §10): 2
 // is also "changes pending" of tree plan --detailed-exitcode, as
 // terraform plan -detailed-exitcode has it (a usage error prints its help,
-// a plan does not), and 3 is a run that a guard blocked: blocked, not
-// failed.
+// a plan does not), 3 is a run that a guard blocked: blocked, not
+// failed, and 4 a rollback that failed after a failure.
 const (
 	exitOK          = 0
 	exitError       = 1
 	exitUsage       = 2
 	exitChanges     = 2
 	exitBlocked     = 3
+	exitRestore     = 4
 	exitInterrupted = 130
 )
 
@@ -78,6 +79,8 @@ func exitCode(err error) int {
 		return exitUsage
 	case errors.Is(err, context.Canceled):
 		return exitInterrupted
+	case errors.Is(err, tree.ErrRestoreFailed):
+		return exitRestore
 	case errors.Is(err, tree.ErrBlocked):
 		return exitBlocked
 	}

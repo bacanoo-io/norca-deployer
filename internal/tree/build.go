@@ -52,6 +52,8 @@ type Stack struct {
 	// Sensitive are the resolved secret values, to be redacted from what
 	// the servers answer.
 	Sensitive []string
+	// release is the release of a generated stack; "" for a written one.
+	release string
 }
 
 // secretFile is a secret manifest of namespaces/<ns>/secrets/ (design §8).
@@ -175,7 +177,7 @@ func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
 // the implicit module of the plain files below modules/<release>/, and the
 // secret blocks and their sensitive variables.
 func buildStack(name, release, namespace, region string, files, secrets []File, r *values.Resolver) (*Stack, error) {
-	s := &Stack{Name: name, Namespace: namespace, Region: region, Files: map[string][]byte{}, Values: map[string]any{}}
+	s := &Stack{Name: name, Namespace: namespace, Region: region, Files: map[string][]byte{}, Values: map[string]any{}, release: release}
 	moduleDir := "modules/" + release
 
 	byName := map[string]string{}

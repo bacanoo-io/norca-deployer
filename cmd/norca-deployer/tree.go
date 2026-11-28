@@ -65,7 +65,7 @@ with ` + experimentalEnv + `=tree.`,
 	}
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
-		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd())
+		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd())
 	return cmd
 }
 
@@ -88,6 +88,10 @@ type treeFlags struct {
 	// onlyStacks and onlyNamespaces narrow a run to whole stacks.
 	onlyStacks     []string
 	onlyNamespaces []string
+	// onFailure and rollbackScope win over limits.on_failure and
+	// limits.rollback_scope.
+	onFailure     string
+	rollbackScope string
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -114,6 +118,21 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
 	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, with --prune")
 	fl.StringVar(&f.format, "format", "text", "The output: text or json")
+	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
+	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// policy is the failure policy of the run: the flags, else the limits.
+func (f *treeFlags) policy(cfg *tree.Config) (onFailure, scope string, err error) {
+	onFailure = firstOf(f.onFailure, cfg.Limits.OnFailure, tree.OnFailureRollback)
+	scope = firstOf(f.rollbackScope, cfg.Limits.RollbackScope, tree.RollbackScopeRelease)
+	if onFailure != tree.OnFailureRollback && onFailure != tree.OnFailureStop {
+		return "", "", usageError{fmt.Errorf("--on-failure %q: rollback or stop", onFailure)}
+	}
+	if scope != tree.RollbackScopeRelease && scope != tree.RollbackScopeRun {
+		return "", "", usageError{fmt.Errorf("--rollback-scope %q: release or run", scope)}
+	}
+	return onFailure, scope, nil
 }
 
 // treeSetup is what a tree command works with: the configuration, the
@@ -171,6 +190,13 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 		done()
 		return nil, err
 	}
+
+	onFailure, _, err := f.policy(cfg)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	tree.SetAtomic(stacks, onFailure == tree.OnFailureRollback)
 
 	return &treeSetup{cfg: cfg, region: region, tree: t, stacks: stacks, warnings: warnings, done: done}, nil
 }
@@ -797,7 +823,13 @@ saved one: the same tree, versions and changes, flags no wider, not older than
 				}
 			}
 
+			onFailure, scope, err := f.policy(s.cfg)
+			if err != nil {
+				return err
+			}
 			runner.TestAfterApply = test || s.cfg.Limits.Test == tree.TestAfterApply
+			runner.RollbackRun = scope == tree.RollbackScopeRun
+			runner.RollbackTests = runner.TestAfterApply && onFailure == tree.OnFailureRollback
 			_, err = runner.Apply(cmd.Context(), stacks)
 			return err
 		},

@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 )
 
@@ -429,4 +430,86 @@ func changedPaths(ctx context.Context, dir, ref string) ([]string, error) {
 		set[filepath.ToSlash(p)] = true
 	}
 	return slices.Sorted(maps.Keys(set)), nil
+}
+
+// newTreeRollbackCmd is tree rollback: re-apply an earlier revision of the
+// releases of one stack.
+func newTreeRollbackCmd() *cobra.Command {
+	var (
+		f        treeFlags
+		release  string
+		revision uint64
+		yes      bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "rollback --stack S [--release R] [--revision N]",
+		Short: "Re-apply an earlier revision of the releases of one stack",
+		Long: `Re-apply an earlier revision of each release of one stack, or of one release
+with --release: the revision before the deployed one, or --revision N. The
+release then differs from the tree until the tree is changed too (git revert
+and tree apply), and the next plan shows it. Without --yes it asks.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if len(f.onlyStacks)+len(f.onlyNamespaces) != 1 {
+				return usageError{errors.New("tree rollback takes exactly one stack: --stack S")}
+			}
+
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			states, err := runner.Status(cmd.Context(), s.stacks)
+			if err != nil {
+				return err
+			}
+
+			var refs []tree.Orphan
+			for _, rs := range states[0].Status.Releases {
+				ref := rs.Revision.Release
+				if release == "" || ref.Name == release {
+					refs = append(refs, tree.Orphan{Namespace: ref.Namespace, Release: ref.Name})
+				}
+			}
+			if len(refs) == 0 {
+				return fmt.Errorf("the stack %s owns no release %s", s.stacks[0].Name, release)
+			}
+
+			out := cmd.OutOrStdout()
+			target := "the revision before the deployed one"
+			if revision > 0 {
+				target = fmt.Sprintf("revision %d", revision)
+			}
+			fmt.Fprintf(out, "Rolling back to %s:\n", target)
+			for _, r := range refs {
+				fmt.Fprintf(out, "  - release %s/%s\n", r.Namespace, r.Release)
+			}
+			if !yes && !confirmWith(cmd, "Roll back?") {
+				return errors.New("not rolled back")
+			}
+
+			for _, r := range refs {
+				ref := gitops.ReleaseRef{Namespace: r.Namespace, Name: r.Release}
+				rev, err := tree.RollbackRelease(cmd.Context(), runner.Client, ref, s.region.Name, revision)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "rolled back %s/%s: now revision %d\n", r.Namespace, r.Release, rev)
+			}
+			return nil
+		},
+	}
+
+	f.register(cmd, true)
+	cmd.Flags().StringVar(&release, "release", "", "Only this release of the stack")
+	cmd.Flags().Uint64Var(&revision, "revision", 0, "The revision to re-apply (default: the one before the deployed one)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Roll back without asking")
+	return cmd
 }

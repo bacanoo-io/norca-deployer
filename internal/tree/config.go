@@ -90,6 +90,11 @@ type LimitsConfig struct {
 	// Test is "off" (default) or "after-apply": the release tests run after
 	// each stack's operation succeeded.
 	Test string `yaml:"test"`
+	// OnFailure is "rollback" (default: the generated stacks are applied
+	// atomic) or "stop"; RollbackScope "release" (default) or "run"
+	// (design §7.8, stage D).
+	OnFailure     string `yaml:"on_failure"`
+	RollbackScope string `yaml:"rollback_scope"`
 }
 
 // The values of limits.test.
@@ -191,6 +196,14 @@ func (c *Config) check() error {
 
 	if t := c.Limits.Test; t != "" && t != TestOff && t != TestAfterApply {
 		errs = append(errs, fmt.Errorf("limits.test %q: off or after-apply", t))
+	}
+
+	if v := c.Limits.OnFailure; v != "" && v != OnFailureRollback && v != OnFailureStop {
+		errs = append(errs, fmt.Errorf("limits.on_failure %q: rollback or stop", v))
+	}
+
+	if v := c.Limits.RollbackScope; v != "" && v != RollbackScopeRelease && v != RollbackScopeRun {
+		errs = append(errs, fmt.Errorf("limits.rollback_scope %q: release or run", v))
 	}
 
 	if c.Limits.MaxChanges < 0 {
