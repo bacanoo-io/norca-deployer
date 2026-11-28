@@ -258,3 +258,67 @@ func (r *Reconciler) driftLoop(name string, every time.Duration) {
 		wait = every
 	}
 }
+
+// stackRefs are the stacks of a binding with their namespaces, as the last
+// good run left them.
+func (st *BindingStatus) stackRefs(b *config.GitOpsBinding) [][2]string {
+	if st.Stack != "" {
+		return [][2]string{{namespaceOf(b), st.Stack}}
+	}
+
+	out := make([][2]string, 0, len(st.Stacks))
+	for _, s := range st.Stacks {
+		out = append(out, [2]string{s.Namespace, s.Stack})
+	}
+
+	return out
+}
+
+// CancelOperations cancels the running operation of each stack of a
+// binding (5.10, gitops cancel); the servers stop it before its next
+// release. It returns the operations it cancelled.
+func CancelOperations(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus) ([]string, error) {
+	var out []string
+
+	for _, ref := range st.stackRefs(b) {
+		q := url.Values{"namespace": {ref[0]}}
+		if b.Region != "" {
+			q.Set("region", b.Region)
+		}
+
+		var objects []struct {
+			Name string
+			Spec struct {
+				Stack string `json:"stack"`
+			}
+			Status struct {
+				Phase string `json:"phase"`
+			}
+		}
+		if err := getAPI(ctx, client, "/v1/objects/rigger.norca.io/Operation?"+q.Encode(), &objects); err != nil {
+			return out, fmt.Errorf("the operations of the stack %s: %w", ref[1], err)
+		}
+
+		for _, o := range objects {
+			if o.Spec.Stack != ref[1] || o.Status.Phase != opRunning {
+				continue
+			}
+
+			ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+			status, body, err := client.API(ctx, http.MethodPut, "/v1/rigger/operation/"+url.PathEscape(o.Name)+"/cancel?"+q.Encode(), nil)
+			cancel()
+
+			if err != nil {
+				return out, fmt.Errorf("cancelling %s: %w", o.Name, err)
+			}
+
+			if status != http.StatusOK {
+				return out, fmt.Errorf("cancelling %s: %w", o.Name, &apiError{Status: status, Body: body})
+			}
+
+			out = append(out, o.Name)
+		}
+	}
+
+	return out, nil
+}

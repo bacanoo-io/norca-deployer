@@ -610,3 +610,28 @@ func TestPlanTreeLine(t *testing.T) {
 		})
 	}
 }
+
+// values_files, sync_registries and cancel_on_shutdown of a binding.
+func TestGitOpsBindingAdditions(t *testing.T) {
+	base := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n"
+	plan, err := LoadFromFile(writePlan(t, "p.yaml", base+"      values_files: [values/prod.vars.hcl]\n      sync_registries: [global]\n      policy:\n        mode: plan-only\n        cancel_on_shutdown: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := plan.AllGitOpsBindings()[0]
+	if b.ValuesFiles[0] != "values/prod.vars.hcl" || b.SyncRegistries[0] != "global" || !b.Policy.CancelOnShutdown {
+		t.Fatalf("binding %+v", b)
+	}
+
+	for name, tc := range map[string]struct{ plan, want string }{
+		"a file outside": {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
+		"not vars.hcl":   {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
+		"a tree":         {base + "      tree: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n", "a tree binding takes no values_files"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

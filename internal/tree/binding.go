@@ -165,7 +165,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		}
 
 		say(gitops.PhasePlan, "stack %s: %s", p.Stack.Name, planLine(p))
-		res.Stacks = append(res.Stacks, gitops.StackOutcome{Stack: p.Stack.Name, Outcome: outcome})
+		res.Stacks = append(res.Stacks, gitops.StackOutcome{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Outcome: outcome})
 	}
 
 	var blocked []string

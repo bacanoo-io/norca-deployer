@@ -351,7 +351,9 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].name` | | Name of the binding; each name once |
 | `bindings[].namespace` | `default` | Namespace the stack is sent to: the one of its `rigger` block |
 | `bindings[].region` | the region of the server asked | Region the stack is sent to: the one of its `rigger` block |
-| `bindings[].values` | | Values of the variables of the stack |
+| `bindings[].values` | | Values of the variables of the stack; they win over `values_files` |
+| `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; not of a tree binding |
+| `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run |
 | `bindings[].forgejo`, `gitea`, `github`, `gitlab` | | The repository, exactly one: `url`, `branch` or `ref`, `subpath` (the directory with the `stack.hcl`), `auth_secret`, `ssh_private_key`, `known_hosts`, `ca_cert_pem`, `insecure_skip_verify`; `api_url` (`github`), `project_path` (`gitlab`) |
 | `bindings[].verify.public_keys` | | Armored PGP public keys: the stack needs a commit or tag signed with one of them |
 | `bindings[].verify.enabled` | `true` | `false` turns the check off and keeps the keys |
@@ -364,6 +366,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
 | `bindings[].policy.drift` | `report` | `heal`: a binding that applies runs its last good commit again when a release drifted (a stack binding) |
+| `bindings[].policy.cancel_on_shutdown` | `false` | Cancel the running operation of the binding when the daemon stops |
 | `bindings[].policy.drift_interval` | `5m` | How often the drift of the releases is looked at; at least `1m`, `off` never |
 | `bindings[].tree` | | `tree {}`: the binding applies a whole tree; its `subpath` is the root of the tree. See [Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon) |
 | `bindings[].policy.auto_apply` | every kind | Of a tree binding: the kinds a stack's plan may change to be applied by the run; `[]` none |

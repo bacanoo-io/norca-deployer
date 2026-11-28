@@ -4,7 +4,6 @@
 package tree
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,7 +14,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
-	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 )
@@ -329,7 +327,7 @@ func (s *Stack) writtenValues(ws *WrittenStack, sh *stackShape, runValues map[st
 	merged := map[string]any{}
 
 	if data, ok := ws.Files[defaultValuesFile]; ok {
-		vals, err := parseVars(data, "stacks/"+ws.Name+"/"+defaultValuesFile)
+		vals, err := values.ParseVars(data, "stacks/"+ws.Name+"/"+defaultValuesFile)
 		if err != nil {
 			return err
 		}
@@ -404,43 +402,6 @@ func (s *Stack) resolveForms(v any, r *values.Resolver) (any, error) {
 	}
 
 	return v, nil
-}
-
-// parseVars reads a values file (*.vars.hcl): attributes of plain values,
-// as JSON gives them.
-func parseVars(data []byte, where string) (map[string]any, error) {
-	f, diags := hclsyntax.ParseConfig(data, where, hcl.InitialPos)
-	if diags.HasErrors() {
-		return nil, diags
-	}
-
-	attrs, diags := f.Body.JustAttributes()
-	if diags.HasErrors() {
-		return nil, diags
-	}
-
-	out := make(map[string]any, len(attrs))
-
-	for name, a := range attrs {
-		v, diags := a.Expr.Value(nil)
-		if diags.HasErrors() {
-			return nil, fmt.Errorf("%s: %s is not a plain value: %w", where, name, diags)
-		}
-
-		raw, err := ctyjson.Marshal(v, v.Type())
-		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", where, name, err)
-		}
-
-		var x any
-		if err := json.Unmarshal(raw, &x); err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", where, name, err)
-		}
-
-		out[name] = x
-	}
-
-	return out, nil
 }
 
 // unusedValues warns about values of the run that no written stack

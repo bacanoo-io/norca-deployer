@@ -150,6 +150,8 @@ func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 // Close stops the pending events, cancels the running reconciliations and
 // waits for them. It can be called more than once.
 func (r *Reconciler) Close() {
+	r.cancelOnShutdown()
+
 	r.mu.Lock()
 	r.closed = true
 	for _, d := range r.debouncers {
@@ -161,6 +163,38 @@ func (r *Reconciler) Close() {
 	r.mu.Unlock()
 	r.cancel()
 	r.wg.Wait()
+}
+
+// cancelOnShutdown cancels the running operations of the bindings whose
+// policy says cancel_on_shutdown (5.10); by default an operation runs on
+// when the daemon stops.
+func (r *Reconciler) cancelOnShutdown() {
+	r.mu.Lock()
+	var running []config.GitOpsBinding
+	for name, d := range r.debouncers {
+		b, ok := r.bindings[name]
+		if d.running && ok && b.Policy != nil && b.Policy.CancelOnShutdown && !r.closed {
+			running = append(running, b)
+		}
+	}
+	r.mu.Unlock()
+
+	for i := range running {
+		b := &running[i]
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		st, err := r.updateStatus(ctx, b, nil)
+		if err == nil {
+			var names []string
+			names, err = CancelOperations(ctx, r.client, b, st)
+			for _, n := range names {
+				r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "CANCEL", Details: "The operation " + n + " is cancelled: the daemon stops", Operation: n})
+			}
+		}
+		if err != nil {
+			r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "WARN", Details: "The running operation was not cancelled", Error: err.Error()})
+		}
+		cancel()
+	}
 }
 
 // Schedule runs a binding for an event after the debounce window: rapid

@@ -58,9 +58,12 @@ type BindingStatus struct {
 
 	// Drifted are the releases of the binding's stacks that differ from
 	// what they applied, as the last drift check found them.
-	Drifted        []DriftedRelease `json:"drifted,omitempty"`
-	LastDriftCheck time.Time        `json:"lastDriftCheck,omitzero"`
-	LastHeal       time.Time        `json:"lastHeal,omitzero"`
+	Drifted []DriftedRelease `json:"drifted,omitempty"`
+	// Outputs are the outputs of the stack the last apply left, the
+	// sensitive ones left out (5.10).
+	Outputs        map[string]json.RawMessage `json:"outputs,omitempty"`
+	LastDriftCheck time.Time                  `json:"lastDriftCheck,omitzero"`
+	LastHeal       time.Time                  `json:"lastHeal,omitzero"`
 
 	Paused      bool      `json:"paused,omitempty"`
 	PauseReason string    `json:"pauseReason,omitempty"`
@@ -153,6 +156,9 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	case OutcomeApplied:
 		st.LastAppliedCommit = res.Commit
 		st.Phase = PhaseInSync
+		if res.Outputs != nil {
+			st.Outputs = res.Outputs
+		}
 	case OutcomeInSync:
 		st.Phase = PhaseInSync
 	case OutcomePlanned:

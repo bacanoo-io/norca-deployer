@@ -196,6 +196,20 @@ talks to the daemon (`--addr`, `POST /v1/gitops/sync/<binding>`, with the token 
 A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` instead of one stack: see
 [Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon).
 
+## Registries, values files, outputs and cancel
+
+- `sync_registries = ["global"]` has the servers sync these registries before the plan, in that order; a sync
+  that fails stops the run. Syncing moves what a registry offers, never the versions of the stack: its lock
+  file names them.
+- `values_files = ["values/prod.vars.hcl"]` are files of the fetched subpath, merged in their order; `values` of
+  the binding win per variable. A values file holds plain values only, no secrets: those belong in the secret
+  store or in a `secret` block of the stack.
+- After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
+  shown as text, as `rigger` does after an install. The binding status keeps them.
+- `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a tree binding);
+  the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
+  stops; by default an operation runs on.
+
 ## Signed commits and tags
 
 A `verify` block runs a stack only from a commit or tag signed with one of its keys:
@@ -247,6 +261,8 @@ Without `--url` it runs a binding of the plan (`--binding`, by default the first
 - `--mode apply` or `--mode plan-only`, and `--prune`, are the [policy](#policy) of the run. A run that applies
   needs `--verify-key-file`, or the `verify` block of its binding.
 - `--var name=value` gives a variable of the stack as text; the servers convert it to the type of the variable.
+- `--adopt` takes over releases another stack or package manager owns, for this run only. A binding never does it
+  by itself: a push must not take over releases.
 
 The cluster comes from `--server` or `NORCA_ADDR`, its token from `NORCA_TOKEN` (`--norca-token-env`), its CA from
 `--norca-ca-cert` or `NORCA_CACERT`.

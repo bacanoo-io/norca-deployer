@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -115,11 +117,15 @@ type Result struct {
 	Releases []ReleaseOutcome
 	// Stacks are the outcomes of the stacks of a tree binding.
 	Stacks []StackOutcome `json:"stacks,omitempty"`
+	// Outputs are the outputs of the stack an apply left, the sensitive
+	// ones left out.
+	Outputs map[string]json.RawMessage `json:"outputs,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
 type StackOutcome struct {
 	Stack     string `json:"stack"`
+	Namespace string `json:"namespace,omitempty"`
 	Outcome   string `json:"outcome"`
 	Operation string `json:"operation,omitempty"`
 	// Reason says why a stack with changes was not applied (OutcomeHeld).
@@ -239,6 +245,8 @@ type StackRun struct {
 	// Label is what the errors name the run by; empty is "gitops binding
 	// <Binding>". A run of a tree names its stack.
 	Label string
+	// Adopt takes over releases other owners have (gitops run --adopt).
+	Adopt bool
 	// Check, when set, looks at the plan before an apply starts and stops
 	// the run with its error: the guards of a tree run on the plan the
 	// apply is made of, not on an older one. A plan with nothing to do is
@@ -259,6 +267,7 @@ type stackRequest struct {
 	Files      []byte
 	ValuesJSON json.RawMessage `json:",omitempty"`
 	Prune      bool
+	Adopt      bool    `json:",omitempty"`
 	Origin     *Origin `json:",omitempty"`
 }
 
@@ -278,6 +287,15 @@ type (
 		Releases []ReleasePlan `json:"releases"`
 		Generate []string      `json:"generate"`
 		Secrets  []SecretPlan  `json:"secrets"`
+		Outputs  []Output      `json:"outputs"`
+	}
+
+	// Output is an output of a stack; Value is nil for a sensitive one.
+	Output struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description,omitempty"`
+		Value       json.RawMessage `json:"value,omitempty"`
+		Sensitive   bool            `json:"sensitive,omitempty"`
 	}
 
 	// ReleaseRef names a release.
@@ -447,6 +465,9 @@ type Runner struct {
 	Report func(Event)
 	// Tree runs a tree binding; without it one is refused.
 	Tree TreeApplier
+	// Adopt takes over releases another stack or manager owns: gitops run
+	// --adopt, never a policy (a push must not take over releases).
+	Adopt bool
 }
 
 // TreeApplier applies a fetched tree: a tree binding's run after the fetch
@@ -496,6 +517,10 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
 	}
 
+	if err := r.syncRegistries(ctx, b); err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
 	if b.IsTree() {
 		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report)
 		if err != nil {
@@ -504,12 +529,18 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return out, nil
 	}
 
+	merged, err := valuesOf(b, res.Files, values)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
 	return r.Sync(ctx, &StackRun{
 		Binding:   b.Name,
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Files:     res.Files,
-		Values:    values,
+		Values:    merged,
+		Adopt:     r.Adopt,
 		Prune:     b.Prune(),
 		PlanOnly:  b.PlanOnly(),
 		Commit:    res.CommitSHA,
@@ -590,7 +621,7 @@ func (r *Runner) newSync(run *StackRun) (*stackSync, error) {
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	req := stackRequest{Files: archive, Prune: run.Prune, Origin: run.Origin}
+	req := stackRequest{Files: archive, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
 	if len(run.Values) > 0 {
 		if req.ValuesJSON, err = json.Marshal(run.Values); err != nil {
 			return nil, s.errorf("values: %w", err)
@@ -676,7 +707,7 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		}
 		// The servers refuse such an apply; the plan says it without a try.
 		for _, rp := range plan.Plan.Releases {
-			if rp.TakesOver != "" {
+			if rp.TakesOver != "" && !s.run.Adopt {
 				return nil, s.errorf("the release %s/%s is of %s: a binding takes over no release (apply the stack once with rigger stack apply -adopt)",
 					rp.Release.Namespace, rp.Release.Name, rp.TakesOver)
 			}
@@ -716,6 +747,7 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			s.report(PhaseApply, "operation %s succeeded", op.Name)
 			res := s.result(OutcomeApplied)
 			res.Releases = releaseOutcomes(end)
+			res.Outputs = s.reportOutputs(plan.Plan.Outputs)
 			return res, nil
 		case opInterrupted:
 			// The releases already done come back unchanged.
@@ -1071,4 +1103,101 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// nextStepsOutput is the output a stack shows its user after an apply, as
+// rigger does after an install.
+const nextStepsOutput = "next_steps"
+
+// reportOutputs logs the outputs of an applied stack, the sensitive ones
+// left out, and the text of next_steps; it returns them for the status.
+func (s *stackSync) reportOutputs(outputs []Output) map[string]json.RawMessage {
+	var out map[string]json.RawMessage
+
+	for _, o := range outputs {
+		if o.Sensitive || o.Value == nil {
+			continue
+		}
+
+		if out == nil {
+			out = map[string]json.RawMessage{}
+		}
+
+		out[o.Name] = o.Value
+
+		if o.Name == nextStepsOutput {
+			var text string
+			if json.Unmarshal(o.Value, &text) == nil {
+				s.report(PhaseApply, "next steps:\n%s", strings.TrimRight(text, "\n"))
+
+				continue
+			}
+		}
+
+		s.report(PhaseApply, "output %s = %s", o.Name, clip(string(o.Value), maxMessageBytes))
+	}
+
+	return out
+}
+
+// syncRegistries has the servers sync the registries of a binding in their
+// order before the plan; a sync that fails stops the run.
+func (r *Runner) syncRegistries(ctx context.Context, b *config.GitOpsBinding) error {
+	for _, name := range b.SyncRegistries {
+		q := url.Values{}
+		if b.Region != "" {
+			q.Set("region", b.Region)
+		}
+
+		path := "/v1/rigger/registry/" + url.PathEscape(name) + "/sync"
+		if len(q) > 0 {
+			path += "?" + q.Encode()
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		status, body, err := r.Client.API(ctx, http.MethodPut, path, nil)
+		cancel()
+
+		if err != nil {
+			return fmt.Errorf("syncing the registry %s: %w", name, err)
+		}
+
+		if status/100 != 2 {
+			return fmt.Errorf("syncing the registry %s: %w", name, &apiError{Status: status, Body: body})
+		}
+
+		r.report(Event{Phase: PhasePlan, Details: "the registry " + name + " is synced"})
+	}
+
+	return nil
+}
+
+// valuesOf merges the values files of a binding, read from the fetched
+// files in their order, and the inline values, which win per variable.
+func valuesOf(b *config.GitOpsBinding, files map[string][]byte, inline map[string]any) (map[string]any, error) {
+	if len(b.ValuesFiles) == 0 {
+		return inline, nil
+	}
+
+	merged := map[string]any{}
+
+	for _, name := range b.ValuesFiles {
+		clean := path.Clean(name)
+
+		data, ok := files[clean]
+		if !ok {
+			return nil, fmt.Errorf("the values file %s is not in the stack directory", name)
+		}
+
+		vals, err := values.ParseVars(data, clean)
+		if err != nil {
+			return nil, err
+		}
+
+		maps.Copy(merged, vals)
+	}
+
+	maps.Copy(merged, inline)
+
+	return merged, nil
 }

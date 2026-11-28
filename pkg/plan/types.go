@@ -682,6 +682,13 @@ type GitOpsBinding struct {
 	Region    string `yaml:"region,omitempty" json:"region,omitempty"`
 	// Values are values of the variables of the stack.
 	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"`
+	// ValuesFiles are values files (*.vars.hcl) of the fetched subpath,
+	// merged in their order; Values win per variable
+	// (gitops-rigger-design.md 5.10).
+	ValuesFiles []string `yaml:"values_files,omitempty" json:"values_files,omitempty"`
+	// SyncRegistries are the registries the servers sync before the plan,
+	// in this order.
+	SyncRegistries []string `yaml:"sync_registries,omitempty" json:"sync_registries,omitempty"`
 
 	// Provider settings
 	Provider string        `yaml:"provider,omitempty" json:"provider,omitempty"` // forgejo (default), gitea, github, gitlab
@@ -742,6 +749,9 @@ type GitOpsPolicy struct {
 	// DriftInterval is how often the daemon asks the servers for the drift
 	// of the binding's releases (default 5m, at least 1m; "off" never).
 	DriftInterval string `yaml:"drift_interval,omitempty" json:"drift_interval,omitempty"`
+	// CancelOnShutdown cancels the running operation of the binding when
+	// the daemon stops; by default it runs on.
+	CancelOnShutdown bool `yaml:"cancel_on_shutdown,omitempty" json:"cancel_on_shutdown,omitempty"`
 }
 
 // The values of a policy's drift.

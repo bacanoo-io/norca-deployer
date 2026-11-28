@@ -105,6 +105,7 @@ type runFlags struct {
 	verifyKeys []string
 	noVerify   bool
 	treeConfig string
+	adopt      bool
 }
 
 // treeApplier is the applier of the tree bindings, with the startup
@@ -320,7 +321,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	runner := gitops.Runner{Client: client, Tree: applier, Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
 	res, err := runner.Run(ctx, b, opts, b.Values)
@@ -559,6 +560,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (with --mode plan-only)")
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
 	f.StringVar(&run.treeConfig, "tree-config", "", treeConfigUsage)
+	f.BoolVar(&run.adopt, "adopt", false, "Take over the releases another stack or manager owns (this run only; a binding never does)")
 
 	// 2. norca-deployer gitops daemon
 	daemon := &daemonFlags{}
@@ -637,7 +639,7 @@ func newGitOpsCmd() *cobra.Command {
 	logsCmd.Flags().StringVar(&logs.addr, "addr", ":9095", "Address of the running GitOps daemon")
 	logsCmd.Flags().StringVar(&logs.apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the logs API")
 
-	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd())
+	cmd.AddCommand(runCmd, daemonCmd, statusCmd, logsCmd, newGitOpsPauseCmd(true), newGitOpsPauseCmd(false), newGitOpsSyncCmd(), newGitOpsCancelCmd())
 	return cmd
 }
 
@@ -797,5 +799,59 @@ not run (gitops resume first).`,
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
 	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
+	return cmd
+}
+
+// planBinding is a binding of the plan by its name.
+func planBinding(name string) (*config.GitOpsBinding, error) {
+	plan, err := config.LoadFromFile(configFile)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range plan.AllGitOpsBindings() {
+		if b.Name == name {
+			return &b, nil
+		}
+	}
+	return nil, fmt.Errorf("binding %q is not in %s", name, configFile)
+}
+
+// newGitOpsCancelCmd is gitops cancel: cancel the running operation of a
+// binding's stacks (5.10); the servers stop it before its next release.
+func newGitOpsCancelCmd() *cobra.Command {
+	var cluster clusterFlags
+	cmd := &cobra.Command{
+		Use:   "cancel <binding>",
+		Short: "Cancel the running operation of a binding",
+		Long: `Cancel the running operation of the stack of a binding (of each stack of a tree
+binding), as the binding status names the stacks. The servers stop it before its
+next release; what it applied stays, and the binding runs again on its next commit
+or gitops sync.`,
+		Args: usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := planBinding(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := cluster.client()
+			if err != nil {
+				return err
+			}
+			st, err := (&gitops.VariableStore{Client: client}).Load(cmd.Context(), b)
+			if err != nil {
+				return err
+			}
+			names, err := gitops.CancelOperations(cmd.Context(), client, b, st)
+			out := cmd.OutOrStdout()
+			for _, n := range names {
+				fmt.Fprintf(out, "cancelled %s\n", n)
+			}
+			if err == nil && len(names) == 0 {
+				fmt.Fprintf(out, "the binding %s has no running operation\n", b.Name)
+			}
+			return err
+		},
+	}
+	cluster.register(cmd)
 	return cmd
 }

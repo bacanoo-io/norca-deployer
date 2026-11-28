@@ -221,6 +221,15 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		}
 	}
 
+	if b.IsTree() && len(b.ValuesFiles) > 0 {
+		return fmt.Errorf("gitops binding %s: a tree binding takes no values_files: its written stacks have their values/", b.Name)
+	}
+	for _, f := range b.ValuesFiles {
+		if clean := path.Clean(f); f == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasSuffix(clean, ".vars.hcl") {
+			return fmt.Errorf("gitops binding %s: values file %q: a *.vars.hcl file below the subpath", b.Name, f)
+		}
+	}
+
 	if b.IsTree() && b.Namespace != "" {
 		return fmt.Errorf("gitops binding %s: a tree binding has no namespace: each stack of the tree has its own", b.Name)
 	}
