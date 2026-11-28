@@ -4,9 +4,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -246,3 +251,182 @@ func confirmWith(cmd *cobra.Command, question string) bool {
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// newTreeRunsCmd is tree runs: the operations of the tree's stacks.
+func newTreeRunsCmd() *cobra.Command {
+	var f treeFlags
+
+	cmd := &cobra.Command{
+		Use:   "runs",
+		Short: "List the operations of the tree's stacks, the newest first",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.format != "text" && f.format != "json" {
+				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
+			}
+
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			runs, err := runner.Runs(cmd.Context(), s.stacks)
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			if f.format == "json" {
+				return writeJSON(out, struct {
+					Schema string     `json:"schema"`
+					Runs   []tree.Run `json:"runs"`
+				}{"norca.io/tree/runs/v1", append([]tree.Run{}, runs...)})
+			}
+			tree.RenderRuns(out, runs)
+			return nil
+		},
+	}
+
+	f.register(cmd, true)
+	return cmd
+}
+
+// newTreeDiffCmd is tree diff: the drift of the tree's releases.
+func newTreeDiffCmd() *cobra.Command {
+	var (
+		f        treeFlags
+		detailed bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "diff",
+		Short: "Show the drift of the releases of the tree's stacks",
+		Long: `Show what changed in the cluster since the releases of the tree's stacks were
+applied (drift only; tree plan shows what an apply would change). With
+--detailed-exitcode: 0 no drift, 2 drift.`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if f.format != "text" && f.format != "json" {
+				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
+			}
+
+			s, err := f.setup(false)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			runner, err := f.runner(s, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+
+			states, err := runner.Status(cmd.Context(), s.stacks)
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			drifted := false
+			if f.format == "json" {
+				for _, st := range states {
+					for _, rs := range st.Status.Releases {
+						drifted = drifted || len(rs.Drift) > 0
+					}
+				}
+				if err := writeJSON(out, struct {
+					Schema string             `json:"schema"`
+					Stacks []*tree.StackState `json:"stacks"`
+				}{"norca.io/tree/diff/v1", states}); err != nil {
+					return err
+				}
+			} else {
+				drifted = tree.RenderDrift(out, states)
+			}
+
+			if detailed && drifted {
+				return errChangesPending
+			}
+			return nil
+		},
+	}
+
+	f.register(cmd, true)
+	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when a release drifted")
+	return cmd
+}
+
+// newTreeGraphCmd is tree graph: the order of the stacks and the
+// dependencies of the releases of each, read from the files.
+func newTreeGraphCmd() *cobra.Command {
+	var (
+		f      treeFlags
+		format string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "graph",
+		Short: "Show the order of the stacks and the dependencies of their releases",
+		Long: `Show the order in which the stacks of the tree are applied and, per written
+stack, which releases wait for which (depends_on and module.<name>
+references). Read from the files, without a cluster. --format text, dot
+(Graphviz) or mermaid (for a pull request).`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := f.setup(true)
+			if err != nil {
+				return err
+			}
+			s.done()
+
+			return tree.RenderGraph(cmd.OutOrStdout(), tree.Graph(s.tree, s.stacks), format)
+		},
+	}
+
+	f.register(cmd, false)
+	cmd.Flags().StringVar(&format, "format", "text", "The output: text, dot or mermaid")
+	return cmd
+}
+
+// changedPaths are the paths of the tree that changed since ref: committed
+// and in the working tree, and new files Git does not ignore, relative to
+// the root of the tree.
+func changedPaths(ctx context.Context, dir, ref string) ([]string, error) {
+	run := func(args ...string) ([]string, error) {
+		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
+		if err != nil {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+				return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)))
+			}
+			return nil, err
+		}
+		var paths []string
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if line = strings.TrimRight(line, "\r"); line != "" {
+				paths = append(paths, line)
+			}
+		}
+		return paths, nil
+	}
+
+	changed, err := run("diff", "--name-only", "--relative", ref, "--")
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := run("ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+
+	set := map[string]bool{}
+	for _, p := range append(changed, untracked...) {
+		set[filepath.ToSlash(p)] = true
+	}
+	return slices.Sorted(maps.Keys(set)), nil
+}

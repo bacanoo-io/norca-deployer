@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,5 +109,56 @@ func TestTreeFlags_Narrow(t *testing.T) {
 	f.onlyStacks = []string{"nope"}
 	if _, err := f.narrow(stacks); err == nil || !isUsageError(err) || !strings.Contains(err.Error(), "no stack of the tree: nope") {
 		t.Fatalf("an unknown stack: %v", err)
+	}
+}
+
+// validate --changed-since lists what changed since a Git ref, by stack.
+func TestTreeValidateChangedSince(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	t.Setenv(experimentalEnv, "tree")
+	t.Setenv("NORCA_DEPLOYER_PLATFORM_CONFIG", "")
+
+	dir := t.TempDir()
+	write := func(name, data string) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	write("tree.hcl", "tree {\n  name    = \"acme\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")
+	write("global/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "first")
+
+	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {\n  type = \"service\"\n}\n")
+	write("namespaces/apps/variables/cfg.var.hcl", "variable \"cfg\" {}\n")
+
+	code, _, stderr := execute(t, "tree", "validate", "-d", dir, "--config", filepath.Join(dir, "none.hcl"), "--changed-since", "HEAD")
+	if code != exitError || !strings.Contains(stderr, "none.hcl") {
+		t.Fatalf("a named configuration that is missing = %d, stderr %q", code, stderr)
+	}
+
+	code, stdout, stderr := execute(t, "tree", "validate", "-d", dir, "--changed-since", "HEAD")
+	want := "Changed since HEAD:\n  stack tree-ns-apps\n    namespaces/apps/jobs/api.norca.hcl (job)\n    namespaces/apps/variables/cfg.var.hcl (variable)\n"
+	if code != exitOK || !strings.Contains(stdout, want) {
+		t.Fatalf("validate --changed-since = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	if code, _, stderr := execute(t, "tree", "validate", "-d", dir, "--changed-since", "no-such-ref"); code != exitError || !strings.Contains(stderr, "git diff") {
+		t.Fatalf("an unknown ref = %d, stderr %q", code, stderr)
 	}
 }

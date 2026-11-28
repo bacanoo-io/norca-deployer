@@ -65,7 +65,7 @@ with ` + experimentalEnv + `=tree.`,
 	}
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
-		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd())
+		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd())
 	return cmd
 }
 
@@ -400,10 +400,11 @@ the request to the servers.`,
 // with --rigger the installed rigger program on the built stacks.
 func newTreeValidateCmd() *cobra.Command {
 	var (
-		f      treeFlags
-		rigger bool
-		bin    string
-		format string
+		f            treeFlags
+		rigger       bool
+		bin          string
+		format       string
+		changedSince string
 	)
 
 	cmd := &cobra.Command{
@@ -414,7 +415,9 @@ the reserved names, the written stacks and their modules, the value forms
 (with the key, directory and variables of the startup configuration), and the
 syntax of every HCL file of the stacks it builds. With --rigger the installed
 rigger program runs rigger stack validate on each built stack. The servers'
-plan (tree plan) checks the rest.`,
+plan (tree plan) checks the rest. With --changed-since REF it also lists the
+files changed since a Git ref and the stacks and kinds they change, for the
+review of a pull request.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if format != "text" && format != "json" {
@@ -430,9 +433,16 @@ plan (tree plan) checks the rest.`,
 			if err == nil && rigger {
 				err = tree.RiggerValidate(cmd.Context(), bin, s.stacks)
 			}
+			var touched []tree.Touched
+			if err == nil && changedSince != "" {
+				var paths []string
+				if paths, err = changedPaths(cmd.Context(), f.dir, changedSince); err == nil {
+					touched = tree.TouchedBy(s.tree, s.stacks, paths)
+				}
+			}
 
 			if format == "json" {
-				return writeValidateJSON(out, s, err)
+				return writeValidateJSON(out, s, touched, err)
 			}
 			if err != nil {
 				return err
@@ -446,6 +456,9 @@ plan (tree plan) checks the rest.`,
 				names = append(names, st.Name)
 			}
 			fmt.Fprintf(out, "Tree %s is valid: %d stacks (%s)\n", s.tree.Manifest.Tree.Name, len(names), strings.Join(names, ", "))
+			if changedSince != "" {
+				writeTouched(out, changedSince, touched)
+			}
 			return nil
 		},
 	}
@@ -454,7 +467,38 @@ plan (tree plan) checks the rest.`,
 	cmd.Flags().BoolVar(&rigger, "rigger", false, "Also run rigger stack validate on each built stack")
 	cmd.Flags().StringVar(&bin, "rigger-bin", "rigger", "The rigger program --rigger runs")
 	cmd.Flags().StringVar(&format, "format", "text", "The output: text or json")
+	cmd.Flags().StringVar(&changedSince, "changed-since", "", "List the files changed since this Git ref and the stacks and kinds they change")
 	return cmd
+}
+
+// writeTouched writes the changed files and the stacks they change, the
+// stacks first.
+func writeTouched(w io.Writer, ref string, touched []tree.Touched) {
+	byStack := map[string][]string{}
+	for _, tc := range touched {
+		stacks := tc.Stacks
+		if len(stacks) == 0 {
+			stacks = []string{"(no stack)"}
+		}
+		for _, st := range stacks {
+			what := tc.Path
+			if tc.Kind != "" {
+				what += " (" + tc.Kind + ")"
+			}
+			byStack[st] = append(byStack[st], what)
+		}
+	}
+	if len(byStack) == 0 {
+		fmt.Fprintf(w, "No file of the tree changed since %s.\n", ref)
+		return
+	}
+	fmt.Fprintf(w, "Changed since %s:\n", ref)
+	for _, st := range slices.Sorted(maps.Keys(byStack)) {
+		fmt.Fprintf(w, "  stack %s\n", st)
+		for _, p := range byStack[st] {
+			fmt.Fprintf(w, "    %s\n", p)
+		}
+	}
 }
 
 // validateSchema names the shape of the JSON of tree validate.
@@ -462,15 +506,16 @@ const validateSchema = "norca.io/tree/validate/v1"
 
 // writeValidateJSON writes the result of tree validate as JSON; an invalid
 // tree is still exit code 1, its errors written in the JSON only.
-func writeValidateJSON(w io.Writer, s *treeSetup, err error) error {
+func writeValidateJSON(w io.Writer, s *treeSetup, touched []tree.Touched, err error) error {
 	doc := struct {
-		Schema   string   `json:"schema"`
-		Tree     string   `json:"tree,omitempty"`
-		Valid    bool     `json:"valid"`
-		Stacks   []string `json:"stacks"`
-		Errors   []string `json:"errors,omitempty"`
-		Warnings []string `json:"warnings,omitempty"`
-	}{Schema: validateSchema, Valid: err == nil, Stacks: []string{}}
+		Schema   string         `json:"schema"`
+		Tree     string         `json:"tree,omitempty"`
+		Valid    bool           `json:"valid"`
+		Stacks   []string       `json:"stacks"`
+		Errors   []string       `json:"errors,omitempty"`
+		Warnings []string       `json:"warnings,omitempty"`
+		Changed  []tree.Touched `json:"changed,omitempty"`
+	}{Schema: validateSchema, Valid: err == nil, Stacks: []string{}, Changed: touched}
 
 	if s != nil {
 		doc.Tree = s.tree.Manifest.Tree.Name

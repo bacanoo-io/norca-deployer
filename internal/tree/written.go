@@ -91,11 +91,14 @@ type stackShape struct {
 	// parts), whose releases are <part>-<release>.
 	parts     []string
 	variables map[string]bool
+	// deps are the releases each release waits for: its depends_on and the
+	// module.<name> it reads (rigger-design.md 6.5).
+	deps map[string][]string
 }
 
 // readShape parses the .hcl files at the root of a written stack.
 func readShape(ws *WrittenStack) (*stackShape, error) {
-	sh := &stackShape{sources: map[string]string{}, variables: map[string]bool{}}
+	sh := &stackShape{sources: map[string]string{}, variables: map[string]bool{}, deps: map[string][]string{}}
 	rigger := 0
 
 	var errs []error
@@ -130,6 +133,7 @@ func readShape(ws *WrittenStack) (*stackShape, error) {
 			case "module":
 				if len(b.Labels) == 1 {
 					sh.sources[b.Labels[0]] = literal(b.Body.Attributes["source"])
+					sh.deps[b.Labels[0]] = moduleRefs(b.Body)
 				}
 			case "stack":
 				if len(b.Labels) == 1 {
@@ -151,6 +155,26 @@ func readShape(ws *WrittenStack) (*stackShape, error) {
 	}
 
 	return sh, errors.Join(errs...)
+}
+
+// moduleRefs are the releases a module block names: module.<name> in any
+// of its attributes, depends_on among them, sorted and once each.
+func moduleRefs(body *hclsyntax.Body) []string {
+	set := map[string]bool{}
+
+	for _, a := range body.Attributes {
+		for _, t := range a.Expr.Variables() {
+			if t.RootName() != "module" || len(t) < 2 {
+				continue
+			}
+
+			if attr, ok := t[1].(hcl.TraverseAttr); ok {
+				set[attr.Name] = true
+			}
+		}
+	}
+
+	return slices.Sorted(maps.Keys(set))
 }
 
 // readRigger reads name, namespace and region of the rigger block; they
