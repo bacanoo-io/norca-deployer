@@ -7,7 +7,9 @@ A small tree for `norca-deployer tree` ([doc/tree.md](../../doc/tree.md)), exper
 - `cluster-config/namespaces/apps/`: a job, a Variable and a secret, applied as the stack `tree-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module
   `cluster-config/modules/settings/` and takes `replicas` from the startup configuration,
-- `norca-tree.hcl`: the startup configuration, outside the tree.
+- `norca-tree.hcl`: the startup configuration, outside the tree,
+- `watch/`: the watcher of the tree as a Norca job ([doc/tree-watch.md](../../doc/tree-watch.md)): its startup
+  configuration with the `watch` block, the job, and the ACL policy bound to its workload identity.
 
 Against a development agent (`norca agent -dev`):
 

@@ -350,7 +350,7 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
 | `tree plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
 | `tree apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
-| `tree status [--versions] [--format json]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions |
+| `tree status [--versions] [--format json] [--addr A]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions; with `--addr`, the state of a running `tree watch` |
 | `tree diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
 | `tree runs` | the operations of the tree's stacks, the newest first |
 | `tree test` | runs the test hooks of every release of the tree's stacks (exit code 1 when one failed) |
@@ -359,6 +359,9 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
 | `tree import [--kind K]` | writes the live objects of the region as the files of the tree (below) |
 | `tree connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
+| `tree watch [--mode plan-only] [--listen A]` | the watcher: the tree binding of the `watch` block, applied continuously ([the watcher](tree-watch.md)) |
+| `tree sync`, `tree pause [--reason R]`, `tree resume` | a run of the running watcher now; stop and start its applies |
+| `tree service install\|uninstall\|status` | the watcher as a systemd unit or a Windows service ([the watcher](tree-watch.md#as-a-service-of-the-operating-system)) |
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
 is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
@@ -497,6 +500,5 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 ## Not yet
 
 the import of admission policies, object kinds, external services and objects,
-`tree watch`,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

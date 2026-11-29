@@ -116,6 +116,10 @@ norca-deployer -c cluster-deploy.hcl gitops daemon --tree-config norca-tree.hcl
 **Check:** `gitops status` shows the plan of every commit (`OutOfSync` with the stacks that would change) and the
 drift; nothing is written.
 
+The same with `tree watch`: the binding goes into the `watch` block of `norca-tree.hcl`, and
+`tree watch --mode plan-only` (or `tree service install`) runs it; `tree status --addr :9096` shows the state
+([the watcher](tree-watch.md)).
+
 ## 5. First apply: the foundation
 
 ```sh
