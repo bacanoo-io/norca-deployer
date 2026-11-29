@@ -1,7 +1,7 @@
 # Release pipeline, started by pushing a tag v<version>, e.g. v0.1.0 or
 # v0.1.0-rc.1. It builds norca-deployer for the release platforms (no cgo),
-# packages each binary with LICENSE, THIRD_PARTY_NOTICES.md, README.md and
-# CHANGELOG.md, writes the
+# packages each binary with LICENSE, NOTICE, THIRD_PARTY_NOTICES.md,
+# README.md and CHANGELOG.md, writes the
 # SHA-256 checksums, and creates a draft GitHub release whose notes are the
 # section of the tag in CHANGELOG.md. A maintainer publishes the draft.
 #
@@ -48,10 +48,12 @@ jobs:
             echo "::error::tag $TAG is no version v<major>.<minor>.<patch>[-pre]"
             exit 1
           fi
-          if [ ! -f LICENSE ]; then
-            echo "::error::no LICENSE: a release ships the licence of the binary"
-            exit 1
-          fi
+          for f in LICENSE NOTICE; do
+            if [ ! -f "$f" ]; then
+              echo "::error::no $f: a release ships the licence of the binary"
+              exit 1
+            fi
+          done
           if ! grep -q "^## ${TAG}\b" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section '## ${TAG}'"
             exit 1
@@ -90,7 +92,7 @@ jobs:
           [ "$GOOS" = windows ] && exe=norca-deployer.exe
           mkdir -p "dist/$name"
           go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "dist/$name/$exe" ./cmd/norca-deployer
-          cp LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "dist/$name/"
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "dist/$name/"
           cd dist
           if [ "$GOOS" = windows ]; then
             zip -qr "$name.zip" "$name"

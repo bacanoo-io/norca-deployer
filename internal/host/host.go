@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package host finds out what a node is: the family of its operating system
 // and the tools the deployer drives there (package manager, init system,

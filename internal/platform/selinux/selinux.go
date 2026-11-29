@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package selinux restores the SELinux labels of the files the deployer
 // writes on a node. The deployer uploads a file to a temporary file and

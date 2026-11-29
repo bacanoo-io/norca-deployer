@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package artifacts resolves the files the deployer copies to the nodes: the
 // norca binary and the CNI plugin archive. Downloads happen on the deployer

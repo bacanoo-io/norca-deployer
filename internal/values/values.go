@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package values resolves the value forms that the files of a tree may hold
 // (design/platform-management-design.md §9): an encrypted value, an

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package netpath is the connection layer of the tool (platform design
 // §11b): the hops a flow takes to the cluster or to a Git server. A hop is

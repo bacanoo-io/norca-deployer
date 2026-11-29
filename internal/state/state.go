@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package state keeps the local state of the deployer next to the
 // configuration file (.norca-deployer/): the gossip key, the ACL management

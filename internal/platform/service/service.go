@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Package service installs, restarts and removes the Norca agent as a
 // service of the init system of a node: systemd on Linux, the service

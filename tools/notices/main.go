@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: Apache-2.0
 
 // Command notices writes THIRD_PARTY_NOTICES.md: the Go modules linked into
 // norca-deployer on every release platform, the license each is under, and
@@ -176,7 +176,7 @@ func render(w *bytes.Buffer, mods []*module) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "# Third-party notices")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "norca-deployer is licensed under the Mozilla Public License 2.0; see `LICENSE`. Its binaries also contain the")
+	fmt.Fprintln(w, "norca-deployer is licensed under the Apache License 2.0; see `LICENSE` and `NOTICE`. Its binaries also contain the")
 	fmt.Fprintln(w, "third-party Go modules listed below, each under its own license, and the Go standard library. The license")
 	fmt.Fprintln(w, "files of each component are reproduced in full under \"License texts\"; where a component ships NOTICE files,")
 	fmt.Fprintln(w, "their contents are reproduced with it, as section 4(d) of the Apache License 2.0 requires.")

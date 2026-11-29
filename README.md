@@ -159,5 +159,6 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 
 ## License
 
-norca-deployer is licensed under the [Mozilla Public License 2.0](LICENSE). Its binaries contain third-party Go
-modules under their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), generated with `make notices`.
+norca-deployer is licensed under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE). Its binaries
+contain third-party Go modules under their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), generated
+with `make notices`.
