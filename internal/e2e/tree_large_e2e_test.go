@@ -1,0 +1,142 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestLargeNamespace measures the size of a namespace release (design
+// G18) against a running agent: one namespace with many jobs is planned,
+// and one with many Variables is planned and applied, with tree plan and
+// tree apply of the binary. The timings and the size of the stack are
+// logged (-v). A release takes at most 256 resources (Norca
+// structs.MaxReleaseResources): a namespace of more objects is refused
+// before anything is sent. NORCA_E2E_TREE=1, NORCA_ADDR; NORCA_E2E_JOBS
+// and NORCA_E2E_VARIABLES set the sizes (default 250 each).
+func TestLargeNamespace(t *testing.T) {
+	if os.Getenv("NORCA_E2E_TREE") == "" {
+		t.Skip("NORCA_E2E_TREE is not set")
+	}
+	n := &norca{t: t, addr: cmp.Or(os.Getenv("NORCA_ADDR"), "http://127.0.0.1:4646")}
+	if code, body := n.do(http.MethodGet, "/v1/agent/self", nil); code != http.StatusOK {
+		t.Fatalf("the agent at %s: %d %s", n.addr, code, body)
+	}
+	jobs := envInt(t, "NORCA_E2E_JOBS", 250)
+	variables := envInt(t, "NORCA_E2E_VARIABLES", 250)
+	bin := buildDeployer(t)
+
+	root := t.TempDir()
+	write := func(name, body string) {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("tree.hcl", "tree {\n  name    = \"large\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")
+	write("global/namespaces/bigjobs.namespace.hcl", "namespace \"bigjobs\" {}\n")
+	write("global/namespaces/bigvars.namespace.hcl", "namespace \"bigvars\" {}\n")
+	size := 0
+	for j := range jobs {
+		body := fmt.Sprintf("job \"job%04d\" {\n  type        = \"service\"\n  datacenters = [\"*\"]\n\n  group \"g\" {\n    task \"t\" {\n      driver = \"raw_exec\"\n\n      config {\n        command = \"/bin/sleep\"\n        args    = [\"3600\"]\n      }\n\n      resources {\n        cpu    = 10\n        memory = 16\n      }\n    }\n  }\n}\n", j)
+		size += len(body)
+		write(fmt.Sprintf("namespaces/bigjobs/jobs/job%04d.norca.hcl", j), body)
+	}
+	t.Logf("tree-ns-bigjobs: %d jobs, %d bytes of job files", jobs, size)
+	size = 0
+	for v := range variables {
+		body := fmt.Sprintf("variable \"v%04d\" {\n  path = \"app/v%04d\"\n\n  items {\n    level = \"info\"\n    value = \"%s\"\n  }\n}\n", v, v, strings.Repeat("x", 64))
+		size += len(body)
+		write(fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v), body)
+	}
+	t.Logf("tree-ns-bigvars: %d Variables, %d bytes of Variable files", variables, size)
+
+	config := filepath.Join(t.TempDir(), "norca-tree.hcl")
+	if err := os.WriteFile(config, []byte(fmt.Sprintf("region \"global\" {\n  address = %q\n}\n\nlimits {\n  max_changes = 100000\n}\n", n.addr)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree := func(args ...string) (string, time.Duration, error) {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"tree"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
+		cmd.Env = append(os.Environ(), "NORCA_DEPLOYER_EXPERIMENTAL=tree")
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		start := time.Now()
+		err := cmd.Run()
+		return out.String(), time.Since(start), err
+	}
+
+	// The namespaces first, then the plans of the two big stacks.
+	if out, took, err := tree("apply", "--yes", "--stack", "tree-global"); err != nil {
+		t.Fatalf("tree-global: %v\n%s", err, out)
+	} else {
+		t.Logf("apply tree-global: %s", took.Round(time.Millisecond))
+	}
+	out, took, err := tree("plan", "--stack", "tree-ns-bigjobs")
+	if err != nil && !strings.Contains(err.Error(), "exit status 2") {
+		t.Fatalf("plan tree-ns-bigjobs: %v\n%s", err, tail(out))
+	}
+	t.Logf("plan tree-ns-bigjobs (%d jobs): %s\n%s", jobs, took.Round(time.Millisecond), tail(out))
+
+	out, took, err = tree("plan", "--stack", "tree-ns-bigvars")
+	if err != nil && !strings.Contains(err.Error(), "exit status 2") {
+		t.Fatalf("plan tree-ns-bigvars: %v\n%s", err, tail(out))
+	}
+	t.Logf("plan tree-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
+
+	out, took, err = tree("apply", "--yes", "--stack", "tree-ns-bigvars")
+	if err != nil {
+		t.Fatalf("apply tree-ns-bigvars: %v\n%s", err, tail(out))
+	}
+	t.Logf("apply tree-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
+
+	out, took, err = tree("plan", "--stack", "tree-ns-bigvars", "--detailed-exitcode")
+	if err != nil {
+		t.Fatalf("re-plan tree-ns-bigvars is not in sync: %v\n%s", err, tail(out))
+	}
+	t.Logf("re-plan tree-ns-bigvars, in sync: %s", took.Round(time.Millisecond))
+
+	// One object over the limit of a release: refused before anything is
+	// sent.
+	for v := variables; v < 257; v++ {
+		write(fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v), fmt.Sprintf("variable \"v%04d\" {\n  path = \"app/v%04d\"\n\n  items {\n    level = \"info\"\n  }\n}\n", v, v))
+	}
+	out, _, err = tree("plan", "--stack", "tree-ns-bigvars")
+	if err == nil || !strings.Contains(out, "can hold at most 256") {
+		t.Fatalf("257 objects: %v\n%s", err, tail(out))
+	}
+}
+
+func envInt(t *testing.T, name string, def int) int {
+	t.Helper()
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	var n int
+	if _, err := fmt.Sscan(v, &n); err != nil || n <= 0 {
+		t.Fatalf("%s=%q", name, v)
+	}
+	return n
+}
+
+// tail is the last lines of a command's output.
+func tail(out string) string {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) > 12 {
+		lines = lines[len(lines)-12:]
+	}
+	return strings.Join(lines, "\n")
+}

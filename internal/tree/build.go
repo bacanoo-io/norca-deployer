@@ -173,6 +173,11 @@ func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
 	return out, errors.Join(errs...)
 }
 
+// MaxReleaseResources is the most resources the servers take in one
+// release (Norca structs.MaxReleaseResources); a generated stack is one
+// release.
+const MaxReleaseResources = 256
+
 // buildStack builds one generated stack: stack.hcl with one module block,
 // the implicit module of the plain files below modules/<release>/, and the
 // secret blocks and their sensitive variables.
@@ -183,6 +188,13 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 	byName := map[string]string{}
 
 	var errs []error
+
+	// The servers refuse a release of more resources (Norca
+	// structs.MaxReleaseResources): say so before anything is sent.
+	if len(files) > MaxReleaseResources {
+		errs = append(errs, fmt.Errorf("the stack %s has %d objects, and its release %s can hold at most %d: move some of them into a written stack (stacks/)",
+			name, len(files), release, MaxReleaseResources))
+	}
 
 	for _, f := range files {
 		target := moduleDir + "/" + path.Base(f.Path)
