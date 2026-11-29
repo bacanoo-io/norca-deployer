@@ -188,42 +188,50 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	var before string
 
+	pending := st.HealPending
 	st, err = r.updateStatus(ctx, &b, func(st *BindingStatus) {
 		before = driftText(st.Drifted)
 		st.Drifted, st.LastDriftCheck = drifted, r.now()
+		if len(drifted) == 0 {
+			st.HealPending = false
+		}
 	})
 	if err != nil {
 		logEntry("WARN", "The binding status was not written", err)
 	}
 
 	now := driftText(drifted)
-	if now == before {
-		return
-	}
-
-	if len(drifted) == 0 {
+	changed := now != before
+	switch {
+	case len(drifted) == 0 && changed:
 		logEntry("DRIFT", "No release of the binding drifts any more", nil)
 		return
+	case len(drifted) == 0, !changed && !pending:
+		return
 	}
 
-	logEntry("DRIFT", "Drifted: "+now, nil)
-	if _, notifier := r.observers(); notifier != nil {
-		var commit string
-		if st != nil {
-			commit = st.LastGoodCommit
-		}
-		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: commit,
-			Summary: fmt.Sprintf("releases drifted: %d", len(drifted)), Drifted: drifted})
+	if changed {
+		r.reportDrift(&b, st, drifted, now, logEntry)
 	}
 
 	heal, err := r.healAllowed(&b, drifted)
 	switch {
 	case err != nil:
 		logEntry("WARN", "The heal policy was not read", err)
+		return
 	case !heal || b.PlanOnly():
 		return
 	case st == nil || st.LastGoodCommit == "" || st.Paused:
-		logEntry("DRIFT", "Not healed: the binding has no good commit, or it is paused", nil)
+		if changed {
+			logEntry("DRIFT", "Not healed: the binding has no good commit, or it is paused", nil)
+		}
+		return
+	}
+	if why := healHeld(&b, st, r.now()); why != "" {
+		if changed || !pending {
+			logEntry("DRIFT", "Not healed now: "+why+"; a drift check heals it when it may", nil)
+		}
+		r.saveStatus(ctx, &b, logEntry, func(st *BindingStatus) { st.HealPending = true })
 		return
 	}
 
@@ -239,6 +247,19 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		event.Branch = namedRef(opts, defaultBranch)
 	}
 	r.ScheduleTrigger(name, triggerHeal, event)
+}
+
+// reportDrift logs and notifies a drift that changed.
+func (r *Reconciler) reportDrift(b *config.GitOpsBinding, st *BindingStatus, drifted []DriftedRelease, text string, logEntry func(phase, details string, err error)) {
+	logEntry("DRIFT", "Drifted: "+text, nil)
+	if _, notifier := r.observers(); notifier != nil {
+		var commit string
+		if st != nil {
+			commit = st.LastGoodCommit
+		}
+		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: commit,
+			Summary: fmt.Sprintf("releases drifted: %d", len(drifted)), Drifted: drifted})
+	}
 }
 
 // healAllowed says whether the policy of a binding heals a drift.

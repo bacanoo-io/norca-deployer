@@ -772,6 +772,10 @@ type GitOpsPolicy struct {
 	// OnTestFailure is report (default) or rollback: a failed test also
 	// rolls the upgraded releases back to their revision before the run.
 	OnTestFailure string `yaml:"on_test_failure,omitempty" json:"on_test_failure,omitempty"`
+	// Window is the change window (ChangeWindow): outside it a run only
+	// plans, and a run when it opens applies; drift is not healed.
+	// gitops sync applies outside it too. Unset applies at any time.
+	Window string `yaml:"window,omitempty" json:"window,omitempty"`
 }
 
 // The values of a policy's test and on_test_failure.

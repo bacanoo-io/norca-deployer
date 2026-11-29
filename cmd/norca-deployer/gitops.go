@@ -731,7 +731,7 @@ func writeBindingStatus(cmd *cobra.Command, out io.Writer, store gitops.StatusSt
 	for _, row := range []struct{ name, value string }{
 		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
-		{"Poll", st.LastPollError},
+		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)},
 	} {
 		if row.value != "" {
 			fmt.Fprintf(out, "    %-9s %s\n", row.name+":", row.value)
@@ -1163,4 +1163,12 @@ IMAGE removes the marker of an image by hand, after a failure was dealt with.`,
 	cluster.register(cmd)
 	cmd.Flags().StringVar(&remove, "delete", "", "Delete the marker of this image by hand")
 	return cmd
+}
+
+// windowLine says when a binding that waits for its change window applies.
+func windowLine(st *gitops.BindingStatus) string {
+	if st.WindowWait.IsZero() {
+		return ""
+	}
+	return "outside the change window: applies when it opens at " + st.WindowWait.Local().Format(time.RFC3339)
 }

@@ -374,6 +374,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
 | `bindings[].policy.drift` | `report` | `heal`: a binding that applies sets a drifted release back to its deployed revision (a stack binding) |
+| `bindings[].policy.window` | — | Change window, e.g. `Mon-Fri 07:00-19:00 Europe/Budapest`: outside it a run only plans and a run at its opening applies ([GitOps](gitops.md#status-retries-and-pause)) |
 | `bindings[].policy.test` | `off` | `after-apply` runs the tests of the releases an apply installed or upgraded; a failed test fails the run (stack bindings) |
 | `bindings[].policy.on_test_failure` | `report` | `rollback` also rolls the upgraded releases back to their revision before the run; needs `test: after-apply` |
 | `bindings[].policy.cancel_on_shutdown` | `false` | Cancel the running operation of the binding when the daemon stops |

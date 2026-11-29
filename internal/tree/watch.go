@@ -80,6 +80,11 @@ func (w *WatchConfig) check() []error {
 
 		if b.IsSource() {
 			errs = append(errs, fmt.Errorf("watch: binding %s: a tree is watched in a repository, not as a published stack (source)", b.Name))
+		} else if b.Namespace == "" && b.Name != "" {
+			tb := w.Binding()
+			if err := config.ValidateGitOpsBinding(&tb); err != nil {
+				errs = append(errs, fmt.Errorf("watch: %w", err))
+			}
 		}
 	default:
 		errs = append(errs, fmt.Errorf("watch: one binding block, not %d: tree watch runs one tree (gitops daemon runs several bindings)", len(w.Bindings)))

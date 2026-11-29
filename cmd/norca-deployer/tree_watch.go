@@ -347,6 +347,12 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 	if st.Paused {
 		fmt.Fprintf(out, "Paused%s\n", reasonSuffix(st.PauseReason))
 	}
+	if st.Frozen != "" {
+		fmt.Fprintf(out, "Frozen: %s (only planned until a commit removes the freeze file)\n", st.Frozen)
+	}
+	if line := windowLine(st); line != "" {
+		fmt.Fprintf(out, "Waiting: %s\n", line)
+	}
 	fmt.Fprintf(out, "Phase %s; last seen %s, last applied %s, last good %s\n",
 		firstOf(st.Phase, "-"), shortSHA(st.LastSeenCommit), shortSHA(st.LastAppliedCommit), shortSHA(st.LastGoodCommit))
 	if st.LastError != "" {

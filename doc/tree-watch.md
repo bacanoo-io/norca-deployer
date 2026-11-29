@@ -49,6 +49,7 @@ watch {
       poll_interval = "60s"
       auto_apply    = ["job", "data", "external-service", "custom-object"]
       heal          = ["admission-policy"]
+      window        = "Mon-Fri 07:00-19:00 Europe/Budapest"
     }
   }
 
@@ -87,6 +88,13 @@ rejected or invalid commit; after `max_failures` failed runs is `Degraded` until
 `gitops/<binding>/status` of the namespace `default`), so a restarted watcher does not apply an unchanged commit
 again.
 
+**Stopping the applies.** Three ways, all keep the watcher watching and reporting: `tree pause` (through the API,
+or the status in the cluster); a **change window** (`policy.window`): outside it a run only plans, and a run when it
+opens applies, also after a restart; and a **`freeze` file** at the root of the tree, committed during an incident:
+while the head has it, every run only plans, `tree sync` included, and no drift is healed; its first line is the
+reason ([GitOps](gitops.md#status-retries-and-pause) has the details). A person's `tree apply` stops for none of
+them; it warns about a `freeze` file.
+
 ## The watcher's own job
 
 A watcher that runs as a Norca job may find its own job in the tree. It **never applies, heals or prunes its own
@@ -103,7 +111,7 @@ watcher runs as a Norca job.
 | --- | --- |
 | `POST /v1/tree/webhook` | a push (the HMAC providers of the GitOps daemon); `/v1/gitops/webhook` works too |
 | `GET /healthz` | liveness, for a service check or a systemd watchdog; no token |
-| `GET /v1/tree/status` | `idle`, `running`, `paused` or `degraded`, the binding status: commits, the outcome of each stack, held stacks and why, drift |
+| `GET /v1/tree/status` | `idle`, `running`, `paused`, `degraded`, `frozen` (the commit has a `freeze` file) or `waiting` (for the change window), the binding status: commits, the outcome of each stack, held stacks and why, drift |
 | `GET /v1/tree/runs?tail=N` | the outcomes of the last runs |
 | `GET /v1/tree/logs?tail=N` | the log of the last runs |
 | `GET /v1/tree/drift` | the drifted releases of the last drift check |
@@ -157,5 +165,5 @@ configuration and the ACL policy:
 
 ## Not yet
 
-the change window and the `freeze` file of the design, the graph endpoint, the federation-forwarding probe,
+the graph endpoint, the federation-forwarding probe,
 `SIGHUP` reload of the configuration, high availability (the operator form), and the chaos tests in the lab.

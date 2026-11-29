@@ -341,20 +341,20 @@ func TestGitOpsUnknownKeysAreRefused(t *testing.T) {
 			"    forgejo {\n      url = \"https://f/o/r.git\"\n    }\n    policy {\n      mode = \"plan-only\"\n" + policy + "    }\n  }\n}\n"
 	}
 	jsonPlan := `{"inventory":{"masters":[{"host":"10.0.0.1"}]},"gitops":{"enabled":true,"bindings":[` +
-		`{"name":"a","forgejo":{"url":"u"},"policy":{"mode":"plan-only","window":"x"}}]}}`
+		`{"name":"a","forgejo":{"url":"u"},"policy":{"mode":"plan-only","schedule":"x"}}]}}`
 	for name, tc := range map[string]struct{ file, plan, key string }{
-		"yaml: a key of the policy": {"p.yaml", yamlPlan("", "        window: Mon-Fri\n"), "window"},
+		"yaml: a key of the policy": {"p.yaml", yamlPlan("", "        schedule: Mon-Fri\n"), "schedule"},
 		"yaml: notify":              {"p.yaml", yamlPlan("", "        notify: chat\n"), "notify"},
 		"yaml: release_name":        {"p.yaml", yamlPlan("      release_name: r\n", ""), "release_name"},
 		"yaml: atomic":              {"p.yaml", yamlPlan("      atomic: true\n", ""), "atomic"},
 		"yaml: max_history":         {"p.yaml", yamlPlan("      max_history: 5\n", ""), "max_history"},
 		"yaml: a chart":             {"p.yaml", yamlPlan("      chart: acme/data\n", ""), "chart"},
 		"yaml: not enabled":         {"p.yaml", strings.Replace(yamlPlan("      release_name: r\n", ""), "enabled: true", "enabled: false", 1), "release_name"},
-		"hcl: a key of the policy":  {"p.hcl", hclPlan("", "      window = \"Mon-Fri\"\n"), "window"},
+		"hcl: a key of the policy":  {"p.hcl", hclPlan("", "      schedule = \"Mon-Fri\"\n"), "schedule"},
 		"hcl: release_name":         {"p.hcl", hclPlan("    release_name = \"r\"\n", ""), "release_name"},
 		"hcl: atomic":               {"p.hcl", hclPlan("    atomic = true\n", ""), "atomic"},
 		"hcl: max_history":          {"p.hcl", hclPlan("    max_history = 5\n", ""), "max_history"},
-		"json: a key of the policy": {"p.json", jsonPlan, "window"},
+		"json: a key of the policy": {"p.json", jsonPlan, "schedule"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), tc.file)

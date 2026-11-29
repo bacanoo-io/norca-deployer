@@ -46,6 +46,10 @@ type Reconciler struct {
 	notifier *Notifier
 	// gitPath is the hop to the Git servers; nil connects directly.
 	gitPath *netpath.Path
+	// windowTimers start a run of a binding when its change window opens;
+	// afterFunc is time.AfterFunc, which tests replace.
+	windowTimers map[string]*time.Timer
+	afterFunc    func(time.Duration, func()) *time.Timer
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -73,18 +77,20 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Reconciler{
-		logger:      logger,
-		client:      client,
-		debounce:    debounce,
-		bindings:    make(map[string]config.GitOpsBinding),
-		debouncers:  make(map[string]*debouncer),
-		locks:       make(map[string]*sync.Mutex),
-		store:       &MemoryStore{},
-		statusLocks: make(map[string]*sync.Mutex),
-		now:         time.Now,
-		head:        HeadCommit,
-		ctx:         ctx,
-		cancel:      cancel,
+		logger:       logger,
+		client:       client,
+		debounce:     debounce,
+		bindings:     make(map[string]config.GitOpsBinding),
+		debouncers:   make(map[string]*debouncer),
+		locks:        make(map[string]*sync.Mutex),
+		store:        &MemoryStore{},
+		statusLocks:  make(map[string]*sync.Mutex),
+		now:          time.Now,
+		head:         HeadCommit,
+		windowTimers: make(map[string]*time.Timer),
+		afterFunc:    time.AfterFunc,
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 }
 
@@ -237,6 +243,9 @@ func (r *Reconciler) Close() {
 		}
 		d.waiting, d.pending = false, nil
 	}
+	for _, t := range r.windowTimers {
+		t.Stop()
+	}
 	r.mu.Unlock()
 	r.cancel()
 	r.wg.Wait()
@@ -287,6 +296,8 @@ const (
 	// TriggerManual is gitops sync: it runs a Degraded binding, or a failed
 	// commit before its retry, but not a paused binding.
 	TriggerManual = "manual"
+	// triggerWindow is the run when the change window of a binding opens.
+	triggerWindow = "window"
 )
 
 // ScheduleTrigger is Schedule with the name of what the event came from.
@@ -387,6 +398,20 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
 	}
+
+	// Outside the change window a run only plans, and a run applies when
+	// it opens; gitops sync applies. A heal decides for itself.
+	var windowWait time.Time
+	if w := binding.ChangeWindow(); trigger != triggerHeal && !binding.PlanOnly() && !w.Open(r.now()) {
+		if trigger == TriggerManual {
+			log("TRIGGER", "gitops sync applies outside the change window "+binding.Policy.Window, nil)
+		} else {
+			windowWait = w.Next(r.now())
+			log("TRIGGER", fmt.Sprintf("Outside the change window %s: the run only plans; a run applies when it opens at %s",
+				binding.Policy.Window, windowWait.Format(time.RFC3339)), nil)
+			binding = *binding.WithMode(config.GitOpsModePlanOnly)
+		}
+	}
 	phase := st.Phase
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Phase = PhaseApplying
@@ -465,7 +490,15 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
-	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.Succeeded(res, r.now()) })
+	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+		st.Succeeded(res, r.now())
+		if !windowWait.IsZero() {
+			st.WindowWait = windowWait
+		}
+	})
+	if !windowWait.IsZero() {
+		r.armWindow(binding.Name, windowWait)
+	}
 	metrics.ran(binding.Name, res.Outcome, time.Since(start))
 	if res.Outcome == OutcomeApplied {
 		note := Notification{Event: config.NotifyApplied, Binding: binding.Name, Commit: res.Commit, Operation: res.Operation, Summary: res.String()}
@@ -511,6 +544,13 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return err
 	}
 
+	if why := healHeld(b, st, r.now()); why != "" {
+		log("SKIPPED", "Not healed now: "+why+"; the next drift check heals it", nil)
+		restore(func(st *BindingStatus) { st.HealPending = true })
+		metrics.ran(b.Name, "skipped", 0)
+		return nil
+	}
+
 	drifted, err := Drifted(ctx, r.client, b.Region, st.stackNames())
 	if err != nil {
 		return fail(err)
@@ -544,7 +584,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", summary, time.Since(start).Milliseconds()), nil)
 	// The drift stays recorded: the next check replaces it, and a drift
 	// the heal did not end is not healed again.
-	restore(func(st *BindingStatus) { st.LastError = "" })
+	restore(func(st *BindingStatus) { st.LastError, st.HealPending = "", false })
 	metrics.ran(b.Name, OutcomeApplied, healTook(start))
 	notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Summary: summary, Drifted: drifted})
 	return nil
@@ -605,6 +645,11 @@ func (r *Reconciler) SetNoPoll(off bool) {
 func (r *Reconciler) StartPolling() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	names := make([]string, 0, len(r.bindings))
+	for name := range r.bindings {
+		names = append(names, name)
+	}
+	r.wg.Go(func() { r.armStoredWindows(r.ctx, names) })
 	for name, b := range r.bindings {
 		if every := b.PollInterval(); every > 0 && !r.noPoll {
 			r.wg.Go(func() { r.pollLoop(name, every) })
@@ -728,4 +773,43 @@ func getEventAuthor(e *WebhookEvent) string {
 // is timed even when the clock did not move (coarse clocks).
 func healTook(start time.Time) time.Duration {
 	return max(time.Since(start), time.Nanosecond)
+}
+
+// healHeld says why a drift of the binding is not healed now: the freeze
+// file of its commit, or a change window that is closed; "" when it may.
+func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string {
+	switch {
+	case st.Frozen != "":
+		return "the commit is frozen (" + st.Frozen + ")"
+	case !b.ChangeWindow().Open(now):
+		return "outside the change window " + b.Policy.Window
+	}
+	return ""
+}
+
+// armWindow starts a run of the binding at the opening of its change
+// window, in place of a timer set before.
+func (r *Reconciler) armWindow(name string, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if t, ok := r.windowTimers[name]; ok {
+		t.Stop()
+	}
+	r.windowTimers[name] = r.afterFunc(max(at.Sub(r.now()), 0), func() {
+		r.ScheduleTrigger(name, triggerWindow, nil)
+	})
+}
+
+// armStoredWindows sets the timers of the bindings whose status waits for
+// the change window: a restarted daemon applies when it opens.
+func (r *Reconciler) armStoredWindows(ctx context.Context, names []string) {
+	for _, name := range names {
+		st, err := r.Status(ctx, name)
+		if err == nil && !st.WindowWait.IsZero() {
+			r.armWindow(name, st.WindowWait)
+		}
+	}
 }

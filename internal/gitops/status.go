@@ -70,6 +70,16 @@ type BindingStatus struct {
 	LastDriftCheck time.Time                  `json:"lastDriftCheck,omitzero"`
 	LastHeal       time.Time                  `json:"lastHeal,omitzero"`
 
+	// Frozen is the reason of the freeze file of the last run's commit:
+	// the binding only plans and heals nothing until a commit removes it.
+	Frozen string `json:"frozen,omitempty"`
+	// WindowWait is when the change window opens, after a run outside it
+	// only planned: a run then applies.
+	WindowWait time.Time `json:"windowWait,omitzero"`
+	// HealPending says that a drift was not healed (outside the change
+	// window, or frozen): the next drift check heals it when it may.
+	HealPending bool `json:"healPending,omitempty"`
+
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
 	// PausedHead, when set, ends the pause with a commit other than it: a
@@ -191,6 +201,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	if res.Operation != "" {
 		st.LastOperation = res.Operation
 	}
+	st.Frozen = res.Frozen
 	st.Stacks = res.Stacks
 	if res.Stacks == nil && res.Stack != "" {
 		st.Stack = res.Stack
@@ -203,6 +214,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
 		st.Phase = PhaseInSync
+		st.WindowWait = time.Time{}
 		if res.Outputs != nil {
 			st.Outputs = res.Outputs
 		}

@@ -13,12 +13,16 @@ const (
 	WatchRunning  = "running"
 	WatchPaused   = "paused"
 	WatchDegraded = "degraded"
+	// WatchFrozen: the commit has a freeze file; WatchWaiting: a commit
+	// waits for the change window.
+	WatchFrozen  = "frozen"
+	WatchWaiting = "waiting"
 )
 
 // TreeWatchStatus is the answer of GET /v1/tree/status.
 type TreeWatchStatus struct {
 	Binding string `json:"binding"`
-	// State is idle, running, paused or degraded.
+	// State is idle, running, paused, degraded, frozen or waiting.
 	State  string         `json:"state"`
 	Source string         `json:"source"`
 	Mode   string         `json:"mode"`
@@ -99,6 +103,10 @@ func watchState(st *BindingStatus, running bool) string {
 		return WatchPaused
 	case st.Phase == PhaseDegraded:
 		return WatchDegraded
+	case st.Frozen != "":
+		return WatchFrozen
+	case !st.WindowWait.IsZero():
+		return WatchWaiting
 	}
 	return WatchIdle
 }

@@ -178,6 +178,7 @@ policy {
   max_failures  = 3             # failed runs in a row before the binding is Degraded; 0 never
   drift         = "report"      # report (default) | heal: set drifted releases back to their deployed revision
   drift_interval = "5m"         # default 5m, at least 1m; "off" never
+  window        = "Mon-Fri 07:00-19:00 Europe/Budapest"   # optional change window
 }
 ```
 
@@ -209,6 +210,18 @@ operation, the last error and the failures in a row.
 - **Degraded.** After `max_failures` failed runs of a commit in a row the binding is `Degraded`: it keeps being
   watched and stops retrying that commit. A new commit runs, and so does `gitops sync`.
 - **Pause.** `gitops pause` stops the runs of a binding, pushes and polls included; it is still watched.
+- **Change window.** With `policy.window` a binding applies only inside the window: a run outside it only plans,
+  the status says when the window opens (`Window:` in `gitops status`), and a run when it opens applies the head
+  of the branch. `gitops sync` applies outside the window too: a person asked for it. Drift is not healed outside
+  the window; the first drift check inside it heals it. A window is one or more spans separated by `;`, each
+  `DAYS HH:MM-HH:MM [ZONE]`: `DAYS` is `*` or days and ranges (`Mon-Fri`, `Sat,Sun`, `Fri-Mon`), a span whose end
+  is not after its start runs over midnight and belongs to the day it starts on, `24:00` ends a day, and the zone
+  is an IANA name (`UTC`, `Europe/Budapest`; the local time of the daemon without one).
+- **Freeze.** A file named `freeze` at the root of the stack directory (of the tree, for a tree binding) freezes
+  the binding while a commit has it: its runs only plan, `gitops sync` included, and no drift is healed. The
+  first line of the file is the reason, shown in the log and the status (`Frozen:`). A commit that removes the
+  file ends the freeze. It is the way to stop the controller from Git, during an incident or an upgrade, without
+  access to the daemon; `gitops pause` is the way without a commit.
 - **Drift.** Every `drift_interval` the daemon asks the servers for the drift of the releases the binding's
   stack owns (`GET /v1/release/<name>/drift`). A drift is recorded in the status (`drifted`, with the resources
   and whether they are missing or modified) and logged when it changes. With `drift = "heal"` a binding that

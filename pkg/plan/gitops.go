@@ -162,6 +162,25 @@ func (p *DeploymentPlan) validateGitOps() error {
 	return nil
 }
 
+// WithMode is a copy of the binding whose policy has mode (apply or
+// plan-only); the binding is not changed.
+func (b *GitOpsBinding) WithMode(mode string) *GitOpsBinding {
+	c := *b
+	p := GitOpsPolicy{}
+	if b.Policy != nil {
+		p = *b.Policy
+	}
+	p.Mode = mode
+	c.Policy = &p
+	return &c
+}
+
+// ValidateGitOpsBinding checks a binding that is not part of a plan (the
+// watch block of norca-tree.hcl) as the plan's bindings are checked.
+func ValidateGitOpsBinding(b *GitOpsBinding) error {
+	return validateBinding(b, map[string]bool{})
+}
+
 func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 	if !gitOpsNameRe.MatchString(b.Name) {
 		return fmt.Errorf("gitops: binding name %q is invalid", b.Name)
@@ -302,6 +321,9 @@ func validatePolicy(b *GitOpsBinding) error {
 		}
 		if p.MaxFailures != nil && *p.MaxFailures < 0 {
 			return fmt.Errorf("gitops binding %s: policy max_failures can't be negative", b.Name)
+		}
+		if _, err := ParseChangeWindow(p.Window); err != nil {
+			return fmt.Errorf("gitops binding %s: policy window %w", b.Name, err)
 		}
 	}
 

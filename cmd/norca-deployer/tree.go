@@ -188,6 +188,10 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 	if err != nil {
 		return nil, err
 	}
+	if data, err := os.ReadFile(filepath.Join(f.dir, gitops.FreezeFile)); err == nil {
+		warnings = append(warnings, fmt.Sprintf("the tree is frozen (%s: %s): a watcher only plans it; this command does not stop for it",
+			gitops.FreezeFile, gitops.FreezeReason(data)))
+	}
 
 	r, done, err := f.resolver(cfg)
 	if err != nil {

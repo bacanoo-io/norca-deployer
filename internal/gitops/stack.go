@@ -120,6 +120,9 @@ type Result struct {
 	// Outputs are the outputs of the stack an apply left, the sensitive
 	// ones left out.
 	Outputs map[string]json.RawMessage `json:"outputs,omitempty"`
+	// Frozen is the reason of the freeze file of the commit: the run only
+	// planned.
+	Frozen string `json:"frozen,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
@@ -531,11 +534,22 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
+	// A freeze file at the root of the tree or the stack: the commit is
+	// only planned until a commit removes it.
+	frozen := ""
+	if data, ok := res.Files[FreezeFile]; ok {
+		frozen = FreezeReason(data)
+		delete(res.Files, FreezeFile)
+		r.report(Event{Phase: PhasePlan, Details: fmt.Sprintf("%s is frozen (%s): %s; it is only planned", what, FreezeFile, frozen), Commit: res.CommitSHA})
+		b = b.WithMode(config.GitOpsModePlanOnly)
+	}
+
 	if b.IsTree() {
 		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report)
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 		}
+		out.Frozen = frozen
 		return out, nil
 	}
 
@@ -557,7 +571,25 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Origin:    OriginOf(opts.URL, res),
 	}
 
-	return r.syncAndTest(ctx, b, run)
+	out, err := r.syncAndTest(ctx, b, run)
+	if out != nil {
+		out.Frozen = frozen
+	}
+	return out, err
+}
+
+// FreezeFile is the file at the root of a tree or a stack that freezes it:
+// a binding only plans its commits while it is there, and heals no drift.
+const FreezeFile = "freeze"
+
+// FreezeReason is the first line of a freeze file, the reason of the freeze.
+func FreezeReason(data []byte) string {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return clip(line, 200)
+		}
+	}
+	return "no reason given"
 }
 
 // syncAndTest syncs the stack of a binding and, with policy.test, tests
