@@ -218,7 +218,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		say(gitops.PhasePlan, "warning: the releases of removed namespace directories were not looked for: %v", err)
 	}
 
-	stacks = append(stacks, OrphanStacks(orphans, region)...)
+	stacks = WithOrphans(stacks, orphans, region)
 
 	plans, err := runner.Plan(ctx, stacks)
 	if err != nil {

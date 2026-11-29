@@ -144,3 +144,19 @@ func TestRunner_PlanOfARemovedRelease(t *testing.T) {
 		})
 	}
 }
+
+// The stacks of removed namespace directories come before the stacks of
+// the tree: tree-global deletes their namespaces after them.
+func TestWithOrphans(t *testing.T) {
+	t.Parallel()
+
+	stacks := []*Stack{{Name: "tree-global"}, {Name: "tree-ns-apps"}}
+	got := WithOrphans(stacks, []Orphan{{Namespace: "gone", Owner: "gone/tree-ns-gone"}}, "global")
+	names := make([]string, 0, len(got))
+	for _, s := range got {
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, ",") != "tree-ns-gone,tree-global,tree-ns-apps" {
+		t.Fatalf("order %v", names)
+	}
+}

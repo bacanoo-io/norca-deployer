@@ -170,6 +170,14 @@ func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([
 	return out, nil
 }
 
+// WithOrphans puts the stacks of orphan releases (OrphanStacks) before the
+// stacks of the tree: a namespace directory that is removed is uninstalled
+// before tree-global deletes the namespace, which the servers refuse while
+// its releases are there.
+func WithOrphans(stacks []*Stack, orphans []Orphan, region string) []*Stack {
+	return append(OrphanStacks(orphans, region), stacks...)
+}
+
 // OrphanStacks are the generated stacks of orphan releases, sent with no
 // module: their plan removes the releases, which an apply does only with
 // --prune (design §4.1, a namespace directory removed).

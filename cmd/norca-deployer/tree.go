@@ -961,13 +961,15 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 	}
 
 	// The releases of generated stacks whose directories are gone: their
-	// stacks are planned empty, so that the plan shows their removal.
+	// stacks are planned empty, so that the plan shows their removal, and
+	// first, so that their namespaces are empty when tree-global deletes
+	// them.
 	if !f.narrowed() {
 		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
 		if err != nil {
 			fmt.Fprintf(stderr, "[WARN] the releases of removed namespace directories were not looked for: %v\n", err)
 		}
-		s.stacks = append(s.stacks, tree.OrphanStacks(orphans, s.region.Name)...)
+		s.stacks = tree.WithOrphans(s.stacks, orphans, s.region.Name)
 	}
 
 	plans, err := runner.Plan(cmd.Context(), s.stacks)

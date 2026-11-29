@@ -256,6 +256,10 @@ the last probe reached the region; a changed placement makes the record stale. A
   is a resource removed from the release `tree-apps`, deleted by the next apply with `--prune`. A namespace
   directory removed altogether leaves its release behind: the plan shows it as `remove`, and an apply with
   `--prune` uninstalls it.
+- **A namespace removed** (its file in `global/namespaces/` and its directory below `namespaces/`) goes in one
+  apply with `--prune` (`--prune-jobs` and `--prune-data` for its jobs and Variables): the stack of the
+  directory is uninstalled first, before `tree-global`, which then deletes the namespace. The ended
+  operations of the stack go with the namespace (Norca deletes them with it); a running one keeps it.
 - **A written stack directory removed** leaves its releases installed: the servers do not know that the
   stack is gone, and the deployer cannot tell its releases from those of other stacks yet. Retire it with
   `tree destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
