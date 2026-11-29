@@ -77,8 +77,13 @@ type Resolver struct {
 }
 
 // Resolve resolves one value. A generated value ("!generate:name") is
-// returned as it is: the servers create it.
+// returned as it is: the servers create it. A nil resolver takes plain
+// values only, as an empty one does.
 func (r *Resolver) Resolve(v string) (string, error) {
+	if r == nil {
+		r = &Resolver{}
+	}
+
 	switch {
 	case strings.HasPrefix(strings.TrimSpace(v), crypto.EncryptedPrefix):
 		return r.decrypt(strings.TrimSpace(v))
