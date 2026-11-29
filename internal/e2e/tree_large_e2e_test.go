@@ -78,6 +78,26 @@ func TestLargeNamespace(t *testing.T) {
 		return out.String(), time.Since(start), err
 	}
 
+	// The releases go at the end: the next test of the agent has a tree
+	// whose tree-global would otherwise find these namespaces to delete.
+	t.Cleanup(func() {
+		// The tree builds again for the destroy: the objects over the limit
+		// go first.
+		for v := variables; v < 257; v++ {
+			_ = os.Remove(filepath.Join(root, fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v)))
+		}
+		for _, stack := range []string{"tree-ns-bigvars", "tree-global"} {
+			if out, _, err := tree("destroy", "--stack", stack, "--yes"); err != nil {
+				t.Logf("destroy %s: %v\n%s", stack, err, tail(out))
+				// What keeps a namespace: the objects of Rigger left in it.
+				for _, kind := range []string{"Release", "ReleaseRevision", "Operation"} {
+					code, body := n.do(http.MethodGet, "/v1/objects/rigger.norca.io/"+kind+"?namespace=bigvars", nil)
+					t.Logf("rigger.norca.io/%s in bigvars: %d %.300s", kind, code, body)
+				}
+			}
+		}
+	})
+
 	// The namespaces first, then the plans of the two big stacks.
 	if out, took, err := tree("apply", "--yes", "--stack", "tree-global"); err != nil {
 		t.Fatalf("tree-global: %v\n%s", err, out)

@@ -207,7 +207,10 @@ func (n *norca) do(method, path string, body any) (int, []byte) {
 		data, _ := json.Marshal(body)
 		rd = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(n.t.Context(), method, n.addr+path, rd)
+	// Not the test's context: a cleanup reads the cluster after it ended.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, n.addr+path, rd)
 	if err != nil {
 		n.t.Fatal(err)
 	}
