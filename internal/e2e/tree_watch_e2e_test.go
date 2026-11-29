@@ -377,6 +377,7 @@ type watchStatus struct {
 		LastError           string    `json:"lastError"`
 		LastPoll            time.Time `json:"lastPoll"`
 		LastHeal            time.Time `json:"lastHeal"`
+		Frozen              string    `json:"frozen"`
 		Retryable           bool      `json:"retryable"`
 		ConsecutiveFailures int       `json:"consecutiveFailures"`
 		Stacks              []struct {
@@ -510,8 +511,15 @@ func TestTreeWatch(t *testing.T) {
 	key := repo.publicKey(cfgDir)
 	listen := freeAddr(t)
 
-	config := filepath.Join(cfgDir, "norca-tree.hcl")
-	body := fmt.Sprintf(`region "global" {
+	// writeConfig writes the startup configuration, with a change window
+	// when window is set.
+	writeConfig := func(name, window string) string {
+		line := ""
+		if window != "" {
+			line = fmt.Sprintf("      window         = %q\n", window)
+		}
+		path := filepath.Join(cfgDir, name)
+		body := fmt.Sprintf(`region "global" {
   address = %q
 }
 
@@ -545,13 +553,16 @@ watch {
       drift_interval = "1m"
       heal           = ["variable"]
       max_failures   = 2
-    }
+%s    }
   }
 }
-`, n.addr, listen, twBinding, repo.url(), "!file:"+filepath.ToSlash(key), twSecret)
-	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+`, n.addr, listen, twBinding, repo.url(), "!file:"+filepath.ToSlash(key), twSecret, line)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
+	config := writeConfig("norca-tree.hcl", "")
 
 	c1 := repo.commit("the namespace and the Variable", tree("one", nil))
 
@@ -716,5 +727,48 @@ watch {
 		if st := w.status(); st.Status.LastHeal.IsZero() {
 			t.Fatalf("status %+v", st)
 		}
+	})
+
+	// I. A freeze file: the commit is only planned, the state says frozen;
+	// a commit without it applies.
+	t.Run("freeze", func(t *testing.T) {
+		c7 := repo.commit("frozen", tree("seven", map[string]string{"freeze": "incident 42: failover\n"}))
+		w.push(c7)
+		if run := w.waitRun(c7, 1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "planned") {
+			t.Fatalf("run %+v", run)
+		}
+		if st := w.status(); st.State != "frozen" || st.Status.Frozen != "incident 42: failover" {
+			t.Fatalf("status %+v", st)
+		}
+		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		if run := w.waitRun(c7, 2); !strings.Contains(run.Details, "planned") {
+			t.Fatalf("a sync of a frozen commit: %+v", run)
+		}
+		if got := n.level(); got != "six" {
+			t.Fatalf("level %q while frozen", got)
+		}
+		c8 := repo.commit("thawed", tree("eight", nil))
+		w.push(c8)
+		waitFor(t, 90*time.Second, "level eight", func() bool { return n.level() == "eight" })
+		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().State == "idle" })
+	})
+	w.stop()
+
+	// J. A change window that is closed: a push is only planned and the
+	// state says waiting; a sync applies.
+	t.Run("window", func(t *testing.T) {
+		closed := time.Now().UTC().Add(48 * time.Hour).Weekday().String()[:3] + " 00:00-24:00 UTC"
+		w := startWatcher(t, bin, writeConfig("window.hcl", closed), listen, "--no-poll")
+		c9 := repo.commit("level nine", tree("nine", nil))
+		w.push(c9)
+		if run := w.waitRun(c9, 1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "planned") {
+			t.Fatalf("run %+v", run)
+		}
+		if st := w.status(); st.State != "waiting" || n.level() != "eight" {
+			t.Fatalf("status %+v, level %q", st, n.level())
+		}
+		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		waitFor(t, 90*time.Second, "level nine", func() bool { return n.level() == "nine" })
+		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().State == "idle" })
 	})
 }
