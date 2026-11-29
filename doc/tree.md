@@ -462,9 +462,9 @@ rigger {
   stack; `[]` holds them all. The binding status names the held stacks and why; the binding is `OutOfSync` then.
 - **Drift** of the releases of the tree's stacks is checked every `drift_interval` and recorded in the status, as
   for a stack binding. **`heal`** (kind identifiers and groups) decides whether a drift is healed: when every
-  drifted resource is of a kind it names, the last good commit is applied again. Jobs are not healed unless
-  named, so an operator's emergency `job scale` or `job stop` is not undone. The heal run follows `auto_apply`
-  like any run, so a kind in `heal` belongs in `auto_apply` too.
+  drifted resource is of a kind it names, each drifted release is rolled back to its deployed revision, which
+  writes its resources again (with the daemon's token, not the scoped tokens). Jobs are not healed unless
+  named, so an operator's emergency `job scale` or `job stop` is not undone.
 - Stage A holds for the whole tree: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.

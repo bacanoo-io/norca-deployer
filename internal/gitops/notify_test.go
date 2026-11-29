@@ -170,7 +170,9 @@ func TestReconciler_Notifies(t *testing.T) {
 	r := newSignedRepo(t, release, stranger)
 	branch := branchOf(t, r.dir)
 
-	f := &fakeNorca{}
+	f := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+	}}
 	rec := NewReconciler(NewRingLogger(50), f, time.Millisecond)
 	defer rec.Close()
 	metrics := NewMetrics()
@@ -181,7 +183,7 @@ func TestReconciler_Notifies(t *testing.T) {
 	rec.RegisterBinding(config.GitOpsBinding{Name: "b", Namespace: "production",
 		Forgejo: &config.RepoConfig{URL: "file://" + filepath.ToSlash(r.dir), Branch: branch},
 		Verify:  &config.VerifyConfig{PublicKeys: []string{key}},
-		Policy:  &config.GitOpsPolicy{MaxFailures: &maxFailures}})
+		Policy:  &config.GitOpsPolicy{MaxFailures: &maxFailures, Drift: config.GitOpsDriftHeal}})
 
 	ctx := context.Background()
 	// Two failures: failed, failed and Degraded.

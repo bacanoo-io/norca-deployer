@@ -156,7 +156,8 @@ by hand.
 
 ## 9. Drift
 
-`policy.heal` names the kinds whose drift the daemon heals by applying the last good commit again; the drift of
+`policy.heal` names the kinds whose drift the daemon heals by setting the drifted release back to its deployed
+revision; the drift of
 every release is in the binding status either way. Jobs are not healed unless named.
 
 ## What goes wrong most often

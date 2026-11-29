@@ -387,6 +387,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
 	}
+	phase := st.Phase
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Phase = PhaseApplying
 		if c := getEventCommit(event); c != "" {
@@ -406,6 +407,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	r.mu.Unlock()
 	lock.Lock()
 	defer lock.Unlock()
+
+	if trigger == triggerHeal {
+		return r.heal(ctx, &binding, phase, start, log)
+	}
 
 	opts := r.fetchOptions(&binding)
 	applyEvent(opts, event)
@@ -470,6 +475,78 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		notifier.Notify(note)
 		r.settleImages(ctx, &binding, res.Commit, nil, log)
 	}
+	return nil
+}
+
+// heal sets the drifted releases of a binding back to what they deployed
+// (gitops-rigger-design.md 5.5): each is rolled back to its deployed
+// revision, which writes the resources of that revision again. Applying the
+// last good commit again would not: the servers skip a release whose input
+// digest is unchanged, whatever its resources look like now. The drift is
+// read again first; a release whose drift the policy no longer heals, or
+// that no longer drifts, is left alone. phase is the phase of the binding
+// before the heal, which it keeps.
+func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase string, start time.Time, log func(phase, details string, err error)) error {
+	metrics, notifier := r.observers()
+	st, err := r.updateStatus(ctx, b, nil)
+	if err != nil {
+		st = &BindingStatus{Binding: b.Name}
+	}
+
+	restore := func(change func(*BindingStatus)) {
+		r.saveStatus(ctx, b, log, func(st *BindingStatus) {
+			st.Phase = phase
+			if change != nil {
+				change(st)
+			}
+		})
+	}
+
+	fail := func(err error) error {
+		log("FAILED", "The heal failed", err)
+		restore(func(st *BindingStatus) { st.LastError = clip(err.Error(), maxMessageBytes) })
+		metrics.ran(b.Name, "failed", healTook(start))
+		notifier.Notify(Notification{Event: config.NotifyFailed, Binding: b.Name, Commit: st.LastGoodCommit,
+			Summary: "the heal failed", Error: clip(err.Error(), maxMessageBytes)})
+		return err
+	}
+
+	drifted, err := Drifted(ctx, r.client, b.Region, st.stackNames())
+	if err != nil {
+		return fail(err)
+	}
+
+	ok, err := r.healAllowed(b, drifted)
+	switch {
+	case err != nil:
+		return fail(err)
+	case len(drifted) == 0 || !ok:
+		log("SUCCESS", "Nothing to heal: the drift is gone, or the policy does not heal it now", nil)
+		restore(func(st *BindingStatus) { st.Drifted, st.LastDriftCheck = drifted, r.now() })
+		metrics.ran(b.Name, OutcomeInSync, healTook(start))
+		return nil
+	}
+
+	var healed []string
+	for _, d := range drifted {
+		if d.Revision == 0 {
+			return fail(fmt.Errorf("the release %s/%s has no deployed revision to restore", d.Namespace, d.Release))
+		}
+		rev, err := RollbackRelease(ctx, r.client, ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
+		if err != nil {
+			return fail(err)
+		}
+		log(PhaseApply, fmt.Sprintf("release %s/%s set back to revision %d (now revision %d)", d.Namespace, d.Release, d.Revision, rev), nil)
+		healed = append(healed, d.Namespace+"/"+d.Release)
+	}
+
+	summary := "the drift is healed: " + strings.Join(healed, ", ")
+	log("SUCCESS", fmt.Sprintf("%s, in %dms", summary, time.Since(start).Milliseconds()), nil)
+	// The drift stays recorded: the next check replaces it, and a drift
+	// the heal did not end is not healed again.
+	restore(func(st *BindingStatus) { st.LastError = "" })
+	metrics.ran(b.Name, OutcomeApplied, healTook(start))
+	notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Summary: summary, Drifted: drifted})
 	return nil
 }
 
@@ -645,4 +722,10 @@ func getEventAuthor(e *WebhookEvent) string {
 		return e.Author
 	}
 	return ""
+}
+
+// healTook is how long a heal took, at least a nanosecond: a heal that ran
+// is timed even when the clock did not move (coarse clocks).
+func healTook(start time.Time) time.Duration {
+	return max(time.Since(start), time.Nanosecond)
 }

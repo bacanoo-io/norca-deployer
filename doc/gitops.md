@@ -176,7 +176,7 @@ policy {
   prune         = true          # default false
   poll_interval = "60s"         # default 60s, at least 10s; "off" polls never
   max_failures  = 3             # failed runs in a row before the binding is Degraded; 0 never
-  drift         = "report"      # report (default) | heal: apply the last good commit again
+  drift         = "report"      # report (default) | heal: set drifted releases back to their deployed revision
   drift_interval = "5m"         # default 5m, at least 1m; "off" never
 }
 ```
@@ -212,8 +212,10 @@ operation, the last error and the failures in a row.
 - **Drift.** Every `drift_interval` the daemon asks the servers for the drift of the releases the binding's
   stack owns (`GET /v1/release/<name>/drift`). A drift is recorded in the status (`drifted`, with the resources
   and whether they are missing or modified) and logged when it changes. With `drift = "heal"` a binding that
-  applies runs its last good commit again, once per new drift; a plan-only binding only reports. Fields the
-  autoscaler owns are no drift. The token needs `read` on the releases.
+  applies rolls each drifted release back to its deployed revision, once per new drift, which writes its
+  resources again; applying the commit again would not, as the servers skip a release whose input is
+  unchanged. A plan-only binding only reports. Fields the autoscaler owns are no drift. The token needs `read`
+  on the releases, and `write` on them to heal.
 
 ```shell
 norca-deployer gitops pause platform --reason "database migration"   # writes the status in the cluster

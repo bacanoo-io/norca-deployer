@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,12 +400,19 @@ func TestRunner_TreeBinding(t *testing.T) {
 }
 
 // driftAPI answers the releases of two stacks, the drift of each release,
-// and a stack plan that is in sync (for a heal run).
+// and the rollbacks of a heal (the release and the revision of each).
 type driftAPI struct {
 	*fakeNorca
-	mu    sync.Mutex
-	drift map[string]string
-	gets  int
+	mu        sync.Mutex
+	drift     map[string]string
+	gets      int
+	rollbacks []string
+}
+
+func (d *driftAPI) rolledBack() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.rollbacks)
 }
 
 func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
@@ -412,7 +420,7 @@ func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (i
 	switch {
 	case u.Path == "/v1/releases":
 		return http.StatusOK, `[` +
-			`{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}}},` +
+			`{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"revision":3}},` +
 			`{"Namespace":"production","Name":"other","Spec":{"owner":{"kind":"stack","namespace":"production","name":"someone"}}}]`, nil
 	case strings.HasSuffix(u.Path, "/drift"):
 		d.mu.Lock()
@@ -423,13 +431,22 @@ func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (i
 			return http.StatusOK, body, nil
 		}
 		return http.StatusOK, `{"Drifted":false,"Resources":[]}`, nil
+	case method == http.MethodPut && strings.HasSuffix(u.Path, "/rollback"):
+		var req struct{ Revision uint64 }
+		_ = json.Unmarshal(body, &req)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		name := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/v1/release/"), "/rollback")
+		d.rollbacks = append(d.rollbacks, fmt.Sprintf("%s/%s@%d", u.Query().Get("namespace"), name, req.Revision))
+		return http.StatusOK, `{"Revision":4}`, nil
 	}
 	return d.fakeNorca.API(ctx, method, path, body)
 }
 
 // The drift of the releases of a binding's stack is recorded in the status;
-// with drift = "heal" the last good commit is applied again; another
-// stack's releases are not looked at.
+// with drift = "heal" each drifted release is rolled back to its deployed
+// revision (applying the commit again would change nothing: the servers
+// skip an unchanged release); another stack's releases are not looked at.
 func TestReconciler_Drift(t *testing.T) {
 	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
 		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
@@ -467,7 +484,8 @@ func TestReconciler_Drift(t *testing.T) {
 		t.Fatalf("a plan-only binding was healed: %d plans", n)
 	}
 
-	// A binding that applies and heals: the good commit runs again.
+	// A binding that applies and heals: the drifted release is set back to
+	// its deployed revision, without a plan.
 	applies := config.GitOpsBinding{Name: "applies", Namespace: "production",
 		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
 		Verify:  &config.VerifyConfig{PublicKeys: []string{"key"}},
@@ -486,6 +504,10 @@ func TestReconciler_Drift(t *testing.T) {
 	})
 	if st, _ := store.Load(t.Context(), &applies); st.LastHeal.IsZero() {
 		t.Fatalf("no heal recorded %+v", st)
+	}
+	waitFor(t, func() bool { return len(api.rolledBack()) == 1 })
+	if got := api.rolledBack(); got[0] != "production/cache@3" || api.count(planCall) != 0 {
+		t.Fatalf("rollbacks %v, %d plans", got, api.count(planCall))
 	}
 
 	// The same drift again is not healed a second time. The heal run ends

@@ -17,9 +17,11 @@ import (
 // DriftedRelease is a release of a binding's stack whose live resources
 // differ from what it applied (gitops-rigger-design.md 5.5).
 type DriftedRelease struct {
-	Stack     string          `json:"stack"`
-	Namespace string          `json:"namespace"`
-	Release   string          `json:"release"`
+	Stack     string `json:"stack"`
+	Namespace string `json:"namespace"`
+	Release   string `json:"release"`
+	// Revision is the deployed revision of the release: a heal restores it.
+	Revision  uint64          `json:"revision,omitempty"`
 	Resources []DriftResource `json:"resources"`
 }
 
@@ -36,7 +38,8 @@ type HealDecider interface {
 	HealAllowed(b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error)
 }
 
-// triggerHeal is a run that applies the last good commit again because a
+// triggerHeal is a run that sets the drifted releases back to their
+// deployed revisions (Reconciler.heal) because a
 // release drifted.
 const triggerHeal = "heal"
 
@@ -65,6 +68,9 @@ type releaseOwners struct {
 			Namespace string `json:"namespace"`
 			Name      string `json:"name"`
 		} `json:"owner"`
+	}
+	Status struct {
+		Revision uint64 `json:"revision"`
 	}
 }
 
@@ -107,7 +113,7 @@ func Drifted(ctx context.Context, client APIClient, region string, stacks []stri
 		}
 
 		if d.Drifted && len(d.Resources) > 0 {
-			out = append(out, DriftedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Resources: d.Resources})
+			out = append(out, DriftedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision, Resources: d.Resources})
 		}
 	}
 
@@ -221,7 +227,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		return
 	}
 
-	logEntry("DRIFT", "Healing: the commit "+shortCommit(st.LastGoodCommit)+" is applied again", nil)
+	logEntry("DRIFT", "Healing: the drifted releases are set back to their deployed revisions", nil)
 	r.saveStatus(ctx, &b, logEntry, func(st *BindingStatus) { st.LastHeal = r.now() })
 
 	opts := r.fetchOptions(&b)
