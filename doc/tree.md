@@ -301,6 +301,20 @@ Every stack is planned before any is applied. Nothing is applied when the run is
 
 The plan the apply of each stack is made of passes the same guards again.
 
+**The size of a namespace.** A namespace directory is one release (`tree-<ns>`), and Norca takes **at most 256
+resources in one release**: a namespace directory holds at most 256 objects (one per file: jobs, Variables,
+external services, objects; the secret manifests of `secrets/` are not counted, they are secrets of the stack).
+The compressed content of a release revision is also bounded, by about 224 KiB, which very large job files can
+reach before the count. `validate`, `build`, `plan` and `apply` refuse a larger namespace before anything is sent:
+
+```text
+the stack tree-ns-apps has 257 objects, and its release tree-apps can hold at most 256: move some of them into a written stack (stacks/)
+```
+
+That is far more than a team usually keeps in one namespace (a plan of 250 jobs takes the servers about 0.2 s).
+For more, put a group of objects (an application, a team's services) into a written stack below `stacks/`,
+whose modules are releases of their own. `global/` is one release too (`tree-global`), with the same limit.
+
 A delete and a create of the same kind in one release are noted as a possible rename: the plan carries no
 content to compare, and the delete still needs its flags.
 

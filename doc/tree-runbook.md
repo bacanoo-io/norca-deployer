@@ -169,5 +169,6 @@ every release is in the binding status either way. Jobs are not healed unless na
 | `the scoped token apps gives no token` | The variable or file of that token is empty or unreadable in the environment of the run |
 | `blocked: the run changes 80 resources, more than limits.max_changes (50)` | Check the plan; `--yes-really` when it is meant, or raise the limit |
 | `blocked: the delete of the job ... needs --prune-jobs` | A file was removed: give the flag when the delete is meant, or restore the file |
+| `the stack tree-ns-<ns> has 257 objects, and its release tree-<ns> can hold at most 256` | A namespace directory is one release of at most 256 objects: move a group of them into a written stack below `stacks/` ([size of a namespace](tree.md#guards-and-limits)) |
 | The binding is `Degraded` | `gitops status` shows the last error; fix it in a new commit, or `gitops resume` after the cause is gone |
 
