@@ -14,9 +14,11 @@ norca-deployer is licensed under the Apache License 2.0; the archives carry `LIC
 ### Requirements
 
 - **Norca 0.3.0** servers, with Rigger stacks (the stack plan, apply, status and destroy API) and the release engine.
-- **Removing a namespace with a workbook** needs a Norca build that deletes the ended operations of Rigger with their
-  namespace (norca branch `fix/namespace-delete-operations`). With an older build the namespace delete is refused
-  ("contains at least one custom object"); everything else works.
+- **Removing a namespace with a workbook** needs a Norca build of `main` from 2026-11-29 on (`68589e703`), which
+  deletes the ended operations of Rigger with their namespace; the next Norca release has it. With an older build the
+  namespace delete is refused ("contains at least one custom object"); everything else works. The same builds mark
+  the revision of a release apply that a leader change interrupted failed (`9c474906b`); older ones leave it pending
+  in the history.
 - Building from source: Go 1.26 or newer, no cgo. The release archives are built for Linux, macOS and Windows,
   amd64 and arm64.
 
