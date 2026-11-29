@@ -633,6 +633,19 @@ watch {
 		w.push(c2)
 		waitFor(t, 90*time.Second, "level two", func() bool { return n.level() == "two" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().Status.LastAppliedCommit == c2 })
+
+		// The graph of the tree of the last run.
+		req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/tree/graph?format=mermaid", nil)
+		req.Header.Set("Authorization", "Bearer "+twToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		graph, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Norca-Tree-Commit") != c2 || !strings.Contains(string(graph), "tree-ns-tw") {
+			t.Fatalf("graph: %d %q %s", resp.StatusCode, resp.Header.Get("X-Norca-Tree-Commit"), graph)
+		}
 	})
 
 	// E. A commit that changes the watcher's own job is held, with the

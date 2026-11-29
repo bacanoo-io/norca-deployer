@@ -46,6 +46,7 @@ func (d *Daemon) routeTree(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/tree/logs", d.protected(d.handleTreeLogs(false)))
 	mux.HandleFunc("/v1/tree/runs", d.protected(d.handleTreeLogs(true)))
 	mux.HandleFunc("/v1/tree/drift", d.protected(d.handleTreeDrift))
+	mux.HandleFunc("/v1/tree/graph", d.protected(d.handleTreeGraph))
 	mux.HandleFunc("/v1/tree/sync", d.protected(d.handleTreeSync))
 	mux.HandleFunc("/v1/tree/pause", d.protected(d.handleTreePause(true)))
 	mux.HandleFunc("/v1/tree/resume", d.protected(d.handleTreePause(false)))
@@ -158,6 +159,48 @@ func (d *Daemon) handleTreeDrift(w http.ResponseWriter, r *http.Request) {
 		res.Drifted = []DriftedRelease{}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// TreeGrapher renders the graph of the tree of a binding's last run: the
+// tree applier of this program does.
+type TreeGrapher interface {
+	RenderGraph(binding, format string) (commit string, out []byte, ok bool, err error)
+}
+
+// handleTreeGraph answers the order of the stacks and the dependencies of
+// their releases of the tree of the last run (?format=text, dot, mermaid
+// or json; the commit in the header X-Norca-Tree-Commit).
+func (d *Daemon) handleTreeGraph(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	g, ok := d.tree.(TreeGrapher)
+	if !ok {
+		http.Error(w, "no tree applier", http.StatusNotFound)
+		return
+	}
+	format := r.URL.Query().Get("format")
+	if format == "" {
+		format = "text"
+	}
+	commit, out, built, err := g.RenderGraph(d.treeBinding(), format)
+	switch {
+	case !built:
+		http.Error(w, "no run has built the tree yet", http.StatusNotFound)
+		return
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("X-Norca-Tree-Commit", commit)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json")
+	} else {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	_, _ = w.Write(out) //nolint:gosec // G705: plain text or JSON with nosniff, never HTML
 }
 
 // handleTreeSync starts a run now, as gitops sync does.

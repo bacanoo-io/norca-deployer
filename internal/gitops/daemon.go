@@ -64,6 +64,7 @@ type Daemon struct {
 	metrics     *Metrics
 	notifier    *Notifier
 	bindings    []config.GitOpsBinding
+	tree        TreeApplier
 	apiToken    string
 	tlsCertFile string
 	tlsKeyFile  string
@@ -98,6 +99,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		metrics:     metrics,
 		notifier:    notifier,
 		bindings:    cfg.Bindings,
+		tree:        cfg.Tree,
 		apiToken:    cfg.APIToken,
 		tlsCertFile: cfg.TLSCertFile,
 		tlsKeyFile:  cfg.TLSKeyFile,

@@ -193,3 +193,35 @@ func TestBindingApplier_SelfIsNeverHealed(t *testing.T) {
 		t.Errorf("a job of the same name in another namespace not healed: %v, %v", ok, err)
 	}
 }
+
+// A run keeps the graph of its tree for the API of tree watch.
+func TestBindingApplier_Graph(t *testing.T) {
+	t.Parallel()
+
+	a := &BindingApplier{}
+	if _, _, ok, _ := a.RenderGraph("cluster", "text"); ok {
+		t.Fatal("a graph before a run")
+	}
+
+	c := &cluster{members: oneServer, plans: map[string]string{
+		"default": planOf("tree-global", "default", "unchanged", ""),
+		"apps":    planOf("tree-ns-apps", "apps", "unchanged", ""),
+		"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+	}}
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}}
+	fetched := fetchedTree()
+	if _, err := a.ApplyTree(context.Background(), b, fetched, nil, c, func(gitops.Event) {}); err != nil {
+		t.Fatal(err)
+	}
+
+	commit, out, ok, err := a.RenderGraph("cluster", "text")
+	if err != nil || !ok || commit != fetched.CommitSHA || !strings.HasPrefix(string(out), "1. tree-global\n") {
+		t.Fatalf("graph %q, %q, %v, %v", commit, out, ok, err)
+	}
+	if _, out, _, err := a.RenderGraph("cluster", "json"); err != nil || !strings.Contains(string(out), `"stack":"tree-ns-apps"`) {
+		t.Fatalf("json %s, %v", out, err)
+	}
+	if _, _, _, err := a.RenderGraph("cluster", "svg"); err == nil {
+		t.Fatal("an unknown format is accepted")
+	}
+}

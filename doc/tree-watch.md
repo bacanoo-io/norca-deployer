@@ -123,6 +123,7 @@ watcher runs as a Norca job.
 | `GET /v1/tree/runs?tail=N` | the outcomes of the last runs |
 | `GET /v1/tree/logs?tail=N` | the log of the last runs |
 | `GET /v1/tree/drift` | the drifted releases of the last drift check |
+| `GET /v1/tree/graph?format=text\|dot\|mermaid\|json` | the order of the stacks and the dependencies of their releases in the tree of the last run (its commit in the header `X-Norca-Tree-Commit`), as `tree graph` shows them |
 | `POST /v1/tree/sync` | a run now, as a push would (also of a `Degraded` watcher, not of a paused one) |
 | `POST /v1/tree/pause?reason=…`, `POST /v1/tree/resume` | stop and start the applies; the watcher keeps watching and reporting |
 | `GET /metrics` | the Prometheus metrics of the GitOps daemon |
@@ -173,5 +174,5 @@ configuration and the ACL policy:
 
 ## Not yet
 
-the graph endpoint, the federation-forwarding probe, high availability (the operator form), and the chaos tests
+the federation-forwarding probe, high availability (the operator form), and the chaos tests
 in the lab.

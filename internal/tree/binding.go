@@ -6,6 +6,7 @@ package tree
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -43,8 +44,47 @@ type BindingApplier struct {
 	// (design §11a, self-management).
 	Self *SelfJob
 
-	// mu guards Config and Self, which a reload replaces (SetConfig).
+	// mu guards Config and Self, which a reload replaces (SetConfig), and
+	// graphs.
 	mu sync.RWMutex
+	// graphs are the graphs of the trees of the last runs, by binding.
+	graphs map[string]treeGraph
+}
+
+// treeGraph is the graph of the tree of a run and its commit.
+type treeGraph struct {
+	commit string
+	graph  []GraphStack
+}
+
+// RenderGraph writes the order of the stacks and the dependencies of their
+// releases of the tree of the binding's last run (design §7.10) as text,
+// dot, mermaid or json, and returns its commit; ok is false before a run
+// built the tree.
+func (a *BindingApplier) RenderGraph(binding, format string) (commit string, out []byte, ok bool, err error) {
+	a.mu.RLock()
+	g, ok := a.graphs[binding]
+	a.mu.RUnlock()
+	if !ok {
+		return "", nil, false, nil
+	}
+	var buf bytes.Buffer
+	if format == "json" {
+		err = json.NewEncoder(&buf).Encode(g.graph)
+	} else {
+		err = RenderGraph(&buf, g.graph, format)
+	}
+	return g.commit, buf.Bytes(), true, err
+}
+
+// keepGraph records the graph of the tree of a run.
+func (a *BindingApplier) keepGraph(binding, commit string, graph []GraphStack) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.graphs == nil {
+		a.graphs = map[string]treeGraph{}
+	}
+	a.graphs[binding] = treeGraph{commit: commit, graph: graph}
 }
 
 // SetConfig replaces the startup configuration and the own job (a reload
@@ -119,6 +159,8 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	if err != nil {
 		return nil, fmt.Errorf("the tree: %w", err)
 	}
+
+	a.keepGraph(b.Name, commit, Graph(t, stacks))
 
 	SetAtomic(stacks, cfg.Limits.OnFailure != OnFailureStop)
 
