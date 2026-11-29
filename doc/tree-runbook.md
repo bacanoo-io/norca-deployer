@@ -171,4 +171,3 @@ every release is in the binding status either way. Jobs are not healed unless na
 | `blocked: the delete of the job ... needs --prune-jobs` | A file was removed: give the flag when the delete is meant, or restore the file |
 | The binding is `Degraded` | `gitops status` shows the last error; fix it in a new commit, or `gitops resume` after the cause is gone |
 
-Not built yet: the import of admission policies, object kinds, external services and objects.

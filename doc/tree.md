@@ -394,19 +394,25 @@ result of `validate` as `norca.io/tree/validate/v1`, of `test` as `norca.io/tree
 
 ```sh
 norca-deployer tree init -d cluster-config
-norca-deployer tree import -d cluster-config            # namespaces, quotas, ACL policies, jobs
+norca-deployer tree import -d cluster-config            # everything but Variables
 norca-deployer tree import -d cluster-config --kind variable   # Variables, on request
 norca-deployer tree plan -d cluster-config
 norca-deployer tree apply -d cluster-config
 ```
 
-- Namespaces, quotas and ACL policies are written from the API; jobs from the HCL source the servers keep of
-  them (a job submitted as JSON, or through the API without its source, is listed and left for you to write).
+- Namespaces, quotas, ACL policies, admission policies, object kinds, external services and objects are written
+  from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
+  submitted as JSON, or through the API without its source, is listed and left for you to write).
+- An object kind is written as `global/object-kinds/<kind>-<group>.kind.hcl` with `name = "<Kind>"`; one with
+  webhooks is left for you to write (its URLs and certificates). The kinds of Norca and its operators
+  (`norca.io`, `*.norca.io`) and their objects are never written. An object is written as
+  `namespaces/<ns>/objects/<name>.object.hcl` (`kind = "<group>/<Kind>"`, `labels`, `spec`); an object a
+  controller manages (`managed_by`, owners), an object of a cluster kind and an external service of the kind
+  `alias` are left out with the reason. A name that a resource file can't have (upper case, dots) is left out too.
 - Variables are imported only with `--kind variable`: their items are written in plain text, so move the secret
   ones into `secrets/` of their namespace before the tree goes into Git.
 - An object a release owns is of its stack and is left out, as is the `default` namespace. A file that exists is
-  not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer. Admission policies,
-  object kinds, external services and objects are not imported yet.
+  not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
 - **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
   right after an import shows no change to the imported objects. A job gets the owner marks of its release
   (`norca.owner`, `pack.release`) in its meta, which the plan shows; that is the only change. An object of another
@@ -505,6 +511,5 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 
 ## Not yet
 
-the import of admission policies, object kinds, external services and objects,
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
 and the kinds listed above as not supported.

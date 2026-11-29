@@ -24,7 +24,8 @@ import (
 
 // importKinds are the kinds tree import writes by default; Variables only
 // when asked for (their values would go into the tree in plain text).
-var importKinds = []string{KindNamespace, KindACLPolicy, KindQuota, KindJob}
+var importKinds = []string{KindNamespace, KindACLPolicy, KindQuota, KindAdmissionPolicy, KindObjectKind,
+	KindExternalService, KindCustomObject, KindJob}
 
 // Importer reads the live objects of a region and writes them as the plain
 // files of a tree (design §3, §12 T3-3), so that an existing platform can
@@ -77,7 +78,11 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 		{KindNamespace, im.namespaces},
 		{KindQuota, im.quotas},
 		{KindACLPolicy, im.policies},
+		{KindAdmissionPolicy, im.admissionPolicies},
+		{KindObjectKind, im.objectKinds},
 		{KindVariable, im.variables},
+		{KindExternalService, im.externalServices},
+		{KindCustomObject, im.customObjects},
 		{KindJob, im.jobs},
 	}
 
@@ -96,12 +101,6 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 			}
 
 			return out, fmt.Errorf("importing the %s objects: %w", step.kind, err)
-		}
-	}
-
-	for _, k := range []string{KindAdmissionPolicy, KindObjectKind, KindExternalService, KindCustomObject} {
-		if kinds[k] {
-			out.Skipped = append(out.Skipped, "the "+k+" objects: not imported by this version, write them by hand")
 		}
 	}
 
@@ -350,7 +349,7 @@ func renderObject(block, name string, obj map[string]any) ([]byte, error) {
 			continue
 		}
 
-		v, err := ctyOf(obj[k])
+		v, err := ctyOf(cleanAPI(k, obj[k]))
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %s: %w", block, name, k, err)
 		}
@@ -359,6 +358,40 @@ func renderObject(block, name string, obj map[string]any) ([]byte, error) {
 	}
 
 	return hclwrite.Format(f.Bytes()), nil
+}
+
+// userData are the fields whose values are the user's own maps (labels,
+// metadata, the spec of an object): their keys are kept as they are.
+var userData = map[string]bool{"Meta": true, "Labels": true, "Spec": true}
+
+// cleanAPI is a value of an API object for a file: the keys of its nested
+// objects in snake_case, as Rigger maps them onto the fields of the API
+// types, and their empty values left out; the user's maps as they are.
+func cleanAPI(field string, v any) any {
+	if userData[field] {
+		return v
+	}
+
+	switch t := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range t {
+			if !empty(e) {
+				out[snakeCase(k)] = cleanAPI(k, e)
+			}
+		}
+
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = cleanAPI(field, e)
+		}
+
+		return out
+	}
+
+	return v
 }
 
 // empty reports a value that is its zero: left out of a file.
