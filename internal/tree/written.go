@@ -89,6 +89,9 @@ type stackShape struct {
 	// parts), whose releases are <part>-<release>.
 	parts     []string
 	variables map[string]bool
+	// sensitive are the variables declared sensitive = true: only they may
+	// take a value a value form resolved (a secret).
+	sensitive map[string]bool
 	// deps are the releases each release waits for: its depends_on and the
 	// module.<name> it reads (rigger-design.md 6.5).
 	deps map[string][]string
@@ -96,7 +99,7 @@ type stackShape struct {
 
 // readShape parses the .hcl files at the root of a written stack.
 func readShape(ws *WrittenStack) (*stackShape, error) {
-	sh := &stackShape{sources: map[string]string{}, variables: map[string]bool{}, deps: map[string][]string{}}
+	sh := &stackShape{sources: map[string]string{}, variables: map[string]bool{}, sensitive: map[string]bool{}, deps: map[string][]string{}}
 	rigger := 0
 
 	var errs []error
@@ -140,6 +143,7 @@ func readShape(ws *WrittenStack) (*stackShape, error) {
 			case "variable":
 				if len(b.Labels) == 1 {
 					sh.variables[b.Labels[0]] = true
+					sh.sensitive[b.Labels[0]] = isTrue(b.Body.Attributes["sensitive"])
 				}
 			}
 		}
@@ -196,6 +200,17 @@ func (sh *stackShape) readRigger(b *hclsyntax.Block, where string) error {
 
 // literal is the value of an attribute that is a plain string; "" for any
 // other.
+// isTrue reports whether an attribute is the literal true.
+func isTrue(a *hclsyntax.Attribute) bool {
+	if a == nil {
+		return false
+	}
+
+	v, diags := a.Expr.Value(nil)
+
+	return !diags.HasErrors() && v.IsKnown() && v.Type() == cty.Bool && v.True()
+}
+
 func literal(a *hclsyntax.Attribute) string {
 	if a == nil {
 		return ""
@@ -343,9 +358,17 @@ func (s *Stack) writtenValues(ws *WrittenStack, sh *stackShape, runValues map[st
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(merged)) {
+		before := len(s.Sensitive)
+
 		v, err := s.resolveForms(merged[name], r)
 		if err != nil {
 			return fmt.Errorf("stacks/%s: value %s: %w", ws.Name, name, err)
+		}
+
+		// A secret must reach the servers as a sensitive variable, or
+		// they show it in plans and outputs as plain text.
+		if len(s.Sensitive) > before && !sh.sensitive[name] {
+			return fmt.Errorf("stacks/%s: value %s is read with a value form (!enc:, @path, !env:): declare variable %q with sensitive = true", ws.Name, name, name)
 		}
 
 		s.Values[name] = v

@@ -230,6 +230,9 @@ func clip(s string, n int) string {
 type StackRun struct {
 	// Binding names the binding in the events and the errors.
 	Binding string
+	// Sensitive are the secret values the stack was sent (resolved value
+	// forms): they are taken out of the outputs the run reports.
+	Sensitive []string
 	// Namespace and Region are where the request is sent: those of the
 	// rigger block of the stack, or the servers refuse it.
 	Namespace string
@@ -1277,6 +1280,9 @@ func (s *stackSync) reportOutputs(outputs []Output) map[string]json.RawMessage {
 			out = map[string]json.RawMessage{}
 		}
 
+		// An output that is not sensitive can still carry a secret the
+		// stack was sent in a variable that was not.
+		o.Value = json.RawMessage(values.Redact(string(o.Value), s.run.Sensitive))
 		out[o.Name] = o.Value
 
 		if o.Name == nextStepsOutput {

@@ -179,3 +179,19 @@ func TestRedact(t *testing.T) {
 		})
 	}
 }
+
+// The credentials of this program are never read, whatever values.env
+// allows.
+func TestResolver_OwnCredentials(t *testing.T) {
+	t.Parallel()
+
+	r := &Resolver{Env: []string{"*"}, LookupEnv: func(string) (string, bool) { return "secret", true }}
+	for _, name := range []string{"NORCA_TOKEN", "NORCA_TREE_API_TOKEN", "NORCA_DEPLOYER_SECRET_KEY"} {
+		if _, err := r.Resolve(EnvPrefix + name); !errors.Is(err, ErrEnvNotAllowed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if v, err := r.Resolve(EnvPrefix + "APP_PASSWORD"); err != nil || v != "secret" {
+		t.Fatalf("APP_PASSWORD: %q, %v", v, err)
+	}
+}

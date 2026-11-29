@@ -5,6 +5,7 @@ package tree
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -270,6 +271,7 @@ func (r *Runner) SyncRegistries(ctx context.Context, names []string) error {
 func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, planOnly bool) *gitops.StackRun {
 	return &gitops.StackRun{
 		Label:     fmt.Sprintf("tree %s: stack %s", r.Tree, s.Name),
+		Sensitive: s.Sensitive,
 		Namespace: s.Namespace,
 		Region:    s.Region,
 		Files:     s.Files,
@@ -358,6 +360,7 @@ func (r *Runner) Plan(ctx context.Context, stacks []*Stack) ([]*Planned, error) 
 			return out, fmt.Errorf("stack %s: %w", s.Name, err)
 		}
 
+		redactPlan(plan, s)
 		out = append(out, &Planned{Stack: s, Plan: plan, Warnings: warnings, Blocked: r.Guards.Check(plan), Prune: r.Guards.Prune})
 	}
 
@@ -399,7 +402,7 @@ func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, 
 					changed = append(changed, mine...)
 				}
 
-				return append(out, res), r.failed(ctx, err, changed)
+				return append(out, res), r.failed(ctx, redact(err, s), changed)
 			}
 		}
 
@@ -427,6 +430,31 @@ func (r *Runner) failed(ctx context.Context, cause error, changed []appliedRelea
 	}
 
 	return cause
+}
+
+// redactPlan removes the resolved secret values of a stack from the parts
+// of the servers' plan that quote what they were sent: the refusals, the
+// job diffs and the outputs.
+func redactPlan(plan *gitops.StackPlan, s *Stack) {
+	if plan == nil || len(s.Sensitive) == 0 {
+		return
+	}
+
+	for i := range plan.Releases {
+		for j := range plan.Releases[i].Changes {
+			c := &plan.Releases[i].Changes[j]
+			c.Error = values.Redact(c.Error, s.Sensitive)
+			for k := range c.Diff {
+				c.Diff[k] = values.Redact(c.Diff[k], s.Sensitive)
+			}
+		}
+	}
+
+	for i := range plan.Outputs {
+		if v := plan.Outputs[i].Value; v != nil {
+			plan.Outputs[i].Value = json.RawMessage(values.Redact(string(v), s.Sensitive))
+		}
+	}
 }
 
 // redact removes the resolved secret values of a stack from an error: the
