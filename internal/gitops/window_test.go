@@ -44,7 +44,7 @@ func signedTreeRepo(t *testing.T, files map[string]string) (url, branch, key, co
 			t.Fatal(err)
 		}
 	}
-	h, err := wt.Commit("tree", &git.CommitOptions{
+	h, err := wt.Commit("workbook", &git.CommitOptions{
 		Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()},
 		Signer: pgpSigner{signer},
 	})
@@ -71,7 +71,7 @@ func (c *treeCalls) applier() TreeApplier {
 		if b.PlanOnly() {
 			outcome = OutcomePlanned
 		}
-		return &Result{Outcome: outcome, Stack: "t", Commit: res.CommitSHA, Stacks: []StackOutcome{{Stack: "tree-global", Outcome: outcome}}}, nil
+		return &Result{Outcome: outcome, Stack: "t", Commit: res.CommitSHA, Stacks: []StackOutcome{{Stack: "workbook-global", Outcome: outcome}}}, nil
 	})
 }
 
@@ -92,8 +92,8 @@ func treeBinding(url, branch, key, window string) config.GitOpsBinding {
 // the status records it; the file is not handed on.
 func TestRunner_Freeze(t *testing.T) {
 	url, branch, key, commit := signedTreeRepo(t, map[string]string{
-		"tree.hcl": "tree {}",
-		"freeze":   "\n  incident 4711: database failover  \nmore text\n",
+		"workbook.hcl": "workbook {}",
+		"freeze":       "\n  incident 4711: database failover  \nmore text\n",
 	})
 	calls := &treeCalls{}
 	b := treeBinding(url, branch, key, "")
@@ -113,7 +113,7 @@ func TestRunner_Freeze(t *testing.T) {
 	if _, has := calls.files[0][FreezeFile]; has {
 		t.Fatal("the freeze file was handed on")
 	}
-	if !strings.Contains(strings.Join(events, "\n"), "the tree is frozen (freeze): incident 4711") {
+	if !strings.Contains(strings.Join(events, "\n"), "the workbook is frozen (freeze): incident 4711") {
 		t.Fatalf("events %v", events)
 	}
 
@@ -131,7 +131,7 @@ func TestRunner_Freeze(t *testing.T) {
 // window opens, then it applies; gitops sync applies at once; a restarted
 // reconciler sets the timer again from the status.
 func TestReconciler_ChangeWindow(t *testing.T) {
-	url, branch, key, commit := signedTreeRepo(t, map[string]string{"tree.hcl": "tree {}"})
+	url, branch, key, commit := signedTreeRepo(t, map[string]string{"workbook.hcl": "workbook {}"})
 	calls := &treeCalls{}
 	store := &MemoryStore{}
 

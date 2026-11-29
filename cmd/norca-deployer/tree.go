@@ -26,18 +26,18 @@ import (
 )
 
 // planSchema names the shape of the JSON of a plan (design §10).
-const planSchema = "norca.io/tree/plan/v1"
+const planSchema = "norca.io/workbook/plan/v1"
 
 // newTreeCmd is the command group tree: the objects of a running platform
 // from a directory tree, applied as Rigger stacks
 // (design/platform-management-design.md).
 func newTreeCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "tree",
-		Short: "Manage the objects of a running platform from a directory tree",
+		Use:   "workbook",
+		Short: "Manage the objects of a running platform from a workbook",
 		Long: `Manage the objects of a running Norca platform (namespaces, ACL policies,
-jobs, Variables, secrets, objects, ...) from a directory tree, usually a Git
-repository. The tree is applied as Rigger stacks.`,
+jobs, Variables, secrets, objects, ...) from a workbook: a directory of files,
+usually a Git repository. The workbook is applied as Rigger stacks.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -84,12 +84,12 @@ type treeFlags struct {
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl := cmd.Flags()
 	fl.StringVar(&f.config, "config", "", "The startup configuration (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
-	fl.StringVarP(&f.dir, "dir", "d", "cluster-config", "The root of the tree")
+	fl.StringVarP(&f.dir, "dir", "d", "cluster-config", "The root of the workbook")
 	fl.StringVar(&f.region, "region", "", "The region the stacks go to (default: the only region of the startup configuration)")
-	fl.StringVar(&f.keyFile, "key-file", "", "The key of the tree's encrypted values; never the master key of the node plan")
+	fl.StringVar(&f.keyFile, "key-file", "", "The key of the workbook's encrypted values; never the master key of the node plan")
 	fl.StringVar(&f.valuesDir, "values-dir", "", "The directory @path values are read from")
 	fl.StringSliceVar(&f.valuesEnv, "values-env", nil, "The environment variables !env: values may read (names or patterns)")
-	fl.StringVar(&f.deployPlan, "deploy-plan", "", "A node plan of norca-deployer apply: an ACL policy, secret, Variable or stack it has is an error in the tree")
+	fl.StringVar(&f.deployPlan, "deploy-plan", "", "A node plan of norca-deployer apply: an ACL policy, secret, Variable or stack it has is an error in the workbook")
 
 	if !cluster {
 		return
@@ -102,8 +102,8 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.StringVar(&f.placement, "placement", "", "Where this process runs: auto, local, proxy or node (default: the placement of the startup configuration)")
 	fl.StringVar(&f.proxy, "proxy", "", "A proxy block of the startup configuration the API is reached through, or none (default: the placement's)")
 	fl.StringSliceVar(&f.kinds, "kind", nil, "Only stacks whose plans change these kinds (kind identifiers and groups); others are blocked")
-	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the tree)")
-	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (tree-ns-<ns>)")
+	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
+	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
 	fl.BoolVar(&f.guards.Prune, "prune", false, "Allow deletes: a resource a release no longer has, a release the stack no longer has")
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
 	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, with --prune")
@@ -168,7 +168,7 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 		return nil, err
 	}
 	if data, err := os.ReadFile(filepath.Join(f.dir, gitops.FreezeFile)); err == nil {
-		warnings = append(warnings, fmt.Sprintf("the tree is frozen (%s: %s): a watcher only plans it; this command does not stop for it",
+		warnings = append(warnings, fmt.Sprintf("the workbook is frozen (%s: %s): a watcher only plans it; this command does not stop for it",
 			gitops.FreezeFile, gitops.FreezeReason(data)))
 	}
 
@@ -239,7 +239,7 @@ func (f *treeFlags) narrow(stacks []*tree.Stack) ([]*tree.Stack, error) {
 
 	if len(want) > 0 {
 		missing := slices.Sorted(maps.Keys(want))
-		return nil, usageError{fmt.Errorf("no stack of the tree: %s", strings.Join(missing, ", "))}
+		return nil, usageError{fmt.Errorf("no stack of the workbook: %s", strings.Join(missing, ", "))}
 	}
 
 	return out, nil
@@ -380,8 +380,8 @@ func newTreeBuildCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "build",
-		Short: "Write the stacks a tree is applied as to a directory",
-		Long: `Write the stacks a tree is applied as to a directory, one subdirectory per
+		Short: "Write the stacks a workbook is applied as to a directory",
+		Long: `Write the stacks a workbook is applied as to a directory, one subdirectory per
 stack. The resolved values of secret items are not written: they go only with
 the request to the servers.`,
 		Args: usageArgs(cobra.NoArgs),
@@ -421,13 +421,13 @@ func newTreeValidateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "validate",
-		Short: "Check a tree offline",
-		Long: `Check a tree without a cluster: the paths and names, the manifest, the kinds,
+		Short: "Check a workbook offline",
+		Long: `Check a workbook without a cluster: the paths and names, the manifest, the kinds,
 the reserved names, the written stacks and their modules, the value forms
 (with the key, directory and variables of the startup configuration), and the
 syntax of every HCL file of the stacks it builds. With --rigger the installed
 rigger program runs rigger stack validate on each built stack. The servers'
-plan (tree plan) checks the rest. With --changed-since REF it also lists the
+plan (workbook plan) checks the rest. With --changed-since REF it also lists the
 files changed since a Git ref and the stacks and kinds they change, for the
 review of a pull request.`,
 		Args: usageArgs(cobra.NoArgs),
@@ -467,7 +467,7 @@ review of a pull request.`,
 			for _, st := range s.stacks {
 				names = append(names, st.Name)
 			}
-			fmt.Fprintf(out, "Tree %s is valid: %d stacks (%s)\n", s.tree.Manifest.Tree.Name, len(names), strings.Join(names, ", "))
+			fmt.Fprintf(out, "Workbook %s is valid: %d stacks (%s)\n", s.tree.Manifest.Tree.Name, len(names), strings.Join(names, ", "))
 			if changedSince != "" {
 				writeTouched(out, changedSince, touched)
 			}
@@ -501,7 +501,7 @@ func writeTouched(w io.Writer, ref string, touched []tree.Touched) {
 		}
 	}
 	if len(byStack) == 0 {
-		fmt.Fprintf(w, "No file of the tree changed since %s.\n", ref)
+		fmt.Fprintf(w, "No file of the workbook changed since %s.\n", ref)
 		return
 	}
 	fmt.Fprintf(w, "Changed since %s:\n", ref)
@@ -514,14 +514,14 @@ func writeTouched(w io.Writer, ref string, touched []tree.Touched) {
 }
 
 // validateSchema names the shape of the JSON of tree validate.
-const validateSchema = "norca.io/tree/validate/v1"
+const validateSchema = "norca.io/workbook/validate/v1"
 
 // writeValidateJSON writes the result of tree validate as JSON; an invalid
 // tree is still exit code 1, its errors written in the JSON only.
 func writeValidateJSON(w io.Writer, s *treeSetup, touched []tree.Touched, err error) error {
 	doc := struct {
 		Schema   string         `json:"schema"`
-		Tree     string         `json:"tree,omitempty"`
+		Tree     string         `json:"workbook,omitempty"`
 		Valid    bool           `json:"valid"`
 		Stacks   []string       `json:"stacks"`
 		Errors   []string       `json:"errors,omitempty"`
@@ -566,12 +566,12 @@ func newTreeInitCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Write the skeleton of a new tree and a startup configuration template",
-		Long: `Write the skeleton of a new tree: tree.hcl, README.md, a .gitattributes that
+		Short: "Write the skeleton of a new workbook and a startup configuration template",
+		Long: `Write the skeleton of a new workbook: workbook.hcl, README.md, a .gitattributes that
 keeps Git from converting the line endings of values, and a .gitignore for
 credentials. A commented startup configuration is written to --config (default
 ./` + tree.DefaultConfigFile + `) with mode 0600 unless it exists; it holds
-credentials and stays out of Git. A directory that has a tree is refused.`,
+credentials and stays out of Git. A directory that has a workbook is refused.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if name == "" {
@@ -602,8 +602,8 @@ credentials and stays out of Git. A directory that has a tree is refused.`,
 		},
 	}
 
-	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the new tree")
-	cmd.Flags().StringVar(&name, "name", "", "The name of the tree (default: the name of its directory)")
+	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the new workbook")
+	cmd.Flags().StringVar(&name, "name", "", "The name of the workbook (default: the name of its directory)")
 	cmd.Flags().StringVar(&config, "config", tree.DefaultConfigFile, "Where the startup configuration template is written")
 	return cmd
 }
@@ -619,11 +619,11 @@ func newTreeStatusCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show the releases of the tree's stacks, their drift and last operation",
-		Long: `Show what the servers hold for each stack of the tree: the releases it owns,
+		Short: "Show the releases of the workbook's stacks, their drift and last operation",
+		Long: `Show what the servers hold for each stack of the workbook: the releases it owns,
 their revision, status and drift, the stack's last operation, and the releases
-of generated stacks the tree no longer has (an apply with --prune uninstalls
-them). Nothing is changed. With --addr, the state of a running tree watch.`,
+of generated stacks the workbook no longer has (an apply with --prune uninstalls
+them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.format != "text" && f.format != "json" {
@@ -669,7 +669,7 @@ them). Nothing is changed. With --addr, the state of a running tree watch.`,
 				enc.SetIndent("", "  ")
 				return enc.Encode(struct {
 					Schema   string              `json:"schema"`
-					Tree     string              `json:"tree"`
+					Tree     string              `json:"workbook"`
 					Region   string              `json:"region"`
 					Stacks   []*tree.StackState  `json:"stacks"`
 					Orphans  []tree.Orphan       `json:"orphans,omitempty"`
@@ -696,12 +696,12 @@ them). Nothing is changed. With --addr, the state of a running tree watch.`,
 
 	f.register(cmd, true)
 	watch.register(cmd, false)
-	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the tree")
+	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the workbook")
 	return cmd
 }
 
 // statusSchema names the shape of the JSON of tree status.
-const statusSchema = "norca.io/tree/status/v1"
+const statusSchema = "norca.io/workbook/status/v1"
 
 // newTreePlanCmd is tree plan: the servers' plan of every stack of a tree.
 func newTreePlanCmd() *cobra.Command {
@@ -713,8 +713,8 @@ func newTreePlanCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "plan",
-		Short: "Show what an apply of the tree would change",
-		Long: `Show what an apply of the tree would change: the servers' plan of every stack,
+		Short: "Show what an apply of the workbook would change",
+		Long: `Show what an apply of the workbook would change: the servers' plan of every stack,
 and what a guard would block. Exit codes: 0 the plan was made; with
 --detailed-exitcode 0 nothing to change, 2 changes pending, 3 the run is
 blocked; 1 an error.`,
@@ -751,7 +751,7 @@ blocked; 1 an error.`,
 
 	f.register(cmd, true)
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when there are changes and 3 when the run is blocked")
-	cmd.Flags().StringVar(&out, "out", "", "Save the plan to this file, for tree apply FILE")
+	cmd.Flags().StringVar(&out, "out", "", "Save the plan to this file, for workbook apply FILE")
 	return cmd
 }
 
@@ -770,14 +770,14 @@ func newTreeApplyCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "apply [PLAN_FILE]",
-		Short: "Plan the stacks of the tree and apply them in order",
-		Long: `Plan every stack of the tree, show the plans, and apply the stacks in order.
+		Short: "Plan the stacks of the workbook and apply them in order",
+		Long: `Plan every stack of the workbook, show the plans, and apply the stacks in order.
 Nothing is applied when the run is blocked (a delete without its --prune flag,
 a kind outside limits.kinds or --kind, more changes than limits.max_changes
 without --yes-really): exit code 3. The first stack that fails stops the run.
 
-With PLAN_FILE (from tree plan --out) the plan is made again and must be the
-saved one: the same tree, versions and changes, flags no wider, not older than
+With PLAN_FILE (from workbook plan --out) the plan is made again and must be the
+saved one: the same workbook, versions and changes, flags no wider, not older than
 --max-plan-age. Then it is applied without asking; else the run is a stale plan
 (exit code 3). Each stack's apply checks its plan against the saved one again.`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
@@ -940,7 +940,7 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 
 	// The releases of generated stacks whose directories are gone: their
 	// stacks are planned empty, so that the plan shows their removal, and
-	// first, so that their namespaces are empty when tree-global deletes
+	// first, so that their namespaces are empty when workbook-global deletes
 	// them.
 	if !f.narrowed() {
 		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
@@ -957,7 +957,7 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 // planJSON is the JSON of a plan (design §10, §7.13).
 type planJSON struct {
 	Schema      string              `json:"schema"`
-	Tree        string              `json:"tree"`
+	Tree        string              `json:"workbook"`
 	Environment string              `json:"environment,omitempty"`
 	Region      string              `json:"region"`
 	Warnings    []string            `json:"warnings,omitempty"`

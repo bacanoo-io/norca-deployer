@@ -1,5 +1,5 @@
-# The startup configuration of tree watch: how the watcher reaches the
-# cluster and the one tree binding it runs. It lives outside the tree, so a
+# The startup configuration of workbook watch: how the watcher reaches the
+# cluster and the one workbook binding it runs. It lives outside the workbook, so a
 # commit can never widen what the watcher may do.
 region "global" {
   address   = "https://127.0.0.1:4646"
@@ -18,7 +18,7 @@ limits {
 
 watch {
   listen        = ":9096"
-  api_token_env = "NORCA_TREE_API_TOKEN"
+  api_token_env = "NORCA_WORKBOOK_API_TOKEN"
   debounce      = "10s"
 
   # The watcher's own job: never applied, healed or pruned by the watcher.

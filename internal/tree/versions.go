@@ -226,7 +226,7 @@ func (rep *VersionReport) checkRequires(req *RequireBlock, versions map[string]s
 			for _, text := range slices.Sorted(maps.Keys(versions)) {
 				if !satisfies(versions[text], clauses) {
 					rep.Problems = append(rep.Problems, fmt.Sprintf(
-						"a server of the region runs Norca %s, the tree requires %s: upgrade the cluster first with norca-deployer apply", text, req.Norca))
+						"a server of the region runs Norca %s, the workbook requires %s: upgrade the cluster first with norca-deployer apply", text, req.Norca))
 				}
 			}
 		}
@@ -251,7 +251,7 @@ func (rep *VersionReport) checkRequires(req *RequireBlock, versions map[string]s
 	}
 
 	if !satisfies(v, clauses) {
-		rep.Problems = append(rep.Problems, fmt.Sprintf("this program is norca-deployer %s, the tree requires %s", deployerVersion, req.Deployer))
+		rep.Problems = append(rep.Problems, fmt.Sprintf("this program is norca-deployer %s, the workbook requires %s", deployerVersion, req.Deployer))
 	}
 }
 
@@ -285,7 +285,7 @@ func RenderVersions(w io.Writer, rep *VersionReport) {
 		requires = "-"
 	}
 
-	fmt.Fprintf(w, "Region %s: servers %s; the tree requires %s; %s\n", rep.Region, rep.ServerList(), requires, state)
+	fmt.Fprintf(w, "Region %s: servers %s; the workbook requires %s; %s\n", rep.Region, rep.ServerList(), requires, state)
 
 	for _, p := range rep.Problems {
 		fmt.Fprintf(w, "  error: %s\n", p)

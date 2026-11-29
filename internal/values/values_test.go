@@ -186,7 +186,7 @@ func TestResolver_OwnCredentials(t *testing.T) {
 	t.Parallel()
 
 	r := &Resolver{Env: []string{"*"}, LookupEnv: func(string) (string, bool) { return "secret", true }}
-	for _, name := range []string{"NORCA_TOKEN", "NORCA_TREE_API_TOKEN", "NORCA_DEPLOYER_SECRET_KEY"} {
+	for _, name := range []string{"NORCA_TOKEN", "NORCA_WORKBOOK_API_TOKEN", "NORCA_DEPLOYER_SECRET_KEY"} {
 		if _, err := r.Resolve(EnvPrefix + name); !errors.Is(err, ErrEnvNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}

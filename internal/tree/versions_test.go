@@ -90,9 +90,9 @@ func TestPreflight(t *testing.T) {
 	}{
 		{name: "one version", members: members("eu-1", "0.3.0", "0.3.2", "0.3.0"), req: &RequireBlock{Norca: ">=0.3.0 <0.5.0"}},
 		{name: "mixed", members: members("eu-1", "0.3.0", "0.2.4"), mixed: true},
-		{name: "too old", members: members("eu-1", "0.2.4"), req: &RequireBlock{Norca: ">=0.3.0"}, problem: "runs Norca 0.2.4, the tree requires >=0.3.0: upgrade the cluster first"},
+		{name: "too old", members: members("eu-1", "0.2.4"), req: &RequireBlock{Norca: ">=0.3.0"}, problem: "runs Norca 0.2.4, the workbook requires >=0.3.0: upgrade the cluster first"},
 		{name: "another region", self: `{"config":{"Region":"us-1"}}`, members: members("eu-1", "0.3.0"), problem: "answers for the region us-1, the run is for eu-1"},
-		{name: "the deployer too old", members: members("eu-1", "0.3.0"), req: &RequireBlock{Deployer: ">=0.9.0"}, deployer: "v0.8.1", problem: "norca-deployer v0.8.1, the tree requires >=0.9.0"},
+		{name: "the deployer too old", members: members("eu-1", "0.3.0"), req: &RequireBlock{Deployer: ">=0.9.0"}, deployer: "v0.8.1", problem: "norca-deployer v0.8.1, the workbook requires >=0.9.0"},
 		{name: "a dev build", members: members("eu-1", "0.3.0"), req: &RequireBlock{Deployer: ">=0.9.0"}, deployer: "dev-abc", warning: "requires.deployer is not checked"},
 		{name: "no server seen", members: members("eu-1"), warning: "no alive server"},
 	}
@@ -134,7 +134,7 @@ func TestPreflight(t *testing.T) {
 
 	RenderVersions(&out, rep)
 
-	if !strings.Contains(out.String(), "servers 1 × 0.2.4, 2 × 0.3.0; the tree requires >=0.3; ERROR") {
+	if !strings.Contains(out.String(), "servers 1 × 0.2.4, 2 × 0.3.0; the workbook requires >=0.3; ERROR") {
 		t.Errorf("versions:\n%s", out.String())
 	}
 }

@@ -530,7 +530,7 @@ func TestGitOpsPolicyPollAndFailures(t *testing.T) {
 // binding no namespace.
 func TestGitOpsTreeBinding(t *testing.T) {
 	hcl := "rigger {\n  gitops {\n    enabled = true\n    binding \"cluster\" {\n      region = \"eu-1\"\n" +
-		"      forgejo {\n        url     = \"https://f/o/r.git\"\n        subpath = \"cluster-config\"\n      }\n      tree {}\n" +
+		"      forgejo {\n        url     = \"https://f/o/r.git\"\n        subpath = \"cluster-config\"\n      }\n      workbook {}\n" +
 		"      policy {\n        mode = \"plan-only\"\n      }\n    }\n  }\n}\n"
 	plan, err := LoadFromFile(writePlan(t, "p.hcl", hcl))
 	if err != nil {
@@ -540,7 +540,7 @@ func TestGitOpsTreeBinding(t *testing.T) {
 		t.Fatalf("bindings %+v", b)
 	}
 
-	yaml := "gitops:\n  enabled: true\n  bindings:\n    - name: cluster\n      forgejo:\n        url: https://f/o/r.git\n      tree: {}\n      policy:\n        mode: plan-only\n"
+	yaml := "gitops:\n  enabled: true\n  bindings:\n    - name: cluster\n      forgejo:\n        url: https://f/o/r.git\n      workbook: {}\n      policy:\n        mode: plan-only\n"
 	plan, err = LoadFromFile(writePlan(t, "p.yaml", yaml))
 	if err != nil {
 		t.Fatal(err)
@@ -550,9 +550,9 @@ func TestGitOpsTreeBinding(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ file, plan, want string }{
-		"a namespace":                   {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "      namespace: apps\n      tree: {}\n", 1), "a tree binding has no namespace"},
-		"a key":                         {"p.yaml", strings.Replace(yaml, "tree: {}", "tree:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
-		"auto_apply of a stack binding": {"p.yaml", strings.Replace(yaml, "      tree: {}\n", "", 1) + "        auto_apply: [job]\n", "auto_apply is a key of a tree binding"},
+		"a namespace":                   {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "      namespace: apps\n      workbook: {}\n", 1), "a workbook binding has no namespace"},
+		"a key":                         {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		"auto_apply of a stack binding": {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "", 1) + "        auto_apply: [job]\n", "auto_apply is a key of a workbook binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, tc.file, tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -566,14 +566,14 @@ func TestGitOpsTreeBinding(t *testing.T) {
 // interval.
 func TestGitOpsDriftPolicy(t *testing.T) {
 	stack := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n"
-	tree := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      tree: {}\n      policy:\n        mode: plan-only\n"
+	tree := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      workbook: {}\n      policy:\n        mode: plan-only\n"
 	for name, tc := range map[string]struct{ plan, want string }{
-		"drift of a stack binding": {stack + "        drift: heal\n", ""},
-		"a bad drift":              {stack + "        drift: fix\n", `drift "fix" is not report or heal`},
-		"heal of a stack binding":  {stack + "        heal: [job]\n", "heal is a key of a tree binding"},
-		"heal of a tree binding":   {tree + "        heal: [admission-policy]\n", ""},
-		"drift of a tree binding":  {tree + "        drift: heal\n", "drift is a key of a stack binding"},
-		"a short interval":         {stack + "        drift_interval: 10s\n", "drift_interval \"10s\": a duration of at least 1m0s"},
+		"drift of a stack binding":    {stack + "        drift: heal\n", ""},
+		"a bad drift":                 {stack + "        drift: fix\n", `drift "fix" is not report or heal`},
+		"heal of a stack binding":     {stack + "        heal: [job]\n", "heal is a key of a workbook binding"},
+		"heal of a workbook binding":  {tree + "        heal: [admission-policy]\n", ""},
+		"drift of a workbook binding": {tree + "        drift: heal\n", "drift is a key of a stack binding"},
+		"a short interval":            {stack + "        drift_interval: 10s\n", "drift_interval \"10s\": a duration of at least 1m0s"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan))
@@ -593,18 +593,18 @@ func TestGitOpsDriftPolicy(t *testing.T) {
 
 // The tree line of a plan.
 func TestPlanTreeLine(t *testing.T) {
-	plan, err := LoadFromFile(writePlan(t, "p.hcl", "tree {\n  path       = \"cluster-config\"\n  prune      = true\n  prune_jobs = true\n}\n"))
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", "workbook {\n  path       = \"cluster-config\"\n  prune      = true\n  prune_jobs = true\n}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan.Tree == nil || plan.Tree.Path != "cluster-config" || !plan.Tree.Prune || !plan.Tree.PruneJobs || plan.Tree.PruneData {
-		t.Fatalf("tree %+v", plan.Tree)
+		t.Fatalf("workbook %+v", plan.Tree)
 	}
 
 	for name, tc := range map[string]struct{ plan, want string }{
-		"no path":    {"tree:\n  prune: true\n", "path is the root of the tree"},
-		"a bad mode": {"tree:\n  path: t\n  mode: dry\n", `mode "dry"`},
-		"a key":      {"tree:\n  path: t\n  watch: true\n", `unknown key "watch"`},
+		"no path":    {"workbook:\n  prune: true\n", "path is the root of the workbook"},
+		"a bad mode": {"workbook:\n  path: t\n  mode: dry\n", `mode "dry"`},
+		"a key":      {"workbook:\n  path: t\n  watch: true\n", `unknown key "watch"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -698,7 +698,7 @@ func TestGitOpsSourceBinding(t *testing.T) {
 		"a webhook":     {base + "      source: acme/data\n      webhook:\n        secret_key: s\n", "has no webhook"},
 		"verify":        {base + "      source: acme/data\n      verify:\n        public_keys: [k]\n", "has no verify block"},
 		"values files":  {base + "      source: acme/data\n      values_files: [v.vars.hcl]\n", "takes values, not values_files"},
-		"a tree":        {base + "      source: acme/data\n      tree: {}\n", "a tree binding has a repository"},
+		"a workbook":    {base + "      source: acme/data\n      workbook: {}\n", "a workbook binding has a repository"},
 		"a bad name":    {base + "      source: \"https://x/y\"\n", "is not <namespace>/<name> or <name>"},
 		"version alone": {base + "      version: \"1.0\"\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n", "version and registry are keys of a binding of a published stack"},
 	} {
@@ -723,13 +723,13 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ plan, want string }{
-		"a file outside": {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
-		"not vars.hcl":   {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
-		"a tree":         {base + "      tree: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n", "a tree binding takes no values_files"},
-		"test value":     {base + "      policy:\n        mode: plan-only\n        test: always\n", `policy test "always" is not off or after-apply`},
-		"on_test alone":  {base + "      policy:\n        mode: plan-only\n        on_test_failure: rollback\n", "policy on_test_failure needs test"},
-		"on_test value":  {base + "      policy:\n        mode: plan-only\n        test: after-apply\n        on_test_failure: retry\n", `policy on_test_failure "retry" is not report or rollback`},
-		"test of a tree": {base + "      tree: {}\n      policy:\n        mode: plan-only\n        test: after-apply\n", "policy test and on_test_failure are keys of a stack binding"},
+		"a file outside":     {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
+		"not vars.hcl":       {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
+		"a workbook":         {base + "      workbook: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n", "a workbook binding takes no values_files"},
+		"test value":         {base + "      policy:\n        mode: plan-only\n        test: always\n", `policy test "always" is not off or after-apply`},
+		"on_test alone":      {base + "      policy:\n        mode: plan-only\n        on_test_failure: rollback\n", "policy on_test_failure needs test"},
+		"on_test value":      {base + "      policy:\n        mode: plan-only\n        test: after-apply\n        on_test_failure: retry\n", `policy on_test_failure "retry" is not report or rollback`},
+		"test of a workbook": {base + "      workbook: {}\n      policy:\n        mode: plan-only\n        test: after-apply\n", "policy test and on_test_failure are keys of a stack binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {

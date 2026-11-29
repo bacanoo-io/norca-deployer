@@ -28,7 +28,7 @@ func TestSetAtomic(t *testing.T) {
 	SetAtomic(stacks, true)
 
 	got := string(stacks[1].Files["stack.hcl"])
-	if !strings.Contains(got, "module \"tree-apps\" {\n  source = \"./modules/tree-apps\"\n  atomic = true\n}") {
+	if !strings.Contains(got, "module \"workbook-apps\" {\n  source = \"./modules/workbook-apps\"\n  atomic = true\n}") {
 		t.Fatalf("stack.hcl:\n%s", got)
 	}
 
@@ -68,7 +68,7 @@ func TestRunner_RollBack(t *testing.T) {
 		t.Fatalf("applied %+v", changed)
 	}
 
-	cause := errors.New("stack tree-ns-web: operation failed")
+	cause := errors.New("stack workbook-ns-web: operation failed")
 
 	if err := r.failed(context.Background(), cause, changed); !errors.Is(err, cause) || errors.Is(err, ErrRestoreFailed) {
 		t.Fatalf("failed = %v", err)

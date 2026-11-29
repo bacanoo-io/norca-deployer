@@ -43,7 +43,7 @@ func TestFormat(t *testing.T) {
 
 	messy := "namespace \"apps\" {\ndescription=\"x\"\n  meta = { a = \"b\" }\n}\n"
 	root := writeTree(t, map[string]string{
-		"tree.hcl":                             "tree {\n  name    = \"t\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"t\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
 		"global/namespaces/apps.namespace.hcl": messy,
 		"namespaces/apps/jobs/bad.norca.hcl":   "job \"x\" {\n",
 		".git/config.hcl":                      "a=1\n",
@@ -83,9 +83,9 @@ func TestConvertManifest(t *testing.T) {
 	t.Parallel()
 
 	hclManifest := `# The manifest.
-tree {
+workbook {
   name        = "platform"
-  version     = "norca.io/tree/v1alpha1"
+  version     = "norca.io/workbook/v1alpha1"
   environment = "prod"
 }
 
@@ -93,9 +93,9 @@ requires {
   norca = ">= 0.3.0"
 }
 
-stack_order = ["tree-ns-apps", "web-settings"]
+stack_order = ["workbook-ns-apps", "web-settings"]
 `
-	root := writeTree(t, map[string]string{"tree.hcl": hclManifest})
+	root := writeTree(t, map[string]string{"workbook.hcl": hclManifest})
 	before, err := LoadManifest(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
@@ -105,13 +105,13 @@ stack_order = ["tree-ns-apps", "web-settings"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.From != "tree.hcl" || res.To != "tree.yaml" || len(res.Warnings) != 1 {
+	if res.From != "workbook.hcl" || res.To != "workbook.yaml" || len(res.Warnings) != 1 {
 		t.Fatalf("result %+v", res)
 	}
-	if _, err := os.Stat(filepath.Join(root, "tree.hcl")); !os.IsNotExist(err) {
-		t.Fatal("tree.hcl is still there")
+	if _, err := os.Stat(filepath.Join(root, "workbook.hcl")); !os.IsNotExist(err) {
+		t.Fatal("workbook.hcl is still there")
 	}
-	yamlForm := readFile(t, root, "tree.yaml")
+	yamlForm := readFile(t, root, "workbook.yaml")
 	if strings.Contains(yamlForm, "namespace:") || strings.Contains(yamlForm, "layers:") {
 		t.Fatalf("empty keys written:\n%s", yamlForm)
 	}
@@ -125,12 +125,12 @@ stack_order = ["tree-ns-apps", "web-settings"]
 
 	// Back to HCL: the same manifest, no comment to lose; again is a no-op.
 	res, err = ConvertManifest(root, ConvertHCL)
-	if err != nil || res.To != "tree.hcl" || len(res.Warnings) != 0 {
+	if err != nil || res.To != "workbook.hcl" || len(res.Warnings) != 0 {
 		t.Fatalf("back: %+v, %v", res, err)
 	}
 	afterHCL, err := LoadManifest(os.DirFS(root))
 	if err != nil || !reflect.DeepEqual(before, afterHCL) {
-		t.Fatalf("HCL again %+v, %v\n%s", afterHCL, err, readFile(t, root, "tree.hcl"))
+		t.Fatalf("HCL again %+v, %v\n%s", afterHCL, err, readFile(t, root, "workbook.hcl"))
 	}
 	if res, err := ConvertManifest(root, ConvertHCL); err != nil || res.From != res.To {
 		t.Fatalf("no-op %+v, %v", res, err)
@@ -139,7 +139,7 @@ stack_order = ["tree-ns-apps", "web-settings"]
 	if _, err := ConvertManifest(root, "json"); err == nil {
 		t.Fatal("json is accepted")
 	}
-	bad := writeTree(t, map[string]string{"tree.hcl": "tree {\n  name = \"Bad Name\"\n}\n"})
+	bad := writeTree(t, map[string]string{"workbook.hcl": "workbook {\n  name = \"Bad Name\"\n}\n"})
 	if _, err := ConvertManifest(bad, ConvertYAML); err == nil {
 		t.Fatal("an invalid manifest is converted")
 	}
@@ -171,7 +171,7 @@ func TestRekey(t *testing.T) {
 	secret := "items {\n  password = \"" + enc(oldVault, "s3cret") + "\" # the database\n  user     = \"app\"\n}\n"
 	values := "token = \"" + enc(oldVault, "t0ken") + "\"\nother = \"" + enc(oldVault, "x") + "\"\n"
 	root := writeTree(t, map[string]string{
-		"tree.hcl":                         "tree {}\n",
+		"workbook.hcl":                     "workbook {}\n",
 		"namespaces/apps/secrets/db.hcl":   secret,
 		"stacks/s/values/default.vars.hcl": values,
 	})
@@ -214,10 +214,10 @@ func TestRekey(t *testing.T) {
 func TestExamplesAreFormatted(t *testing.T) {
 	t.Parallel()
 
-	for _, root := range []string{filepath.Join("..", "..", "examples", "tree", "cluster-config")} {
+	for _, root := range []string{filepath.Join("..", "..", "examples", "workbook", "cluster-config")} {
 		res, err := Format(root, true)
 		if err != nil || len(res.Changed) > 0 {
-			t.Errorf("%s: not formatted %v, %v (run tree fmt)", root, res.Changed, err)
+			t.Errorf("%s: not formatted %v, %v (run workbook fmt)", root, res.Changed, err)
 		}
 	}
 }

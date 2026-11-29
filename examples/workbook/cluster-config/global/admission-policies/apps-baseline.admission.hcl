@@ -1,5 +1,5 @@
 # Checked by the servers on every job of the namespace apps. In a module the
-# match and the rules are attributes (as tree import writes them).
+# match and the rules are attributes (as workbook import writes them).
 admission "apps-baseline" {
   description = "Baseline rules for the jobs of the apps namespace"
   action      = "warn" # report the violations; "deny" rejects the job

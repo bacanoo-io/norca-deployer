@@ -22,7 +22,7 @@ const (
 	WatchWaiting = "waiting"
 )
 
-// TreeWatchStatus is the answer of GET /v1/tree/status.
+// TreeWatchStatus is the answer of GET /v1/workbook/status.
 type TreeWatchStatus struct {
 	Binding string `json:"binding"`
 	// State is idle, running, paused, degraded, frozen or waiting.
@@ -34,7 +34,7 @@ type TreeWatchStatus struct {
 	StatusError string `json:"status_error,omitempty"`
 }
 
-// TreeDrift is the answer of GET /v1/tree/drift.
+// TreeDrift is the answer of GET /v1/workbook/drift.
 type TreeDrift struct {
 	Binding        string           `json:"binding"`
 	LastDriftCheck time.Time        `json:"last_drift_check,omitzero"`
@@ -44,15 +44,15 @@ type TreeDrift struct {
 // routeTree adds the API of tree watch (design §11a) for its one binding,
 // next to the routes of the GitOps daemon.
 func (d *Daemon) routeTree(mux *http.ServeMux) {
-	mux.HandleFunc("/v1/tree/webhook", d.handleWebhook)
-	mux.HandleFunc("/v1/tree/status", d.protected(d.handleTreeStatus))
-	mux.HandleFunc("/v1/tree/logs", d.protected(d.handleTreeLogs(false)))
-	mux.HandleFunc("/v1/tree/runs", d.protected(d.handleTreeLogs(true)))
-	mux.HandleFunc("/v1/tree/drift", d.protected(d.handleTreeDrift))
-	mux.HandleFunc("/v1/tree/graph", d.protected(d.handleTreeGraph))
-	mux.HandleFunc("/v1/tree/sync", d.protected(d.handleTreeSync))
-	mux.HandleFunc("/v1/tree/pause", d.protected(d.handleTreePause(true)))
-	mux.HandleFunc("/v1/tree/resume", d.protected(d.handleTreePause(false)))
+	mux.HandleFunc("/v1/workbook/webhook", d.handleWebhook)
+	mux.HandleFunc("/v1/workbook/status", d.protected(d.handleTreeStatus))
+	mux.HandleFunc("/v1/workbook/logs", d.protected(d.handleTreeLogs(false)))
+	mux.HandleFunc("/v1/workbook/runs", d.protected(d.handleTreeLogs(true)))
+	mux.HandleFunc("/v1/workbook/drift", d.protected(d.handleTreeDrift))
+	mux.HandleFunc("/v1/workbook/graph", d.protected(d.handleTreeGraph))
+	mux.HandleFunc("/v1/workbook/sync", d.protected(d.handleTreeSync))
+	mux.HandleFunc("/v1/workbook/pause", d.protected(d.handleTreePause(true)))
+	mux.HandleFunc("/v1/workbook/resume", d.protected(d.handleTreePause(false)))
 }
 
 // handleHealth is the liveness of the daemon, for a service check or a
@@ -82,7 +82,7 @@ func (d *Daemon) handleTreeStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	bindings := d.Bindings()
 	if len(bindings) == 0 {
-		http.Error(w, "no tree binding", http.StatusNotFound)
+		http.Error(w, "no workbook binding", http.StatusNotFound)
 		return
 	}
 	b := bindings[0]
@@ -172,7 +172,7 @@ type TreeGrapher interface {
 
 // handleTreeGraph answers the order of the stacks and the dependencies of
 // their releases of the tree of the last run (?format=text, dot, mermaid
-// or json; the commit in the header X-Norca-Tree-Commit).
+// or json; the commit in the header X-Norca-Workbook-Commit).
 func (d *Daemon) handleTreeGraph(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -180,7 +180,7 @@ func (d *Daemon) handleTreeGraph(w http.ResponseWriter, r *http.Request) {
 	}
 	g, ok := d.tree.(TreeGrapher)
 	if !ok {
-		http.Error(w, "no tree applier", http.StatusNotFound)
+		http.Error(w, "no workbook applier", http.StatusNotFound)
 		return
 	}
 	format := r.URL.Query().Get("format")
@@ -190,13 +190,13 @@ func (d *Daemon) handleTreeGraph(w http.ResponseWriter, r *http.Request) {
 	commit, out, built, err := g.RenderGraph(d.treeBinding(), format)
 	switch {
 	case !built:
-		http.Error(w, "no run has built the tree yet", http.StatusNotFound)
+		http.Error(w, "no run has built the workbook yet", http.StatusNotFound)
 		return
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("X-Norca-Tree-Commit", commit)
+	w.Header().Set("X-Norca-Workbook-Commit", commit)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if format == "json" {
 		w.Header().Set("Content-Type", "application/json")
@@ -214,7 +214,7 @@ func (d *Daemon) handleTreeSync(w http.ResponseWriter, r *http.Request) {
 	}
 	name := d.treeBinding()
 	if name == "" {
-		http.Error(w, "no tree binding", http.StatusNotFound)
+		http.Error(w, "no workbook binding", http.StatusNotFound)
 		return
 	}
 	d.reconciler.ScheduleTrigger(name, TriggerManual, nil)

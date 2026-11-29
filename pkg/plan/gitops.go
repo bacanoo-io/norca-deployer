@@ -82,7 +82,7 @@ func (b *GitOpsBinding) UnmarshalYAML(node *yaml.Node) error {
 // UnmarshalYAML reads the tree line of a plan and refuses a key it does
 // not have.
 func (t *TreeStage) UnmarshalYAML(node *yaml.Node) error {
-	if err := knownKeys(node, reflect.TypeFor[TreeStage](), "tree"); err != nil {
+	if err := knownKeys(node, reflect.TypeFor[TreeStage](), "workbook"); err != nil {
 		return err
 	}
 	type plain TreeStage
@@ -91,16 +91,16 @@ func (t *TreeStage) UnmarshalYAML(node *yaml.Node) error {
 	}
 	switch {
 	case t.Path == "":
-		return errors.New("tree: path is the root of the tree")
+		return errors.New("workbook: path is the root of the workbook")
 	case t.Mode != "" && t.Mode != GitOpsModeApply && t.Mode != GitOpsModePlanOnly:
-		return fmt.Errorf("tree: mode %q is not %s or %s", t.Mode, GitOpsModeApply, GitOpsModePlanOnly)
+		return fmt.Errorf("workbook: mode %q is not %s or %s", t.Mode, GitOpsModeApply, GitOpsModePlanOnly)
 	}
 	return nil
 }
 
 // UnmarshalYAML reads the tree block of a binding, which has no keys.
 func (t *GitOpsTree) UnmarshalYAML(node *yaml.Node) error {
-	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding tree"); err != nil {
+	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding workbook"); err != nil {
 		return err
 	}
 	return nil
@@ -179,7 +179,7 @@ func (b *GitOpsBinding) WithMode(mode string) *GitOpsBinding {
 }
 
 // ValidateGitOpsBinding checks a binding that is not part of a plan (the
-// watch block of norca-tree.hcl) as the plan's bindings are checked.
+// watch block of norca-workbook.hcl) as the plan's bindings are checked.
 func ValidateGitOpsBinding(b *GitOpsBinding) error {
 	return validateBinding(b, map[string]bool{})
 }
@@ -261,7 +261,7 @@ func validateSourceBinding(b *GitOpsBinding, blocks int) error {
 	case len(b.ValuesFiles) > 0:
 		return fmt.Errorf("gitops binding %s: a binding of a published stack takes values, not values_files", b.Name)
 	case b.IsTree():
-		return fmt.Errorf("gitops binding %s: a tree binding has a repository, not a source", b.Name)
+		return fmt.Errorf("gitops binding %s: a workbook binding has a repository, not a source", b.Name)
 	case strings.ContainsAny(b.Version, "\n\r"):
 		return fmt.Errorf("gitops binding %s: version %q is not a constraint", b.Name, b.Version)
 	}
@@ -278,15 +278,15 @@ func validatePolicy(b *GitOpsBinding) error {
 	if p := b.Policy; p != nil {
 		switch {
 		case !b.IsTree() && p.AutoApply != nil:
-			return fmt.Errorf("gitops binding %s: policy auto_apply is a key of a tree binding", b.Name)
+			return fmt.Errorf("gitops binding %s: policy auto_apply is a key of a workbook binding", b.Name)
 		case !b.IsTree() && p.Heal != nil:
-			return fmt.Errorf("gitops binding %s: policy heal is a key of a tree binding: a stack binding has drift = \"heal\"", b.Name)
+			return fmt.Errorf("gitops binding %s: policy heal is a key of a workbook binding: a stack binding has drift = \"heal\"", b.Name)
 		case b.IsTree() && p.Drift != "":
-			return fmt.Errorf("gitops binding %s: policy drift is a key of a stack binding: a tree binding names the kinds it heals in heal", b.Name)
+			return fmt.Errorf("gitops binding %s: policy drift is a key of a stack binding: a workbook binding names the kinds it heals in heal", b.Name)
 		case p.Drift != "" && p.Drift != GitOpsDriftReport && p.Drift != GitOpsDriftHeal:
 			return fmt.Errorf("gitops binding %s: policy drift %q is not %s or %s", b.Name, p.Drift, GitOpsDriftReport, GitOpsDriftHeal)
 		case b.IsTree() && (p.Test != "" || p.OnTestFailure != ""):
-			return fmt.Errorf("gitops binding %s: policy test and on_test_failure are keys of a stack binding: a tree binding has limits.test and limits.on_failure in its tree configuration", b.Name)
+			return fmt.Errorf("gitops binding %s: policy test and on_test_failure are keys of a stack binding: a workbook binding has limits.test and limits.on_failure in its workbook configuration", b.Name)
 		case p.Test != "" && p.Test != GitOpsTestOff && p.Test != GitOpsTestAfterApply:
 			return fmt.Errorf("gitops binding %s: policy test %q is not %s or %s", b.Name, p.Test, GitOpsTestOff, GitOpsTestAfterApply)
 		case p.OnTestFailure != "" && p.OnTestFailure != GitOpsOnTestReport && p.OnTestFailure != GitOpsOnTestRollback:
@@ -303,7 +303,7 @@ func validatePolicy(b *GitOpsBinding) error {
 	}
 
 	if b.IsTree() && len(b.ValuesFiles) > 0 {
-		return fmt.Errorf("gitops binding %s: a tree binding takes no values_files: its written stacks have their values/", b.Name)
+		return fmt.Errorf("gitops binding %s: a workbook binding takes no values_files: its written stacks have their values/", b.Name)
 	}
 	for _, f := range b.ValuesFiles {
 		if clean := path.Clean(f); f == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasSuffix(clean, ".vars.hcl") {
@@ -312,7 +312,7 @@ func validatePolicy(b *GitOpsBinding) error {
 	}
 
 	if b.IsTree() && b.Namespace != "" {
-		return fmt.Errorf("gitops binding %s: a tree binding has no namespace: each stack of the tree has its own", b.Name)
+		return fmt.Errorf("gitops binding %s: a workbook binding has no namespace: each stack of the workbook has its own", b.Name)
 	}
 
 	if p := b.Policy; p != nil {
@@ -479,7 +479,7 @@ func resolveTree(v any, resolve func(string) (string, error)) (any, error) {
 var reflectBinding = reflect.TypeFor[GitOpsBinding]()
 
 // ResolveGitOps resolves the secrets of bindings and notifications that are
-// not part of a plan (the watch block of norca-tree.hcl) as the plan's do:
+// not part of a plan (the watch block of norca-workbook.hcl) as the plan's do:
 // baseDir is where their !file: paths are relative to.
 func ResolveGitOps(baseDir string, bindings []GitOpsBinding, notifications []GitOpsNotification, resolve func(string) (string, error)) ([]GitOpsBinding, []GitOpsNotification, error) {
 	p := &DeploymentPlan{

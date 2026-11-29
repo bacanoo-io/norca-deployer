@@ -6,7 +6,7 @@ GitHub release.
 ## v0.1.0
 
 The first release of norca-deployer: the installer and lifecycle tool of Norca clusters, its GitOps controller, and
-the platform tree, which keeps the objects of a running platform in a directory tree.
+the platform workbook, which keeps the objects of a running platform in a directory of files.
 
 norca-deployer is licensed under the Apache License 2.0; the archives carry `LICENSE`, `NOTICE` and
 `THIRD_PARTY_NOTICES.md` (the licenses of the Go modules in the binary).
@@ -14,7 +14,7 @@ norca-deployer is licensed under the Apache License 2.0; the archives carry `LIC
 ### Requirements
 
 - **Norca 0.3.0** servers, with Rigger stacks (the stack plan, apply, status and destroy API) and the release engine.
-- **Removing a namespace with a tree** needs a Norca build that deletes the ended operations of Rigger with their
+- **Removing a namespace with a workbook** needs a Norca build that deletes the ended operations of Rigger with their
   namespace (norca branch `fix/namespace-delete-operations`). With an older build the namespace delete is refused
   ("contains at least one custom object"); everything else works.
 - Building from source: Go 1.26 or newer, no cgo. The release archives are built for Linux, macOS and Windows,
@@ -47,35 +47,35 @@ norca-deployer is licensed under the Apache License 2.0; the archives carry `LIC
 - Tests after an apply with rollback on a failure, notifications (JSON, Slack, Mattermost), Prometheus metrics,
   the pending image-update markers of an image updater, proxies and SSH bastions on the way to Git and to the API.
 
-### The platform tree
+### The platform workbook
 
-- `norca-deployer tree` keeps the objects of a running platform in a directory tree, usually a Git repository:
+- `norca-deployer workbook` keeps the objects of a running platform in a workbook, a directory usually in a Git repository:
   namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets, external services,
-  objects, and Rigger stacks written by hand with shared modules. The tree is applied as Rigger stacks; the servers
+  objects, and Rigger stacks written by hand with shared modules. The workbook is applied as Rigger stacks; the servers
   own, prune and check the drift of what it created, and the deployer keeps no state.
 - `init`, `validate` (also `--rigger`, `--changed-since`), `build`, `plan` (`--detailed-exitcode`, JSON, saved
   plans), `apply` (guards for deletes, kinds and the number of changes; atomic restores; `--rollback-scope run`),
   `status`, `diff`, `runs`, `graph`, `test`, `cancel`, `rollback`, `destroy`, `import`, `connect test`, `fmt`,
   `convert`, `rekey`.
-- `tree import` writes a live platform as the files of a tree; the first apply takes the objects over unchanged.
-- `tree watch` runs the tree continuously: one tree binding from the `watch` block of `norca-tree.hcl`, with its own
-  API (`/v1/tree/status|runs|logs|drift|graph|sync|pause|resume`), the watcher's own job never applied or healed,
+- `workbook import` writes a live platform as the files of a workbook; the first apply takes the objects over unchanged.
+- `workbook watch` runs the workbook continuously: one workbook binding from the `watch` block of `norca-workbook.hcl`, with its own
+  API (`/v1/workbook/status|runs|logs|drift|graph|sync|pause|resume`), the watcher's own job never applied or healed,
   and a `SIGHUP` reload of its configuration.
 - Placements and proxies (HTTP CONNECT, SOCKS5, an SSH bastion) for the API and the Git hosts, with probes that are
   remembered.
-- The values of a tree: `!enc:` with the tree's own key, `@path` below a values directory, `!env:` for allowed
+- The values of a workbook: `!enc:` with the workbook's own key, `@path` below a values directory, `!env:` for allowed
   names only, and `!generate:` made by the servers. A secret never appears in a plan, an output or an error.
 
 ### Known limits
 
-- A namespace directory of a tree is one release and holds at most **256 objects** (Norca's limit per release);
+- A namespace directory of a workbook is one release and holds at most **256 objects** (Norca's limit per release);
   a larger namespace is refused before anything is sent. Larger groups go into written stacks.
-- The format of the tree is `norca.io/tree/v1alpha1`: a later release may change it, with `tree convert
+- The format of the workbook is `norca.io/workbook/v1alpha1`: a later release may change it, with `workbook convert
   --to-version` to rewrite the manifests.
-- A run of a tree or a binding goes to one region, through that region's endpoint; several regions are several
+- A run of a workbook or a binding goes to one region, through that region's endpoint; several regions are several
   runs.
-- The deployer installs no services: run `gitops daemon` and `tree watch` under the supervisor of your system
-  (systemd, a Windows service wrapper, a container, or a Norca job; see `doc/tree-watch.md`).
+- The deployer installs no services: run `gitops daemon` and `workbook watch` under the supervisor of your system
+  (systemd, a Windows service wrapper, a container, or a Norca job; see `doc/workbook-watch.md`).
 - `SIGHUP` reload is not available on Windows.
 
 ### Not in this release

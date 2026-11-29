@@ -19,13 +19,13 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// The reserved names of the generated stacks (design §4.1): tree-global for
-// global/, tree-ns-<ns> for namespaces/<ns>/, whose releases are
-// tree-global and tree-<ns>.
+// The reserved names of the generated stacks (design §4.1): workbook-global for
+// global/, workbook-ns-<ns> for namespaces/<ns>/, whose releases are
+// workbook-global and workbook-<ns>.
 const (
-	globalStack     = "tree-global"
-	namespacePrefix = "tree-ns-"
-	releasePrefix   = "tree-"
+	globalStack     = "workbook-global"
+	namespacePrefix = "workbook-ns-"
+	releasePrefix   = "workbook-"
 )
 
 // NamespaceStack is the name of the generated stack of a namespace
@@ -35,7 +35,7 @@ func NamespaceStack(namespace string) string { return namespacePrefix + namespac
 // secretVarPrefix starts the names of the stack variables that carry the
 // resolved values of secret items; they are sensitive and travel only in
 // the values of the request, never in the files of the stack.
-const secretVarPrefix = "tree_secret_"
+const secretVarPrefix = "workbook_secret_"
 
 // Stack is a Rigger stack built from a tree, ready to be sent to the
 // servers as files (design §4.1).
@@ -63,7 +63,7 @@ type secretFile struct {
 }
 
 // Build builds the stacks of a tree for a region, in the order they are
-// applied: tree-global from global/, tree-ns-<ns> from each
+// applied: workbook-global from global/, workbook-ns-<ns> from each
 // namespaces/<ns>/, and each written stack of stacks/ with the shared
 // modules it uses and its values, runValues (the values of the region)
 // over its values/default.vars.hcl. The value forms are resolved with r;
@@ -118,7 +118,7 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 	return order(stacks, t.Manifest.StackOrder)
 }
 
-// order puts the stacks in the order of design §4.1: tree-global first, then
+// order puts the stacks in the order of design §4.1: workbook-global first, then
 // those named in stack_order, in that order, then the other generated
 // namespace stacks in name order, then the other written stacks.
 func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
@@ -139,7 +139,7 @@ func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
 	for _, name := range stackOrder {
 		s := byName[name]
 		if s == nil {
-			errs = append(errs, fmt.Errorf("stack_order: %s is not a stack of the tree", name))
+			errs = append(errs, fmt.Errorf("stack_order: %s is not a stack of the workbook", name))
 
 			continue
 		}

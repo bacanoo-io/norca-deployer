@@ -24,7 +24,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 		return nil
 	}
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
-		fmt.Println("    [WARN] No management token: the tree is not applied")
+		fmt.Println("    [WARN] No management token: the workbook is not applied")
 		return nil
 	}
 
@@ -41,14 +41,14 @@ func (r *Runner) deployTree(first *target, token string) error {
 		}
 		cfg, _, err := tree.LoadConfig(path, root)
 		if err != nil {
-			return fmt.Errorf("tree: %w", err)
+			return fmt.Errorf("workbook: %w", err)
 		}
 		applier.Config = cfg
 	}
 
 	cli := first.cli(r, token)
 	if cli.isWindows() {
-		return fmt.Errorf("tree: a tree can't be sent through a Windows server; run the first master on Linux or use norca-deployer tree apply")
+		return fmt.Errorf("workbook: a workbook can't be sent through a Windows server; run the first master on Linux or use norca-deployer workbook apply")
 	}
 
 	mode := ts.Mode
@@ -59,15 +59,15 @@ func (r *Runner) deployTree(first *target, token string) error {
 	if region == "" {
 		region = r.plan.Metadata.Region
 	}
-	b := &config.GitOpsBinding{Name: "tree", Region: region, Tree: &config.GitOpsTree{},
+	b := &config.GitOpsBinding{Name: "workbook", Region: region, Tree: &config.GitOpsTree{},
 		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune}}
 
-	fmt.Printf("    Applying the tree %s (mode %s)...\n", ts.Path, mode)
+	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
 	res, err := applier.ApplyFS(r.abortCtx(), b, os.DirFS(root), "", nil, remoteAPI{cli}, func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	})
 	if err != nil {
-		return fmt.Errorf("tree %s: %w", ts.Path, err)
+		return fmt.Errorf("workbook %s: %w", ts.Path, err)
 	}
 	fmt.Printf("    [OK] %s\n", res)
 	return nil

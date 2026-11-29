@@ -47,9 +47,9 @@ func TestGraph(t *testing.T) {
 	graph := Graph(tr, stacks)
 
 	for format, want := range map[string][]string{
-		"text":    {"1. tree-global", "   - tree-global", "2. tree-ns-apps", "   - tree-apps", "4. data", "   - web (after cache, db)"},
-		"dot":     {`"data/db" -> "data/web";`, `"data/cache" -> "data/web";`, `"tree-global/tree-global" -> "tree-ns-apps/tree-apps" [style=dashed];`},
-		"mermaid": {"flowchart LR", "data__db --> data__web", "tree_ns_apps__ -.-> tree_ns_web__"},
+		"text":    {"1. workbook-global", "   - workbook-global", "2. workbook-ns-apps", "   - workbook-apps", "4. data", "   - web (after cache, db)"},
+		"dot":     {`"data/db" -> "data/web";`, `"data/cache" -> "data/web";`, `"workbook-global/workbook-global" -> "workbook-ns-apps/workbook-apps" [style=dashed];`},
+		"mermaid": {"flowchart LR", "data__db --> data__web", "workbook_ns_apps__ -.-> workbook_ns_web__"},
 	} {
 		var out bytes.Buffer
 		if err := RenderGraph(&out, graph, format); err != nil {
@@ -78,16 +78,16 @@ func TestTouchedBy(t *testing.T) {
 		"namespaces/apps/jobs/api.norca.hcl",
 		"namespaces/apps/secrets/api/db.hcl",
 		"modules/postgres/metadata.hcl",
-		"tree.hcl",
+		"workbook.hcl",
 		"README.md",
 	})
 
 	want := []string{
-		"global/acl/policies/developer.acl.hcl [tree-global] acl-policy",
-		"namespaces/apps/jobs/api.norca.hcl [tree-ns-apps] job",
-		"namespaces/apps/secrets/api/db.hcl [tree-ns-apps] secret",
+		"global/acl/policies/developer.acl.hcl [workbook-global] acl-policy",
+		"namespaces/apps/jobs/api.norca.hcl [workbook-ns-apps] job",
+		"namespaces/apps/secrets/api/db.hcl [workbook-ns-apps] secret",
 		"modules/postgres/metadata.hcl [data] ",
-		"tree.hcl [tree-global tree-ns-apps tree-ns-web data] ",
+		"workbook.hcl [workbook-global workbook-ns-apps workbook-ns-web data] ",
 		"README.md [] ",
 	}
 
@@ -103,8 +103,8 @@ func TestRunner_RunsAndDrift(t *testing.T) {
 	t.Parallel()
 
 	api := statusAPI{"/v1/objects/rigger.norca.io/Operation": `[` +
-		`{"Name":"op-1","Spec":{"stack":"tree-ns-apps","action":"apply"},"Status":{"phase":"Succeeded","startedAt":"2026-11-28T10:00:00Z"}},` +
-		`{"Name":"op-2","Spec":{"stack":"tree-ns-apps","action":"destroy"},"Status":{"phase":"Failed","startedAt":"2026-11-28T11:00:00Z","error":"in use"}},` +
+		`{"Name":"op-1","Spec":{"stack":"workbook-ns-apps","action":"apply"},"Status":{"phase":"Succeeded","startedAt":"2026-11-28T10:00:00Z"}},` +
+		`{"Name":"op-2","Spec":{"stack":"workbook-ns-apps","action":"destroy"},"Status":{"phase":"Failed","startedAt":"2026-11-28T11:00:00Z","error":"in use"}},` +
 		`{"Name":"op-3","Spec":{"stack":"other","action":"apply"},"Status":{"phase":"Running","startedAt":"2026-11-28T12:00:00Z"}}]`}
 	r := &Runner{Client: api, Tree: "acme"}
 
@@ -121,8 +121,8 @@ func TestRunner_RunsAndDrift(t *testing.T) {
 		t.Errorf("runs:\n%s", out.String())
 	}
 
-	states := []*StackState{{Stack: "tree-ns-apps", Status: &gitops.StackStatus{Releases: []gitops.ReleaseStatus{
-		{Revision: gitops.Revision{Release: gitops.ReleaseRef{Namespace: "apps", Name: "tree-apps"}, Number: 3}},
+	states := []*StackState{{Stack: "workbook-ns-apps", Status: &gitops.StackStatus{Releases: []gitops.ReleaseStatus{
+		{Revision: gitops.Revision{Release: gitops.ReleaseRef{Namespace: "apps", Name: "workbook-apps"}, Number: 3}},
 	}}}}
 
 	out.Reset()

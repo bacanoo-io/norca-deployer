@@ -23,7 +23,7 @@ const ConfigEnv = "NORCA_DEPLOYER_PLATFORM_CONFIG"
 
 // DefaultConfigFile is the startup configuration read from the working
 // directory when neither --config nor ConfigEnv names one.
-const DefaultConfigFile = "norca-tree.hcl"
+const DefaultConfigFile = "norca-workbook.hcl"
 
 // defaultMaxChanges bounds the changes of one run (design §7.6).
 const defaultMaxChanges = 50
@@ -114,7 +114,7 @@ const (
 )
 
 // LoadConfig reads the startup configuration: the file named, else the one
-// ConfigEnv names, else ./norca-tree.hcl when it exists. No file is an
+// ConfigEnv names, else ./norca-workbook.hcl when it exists. No file is an
 // empty configuration, which the flags fill. treeDir is the root of the
 // tree, for the warning about a configuration inside it.
 func LoadConfig(name, treeDir string) (*Config, []string, error) {
@@ -163,7 +163,7 @@ func configWarnings(name, treeDir string) []string {
 	if absName, err := filepath.Abs(name); err == nil && treeDir != "" {
 		if absTree, err := filepath.Abs(treeDir); err == nil {
 			if rel, err := filepath.Rel(absTree, absName); err == nil && filepath.IsLocal(rel) {
-				warnings = append(warnings, fmt.Sprintf("%s is inside the tree: a commit could change what this process may do", name))
+				warnings = append(warnings, fmt.Sprintf("%s is inside the workbook: a commit could change what this process may do", name))
 			}
 		}
 	}

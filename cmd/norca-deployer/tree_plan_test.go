@@ -75,19 +75,19 @@ func TestTreePlanCommand(t *testing.T) {
 	t.Setenv("T_APPS", "token-apps")
 
 	srv := &treeServer{releases: "[]", members: membersOf("0.3.0", "0.3.1"), tokens: map[string]string{}, plans: map[string]string{
-		"default": stackPlanOf("tree-global", "default", "unchanged", ""),
-		"apps":    stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`),
+		"default": stackPlanOf("workbook-global", "default", "unchanged", ""),
+		"apps":    stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`),
 	}}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"tree/tree.hcl": "tree {\n  name    = \"acme\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
-		"tree/global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
-		"tree/namespaces/apps/jobs/api.norca.hcl":   "job \"api\" {}\n",
-		"norca-tree.hcl": "region \"global\" {\n  address   = \"" + ts.URL + "\"\n  token_env = \"T_DEFAULT\"\n\n" +
-			"  scoped_token \"apps\" {\n    token_env = \"T_APPS\"\n    stacks    = [\"tree-ns-apps\"]\n  }\n}\n\nsync_registries = [\"global\"]\n",
+		"workbook/workbook.hcl":                         "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"workbook/global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"workbook/namespaces/apps/jobs/api.norca.hcl":   "job \"api\" {}\n",
+		"norca-workbook.hcl": "region \"global\" {\n  address   = \"" + ts.URL + "\"\n  token_env = \"T_DEFAULT\"\n\n" +
+			"  scoped_token \"apps\" {\n    token_env = \"T_APPS\"\n    stacks    = [\"workbook-ns-apps\"]\n  }\n}\n\nsync_registries = [\"global\"]\n",
 	} {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -98,11 +98,11 @@ func TestTreePlanCommand(t *testing.T) {
 		}
 	}
 
-	base := []string{"--config", filepath.Join(dir, "norca-tree.hcl"), "-d", filepath.Join(dir, "tree")}
+	base := []string{"--config", filepath.Join(dir, "norca-workbook.hcl"), "-d", filepath.Join(dir, "workbook")}
 	args := func(more ...string) []string { return append(append([]string{}, more...), base...) }
 
 	// JSON: the plan of each stack, and why the run is blocked.
-	code, stdout, stderr := execute(t, args("tree", "plan", "--format", "json")...)
+	code, stdout, stderr := execute(t, args("workbook", "plan", "--format", "json")...)
 	if code != exitOK {
 		t.Fatalf("plan --format json = %d, stderr %q", code, stderr)
 	}
@@ -124,29 +124,29 @@ func TestTreePlanCommand(t *testing.T) {
 
 	// A blocked run: 3 for plan --detailed-exitcode and for apply, which
 	// applies nothing.
-	if code, _, stderr := execute(t, args("tree", "plan", "--detailed-exitcode")...); code != exitBlocked || strings.Contains(stderr, "[ERROR]") {
+	if code, _, stderr := execute(t, args("workbook", "plan", "--detailed-exitcode")...); code != exitBlocked || strings.Contains(stderr, "[ERROR]") {
 		t.Fatalf("a blocked plan = %d, stderr %q", code, stderr)
 	}
 
-	code, _, stderr = execute(t, args("tree", "apply", "--yes")...)
+	code, _, stderr = execute(t, args("workbook", "apply", "--yes")...)
 	if code != exitBlocked || !strings.Contains(stderr, "the delete of the job old") || !strings.Contains(stderr, "needs --prune") {
 		t.Fatalf("a blocked apply = %d, stderr %q", code, stderr)
 	}
 
 	// --kind blocks a stack that changes another kind.
 	srv.mu.Lock()
-	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`)
+	srv.plans["apps"] = stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`)
 	srv.mu.Unlock()
 
-	if code, _, _ := execute(t, args("tree", "plan", "--detailed-exitcode")...); code != exitChanges {
+	if code, _, _ := execute(t, args("workbook", "plan", "--detailed-exitcode")...); code != exitChanges {
 		t.Fatalf("changes pending = %d, want %d", code, exitChanges)
 	}
 
-	if code, stdout, _ := execute(t, args("tree", "plan", "--detailed-exitcode", "--kind", "variable")...); code != exitBlocked || !strings.Contains(stdout, "a kind this run may not change") {
+	if code, stdout, _ := execute(t, args("workbook", "plan", "--detailed-exitcode", "--kind", "variable")...); code != exitBlocked || !strings.Contains(stdout, "a kind this run may not change") {
 		t.Fatalf("--kind variable = %d, stdout %q", code, stdout)
 	}
 
-	if code, _, stderr := execute(t, args("tree", "plan", "--kind", "jobs")...); code != exitUsage || !strings.Contains(stderr, `"jobs" is no kind`) {
+	if code, _, stderr := execute(t, args("workbook", "plan", "--kind", "jobs")...); code != exitUsage || !strings.Contains(stderr, `"jobs" is no kind`) {
 		t.Fatalf("--kind jobs = %d, stderr %q", code, stderr)
 	}
 
@@ -156,11 +156,11 @@ func TestTreePlanCommand(t *testing.T) {
 	srv.members = membersOf("0.3.0", "0.4.0")
 	srv.mu.Unlock()
 
-	if code, _, stderr := execute(t, args("tree", "plan")...); code != exitOK || !strings.Contains(stderr, "an upgrade runs") {
+	if code, _, stderr := execute(t, args("workbook", "plan")...); code != exitOK || !strings.Contains(stderr, "an upgrade runs") {
 		t.Fatalf("plan with mixed versions = %d, stderr %q", code, stderr)
 	}
 
-	if code, _, stderr := execute(t, args("tree", "apply", "--yes")...); code != exitBlocked || !strings.Contains(stderr, "--allow-mixed-versions") {
+	if code, _, stderr := execute(t, args("workbook", "apply", "--yes")...); code != exitBlocked || !strings.Contains(stderr, "--allow-mixed-versions") {
 		t.Fatalf("apply with mixed versions = %d, stderr %q", code, stderr)
 	}
 
@@ -170,38 +170,38 @@ func TestTreePlanCommand(t *testing.T) {
 
 	// Nothing to change: 0.
 	srv.mu.Lock()
-	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "unchanged", "")
+	srv.plans["apps"] = stackPlanOf("workbook-ns-apps", "apps", "unchanged", "")
 	srv.mu.Unlock()
 
-	if code, stdout, _ := execute(t, args("tree", "plan", "--detailed-exitcode")...); code != exitOK || !strings.Contains(stdout, "nothing to do") {
+	if code, stdout, _ := execute(t, args("workbook", "plan", "--detailed-exitcode")...); code != exitOK || !strings.Contains(stdout, "nothing to do") {
 		t.Fatalf("in sync = %d, stdout %q", code, stdout)
 	}
 
 	// A saved plan: it still holds while the servers plan the same, and is
 	// stale (3) once they plan something else.
 	srv.mu.Lock()
-	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`)
+	srv.plans["apps"] = stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`)
 	srv.mu.Unlock()
 
 	saved := filepath.Join(dir, "plan.json")
-	if code, _, stderr := execute(t, args("tree", "plan", "--out", saved)...); code != exitOK || !strings.Contains(stderr, "saved the plan") {
+	if code, _, stderr := execute(t, args("workbook", "plan", "--out", saved)...); code != exitOK || !strings.Contains(stderr, "saved the plan") {
 		t.Fatalf("plan --out = %d, stderr %q", code, stderr)
 	}
 
-	if code, stdout, stderr := execute(t, args("tree", "apply", saved, "--replan")...); code != exitOK || !strings.Contains(stdout, "still holds") {
+	if code, stdout, stderr := execute(t, args("workbook", "apply", saved, "--replan")...); code != exitOK || !strings.Contains(stdout, "still holds") {
 		t.Fatalf("apply --replan of a fresh plan = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
 	srv.mu.Lock()
-	srv.plans["apps"] = stackPlanOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"},{"kind":"variable","name":"cfg","action":"create"}`)
+	srv.plans["apps"] = stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"},{"kind":"variable","name":"cfg","action":"create"}`)
 	srv.mu.Unlock()
 
-	code, stdout, _ = execute(t, args("tree", "apply", saved, "--replan")...)
+	code, stdout, _ = execute(t, args("workbook", "apply", saved, "--replan")...)
 	if code != exitBlocked || !strings.Contains(stdout, "create of variable cfg in apps/r was not in the plan") {
 		t.Fatalf("apply --replan of a stale plan = %d, stdout %q", code, stdout)
 	}
 
-	if code, _, stderr := execute(t, args("tree", "apply", saved)...); code != exitBlocked || !strings.Contains(stderr, "stale plan") {
+	if code, _, stderr := execute(t, args("workbook", "apply", saved)...); code != exitBlocked || !strings.Contains(stderr, "stale plan") {
 		t.Fatalf("apply of a stale plan = %d, stderr %q", code, stderr)
 	}
 }

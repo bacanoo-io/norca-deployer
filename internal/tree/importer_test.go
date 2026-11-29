@@ -67,13 +67,13 @@ func TestImporter(t *testing.T) {
 	}
 
 	// The imported files make a tree.
-	fsys := fstest.MapFS{"tree.hcl": {Data: []byte(goodManifest)}}
+	fsys := fstest.MapFS{"workbook.hcl": {Data: []byte(goodManifest)}}
 	for name, data := range res.Files {
 		fsys[name] = &fstest.MapFile{Data: data}
 	}
 
 	if _, err := Load(fsys); err != nil {
-		t.Fatalf("the imported tree does not load: %v", err)
+		t.Fatalf("the imported workbook does not load: %v", err)
 	}
 
 	// Variables when asked for, with a warning.

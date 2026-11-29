@@ -48,14 +48,14 @@ func (o *opsAPI) called(prefix string) bool {
 	return false
 }
 
-const statusOfApps = `{"Stack":"tree-ns-apps","Releases":[{"revision":{"release":{"namespace":"apps","name":"tree-apps"},"number":2,"status":"deployed"}}]}`
+const statusOfApps = `{"Stack":"workbook-ns-apps","Releases":[{"revision":{"release":{"namespace":"apps","name":"workbook-apps"},"number":2,"status":"deployed"}}]}`
 
 func TestRunner_Test(t *testing.T) {
 	t.Parallel()
 
 	api := &opsAPI{answers: map[string]string{
-		"/v1/rigger/stack/status":    statusOfApps,
-		"/v1/release/tree-apps/test": `{"revision":2,"succeeded":false,"hooks":[{"job":"smoke","status":"failed","message":"exit 1"}]}`,
+		"/v1/rigger/stack/status":        statusOfApps,
+		"/v1/release/workbook-apps/test": `{"revision":2,"succeeded":false,"hooks":[{"job":"smoke","status":"failed","message":"exit 1"}]}`,
 	}}
 	r := &Runner{Client: api, Tree: "acme"}
 
@@ -68,7 +68,7 @@ func TestRunner_Test(t *testing.T) {
 		t.Fatalf("results %+v", results)
 	}
 
-	if got := results[0].Failure(); got != "the test of the release apps/tree-apps failed (smoke failed: exit 1)" {
+	if got := results[0].Failure(); got != "the test of the release apps/workbook-apps failed (smoke failed: exit 1)" {
 		t.Errorf("failure = %q", got)
 	}
 }
@@ -112,8 +112,8 @@ func TestRunner_Cancel(t *testing.T) {
 
 	api := &opsAPI{answers: map[string]string{
 		"/v1/objects/rigger.norca.io/Operation": `[` +
-			`{"Name":"op-old","Spec":{"stack":"tree-ns-apps"},"Status":{"phase":"Succeeded"}},` +
-			`{"Name":"op-run","Spec":{"stack":"tree-ns-apps"},"Status":{"phase":"Running"}},` +
+			`{"Name":"op-old","Spec":{"stack":"workbook-ns-apps"},"Status":{"phase":"Succeeded"}},` +
+			`{"Name":"op-run","Spec":{"stack":"workbook-ns-apps"},"Status":{"phase":"Running"}},` +
 			`{"Name":"op-other","Spec":{"stack":"other"},"Status":{"phase":"Running"}}]`,
 		"/v1/rigger/operation/op-run/cancel": `{}`,
 	}}

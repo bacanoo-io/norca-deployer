@@ -59,9 +59,9 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		return http.StatusOK, c.plans[ns], nil
 	case u.Path == "/v1/rigger/stack/apply" && c.busy[ns]:
 		delete(c.busy, ns)
-		c.plans[ns] = planOf("tree-ns-"+ns, ns, "unchanged", "")
+		c.plans[ns] = planOf("workbook-ns-"+ns, ns, "unchanged", "")
 
-		return http.StatusConflict, "the stack tree-ns-" + ns + " has a running operation, op-other: cancel it or wait for its end", nil
+		return http.StatusConflict, "the stack workbook-ns-" + ns + " has a running operation, op-other: cancel it or wait for its end", nil
 	case u.Path == "/v1/rigger/stack/apply":
 		var req struct{ Origin *gitops.Origin }
 		_ = json.Unmarshal(body, &req)
@@ -115,9 +115,9 @@ func TestBindingApplierWaitedInSync(t *testing.T) {
 		verified := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 		origin := &gitops.Origin{Repository: "https://git.example/acme/platform", Commit: strings.Repeat("a", 40)}
 		c := &cluster{members: oneServer, busy: map[string]bool{"apps": true}, plans: map[string]string{
-			"default": planOf("tree-global", "default", "unchanged", ""),
-			"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
-			"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 		}}
 
 		var events []string
@@ -146,9 +146,9 @@ func TestBindingApplier(t *testing.T) {
 
 	newCluster := func() *cluster {
 		return &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("tree-global", "default", "unchanged", ""),
-			"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
-			"web":     planOf("tree-ns-web", "web", "install", ""),
+			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("workbook-ns-web", "web", "install", ""),
 		}}
 	}
 
@@ -183,7 +183,7 @@ func TestBindingApplier(t *testing.T) {
 	// A guard blocks one stack: nothing at all is applied, and it is no
 	// failure that passes by itself.
 	c = newCluster()
-	c.plans["apps"] = planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`)
+	c.plans["apps"] = planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`)
 
 	_, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report)
 	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "nothing is applied") || c.operated != 0 || gitops.IsTransient(err) {
@@ -222,9 +222,9 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 	}
 	newCluster := func() *cluster {
 		return &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("tree-global", "default", "unchanged", ""),
-			"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
-			"web":     planOf("tree-ns-web", "web", "upgrade", `{"kind":"variable","name":"cfg","action":"update"}`),
+			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("workbook-ns-web", "web", "upgrade", `{"kind":"variable","name":"cfg","action":"update"}`),
 		}}
 	}
 	outcomes := func(res *gitops.Result) string {
@@ -244,11 +244,11 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 		reason  string
 	}{
 		{name: "jobs", auto: []string{"job"}, applies: "apps",
-			want: "tree-global=in-sync tree-ns-apps=applied tree-ns-web=held", reason: "changes the kind variable"},
+			want: "workbook-global=in-sync workbook-ns-apps=applied workbook-ns-web=held", reason: "changes the kind variable"},
 		{name: "Variables only", auto: []string{"data"}, applies: "",
-			want: "tree-global=in-sync tree-ns-apps=held tree-ns-web=held", reason: "the stack tree-ns-apps before it is held"},
-		{name: "none", auto: []string{}, applies: "", want: "tree-global=in-sync tree-ns-apps=held tree-ns-web=held"},
-		{name: "unset", auto: nil, applies: "apps,web", want: "tree-global=in-sync tree-ns-apps=applied tree-ns-web=applied"},
+			want: "workbook-global=in-sync workbook-ns-apps=held workbook-ns-web=held", reason: "the stack workbook-ns-apps before it is held"},
+		{name: "none", auto: []string{}, applies: "", want: "workbook-global=in-sync workbook-ns-apps=held workbook-ns-web=held"},
+		{name: "unset", auto: nil, applies: "apps,web", want: "workbook-global=in-sync workbook-ns-apps=applied workbook-ns-web=applied"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,9 +292,9 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 // planned and applied with its own; one that gives nothing blocks the run.
 func TestBindingApplier_ScopedTokens(t *testing.T) {
 	c := &cluster{members: oneServer, plans: map[string]string{
-		"default": planOf("tree-global", "default", "unchanged", ""),
-		"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
-		"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
 
 	tokens := map[string]map[string]bool{}
@@ -328,7 +328,7 @@ func TestBindingApplier_ScopedTokens(t *testing.T) {
 	t.Setenv("T_APPS", "apps-token")
 
 	cfg := &Config{Regions: []RegionConfig{{Name: "global", ScopedTokens: []ScopedToken{
-		{Name: "apps", TokenEnv: "T_APPS", Stacks: []string{"tree-ns-apps"}},
+		{Name: "apps", TokenEnv: "T_APPS", Stacks: []string{"workbook-ns-apps"}},
 	}}}}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 
@@ -357,7 +357,7 @@ func TestBindingApplier_HealAllowed(t *testing.T) {
 	t.Parallel()
 
 	drift := func(types ...string) []gitops.DriftedRelease {
-		d := gitops.DriftedRelease{Release: "tree-global"}
+		d := gitops.DriftedRelease{Release: "workbook-global"}
 		for _, ty := range types {
 			d.Resources = append(d.Resources, gitops.DriftResource{Type: ty, Name: "x", Reason: "modified"})
 		}

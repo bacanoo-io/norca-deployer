@@ -724,7 +724,7 @@ func buildFetchResult(provider, ref, subpath, commit string, files map[string][]
 	if _, ok := files[rootFile]; !ok {
 		what := "the directory of a stack"
 		if rootFile != stackFile {
-			what = "the root of a tree"
+			what = "the root of a workbook"
 		}
 		return nil, fmt.Errorf("no %s in %q of the repository: the subpath is %s", rootFile, subpath, what)
 	}

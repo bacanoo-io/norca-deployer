@@ -52,7 +52,7 @@ type FetchOptions struct {
 	VerifyKeys []string
 
 	// RootFile is the file the subpath must have at its root: stack.hcl
-	// when empty, tree.hcl for a tree binding.
+	// when empty, workbook.hcl for a tree binding.
 	RootFile string
 }
 

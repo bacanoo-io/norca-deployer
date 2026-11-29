@@ -18,9 +18,9 @@ import (
 func TestExampleTree(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..", "examples", "tree")
+	root := filepath.Join("..", "..", "examples", "workbook")
 
-	cfg, _, err := LoadConfig(filepath.Join(root, "norca-tree.hcl"), filepath.Join(root, "cluster-config"))
+	cfg, _, err := LoadConfig(filepath.Join(root, "norca-workbook.hcl"), filepath.Join(root, "cluster-config"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestExampleTree(t *testing.T) {
 		names = append(names, s.Name)
 	}
 
-	if !slices.Equal(names, []string{"tree-global", "tree-ns-apps", "web-settings"}) {
+	if !slices.Equal(names, []string{"workbook-global", "workbook-ns-apps", "web-settings"}) {
 		t.Fatalf("stacks %v", names)
 	}
 

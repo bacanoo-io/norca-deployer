@@ -112,7 +112,7 @@ type ConvertResult struct {
 }
 
 // ConvertManifest rewrites the manifest of a tree in the other format
-// (design §4): tree.hcl to tree.yaml or back. Only the manifest is
+// (design §4): workbook.hcl to workbook.yaml or back. Only the manifest is
 // rewritten, never a native Norca file. The keys and values are kept; the
 // comments are not. A manifest already in the format is left alone (From
 // equals To).
@@ -173,7 +173,7 @@ func ConvertManifest(root, to string) (*ConvertResult, error) {
 func manifestHCLBytes(m *Manifest) []byte {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body()
-	tb := body.AppendNewBlock("tree", nil).Body()
+	tb := body.AppendNewBlock("workbook", nil).Body()
 	for _, kv := range [][2]string{{"name", m.Tree.Name}, {"version", m.Tree.Version}, {"namespace", m.Tree.Namespace}, {"environment", m.Tree.Environment}} {
 		if kv[1] != "" {
 			tb.SetAttributeValue(kv[0], cty.StringVal(kv[1]))
@@ -219,7 +219,7 @@ func manifestYAMLBytes(m *Manifest) ([]byte, error) {
 		Deployer string `yaml:"deployer,omitempty"`
 	}
 	out := struct {
-		Tree       treeYAML      `yaml:"tree"`
+		Tree       treeYAML      `yaml:"workbook"`
 		Requires   *requiresYAML `yaml:"requires,omitempty"`
 		StackOrder []string      `yaml:"stack_order,omitempty"`
 		Layers     []string      `yaml:"layers,omitempty"`

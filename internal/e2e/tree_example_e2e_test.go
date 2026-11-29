@@ -18,23 +18,23 @@ import (
 )
 
 // TestExamplePlan has the servers plan the example tree
-// (examples/tree/cluster-config) with its startup configuration: every file
+// (examples/workbook/cluster-config) with its startup configuration: every file
 // of every kind must be one the servers take. The agent runs without ACLs,
 // so the ACL policy of the example is the one change they may refuse.
-// NORCA_E2E_TREE=1, NORCA_ADDR.
+// NORCA_E2E_WORKBOOK=1, NORCA_ADDR.
 func TestExamplePlan(t *testing.T) {
-	if os.Getenv("NORCA_E2E_TREE") == "" {
-		t.Skip("NORCA_E2E_TREE is not set")
+	if os.Getenv("NORCA_E2E_WORKBOOK") == "" {
+		t.Skip("NORCA_E2E_WORKBOOK is not set")
 	}
 	n := &norca{t: t, addr: cmp.Or(os.Getenv("NORCA_ADDR"), "http://127.0.0.1:4646")}
 	if code, body := n.do(http.MethodGet, "/v1/agent/self", nil); code != http.StatusOK {
 		t.Fatalf("the agent at %s: %d %s", n.addr, code, body)
 	}
 	bin := buildDeployer(t)
-	example := filepath.Join("..", "..", "examples", "tree")
+	example := filepath.Join("..", "..", "examples", "workbook")
 
-	cmd := exec.Command(bin, "tree", "plan", "--format", "json", "-d", filepath.Join(example, "cluster-config"), //nolint:gosec // the binary the test built
-		"--config", filepath.Join(example, "norca-tree.hcl"), "--server", n.addr)
+	cmd := exec.Command(bin, "workbook", "plan", "--format", "json", "-d", filepath.Join(example, "cluster-config"), //nolint:gosec // the binary the test built
+		"--config", filepath.Join(example, "norca-workbook.hcl"), "--server", n.addr)
 	cmd.Env = append(os.Environ(), "APP_DB_PASSWORD=example")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut

@@ -67,7 +67,7 @@ norca-deployer apply -c cluster-deploy.yaml
 | `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
 | `node-scaling install-script [--arch <arch>]` | Print the POSIX sh script that installs the norca binary, the CNI plugins, `norca-join` and the agent unit on a machine of the node scaling operator (for its image, or run at the first boot) |
 | `gitops run\|daemon\|status\|...` | Rigger stacks applied from Git repositories ([GitOps](doc/gitops.md)) |
-| `tree init\|validate\|plan\|apply\|import\|watch\|...` | The objects of a running platform from a directory tree, applied as Rigger stacks ([Platform tree](doc/tree.md)) |
+| `workbook init\|validate\|plan\|apply\|import\|watch\|...` | The objects of a running platform from a workbook (a directory of files), applied as Rigger stacks ([Platform workbook](doc/workbook.md)) |
 | `version` | Print the version |
 
 `-o json` prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`, never to stdout. Exit codes:
@@ -157,7 +157,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [Bootstrap secrets and ACL policies](doc/secrets-and-policies.md)
 - [Rigger stacks](doc/rigger.md)
 - [GitOps](doc/gitops.md)
-- [Platform tree](doc/tree.md), [the watcher](doc/tree-watch.md) and [the runbook](doc/tree-runbook.md)
+- [Platform workbook](doc/workbook.md), [the watcher](doc/workbook-watch.md) and [the runbook](doc/workbook-runbook.md)
 - [Several datacenters with NATS](doc/multi-datacenter.md)
 - [Multi-region](doc/multi-region.md)
 - [Windows nodes](doc/windows.md)

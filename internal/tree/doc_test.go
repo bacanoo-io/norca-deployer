@@ -57,7 +57,7 @@ func TestDocumentsHaveValidHCL(t *testing.T) {
 
 	files := []string{filepath.Join("..", "..", "design", "platform-management-design.md")}
 
-	docs, err := filepath.Glob(filepath.Join("..", "..", "doc", "tree*.md"))
+	docs, err := filepath.Glob(filepath.Join("..", "..", "doc", "workbook*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

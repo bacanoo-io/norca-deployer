@@ -74,9 +74,11 @@ var namespaceNotSupported = []string{"network-policies", "intentions", "volumes"
 // read yet; a tree that has one is refused rather than half understood.
 var reservedFiles = []string{"_ignore.hcl"}
 
-// namespaceName is the rule of the name of a namespace directory: the
-// release tree-<ns> must be a release name (at most 63 characters).
-var namespaceName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,57}$`)
+// namespaceName is the rule of the name of a namespace directory: its
+// stack workbook-ns-<ns> must be a stack name of Rigger (at most 63
+// characters), so the name has at most 63-len("workbook-ns-") = 51; its
+// release workbook-<ns> is then shorter than the 63 of a release name.
+var namespaceName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,50}$`)
 
 // The limits of the length of a path below the root (design §4, G10).
 const (
@@ -185,7 +187,7 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		return t.addWritten(p, parts, data)
 	}
 
-	return fmt.Errorf("%s: %s/ is not a directory of a tree (global/, namespaces/, stacks/, modules/)", p, parts[0])
+	return fmt.Errorf("%s: %s/ is not a directory of a workbook (global/, namespaces/, stacks/, modules/)", p, parts[0])
 }
 
 // addNamespaced sorts a file of namespaces/<ns>/ into its namespace.
@@ -196,7 +198,7 @@ func (t *Tree) addNamespaced(fsys fs.FS, p string, parts []string, namespaces ma
 
 	name := parts[1]
 	if !namespaceName.MatchString(name) {
-		return fmt.Errorf("%s: namespace %q: lower case letters, digits and -, at most 58, so that its release tree-%s is a release name", p, name, name)
+		return fmt.Errorf("%s: namespace %q: lower case letters, digits and -, at most 51, so that its stack workbook-ns-%s is a stack name", p, name, name)
 	}
 
 	if slices.Contains(namespaceNotSupported, parts[2]) {
@@ -318,7 +320,7 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 		}
 
 		if d.Type()&fs.ModeSymlink != 0 {
-			errs = append(errs, fmt.Errorf("%s: a symbolic link (the tree has none)", p))
+			errs = append(errs, fmt.Errorf("%s: a symbolic link (the workbook has none)", p))
 
 			return nil
 		}

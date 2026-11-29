@@ -25,8 +25,8 @@ func newTreeFmtCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "fmt",
-		Short: "Format the HCL files of the tree",
-		Long: `Format every HCL file of the tree (the manifest, the native Norca files, the
+		Short: "Format the HCL files of the workbook",
+		Long: `Format every HCL file of the workbook (the manifest, the native Norca files, the
 secret manifests, the written stacks and modules) in the canonical layout of
 HCL: indentation, aligned equals signs, spacing. Only whitespace changes; a
 file with a syntax error is named and left alone (exit code 1). Hidden files
@@ -44,13 +44,13 @@ and directories are skipped.
 				return err
 			}
 			if check && len(res.Changed) > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%d files are not formatted: run tree fmt\n", len(res.Changed))
+				fmt.Fprintf(cmd.ErrOrStderr(), "%d files are not formatted: run workbook fmt\n", len(res.Changed))
 				return errChangesPending
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the tree")
+	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the workbook")
 	cmd.Flags().BoolVar(&check, "check", false, "Write nothing; exit with 2 when a file would change")
 	return cmd
 }
@@ -60,8 +60,8 @@ func newTreeConvertCmd() *cobra.Command {
 	var dir, to, toVersion string
 	cmd := &cobra.Command{
 		Use:   "convert",
-		Short: "Rewrite the manifest of the tree in HCL or YAML",
-		Long: `Rewrite the manifest of the tree (tree.hcl or tree.yaml) in the other format
+		Short: "Rewrite the manifest of the workbook in HCL or YAML",
+		Long: `Rewrite the manifest of the workbook (workbook.hcl or workbook.yaml) in the other format
 (design §4). Only the manifest is rewritten, never a native Norca file. The
 keys and values are kept; comments are not, and a warning says so.
 
@@ -96,7 +96,7 @@ keys and values are kept; comments are not, and a warning says so.
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the tree")
+	cmd.Flags().StringVarP(&dir, "dir", "d", "cluster-config", "The root of the workbook")
 	cmd.Flags().StringVar(&to, "to", "", "hcl or yaml")
 	cmd.Flags().StringVar(&toVersion, "to-version", "", "The format version to convert the manifest to")
 	return cmd
@@ -139,15 +139,15 @@ func newTreeRekeyCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rekey",
-		Short: "Encrypt the !enc: values of the tree again with a new key",
-		Long: `Encrypt every !enc: value of the tree's files (HCL, YAML, JSON) again with a
+		Short: "Encrypt the !enc: values of the workbook again with a new key",
+		Long: `Encrypt every !enc: value of the workbook's files (HCL, YAML, JSON) again with a
 new key (design §9): each is decrypted with the old key and encrypted with
 the new one in place; the rest of each file stays as it is, so the result is
 an ordinary commit. All or nothing: a value the old key does not open stops
 the command before any file is written. Then point values.key_file of the
 startup configuration at the new key.
 
-The keys are the tree's own (values.key_file), never the master key of the
+The keys are the workbook's own (values.key_file), never the master key of the
 node plan.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -181,7 +181,7 @@ node plan.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVarP(&dir, "dir", "d", "cluster-config", "The root of the tree")
+	fl.StringVarP(&dir, "dir", "d", "cluster-config", "The root of the workbook")
 	fl.StringVar(&old.file, "old-key-file", "", "The file of the old key")
 	fl.StringVar(&old.env, "old-key-env", "", "The environment variable with the old key")
 	fl.StringVar(&now.file, "new-key-file", "", "The file of the new key")

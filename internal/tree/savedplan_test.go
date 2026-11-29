@@ -60,7 +60,7 @@ func TestSavedPlan(t *testing.T) {
 		{name: "the same", fresh: savedOf(t, update, Guards{}, "v0.9.3", now), at: now.Add(time.Hour)},
 		{name: "too old", fresh: savedOf(t, update, Guards{}, "v0.9.1", now), at: now.Add(25 * time.Hour), want: "more than --max-plan-age"},
 		{name: "another change", fresh: savedOf(t, planWith("upgrade", gitops.ResourceChange{Kind: "job", Name: "api", Action: "delete"}), Guards{}, "v0.9.1", now), at: now,
-			want: "stack tree-ns-apps: delete of job api in apps/tree-apps was not in the plan"},
+			want: "stack workbook-ns-apps: delete of job api in apps/workbook-apps was not in the plan"},
 		{name: "wider flags", fresh: savedOf(t, update, Guards{Prune: true}, "v0.9.1", now), at: now, want: "the plan was made without --prune"},
 		{name: "another program", fresh: savedOf(t, update, Guards{}, "v0.10.0", now), at: now, want: "made by norca-deployer v0.9.1, this is v0.10.0"},
 	}
@@ -100,7 +100,7 @@ func TestRunner_CheckApproved(t *testing.T) {
 	}
 
 	other := testStack()
-	other.Name = "tree-ns-web"
+	other.Name = "workbook-ns-web"
 
 	if err := r.checkApproved(other, update); !errors.Is(err, ErrStale) {
 		t.Fatalf("a stack not in the plan: %v", err)

@@ -158,7 +158,7 @@ func (r *Result) String() string {
 	}
 	what := "stack " + r.Stack
 	if r.Stacks != nil {
-		what = fmt.Sprintf("tree %s (%d stacks)", r.Stack, len(r.Stacks))
+		what = fmt.Sprintf("workbook %s (%d stacks)", r.Stack, len(r.Stacks))
 	}
 	switch r.Outcome {
 	case OutcomeInSync:
@@ -484,14 +484,14 @@ type Runner struct {
 
 // TreeApplier applies a fetched tree: a tree binding's run after the fetch
 // and the verification (platform-management-design.md §11). The tree is
-// built into stacks by norca-deployer tree, which this package does not
+// built into stacks by norca-deployer workbook, which this package does not
 // know.
 type TreeApplier interface {
 	ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event)) (*Result, error)
 }
 
 // treeManifest is the file at the root of a tree.
-const treeManifest = "tree.hcl"
+const treeManifest = "workbook.hcl"
 
 // ErrApplyNeedsVerify refuses a run that would have the servers apply a
 // stack nobody signed.
@@ -514,9 +514,9 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	what := "the stack"
 	if b.IsTree() {
 		if r.Tree == nil {
-			return nil, fmt.Errorf("gitops binding %s: a tree binding needs the tree commands of this program", b.Name)
+			return nil, fmt.Errorf("gitops binding %s: a workbook binding needs the workbook commands of this program", b.Name)
 		}
-		what, opts.RootFile = "the tree", treeManifest
+		what, opts.RootFile = "the workbook", treeManifest
 	}
 
 	source := fmt.Sprintf("%s (%s)", SanitizeURL(opts.URL), resolveRef(opts))

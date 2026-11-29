@@ -48,7 +48,7 @@ func (f *clusterFlags) client() (*gitops.HTTPClient, error) {
 }
 
 // clientOver is the client of the cluster over the placement of a startup
-// configuration (--tree-config), when it has a connection layer.
+// configuration (--workbook-config), when it has a connection layer.
 func (f *clusterFlags) clientOver(cfg *tree.Config) (*gitops.HTTPClient, error) {
 	server := f.server
 	if server == "" {
@@ -136,7 +136,7 @@ type runFlags struct {
 }
 
 // treeApplier is the applier of the tree bindings, with the startup
-// configuration of the tree commands that --tree-config names (its values
+// configuration of the tree commands that --workbook-config names (its values
 // block and limits).
 func treeApplier(path string) (*tree.BindingApplier, error) {
 	a := &tree.BindingApplier{Deployer: buildVersion()}
@@ -151,8 +151,8 @@ func treeApplier(path string) (*tree.BindingApplier, error) {
 	return a, nil
 }
 
-// treeConfigUsage is the help of --tree-config.
-const treeConfigUsage = "Startup configuration of the tree commands for tree bindings: its values block (the tree's key, directory, variables) and limits"
+// treeConfigUsage is the help of --workbook-config.
+const treeConfigUsage = "Startup configuration of the workbook commands for workbook bindings: its values block (the workbook's key, directory, variables) and limits"
 
 // flagsBinding names the binding that is made of the flags, in the output
 // and the errors.
@@ -619,7 +619,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.StringArrayVar(&run.verifyKeys, "verify-key-file", nil, "Armored PGP public key file: require a commit or tag signed with it (can be repeated)")
 	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (with --mode plan-only)")
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
-	f.StringVar(&run.treeConfig, "tree-config", "", treeConfigUsage)
+	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
 	f.BoolVar(&run.adopt, "adopt", false, "Take over the releases another stack or manager owns (this run only; a binding never does)")
 
 	// 2. norca-deployer gitops daemon
@@ -638,7 +638,7 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd.Flags().StringVar(&daemon.tlsKey, "tls-key", "", "TLS key file of the daemon")
 	daemonCmd.MarkFlagsRequiredTogether("tls-cert", "tls-key")
 	daemonCmd.Flags().BoolVar(&daemon.noPoll, "no-poll", false, "Do not poll the Git hosts: run on webhooks only")
-	daemonCmd.Flags().StringVar(&daemon.treeConfig, "tree-config", "", treeConfigUsage)
+	daemonCmd.Flags().StringVar(&daemon.treeConfig, "workbook-config", "", treeConfigUsage)
 
 	// 3. norca-deployer gitops status
 	var (
@@ -892,7 +892,7 @@ func newGitOpsCancelCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cancel <binding>",
 		Short: "Cancel the running operation of a binding",
-		Long: `Cancel the running operation of the stack of a binding (of each stack of a tree
+		Long: `Cancel the running operation of the stack of a binding (of each stack of a workbook
 binding), as the binding status names the stacks. The servers stop it before its
 next release; what it applied stays, and the binding runs again on its next commit
 or gitops sync.`,
@@ -954,7 +954,7 @@ func newGitOpsDestroyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "destroy <binding>",
 		Short: "Uninstall every release of a binding's stacks and pause the binding",
-		Long: `Uninstall every release the stack of a binding owns (each stack of a tree binding,
+		Long: `Uninstall every release the stack of a binding owns (each stack of a workbook binding,
 in reverse order) through the servers' stack destroy, then pause the binding, so
 that the next push or poll does not install it again; gitops resume lets it run.
 Never started by a push, a poll or a drift. Without --yes it lists the releases
@@ -1019,7 +1019,7 @@ func newGitOpsRollbackCmd() *cobra.Command {
 later commit failed, else the one applied before the last. It is verified as a run
 is, and the binding is paused until a new commit arrives, so that the next poll does
 not apply the head again; gitops resume ends the pause at once. A rollback of one
-release is rigger release rollback, or tree rollback for a tree.`,
+release is rigger release rollback, or workbook rollback for a workbook.`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			b, err := resolvedBinding(args[0])
@@ -1076,7 +1076,7 @@ release is rigger release rollback, or tree rollback for a tree.`,
 	}
 	cluster.register(cmd)
 	cmd.Flags().StringVar(&commit, "commit", "", "The commit to apply (default: the last good one)")
-	cmd.Flags().StringVar(&treeConfig, "tree-config", "", treeConfigUsage)
+	cmd.Flags().StringVar(&treeConfig, "workbook-config", "", treeConfigUsage)
 	return cmd
 }
 

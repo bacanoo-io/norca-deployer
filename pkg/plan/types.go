@@ -24,9 +24,9 @@ type DeploymentPlan struct {
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.
 	Bus *BusConfig `yaml:"bus,omitempty" json:"bus,omitempty"`
-	// Tree is a tree of norca-deployer tree that apply applies after the
+	// Tree is a tree of norca-deployer workbook that apply applies after the
 	// rigger section (platform-management-design.md §3).
-	Tree *TreeStage `yaml:"tree,omitempty" json:"tree,omitempty"`
+	Tree *TreeStage `yaml:"workbook,omitempty" json:"workbook,omitempty"`
 	// Rigger is a stack of Rigger, the package manager of Norca, and the
 	// GitOps bindings (rigger.gitops).
 	Rigger *RiggerConfig `yaml:"rigger,omitempty" json:"rigger,omitempty"`
@@ -723,13 +723,13 @@ type GitOpsBinding struct {
 	Policy *GitOpsPolicy `yaml:"policy,omitempty" json:"policy,omitempty"`
 
 	// Tree makes the binding a tree binding: its subpath is the root of a
-	// tree of norca-deployer tree (tree.hcl), and a run applies every stack
+	// tree of norca-deployer workbook (workbook.hcl), and a run applies every stack
 	// of the tree in order (platform-management-design.md §11).
-	Tree *GitOpsTree `yaml:"tree,omitempty" json:"tree,omitempty"`
+	Tree *GitOpsTree `yaml:"workbook,omitempty" json:"workbook,omitempty"`
 }
 
 // GitOpsTree is the tree block of a binding. It has no keys: what the tree
-// means is in its tree.hcl, what the run may do in the policy.
+// means is in its workbook.hcl, what the run may do in the policy.
 type GitOpsTree struct{}
 
 // IsTree reports whether the binding applies a whole tree.
@@ -1313,7 +1313,7 @@ func (m *NodeMachineConfig) MachineArch() string {
 // TreeStage is the tree line of a plan: apply applies the tree as its last
 // stage, with the management token of the plan.
 type TreeStage struct {
-	// Path is the root of the tree (its tree.hcl), relative to the plan.
+	// Path is the root of the tree (its workbook.hcl), relative to the plan.
 	Path string `yaml:"path" json:"path"`
 	// Config is a startup configuration of the tree commands, relative to
 	// the plan: its values block and limits.

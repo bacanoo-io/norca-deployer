@@ -6,7 +6,7 @@
 // End-to-end test of tree watch against a running agent without ACLs:
 //
 //	norca agent -dev &
-//	NORCA_E2E_TREE=1 NORCA_ADDR=http://127.0.0.1:4646 go test -tags e2e -run TestTreeWatch ./internal/e2e/
+//	NORCA_E2E_WORKBOOK=1 NORCA_ADDR=http://127.0.0.1:4646 go test -tags e2e -run TestTreeWatch ./internal/e2e/
 //
 // internal/e2e/tree-watch.sh runs it in a container with an agent built from
 // a Norca checkout. The test builds norca-deployer, keeps the tree in a Git
@@ -164,8 +164,8 @@ func (r *treeRepo) commit(message string, files map[string]string) string {
 // and the extra files.
 func tree(level string, extra map[string]string) map[string]string {
 	files := map[string]string{
-		"tree.hcl":                               "tree {\n  name    = \"tw\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
-		"global/namespaces/tw.namespace.hcl":     "namespace \"tw\" {\n  description = \"tree watch e2e\"\n}\n",
+		"workbook.hcl":                           "workbook {\n  name    = \"tw\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"global/namespaces/tw.namespace.hcl":     "namespace \"tw\" {\n  description = \"workbook watch e2e\"\n}\n",
 		"namespaces/tw/variables/config.var.hcl": "variable \"config\" {\n  path = \"tw/config\"\n\n  items {\n    level = \"" + level + "\"\n  }\n}\n",
 	}
 	for k, v := range extra {
@@ -279,8 +279,8 @@ func (w *watcher) output() string {
 func startWatcher(t *testing.T, bin, config, addr string, args ...string) *watcher {
 	t.Helper()
 	w := &watcher{t: t, addr: "http://" + addr}
-	w.cmd = exec.Command(bin, append([]string{"tree", "watch", "--config", config}, args...)...) //nolint:gosec // the binary the test built
-	w.cmd.Env = append(os.Environ(), "NORCA_TREE_API_TOKEN="+twToken)
+	w.cmd = exec.Command(bin, append([]string{"workbook", "watch", "--config", config}, args...)...) //nolint:gosec // the binary the test built
+	w.cmd.Env = append(os.Environ(), "NORCA_WORKBOOK_API_TOKEN="+twToken)
 	w.cmd.Stdout, w.cmd.Stderr = w, w
 	if err := w.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -325,7 +325,7 @@ func (w *watcher) stop() {
 
 // dumpLog logs the watcher's log of its runs.
 func (w *watcher) dumpLog() {
-	req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/tree/logs?tail=300", nil)
+	req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/workbook/logs?tail=300", nil)
 	req.Header.Set("Authorization", "Bearer "+twToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -372,7 +372,7 @@ func (w *watcher) api(method, path string, out any) int {
 	return resp.StatusCode
 }
 
-// watchStatus is the part of GET /v1/tree/status the test reads.
+// watchStatus is the part of GET /v1/workbook/status the test reads.
 type watchStatus struct {
 	State  string `json:"state"`
 	Status struct {
@@ -398,7 +398,7 @@ type watchStatus struct {
 func (w *watcher) status() watchStatus {
 	w.t.Helper()
 	var st watchStatus
-	if code := w.api(http.MethodGet, "/v1/tree/status", &st); code != http.StatusOK {
+	if code := w.api(http.MethodGet, "/v1/workbook/status", &st); code != http.StatusOK {
 		w.t.Fatalf("status %d", code)
 	}
 	return st
@@ -415,7 +415,7 @@ type runEntry struct {
 func (w *watcher) runs() []runEntry {
 	w.t.Helper()
 	var runs []runEntry
-	w.api(http.MethodGet, "/v1/tree/runs?tail=100", &runs)
+	w.api(http.MethodGet, "/v1/workbook/runs?tail=100", &runs)
 	return runs
 }
 
@@ -452,7 +452,7 @@ func (w *watcher) push(commit string) {
 	payload := []byte(`{"ref":"refs/heads/main","after":"` + commit + `"}`)
 	mac := hmac.New(sha256.New, []byte(twSecret))
 	mac.Write(payload)
-	req, _ := http.NewRequestWithContext(w.t.Context(), http.MethodPost, w.addr+"/v1/tree/webhook", bytes.NewReader(payload))
+	req, _ := http.NewRequestWithContext(w.t.Context(), http.MethodPost, w.addr+"/v1/workbook/webhook", bytes.NewReader(payload))
 	req.Header.Set("X-Forgejo-Event", "push")
 	req.Header.Set("X-Forgejo-Signature", hex.EncodeToString(mac.Sum(nil)))
 	resp, err := http.DefaultClient.Do(req)
@@ -504,8 +504,8 @@ func freeAddr(t *testing.T) string {
 }
 
 func TestTreeWatch(t *testing.T) {
-	if os.Getenv("NORCA_E2E_TREE") == "" {
-		t.Skip("NORCA_E2E_TREE is not set")
+	if os.Getenv("NORCA_E2E_WORKBOOK") == "" {
+		t.Skip("NORCA_E2E_WORKBOOK is not set")
 	}
 	n := &norca{t: t, addr: cmp.Or(os.Getenv("NORCA_ADDR"), "http://127.0.0.1:4646")}
 	if code, body := n.do(http.MethodGet, "/v1/agent/self", nil); code != http.StatusOK {
@@ -569,14 +569,14 @@ watch {
 		}
 		return path
 	}
-	config := writeConfig("norca-tree.hcl", "")
+	config := writeConfig("norca-workbook.hcl", "")
 
 	c1 := repo.commit("the namespace and the Variable", tree("one", nil))
 
 	// A. Plan only: the commit is planned, nothing is written.
 	t.Run("plan-only", func(t *testing.T) {
 		w := startWatcher(t, bin, config, listen, "--mode", "plan-only", "--no-poll")
-		req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/tree/status", nil)
+		req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/workbook/status", nil)
 		if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status without the token: %v %v", resp, err)
 		}
@@ -598,7 +598,7 @@ watch {
 	var applied time.Time
 	t.Run("apply", func(t *testing.T) {
 		w := startWatcher(t, bin, config, listen, "--no-poll")
-		if code := w.api(http.MethodPost, "/v1/tree/sync", nil); code != http.StatusAccepted {
+		if code := w.api(http.MethodPost, "/v1/workbook/sync", nil); code != http.StatusAccepted {
 			t.Fatalf("sync %d", code)
 		}
 		if run := w.waitRuns(1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "applied") {
@@ -641,7 +641,7 @@ watch {
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().Status.LastAppliedCommit == c2 })
 
 		// The graph of the tree of the last run.
-		req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/tree/graph?format=mermaid", nil)
+		req, _ := http.NewRequest(http.MethodGet, w.addr+"/v1/workbook/graph?format=mermaid", nil)
 		req.Header.Set("Authorization", "Bearer "+twToken)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -649,8 +649,8 @@ watch {
 		}
 		graph, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Norca-Tree-Commit") != c2 || !strings.Contains(string(graph), "tree-ns-tw") {
-			t.Fatalf("graph: %d %q %s", resp.StatusCode, resp.Header.Get("X-Norca-Tree-Commit"), graph)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Norca-Workbook-Commit") != c2 || !strings.Contains(string(graph), "workbook-ns-tw") {
+			t.Fatalf("graph: %d %q %s", resp.StatusCode, resp.Header.Get("X-Norca-Workbook-Commit"), graph)
 		}
 	})
 
@@ -664,7 +664,7 @@ watch {
 		}
 		held := false
 		for _, s := range w.status().Status.Stacks {
-			if s.Stack == "tree-ns-tw" && s.Outcome == "held" && strings.Contains(s.Reason, "own job tw/watcher") {
+			if s.Stack == "workbook-ns-tw" && s.Outcome == "held" && strings.Contains(s.Reason, "own job tw/watcher") {
 				held = true
 			}
 		}
@@ -681,7 +681,7 @@ watch {
 
 	// F. A paused watcher skips a push; resumed, a sync applies it.
 	t.Run("pause", func(t *testing.T) {
-		if code := w.api(http.MethodPost, "/v1/tree/pause?reason=e2e", nil); code != http.StatusOK {
+		if code := w.api(http.MethodPost, "/v1/workbook/pause?reason=e2e", nil); code != http.StatusOK {
 			t.Fatalf("pause %d", code)
 		}
 		c4 := repo.commit("level four, no job", tree("four", nil))
@@ -695,10 +695,10 @@ watch {
 		if got := n.level(); got != "two" {
 			t.Fatalf("level %q while paused", got)
 		}
-		if code := w.api(http.MethodPost, "/v1/tree/resume", nil); code != http.StatusOK {
+		if code := w.api(http.MethodPost, "/v1/workbook/resume", nil); code != http.StatusOK {
 			t.Fatalf("resume %d", code)
 		}
-		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		w.api(http.MethodPost, "/v1/workbook/sync", nil)
 		waitFor(t, 90*time.Second, "level four", func() bool { return n.level() == "four" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().Status.LastAppliedCommit == c4 })
 	})
@@ -716,7 +716,7 @@ watch {
 		if st.Status.LastFailedCommit != c5 || st.Status.Retryable || st.Status.Phase != "Failed" || st.State != "idle" {
 			t.Fatalf("status %+v", st)
 		}
-		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		w.api(http.MethodPost, "/v1/workbook/sync", nil)
 		if run := w.waitRun(c5, 2); run.Phase != "FAILED" {
 			t.Fatalf("run %+v", run)
 		}
@@ -760,7 +760,7 @@ watch {
 		if st := w.status(); st.State != "frozen" || st.Status.Frozen != "incident 42: failover" {
 			t.Fatalf("status %+v", st)
 		}
-		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		w.api(http.MethodPost, "/v1/workbook/sync", nil)
 		if run := w.waitRun(c7, 2); !strings.Contains(run.Details, "planned") {
 			t.Fatalf("a sync of a frozen commit: %+v", run)
 		}
@@ -787,7 +787,7 @@ watch {
 		if st := w.status(); st.State != "waiting" || n.level() != "eight" {
 			t.Fatalf("status %+v, level %q", st, n.level())
 		}
-		w.api(http.MethodPost, "/v1/tree/sync", nil)
+		w.api(http.MethodPost, "/v1/workbook/sync", nil)
 		waitFor(t, 90*time.Second, "level nine", func() bool { return n.level() == "nine" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().State == "idle" })
 
@@ -802,7 +802,7 @@ watch {
 		}
 		waitFor(t, 10*time.Second, "the reload", func() bool {
 			var logs []runEntry
-			w.api(http.MethodGet, "/v1/tree/logs?tail=50", &logs)
+			w.api(http.MethodGet, "/v1/workbook/logs?tail=50", &logs)
 			for _, e := range logs {
 				if e.Phase == "RELOAD" {
 					return true

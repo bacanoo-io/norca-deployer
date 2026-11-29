@@ -1,7 +1,7 @@
 # A Rigger stack written by hand. Its name is its directory's; its namespace
 # and region are those of the rigger block (a stack without a region is of
 # global). The module ./modules/settings is not in this directory: the
-# deployer copies it from the tree's modules/.
+# deployer copies it from the workbook's modules/.
 rigger {
   name      = "web-settings"
   namespace = "web"

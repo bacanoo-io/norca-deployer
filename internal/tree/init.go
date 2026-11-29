@@ -13,7 +13,7 @@ import (
 
 // gitattributes keeps Git from converting the line endings of the files
 // whose bytes are values (design §4, file-system hazards).
-const gitattributes = `# Written by norca-deployer tree init: these files are compared byte for byte.
+const gitattributes = `# Written by norca-deployer workbook init: these files are compared byte for byte.
 kv/** -text
 **/secrets/** -text
 **/*.pem -text
@@ -21,14 +21,14 @@ kv/** -text
 `
 
 // gitignore keeps the startup configuration and keys out of Git.
-const gitignore = `# Written by norca-deployer tree init: credentials never go into the tree.
-norca-tree.hcl
+const gitignore = `# Written by norca-deployer workbook init: credentials never go into the workbook.
+norca-workbook.hcl
 *.key
 `
 
 // ConfigTemplate is the commented startup configuration tree init writes
 // (design §5.2).
-const ConfigTemplate = `# Startup configuration of norca-deployer tree: how this process reaches the
+const ConfigTemplate = `# Startup configuration of norca-deployer workbook: how this process reaches the
 # cluster and what it may do. It holds credentials: keep it out of Git, mode 0600.
 
 region "global" {
@@ -46,16 +46,16 @@ region "global" {
   # is a read token for the plans.
   # scoped_token "apps" {
   #   token_env = "NORCA_TOKEN_APPS"
-  #   stacks    = ["tree-ns-apps"]
+  #   stacks    = ["workbook-ns-apps"]
   # }
 }
 
 # Registries the servers sync before the plans.
 # sync_registries = ["global"]
 
-# What the value forms of the tree may read.
+# What the value forms of the workbook may read.
 # values {
-#   key_file = "tree.key"   # the tree's own key for !enc: values, never the node plan's
+#   key_file = "workbook.key"   # the workbook's own key for !enc: values, never the node plan's
 #   dir      = "values"     # where @path values are read from
 #   env      = ["APP_*"]    # the variables !env: may read
 # }
@@ -70,20 +70,20 @@ region "global" {
 // readme is the README.md of a new tree.
 const readme = `# %s
 
-A tree of norca-deployer: the objects of a Norca platform, applied as Rigger
-stacks with ` + "`norca-deployer tree plan`" + ` and ` + "`tree apply`" + `.
+A workbook of norca-deployer: the objects of a Norca platform, applied as Rigger
+stacks with ` + "`norca-deployer workbook plan`" + ` and ` + "`workbook apply`" + `.
 
 - global/: cluster-wide objects (namespaces, quotas, ACL policies, admission
-  policies, object kinds), the stack tree-global
+  policies, object kinds), the stack workbook-global
 - namespaces/<ns>/: the objects of a namespace (jobs, Variables, external
-  services, objects, secrets), the stack tree-ns-<ns>
+  services, objects, secrets), the stack workbook-ns-<ns>
 - stacks/<name>/: Rigger stacks written by hand
 - modules/<name>/: local Rigger modules the written stacks share
 `
 
-// Init writes the skeleton of a new tree into dir: tree.hcl, README.md,
+// Init writes the skeleton of a new tree into dir: workbook.hcl, README.md,
 // .gitattributes and .gitignore. It refuses a directory that has a
-// tree.hcl already, and never overwrites a file.
+// workbook.hcl already, and never overwrites a file.
 func Init(dir, name string) ([]string, error) {
 	for _, m := range []string{manifestHCL, manifestYAML, manifestYML} {
 		if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
@@ -96,7 +96,7 @@ func Init(dir, name string) ([]string, error) {
 	}
 
 	files := []struct{ name, data string }{
-		{manifestHCL, fmt.Sprintf("tree {\n  name    = %q\n  version = %q\n}\n", name, FormatVersion)},
+		{manifestHCL, fmt.Sprintf("workbook {\n  name    = %q\n  version = %q\n}\n", name, FormatVersion)},
 		{"README.md", fmt.Sprintf(readme, name)},
 		{".gitattributes", gitattributes},
 		{".gitignore", gitignore},

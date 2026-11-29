@@ -14,23 +14,23 @@ import (
 
 // FormatVersion is the format of a tree this program reads
 // (design §5.1, review item G9).
-const FormatVersion = "norca.io/tree/v1alpha1"
+const FormatVersion = "norca.io/workbook/v1alpha1"
 
 // The names of the manifest of a tree; one of them, never both.
 const (
-	manifestHCL  = "tree.hcl"
-	manifestYAML = "tree.yaml"
-	manifestYML  = "tree.yml"
+	manifestHCL  = "workbook.hcl"
+	manifestYAML = "workbook.yaml"
+	manifestYML  = "workbook.yml"
 )
 
-// defaultNamespace is the namespace of the stack tree-global, the only one
+// defaultNamespace is the namespace of the stack workbook-global, the only one
 // allowed until a tree needs another (design §13a, G19).
 const defaultNamespace = "default"
 
-// Manifest is the manifest of a tree, tree.hcl (design §5.1): what the
+// Manifest is the manifest of a tree, workbook.hcl (design §5.1): what the
 // files mean. It holds nothing about the cluster or the credentials.
 type Manifest struct {
-	Tree       TreeBlock     `yaml:"tree"`
+	Tree       TreeBlock     `yaml:"workbook"`
 	Requires   *RequireBlock `yaml:"requires"`
 	StackOrder []string      `yaml:"stack_order"`
 	Layers     []string      `yaml:"layers"`
@@ -42,7 +42,7 @@ type TreeBlock struct {
 	Name string `yaml:"name"`
 	// Version is the format of the tree (FormatVersion).
 	Version string `yaml:"version"`
-	// Namespace is the namespace of the stack tree-global.
+	// Namespace is the namespace of the stack workbook-global.
 	Namespace string `yaml:"namespace"`
 	// Environment names the environment, for information only.
 	Environment string `yaml:"environment"`
@@ -83,7 +83,7 @@ func LoadManifest(fsys fs.FS) (*Manifest, error) {
 	return m, nil
 }
 
-// manifestFile finds the manifest: tree.hcl, or tree.yaml (tree.yml).
+// manifestFile finds the manifest: workbook.hcl, or workbook.yaml (workbook.yml).
 func manifestFile(fsys fs.FS) (string, config.Format, error) {
 	var found []string
 
@@ -97,7 +97,7 @@ func manifestFile(fsys fs.FS) (string, config.Format, error) {
 
 	switch len(found) {
 	case 0:
-		return "", "", fmt.Errorf("no %s at the root of the tree", manifestHCL)
+		return "", "", fmt.Errorf("no %s at the root of the workbook", manifestHCL)
 	case 1:
 		if found[0] == manifestHCL {
 			return found[0], config.FormatHCL, nil
@@ -106,7 +106,7 @@ func manifestFile(fsys fs.FS) (string, config.Format, error) {
 		return found[0], config.FormatYAML, nil
 	}
 
-	return "", "", fmt.Errorf("%s and %s are both there: a tree has one manifest", found[0], found[1])
+	return "", "", fmt.Errorf("%s and %s are both there: a workbook has one manifest", found[0], found[1])
 }
 
 // check checks the manifest and fills in its defaults.
@@ -116,13 +116,13 @@ func (m *Manifest) check() error {
 	switch m.Tree.Version {
 	case FormatVersion:
 	case "":
-		errs = append(errs, fmt.Errorf("tree.version is missing: add version = %q", FormatVersion))
+		errs = append(errs, fmt.Errorf("workbook.version is missing: add version = %q", FormatVersion))
 	default:
-		errs = append(errs, fmt.Errorf("tree format %s is not supported by this program (it supports %s)", m.Tree.Version, FormatVersion))
+		errs = append(errs, fmt.Errorf("workbook format %s is not supported by this program (it supports %s)", m.Tree.Version, FormatVersion))
 	}
 
 	if !treeName.MatchString(m.Tree.Name) {
-		errs = append(errs, fmt.Errorf("tree.name %q: lower case letters, digits and -, at most 63", m.Tree.Name))
+		errs = append(errs, fmt.Errorf("workbook.name %q: lower case letters, digits and -, at most 63", m.Tree.Name))
 	}
 
 	switch m.Tree.Namespace {
@@ -130,7 +130,7 @@ func (m *Manifest) check() error {
 		m.Tree.Namespace = defaultNamespace
 	case defaultNamespace:
 	default:
-		errs = append(errs, fmt.Errorf("tree.namespace %q: only %q for now", m.Tree.Namespace, defaultNamespace))
+		errs = append(errs, fmt.Errorf("workbook.namespace %q: only %q for now", m.Tree.Namespace, defaultNamespace))
 	}
 
 	if len(m.Layers) > 0 {

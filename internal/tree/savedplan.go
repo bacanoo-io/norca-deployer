@@ -20,7 +20,7 @@ import (
 )
 
 // SavedPlanSchema names the shape of a saved plan.
-const SavedPlanSchema = "norca.io/tree/savedplan/v1"
+const SavedPlanSchema = "norca.io/workbook/savedplan/v1"
 
 // DefaultMaxPlanAge is how old a saved plan may be when it is applied.
 const DefaultMaxPlanAge = 24 * time.Hour
@@ -31,9 +31,9 @@ const DefaultMaxPlanAge = 24 * time.Hour
 // names; an apply builds and plans everything again and compares.
 type SavedPlan struct {
 	Schema      string    `json:"schema"`
-	Tree        string    `json:"tree"`
+	Tree        string    `json:"workbook"`
 	Region      string    `json:"region"`
-	TreeHash    string    `json:"tree_hash"`
+	TreeHash    string    `json:"workbook_hash"`
 	Deployer    string    `json:"deployer"`
 	Norca       []string  `json:"norca,omitempty"`
 	Created     time.Time `json:"created"`
@@ -210,7 +210,7 @@ func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) er
 	}
 
 	if saved.Tree != fresh.Tree || saved.Region != fresh.Region {
-		diffs = append(diffs, fmt.Sprintf("the plan is of the tree %s in %s, this run of %s in %s", saved.Tree, saved.Region, fresh.Tree, fresh.Region))
+		diffs = append(diffs, fmt.Sprintf("the plan is of the workbook %s in %s, this run of %s in %s", saved.Tree, saved.Region, fresh.Tree, fresh.Region))
 	}
 
 	if minor(saved.Deployer) != minor(fresh.Deployer) {
@@ -231,7 +231,7 @@ func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) er
 	}
 
 	if saved.TreeHash != fresh.TreeHash {
-		diffs = append(diffs, "the tree changed since the plan")
+		diffs = append(diffs, "the workbook changed since the plan")
 	}
 
 	diffs = append(diffs, stackDiffs(saved.Stacks, fresh.Stacks)...)

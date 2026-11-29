@@ -30,7 +30,7 @@ type WatchConfig struct {
 	// Listen is the address of the API (default :9096; --listen wins).
 	Listen string `yaml:"listen"`
 	// APITokenEnv names the environment variable with the token of the API
-	// (default NORCA_TREE_API_TOKEN); without a token the API answers on
+	// (default NORCA_WORKBOOK_API_TOKEN); without a token the API answers on
 	// the loopback interface only.
 	APITokenEnv string `yaml:"api_token_env"`
 	TLSCert     string `yaml:"tls_cert"`
@@ -67,7 +67,7 @@ func (w *WatchConfig) check() []error {
 
 	switch len(w.Bindings) {
 	case 0:
-		errs = append(errs, errors.New(`watch: a binding block names the tree to watch: binding "platform" { ... }`))
+		errs = append(errs, errors.New(`watch: a binding block names the workbook to watch: binding "platform" { ... }`))
 	case 1:
 		b := w.Bindings[0]
 		if b.Name == "" {
@@ -75,11 +75,11 @@ func (w *WatchConfig) check() []error {
 		}
 
 		if b.Namespace != "" {
-			errs = append(errs, fmt.Errorf("watch: binding %s: a tree binding has no namespace: each stack has its own", b.Name))
+			errs = append(errs, fmt.Errorf("watch: binding %s: a workbook binding has no namespace: each stack has its own", b.Name))
 		}
 
 		if b.IsSource() {
-			errs = append(errs, fmt.Errorf("watch: binding %s: a tree is watched in a repository, not as a published stack (source)", b.Name))
+			errs = append(errs, fmt.Errorf("watch: binding %s: a workbook is watched in a repository, not as a published stack (source)", b.Name))
 		} else if b.Namespace == "" && b.Name != "" {
 			tb := w.Binding()
 			if err := config.ValidateGitOpsBinding(&tb); err != nil {
@@ -87,7 +87,7 @@ func (w *WatchConfig) check() []error {
 			}
 		}
 	default:
-		errs = append(errs, fmt.Errorf("watch: one binding block, not %d: tree watch runs one tree (gitops daemon runs several bindings)", len(w.Bindings)))
+		errs = append(errs, fmt.Errorf("watch: one binding block, not %d: workbook watch runs one workbook (gitops daemon runs several bindings)", len(w.Bindings)))
 	}
 
 	if w.Debounce != "" {

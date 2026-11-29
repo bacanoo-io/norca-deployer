@@ -643,7 +643,7 @@ func TestDaemon_NoTokenRefusesWebPages(t *testing.T) {
 	} {
 		called := false
 		h := d.protected(func(http.ResponseWriter, *http.Request) { called = true })
-		req := httptest.NewRequest(http.MethodPost, "/v1/tree/pause?reason=x", nil)
+		req := httptest.NewRequest(http.MethodPost, "/v1/workbook/pause?reason=x", nil)
 		req.RemoteAddr, req.Host = "127.0.0.1:5555", tc.host
 		if tc.header[0] != "" {
 			req.Header.Set(tc.header[0], tc.header[1])
@@ -742,7 +742,7 @@ func TestWebhookEventType(t *testing.T) {
 // refused, not taken as a file of the tree.
 func TestExtract_InvalidNames(t *testing.T) {
 	for _, name := range []string{"repo-main/x/../..", "repo-main/.."} {
-		archive := tarball(t, "", map[string]string{"repo-main/tree.hcl": "tree {}", name: "x"})
+		archive := tarball(t, "", map[string]string{"repo-main/workbook.hcl": "workbook {}", name: "x"})
 		if _, _, err := extractTarGzStream(bytes.NewReader(archive), ""); err == nil || !strings.Contains(err.Error(), "no file below the directory") {
 			t.Errorf("%q: %v", name, err)
 		}

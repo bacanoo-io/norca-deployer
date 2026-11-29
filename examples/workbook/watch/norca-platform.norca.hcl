@@ -1,6 +1,6 @@
-# tree watch as a Norca job: the platform watches itself from inside. One
+# workbook watch as a Norca job: the platform watches itself from inside. One
 # instance; two would both apply. Its token is its workload identity
-# (NORCA_TOKEN), with the policy of tree-watch.acl.hcl bound to it. The
+# (NORCA_TOKEN), with the policy of workbook-watch.acl.hcl bound to it. The
 # startup configuration and every file it names (the CA of the cluster, the
 # Git token, the public key of the signers, the webhook secret, the address
 # of the chat webhook) come from the Variable nomad/jobs/norca-platform,
@@ -38,7 +38,7 @@ job "norca-platform" {
       config {
         image = "registry.example.com/norca-deployer:0.9"
         ports = ["http"]
-        args  = ["tree", "watch", "--config", "/secrets/norca-tree.hcl"]
+        args  = ["workbook", "watch", "--config", "/secrets/norca-workbook.hcl"]
       }
 
       identity {
@@ -46,7 +46,7 @@ job "norca-platform" {
       }
 
       template {
-        destination = "secrets/norca-tree.hcl"
+        destination = "secrets/norca-workbook.hcl"
         data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .config }}{{ end }}"
       }
 
@@ -78,7 +78,7 @@ job "norca-platform" {
       template {
         destination = "secrets/env"
         env         = true
-        data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}NORCA_TREE_API_TOKEN={{ .api_token }}{{ end }}"
+        data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}NORCA_WORKBOOK_API_TOKEN={{ .api_token }}{{ end }}"
       }
 
       resources {

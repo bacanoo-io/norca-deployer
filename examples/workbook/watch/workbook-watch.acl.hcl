@@ -2,11 +2,11 @@
 # job_acl), for a binding whose auto_apply names jobs, Variables, external
 # services and objects in the namespaces apps and web. It may write the
 # releases there and what they hold; it may not write namespaces, quotas or
-# ACL policies, so tree-global stays a manual tree apply. A plan-only
+# ACL policies, so workbook-global stays a manual workbook apply. A plan-only
 # watcher needs only the read capabilities.
-policy "tree-watch" {
-  name        = "tree-watch"
-  description = "tree watch: the releases of the namespaces apps and web"
+policy "workbook-watch" {
+  name        = "workbook-watch"
+  description = "workbook watch: the releases of the namespaces apps and web"
 
   rules {
     namespace "apps" {
@@ -38,7 +38,7 @@ policy "tree-watch" {
     }
 
     # The binding status of the watcher: the Variable gitops/platform/status
-    # of the namespace default (a tree binding has no namespace of its own).
+    # of the namespace default (a workbook binding has no namespace of its own).
     namespace "default" {
       variables {
         path "gitops/*" {

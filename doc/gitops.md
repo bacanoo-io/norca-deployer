@@ -90,7 +90,7 @@ binding "data" {
 - **New versions.** The poll resolves the constraint and runs a version the binding has not applied. The servers
   sync no registry by themselves: with the registry in `sync_registries` the poll syncs it first (the token then
   needs to sync registries); without, a new version is seen after someone syncs it (`rigger registry sync`).
-- A published stack has no webhook, no `verify` block, no `values_files` and no `tree`; `values` give its
+- A published stack has no webhook, no `verify` block, no `values_files` and no `workbook`; `values` give its
   variables. `gitops rollback` takes a version for `--commit`, and by default the version applied before.
 
 ## Configuration
@@ -218,7 +218,7 @@ operation, the last error and the failures in a row.
   `DAYS HH:MM-HH:MM [ZONE]`: `DAYS` is `*` or days and ranges (`Mon-Fri`, `Sat,Sun`, `Fri-Mon`), a span whose end
   is not after its start runs over midnight and belongs to the day it starts on, `24:00` ends a day, and the zone
   is an IANA name (`UTC`, `Europe/Budapest`; the local time of the daemon without one).
-- **Freeze.** A file named `freeze` at the root of the stack directory (of the tree, for a tree binding) freezes
+- **Freeze.** A file named `freeze` at the root of the stack directory (of the workbook, for a workbook binding) freezes
   the binding while a commit has it: its runs only plan, `gitops sync` included, and no drift is healed. The
   first line of the file is the reason, shown in the log and the status (`Frozen:`). A commit that removes the
   file ends the freeze. It is the way to stop the controller from Git, during an incident or an upgrade, without
@@ -241,8 +241,8 @@ norca-deployer gitops status                                          # the conf
 `gitops pause`, `resume` and `status` talk to the cluster (`--server`, `NORCA_ADDR`, `NORCA_TOKEN`); `gitops sync`
 talks to the daemon (`--addr`, `POST /v1/gitops/sync/<binding>`, with the token of the daemon API).
 
-A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` instead of one stack: see
-[Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon).
+A binding with a `workbook {}` block applies a whole workbook of `norca-deployer workbook` instead of one stack: see
+[Platform workbook](workbook.md#a-workbook-binding-of-the-gitops-daemon).
 
 ## Registries, values files, outputs and cancel
 
@@ -254,7 +254,7 @@ A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` i
   store or in a `secret` block of the stack.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
   shown as text, as `rigger` does after an install. The binding status keeps them.
-- `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a tree binding);
+- `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a workbook binding);
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.
 
@@ -265,7 +265,7 @@ A binding with a `tree {}` block applies a whole tree of `norca-deployer tree` i
 test fails the run: it is reported, counts toward `max_failures`, and is not retried on the same commit.
 `policy.on_test_failure = "rollback"` then rolls the upgraded releases back to the revision they had before the
 run, newest first; a release the run installed stays installed, since removing it is a prune. The default,
-`report`, leaves them as they are. A tree binding has `limits.test` and `limits.on_failure` in its tree
+`report`, leaves them as they are. A workbook binding has `limits.test` and `limits.on_failure` in its workbook
 configuration instead.
 
 ## Pending image updates
@@ -294,7 +294,7 @@ the namespace of the binding, item `entries`, a JSON list:
 
 ## Destroy and rollback
 
-- `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a tree binding,
+- `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a workbook binding,
   in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
   pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run. It is
   never started by a push, a poll or a drift.
@@ -302,7 +302,7 @@ the namespace of the binding, item `entries`, a JSON list:
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the
   next poll does not apply the head again; `gitops resume` ends the pause at once. A rollback of one release is
-  `rigger release rollback`, or `tree rollback` for a tree.
+  `rigger release rollback`, or `workbook rollback` for a workbook.
 - `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.
 
 ## Signed commits and tags
@@ -380,9 +380,9 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
 - **What runs.** The pushed commit, or the tag.
-- **Proxies.** With `--tree-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
+- **Proxies.** With `--workbook-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
   that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
-  ([Placement and proxies](tree.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can
+  ([Placement and proxies](workbook.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can
   reach the daemon: the bindings poll.
 - **Logs and status.** `GET /v1/gitops/logs`, `/v1/gitops/status` (with the binding status of each binding) and
   `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the
@@ -471,8 +471,8 @@ NORCA_ADDR=https://norca.example:4646 NORCA_TOKEN=$PLAN_TOKEN \
 ```
 
 `rigger stack plan` exits with 0 when nothing would change, 2 when something would, and 1 on an error; a CI step
-that should fail on an error only treats 2 as a success. For a tree, `norca-deployer tree plan --detailed-exitcode --out plan.json`
-does the same for every stack and keeps the plan for the apply (doc/tree.md).
+that should fail on an error only treats 2 as a success. For a workbook, `norca-deployer workbook plan --detailed-exitcode --out plan.json`
+does the same for every stack and keeps the plan for the apply (doc/workbook.md).
 
 ## Without a network: bundles
 

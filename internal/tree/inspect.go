@@ -63,7 +63,7 @@ func (r *Runner) Runs(ctx context.Context, stacks []*Stack) ([]Run, error) {
 // RenderRuns writes the operations as a table.
 func RenderRuns(w io.Writer, runs []Run) {
 	if len(runs) == 0 {
-		fmt.Fprintln(w, "no operation of the tree's stacks")
+		fmt.Fprintln(w, "no operation of the workbook's stacks")
 
 		return
 	}
@@ -104,7 +104,7 @@ func RenderDrift(w io.Writer, states []*StackState) bool {
 	}
 
 	if !drifted {
-		fmt.Fprintln(w, "no drift: the releases of the tree's stacks are as they were applied")
+		fmt.Fprintln(w, "no drift: the releases of the workbook's stacks are as they were applied")
 	}
 
 	return drifted
@@ -180,7 +180,7 @@ func RenderGraph(w io.Writer, graph []GraphStack, format string) error {
 			}
 		}
 	case "dot":
-		fmt.Fprintln(w, "digraph tree {\n  rankdir=LR;")
+		fmt.Fprintln(w, "digraph workbook {\n  rankdir=LR;")
 
 		for i, gs := range graph {
 			fmt.Fprintf(w, "  subgraph \"cluster_%s\" {\n    label=%q;\n", gs.Stack, fmt.Sprintf("%d. %s", i+1, gs.Stack))
@@ -249,7 +249,7 @@ type Touched struct {
 
 // TouchedBy maps changed paths of a tree (relative to its root, with
 // slashes) to the stacks and kinds they change (design §11, review item
-// G15): global/ is tree-global, namespaces/<ns>/ is tree-ns-<ns>,
+// G15): global/ is workbook-global, namespaces/<ns>/ is workbook-ns-<ns>,
 // stacks/<name>/ that stack, modules/<name>/ every written stack that uses
 // the module, and the manifest every stack.
 func TouchedBy(t *Tree, stacks []*Stack, paths []string) []Touched {

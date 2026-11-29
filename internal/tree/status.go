@@ -132,8 +132,8 @@ type releaseObject struct {
 	}
 }
 
-// Orphans lists the releases owned by a generated stack (tree-global,
-// tree-ns-*) that is not among stacks.
+// Orphans lists the releases owned by a generated stack (workbook-global,
+// workbook-ns-*) that is not among stacks.
 func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([]Orphan, error) {
 	q := url.Values{"namespace": {"*"}}
 	if region != "" {
@@ -172,7 +172,7 @@ func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([
 
 // WithOrphans puts the stacks of orphan releases (OrphanStacks) before the
 // stacks of the tree: a namespace directory that is removed is uninstalled
-// before tree-global deletes the namespace, which the servers refuse while
+// before workbook-global deletes the namespace, which the servers refuse while
 // its releases are there.
 func WithOrphans(stacks []*Stack, orphans []Orphan, region string) []*Stack {
 	return append(OrphanStacks(orphans, region), stacks...)
@@ -219,7 +219,7 @@ func getJSON(ctx context.Context, c gitops.APIClient, path string, out any) erro
 
 // RenderStatus writes the states and the orphan releases as text.
 func RenderStatus(w io.Writer, t *Tree, region string, states []*StackState, orphans []Orphan) {
-	fmt.Fprintf(w, "Tree %s, region %s\n", t.Manifest.Tree.Name, region)
+	fmt.Fprintf(w, "Workbook %s, region %s\n", t.Manifest.Tree.Name, region)
 
 	for _, st := range states {
 		fmt.Fprintf(w, "\nstack %s (namespace %s)\n", st.Stack, st.Namespace)
@@ -260,7 +260,7 @@ func RenderStatus(w io.Writer, t *Tree, region string, states []*StackState, orp
 	}
 
 	if len(orphans) > 0 {
-		fmt.Fprintln(w, "\nreleases of stacks the tree no longer has (an apply with --prune uninstalls them):")
+		fmt.Fprintln(w, "\nreleases of stacks the workbook no longer has (an apply with --prune uninstalls them):")
 
 		for _, o := range orphans {
 			fmt.Fprintf(w, "  %s/%s (stack %s)\n", o.Namespace, o.Release, o.Owner)

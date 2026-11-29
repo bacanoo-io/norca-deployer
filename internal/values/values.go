@@ -152,7 +152,7 @@ func (r *Resolver) decrypt(v string) (string, error) {
 // can't send them to the servers (where a plan or an output could show
 // them).
 var ownCredentials = []string{
-	"NORCA_TOKEN", "NORCA_TREE_API_TOKEN", "NORCA_GITOPS_API_TOKEN",
+	"NORCA_TOKEN", "NORCA_WORKBOOK_API_TOKEN", "NORCA_GITOPS_API_TOKEN",
 	"NORCA_DEPLOYER_SECRET_KEY", "CONSUL_HTTP_TOKEN", "VAULT_TOKEN",
 }
 
@@ -162,7 +162,7 @@ func (r *Resolver) env(name string) (string, error) {
 	}
 
 	if slices.Contains(ownCredentials, name) {
-		return "", fmt.Errorf("%s%s: a credential of this program is never read into a tree: %w", EnvPrefix, name, ErrEnvNotAllowed)
+		return "", fmt.Errorf("%s%s: a credential of this program is never read into a workbook: %w", EnvPrefix, name, ErrEnvNotAllowed)
 	}
 
 	if !slices.ContainsFunc(r.Env, func(pattern string) bool {

@@ -45,7 +45,7 @@ identity of the endpoint (its region; for placement node, that the local agent i
 client), a blocking query held past the idle_timeout of the proxy (20s when it is
 not known; --wait), and the heartbeat of the event stream, which a buffering proxy
 swallows. Nothing is written to the cluster. The results go into placement.json in
-the cache directory of the user, and tree status shows them. A probe that failed
+the cache directory of the user, and workbook status shows them. A probe that failed
 makes the command exit with 1.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {

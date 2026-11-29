@@ -29,7 +29,7 @@ func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
 		names := treePolicies(t)
 		for _, pol := range acl.Policies {
 			if file, ok := names[pol.Name]; ok {
-				errs = append(errs, fmt.Errorf("the ACL policy %s is in security.acl.policies of the plan and in %s of the tree: move it to one of them", pol.Name, file))
+				errs = append(errs, fmt.Errorf("the ACL policy %s is in security.acl.policies of the plan and in %s of the workbook: move it to one of them", pol.Name, file))
 			}
 		}
 	}
@@ -48,7 +48,7 @@ func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
 			}
 
 			if file, ok := where[ns+"/"+s.Path]; ok {
-				errs = append(errs, fmt.Errorf("the %s %s/%s is in secrets.bootstrap of the plan and in %s of the tree: move it to one of them", bootstrapKind(s), ns, s.Path, file))
+				errs = append(errs, fmt.Errorf("the %s %s/%s is in secrets.bootstrap of the plan and in %s of the workbook: move it to one of them", bootstrapKind(s), ns, s.Path, file))
 			}
 		}
 	}
@@ -56,7 +56,7 @@ func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
 	if name, err := planStack(p); err != nil {
 		errs = append(errs, err)
 	} else if name != "" && slices.ContainsFunc(stacks, func(s *Stack) bool { return s.Name == name }) {
-		errs = append(errs, fmt.Errorf("the stack %s is the stack of the plan's rigger section and a stack of the tree: a stack has one owner", name))
+		errs = append(errs, fmt.Errorf("the stack %s is the stack of the plan's rigger section and a stack of the workbook: a stack has one owner", name))
 	}
 
 	return errors.Join(errs...)

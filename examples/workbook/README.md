@@ -1,0 +1,28 @@
+# Workbook example
+
+A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/workbook.md)):
+
+- `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, a quota, an admission policy and an
+  object kind, applied as the stack `workbook-global`,
+- `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind and an external service,
+  applied as the stack `workbook-ns-apps`,
+- `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module
+  `cluster-config/modules/settings/` and takes `replicas` from the startup configuration,
+- `norca-workbook.hcl`: the startup configuration, outside the workbook,
+- `watch/`: the watcher of the workbook as a Norca job ([doc/workbook-watch.md](../../doc/workbook-watch.md)): its startup
+  configuration with the `watch` block, the job, and the ACL policy bound to its workload identity.
+
+Against a development agent (`norca agent -dev`):
+
+```sh
+export APP_DB_PASSWORD=example
+cd examples/workbook
+norca-deployer workbook validate -d cluster-config
+norca-deployer workbook plan -d cluster-config --detailed-exitcode   # 2: changes pending
+norca-deployer workbook apply -d cluster-config
+norca-deployer workbook plan -d cluster-config --detailed-exitcode   # 0: in sync
+norca-deployer workbook status -d cluster-config
+```
+
+The job uses the Docker driver and an image of a private registry: replace the image, or expect the
+release `workbook-apps` to wait for a deployment that never becomes healthy.

@@ -368,18 +368,18 @@ func (f treeApplierFunc) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 	return f(ctx, b, res, o, c, r)
 }
 
-// A tree binding fetches the root of a tree (tree.hcl, not stack.hcl) and
+// A tree binding fetches the root of a tree (workbook.hcl, not stack.hcl) and
 // hands it to the tree applier; without one it is refused.
 func TestRunner_TreeBinding(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/tree.hcl": "tree {}", "r/cluster/global/x.namespace.hcl": "namespace \"x\" {}"}))
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/global/x.namespace.hcl": "namespace \"x\" {}"}))
 	}))
 	t.Cleanup(srv.Close)
 
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
 		Forgejo: &config.RepoConfig{URL: srv.URL + "/o/r.git", Branch: "main", Subpath: "cluster"}}
 
-	if _, err := (&Runner{Client: &fakeNorca{}}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "needs the tree commands") {
+	if _, err := (&Runner{Client: &fakeNorca{}}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "needs the workbook commands") {
 		t.Fatalf("no applier: %v", err)
 	}
 
@@ -391,13 +391,13 @@ func TestRunner_TreeBinding(t *testing.T) {
 	})
 
 	res, err := (&Runner{Client: &fakeNorca{}, Tree: applier}).Run(t.Context(), b, FetchOptionsFor(b), nil)
-	if err != nil || res.Outcome != OutcomeInSync || got == nil || got.Files["tree.hcl"] == nil || got.Files["global/x.namespace.hcl"] == nil {
-		t.Fatalf("tree run: %+v, %v, %+v", res, err, got)
+	if err != nil || res.Outcome != OutcomeInSync || got == nil || got.Files["workbook.hcl"] == nil || got.Files["global/x.namespace.hcl"] == nil {
+		t.Fatalf("workbook run: %+v, %v, %+v", res, err, got)
 	}
 
 	// A subpath without a manifest is no tree.
 	b.Forgejo.Subpath = ""
-	if _, err := (&Runner{Client: &fakeNorca{}, Tree: applier}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "no tree.hcl") {
+	if _, err := (&Runner{Client: &fakeNorca{}, Tree: applier}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "no workbook.hcl") {
 		t.Fatalf("no manifest: %v", err)
 	}
 }

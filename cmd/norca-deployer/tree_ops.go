@@ -27,8 +27,8 @@ func newTreeTestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "test",
-		Short: "Run the release tests of the tree's stacks",
-		Long: `Run the test hooks of every release the stacks of the tree own, and show the
+		Short: "Run the release tests of the workbook's stacks",
+		Long: `Run the test hooks of every release the stacks of the workbook own, and show the
 result of each. A release without test hooks passes. Exit code 1 when a test
 failed.`,
 		Args: usageArgs(cobra.NoArgs),
@@ -100,7 +100,7 @@ failed.`,
 }
 
 // testSchema names the shape of the JSON of tree test.
-const testSchema = "norca.io/tree/test/v1"
+const testSchema = "norca.io/workbook/test/v1"
 
 // newTreeCancelCmd is tree cancel: cancel the running operations of the
 // tree's stacks.
@@ -109,8 +109,8 @@ func newTreeCancelCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "cancel",
-		Short: "Cancel the running operation of the tree's stacks",
-		Long: `Cancel the running operation of each stack of the tree (narrow with --stack or
+		Short: "Cancel the running operation of the workbook's stacks",
+		Long: `Cancel the running operation of each stack of the workbook (narrow with --stack or
 --namespace). The servers stop an operation before its next release; what it
 applied stays, a release in progress finishes or is restored as it would be.`,
 		Args: usageArgs(cobra.NoArgs),
@@ -132,7 +132,7 @@ applied stays, a release in progress finishes or is restored as it would be.`,
 				fmt.Fprintf(out, "cancelled %s\n", n)
 			}
 			if err == nil && len(names) == 0 {
-				fmt.Fprintln(out, "no stack of the tree has a running operation")
+				fmt.Fprintln(out, "no stack of the workbook has a running operation")
 			}
 			return err
 		},
@@ -156,13 +156,13 @@ func newTreeDestroyCmd() *cobra.Command {
 		Long: `Uninstall every release one stack owns, through the servers' stack destroy.
 It is never part of a plan, an apply or a watcher: name the stack with --stack.
 A stack whose directory is gone can be destroyed too: a generated stack
-tree-ns-<ns> by its name, a written one with --stack-namespace. Without --yes it
+workbook-ns-<ns> by its name, a written one with --stack-namespace. Without --yes it
 shows the releases and asks.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			names := append(append([]string{}, f.onlyStacks...), namespaceStacks(f.onlyNamespaces)...)
 			if len(names) != 1 {
-				return usageError{errors.New("tree destroy takes exactly one stack: --stack S")}
+				return usageError{errors.New("workbook destroy takes exactly one stack: --stack S")}
 			}
 			f.onlyStacks, f.onlyNamespaces = nil, nil
 
@@ -236,7 +236,7 @@ func destroyTarget(s *treeSetup, name, namespace string) (*tree.Stack, error) {
 		}
 	}
 	if namespace == "" {
-		return nil, usageError{fmt.Errorf("%s is no stack of the tree: give --stack-namespace for a written stack whose directory is gone", name)}
+		return nil, usageError{fmt.Errorf("%s is no stack of the workbook: give --stack-namespace for a written stack whose directory is gone", name)}
 	}
 
 	orphans := tree.OrphanStacks([]tree.Orphan{{Namespace: namespace, Owner: namespace + "/" + name}}, s.region.Name)
@@ -260,7 +260,7 @@ func newTreeRunsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "runs",
-		Short: "List the operations of the tree's stacks, the newest first",
+		Short: "List the operations of the workbook's stacks, the newest first",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.format != "text" && f.format != "json" {
@@ -288,7 +288,7 @@ func newTreeRunsCmd() *cobra.Command {
 				return writeJSON(out, struct {
 					Schema string     `json:"schema"`
 					Runs   []tree.Run `json:"runs"`
-				}{"norca.io/tree/runs/v1", append([]tree.Run{}, runs...)})
+				}{"norca.io/workbook/runs/v1", append([]tree.Run{}, runs...)})
 			}
 			tree.RenderRuns(out, runs)
 			return nil
@@ -308,9 +308,9 @@ func newTreeDiffCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "diff",
-		Short: "Show the drift of the releases of the tree's stacks",
-		Long: `Show what changed in the cluster since the releases of the tree's stacks were
-applied (drift only; tree plan shows what an apply would change). With
+		Short: "Show the drift of the releases of the workbook's stacks",
+		Long: `Show what changed in the cluster since the releases of the workbook's stacks were
+applied (drift only; workbook plan shows what an apply would change). With
 --detailed-exitcode: 0 no drift, 2 drift.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -345,7 +345,7 @@ applied (drift only; tree plan shows what an apply would change). With
 				if err := writeJSON(out, struct {
 					Schema string             `json:"schema"`
 					Stacks []*tree.StackState `json:"stacks"`
-				}{"norca.io/tree/diff/v1", states}); err != nil {
+				}{"norca.io/workbook/diff/v1", states}); err != nil {
 					return err
 				}
 			} else {
@@ -375,7 +375,7 @@ func newTreeGraphCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "graph",
 		Short: "Show the order of the stacks and the dependencies of their releases",
-		Long: `Show the order in which the stacks of the tree are applied and, per written
+		Long: `Show the order in which the stacks of the workbook are applied and, per written
 stack, which releases wait for which (depends_on and module.<name>
 references). Read from the files, without a cluster. --format text, dot
 (Graphviz) or mermaid (for a pull request).`,
@@ -448,12 +448,12 @@ func newTreeRollbackCmd() *cobra.Command {
 		Short: "Re-apply an earlier revision of the releases of one stack",
 		Long: `Re-apply an earlier revision of each release of one stack, or of one release
 with --release: the revision before the deployed one, or --revision N. The
-release then differs from the tree until the tree is changed too (git revert
-and tree apply), and the next plan shows it. Without --yes it asks.`,
+release then differs from the workbook until the workbook is changed too (git revert
+and workbook apply), and the next plan shows it. Without --yes it asks.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if len(f.onlyStacks)+len(f.onlyNamespaces) != 1 {
-				return usageError{errors.New("tree rollback takes exactly one stack: --stack S")}
+				return usageError{errors.New("workbook rollback takes exactly one stack: --stack S")}
 			}
 
 			s, err := f.setup(false)
@@ -522,17 +522,17 @@ func newTreeImportCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "import",
-		Short: "Write the live objects of the region as the files of the tree",
-		Long: `Read the live objects of the region and write them as the plain files of the tree
+		Short: "Write the live objects of the region as the files of the workbook",
+		Long: `Read the live objects of the region and write them as the plain files of the workbook
 (-d): namespaces, quotas, ACL policies, admission policies, object kinds, external
 services and objects from the API, jobs from the HCL source the servers keep of them.
 Variables only with --kind variable: their items are written in plain text. An object a
 release owns is of its stack and is left out, so are the default namespace, the object
 kinds of Norca and its operators (norca.io, *.norca.io) and their objects, objects a
 controller manages (managed by, owners) and names a resource file can't have; a file
-that exists is not overwritten. The first tree apply then
+that exists is not overwritten. The first workbook apply then
 takes the objects over: a release takes an object no release owns as it is.
-tree plan right after an import should show no change to them.`,
+workbook plan right after an import should show no change to them.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			kinds, err := tree.KindSelector(f.kinds)
@@ -582,7 +582,7 @@ tree plan right after an import should show no change to them.`,
 			for _, w := range res.Warnings {
 				fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
 			}
-			fmt.Fprintf(out, "%d files written. Next: tree validate, then tree plan: it should show no change to the imported objects.\n", written)
+			fmt.Fprintf(out, "%d files written. Next: workbook validate, then workbook plan: it should show no change to the imported objects.\n", written)
 			return nil
 		},
 	}

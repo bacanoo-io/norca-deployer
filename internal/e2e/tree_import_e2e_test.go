@@ -21,11 +21,11 @@ import (
 // TestImport takes over a platform made through the API: a namespace, a
 // quota, an admission policy, an object kind, an object of it and an external
 // service are imported as the files of a tree, the first apply takes them
-// over unchanged, and the next plan has nothing to do. NORCA_E2E_TREE=1,
+// over unchanged, and the next plan has nothing to do. NORCA_E2E_WORKBOOK=1,
 // NORCA_ADDR.
 func TestImport(t *testing.T) {
-	if os.Getenv("NORCA_E2E_TREE") == "" {
-		t.Skip("NORCA_E2E_TREE is not set")
+	if os.Getenv("NORCA_E2E_WORKBOOK") == "" {
+		t.Skip("NORCA_E2E_WORKBOOK is not set")
 	}
 	n := &norca{t: t, addr: cmp.Or(os.Getenv("NORCA_ADDR"), "http://127.0.0.1:4646")}
 	if code, body := n.do(http.MethodGet, "/v1/agent/self", nil); code != http.StatusOK {
@@ -87,16 +87,16 @@ func TestImport(t *testing.T) {
 
 	bin := buildDeployer(t)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "tree.hcl"), []byte("tree {\n  name    = \"imported\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "workbook.hcl"), []byte("workbook {\n  name    = \"imported\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	config := filepath.Join(t.TempDir(), "norca-tree.hcl")
+	config := filepath.Join(t.TempDir(), "norca-workbook.hcl")
 	if err := os.WriteFile(config, []byte(fmt.Sprintf("region \"global\" {\n  address = %q\n}\n", n.addr)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tree := func(args ...string) (string, error) {
 		t.Helper()
-		cmd := exec.Command(bin, append([]string{"tree"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
+		cmd := exec.Command(bin, append([]string{"workbook"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()

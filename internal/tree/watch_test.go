@@ -79,9 +79,9 @@ func TestLoadConfig_WatchRefused(t *testing.T) {
 	for _, tt := range []struct {
 		name, body, want string
 	}{
-		{"no binding", "watch {\n listen = \":1\"\n}\n", "a binding block names the tree"},
+		{"no binding", "watch {\n listen = \":1\"\n}\n", "a binding block names the workbook"},
 		{"two bindings", "watch {\n binding \"a\" {\n" + repo + "}\n binding \"b\" {\n" + repo + "}\n}\n", "one binding block, not 2"},
-		{"a namespace", "watch {\n binding \"a\" {\n namespace = \"apps\"\n" + repo + "}\n}\n", "a tree binding has no namespace"},
+		{"a namespace", "watch {\n binding \"a\" {\n namespace = \"apps\"\n" + repo + "}\n}\n", "a workbook binding has no namespace"},
 		{"a published stack", "watch {\n binding \"a\" {\n source = \"acme/x\"\n}\n}\n", "not as a published stack"},
 		{"a bad debounce", "watch {\n debounce = \"soon\"\n binding \"a\" {\n" + repo + "}\n}\n", `debounce "soon"`},
 		{"half of TLS", "watch {\n tls_cert = \"c.pem\"\n binding \"a\" {\n" + repo + "}\n}\n", "tls_cert and tls_key go together"},
@@ -135,19 +135,19 @@ func TestBindingApplier_Self(t *testing.T) {
 		applies string
 		held    bool
 	}{
-		{name: "an update of the job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`), held: true},
-		{name: "a delete of the job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"delete"}`), held: true},
-		{name: "an install with the job", apps: planOf("tree-ns-apps", "apps", "install", ""), held: true},
-		{name: "another job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"worker","action":"update"}`), applies: "apps,web"},
-		{name: "a Variable", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"variable","name":"api","action":"update"}`), applies: "apps,web"},
+		{name: "an update of the job", apps: planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`), held: true},
+		{name: "a delete of the job", apps: planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"delete"}`), held: true},
+		{name: "an install with the job", apps: planOf("workbook-ns-apps", "apps", "install", ""), held: true},
+		{name: "another job", apps: planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"worker","action":"update"}`), applies: "apps,web"},
+		{name: "a Variable", apps: planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"variable","name":"api","action":"update"}`), applies: "apps,web"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			c := &cluster{members: oneServer, plans: map[string]string{
-				"default": planOf("tree-global", "default", "unchanged", ""),
+				"default": planOf("workbook-global", "default", "unchanged", ""),
 				"apps":    tt.apps,
-				"web":     planOf("tree-ns-web", "web", "upgrade", `{"kind":"job","name":"site","action":"update"}`),
+				"web":     planOf("workbook-ns-web", "web", "upgrade", `{"kind":"job","name":"site","action":"update"}`),
 			}}
 
 			res, err := (&BindingApplier{Self: self, PruneJobs: true}).ApplyTree(context.Background(), binding, fetchedTree(), origin, c, func(gitops.Event) {})
@@ -178,7 +178,7 @@ func TestBindingApplier_SelfIsNeverHealed(t *testing.T) {
 	b := &config.GitOpsBinding{Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Heal: []string{"job"}}}
 	a := &BindingApplier{Self: &SelfJob{Namespace: "platform", Job: "watch"}}
 	drift := func(ns, name string) []gitops.DriftedRelease {
-		return []gitops.DriftedRelease{{Namespace: ns, Release: "tree-ns-" + ns, Resources: []gitops.DriftResource{{Type: "job", Name: name, Reason: "modified"}}}}
+		return []gitops.DriftedRelease{{Namespace: ns, Release: "workbook-ns-" + ns, Resources: []gitops.DriftResource{{Type: "job", Name: name, Reason: "modified"}}}}
 	}
 
 	if ok, err := a.HealAllowed(b, drift("platform", "watch")); err != nil || ok {
@@ -204,9 +204,9 @@ func TestBindingApplier_Graph(t *testing.T) {
 	}
 
 	c := &cluster{members: oneServer, plans: map[string]string{
-		"default": planOf("tree-global", "default", "unchanged", ""),
-		"apps":    planOf("tree-ns-apps", "apps", "unchanged", ""),
-		"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
+		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}}
 	fetched := fetchedTree()
@@ -215,10 +215,10 @@ func TestBindingApplier_Graph(t *testing.T) {
 	}
 
 	commit, out, ok, err := a.RenderGraph("cluster", "text")
-	if err != nil || !ok || commit != fetched.CommitSHA || !strings.HasPrefix(string(out), "1. tree-global\n") {
+	if err != nil || !ok || commit != fetched.CommitSHA || !strings.HasPrefix(string(out), "1. workbook-global\n") {
 		t.Fatalf("graph %q, %q, %v, %v", commit, out, ok, err)
 	}
-	if _, out, _, err := a.RenderGraph("cluster", "json"); err != nil || !strings.Contains(string(out), `"stack":"tree-ns-apps"`) {
+	if _, out, _, err := a.RenderGraph("cluster", "json"); err != nil || !strings.Contains(string(out), `"stack":"workbook-ns-apps"`) {
 		t.Fatalf("json %s, %v", out, err)
 	}
 	if _, _, _, err := a.RenderGraph("cluster", "svg"); err == nil {

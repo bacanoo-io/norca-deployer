@@ -13,14 +13,14 @@ import (
 // The tree commands are in the help and run without any switch in the
 // environment.
 func TestTreeCommandIsListed(t *testing.T) {
-	code, stdout, stderr := execute(t, "tree")
+	code, stdout, stderr := execute(t, "workbook")
 	if code != exitOK || !strings.Contains(stdout, "applied as Rigger stacks") || stderr != "" {
-		t.Fatalf("tree = %d, stdout %q, stderr %q", code, stdout, stderr)
+		t.Fatalf("workbook = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
 	_, help, _ := execute(t, "--help")
-	if !strings.Contains(help, "\n  tree ") {
-		t.Fatalf("tree is not listed in the help:\n%s", help)
+	if !strings.Contains(help, "\n  workbook ") {
+		t.Fatalf("workbook is not listed in the help:\n%s", help)
 	}
 }
 
@@ -31,13 +31,13 @@ func TestTreeBuildCommand(t *testing.T) {
 
 	dir := t.TempDir()
 	files := map[string]string{
-		"tree.hcl":                             "tree {\n  name    = \"acme\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
 		"global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
 		"namespaces/apps/jobs/api.norca.hcl":   "job \"api\" {}\n",
 		"namespaces/apps/secrets/api/db.hcl":   "items = {\n  password = \"!env:APP_DB_PASSWORD\"\n}\n",
 	}
 	for name, content := range files {
-		p := filepath.Join(dir, "tree", filepath.FromSlash(name))
+		p := filepath.Join(dir, "workbook", filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -48,12 +48,12 @@ func TestTreeBuildCommand(t *testing.T) {
 
 	out := filepath.Join(dir, "out")
 
-	code, stdout, stderr := execute(t, "tree", "build", "-d", filepath.Join(dir, "tree"), "--region", "eu-1", "--out", out, "--values-env", "APP_*")
-	if code != exitOK || !strings.Contains(stdout, "tree-ns-apps: 5 files") {
-		t.Fatalf("tree build = %d, stdout %q, stderr %q", code, stdout, stderr)
+	code, stdout, stderr := execute(t, "workbook", "build", "-d", filepath.Join(dir, "workbook"), "--region", "eu-1", "--out", out, "--values-env", "APP_*")
+	if code != exitOK || !strings.Contains(stdout, "workbook-ns-apps: 5 files") {
+		t.Fatalf("workbook build = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	for _, name := range []string{"tree-global/stack.hcl", "tree-ns-apps/stack.hcl", "tree-ns-apps/modules/tree-apps/api.norca.hcl", "tree-ns-apps/secrets.hcl", "tree-ns-apps/variables.hcl"} {
+	for _, name := range []string{"workbook-global/stack.hcl", "workbook-ns-apps/stack.hcl", "workbook-ns-apps/modules/workbook-apps/api.norca.hcl", "workbook-ns-apps/secrets.hcl", "workbook-ns-apps/variables.hcl"} {
 		data, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
@@ -64,8 +64,8 @@ func TestTreeBuildCommand(t *testing.T) {
 	}
 
 	// Without --values-env the variable is not read.
-	code, _, stderr = execute(t, "tree", "build", "-d", filepath.Join(dir, "tree"), "--region", "eu-1", "--out", out)
+	code, _, stderr = execute(t, "workbook", "build", "-d", filepath.Join(dir, "workbook"), "--region", "eu-1", "--out", out)
 	if code != exitError || !strings.Contains(stderr, "not allowed") {
-		t.Fatalf("tree build without --values-env = %d, stderr %q", code, stderr)
+		t.Fatalf("workbook build without --values-env = %d, stderr %q", code, stderr)
 	}
 }

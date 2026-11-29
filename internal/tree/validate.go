@@ -74,7 +74,7 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 		return fmt.Errorf("--rigger needs the rigger program: %w", err)
 	}
 
-	dir, err := os.MkdirTemp("", "norca-tree-")
+	dir, err := os.MkdirTemp("", "norca-workbook-")
 	if err != nil {
 		return err
 	}

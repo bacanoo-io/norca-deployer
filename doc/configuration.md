@@ -69,7 +69,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `secrets` | | Secrets and Variables written after the cluster is up |
 | `rigger` | | A Rigger stack applied after the cluster is up; `rigger.gitops` holds GitOps bindings |
 | `gitops` | | GitOps bindings, the same as `rigger.gitops` |
-| `tree` | | A tree of `norca-deployer tree` applied as the last stage, after the `rigger` section |
+| `workbook` | | A workbook of `norca-deployer workbook` applied as the last stage, after the `rigger` section |
 | `inventory` | | Servers and clients |
 
 ## metadata
@@ -360,7 +360,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].source` | | A published stack instead of a repository: `<namespace>/<name>` in the global registry, `<name>` in another; see [A published stack](gitops.md#a-published-stack) |
 | `bindings[].version` | newest | Version constraint of the published stack |
 | `bindings[].registry` | `global` | Registry of the published stack |
-| `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; not of a tree binding |
+| `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; not of a workbook binding |
 | `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run |
 | `bindings[].forgejo`, `gitea`, `github`, `gitlab` | | The repository, exactly one: `url`, `branch` or `ref`, `subpath` (the directory with the `stack.hcl`), `auth_secret`, `ssh_private_key`, `known_hosts`, `ca_cert_pem`, `insecure_skip_verify`; `api_url` (`github`), `project_path` (`gitlab`) |
 | `bindings[].verify.public_keys` | | Armored PGP public keys: the stack needs a commit or tag signed with one of them |
@@ -379,28 +379,28 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].policy.on_test_failure` | `report` | `rollback` also rolls the upgraded releases back to their revision before the run; needs `test: after-apply` |
 | `bindings[].policy.cancel_on_shutdown` | `false` | Cancel the running operation of the binding when the daemon stops |
 | `bindings[].policy.drift_interval` | `5m` | How often the drift of the releases is looked at; at least `1m`, `off` never |
-| `bindings[].tree` | | `tree {}`: the binding applies a whole tree; its `subpath` is the root of the tree. See [Platform tree](tree.md#a-tree-binding-of-the-gitops-daemon) |
-| `bindings[].policy.auto_apply` | every kind | Of a tree binding: the kinds a stack's plan may change to be applied by the run; `[]` none |
-| `bindings[].policy.heal` | | Of a tree binding: the kinds whose drift is healed |
+| `bindings[].workbook` | | `workbook {}`: the binding applies a whole workbook; its `subpath` is the root of the workbook. See [Platform workbook](workbook.md#a-workbook-binding-of-the-gitops-daemon) |
+| `bindings[].policy.auto_apply` | every kind | Of a workbook binding: the kinds a stack's plan may change to be applied by the run; `[]` none |
+| `bindings[].policy.heal` | | Of a workbook binding: the kinds whose drift is healed |
 
 A binding and its `policy` take no other key. See [GitOps](gitops.md).
 
-## tree
+## workbook
 
-A tree of `norca-deployer tree` ([Platform tree](tree.md)) that `apply` applies as its last stage, after the `rigger`
+A workbook of `norca-deployer workbook` ([Platform workbook](workbook.md)) that `apply` applies as its last stage, after the `rigger`
 section and the GitOps bindings, through the first server with the management token.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `path` | | The root of the tree (its `tree.hcl`), relative to the plan; required |
-| `config` | | A startup configuration of the tree commands, relative to the plan: its `values` block and `limits` |
+| `path` | | The root of the workbook (its `workbook.hcl`), relative to the plan; required |
+| `config` | | A startup configuration of the workbook commands, relative to the plan: its `values` block and `limits` |
 | `region` | `metadata.region` | The region of the stacks |
 | `mode` | `apply` | `plan-only` plans the stacks and applies nothing |
 | `prune` | `false` | Allow deletes |
 | `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, with `prune` |
 
 An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, or the stack of the `rigger`
-section that the tree has too stops the stage before anything is sent: two tools never own one object.
+section that the workbook has too stops the stage before anything is sent: two tools never own one object.
 
 ## node_scaling
 

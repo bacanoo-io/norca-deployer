@@ -105,7 +105,7 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 	}
 
 	if kinds[KindVariable] {
-		out.Warnings = append(out.Warnings, "the items of the Variables are written in plain text: move the secret ones into secrets/ of their namespace before you commit the tree")
+		out.Warnings = append(out.Warnings, "the items of the Variables are written in plain text: move the secret ones into secrets/ of their namespace before you commit the workbook")
 	}
 
 	return out, nil

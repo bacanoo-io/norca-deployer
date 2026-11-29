@@ -56,13 +56,13 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// stack_order names tree-ns-apps; tree-global is always first.
+	// stack_order names workbook-ns-apps; workbook-global is always first.
 	names := []string{}
 	for _, s := range stacks {
 		names = append(names, s.Name)
 	}
 
-	if strings.Join(names, " ") != "tree-global tree-ns-apps tree-ns-web" {
+	if strings.Join(names, " ") != "workbook-global workbook-ns-apps workbook-ns-web" {
 		t.Fatalf("stacks %v", names)
 	}
 
@@ -72,21 +72,21 @@ func TestBuild(t *testing.T) {
 		t.Fatalf("stacks %+v %+v", global, apps)
 	}
 
-	wantStack := "rigger {\n  name      = \"tree-ns-apps\"\n  namespace = \"apps\"\n  region    = \"eu-1\"\n}\n\nmodule \"tree-apps\" {\n  source = \"./modules/tree-apps\"\n}\n"
+	wantStack := "rigger {\n  name      = \"workbook-ns-apps\"\n  namespace = \"apps\"\n  region    = \"eu-1\"\n}\n\nmodule \"workbook-apps\" {\n  source = \"./modules/workbook-apps\"\n}\n"
 	if got := string(apps.Files["stack.hcl"]); got != wantStack {
 		t.Fatalf("stack.hcl =\n%s\nwant\n%s", got, wantStack)
 	}
 
-	if got := string(apps.Files["modules/tree-apps/metadata.hcl"]); got != "module {\n  name = \"tree-apps\"\n}\n" {
+	if got := string(apps.Files["modules/workbook-apps/metadata.hcl"]); got != "module {\n  name = \"workbook-apps\"\n}\n" {
 		t.Fatalf("metadata.hcl =\n%s", got)
 	}
 
-	if string(apps.Files["modules/tree-apps/api.norca.hcl"]) != `job "api" {}` || apps.Files["modules/tree-apps/api-config.var.hcl"] == nil {
+	if string(apps.Files["modules/workbook-apps/api.norca.hcl"]) != `job "api" {}` || apps.Files["modules/workbook-apps/api-config.var.hcl"] == nil {
 		t.Fatalf("files %v", keys(apps.Files))
 	}
 
 	secrets := string(apps.Files["secrets.hcl"])
-	for _, want := range []string{`secret "api/db"`, `"user"     = "api"`, `"password" = var.tree_secret_1`, `"token"    = "!generate:api-token"`, `"odd"      = "$${not a template}"`, "overwrite = true"} {
+	for _, want := range []string{`secret "api/db"`, `"user"     = "api"`, `"password" = var.workbook_secret_1`, `"token"    = "!generate:api-token"`, `"odd"      = "$${not a template}"`, "overwrite = true"} {
 		if !strings.Contains(secrets, want) {
 			t.Errorf("secrets.hcl has no %q:\n%s", want, secrets)
 		}
@@ -96,11 +96,11 @@ func TestBuild(t *testing.T) {
 		t.Fatal("a resolved secret value is in the files of the stack")
 	}
 
-	if !strings.Contains(string(apps.Files["variables.hcl"]), "variable \"tree_secret_1\" {\n  sensitive = true\n}") {
+	if !strings.Contains(string(apps.Files["variables.hcl"]), "variable \"workbook_secret_1\" {\n  sensitive = true\n}") {
 		t.Fatalf("variables.hcl =\n%s", apps.Files["variables.hcl"])
 	}
 
-	if apps.Values["tree_secret_1"] != "s3cret" || len(apps.Sensitive) != 1 {
+	if apps.Values["workbook_secret_1"] != "s3cret" || len(apps.Sensitive) != 1 {
 		t.Fatalf("values %v, sensitive %v", apps.Values, apps.Sensitive)
 	}
 
@@ -124,7 +124,7 @@ func TestBuild_Refused(t *testing.T) {
 		{
 			name: "two files of one name in a stack",
 			edit: func(f fstest.MapFS) { f["namespaces/apps/other/api.norca.hcl"] = &fstest.MapFile{Data: []byte("x")} },
-			want: `are both the job "api" of the stack tree-ns-apps`,
+			want: `are both the job "api" of the stack workbook-ns-apps`,
 		},
 		{
 			name: "a secret value that does not resolve",
@@ -143,9 +143,9 @@ func TestBuild_Refused(t *testing.T) {
 		{
 			name: "stack_order names no stack",
 			edit: func(f fstest.MapFS) {
-				f["tree.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(goodManifest, "tree-ns-apps", "tree-ns-none", 1))}
+				f["workbook.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(goodManifest, "workbook-ns-apps", "workbook-ns-none", 1))}
 			},
-			want: "stack_order: tree-ns-none is not a stack of the tree",
+			want: "stack_order: workbook-ns-none is not a stack of the workbook",
 		},
 	}
 

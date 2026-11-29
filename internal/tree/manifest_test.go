@@ -9,9 +9,9 @@ import (
 	"testing/fstest"
 )
 
-const goodManifest = `tree {
+const goodManifest = `workbook {
   name        = "acme-prod"
-  version     = "norca.io/tree/v1alpha1"
+  version     = "norca.io/workbook/v1alpha1"
   environment = "prod"
 }
 
@@ -19,13 +19,13 @@ requires {
   norca = ">= 0.3.0"
 }
 
-stack_order = ["tree-ns-apps"]
+stack_order = ["workbook-ns-apps"]
 `
 
 func TestLoadManifest(t *testing.T) {
 	t.Parallel()
 
-	m, err := LoadManifest(fstest.MapFS{"tree.hcl": {Data: []byte(goodManifest)}})
+	m, err := LoadManifest(fstest.MapFS{"workbook.hcl": {Data: []byte(goodManifest)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestLoadManifest(t *testing.T) {
 	}
 
 	// The YAML form has the same keys.
-	y, err := LoadManifest(fstest.MapFS{"tree.yaml": {Data: []byte("tree:\n  name: acme-prod\n  version: norca.io/tree/v1alpha1\n  environment: prod\nrequires:\n  norca: \">= 0.3.0\"\nstack_order: [tree-ns-apps]\n")}})
+	y, err := LoadManifest(fstest.MapFS{"workbook.yaml": {Data: []byte("workbook:\n  name: acme-prod\n  version: norca.io/workbook/v1alpha1\n  environment: prod\nrequires:\n  norca: \">= 0.3.0\"\nstack_order: [workbook-ns-apps]\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,24 +49,24 @@ func TestLoadManifest(t *testing.T) {
 func TestLoadManifest_Refused(t *testing.T) {
 	t.Parallel()
 
-	tree := func(body string) fstest.MapFS { return fstest.MapFS{"tree.hcl": {Data: []byte(body)}} }
-	v := `version = "norca.io/tree/v1alpha1"`
+	tree := func(body string) fstest.MapFS { return fstest.MapFS{"workbook.hcl": {Data: []byte(body)}} }
+	v := `version = "norca.io/workbook/v1alpha1"`
 
 	tests := []struct {
 		name string
 		fsys fstest.MapFS
 		want string
 	}{
-		{name: "no manifest", fsys: fstest.MapFS{"README.md": {}}, want: "no tree.hcl"},
-		{name: "both forms", fsys: fstest.MapFS{"tree.hcl": {}, "tree.yaml": {}}, want: "are both there"},
-		{name: "no version", fsys: tree(`tree { name = "a" }`), want: "tree.version is missing"},
-		{name: "unknown version", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + `version = "norca.io/tree/v2"` + "\n}"), want: "is not supported by this program"},
-		{name: "bad name", fsys: tree(`tree {` + "\n" + `name = "Acme_Prod"` + "\n" + v + "\n}"), want: "tree.name"},
-		{name: "another namespace", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + v + "\n" + `namespace = "platform"` + "\n}"), want: `only "default"`},
-		{name: "an unknown key", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `region "eu" {}`), want: `unknown key "region"`},
-		{name: "tree-global in the order", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["tree-global"]`), want: "always first"},
-		{name: "a stack twice", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["x", "x"]`), want: "named twice"},
-		{name: "layers, later", fsys: tree(`tree {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `layers = ["base"]`), want: "layers are not supported yet"},
+		{name: "no manifest", fsys: fstest.MapFS{"README.md": {}}, want: "no workbook.hcl"},
+		{name: "both forms", fsys: fstest.MapFS{"workbook.hcl": {}, "workbook.yaml": {}}, want: "are both there"},
+		{name: "no version", fsys: tree(`workbook { name = "a" }`), want: "workbook.version is missing"},
+		{name: "unknown version", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + `version = "norca.io/workbook/v2"` + "\n}"), want: "is not supported by this program"},
+		{name: "bad name", fsys: tree(`workbook {` + "\n" + `name = "Acme_Prod"` + "\n" + v + "\n}"), want: "workbook.name"},
+		{name: "another namespace", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n" + `namespace = "platform"` + "\n}"), want: `only "default"`},
+		{name: "an unknown key", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `region "eu" {}`), want: `unknown key "region"`},
+		{name: "workbook-global in the order", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["workbook-global"]`), want: "always first"},
+		{name: "a stack twice", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["x", "x"]`), want: "named twice"},
+		{name: "layers, later", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `layers = ["base"]`), want: "layers are not supported yet"},
 	}
 
 	for _, tt := range tests {

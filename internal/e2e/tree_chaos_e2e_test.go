@@ -4,10 +4,10 @@
 //go:build e2e
 
 // Chaos test of tree watch against a cluster of three servers, the case
-// tree-chaos of norca-lab (T6-4 of the implementation plan):
+// workbook-chaos of norca-lab (T6-4 of the implementation plan):
 //
-//	NORCA_E2E_CHAOS=1 NORCA_E2E_REGION=work/tree-chaos/region.hcl \
-//	NORCA_E2E_HOOK="labctl chaos -dir work/tree-chaos" NORCA_E2E_API_NODE=nt-r1-dc1 \
+//	NORCA_E2E_CHAOS=1 NORCA_E2E_REGION=work/workbook-chaos/region.hcl \
+//	NORCA_E2E_HOOK="labctl chaos -dir work/workbook-chaos" NORCA_E2E_API_NODE=nt-r1-dc1 \
 //	NORCA_E2E_DEPLOYER=bin/norca-deployer go test -tags e2e -run TestTreeChaos ./internal/e2e/
 //
 // NORCA_E2E_REGION is a file with the region block of the cluster (its
@@ -48,15 +48,15 @@ import (
 const (
 	chaosNamespace = "chaos"
 	chaosBinding   = "chaos"
-	chaosRelease   = "tree-chaos"
+	chaosRelease   = "workbook-chaos"
 )
 
 // chaosTree is the tree at a level: the namespace, the Variable
 // chaos/config and the job web, both carrying the level.
 func chaosTree(level string) map[string]string {
 	return map[string]string{
-		"tree.hcl":                                  "tree {\n  name    = \"chaos\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
-		"global/namespaces/chaos.namespace.hcl":     "namespace \"chaos\" {\n  description = \"tree watch chaos test\"\n}\n",
+		"workbook.hcl":                              "workbook {\n  name    = \"chaos\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"global/namespaces/chaos.namespace.hcl":     "namespace \"chaos\" {\n  description = \"workbook watch chaos test\"\n}\n",
 		"namespaces/chaos/variables/config.var.hcl": "variable \"config\" {\n  path = \"chaos/config\"\n\n  items {\n    level = \"" + level + "\"\n  }\n}\n",
 		"namespaces/chaos/jobs/web.norca.hcl": `job "web" {
   type        = "service"
@@ -220,7 +220,7 @@ func settled(t *testing.T, w *watcher, h *chaosHook, commit, level string, timeo
 		// The status is read from the cluster: an agent that starts may not
 		// answer yet.
 		st = watchStatus{}
-		if w.api(http.MethodGet, "/v1/tree/status", &st) != http.StatusOK {
+		if w.api(http.MethodGet, "/v1/workbook/status", &st) != http.StatusOK {
 			return false
 		}
 		return st.State == "idle" && st.Status.LastGoodCommit == commit && st.Status.Phase == "InSync"
@@ -269,7 +269,7 @@ func TestTreeChaos(t *testing.T) {
 	cfgDir := t.TempDir()
 	key := repo.publicKey(cfgDir)
 	listen := freeAddr(t)
-	config := filepath.Join(cfgDir, "norca-tree.hcl")
+	config := filepath.Join(cfgDir, "norca-workbook.hcl")
 	body := string(region) + fmt.Sprintf(`
 watch {
   listen   = %q

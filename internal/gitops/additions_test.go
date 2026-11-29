@@ -211,7 +211,7 @@ func TestBindingStatus_PauseUntilNewCommit(t *testing.T) {
 func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 	f := &fakeNorca{}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}}
-	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "tree-global", Namespace: "default"}, {Stack: "tree-ns-apps", Namespace: "apps"}}}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "workbook-global", Namespace: "default"}, {Stack: "workbook-ns-apps", Namespace: "apps"}}}
 
 	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
 		t.Fatal(err)
@@ -232,11 +232,11 @@ func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 
 	api := statusAPIFunc(func(_, path string) (int, string) {
 		return http.StatusOK, `[` +
-			`{"Namespace":"apps","Name":"tree-apps","Spec":{"owner":{"kind":"stack","namespace":"apps","name":"tree-ns-apps"}},"Status":{"phase":"deployed","revision":4}},` +
+			`{"Namespace":"apps","Name":"workbook-apps","Spec":{"owner":{"kind":"stack","namespace":"apps","name":"workbook-ns-apps"}},"Status":{"phase":"deployed","revision":4}},` +
 			`{"Namespace":"apps","Name":"other","Spec":{"owner":{"kind":"stack","namespace":"apps","name":"someone"}}}]`
 	})
 	owned, err := OwnedReleases(t.Context(), api, b, st)
-	if err != nil || len(owned) != 1 || owned[0].Release != "tree-apps" || owned[0].Revision != 4 {
+	if err != nil || len(owned) != 1 || owned[0].Release != "workbook-apps" || owned[0].Revision != 4 {
 		t.Fatalf("owned %+v, %v", owned, err)
 	}
 }

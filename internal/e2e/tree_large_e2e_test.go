@@ -24,11 +24,11 @@ import (
 // tree apply of the binary. The timings and the size of the stack are
 // logged (-v). A release takes at most 256 resources (Norca
 // structs.MaxReleaseResources): a namespace of more objects is refused
-// before anything is sent. NORCA_E2E_TREE=1, NORCA_ADDR; NORCA_E2E_JOBS
+// before anything is sent. NORCA_E2E_WORKBOOK=1, NORCA_ADDR; NORCA_E2E_JOBS
 // and NORCA_E2E_VARIABLES set the sizes (default 250 each).
 func TestLargeNamespace(t *testing.T) {
-	if os.Getenv("NORCA_E2E_TREE") == "" {
-		t.Skip("NORCA_E2E_TREE is not set")
+	if os.Getenv("NORCA_E2E_WORKBOOK") == "" {
+		t.Skip("NORCA_E2E_WORKBOOK is not set")
 	}
 	n := &norca{t: t, addr: cmp.Or(os.Getenv("NORCA_ADDR"), "http://127.0.0.1:4646")}
 	if code, body := n.do(http.MethodGet, "/v1/agent/self", nil); code != http.StatusOK {
@@ -48,7 +48,7 @@ func TestLargeNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("tree.hcl", "tree {\n  name    = \"large\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")
+	write("workbook.hcl", "workbook {\n  name    = \"large\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
 	write("global/namespaces/bigjobs.namespace.hcl", "namespace \"bigjobs\" {}\n")
 	write("global/namespaces/bigvars.namespace.hcl", "namespace \"bigvars\" {}\n")
 	size := 0
@@ -57,22 +57,22 @@ func TestLargeNamespace(t *testing.T) {
 		size += len(body)
 		write(fmt.Sprintf("namespaces/bigjobs/jobs/job%04d.norca.hcl", j), body)
 	}
-	t.Logf("tree-ns-bigjobs: %d jobs, %d bytes of job files", jobs, size)
+	t.Logf("workbook-ns-bigjobs: %d jobs, %d bytes of job files", jobs, size)
 	size = 0
 	for v := range variables {
 		body := fmt.Sprintf("variable \"v%04d\" {\n  path = \"app/v%04d\"\n\n  items {\n    level = \"info\"\n    value = \"%s\"\n  }\n}\n", v, v, strings.Repeat("x", 64))
 		size += len(body)
 		write(fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v), body)
 	}
-	t.Logf("tree-ns-bigvars: %d Variables, %d bytes of Variable files", variables, size)
+	t.Logf("workbook-ns-bigvars: %d Variables, %d bytes of Variable files", variables, size)
 
-	config := filepath.Join(t.TempDir(), "norca-tree.hcl")
+	config := filepath.Join(t.TempDir(), "norca-workbook.hcl")
 	if err := os.WriteFile(config, []byte(fmt.Sprintf("region \"global\" {\n  address = %q\n}\n\nlimits {\n  max_changes = 100000\n}\n", n.addr)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tree := func(args ...string) (string, time.Duration, error) {
 		t.Helper()
-		cmd := exec.Command(bin, append([]string{"tree"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
+		cmd := exec.Command(bin, append([]string{"workbook"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		start := time.Now()
@@ -81,14 +81,14 @@ func TestLargeNamespace(t *testing.T) {
 	}
 
 	// The releases go at the end: the next test of the agent has a tree
-	// whose tree-global would otherwise find these namespaces to delete.
+	// whose workbook-global would otherwise find these namespaces to delete.
 	t.Cleanup(func() {
 		// The tree builds again for the destroy: the objects over the limit
 		// go first.
 		for v := variables; v < 257; v++ {
 			_ = os.Remove(filepath.Join(root, fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v)))
 		}
-		for _, stack := range []string{"tree-ns-bigvars", "tree-global"} {
+		for _, stack := range []string{"workbook-ns-bigvars", "workbook-global"} {
 			if out, _, err := tree("destroy", "--stack", stack, "--yes"); err != nil {
 				t.Logf("destroy %s: %v\n%s", stack, err, tail(out))
 				// What keeps a namespace: the objects of Rigger left in it.
@@ -101,41 +101,41 @@ func TestLargeNamespace(t *testing.T) {
 	})
 
 	// The namespaces first, then the plans of the two big stacks.
-	if out, took, err := tree("apply", "--yes", "--stack", "tree-global"); err != nil {
-		t.Fatalf("tree-global: %v\n%s", err, out)
+	if out, took, err := tree("apply", "--yes", "--stack", "workbook-global"); err != nil {
+		t.Fatalf("workbook-global: %v\n%s", err, out)
 	} else {
-		t.Logf("apply tree-global: %s", took.Round(time.Millisecond))
+		t.Logf("apply workbook-global: %s", took.Round(time.Millisecond))
 	}
-	out, took, err := tree("plan", "--stack", "tree-ns-bigjobs")
+	out, took, err := tree("plan", "--stack", "workbook-ns-bigjobs")
 	if err != nil && !strings.Contains(err.Error(), "exit status 2") {
-		t.Fatalf("plan tree-ns-bigjobs: %v\n%s", err, tail(out))
+		t.Fatalf("plan workbook-ns-bigjobs: %v\n%s", err, tail(out))
 	}
-	t.Logf("plan tree-ns-bigjobs (%d jobs): %s\n%s", jobs, took.Round(time.Millisecond), tail(out))
+	t.Logf("plan workbook-ns-bigjobs (%d jobs): %s\n%s", jobs, took.Round(time.Millisecond), tail(out))
 
-	out, took, err = tree("plan", "--stack", "tree-ns-bigvars")
+	out, took, err = tree("plan", "--stack", "workbook-ns-bigvars")
 	if err != nil && !strings.Contains(err.Error(), "exit status 2") {
-		t.Fatalf("plan tree-ns-bigvars: %v\n%s", err, tail(out))
+		t.Fatalf("plan workbook-ns-bigvars: %v\n%s", err, tail(out))
 	}
-	t.Logf("plan tree-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
+	t.Logf("plan workbook-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
 
-	out, took, err = tree("apply", "--yes", "--stack", "tree-ns-bigvars")
+	out, took, err = tree("apply", "--yes", "--stack", "workbook-ns-bigvars")
 	if err != nil {
-		t.Fatalf("apply tree-ns-bigvars: %v\n%s", err, tail(out))
+		t.Fatalf("apply workbook-ns-bigvars: %v\n%s", err, tail(out))
 	}
-	t.Logf("apply tree-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
+	t.Logf("apply workbook-ns-bigvars (%d Variables): %s", variables, took.Round(time.Millisecond))
 
-	out, took, err = tree("plan", "--stack", "tree-ns-bigvars", "--detailed-exitcode")
+	out, took, err = tree("plan", "--stack", "workbook-ns-bigvars", "--detailed-exitcode")
 	if err != nil {
-		t.Fatalf("re-plan tree-ns-bigvars is not in sync: %v\n%s", err, tail(out))
+		t.Fatalf("re-plan workbook-ns-bigvars is not in sync: %v\n%s", err, tail(out))
 	}
-	t.Logf("re-plan tree-ns-bigvars, in sync: %s", took.Round(time.Millisecond))
+	t.Logf("re-plan workbook-ns-bigvars, in sync: %s", took.Round(time.Millisecond))
 
 	// One object over the limit of a release: refused before anything is
 	// sent.
 	for v := variables; v < 257; v++ {
 		write(fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v), fmt.Sprintf("variable \"v%04d\" {\n  path = \"app/v%04d\"\n\n  items {\n    level = \"info\"\n  }\n}\n", v, v))
 	}
-	out, _, err = tree("plan", "--stack", "tree-ns-bigvars")
+	out, _, err = tree("plan", "--stack", "workbook-ns-bigvars")
 	if err == nil || !strings.Contains(out, "can hold at most 256") {
 		t.Fatalf("257 objects: %v\n%s", err, tail(out))
 	}

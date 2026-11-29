@@ -21,9 +21,9 @@ import (
 func TestExampleWatch(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..", "examples", "tree", "watch")
+	root := filepath.Join("..", "..", "examples", "workbook", "watch")
 
-	cfg, _, err := LoadConfig(filepath.Join(root, "norca-tree.hcl"), "")
+	cfg, _, err := LoadConfig(filepath.Join(root, "norca-workbook.hcl"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestExampleWatch(t *testing.T) {
 		t.Fatalf("self %v", s)
 	}
 
-	for _, name := range []string{"norca-platform.norca.hcl", "tree-watch.acl.hcl"} {
+	for _, name := range []string{"norca-platform.norca.hcl", "workbook-watch.acl.hcl"} {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
@@ -49,7 +49,7 @@ func TestExampleWatch(t *testing.T) {
 		}
 	}
 
-	config, err := os.ReadFile(filepath.Join(root, "norca-tree.hcl"))
+	config, err := os.ReadFile(filepath.Join(root, "norca-workbook.hcl"))
 	if err != nil {
 		t.Fatal(err)
 	}

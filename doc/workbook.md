@@ -1,32 +1,32 @@
-# Platform tree
+# Platform workbook
 
-`norca-deployer tree` manages the objects of a running Norca platform from a directory tree, usually a Git
-repository: namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets,
-external services, objects, and Rigger stacks written by hand. The tree is applied as [Rigger](rigger.md)
-stacks: the deployer turns each part of the tree into a stack and sends it to the servers, and the release
+`norca-deployer workbook` manages the objects of a running Norca platform from a workbook: a directory of
+files, usually a Git repository: namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets,
+external services, objects, and Rigger stacks written by hand. The workbook is applied as [Rigger](rigger.md)
+stacks: the deployer turns each part of the workbook into a stack and sends it to the servers, and the release
 engine of the servers applies it, owns what it created, and finds drift. The deployer keeps no state.
 
-The [runbook](tree-runbook.md) takes a platform under a tree step by step:
+The [runbook](workbook-runbook.md) takes a platform under a workbook step by step:
 
 ```sh
-norca-deployer tree init -d cluster-config
-norca-deployer tree validate -d cluster-config
-norca-deployer tree plan -d cluster-config
-norca-deployer tree apply -d cluster-config
+norca-deployer workbook init -d cluster-config
+norca-deployer workbook validate -d cluster-config
+norca-deployer workbook plan -d cluster-config
+norca-deployer workbook apply -d cluster-config
 ```
 
 ## The layout
 
 ```text
 cluster-config/
-├── tree.hcl                      # the manifest: name, format version, stack order
-├── global/                       # cluster-wide objects: the stack tree-global
+├── workbook.hcl                      # the manifest: name, format version, stack order
+├── global/                       # cluster-wide objects: the stack workbook-global
 │   ├── namespaces/apps.namespace.hcl
 │   ├── quotas/apps.quota.hcl
 │   ├── acl/policies/developer.acl.hcl
 │   ├── admission-policies/no-latest.admission.hcl
 │   └── object-kinds/database.kind.hcl
-├── namespaces/                   # one directory per namespace: the stack tree-ns-<ns>
+├── namespaces/                   # one directory per namespace: the stack workbook-ns-<ns>
 │   └── apps/
 │       ├── jobs/api.norca.hcl
 │       ├── variables/api-config.var.hcl
@@ -48,7 +48,8 @@ cluster-config/
   quotas, ACL policies, admission policies and object kinds; `namespaces/<ns>/` takes jobs, Variables, external
   services and objects. A file of another kind is refused.
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
-- A namespace directory name is lower case letters, digits and `-`, at most 58 characters.
+- A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
+  `workbook-ns-<ns>` stays within the 63 characters of a stack name.
 - The paths are checked before any file is read: no symbolic link, no two paths that differ only by case, no
   character or name Windows refuses (`<>:"|?*`, a trailing dot or space, `CON`, `NUL`, ...), at most 240
   characters.
@@ -59,14 +60,14 @@ cluster-config/
 ## The manifest
 
 ```hcl
-tree {
+workbook {
   name        = "acme-prod"
-  version     = "norca.io/tree/v1alpha1"
+  version     = "norca.io/workbook/v1alpha1"
   environment = "prod" # optional: shown in the plan and its JSON, changes nothing
 }
 
-# Stacks applied right after tree-global, in this order; the others follow by name.
-stack_order = ["tree-ns-platform", "data"]
+# Stacks applied right after workbook-global, in this order; the others follow by name.
+stack_order = ["workbook-ns-platform", "data"]
 
 # Optional: the versions the files were written for, checked before every run.
 requires {
@@ -75,15 +76,15 @@ requires {
 }
 ```
 
-`tree.hcl` (or `tree.yaml`) holds only what the files mean. How the program reaches the cluster and what it
-may do is in the startup configuration, outside the tree, so that a commit can never widen it.
-`tree.namespace` is the namespace of the stack `tree-global` and can only be `default` for now.
+`workbook.hcl` (or `workbook.yaml`) holds only what the files mean. How the program reaches the cluster and what it
+may do is in the startup configuration, outside the workbook, so that a commit can never widen it.
+`workbook.namespace` is the namespace of the stack `workbook-global` and can only be `default` for now.
 
 ## The startup configuration
 
-The tree commands read `--config FILE`, else the file `NORCA_DEPLOYER_PLATFORM_CONFIG` names, else
-`./norca-tree.hcl` when it exists. Flags win over the file. `tree init` writes a commented template with mode
-`0600`. A configuration inside the tree, or one that others may read, is warned about.
+The workbook commands read `--config FILE`, else the file `NORCA_DEPLOYER_PLATFORM_CONFIG` names, else
+`./norca-workbook.hcl` when it exists. Flags win over the file. `workbook init` writes a commented template with mode
+`0600`. A configuration inside the workbook, or one that others may read, is warned about.
 
 ```hcl
 region "eu-1" {
@@ -99,7 +100,7 @@ region "eu-1" {
   # A token used only for the stacks it names (names or patterns of path.Match).
   scoped_token "apps" {
     token_env = "NORCA_TOKEN_APPS"
-    stacks    = ["tree-ns-app-*"]
+    stacks    = ["workbook-ns-app-*"]
   }
 
   # A token for the reads of plans and statuses.
@@ -113,7 +114,7 @@ region "eu-1" {
 sync_registries = ["global"]
 
 values {
-  key_file = "tree.key" # the tree's own key for !enc: values
+  key_file = "workbook.key" # the workbook's own key for !enc: values
   dir      = "values"   # where @path values are read from
   env      = ["APP_*"]  # the environment variables !env: values may read
 }
@@ -133,14 +134,14 @@ limits {
 - **Tokens.** A stack is planned and applied with the most specific scoped token that names it (a name wins
   over a pattern), else with the token of its region. A plan uses the `for = ["plan"]` token when there is
   one. `--norca-token-env` overrides them all. Without any, `NORCA_TOKEN` is used.
-- **The key** of the tree's encrypted values is never the master key of the node plan: a value encrypted for
-  the plan does not decrypt in the tree. An encrypted `token` of the configuration is the operator's
+- **The key** of the workbook's encrypted values is never the master key of the node plan: a value encrypted for
+  the plan does not decrypt in the workbook. An encrypted `token` of the configuration is the operator's
   credential and is decrypted with the master key (`--secret-key`, `--secret-key-file`).
 
 ## Placement and proxies
 
 Where the tool runs decides how it reaches the cluster. The startup configuration says it
-once, and the tree commands, `gitops run` and `gitops daemon` (with `--tree-config`) follow it.
+once, and the workbook commands, `gitops run` and `gitops daemon` (with `--workbook-config`) follow it.
 
 | Placement | Where the tool runs | How it reaches the API |
 | --- | --- | --- |
@@ -209,7 +210,7 @@ region "eu-1" {
   reverse proxy). A reverse proxy or a load balancer in front of the API is no hop: give its address, and
   `tls_server_name` when it terminates TLS.
 
-`tree connect test [--region R] [--wait D] [--format json]` probes each region through its placement, read-only:
+`workbook connect test [--region R] [--wait D] [--format json]` probes each region through its placement, read-only:
 
 | Probe | Why |
 | --- | --- |
@@ -218,7 +219,7 @@ region "eu-1" {
 | blocking query | held past the proxy's `idle_timeout` (20s when not known): a proxy that cuts idle answers is found |
 | event stream | a buffering proxy swallows its heartbeats |
 
-The results go into `placement.json` in the cache directory of the user, by region, and `tree status` shows how
+The results go into `placement.json` in the cache directory of the user, by region, and `workbook status` shows how
 the last probe reached the region; a changed placement makes the record stale. A probe that failed exits with 1.
 
 | | `local` | `proxy` | `node` |
@@ -228,39 +229,39 @@ the last probe reached the region; a changed placement makes the record stale. A
 | High availability | none | the operator form (later) | the operator form (later) |
 | Main risk | the host is the single point | proxy limits: timeouts, body size, ports | the tool dies with the cluster |
 
-## How the tree is applied
+## How the workbook is applied
 
-| Part of the tree | Becomes | Namespace of the stack | Releases |
+| Part of the workbook | Becomes | Namespace of the stack | Releases |
 | --- | --- | --- | --- |
-| `global/` | the stack `tree-global` | `default` | one release `tree-global` |
-| `namespaces/<ns>/` | the stack `tree-ns-<ns>` | `<ns>` | one release `tree-<ns>` |
+| `global/` | the stack `workbook-global` | `default` | one release `workbook-global` |
+| `namespaces/<ns>/` | the stack `workbook-ns-<ns>` | `<ns>` | one release `workbook-<ns>` |
 | `stacks/<name>/` | that stack, as written | its `rigger` block | its module blocks |
 | `modules/<name>/` | copied into each written stack that uses it | – | – |
 
-- **Order.** `tree-global` first, then the stacks of `stack_order`, then the other `tree-ns-*` stacks by name,
+- **Order.** `workbook-global` first, then the stacks of `stack_order`, then the other `workbook-ns-*` stacks by name,
   then the other written stacks by name. One stack at a time: the first stack that fails stops the run.
 - **Generated stacks.** The files of a directory become one module; the deployer writes its `stack.hcl` and
   `metadata.hcl`. The region of the stack is the region of the run.
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its
   `rigger` block. Its namespace is the block's `namespace` (default `default`), its region the block's `region`
   (default `global`), which must be the region of the run. A module used as `source = "./modules/<name>"` that
-  the stack does not have is copied from the tree's `modules/`; a module in both places is an error.
+  the stack does not have is copied from the workbook's `modules/`; a module in both places is an error.
 - **Values of a written stack** are its `values/default.vars.hcl`, then the `values` of the region block for
   the variables the stack declares; a later source wins per variable. A value of the region that no written
   stack declares is warned about.
-- **Reserved names.** The stacks `tree-global` and `tree-ns-*` and the releases `tree-*` are the deployer's;
+- **Reserved names.** The stacks `workbook-global` and `workbook-ns-*` and the releases `workbook-*` are the deployer's;
   a written stack that uses one is refused.
 - **Prune is the servers'.** Every release names its stack as its owner. A file removed from `namespaces/apps/`
-  is a resource removed from the release `tree-apps`, deleted by the next apply with `--prune`. A namespace
+  is a resource removed from the release `workbook-apps`, deleted by the next apply with `--prune`. A namespace
   directory removed altogether leaves its release behind: the plan shows it as `remove`, and an apply with
   `--prune` uninstalls it.
 - **A namespace removed** (its file in `global/namespaces/` and its directory below `namespaces/`) goes in one
   apply with `--prune` (`--prune-jobs` and `--prune-data` for its jobs and Variables): the stack of the
-  directory is uninstalled first, before `tree-global`, which then deletes the namespace. The ended
+  directory is uninstalled first, before `workbook-global`, which then deletes the namespace. The ended
   operations of the stack go with the namespace (Norca deletes them with it); a running one keeps it.
 - **A written stack directory removed** leaves its releases installed: the servers do not know that the
   stack is gone, and the deployer cannot tell its releases from those of other stacks yet. Retire it with
-  `tree destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
+  `workbook destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
 - **A secret block removed** leaves the secret in the store: a stack never deletes a secret.
 
 ## Secrets and value forms
@@ -299,19 +300,19 @@ Every stack is planned before any is applied. Nothing is applied when the run is
 
 The plan the apply of each stack is made of passes the same guards again.
 
-**The size of a namespace.** A namespace directory is one release (`tree-<ns>`), and Norca takes **at most 256
+**The size of a namespace.** A namespace directory is one release (`workbook-<ns>`), and Norca takes **at most 256
 resources in one release**: a namespace directory holds at most 256 objects (one per file: jobs, Variables,
 external services, objects; the secret manifests of `secrets/` are not counted, they are secrets of the stack).
 The compressed content of a release revision is also bounded, by about 224 KiB, which very large job files can
 reach before the count. `validate`, `build`, `plan` and `apply` refuse a larger namespace before anything is sent:
 
 ```text
-the stack tree-ns-apps has 257 objects, and its release tree-apps can hold at most 256: move some of them into a written stack (stacks/)
+the stack workbook-ns-apps has 257 objects, and its release workbook-apps can hold at most 256: move some of them into a written stack (stacks/)
 ```
 
 That is far more than a team usually keeps in one namespace (a plan of 250 jobs takes the servers about 0.2 s).
 For more, put a group of objects (an application, a team's services) into a written stack below `stacks/`,
-whose modules are releases of their own. `global/` is one release too (`tree-global`), with the same limit.
+whose modules are releases of their own. `global/` is one release too (`workbook-global`), with the same limit.
 
 A delete and a create of the same kind in one release are noted as a possible rename: the plan carries no
 content to compare, and the delete still needs its flags.
@@ -319,16 +320,16 @@ content to compare, and the delete still needs its flags.
 ### Versions
 
 Before the plans, the deployer reads the agent of the endpoint and the servers of the region (it needs
-`agent:read` and `node:read`; a token without them skips the check with a warning, unless the tree has a `requires` block):
+`agent:read` and `node:read`; a token without them skips the check with a warning, unless the workbook has a `requires` block):
 
 - an endpoint that answers for another region than the run's is an error,
-- the `requires` block of `tree.hcl` must hold for every server of the region (`norca`) and for this program
+- the `requires` block of `workbook.hcl` must hold for every server of the region (`norca`) and for this program
   (`deployer`; a build without a version is not checked). A range is written as `">=0.3.0 <0.5.0"`; a
   prerelease counts as its version,
 - servers on different `major.minor` versions mean an upgrade runs: `plan` warns, `apply` is blocked unless
   `--allow-mixed-versions`.
 
-`tree status --versions` shows the versions of the region.
+`workbook status --versions` shows the versions of the region.
 
 ### When a stack fails
 
@@ -342,46 +343,46 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
 - `--test` or `limits.test = "after-apply"`: after each stack's operation succeeded, the test hooks of the
   releases it installed or upgraded run; a failed test fails the run, and with `on_failure = rollback` those
   releases are rolled back (with scope `run`, the earlier ones too). A release without test hooks passes.
-- A rollback that fails ends the run with exit code 4. The next `plan` shows the live state against the tree.
+- A rollback that fails ends the run with exit code 4. The next `plan` shows the live state against the workbook.
 
 ### Saved plans
 
-`tree plan --out plan.json` saves the plan: a hash of the built stacks, the versions of the program and of
+`workbook plan --out plan.json` saves the plan: a hash of the built stacks, the versions of the program and of
 the servers, the prune flags, the time, and per stack the changes the servers planned. No secret value is in
-it. `tree apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
-same tree, region and changes, the same `major.minor` versions, flags no wider, and not older than
+it. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
+same workbook, region and changes, the same `major.minor` versions, flags no wider, and not older than
 `--max-plan-age` (24 hours). Otherwise it names the differences as a stale plan (exit code 3). The plan of each
 stack's apply is compared with the saved one again. `--replan` only says whether the saved plan still holds.
-A pull request flow: CI runs `tree validate --changed-since origin/main` and
-`tree plan --detailed-exitcode --format json --out plan.json`; the merge job runs `tree apply plan.json`.
+A pull request flow: CI runs `workbook validate --changed-since origin/main` and
+`workbook plan --detailed-exitcode --format json --out plan.json`; the merge job runs `workbook apply plan.json`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `tree init [-d DIR]` | writes `tree.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
-| `tree validate [--rigger] [--format json]` | checks the tree offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack |
-| `tree build --out DIR` | writes the stacks the tree is applied as, to read or to validate |
-| `tree validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
-| `tree graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
-| `tree plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
-| `tree apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
-| `tree status [--versions] [--format json] [--addr A]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions; with `--addr`, the state of a running `tree watch` |
-| `tree diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
-| `tree runs` | the operations of the tree's stacks, the newest first |
-| `tree test` | runs the test hooks of every release of the tree's stacks (exit code 1 when one failed) |
-| `tree cancel` | cancels the running operation of each stack; the servers stop it before its next release |
-| `tree rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
-| `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
-| `tree import [--kind K]` | writes the live objects of the region as the files of the tree (below) |
-| `tree fmt [--check]` | formats the HCL files of the tree (only whitespace); `--check` writes nothing and exits with 2 when a file would change |
-| `tree convert --to hcl\|yaml` | rewrites the manifest (`tree.hcl` or `tree.yaml`) in the other format; never a native Norca file; comments are not carried over |
-| `tree rekey --old-key-file F\|--old-key-env N --new-key-file F\|--new-key-env N [--dry-run]` | encrypts every `!enc:` value of the tree again with a new key, in place; all or nothing |
-| `tree connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
-| `tree watch [--mode plan-only] [--listen A]` | the watcher: the tree binding of the `watch` block, applied continuously ([the watcher](tree-watch.md)) |
-| `tree sync`, `tree pause [--reason R]`, `tree resume` | a run of the running watcher now; stop and start its applies |
+| `workbook init [-d DIR]` | writes `workbook.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
+| `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack |
+| `workbook build --out DIR` | writes the stacks the workbook is applied as, to read or to validate |
+| `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
+| `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
+| `workbook plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
+| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
+| `workbook status [--versions] [--format json] [--addr A]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions; with `--addr`, the state of a running `workbook watch` |
+| `workbook diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
+| `workbook runs` | the operations of the workbook's stacks, the newest first |
+| `workbook test` | runs the test hooks of every release of the workbook's stacks (exit code 1 when one failed) |
+| `workbook cancel` | cancels the running operation of each stack; the servers stop it before its next release |
+| `workbook rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
+| `workbook destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
+| `workbook import [--kind K]` | writes the live objects of the region as the files of the workbook (below) |
+| `workbook fmt [--check]` | formats the HCL files of the workbook (only whitespace); `--check` writes nothing and exits with 2 when a file would change |
+| `workbook convert --to hcl\|yaml` | rewrites the manifest (`workbook.hcl` or `workbook.yaml`) in the other format; never a native Norca file; comments are not carried over |
+| `workbook rekey --old-key-file F\|--old-key-env N --new-key-file F\|--new-key-env N [--dry-run]` | encrypts every `!enc:` value of the workbook again with a new key, in place; all or nothing |
+| `workbook connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
+| `workbook watch [--mode plan-only] [--listen A]` | the watcher: the workbook binding of the `watch` block, applied continuously ([the watcher](workbook-watch.md)) |
+| `workbook sync`, `workbook pause [--reason R]`, `workbook resume` | a run of the running watcher now; stop and start its applies |
 
-`--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
+`--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the workbook
 is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
 `--placement` and `--proxy` choose how the region is reached for one run.
 
@@ -395,21 +396,21 @@ is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (
 | 3 | the run is blocked: a guard, mixed versions, or a stale saved plan |
 | 4 | a rollback after a failure failed |
 
-`--format json` writes the plan as `norca.io/tree/plan/v1`, the status as `norca.io/tree/status/v1`, the
-result of `validate` as `norca.io/tree/validate/v1`, of `test` as `norca.io/tree/test/v1`, the drift as
-`norca.io/tree/diff/v1` and the operations as `norca.io/tree/runs/v1`; a saved plan is
-`norca.io/tree/savedplan/v1`.
+`--format json` writes the plan as `norca.io/workbook/plan/v1`, the status as `norca.io/workbook/status/v1`, the
+result of `validate` as `norca.io/workbook/validate/v1`, of `test` as `norca.io/workbook/test/v1`, the drift as
+`norca.io/workbook/diff/v1` and the operations as `norca.io/workbook/runs/v1`; a saved plan is
+`norca.io/workbook/savedplan/v1`.
 
 ## Taking over an existing platform
 
-`tree import` reads the live objects of the region and writes them as the plain files of the tree:
+`workbook import` reads the live objects of the region and writes them as the plain files of the workbook:
 
 ```sh
-norca-deployer tree init -d cluster-config
-norca-deployer tree import -d cluster-config            # everything but Variables
-norca-deployer tree import -d cluster-config --kind variable   # Variables, on request
-norca-deployer tree plan -d cluster-config
-norca-deployer tree apply -d cluster-config
+norca-deployer workbook init -d cluster-config
+norca-deployer workbook import -d cluster-config            # everything but Variables
+norca-deployer workbook import -d cluster-config --kind variable   # Variables, on request
+norca-deployer workbook plan -d cluster-config
+norca-deployer workbook apply -d cluster-config
 ```
 
 - Namespaces, quotas, ACL policies, admission policies, object kinds, external services and objects are written
@@ -422,7 +423,7 @@ norca-deployer tree apply -d cluster-config
   controller manages (`managed_by`, owners), an object of a cluster kind and an external service of the kind
   `alias` are left out with the reason. A name that a resource file can't have (upper case, dots) is left out too.
 - Variables are imported only with `--kind variable`: their items are written in plain text, so move the secret
-  ones into `secrets/` of their namespace before the tree goes into Git.
+  ones into `secrets/` of their namespace before the workbook goes into Git.
 - An object a release owns is of its stack and is left out, as is the `default` namespace. A file that exists is
   not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
 - **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
@@ -430,12 +431,12 @@ norca-deployer tree apply -d cluster-config
   (`norca.owner`, `pack.release`) in its meta, which the plan shows; that is the only change. An object of another
   release is never taken over: the servers refuse it.
 
-## A tree binding of the GitOps daemon
+## A workbook binding of the GitOps daemon
 
-A tree in Git is applied by the GitOps daemon of [GitOps](gitops.md) through a **tree binding**: a binding whose
-`subpath` is the root of a tree (its `tree.hcl`) and that has a `tree {}` block. A push or a poll fetches the tree
-into memory, verifies the commit, builds the stacks, checks the whole tree, plans every stack and applies them in
-order, as `tree apply` does; the commit goes into each operation and release.
+A workbook in Git is applied by the GitOps daemon of [GitOps](gitops.md) through a **workbook binding**: a binding whose
+`subpath` is the root of a workbook (its `workbook.hcl`) and that has a `workbook {}` block. A push or a poll fetches the workbook
+into memory, verifies the commit, builds the stacks, checks the whole workbook, plans every stack and applies them in
+order, as `workbook apply` does; the commit goes into each operation and release.
 
 ```hcl
 rigger {
@@ -452,7 +453,7 @@ rigger {
         subpath = "cluster-config"
       }
 
-      tree {}
+      workbook {}
 
       verify {
         public_keys = ["!file:keys/ops.asc"]
@@ -470,59 +471,59 @@ rigger {
 }
 ```
 
-- A tree binding has no `namespace`: each stack has its own.
-- `gitops daemon --tree-config FILE` (and `gitops run --tree-config FILE`) reads a startup configuration of the
-  tree commands: its `values` block is what the value forms of the tree may read, its `limits` what a run may do
-  (`kinds`, `prune`, `max_changes`, `on_failure`, `rollback_scope`, `test`). Without it a tree may hold plain and
+- A workbook binding has no `namespace`: each stack has its own.
+- `gitops daemon --workbook-config FILE` (and `gitops run --workbook-config FILE`) reads a startup configuration of the
+  workbook commands: its `values` block is what the value forms of the workbook may read, its `limits` what a run may do
+  (`kinds`, `prune`, `max_changes`, `on_failure`, `rollback_scope`, `test`). Without it a workbook may hold plain and
   generated values only.
-- **Tokens per stack.** With a `region` block of the binding's region in the tree configuration, each stack is
+- **Tokens per stack.** With a `region` block of the binding's region in the workbook configuration, each stack is
   planned and applied with its `scoped_token` (the plans with a `for = ["plan"]` one), else with the token of
   the region block, else with the daemon's. A token that is named and gives nothing (an empty variable, a file
   that can't be read) blocks the run: a stack is never applied with another token. An encrypted token is not
-  read by a tree binding: use `token_env` or `token_file`.
+  read by a workbook binding: use `token_env` or `token_file`.
 - **`auto_apply`** (kind identifiers and groups) decides per stack, as a release is applied whole: a stack whose
   plan changes only those kinds is applied; a stack whose plan changes another kind is planned and **held** for
-  a `tree apply` by a person, and every stack after it is held too, as it may rely on it. Unset applies every
+  a `workbook apply` by a person, and every stack after it is held too, as it may rely on it. Unset applies every
   stack; `[]` holds them all. The binding status names the held stacks and why; the binding is `OutOfSync` then.
-- **Drift** of the releases of the tree's stacks is checked every `drift_interval` and recorded in the status, as
+- **Drift** of the releases of the workbook's stacks is checked every `drift_interval` and recorded in the status, as
   for a stack binding. **`heal`** (kind identifiers and groups) decides whether a drift is healed: when every
   drifted resource is of a kind it names, each drifted release is rolled back to its deployed revision, which
   writes its resources again (with the daemon's token, not the scoped tokens). Jobs are not healed unless
   named, so an operator's emergency `job scale` or `job stop` is not undone.
-- Stage A holds for the whole tree: an invalid file, a version outside `requires`, or a stack a guard blocks
+- Stage A holds for the whole workbook: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.
 
 ## Next to a node plan
 
 The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, the stack of `rigger`) and a
-tree must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`, `plan` and `apply`
+workbook must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`, `plan` and `apply`
 makes such an object an error: an ACL policy, a secret or Variable path, or a stack name both have. The stacks of the
 plan's GitOps bindings are in their repositories and are not checked.
 
-A node plan can also apply the tree as its last stage, after the `rigger` section, with its management token:
+A node plan can also apply the workbook as its last stage, after the `rigger` section, with its management token:
 
 ```hcl
-tree {
+workbook {
   path   = "./cluster-config"
-  config = "./norca-tree.hcl" # optional: values block and limits
+  config = "./norca-workbook.hcl" # optional: values block and limits
   prune  = false
 }
 ```
 
-The same checks run there, before anything is sent ([configuration](configuration.md#tree)).
+The same checks run there, before anything is sent ([configuration](configuration.md#workbook)).
 
-**Both ways stay.** The sections `security.acl.policies` and `secrets.bootstrap` of the node plan and the tree are
+**Both ways stay.** The sections `security.acl.policies` and `secrets.bootstrap` of the node plan and the workbook are
 both supported; neither is deprecated. Which one a platform uses for its ACL policies and bootstrap secrets is the
-operator's choice: the plan's sections for a small cluster kept in one file, the tree when the platform is kept in
-Git and changed by several teams. Objects can move from the plan into the tree one by one; an object both claim is
+operator's choice: the plan's sections for a small cluster kept in one file, the workbook when the platform is kept in
+Git and changed by several teams. Objects can move from the plan into the workbook one by one; an object both claim is
 an error of `--deploy-plan`.
 
 ## Tokens on the servers
 
 The servers check the request of each stack in its namespace and write each release with the caller's token.
 A token needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every
-namespace its stacks write to; `tree-global` writes namespaces and ACL policies, which needs a management
+namespace its stacks write to; `workbook-global` writes namespaces and ACL policies, which needs a management
 token. A plan or a status needs `read` on `rigger.norca.io/Release`. A written stack with modules of a
 registry also needs `read` on `rigger.norca.io/Registry`.
 

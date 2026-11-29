@@ -19,9 +19,9 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [Bootstrap secrets and ACL policies](secrets-and-policies.md) | Namespaces (`norca-system` for the operator modules), secrets and Variables after the cluster is up, generated values, job-bound ACL policies, NATS example |
 | [Rigger stacks](rigger.md) | A stack of Rigger modules applied by `apply`: the base services of a new cluster |
 | [GitOps](gitops.md) | Rigger stacks applied from Git repositories: `gitops run`, `apply` and the webhook daemon |
-| [Platform tree](tree.md) | The objects of a running platform from a directory tree, applied as Rigger stacks (`tree plan`, `tree apply`, `tree import`) |
-| [The watcher of a tree](tree-watch.md) | `tree watch`: a tree in Git kept on the platform continuously, its API, change windows, the freeze file |
-| [Platform tree runbook](tree-runbook.md) | From an empty or existing cluster to a GitOps daemon that applies the tree, step by step |
+| [Platform workbook](workbook.md) | The objects of a running platform from a workbook (a directory of files), applied as Rigger stacks (`workbook plan`, `workbook apply`, `workbook import`) |
+| [The watcher of a workbook](workbook-watch.md) | `workbook watch`: a workbook in Git kept on the platform continuously, its API, change windows, the freeze file |
+| [Platform workbook runbook](workbook-runbook.md) | From an empty or existing cluster to a GitOps daemon that applies the workbook, step by step |
 | [Several datacenters with NATS](multi-datacenter.md) | One region over several datacenters, the event stream on the system bus, a NATS cluster for the applications |
 | [Multi-region](multi-region.md) | Federated regions with ACL replication |
 | [Windows nodes](windows.md) | What differs on Windows clients and servers |
@@ -30,7 +30,7 @@ Complete, commented plans are in [../examples](../examples): a single node and a
 
 ## Writing these documents
 
-These files are the source of the [Deployer section](https://bacanoo-io.github.io/norca-doc/docs/deployer/) of the Norca documentation: norca-doc copies `README.md`, `doc/*.md` (except `gitops.md` and `tree*.md`, which its GitOps section covers by hand) and `examples/nodes/` with `scripts/sync-deployer-docs.py`, and checks every day that its pages equal them. Change the text here, never in norca-doc.
+These files are the source of the [Deployer section](https://bacanoo-io.github.io/norca-doc/docs/deployer/) of the Norca documentation: norca-doc copies `README.md`, `doc/*.md` (except `gitops.md` and `workbook*.md`, which its GitOps section covers by hand) and `examples/nodes/` with `scripts/sync-deployer-docs.py`, and checks every day that its pages equal them. Change the text here, never in norca-doc.
 
 - Write GitHub-flavoured Markdown that reads well on GitHub: bold, lists, tables, fenced code blocks, Mermaid, GitHub alerts (`> [!NOTE]`, `> [!WARNING]`, ...). Link other pages and the examples with relative paths, and pages of the Norca documentation with their full `https://bacanoo-io.github.io/norca-doc/...` address; the sync turns both into links of the site.
 - `<!-- description: text -->` right after the H1 sets the description of the page on the site; without it the first sentence is used.

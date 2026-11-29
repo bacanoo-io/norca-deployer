@@ -22,17 +22,17 @@ const testConfig = `region "eu-1" {
 
   scoped_token "foundation" {
     token_env = "TOKEN_FOUNDATION"
-    stacks    = ["tree-global"]
+    stacks    = ["workbook-global"]
   }
 
   scoped_token "apps" {
     token_file = "apps.token"
-    stacks     = ["tree-ns-app-*"]
+    stacks     = ["workbook-ns-app-*"]
   }
 
   scoped_token "shop" {
     token_env = "TOKEN_SHOP"
-    stacks    = ["tree-ns-app-shop"]
+    stacks    = ["workbook-ns-app-shop"]
   }
 
   scoped_token "readonly" {
@@ -48,7 +48,7 @@ region "eu-2" {
 sync_registries = ["global"]
 
 values {
-  key_file = "tree.key"
+  key_file = "workbook.key"
   dir      = "values"
   env      = ["APP_*"]
 }
@@ -78,7 +78,7 @@ func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
 	p := writeConfig(t, dir, testConfig)
 
-	c, warnings, err := LoadConfig(p, filepath.Join(dir, "tree"))
+	c, warnings, err := LoadConfig(p, filepath.Join(dir, "workbook"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatalf("config %+v", c)
 	}
 
-	if got := c.Path(c.Values.KeyFile); got != filepath.Join(dir, "tree.key") {
+	if got := c.Path(c.Values.KeyFile); got != filepath.Join(dir, "workbook.key") {
 		t.Errorf("Path = %q", got)
 	}
 
@@ -106,11 +106,11 @@ func TestLoadConfig(t *testing.T) {
 		plan  bool
 		want  string
 	}{
-		{stack: "tree-global", want: "foundation"},
-		{stack: "tree-ns-app-web", want: "apps"},
-		{stack: "tree-ns-app-shop", want: "shop"},
-		{stack: "tree-ns-other", want: ""},
-		{stack: "tree-ns-app-web", plan: true, want: "readonly"},
+		{stack: "workbook-global", want: "foundation"},
+		{stack: "workbook-ns-app-web", want: "apps"},
+		{stack: "workbook-ns-app-shop", want: "shop"},
+		{stack: "workbook-ns-other", want: ""},
+		{stack: "workbook-ns-app-web", plan: true, want: "readonly"},
 	}
 
 	for _, tt := range tokens {
@@ -119,7 +119,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 
-	if src, _ := eu1.TokenFor("tree-ns-other", false); src.Env != "NORCA_TOKEN_EU1" {
+	if src, _ := eu1.TokenFor("workbook-ns-other", false); src.Env != "NORCA_TOKEN_EU1" {
 		t.Errorf("the region's own token: %+v", src)
 	}
 
@@ -185,7 +185,7 @@ func TestLoadConfig_Warnings(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	treeDir := filepath.Join(dir, "tree")
+	treeDir := filepath.Join(dir, "workbook")
 
 	if err := os.MkdirAll(treeDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestLoadConfig_Warnings(t *testing.T) {
 	}
 
 	joined := strings.Join(warnings, "\n")
-	if !strings.Contains(joined, "inside the tree") {
+	if !strings.Contains(joined, "inside the workbook") {
 		t.Errorf("warnings %v", warnings)
 	}
 

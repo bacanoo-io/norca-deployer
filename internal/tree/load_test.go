@@ -15,8 +15,8 @@ import (
 // sampleTree is a tree with global objects, two namespaces and a secret.
 func sampleTree() fstest.MapFS {
 	return fstest.MapFS{
-		"tree.hcl":                                     {Data: []byte(goodManifest)},
-		"README.md":                                    {Data: []byte("the tree")},
+		"workbook.hcl":                                 {Data: []byte(goodManifest)},
+		"README.md":                                    {Data: []byte("the workbook")},
 		"global/namespaces/apps.namespace.hcl":         {Data: []byte(`namespace "apps" {}`)},
 		"global/acl/policies/developer.acl.hcl":        {Data: []byte(`acl_policy "developer" {}`)},
 		"namespaces/apps/jobs/api.norca.hcl":           {Data: []byte(`job "api" {}`)},
@@ -36,7 +36,7 @@ func TestLoad(t *testing.T) {
 	}
 
 	if len(tr.Global) != 2 || len(tr.Namespaces) != 2 || len(tr.Warnings) != 0 {
-		t.Fatalf("tree %+v", tr)
+		t.Fatalf("workbook %+v", tr)
 	}
 
 	apps := tr.Namespaces[0]
@@ -86,13 +86,14 @@ func TestLoad_Refused(t *testing.T) {
 		{name: "an extension of no kind", path: "namespaces/apps/jobs/api.hcl", want: "the extension names no kind"},
 		{name: "a job in global/", path: "global/jobs/api.norca.hcl", want: "a job does not belong in global/"},
 		{name: "a namespace in a namespace", path: "namespaces/apps/ns/x.namespace.hcl", want: "a namespace does not belong in namespaces/"},
-		{name: "an unknown directory", path: "regions/eu-1/scheduler.json", want: "regions/ is not a directory of a tree"},
+		{name: "an unknown directory", path: "regions/eu-1/scheduler.json", want: "regions/ is not a directory of a workbook"},
 		{name: "a bad namespace name", path: "namespaces/Apps_1/jobs/a.norca.hcl", want: `namespace "Apps_1"`},
 		{name: "a file right below namespaces/", path: "namespaces/a.norca.hcl", want: "in the directory of its namespace"},
 		{name: "a character Windows refuses", path: "namespaces/apps/jobs/a:b.norca.hcl", want: `the character ':'`},
 		{name: "a name Windows reserves", path: "namespaces/apps/jobs/con.norca.hcl", want: "con is a reserved name on Windows"},
 		{name: "a trailing dot", path: "namespaces/apps/jobs./x.norca.hcl", want: "does not end with a dot"},
 		{name: "a reserved file", path: "global/_ignore.hcl", want: "_ignore.hcl is reserved"},
+		{name: "a namespace name too long for its stack", path: "namespaces/" + strings.Repeat("a", 52) + "/jobs/a.norca.hcl", want: "at most 51, so that its stack workbook-ns-"},
 		{name: "a path too long", path: "namespaces/apps/jobs/" + strings.Repeat("a", 230) + ".norca.hcl", want: "characters long, at most 240"},
 	}
 
@@ -108,6 +109,30 @@ func TestLoad_Refused(t *testing.T) {
 				t.Fatalf("Load error %v, want one with %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// The longest namespace name makes a stack name of 63 characters, the
+// longest Rigger takes.
+func TestLoad_LongestNamespace(t *testing.T) {
+	t.Parallel()
+
+	name := strings.Repeat("a", 51)
+	fsys := sampleTree()
+	fsys["namespaces/"+name+"/jobs/a.norca.hcl"] = &fstest.MapFile{Data: []byte(`job "a" {}`)}
+
+	tr, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, ns := range tr.Namespaces {
+		found = found || ns.Name == name
+	}
+
+	if stack := NamespaceStack(name); !found || len(stack) != 63 {
+		t.Fatalf("namespace found: %t, stack %s has %d characters, want 63", found, stack, len(stack))
 	}
 }
 

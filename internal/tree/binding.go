@@ -29,7 +29,7 @@ type BindingApplier struct {
 	// Deployer is the version of this program, for the preflight.
 	Deployer string
 	// Config is the startup configuration of the tree commands
-	// (--tree-config): the values block for the value forms and the
+	// (--workbook-config): the values block for the value forms and the
 	// limits. Nil allows plain values only and the default limits.
 	Config *Config
 	// PruneJobs and PruneData allow the deletes of jobs and Variables with
@@ -113,7 +113,7 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		// The fetch gives valid names; a name that is none ("." hides the
 		// tree, a leading "/" loops a walk) is refused here too.
 		if name == "." || !fs.ValidPath(name) {
-			return nil, fmt.Errorf("the fetched tree has the file %q, which is no path below its root", name)
+			return nil, fmt.Errorf("the fetched workbook has the file %q, which is no path below its root", name)
 		}
 		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
@@ -130,7 +130,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 
 	t, err := Load(fsys)
 	if err != nil {
-		return nil, fmt.Errorf("the tree: %w", err)
+		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
 	region := b.Region
@@ -144,7 +144,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	}
 
 	if b.Prune() && !cfg.PruneAllowed() {
-		return nil, errors.New("the policy prunes, and limits.prune of the tree configuration does not allow it")
+		return nil, errors.New("the policy prunes, and limits.prune of the workbook configuration does not allow it")
 	}
 
 	kinds, err := KindSelector(cfg.Limits.Kinds)
@@ -162,7 +162,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 
 	stacks, err := Build(t, region, b.Values, r)
 	if err != nil {
-		return nil, fmt.Errorf("the tree: %w", err)
+		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
 	a.keepGraph(b.Name, commit, Graph(t, stacks))
@@ -170,12 +170,12 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	SetAtomic(stacks, cfg.Limits.OnFailure != OnFailureStop)
 
 	if err := CheckSyntax(stacks); err != nil {
-		return nil, fmt.Errorf("the tree: %w", err)
+		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
 	if a.Plan != nil {
 		if err := PlanConflicts(t, stacks, a.Plan); err != nil {
-			return nil, fmt.Errorf("the tree and the plan: %w", err)
+			return nil, fmt.Errorf("the workbook and the plan: %w", err)
 		}
 	}
 
@@ -192,7 +192,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	case len(rep.Problems) > 0:
 		return nil, fmt.Errorf("version preflight: %s", strings.Join(rep.Problems, "; "))
 	case rep.Mixed && !b.PlanOnly():
-		return nil, fmt.Errorf("%w: the servers of the region %s run %s: an upgrade runs, the tree is applied after it", gitops.ErrRetryLater, region, rep.ServerList())
+		return nil, fmt.Errorf("%w: the servers of the region %s run %s: an upgrade runs, the workbook is applied after it", gitops.ErrRetryLater, region, rep.ServerList())
 	}
 
 	auto, err := autoApply(b)
@@ -287,7 +287,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		case held != "":
 			reason = "the stack " + held + " before it is held"
 		case touchesSelf(p, self):
-			reason = "its plan changes the watcher's own job " + self.String() + ", which only a tree apply changes"
+			reason = "its plan changes the watcher's own job " + self.String() + ", which only a workbook apply changes"
 			held = p.Stack.Name
 		default:
 			if kind := outside(p, auto); kind != "" {
@@ -308,7 +308,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 			}
 		}
 
-		say(gitops.PhasePlan, "stack %s is held for tree apply: %s", p.Stack.Name, reason)
+		say(gitops.PhasePlan, "stack %s is held for workbook apply: %s", p.Stack.Name, reason)
 	}
 
 	if len(apply) == 0 {
@@ -534,7 +534,7 @@ func (t TokenSource) resolve(cfg *Config) (string, error) {
 
 		return strings.TrimSpace(string(data)), nil
 	case strings.HasPrefix(strings.TrimSpace(t.Value), "!enc:"):
-		return "", errors.New("an encrypted token is not read by a tree binding: use token_env or token_file")
+		return "", errors.New("an encrypted token is not read by a workbook binding: use token_env or token_file")
 	}
 
 	return t.Value, nil

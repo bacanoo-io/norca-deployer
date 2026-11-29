@@ -81,7 +81,7 @@ func (g Guards) Check(p *gitops.StackPlan) error {
 
 			switch {
 			case protected[c.Kind+"/"+c.Name]:
-				reasons = append(reasons, "the "+what+" is never deleted by a tree")
+				reasons = append(reasons, "the "+what+" is never deleted by a workbook")
 			case !g.Prune:
 				reasons = append(reasons, "the delete of the "+what+" needs --prune")
 			case c.Kind == resourceJob && !g.PruneJobs:
@@ -270,7 +270,7 @@ func (r *Runner) SyncRegistries(ctx context.Context, names []string) error {
 // run is the request of a stack.
 func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, planOnly bool) *gitops.StackRun {
 	return &gitops.StackRun{
-		Label:     fmt.Sprintf("tree %s: stack %s", r.Tree, s.Name),
+		Label:     fmt.Sprintf("workbook %s: stack %s", r.Tree, s.Name),
 		Sensitive: s.Sensitive,
 		Namespace: s.Namespace,
 		Region:    s.Region,

@@ -17,8 +17,8 @@ import (
 
 // plan is a plan of one release with these changes.
 func planWith(action string, changes ...gitops.ResourceChange) *gitops.StackPlan {
-	return &gitops.StackPlan{Stack: "tree-ns-apps", Releases: []gitops.ReleasePlan{{
-		Release: gitops.ReleaseRef{Namespace: "apps", Name: "tree-apps"}, Action: action, Changes: changes,
+	return &gitops.StackPlan{Stack: "workbook-ns-apps", Releases: []gitops.ReleasePlan{{
+		Release: gitops.ReleaseRef{Namespace: "apps", Name: "workbook-apps"}, Action: action, Changes: changes,
 	}}}
 }
 
@@ -36,12 +36,12 @@ func TestGuards_Check(t *testing.T) {
 		want   string
 	}{
 		{name: "nothing deleted", plan: planWith("upgrade", gitops.ResourceChange{Kind: "job", Name: "api", Action: "update"})},
-		{name: "a delete without --prune", plan: planWith("upgrade", del("acl-policy", "old")), want: "the delete of the acl-policy old of the release apps/tree-apps needs --prune"},
+		{name: "a delete without --prune", plan: planWith("upgrade", del("acl-policy", "old")), want: "the delete of the acl-policy old of the release apps/workbook-apps needs --prune"},
 		{name: "a delete with --prune", guards: Guards{Prune: true}, plan: planWith("upgrade", del("acl-policy", "old"))},
 		{name: "a job needs --prune-jobs", guards: Guards{Prune: true}, plan: planWith("upgrade", del("job", "batch")), want: "purges the job: it needs --prune-jobs"},
 		{name: "a job with both", guards: Guards{Prune: true, PruneJobs: true}, plan: planWith("upgrade", del("job", "batch"))},
 		{name: "a Variable needs --prune-data", guards: Guards{Prune: true, PruneJobs: true}, plan: planWith("upgrade", del("variable", "config/x")), want: "needs --prune-data"},
-		{name: "the default namespace never", guards: Guards{Prune: true, PruneJobs: true, PruneData: true}, plan: planWith("upgrade", del("namespace", "default")), want: "never deleted by a tree"},
+		{name: "the default namespace never", guards: Guards{Prune: true, PruneJobs: true, PruneData: true}, plan: planWith("upgrade", del("namespace", "default")), want: "never deleted by a workbook"},
 		{name: "a release removed without --prune stays", plan: planWith("remove", del("job", "x"))},
 	}
 
@@ -84,14 +84,14 @@ func (f *fakeAPI) API(_ context.Context, method, path string, body []byte) (int,
 
 func testStack() *Stack {
 	return &Stack{
-		Name: "tree-ns-apps", Namespace: "apps", Region: "eu-1",
+		Name: "workbook-ns-apps", Namespace: "apps", Region: "eu-1",
 		Files:     map[string][]byte{"stack.hcl": []byte(`rigger {}`)},
-		Values:    map[string]any{"tree_secret_1": "s3cret"},
+		Values:    map[string]any{"workbook_secret_1": "s3cret"},
 		Sensitive: []string{"s3cret"},
 	}
 }
 
-const deletePlan = `{"Plan":{"stack":"tree-ns-apps","region":"eu-1","releases":[{"release":{"namespace":"apps","name":"tree-apps"},"action":"upgrade","module":{"name":"tree-apps"},"changes":[{"kind":"job","name":"batch","action":"delete"},{"kind":"job","name":"api","action":"update","diff":["Priority: \"50\" -> \"60\""],"error":"Permission denied"}]}]}}`
+const deletePlan = `{"Plan":{"stack":"workbook-ns-apps","region":"eu-1","releases":[{"release":{"namespace":"apps","name":"workbook-apps"},"action":"upgrade","module":{"name":"workbook-apps"},"changes":[{"kind":"job","name":"batch","action":"delete"},{"kind":"job","name":"api","action":"update","diff":["Priority: \"50\" -> \"60\""],"error":"Permission denied"}]}]}}`
 
 // Plan plans each stack and marks the one a guard would block; Apply stops
 // a blocked stack before its apply, and the error shows no secret value.
@@ -115,7 +115,7 @@ func TestRunner(t *testing.T) {
 	}
 
 	_, err = r.Apply(t.Context(), []*Stack{testStack()})
-	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "tree acme: stack tree-ns-apps") {
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "workbook acme: stack workbook-ns-apps") {
 		t.Fatalf("Apply error %v", err)
 	}
 
@@ -159,9 +159,9 @@ func TestRenderPlan(t *testing.T) {
 
 	out := buf.String()
 	for _, want := range []string{
-		"Tree acme-prod (environment prod), region eu-1",
-		"Stack tree-ns-apps (namespace apps)",
-		"~ release tree-apps  upgrade",
+		"Workbook acme-prod (environment prod), region eu-1",
+		"Stack workbook-ns-apps (namespace apps)",
+		"~ release workbook-apps  upgrade",
 		"~ job              api",
 		`Priority: "50" -> "60"`,
 		"- job              batch",

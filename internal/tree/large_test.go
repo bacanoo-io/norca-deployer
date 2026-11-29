@@ -14,7 +14,7 @@ import (
 // variables Variables each.
 func largeTree(namespaces, jobs, variables int) fstest.MapFS {
 	fsys := fstest.MapFS{
-		"tree.hcl": {Data: []byte("tree {\n  name    = \"large\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")},
+		"workbook.hcl": {Data: []byte("workbook {\n  name    = \"large\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
 	}
 	for n := range namespaces {
 		ns := fmt.Sprintf("ns%03d", n)
@@ -87,7 +87,7 @@ func TestLargeNamespaceIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Build(tr, "global", nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "the stack tree-ns-ns000 has 257 objects") || !strings.Contains(err.Error(), "at most 256") {
+	if err == nil || !strings.Contains(err.Error(), "the stack workbook-ns-ns000 has 257 objects") || !strings.Contains(err.Error(), "at most 256") {
 		t.Fatalf("Build: %v", err)
 	}
 

@@ -26,7 +26,7 @@ import (
 
 // defaultWatchTokenEnv is the environment variable with the token of the
 // API of tree watch.
-const defaultWatchTokenEnv = "NORCA_TREE_API_TOKEN" //nolint:gosec // G101: the name of a variable, not a token
+const defaultWatchTokenEnv = "NORCA_WORKBOOK_API_TOKEN" //nolint:gosec // G101: the name of a variable, not a token
 
 // watchFlags are the flags of tree watch.
 type watchFlags struct {
@@ -42,18 +42,18 @@ func newTreeWatchCmd() *cobra.Command {
 	f := &watchFlags{}
 	cmd := &cobra.Command{
 		Use:   "watch",
-		Short: "Keep the platform on a tree in Git: watch, plan and apply it continuously",
-		Long: `Run the watcher of a tree: the tree binding of the watch block of the startup
+		Short: "Keep the platform on a workbook in Git: watch, plan and apply it continuously",
+		Long: `Run the watcher of a workbook: the workbook binding of the watch block of the startup
 configuration is polled and triggered by webhooks, and each new commit is
-planned and applied in the order of the tree, as the policy of the binding
+planned and applied in the order of the workbook, as the policy of the binding
 allows. Drift is checked, and healed for the kinds the policy names.
 
 The watcher never applies, heals or prunes its own job (watch.self, or the
 job of the task environment when it runs as a Norca job).
 
 API (token from api_token_env, default ` + defaultWatchTokenEnv + `; without one, loopback only):
-  POST /v1/tree/webhook   GET /healthz   GET /v1/tree/status|runs|logs|drift
-  POST /v1/tree/sync|pause|resume   GET /metrics`,
+  POST /v1/workbook/webhook   GET /healthz   GET /v1/workbook/status|runs|logs|drift
+  POST /v1/workbook/sync|pause|resume   GET /metrics`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return f.run(cmd)
@@ -96,7 +96,7 @@ func (f *watchFlags) load(cmd *cobra.Command) (*watchSetup, error) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
 	}
 	if cfg.Watch == nil {
-		return nil, usageError{errors.New("the startup configuration has no watch block: it names the tree binding to watch (doc/tree-watch.md)")}
+		return nil, usageError{errors.New("the startup configuration has no watch block: it names the workbook binding to watch (doc/workbook-watch.md)")}
 	}
 
 	b := cfg.Watch.Binding()
@@ -176,7 +176,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 	if every := bound.PollInterval(); every > 0 && !f.noPoll {
 		poll = every.String()
 	}
-	fmt.Fprintf(out, "=== Norca Deployer Tree Watch ===\n")
+	fmt.Fprintf(out, "=== Norca Deployer Workbook Watch ===\n")
 	fmt.Fprintf(out, "Listening on: %s\n", listen)
 	fmt.Fprintf(out, "Binding %s: region %q, mode %s, poll %s (%s)\n", bound.Name, bound.Region, bound.Mode(), poll, gitops.BindingSource(bound))
 	if s.self != nil {
@@ -277,7 +277,7 @@ type watchClientFlags struct {
 }
 
 func (f *watchClientFlags) register(cmd *cobra.Command, required bool) {
-	usage := "Address of the running tree watch (host:port, :port or a URL)"
+	usage := "Address of the running workbook watch (host:port, :port or a URL)"
 	def := ""
 	if required {
 		def = tree.DefaultWatchListen
@@ -318,16 +318,16 @@ func newTreeSyncCmd() *cobra.Command {
 	var f watchClientFlags
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Have the running tree watch run now",
-		Long: `Have the running tree watch run now, as a push would. It runs a Degraded
+		Short: "Have the running workbook watch run now",
+		Long: `Have the running workbook watch run now, as a push would. It runs a Degraded
 binding and a failed commit before its retry; a paused watcher does not run
-(tree resume first).`,
+(workbook resume first).`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := f.call(cmd, http.MethodPost, "/v1/tree/sync", http.StatusAccepted); err != nil {
+			if _, err := f.call(cmd, http.MethodPost, "/v1/workbook/sync", http.StatusAccepted); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "run scheduled; tree status --addr shows it")
+			fmt.Fprintln(cmd.OutOrStdout(), "run scheduled; workbook status --addr shows it")
 			return nil
 		},
 	}
@@ -345,18 +345,18 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		config string
 		why    string
 	)
-	use, short := "resume", "Let a paused or Degraded tree watch apply again"
+	use, short := "resume", "Let a paused or Degraded workbook watch apply again"
 	if pause {
-		use, short = "pause", "Stop the applies of tree watch; it keeps watching"
+		use, short = "pause", "Stop the applies of workbook watch; it keeps watching"
 	}
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			path := "/v1/tree/resume"
+			path := "/v1/workbook/resume"
 			if pause {
-				path = "/v1/tree/pause?" + url.Values{"reason": {why}}.Encode()
+				path = "/v1/workbook/pause?" + url.Values{"reason": {why}}.Encode()
 			}
 			var st gitops.BindingStatus
 			if f.addr != "" {
@@ -371,9 +371,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			if pause {
-				fmt.Fprintf(cmd.OutOrStdout(), "tree watch %s paused: it keeps watching and reporting\n", st.Binding)
+				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s paused: it keeps watching and reporting\n", st.Binding)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "tree watch %s resumed: its next poll or push runs it (tree sync runs it now)\n", st.Binding)
+				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: its next poll or push runs it (workbook sync runs it now)\n", st.Binding)
 			}
 			return nil
 		},
@@ -426,7 +426,7 @@ func pauseInCluster(cmd *cobra.Command, configPath string, pause bool, why strin
 
 // watchStatus shows the state of a running tree watch.
 func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
-	body, err := f.call(cmd, http.MethodGet, "/v1/tree/status", http.StatusOK)
+	body, err := f.call(cmd, http.MethodGet, "/v1/workbook/status", http.StatusOK)
 	if err != nil {
 		return err
 	}
@@ -470,7 +470,7 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 		fmt.Fprintln(out, line)
 	}
 	if n := len(st.Drifted); n > 0 {
-		fmt.Fprintf(out, "%d drifted releases (GET /v1/tree/drift)\n", n)
+		fmt.Fprintf(out, "%d drifted releases (GET /v1/workbook/drift)\n", n)
 	}
 	return nil
 }

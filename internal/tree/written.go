@@ -256,12 +256,12 @@ func buildWritten(t *Tree, ws *WrittenStack, region string, runValues map[string
 
 	for _, release := range slices.Sorted(maps.Keys(sh.sources)) {
 		if strings.HasPrefix(release, releasePrefix) {
-			errs = append(errs, fmt.Errorf("%s: the release name %s is reserved: releases tree-* are the deployer's", where, release))
+			errs = append(errs, fmt.Errorf("%s: the release name %s is reserved: releases workbook-* are the deployer's", where, release))
 		}
 	}
 
 	for _, part := range sh.parts {
-		if part == "tree" || strings.HasPrefix(part, releasePrefix) {
+		if part == "workbook" || strings.HasPrefix(part, releasePrefix) {
 			errs = append(errs, fmt.Errorf("%s: the stack part %s makes releases %s-*, a reserved name", where, part, part))
 		}
 	}
@@ -301,7 +301,7 @@ func addModules(t *Tree, s *Stack, sh *stackShape, where string) error {
 
 	for _, name := range slices.Sorted(maps.Keys(own)) {
 		if t.Modules[name] != nil {
-			errs = append(errs, fmt.Errorf("%s: the module %s is both in the stack's modules/ and in the tree's modules/", where, name))
+			errs = append(errs, fmt.Errorf("%s: the module %s is both in the stack's modules/ and in the workbook's modules/", where, name))
 		}
 	}
 
@@ -319,7 +319,7 @@ func addModules(t *Tree, s *Stack, sh *stackShape, where string) error {
 		case own[name] || added[name]:
 			continue
 		case t.Modules[name] == nil:
-			errs = append(errs, fmt.Errorf("%s: module %q: %s%s is neither in the stack nor in the tree's modules/", where, release, localModulePrefix, name))
+			errs = append(errs, fmt.Errorf("%s: module %q: %s%s is neither in the stack nor in the workbook's modules/", where, release, localModulePrefix, name))
 
 			continue
 		}

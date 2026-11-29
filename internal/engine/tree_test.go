@@ -17,7 +17,7 @@ func treeDir(t *testing.T, policy string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"tree.hcl":                             "tree {\n  name    = \"prod\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
 		"global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
 	}
 	if policy != "" {
@@ -40,12 +40,12 @@ func treeDir(t *testing.T, policy string) string {
 // stops it before anything is sent.
 func TestDeployTree(t *testing.T) {
 	dir := treeDir(t, "")
-	r, first, api := bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(dir)+"\n  mode: plan-only\n")
+	r, first, api := bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(dir)+"\n  mode: plan-only\n")
 	api.answers["GET /v1/agent/self"] = "< HTTP/1.1 200 OK\n" + `{"config":{"Region":"eu"}}`
 	api.answers["GET /v1/agent/members"] = "< HTTP/1.1 200 OK\n" + `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
 	api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
-		`{"Plan":{"stack":"tree-global","region":"eu","releases":[{"release":{"namespace":"default","name":"tree-global"},"action":"install","module":{"name":"tree-global"}}]}}`
+		`{"Plan":{"stack":"workbook-global","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-global"},"action":"install","module":{"name":"workbook-global"}}]}}`
 
 	if err := r.deployTree(first, "token"); err != nil {
 		t.Fatal(err)
@@ -56,11 +56,11 @@ func TestDeployTree(t *testing.T) {
 		t.Fatalf("calls %v", api.calls)
 	}
 	if slices.ContainsFunc(api.calls, func(c string) bool { return strings.HasPrefix(c, "PUT /v1/rigger/stack/apply") }) {
-		t.Fatal("a plan-only tree was applied")
+		t.Fatal("a plan-only workbook was applied")
 	}
 
 	// The policy audit of the plan is in the tree too.
-	r, first, api = bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(treeDir(t, "audit"))+"\n")
+	r, first, api = bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(treeDir(t, "audit"))+"\n")
 	err := r.deployTree(first, "token")
 	if err == nil || !strings.Contains(err.Error(), "the ACL policy audit is in security.acl.policies of the plan") {
 		t.Fatalf("a conflict: %v", err)
@@ -70,7 +70,7 @@ func TestDeployTree(t *testing.T) {
 	}
 
 	// No management token: not applied.
-	r, first, api = bootstrapRunner(t, bootstrapPlan+"\ntree:\n  path: "+filepath.ToSlash(dir)+"\n")
+	r, first, api = bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(dir)+"\n")
 	if err := r.deployTree(first, ""); err != nil || len(api.calls) != 0 {
 		t.Fatalf("without a token: %v, %v", err, api.calls)
 	}

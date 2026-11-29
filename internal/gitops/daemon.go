@@ -56,7 +56,7 @@ type DaemonConfig struct {
 	Notifications []config.GitOpsNotification
 	// GitPath is the hop of the connection layer to the Git servers.
 	GitPath *netpath.Path
-	// TreeAPI serves the API of tree watch (/v1/tree/...) for the first
+	// TreeAPI serves the API of tree watch (/v1/workbook/...) for the first
 	// binding, a tree binding.
 	TreeAPI bool
 }

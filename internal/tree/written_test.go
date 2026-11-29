@@ -52,7 +52,7 @@ func TestBuild_WrittenStack(t *testing.T) {
 	}
 
 	// The generated stacks first, the written ones after them.
-	if !slices.Equal(names, []string{"tree-global", "tree-ns-apps", "tree-ns-web", "data"}) {
+	if !slices.Equal(names, []string{"workbook-global", "workbook-ns-apps", "workbook-ns-web", "data"}) {
 		t.Fatalf("stacks %v", names)
 	}
 
@@ -111,16 +111,16 @@ func TestBuild_WrittenStackRefused(t *testing.T) {
 		{
 			name: "a reserved stack name",
 			edit: func(f fstest.MapFS) {
-				f["stacks/tree-ns-x/stack.hcl"] = &fstest.MapFile{Data: []byte(stackHCL("tree-ns-x", ""))}
+				f["stacks/workbook-ns-x/stack.hcl"] = &fstest.MapFile{Data: []byte(stackHCL("workbook-ns-x", ""))}
 			},
-			want: "the name tree-ns-x is reserved",
+			want: "the name workbook-ns-x is reserved",
 		},
 		{
 			name: "a reserved release name",
 			edit: func(f fstest.MapFS) {
-				f["stacks/data/stack.hcl"].Data = []byte(stackHCL("data", "") + "\nmodule \"tree-db\" {\n  source = \"./modules/postgres\"\n}\n")
+				f["stacks/data/stack.hcl"].Data = []byte(stackHCL("data", "") + "\nmodule \"workbook-db\" {\n  source = \"./modules/postgres\"\n}\n")
 			},
-			want: "the release name tree-db is reserved",
+			want: "the release name workbook-db is reserved",
 		},
 		{
 			name: "a stack of another region",
@@ -142,14 +142,14 @@ func TestBuild_WrittenStackRefused(t *testing.T) {
 				delete(f, "modules/postgres/metadata.hcl")
 				delete(f, "modules/postgres/db.norca.hcl")
 			},
-			want: "./modules/postgres is neither in the stack nor in the tree's modules/",
+			want: "./modules/postgres is neither in the stack nor in the workbook's modules/",
 		},
 		{
 			name: "a module in both places",
 			edit: func(f fstest.MapFS) {
 				f["stacks/data/modules/postgres/metadata.hcl"] = &fstest.MapFile{Data: []byte("module {\n  name = \"postgres\"\n}\n")}
 			},
-			want: "the module postgres is both in the stack's modules/ and in the tree's modules/",
+			want: "the module postgres is both in the stack's modules/ and in the workbook's modules/",
 		},
 		{
 			name: "no rigger block",

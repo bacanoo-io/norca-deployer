@@ -28,9 +28,9 @@ func FuzzLoad(f *testing.F) {
 			return
 		}
 		fsys := fstest.MapFS{
-			"tree.hcl": {Data: []byte("tree {\n  name    = \"f\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")},
+			"workbook.hcl": {Data: []byte("workbook {\n  name    = \"f\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
 		}
-		if name != "tree.hcl" {
+		if name != "workbook.hcl" {
 			fsys[name] = &fstest.MapFile{Data: []byte(data)}
 		}
 		tr, err := Load(fsys)
@@ -44,7 +44,7 @@ func FuzzLoad(f *testing.F) {
 		}
 		for _, file := range files {
 			if !fs.ValidPath(file.Path) || strings.Contains(file.Path, "\\") {
-				t.Fatalf("the tree took %q", file.Path)
+				t.Fatalf("the workbook took %q", file.Path)
 			}
 		}
 		if _, err := Build(tr, "global", nil, nil); err != nil && strings.Contains(err.Error(), "panic") {

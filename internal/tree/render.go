@@ -32,7 +32,7 @@ func sign(action string) string {
 // generated values, and what a guard blocks. It reports whether there is
 // anything to apply.
 func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
-	head := "Tree " + t.Manifest.Tree.Name
+	head := "Workbook " + t.Manifest.Tree.Name
 	if env := t.Manifest.Tree.Environment; env != "" {
 		head += " (environment " + env + ")"
 	}

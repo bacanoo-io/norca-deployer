@@ -22,26 +22,26 @@ func TestTreeInitAndValidate(t *testing.T) {
 
 	dir := t.TempDir()
 	treeDir := filepath.Join(dir, "acme")
-	config := filepath.Join(dir, "norca-tree.hcl")
+	config := filepath.Join(dir, "norca-workbook.hcl")
 
-	code, stdout, stderr := execute(t, "tree", "init", "-d", treeDir, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "tree.hcl") || !strings.Contains(stdout, "norca-tree.hcl") {
+	code, stdout, stderr := execute(t, "workbook", "init", "-d", treeDir, "--config", config)
+	if code != exitOK || !strings.Contains(stdout, "workbook.hcl") || !strings.Contains(stdout, "norca-workbook.hcl") {
 		t.Fatalf("init = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	for _, name := range []string{"tree.hcl", "README.md", ".gitattributes", ".gitignore"} {
+	for _, name := range []string{"workbook.hcl", "README.md", ".gitattributes", ".gitignore"} {
 		if _, err := os.Stat(filepath.Join(treeDir, name)); err != nil {
 			t.Errorf("init wrote no %s: %v", name, err)
 		}
 	}
 
-	if code, _, stderr := execute(t, "tree", "init", "-d", treeDir, "--config", config); code != exitError || !strings.Contains(stderr, "has a tree.hcl already") {
+	if code, _, stderr := execute(t, "workbook", "init", "-d", treeDir, "--config", config); code != exitError || !strings.Contains(stderr, "has a workbook.hcl already") {
 		t.Fatalf("a second init = %d, stderr %q", code, stderr)
 	}
 
 	// The template is a startup configuration the tree commands read.
-	code, stdout, stderr = execute(t, "tree", "validate", "-d", treeDir, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "Tree acme is valid: 0 stacks") {
+	code, stdout, stderr = execute(t, "workbook", "validate", "-d", treeDir, "--config", config)
+	if code != exitOK || !strings.Contains(stdout, "Workbook acme is valid: 0 stacks") {
 		t.Fatalf("validate of the skeleton = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
@@ -59,27 +59,27 @@ func TestTreeInitAndValidate(t *testing.T) {
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	write("namespaces/web/jobs/site.norca.hcl", "job \"site\" {}\n")
 
-	code, stdout, _ = execute(t, "tree", "validate", "-d", treeDir, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "3 stacks (tree-global, tree-ns-apps, tree-ns-web)") {
+	code, stdout, _ = execute(t, "workbook", "validate", "-d", treeDir, "--config", config)
+	if code != exitOK || !strings.Contains(stdout, "3 stacks (workbook-global, workbook-ns-apps, workbook-ns-web)") {
 		t.Fatalf("validate = %d, stdout %q", code, stdout)
 	}
 
 	// --stack and --namespace narrow the stacks; an unknown one is a usage
 	// error.
 	out := filepath.Join(dir, "built")
-	code, stdout, stderr = execute(t, "tree", "build", "-d", treeDir, "--config", config, "--out", out)
-	if code != exitOK || !strings.Contains(stdout, "tree-ns-web") {
+	code, stdout, stderr = execute(t, "workbook", "build", "-d", treeDir, "--config", config, "--out", out)
+	if code != exitOK || !strings.Contains(stdout, "workbook-ns-web") {
 		t.Fatalf("build = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
 	write("namespaces/apps/jobs/broken.norca.hcl", "job \"broken\" {\n")
 
-	code, _, stderr = execute(t, "tree", "validate", "-d", treeDir, "--config", config)
+	code, _, stderr = execute(t, "workbook", "validate", "-d", treeDir, "--config", config)
 	if code != exitError || !strings.Contains(stderr, "broken.norca.hcl:") {
 		t.Fatalf("validate of a broken file = %d, stderr %q", code, stderr)
 	}
 
-	code, stdout, stderr = execute(t, "tree", "validate", "-d", treeDir, "--config", config, "--format", "json")
+	code, stdout, stderr = execute(t, "workbook", "validate", "-d", treeDir, "--config", config, "--format", "json")
 	if code != exitError || stderr != "" {
 		t.Fatalf("validate --format json of a broken file = %d, stderr %q", code, stderr)
 	}
@@ -98,15 +98,15 @@ func TestTreeFlags_Narrow(t *testing.T) {
 	t.Parallel()
 
 	f := &treeFlags{onlyStacks: []string{"data"}, onlyNamespaces: []string{"apps"}}
-	stacks := []*tree.Stack{{Name: "tree-global"}, {Name: "tree-ns-apps"}, {Name: "tree-ns-web"}, {Name: "data"}}
+	stacks := []*tree.Stack{{Name: "workbook-global"}, {Name: "workbook-ns-apps"}, {Name: "workbook-ns-web"}, {Name: "data"}}
 
 	got, err := f.narrow(stacks)
-	if err != nil || len(got) != 2 || got[0].Name != "tree-ns-apps" || got[1].Name != "data" {
+	if err != nil || len(got) != 2 || got[0].Name != "workbook-ns-apps" || got[1].Name != "data" {
 		t.Fatalf("narrow = %v, %v", got, err)
 	}
 
 	f.onlyStacks = []string{"nope"}
-	if _, err := f.narrow(stacks); err == nil || !isUsageError(err) || !strings.Contains(err.Error(), "no stack of the tree: nope") {
+	if _, err := f.narrow(stacks); err == nil || !isUsageError(err) || !strings.Contains(err.Error(), "no stack of the workbook: nope") {
 		t.Fatalf("an unknown stack: %v", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestTreeValidateChangedSince(t *testing.T) {
 		}
 	}
 
-	write("tree.hcl", "tree {\n  name    = \"acme\"\n  version = \"norca.io/tree/v1alpha1\"\n}\n")
+	write("workbook.hcl", "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
 	write("global/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	git("init", "-q")
@@ -145,18 +145,18 @@ func TestTreeValidateChangedSince(t *testing.T) {
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {\n  type = \"service\"\n}\n")
 	write("namespaces/apps/variables/cfg.var.hcl", "variable \"cfg\" {}\n")
 
-	code, _, stderr := execute(t, "tree", "validate", "-d", dir, "--config", filepath.Join(dir, "none.hcl"), "--changed-since", "HEAD")
+	code, _, stderr := execute(t, "workbook", "validate", "-d", dir, "--config", filepath.Join(dir, "none.hcl"), "--changed-since", "HEAD")
 	if code != exitError || !strings.Contains(stderr, "none.hcl") {
 		t.Fatalf("a named configuration that is missing = %d, stderr %q", code, stderr)
 	}
 
-	code, stdout, stderr := execute(t, "tree", "validate", "-d", dir, "--changed-since", "HEAD")
-	want := "Changed since HEAD:\n  stack tree-ns-apps\n    namespaces/apps/jobs/api.norca.hcl (job)\n    namespaces/apps/variables/cfg.var.hcl (variable)\n"
+	code, stdout, stderr := execute(t, "workbook", "validate", "-d", dir, "--changed-since", "HEAD")
+	want := "Changed since HEAD:\n  stack workbook-ns-apps\n    namespaces/apps/jobs/api.norca.hcl (job)\n    namespaces/apps/variables/cfg.var.hcl (variable)\n"
 	if code != exitOK || !strings.Contains(stdout, want) {
 		t.Fatalf("validate --changed-since = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	if code, _, stderr := execute(t, "tree", "validate", "-d", dir, "--changed-since", "no-such-ref"); code != exitError || !strings.Contains(stderr, "git diff") {
+	if code, _, stderr := execute(t, "workbook", "validate", "-d", dir, "--changed-since", "no-such-ref"); code != exitError || !strings.Contains(stderr, "git diff") {
 		t.Fatalf("an unknown ref = %d, stderr %q", code, stderr)
 	}
 }

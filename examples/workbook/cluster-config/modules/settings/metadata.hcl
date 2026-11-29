@@ -1,4 +1,4 @@
-# A local module the written stacks of the tree share. A module of a stack's
+# A local module the written stacks of the workbook share. A module of a stack's
 # own needs no version.
 module {
   name        = "settings"
