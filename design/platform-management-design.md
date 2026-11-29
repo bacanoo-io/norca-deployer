@@ -394,6 +394,12 @@ proxy "bastion" {
 
 sync_registries = ["global"]                 # registries the servers sync before the plans (gitops-rigger-design.md 5.10)
 
+values {                                     # what the value forms of the tree may read (9); nothing when omitted
+  key_file = "/etc/norca-tree/tree.key"      # the key of the tree's !enc: values, never the node plan's (13a, G28)
+  dir      = "/etc/norca-tree/values"        # @path values are read below this directory only
+  env      = ["APP_*", "DB_PASSWORD"]        # !env:NAME reads only these variables (names or patterns)
+}
+
 limits {                                     # what this process may do; a commit cannot raise it
   kinds          = ["acl", "namespace", "quota", "node-pool", "job", "secret"]   # identifiers and groups (8.1); all when omitted
   prune          = false                     # deletion is opt-in; see 7
@@ -594,10 +600,9 @@ Stack tree-global (namespace platform)
   release tree-global        upgrade
     + namespace      monitoring
     ~ quota          apps
-    = acl-policy     developer
 Stack tree-ns-apps (namespace apps)
   release tree-apps          upgrade
-    ~ job            api          (rolling update, 3 allocs)
+    ~ job            api
     - job            old-batch    removed from the tree; purged by the apply (needs --prune --prune-jobs)
   secret api/db                   keep
 Stack data-platform (namespace platform)
@@ -608,7 +613,7 @@ Releases outside the tree's stacks
 Summary: 3 stacks to apply; 3 upgrade, 1 unchanged, 1 not pruned; blocked: tree-ns-apps (a job delete needs --prune-jobs)
 ```
 
-The per-resource lines are the servers' plan. The deployer adds only the headings, the guard notes and the summary. Exit codes are defined for every command in §10 (*Exit codes and machine output*). For `plan --detailed-exitcode` they mirror `terraform plan -detailed-exitcode` (0 nothing, 2 changes, 1 error), which is also what `rigger stack plan` returns.
+The per-resource lines are the servers' plan: kind, name and action of each resource that changes, for an upgrade (§13.4, row 1; an install has none). The deployer adds only the headings, the guard notes and the summary. Exit codes are defined for every command in §10 (*Exit codes and machine output*). For `plan --detailed-exitcode` they mirror `terraform plan -detailed-exitcode` (0 nothing, 2 changes, 1 error), which is also what `rigger stack plan` returns.
 
 ### 7.3 How "changed" is decided
 
@@ -625,7 +630,7 @@ Of the earlier draft only the rule "values never print" is left. The read-back c
 
 *(Revised 2026-11-28: the release owner replaces the ledger.)*
 
-**Ownership is in the cluster, on the releases.** Every release names its stack as owner (`ReleaseOwner`: kind `stack`, namespace, name), and every resource belongs to exactly one release. A live object that no release owns is not taken over: the servers refuse an apply that names it, unless the apply adopts it (`tree import --adopt`, §3). So nothing outside the tree's releases can be changed or deleted by a run, and no ledger, marker or local file is needed for that.
+**Ownership is in the cluster, on the releases.** Every release names its stack as owner (`ReleaseOwner`: kind `stack`, namespace, name), and every resource belongs to exactly one release. A live object that no release owns is not taken over: the servers refuse an apply that names it, unless the apply adopts it (`tree import --adopt`, §3). *(Corrected 2026-11-28, T3-3: the servers do not refuse it. `norca/release_apply.go` refuses only resources of other releases and of tenants; a release takes an object nobody owns as it is. So there is no `--adopt`: `tree import` writes the objects, and the first apply takes them over unchanged. Objects of other releases are still never taken over.)* So nothing outside the tree's releases can be changed or deleted by a run, and no ledger, marker or local file is needed for that.
 
 There are two kinds of removal, and they behave differently on the server:
 
@@ -636,7 +641,7 @@ There are two kinds of removal, and they behave differently on the server:
 | **A written stack directory** | Nothing. The servers do not know that the stack is gone. | `plan` and `status` list releases whose owner is a stack the tree no longer has, as a warning. To retire a written stack, run `tree destroy --stack S` (by hand only), or remove its `module` blocks and apply with `--prune`; then delete the directory. A marker of the tree on the owner would let the deployer prune it in one step (§13a, G21). |
 | **A stack secret** | Never deleted. A `secret` block removed from a stack leaves the secret in the store (rigger-design.md 6.3). | Nothing: a secret is removed by hand. |
 
-**Renames.** A renamed file is a delete of the old resource and a create of the new one, inside the same release. The deployer helps the reader: a delete and a create of the same kind with the same content apart from the name, in one release plan, are shown as `looks like a rename`. The servers apply creates before deletes, so a renamed job starts before the old one is purged. A `moved` hint is a Rigger question (gitops-rigger-design.md section 9, question 2), not the deployer's.
+**Renames.** A renamed file is a delete of the old resource and a create of the new one, inside the same release. The deployer helps the reader: a delete and a create of the same kind in one release plan are shown as `may be a rename` (the plan carries no content to compare, §13.4). The servers apply creates before deletes, so a renamed job starts before the old one is purged. A `moved` hint is a Rigger question (gitops-rigger-design.md section 9, question 2), not the deployer's.
 
 **A kind that cannot be removed while in use** (a namespace with jobs, a quota used by a namespace) is refused by the server with its own message, and the release apply fails. The deployer never forces it.
 
@@ -730,7 +735,7 @@ Everything that can be known before the first write is checked for **every stack
 | 2 | **Shape**: the naming rules of §4 (extension, one object per file, namespace from the path), unique identities per stack, reserved names (§4.1), supported kinds | namespace in path ≠ namespace in file |
 | 3 | **Cross references** (§7.5) | namespace names quota `apps` that is not in the tree or live |
 | 4 | **Values**: `!enc:` decrypts, `@file` exists, `!env:` set, plaintext-secret scan (§9); the values of each written stack against its `variables.hcl` | master key missing |
-| 5 | **The servers' plan of every stack** (`StackPlan`), which evaluates every module, validates every resource and plans the jobs. A stack that only a stack before it makes valid (it writes into a namespace `tree-global` creates in the same run) cannot be planned by the server yet; it is planned as `install` from the offline checks and planned again just before its apply (§13a, G20) | job rejected by the server's plan |
+| 5 | **The servers' plan of every stack** (`StackPlan`), which evaluates every module and dry-runs every release that is upgraded. A release that is installed is **not** dry-run by the servers today, so its resources are checked only by the apply (§13.4, G26). A stack that writes into a namespace `tree-global` creates in the same run has only new releases there, so it plans as `install` without the servers (G20) | job rejected by the server's plan |
 | 6 | **Version preflight** (§7.7) and **guards** (§7.4, §7.6) | a job delete without `--prune-jobs` |
 
 A bad file is therefore found **before any stack is applied**, including a bad file in the *last* stack. This is the main defence; rollback is the second line.
@@ -1045,11 +1050,11 @@ Reuse the value forms already implemented in `pkg/engine/postcluster.go` (`resol
 
 | Form | Where | Meaning |
 |---|---|---|
-| `!enc:v1:aes-gcm:…` | any string | encrypted with the deployer master key – safe to commit |
+| `!enc:v1:aes-gcm:…` | any string | encrypted with the key of the tree (`values.key_file`), never the master key of the node plan (13a, G28) – safe to commit |
 | `!generate:<name>[:<bytes>]` | secrets of a stack, values of written stacks | random value created once and kept by the servers as a generated value of the stack (`rigger/stacks/<stack>/generated`) |
 | `!nkey-seed:` / `!nkey-public:` | same | NATS NKeys |
-| `@path` | secret / variable items | file content from the operator machine (outside the repo, CI secret mount) |
-| `!env:NAME` *(new)* | same | environment variable – the natural fit for CI secret injection |
+| `@path` | secret items | the content of a file below `values.dir` of the startup configuration (outside the repository, a CI secret mount), read through `os.Root`: no `..`, no symbolic link out of it, no absolute path, at most 1 MiB. Without `values.dir` the form is refused |
+| `!env:NAME` *(new)* | same | an environment variable that `values.env` allows (names or patterns); any other is refused, so a commit can't read the deployer's own token (`NORCA_TOKEN`) into a secret |
 | `!file:path` | the `verify.public_keys` of a GitOps binding (§11) | the content of a file next to the startup configuration, read when the process starts; not a secret form |
 
 Rules:
@@ -1661,6 +1666,19 @@ Run on 2026-11-03 against a **throwaway dev cluster** (`norca agent -dev` with A
 
 **Not tested in the lab** (needs more than a dev agent): the **workload identity** of a task and what it may call on the loopback (`agent:read`, question 25 remainder), the **release API** (`status.lastTest`, `conditions`, no pack in the lab), the event stream **after a server restart** and `exact=true` with an index older than the buffer (question 12 remainder), the resolution of `backend = "auto"` (the lab used `variables`). These stay open and need a cluster with a pack and a running job.
 
+### 13.4 T0-5 spike results (2026-11-28, from the Rigger and Norca source)
+
+Read from `norca/rigger` (`stack.go`, `internal/eval/stack.go`, `internal/lang/metadata.go`, `cli/norcaapi/releases.go`) and `norca/norca` (`rigger_operation*.go`). Nothing was run on a cluster; T1 confirms each point with a test.
+
+| # | Question (implementation plan T0-5) | Result | Consequence for the design |
+|---|---|---|---|
+| 1 | What a `StackPlan` answers per resource | Per release: `action` (`install`, `upgrade`, `unchanged`, `remove`, `disabled`), module and version, current revision, `takes_over`, and for an **upgrade only** `changes`: per resource its `kind`, `name` and `action` (`create`, `update`, `delete`; unchanged ones are left out). Per stack: `secrets` (path and `create`, `keep` or `overwrite`), `generate` (names of the values an apply generates) and `outputs`. **No error and no job diff per resource**: `PlanOf` of the host drops the `Error` and `JobDiff` of the release dry run. An **install is not planned by the server at all**: Rigger finds no current release and answers `install` without a dry run | The delete guards (§7.4) and the kind guard (§7.6, §10) work: kind and action are there. The plan output (§7.2) shows kind, name and action, not the job's diff or placements. The "Permission denied" mark of a read-only plan does not reach the deployer. The rename hint can only pair a delete and a create of one kind in one release, not compare content. **The resources of a new release are not checked by the server before its apply** (stage A, check 5): an invalid job of a new namespace is found only by the apply. G20 is simpler than feared: a stack whose releases are all new plans as `install` without the server. See G26 and G27 |
+| 2 | Can a stack request carry the secret values of the stack's `secret` blocks | Yes. The `secret "<path>" { items, overwrite }` blocks of `secrets.hcl` are evaluated with the stack's variables (`var.*`) and the value forms: an item may be `var.<name>` of a variable with `sensitive = true`, or `"!generate:<name>"`. The values come with the request (`Values`/`ValuesJSON`); an operation records only the digest of the files, and the items of a stack secret never enter a release or a revision | A secret file of `namespaces/<ns>/secrets/` becomes a `secret` block in `secrets.hcl` of the generated stack. Each value the deployer resolves (`!enc:`, `@file`, `!env:`) becomes a sensitive stack variable sent in the request's values, never written into the generated files. `!generate:<name>` is written as it is and is generated by the servers |
+| 3 | Do the servers take a module of the stack's own without version or registry (the implicit module) | Yes. `metadata.hcl` of a module may leave `version` out when the module is the stack's own (`./modules/<name>`): it needs no registry, signature or lock entry. The stack's `rigger` block names `name`, `namespace` and `region` | The generated stack is `stack.hcl` (the `rigger` block and one `module` block with `source = "./modules/<release>"`), `secrets.hcl`, `variables.hcl` (the sensitive secret variables) and `modules/<release>/` with a `metadata.hcl` without version and the plain files |
+| 4 | How `!generate:` values of a stack are written | The plan lists the names (`generate`) and an item of a value not generated yet stands as the empty string until the apply; the apply creates each value once and keeps it in the secret `rigger/stacks/<stack>/generated` of the stack's namespace | A plan needs `read-secret`, an apply `read-secret` and `write-secret` there (as §5.3 says for stacks). The generated values of `tree-ns-apps` live at `rigger/stacks/tree-ns-apps/generated` in `apps` |
+
+**Names.** A release name follows `^[a-z0-9][a-z0-9-]{0,62}$`. So `tree-<ns>` limits a namespace of the tree to 58 characters of that alphabet; `validate` refuses a namespace directory whose name can't make a release name.
+
 ## 13a. Review Findings: Gaps Still to Design
 
 Found by reading the whole document again after the scope decision. The stale multi-region texts and the old YAML-style notation were corrected in place; what remains are **real omissions**. Each needs a decision or a short design before the phase that depends on it (last column).
@@ -1692,6 +1710,11 @@ Found by reading the whole document again after the scope decision. The stale mu
 | G23 | **Offline evaluation** *(2026-11-28)* | Without a cluster `tree validate` stops at syntax and the tree's rules; the full evaluation needs the servers or the `rigger` program | `tree build` writes the stacks and `tree validate --rigger` runs the installed `rigger stack validate` on them. Importing the Rigger core into the deployer would also need Norca's job decoder; not proposed | T1 |
 | G24 | **The autoscaler's `count` in releases** *(2026-11-28)* | A scaled job showed as drifted (an apply never reset its count: `keepScaledCounts`) | **Built 2026-11-28**, norca `28c3bcdd8` on `feat/rigger-gitops-prep`: the drift hash leaves the scaled count out (gitops-rigger-design.md 6.3) | T3 |
 | G25 | **A read-only stack plan** *(2026-11-28)* | The servers require object `write` on `rigger.norca.io/Release` for a stack plan as for an apply (`authorizeRiggerStack` in `norca/norca/rigger_operation.go`), so `plan-only` and pull-request plans need a write token | **Built 2026-11-28**, norca `871c9298b` on `feat/rigger-gitops-prep`: a stack plan, a stack status and the plan of a release need `read` on releases and read on what they compare; objects the token may not write are not compared (gitops-rigger-design.md 6.7) | T3 |
+| G26 | **No server check of an install** *(2026-11-28, spike T0-5)* | Rigger answers `install` for a new release without the dry run of the servers, so a bad resource of a new release fails only at the apply, after the stacks before it were applied | **Built 2026-11-28**, norca `6d9071657` on `feat/rigger-plan-checks`: Rigger dry-runs a new release; a release whose namespace does not exist yet is planned as created, unchecked, with a warning; a job in a namespace the release creates is planned as `create` | T1 |
+| G27 | **The plan drops errors and job diffs** *(2026-11-28, spike T0-5)* | `PlanOf` keeps kind, name and action of a change; the `Error` (a resource the token may not write, a bound policy) and the `JobDiff` of the dry run are lost, so a read-only plan can't say what an apply would refuse and no plan shows a job's diff | **Built 2026-11-28**, norca `7bdb3d7f1` on `feat/rigger-plan-checks`: `host.Change` carries `error` and `diff` (job diff lines, `Env` and `Template` values hidden); `rigger stack plan` shows them | T2 |
+| G28 | **One master key for the plan and the tree** *(2026-11-28, T0)* | A value encrypted for the node plan (a management token, `!enc:`) decrypts the same in the tree: copied into a secret file of a namespace, it would land in that namespace's secret store, readable by its team | A key of the tree's own (`values.key`), or encrypted values bound to their place (the namespace and path as additional data of AES-GCM, a new `!enc:v2:`). Until decided, the tree uses only a key given for it, never the plan's | T1 |
+
+**Decided later on 2026-11-28 (the user, as proposed):** G26 and G27 are made in Rigger (installs are dry-run by the servers; a change carries its error and a short job diff); G28: the tree has a key of its own, `values.key` of the startup configuration, and never uses the master key of the node plan (`!enc:v2:` with additional data stays a later option).
 
 **Decisions of 2026-11-28 (the user, all as proposed):** G18 one release per namespace first, measured on the lab; G19 only `default` for `tree.namespace` at first; G20 partial plan and a second plan before the apply; G22 `--kind` is a guard; G23 `tree validate --rigger` with the installed `rigger`, no Rigger core in the deployer. Changes asked of Norca and Rigger: G24 (the autoscaler's `count`) and G25 (a read-only stack plan) go ahead now; G17 (a module path option of `rigger stack`) and G21 (a tree marker on the release owner) come later.
 
