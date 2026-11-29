@@ -1,6 +1,8 @@
 # Host Packages and Scripts
 
-Before Norca is configured, `apply` can install packages on Linux nodes and run scripts on Linux and Windows nodes. Packages are written in one block per package manager; a node takes only the block of its own package manager. Windows nodes take no packages; their scripts run in Windows PowerShell.
+<!-- description: Before Norca is configured, `apply` can install packages with apt, dnf or apk and run scripts: sh or bash on Linux nodes, PowerShell on Windows nodes. -->
+
+Before Norca is configured, `apply` can install packages on Linux nodes and run scripts on Linux and Windows nodes. Packages are written in **one block per package manager**; a node takes only the block of its own package manager. Windows nodes take no packages; their scripts run in Windows PowerShell.
 
 Order on each node:
 
@@ -11,7 +13,7 @@ Order on each node:
 5. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall, service
 6. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
 
-An error in any step stops that node.
+**An error in any step stops that node.**
 
 **A `post_packages` script can start a service that the packages installed**, such as Docker. On an Alpine node the deployer prepares OpenRC for that before the scripts run, on every apply and whatever `tuning.apply_sysctl` says:
 
@@ -52,7 +54,8 @@ host_packages:
       - { name: chrony }
 ```
 
-Plans of earlier deployer versions had `repositories` and `install` directly under `host_packages`; such a plan is refused with a message that names `host_packages.apt`. Move both lists into `apt` unchanged.
+> [!NOTE]
+> Plans of earlier deployer versions had `repositories` and `install` directly under `host_packages`; such a plan is refused with a message that names `host_packages.apt`. Move both lists into `apt` unchanged.
 
 ## APT repositories
 
@@ -259,9 +262,9 @@ scripts:
 - **Without `interpreter`** a script runs with `bash` on Linux nodes and with `powershell` on Windows nodes. A plan with Linux and Windows nodes must therefore tell which one a script is for: `validate` refuses a script without `interpreter` and `families` whose `roles` and `hosts` select nodes of both platforms. Set `interpreter`, or `families` (`[windows]`, or Linux families).
 - `families` limits a script to the nodes of those families; other nodes skip it. Families must fit the interpreter: `interpreter: bash` or `sh` with `families: [windows]`, `interpreter: powershell` with a Linux family, and `families` naming `windows` and a Linux family without an interpreter are errors of `validate`.
 - `interpreter: sh` runs the script with the `/bin/sh` of the node (dash on Debian and Ubuntu, bash on RHEL, busybox ash on Alpine); write such a script without bash features. Alpine has no bash unless `host_packages.apk` installs it.
-- A `bash` script on a node without bash is an error of that node before anything is changed: install `bash` with `host_packages` (for a script after `pre_install`) or set `interpreter: sh`.
+- **A `bash` script on a node without bash is an error** of that node before anything is changed: install `bash` with `host_packages` (for a script after `pre_install`) or set `interpreter: sh`.
 - Environment variables are written to a private file (Linux: mode 0600; Windows: a directory only the Administrators and SYSTEM can open), read by the script runner and deleted afterwards. They never appear on a command line.
-- After a successful run, the SHA-256 of the script and its environment is stored in `/var/lib/norca-deployer/scripts/<name>.sha256` (Windows: `C:\ProgramData\norca-deployer\scripts\<name>.sha256`). The script runs again only when the body or the environment changed, or with `always: true`. Write scripts so that a second run is harmless anyway.
+- After a successful run, the SHA-256 of the script and its environment is stored in `/var/lib/norca-deployer/scripts/<name>.sha256` (Windows: `C:\ProgramData\norca-deployer\scripts\<name>.sha256`). The script runs again only when the body or the environment changed, or with `always: true`. **Write scripts so that a second run is harmless anyway.**
 
 How a script runs on a Windows node (the environment file, the exit code, the timeout): [Windows nodes](windows.md#scripts).
 

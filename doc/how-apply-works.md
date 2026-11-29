@@ -1,6 +1,6 @@
 # How `apply` Works
 
-`apply` brings every node to the state the plan describes. It is idempotent: running it again on an unchanged plan changes nothing and restarts nothing.
+`apply` brings every node to the state the plan describes. **It is idempotent: running it again on an unchanged plan changes nothing and restarts nothing.**
 
 ## Stages
 
@@ -38,7 +38,7 @@ On every server, in this order:
 11. Firewall rules
 12. Service unit (systemd, OpenRC or Windows service)
 
-Each item is a step: its files are written only when their content differs, and its change runs only when its check finds something to do, so a second `apply` changes nothing. The commands run in `sh` on the node (dash on Debian and Ubuntu), each starting with a comment that names its step (`# apply: apt packages`). The install script of a scaled machine is made of the same steps (see [Node scaling machines](node-scaling-machines.md)).
+Each item is a step: its files are written only when their content differs, and its change runs only when its check finds something to do, so **a second `apply` changes nothing**. The commands run in `sh` on the node (dash on Debian and Ubuntu), each starting with a comment that names its step (`# apply: apt packages`). The install script of a scaled machine is made of the same steps (see [Node scaling machines](node-scaling-machines.md)).
 
 The deployer records for each node whether the binary, a certificate, `norca.hcl` or the service unit changed. If any server fails here, the run stops **before any agent is restarted**.
 
@@ -63,7 +63,7 @@ Clients are prepared in parallel like the servers, then restarted in batches of 
     [10.0.0.22] unchanged, not restarted
 ```
 
-Allocations keep running while a client agent restarts. A failed batch stops the rollout. `post_install` scripts run after each client is healthy.
+**Allocations keep running while a client agent restarts.** A failed batch stops the rollout. `post_install` scripts run after each client is healthy.
 
 ### 5. Post-cluster tasks (through the first server)
 

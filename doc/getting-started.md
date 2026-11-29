@@ -8,9 +8,11 @@
 
 **Windows nodes:** OpenSSH Server and an administrator account.
 
+**Network between the nodes:** TCP 4646-4647 and TCP/UDP 4648 to the servers; TCP/UDP 20000-32000 to the clients for allocation ports (the deployer can open these, see [Networking and tuning](networking-and-tuning.md)).
+
 ## Supported operating systems
 
-Before it changes anything, `apply` finds out what every node is (`/etc/os-release`, the package manager, the init system) and prints it (`Host: debian 12 (debian family), amd64, systemd, apt`). A node the deployer cannot drive fails before anything is changed on it.
+Before it changes anything, `apply` finds out what every node is (`/etc/os-release`, the package manager, the init system) and prints it (`Host: debian 12 (debian family), amd64, systemd, apt`). **A node the deployer cannot drive fails before anything is changed on it.**
 
 | Family | Systems | Package manager | Status |
 | --- | --- | --- | --- |
@@ -29,8 +31,6 @@ Older systems are refused before anything is changed, with the reason: RHEL 8 an
 
 When the detection is wrong, set the right values in [`host_facts`](configuration.md#host_facts) of the node. A one-page summary of the systems and package managers: [Supported systems](supported-platforms.md).
 
-**Network between the nodes:** TCP 4646-4647 and TCP/UDP 4648 to the servers; TCP/UDP 20000-32000 to the clients for allocation ports (the deployer can open these, see [Networking and tuning](networking-and-tuning.md)).
-
 ## Build
 
 ```sh
@@ -40,6 +40,8 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
 ```
 
 ## First deployment
+
+<!-- steps -->
 
 1. **Write a plan.** Start from [examples/single-node.yaml](../examples/nodes/single-node.yaml) or [examples/cluster.yaml](../examples/nodes/cluster.yaml), or let the tool write a sample:
 
@@ -80,6 +82,8 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
    norca node status
    ```
 
+<!-- /steps -->
+
 ## A local development node
 
 [examples/local-dev.yaml](../examples/nodes/local-dev.yaml) installs Norca as server and client on the machine you run the deployer on, without SSH (`connection.mode: local`). It listens on 127.0.0.1 only, without TLS and ACLs. Run it as root on a Linux host with systemd:
@@ -103,4 +107,4 @@ norca-deployer apply -c cluster-deploy.yaml --force-restart   # restart every ag
 
 ## Keep the local state
 
-Keep the plan directory with `certs/`, `.norca-deployer/` and the master key. Losing the CA means re-issuing every certificate; losing the management token means you cannot bootstrap ACLs again. Do not commit these files (see the repository `.gitignore`).
+Keep the plan directory with `certs/`, `.norca-deployer/` and the master key. **Losing the CA means re-issuing every certificate; losing the management token means you cannot bootstrap ACLs again.** Do not commit these files (see the repository `.gitignore`).

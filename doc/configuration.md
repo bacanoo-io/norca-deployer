@@ -216,7 +216,7 @@ Settings of the system bus of the servers (the embedded NATS). The deployer writ
 | Key | Default | Description |
 | --- | --- | --- |
 | `consul_kv_max_bytes` | `256MiB` | Size limit of the bucket of the Consul KV of the Consul-compatible API on the bus (`512MiB`, `1GiB`). A write beyond it fails; no key is dropped |
-| `leafnodes` | `false` | Turn on the leaf node listener of the servers (`ports.bus_leafnode`, 4652): NATS servers outside the cluster attach with an ACL token whose `cdc` rule has `leaf = true` and read the changes of the region, one way ([change data capture](https://bacanoo-io.github.io/norca-doc/docs/features/change-data-capture)). With `apply_firewall_rules` the servers open the port to `firewall.leafnode_cidrs` (default `api_cidrs`) |
+| `leafnodes` | `false` | Turn on the leaf node listener of the servers (`ports.bus_leafnode`, 4652): NATS servers outside the cluster attach with an ACL token whose `cdc` rule has `leaf = true` and read the changes of the region, one way ([change data capture](https://bacanoo-io.github.io/norca-doc/docs/features/change-data-capture/#through-a-leaf-node)). With `apply_firewall_rules` the servers open the port to `firewall.leafnode_cidrs` (default `api_cidrs`) |
 
 The plan checks that the value is a size. Whether it fits into the storage of the bus (4 GiB by default) together with the events and the usage reports is checked by Norca at start, which names what each takes. **Do not set a `bus` block in `server_settings.extra` as well**: the server block would have two. A changed value is a changed configuration: `apply` restarts the servers one by one ([How apply works](how-apply-works.md)). See the [`bus` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/bus) of Norca.
 
@@ -238,7 +238,7 @@ See [Multi-region](multi-region.md).
 
 ## consul
 
-Norca does not need Consul. Without this section every agent gets `auto_advertise = false`, so it does not try to register itself in a Consul agent on `127.0.0.1:8500`. With it, the agents register in the Consul agent of their node, for example the one of the `consul` module. The servers are always joined by the plan, never through Consul (`server_auto_join` and `client_auto_join` are always `false`).
+**Norca does not need Consul.** Without this section every agent gets `auto_advertise = false`, so it does not try to register itself in a Consul agent on `127.0.0.1:8500`. With it, the agents register in the Consul agent of their node, for example the one of the `consul` module. The servers are always joined by the plan, never through Consul (`server_auto_join` and `client_auto_join` are always `false`).
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -337,7 +337,7 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 | `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is applied (`global` is the global registry); only with `mode: embedded` |
 | `gitops` | | GitOps bindings: stacks of repositories, see [gitops](#gitops). The section may hold them alone, without `stack` or `stack_dir` |
 
-The stack is applied in the region its own `rigger` block names (`global` when it names none), so a plan of another region needs it there. `stack_dir` is a directory of its own, not the one of the plan. See [Rigger stacks](rigger.md).
+**The stack is applied in the region its own `rigger` block names** (`global` when it names none), so a plan of another region needs it there. `stack_dir` is a directory of its own, not the one of the plan. See [Rigger stacks](rigger.md).
 
 ## gitops
 

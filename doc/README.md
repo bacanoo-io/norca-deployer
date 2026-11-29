@@ -28,6 +28,15 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 
 Complete, commented plans are in [../examples](../examples): a single node and a production-style cluster (YAML and HCL), a local development node, one region over three datacenters with NATS, and adding and decommissioning nodes.
 
+## Writing these documents
+
+These files are the source of the [Deployer section](https://bacanoo-io.github.io/norca-doc/docs/deployer/) of the Norca documentation: norca-doc copies `README.md`, `doc/*.md` (except `gitops.md` and `tree*.md`, which its GitOps section covers by hand) and `examples/nodes/` with `scripts/sync-deployer-docs.py`, and checks every day that its pages equal them. Change the text here, never in norca-doc.
+
+- Write GitHub-flavoured Markdown that reads well on GitHub: bold, lists, tables, fenced code blocks, Mermaid, GitHub alerts (`> [!NOTE]`, `> [!WARNING]`, ...). Link other pages and the examples with relative paths, and pages of the Norca documentation with their full `https://bacanoo-io.github.io/norca-doc/...` address; the sync turns both into links of the site.
+- `<!-- description: text -->` right after the H1 sets the description of the page on the site; without it the first sentence is used.
+- `<!-- steps -->` and `<!-- /steps -->` around an ordered list whose items start with a bold title (`1. **Write a plan.** text`) make a steps block on the site. GitHub shows the plain list.
+- A new page, a renamed page or a new example file also needs an entry in the sync script of norca-doc.
+
 ## Architecture in one picture
 
 ```mermaid

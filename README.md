@@ -70,7 +70,12 @@ norca-deployer apply -c cluster-deploy.yaml
 | `tree init\|validate\|plan\|apply\|import\|watch\|...` | The objects of a running platform from a directory tree, applied as Rigger stacks ([Platform tree](doc/tree.md)) |
 | `version` | Print the version |
 
-`-o json` prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`, never to stdout. Exit codes: `0` success, `1` a failure while the command ran, `2` a wrong command line (unknown command or flag, missing argument), `130` the command was interrupted (Ctrl-C) and stopped between two steps.
+`-o json` prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`, never to stdout. Exit codes:
+
+- `0` success,
+- `1` a failure while the command ran,
+- `2` a wrong command line (unknown command or flag, missing argument),
+- `130` the command was interrupted (Ctrl-C) and stopped between two steps.
 
 Global flags: `-c, --config` (plan file, `.yaml`/`.yml` or `.hcl`; default `cluster-deploy.yaml`), `--secret-key`, `--secret-key-file`. The master key can also be given in `NORCA_DEPLOYER_SECRET_KEY`.
 
@@ -91,7 +96,7 @@ Plans can be written in YAML or HCL; both formats use the same keys, and the YAM
 
 ## Local state
 
-`apply` keeps its state next to the plan. Keep these files private and do not commit them:
+`apply` keeps its state next to the plan. **Keep these files private and do not commit them:**
 
 | Path | Content |
 | --- | --- |
