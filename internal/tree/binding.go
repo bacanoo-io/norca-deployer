@@ -335,7 +335,18 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		return nil, err
 	}
 
-	res.Outcome = gitops.OutcomeApplied
+	// A stack that waited for another operation and then had nothing to do
+	// applied nothing: the run is in sync unless a stack applied, as the run
+	// of a stack binding is.
+	res.Outcome = gitops.OutcomeInSync
+
+	for _, s := range res.Stacks {
+		if s.Outcome == gitops.OutcomeApplied {
+			res.Outcome = gitops.OutcomeApplied
+
+			break
+		}
+	}
 
 	return res, nil
 }

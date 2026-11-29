@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -30,6 +31,10 @@ type cluster struct {
 	applies  []string          // the namespaces applied
 	commits  []string          // the Origin.Commit of each apply
 	operated int
+	// busy are the namespaces whose stack has an operation of another run:
+	// an apply is refused once, and the plan is unchanged afterwards (the
+	// other operation applied it).
+	busy map[string]bool
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -52,6 +57,11 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		return http.StatusOK, "[]", nil
 	case u.Path == "/v1/rigger/stack/plan":
 		return http.StatusOK, c.plans[ns], nil
+	case u.Path == "/v1/rigger/stack/apply" && c.busy[ns]:
+		delete(c.busy, ns)
+		c.plans[ns] = planOf("tree-ns-"+ns, ns, "unchanged", "")
+
+		return http.StatusConflict, "the stack tree-ns-" + ns + " has a running operation, op-other: cancel it or wait for its end", nil
 	case u.Path == "/v1/rigger/stack/apply":
 		var req struct{ Origin *gitops.Origin }
 		_ = json.Unmarshal(body, &req)
@@ -91,6 +101,40 @@ const oneServer = `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nom
 // planOf is the plan answer of a stack of one release.
 func planOf(stack, ns, action, changes string) string {
 	return `{"Plan":{"stack":"` + stack + `","region":"global","releases":[{"release":{"namespace":"` + ns + `","name":"r"},"action":"` + action + `","module":{"name":"r"},"changes":[` + changes + `]}]}}`
+}
+
+// A stack whose apply waited for an operation of another run and then had
+// nothing to do applied nothing: the tree run is in sync, as the run of a
+// stack binding is, not "applied" without an operation (the chaos test of
+// tree watch saw "applied, the last operation ," after a restarted watcher
+// waited for the operation of the killed one).
+func TestBindingApplierWaitedInSync(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		verified := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+		origin := &gitops.Origin{Repository: "https://git.example/acme/platform", Commit: strings.Repeat("a", 40)}
+		c := &cluster{members: oneServer, busy: map[string]bool{"apps": true}, plans: map[string]string{
+			"default": planOf("tree-global", "default", "unchanged", ""),
+			"apps":    planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("tree-ns-web", "web", "unchanged", ""),
+		}}
+
+		var events []string
+
+		res, err := (&BindingApplier{}).ApplyTree(t.Context(), verified, fetchedTree(), origin, c, func(e gitops.Event) { events = append(events, e.Details) })
+		if err != nil {
+			t.Fatalf("ApplyTree: %v\n%s", err, strings.Join(events, "\n"))
+		}
+
+		if res.Outcome != gitops.OutcomeInSync || res.Operation != "" || c.operated != 0 {
+			t.Fatalf("result %+v, operated %d\n%s", res, c.operated, strings.Join(events, "\n"))
+		}
+
+		if got := res.String(); !strings.Contains(got, "is in sync") {
+			t.Fatalf("the summary %q", got)
+		}
+	})
 }
 
 func TestBindingApplier(t *testing.T) {
