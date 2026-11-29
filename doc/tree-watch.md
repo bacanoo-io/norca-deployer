@@ -4,11 +4,11 @@
 [GitOps](gitops.md) with one [tree binding](tree.md#a-tree-binding-of-the-gitops-daemon), configured in the
 `watch` block of the startup configuration of the tree commands: each new commit is fetched into memory,
 verified, built into its stacks, planned whole and applied in order as the policy of the binding allows; the
-drift of the tree's releases is checked and healed for the kinds the policy names. It runs in the foreground,
-as a service of the operating system (`tree service install`) or as a Norca job.
+drift of the tree's releases is checked and healed for the kinds the policy names. It runs in the foreground;
+how it is kept running is the operator's choice ([below](#keeping-it-running)).
 
 `gitops daemon --tree-config FILE` runs tree bindings next to stack bindings; `tree watch` is the form for one
-tree with its own API, its own protection against changing itself, and the service installers.
+tree with its own API and its own protection against changing itself.
 
 ## The watch block
 
@@ -122,31 +122,22 @@ The commands that talk to it:
 | `tree sync [--addr :9096]` | a run now |
 | `tree pause [--addr A] [--reason R]`, `tree resume [--addr A]` | through the running watcher; without `--addr`, in the binding status in the cluster (`--config` names the startup configuration), for a watcher that is down |
 
-## As a service of the operating system
+## Keeping it running
 
-The simplest form, and the right one for the **break-glass watcher**: outside the cluster it manages, it still
-runs when Norca is down.
+`tree watch` is a foreground process; keeping it running is the operator's part, with the tool of the place it
+runs in: a systemd unit, a Windows service wrapper, a container, or a Norca job (below). What the watcher gives
+such a supervisor:
 
-```sh
-norca-deployer tree service install --name norca-platform --config /etc/norca-deployer/norca-tree.hcl \
-  --user norca-deployer --env-file /etc/norca-deployer/tree.env
-norca-deployer tree watch --config /etc/norca-deployer/norca-tree.hcl --mode plan-only   # see what it would do
-systemctl start norca-platform
-norca-deployer tree service status --name norca-platform
-norca-deployer tree service uninstall --name norca-platform
-```
+- it stops gracefully on `SIGINT` and `SIGTERM` (a running operation of the servers goes on unless the policy
+  says `cancel_on_shutdown`) and exits non-zero when it fails to start;
+- `GET /healthz` answers without a token, for a health check or a watchdog;
+- it keeps no state on disk: the binding status is in the cluster, so a restarted or moved watcher goes on from it
+  without applying an unchanged commit again; `placement.json` (the remembered probes, [placement](tree.md#placement-and-proxies))
+  is a cache in the user's cache directory;
+- it needs `NORCA_DEPLOYER_EXPERIMENTAL=tree` in its environment while the tree commands are experimental, and the
+  master key (`--secret-key-file`) only when the startup configuration holds `!enc:` values.
 
-- **Linux (systemd):** writes `/etc/systemd/system/<name>.service` and enables it, without starting it. The unit
-  runs `tree watch --config …` as `--user` (an existing system user; root without it), with
-  `NORCA_DEPLOYER_EXPERIMENTAL=tree`, the environment file of `--env-file` (`0600`: the master key and the tokens
-  the configuration names by environment variable), a cache directory for `placement.json`, a restart on failure,
-  and the usual hardening (`NoNewPrivileges`, `ProtectSystem=strict`, writes only to the cache directory).
-  `--print` prints the unit and changes nothing, on any system.
-- **Windows:** registers a native service (automatic, delayed start; not started), restarted after a failure,
-  with `NORCA_DEPLOYER_EXPERIMENTAL=tree` in its environment; `--user` is an account (LocalSystem without it).
-  There is no environment file: the startup configuration names its tokens with `token_file`, and
-  `--service-secret-key-file` the master key for its `!enc:` values. Run it from an administrator shell.
-- `--mode plan-only` passes the mode to the service; `--binary` names another binary than the running one.
+A watcher outside the cluster it manages is the **break-glass path**: it still runs when Norca is down.
 
 ## As a Norca job
 
@@ -161,8 +152,8 @@ configuration and the ACL policy:
 - **Secrets** (the startup configuration, the Git token, the webhook secret, the token of the API) come from a
   Variable of the job through templates, never from the job file.
 - **One instance.** Two would both apply; high availability with a leader is a later operator form.
-- **Failure domain.** A watcher in Norca cannot repair Norca. Keep an OS-service watcher outside the cluster as
-  the break-glass path. Both may run at once only if one of them is `plan-only`.
+- **Failure domain.** A watcher in Norca cannot repair Norca. Keep a watcher outside the cluster as the
+  break-glass path. Both may run at once only if one of them is `plan-only`.
 
 ## Not yet
 

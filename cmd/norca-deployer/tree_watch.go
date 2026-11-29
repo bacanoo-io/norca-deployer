@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +28,6 @@ type watchFlags struct {
 	listen string
 	mode   string
 	noPoll bool
-	// serviceName is the name of the Windows service the watcher runs
-	// as; tree service install sets it.
-	serviceName string
 }
 
 // newTreeWatchCmd is tree watch: the GitOps controller with the one tree
@@ -70,8 +66,6 @@ API (token from api_token_env, default ` + defaultWatchTokenEnv + `; without one
 	fl.StringVar(&f.listen, "listen", "", "Listen address of the API (default: watch.listen, then "+tree.DefaultWatchListen+")")
 	fl.StringVar(&f.mode, "mode", "", "apply or plan-only: wins over the policy's mode (plan-only for a first run)")
 	fl.BoolVar(&f.noPoll, "no-poll", false, "Do not poll the Git host: run on webhooks only")
-	fl.StringVar(&f.serviceName, "service-name", "", "The name of the Windows service this process runs as (set by tree service install)")
-	_ = fl.MarkHidden("service-name")
 	return cmd
 }
 
@@ -168,7 +162,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		fmt.Fprintf(out, "Own job: %s (never applied, healed or pruned by the watcher)\n", self)
 	}
 	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
-	return runService(f.serviceName, func(ctx context.Context) error { return serveDaemonContext(ctx, out, d) })
+	return serveDaemon(out, d)
 }
 
 // watchClientFlags are the flags of the commands that talk to a running

@@ -117,7 +117,7 @@ norca-deployer -c cluster-deploy.hcl gitops daemon --tree-config norca-tree.hcl
 drift; nothing is written.
 
 The same with `tree watch`: the binding goes into the `watch` block of `norca-tree.hcl`, and
-`tree watch --mode plan-only` (or `tree service install`) runs it; `tree status --addr :9096` shows the state
+`tree watch --mode plan-only` runs it; `tree status --addr :9096` shows the state
 ([the watcher](tree-watch.md)).
 
 ## 5. First apply: the foundation
@@ -171,6 +171,4 @@ every release is in the binding status either way. Jobs are not healed unless na
 | `blocked: the delete of the job ... needs --prune-jobs` | A file was removed: give the flag when the delete is meant, or restore the file |
 | The binding is `Degraded` | `gitops status` shows the last error; fix it in a new commit, or `gitops resume` after the cause is gone |
 
-Not built yet: `tree connect test` and the proxy placements, `tree watch` as a service of its own (the GitOps daemon
-with a tree binding is the watcher), and the import of admission policies, object kinds, external services and
-objects.
+Not built yet: the import of admission policies, object kinds, external services and objects.

@@ -441,12 +441,6 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 func serveDaemon(out io.Writer, d *gitops.Daemon) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveDaemonContext(ctx, out, d)
-}
-
-// serveDaemonContext runs a daemon until it fails or ctx ends; then it
-// shuts it down gracefully.
-func serveDaemonContext(ctx context.Context, out io.Writer, d *gitops.Daemon) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Start() }()
 	select {

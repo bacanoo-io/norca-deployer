@@ -361,7 +361,6 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
 | `tree watch [--mode plan-only] [--listen A]` | the watcher: the tree binding of the `watch` block, applied continuously ([the watcher](tree-watch.md)) |
 | `tree sync`, `tree pause [--reason R]`, `tree resume` | a run of the running watcher now; stop and start its applies |
-| `tree service install\|uninstall\|status` | the watcher as a systemd unit or a Windows service ([the watcher](tree-watch.md#as-a-service-of-the-operating-system)) |
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the tree
 is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
