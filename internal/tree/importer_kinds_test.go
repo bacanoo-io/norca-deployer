@@ -5,6 +5,7 @@ package tree
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,21 @@ func TestImporter_Kinds(t *testing.T) {
 	}
 	if strings.Contains(skipped+strings.Join(keys(res.Files), " "), "norca.io") {
 		t.Errorf("a kind of Norca is named:\n%s", skipped)
+	}
+}
+
+// The fields the servers write are left out of nested objects too; a
+// nested name is content, and the user's maps keep their keys.
+func TestCleanAPI(t *testing.T) {
+	t.Parallel()
+
+	got := cleanAPI("Limits", []any{map[string]any{"Hash": "x", "Region": "global", "Name": "n", "RegionLimit": map[string]any{"CPU": 1.0, "DiskMB": nil}}})
+	want := []any{map[string]any{"region": "global", "name": "n", "region_limit": map[string]any{"cpu": 1.0}}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("cleanAPI %v, want %v", got, want)
+	}
+	if m := cleanAPI("Meta", map[string]any{"Owner": "x"}).(map[string]any); m["Owner"] != "x" {
+		t.Fatalf("a user's map changed: %v", m)
 	}
 }
 

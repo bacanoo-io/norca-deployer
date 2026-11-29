@@ -360,6 +360,10 @@ func renderObject(block, name string, obj map[string]any) ([]byte, error) {
 	return hclwrite.Format(f.Bytes()), nil
 }
 
+// nestedState are the fields of nested API objects that the servers write
+// (the hash of a quota limit, indexes, times); a nested Name is content.
+var nestedState = map[string]bool{"Hash": true, "CreateIndex": true, "ModifyIndex": true, "CreateTime": true, "ModifyTime": true}
+
 // userData are the fields whose values are the user's own maps (labels,
 // metadata, the spec of an object): their keys are kept as they are.
 var userData = map[string]bool{"Meta": true, "Labels": true, "Spec": true}
@@ -376,7 +380,7 @@ func cleanAPI(field string, v any) any {
 	case map[string]any:
 		out := map[string]any{}
 		for k, e := range t {
-			if !empty(e) {
+			if !empty(e) && !nestedState[k] {
 				out[snakeCase(k)] = cleanAPI(k, e)
 			}
 		}

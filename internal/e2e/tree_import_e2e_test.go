@@ -15,8 +15,8 @@ import (
 	"testing"
 )
 
-// TestImport takes over a platform made through the API: a namespace, an
-// admission policy, an object kind, an object of it and an external
+// TestImport takes over a platform made through the API: a namespace, a
+// quota, an admission policy, an object kind, an object of it and an external
 // service are imported as the files of a tree, the first apply takes them
 // over unchanged, and the next plan has nothing to do. NORCA_E2E_TREE=1,
 // NORCA_ADDR.
@@ -36,6 +36,10 @@ func TestImport(t *testing.T) {
 	}
 
 	put("/v1/namespace/imp", map[string]any{"Name": "imp", "Description": "made through the API"})
+	put("/v1/quota", map[string]any{
+		"Name": "small", "Description": "a small quota",
+		"Limits": []map[string]any{{"Region": "global", "RegionLimit": map[string]any{"CPU": 1000, "MemoryMB": 512}}},
+	})
 	put("/v1/admission-policy/no-latest", map[string]any{
 		"Name": "no-latest", "Description": "warns about a latest tag", "Action": "warn",
 		"Match": map[string]any{"Resources": []string{"job"}},
@@ -59,6 +63,7 @@ func TestImport(t *testing.T) {
 		{"/v1/admission-policy/no-latest", "Rules"},
 		{"/v1/object-kind/example.com/Widget", "Schema"},
 		{"/v1/object/example.com/Widget/widget-1?namespace=imp", "Spec"},
+		{"/v1/quota/small", "Limits"},
 	}
 	field := func(path, name string) string {
 		code, body := n.do(http.MethodGet, path, nil)
@@ -103,6 +108,7 @@ func TestImport(t *testing.T) {
 	t.Logf("import:\n%s", out)
 	for _, f := range []string{
 		"global/namespaces/imp.namespace.hcl",
+		"global/quotas/small.quota.hcl",
 		"global/admission-policies/no-latest.admission.hcl",
 		"global/object-kinds/widget-example-com.kind.hcl",
 		"namespaces/imp/objects/widget-1.object.hcl",
