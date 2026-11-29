@@ -5,12 +5,14 @@ package tree
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // A value form (here !enc:) that goes to a variable not declared
@@ -55,5 +57,39 @@ func TestRedactPlan(t *testing.T) {
 	}
 	if !strings.Contains(string(plan.Outputs[0].Value), "<redacted>") || !json.Valid(plan.Outputs[0].Value) {
 		t.Fatalf("output %s", plan.Outputs[0].Value)
+	}
+}
+
+// A fetched file name that is no path below the root is refused before the
+// tree is read.
+func TestApplyTree_InvalidNames(t *testing.T) {
+	t.Parallel()
+
+	b := &config.GitOpsBinding{Name: "c", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}}
+	for _, name := range []string{".", "/etc/x", "a/../b"} {
+		fetched := fetchedTree()
+		fetched.Files[name] = []byte("x")
+		_, err := (&BindingApplier{}).ApplyTree(context.Background(), b, fetched, nil, &cluster{}, func(gitops.Event) {})
+		if err == nil || !strings.Contains(err.Error(), "no path below its root") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+// The hash of a placement stored in placement.json does not depend on the
+// passwords of the proxies.
+func TestPlacementHash_NoCredentials(t *testing.T) {
+	t.Parallel()
+
+	region := &RegionConfig{Name: "eu-1", Address: "https://10.0.0.11:4646"}
+	cfg := &Config{Proxies: []ProxyConfig{{Name: "corp", Type: "http", URL: "http://proxy:3128", Username: "bob", Password: "one"}}}
+	before := cfg.PlacementHash(region, "", "corp")
+	cfg.Proxies[0].Password, cfg.Proxies[0].SSHPassword = "two", "three"
+	if after := cfg.PlacementHash(region, "", "corp"); after != before {
+		t.Fatalf("the hash follows the password: %s, %s", before, after)
+	}
+	cfg.Proxies[0].URL = "http://other:3128"
+	if cfg.PlacementHash(region, "", "corp") == before {
+		t.Fatal("the hash does not follow the proxy")
 	}
 }

@@ -11,7 +11,8 @@ import (
 var (
 	tokenRegex    = regexp.MustCompile(`(?i)(token|bearer|password|secret|key)[:= ]+([a-zA-Z0-9_\-\.!]+)`)
 	authHeadRegex = regexp.MustCompile(`(?i)Authorization:\s*Basic\s+[a-zA-Z0-9+/=]+`)
-	urlUserRegex  = regexp.MustCompile(`://[^/@\s]+@`)
+	// urlUserRegex runs to the "@": a password may hold a "/".
+	urlUserRegex = regexp.MustCompile(`://[^@\s]+@`)
 )
 
 // RingLogger is an in-memory, fixed-capacity circular buffer for execution and audit logs.
@@ -101,4 +102,11 @@ func redact(s string) string {
 	s = authHeadRegex.ReplaceAllString(s, "Authorization: Basic [REDACTED]")
 	s = urlUserRegex.ReplaceAllString(s, "://[REDACTED]@")
 	return s
+}
+
+// safeError is the text of an error for what is kept or sent beyond this
+// process (the binding status, notifications): credentials taken out as in
+// the log, and clipped.
+func safeError(err error) string {
+	return clip(redact(err.Error()), maxMessageBytes)
 }

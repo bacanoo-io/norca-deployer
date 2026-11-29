@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-git/go-billy/v6/memfs"
@@ -42,6 +44,11 @@ const (
 	// servers take. A repository is fetched by anyone who can push to it.
 	maxStackBytes = 64 << 20
 	maxStackFiles = 4096
+
+	// maxCloneBytes bounds what a clone over HTTP reads: the pack is held
+	// in memory before the stack directory can be cut out of it and before
+	// the signature is checked, so anyone who can push could fill it.
+	maxCloneBytes = 512 << 20
 )
 
 var (
@@ -435,6 +442,12 @@ func extractTarGzStream(body io.Reader, subpath string) (map[string][]byte, stri
 		if !ok {
 			continue
 		}
+		// A name that cleans to the directory itself or leaves it (a/..,
+		// x/../..) would hide the other files or a path outside: no Git
+		// host makes one.
+		if relPath == "." || !fs.ValidPath(relPath) {
+			return nil, "", fmt.Errorf("the archive has the entry %q, which is no file below the directory", hdr.Name)
+		}
 
 		if err := space.add(hdr.Size); err != nil {
 			return nil, "", err
@@ -523,12 +536,20 @@ func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
 
 func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {
 	var clientOpts []client.Option
+	isHTTP := strings.HasPrefix(opts.URL, "http://") || strings.HasPrefix(opts.URL, "https://")
 	if opts.Path != nil {
 		// The connection layer: the git and ssh protocols dial through
-		// the path, HTTP(S) takes a client over it with the TLS settings
-		// of the options (the client's own TLS options don't reach it).
-		clientOpts = append(clientOpts, client.WithDialer(opts.Path.DialContext),
-			client.WithHTTPClient(buildHTTPClient(opts.TLS, opts.Path)))
+		// the path.
+		clientOpts = append(clientOpts, client.WithDialer(opts.Path.DialContext))
+	}
+	if isHTTP || opts.Path != nil {
+		// HTTP(S) takes a client of its own: over the path, with the TLS
+		// settings of the options (the client's own TLS options don't
+		// reach it), and reading at most maxCloneBytes.
+		c := buildHTTPClient(opts.TLS, opts.Path)
+		c.Timeout = 0 // the context of the fetch bounds a clone
+		c.Transport = &limitedTransport{base: c.Transport, left: maxCloneBytes}
+		clientOpts = append(clientOpts, client.WithHTTPClient(c))
 	}
 	if a := opts.Auth; a != nil {
 		if a.SSHPrivateKey != "" {
@@ -549,7 +570,7 @@ func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {
 			clientOpts = append(clientOpts, client.WithHTTPAuth(&githttp.BasicAuth{Username: user, Password: pass}))
 		}
 	}
-	if opts.TLS != nil && opts.Path == nil {
+	if opts.TLS != nil && opts.Path == nil && !isHTTP {
 		if opts.TLS.InsecureSkipVerify {
 			clientOpts = append(clientOpts, client.WithInsecureSkipTLS())
 		}
@@ -736,4 +757,47 @@ func FetchOptionsFor(b *config.GitOpsBinding) *FetchOptions {
 		opts.VerifyKeys = b.Verify.PublicKeys
 	}
 	return opts
+}
+
+// errCloneTooLarge stops a clone that reads more than maxCloneBytes.
+var errCloneTooLarge = fmt.Errorf("the repository sent more than %d MiB: a stack directory is fetched from a smaller repository, or from an archive of its host", maxCloneBytes>>20)
+
+// limitedTransport bounds the bytes all the answers of one clone may
+// carry together.
+type limitedTransport struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	left int64
+}
+
+func (t *limitedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, t: t}
+	return resp, nil
+}
+
+// limitedBody counts what it reads against the transport's budget.
+type limitedBody struct {
+	io.ReadCloser
+	t *limitedTransport
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	b.t.mu.Lock()
+	left := b.t.left
+	b.t.mu.Unlock()
+	if left <= 0 {
+		return 0, errCloneTooLarge
+	}
+	if int64(len(p)) > left {
+		p = p[:left]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.t.mu.Lock()
+	b.t.left -= int64(n)
+	b.t.mu.Unlock()
+	return n, err
 }

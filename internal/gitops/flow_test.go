@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -730,5 +732,41 @@ func TestWebhookEventType(t *testing.T) {
 	r.Header.Set("X-Gitea-Event", "push")
 	if got := WebhookEventType("forgejo", r); got != "push" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+// An archive entry that cleans to the directory itself or leaves it is
+// refused, not taken as a file of the tree.
+func TestExtract_InvalidNames(t *testing.T) {
+	for _, name := range []string{"repo-main/x/../..", "repo-main/.."} {
+		archive := tarball(t, "", map[string]string{"repo-main/tree.hcl": "tree {}", name: "x"})
+		if _, _, err := extractTarGzStream(bytes.NewReader(archive), ""); err == nil || !strings.Contains(err.Error(), "no file below the directory") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+// The answers of one clone together carry at most the budget of its
+// transport.
+func TestLimitedTransport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 600))
+	}))
+	t.Cleanup(srv.Close)
+	c := &http.Client{Transport: &limitedTransport{base: http.DefaultTransport, left: 1000}}
+	get := func() error {
+		resp, err := c.Get(srv.URL)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		return err
+	}
+	if err := get(); err != nil {
+		t.Fatalf("first answer: %v", err)
+	}
+	if err := get(); !errors.Is(err, errCloneTooLarge) {
+		t.Fatalf("second answer: %v", err)
 	}
 }

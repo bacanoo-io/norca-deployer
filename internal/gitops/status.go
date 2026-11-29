@@ -248,7 +248,7 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	}
 
 	st.ConsecutiveFailures++
-	st.LastError = clip(err.Error(), maxMessageBytes)
+	st.LastError = safeError(err)
 	st.Retryable = IsTransient(err)
 	st.NextRetry = time.Time{}
 

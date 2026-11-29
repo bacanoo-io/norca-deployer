@@ -110,6 +110,11 @@ func (a *BindingApplier) current() (*Config, *SelfJob) {
 func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event)) (*gitops.Result, error) {
 	fsys := fstest.MapFS{}
 	for name, data := range fetched.Files {
+		// The fetch gives valid names; a name that is none ("." hides the
+		// tree, a leading "/" loops a walk) is refused here too.
+		if name == "." || !fs.ValidPath(name) {
+			return nil, fmt.Errorf("the fetched tree has the file %q, which is no path below its root", name)
+		}
 		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
 

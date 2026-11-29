@@ -489,7 +489,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		})
 		metrics.ran(binding.Name, "failed", time.Since(start))
 		note := Notification{Event: config.NotifyFailed, Binding: binding.Name, Commit: entry.CommitSHA, Operation: entry.Operation,
-			Summary: "the run failed", Error: clip(err.Error(), maxMessageBytes)}
+			Summary: "the run failed", Error: safeError(err)}
 		notifier.Notify(note)
 		if degraded {
 			note.Event = config.NotifyDegraded
@@ -552,10 +552,10 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 
 	fail := func(err error) error {
 		log("FAILED", "The heal failed", err)
-		restore(func(st *BindingStatus) { st.LastError = clip(err.Error(), maxMessageBytes) })
+		restore(func(st *BindingStatus) { st.LastError = safeError(err) })
 		metrics.ran(b.Name, "failed", healTook(start))
 		notifier.Notify(Notification{Event: config.NotifyFailed, Binding: b.Name, Commit: st.LastGoodCommit,
-			Summary: "the heal failed", Error: clip(err.Error(), maxMessageBytes)})
+			Summary: "the heal failed", Error: safeError(err)})
 		return err
 	}
 
@@ -712,7 +712,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
 		st.LastPoll = r.now()
 		if err != nil {
-			st.LastPollError = clip(err.Error(), maxMessageBytes)
+			st.LastPollError = safeError(err)
 			return
 		}
 		st.LastPollError = ""

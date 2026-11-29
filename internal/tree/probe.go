@@ -104,7 +104,7 @@ func (r *ProbeResult) Failed() bool {
 // Nothing is written to the cluster.
 func Probe(ctx context.Context, o ProbeOptions) *ProbeResult {
 	r := &ProbeResult{
-		Region: o.Region, Address: o.Address, Placement: o.Placement.Type, Path: o.Placement.Path.Name(),
+		Region: o.Region, Address: netpath.Redact(o.Address), Placement: o.Placement.Type, Path: o.Placement.Path.Name(),
 		TLSServerName: o.Placement.TLSServerName, Inbound: o.Placement.Inbound, Time: time.Now().UTC(),
 		SourceChanges: "webhooks or polling",
 	}
@@ -134,7 +134,7 @@ func Probe(ctx context.Context, o ProbeOptions) *ProbeResult {
 func probeTLS(ctx context.Context, o ProbeOptions) ProbeCheck {
 	u, err := url.Parse(o.Address)
 	if err != nil || u.Host == "" {
-		return ProbeCheck{Detail: fmt.Sprintf("the address %q is no URL", o.Address)}
+		return ProbeCheck{Detail: fmt.Sprintf("the address %q is no URL", netpath.Redact(o.Address))}
 	}
 	if u.Scheme != "https" {
 		return ProbeCheck{Skipped: true, OK: true, Detail: "plain HTTP: no certificate"}
@@ -314,15 +314,23 @@ func probeEventStream(ctx context.Context, o ProbeOptions) ProbeCheck {
 }
 
 // PlacementHash is a hash of what decides how a region is reached: a
-// changed placement makes a remembered record stale.
+// changed placement makes a remembered record stale. The credentials of
+// the proxies (password, ssh_password) are left out: the hash is stored in
+// placement.json, and a hash of a short password can be guessed. A changed
+// password changes no path.
 func (c *Config) PlacementHash(r *RegionConfig, typ, proxy string) string {
+	proxies := make([]ProxyConfig, len(c.Proxies))
+	for i, p := range c.Proxies {
+		p.Password, p.SSHPassword = "", ""
+		proxies[i] = p
+	}
 	data, _ := json.Marshal(struct {
 		P      *PlacementConfig
 		R      *PlacementConfig
 		A      string
 		Prox   []ProxyConfig
 		T, Pro string
-	}{c.Placement, r.Placement, r.Address, c.Proxies, typ, proxy})
+	}{c.Placement, r.Placement, netpath.Redact(r.Address), proxies, typ, proxy})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:8])
 }

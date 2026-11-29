@@ -431,16 +431,29 @@ func Bypass(noProxy []string, addr string) bool {
 	return false
 }
 
-// Redact is a URL without its password, for a message.
+// Redact is a URL without its password, for a message. It is not parsed
+// for that: a password with a character a URL does not take ("/", "#",
+// "%") is why it may not parse, or parses with the password as its path.
+// The user information runs to the last "@" before the end; its password,
+// after the first ":", is replaced.
 func Redact(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		scheme, rest = "", raw
+	}
+	at := strings.LastIndex(rest, "@")
+	if at < 0 {
 		return raw
 	}
-	if _, ok := u.User.Password(); ok {
-		u.User = url.UserPassword(u.User.Username(), "xxxxx")
+	user, _, hasPassword := strings.Cut(rest[:at], ":")
+	if !hasPassword {
+		return raw
 	}
-	return u.String()
+	out := user + ":xxxxx@" + rest[at+1:]
+	if ok {
+		out = scheme + "://" + out
+	}
+	return out
 }
 
 // Transport is an HTTP transport whose connections take a path. The

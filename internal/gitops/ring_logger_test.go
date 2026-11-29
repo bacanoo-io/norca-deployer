@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -48,5 +49,15 @@ func TestRingLoggerRedaction(t *testing.T) {
 	}
 	if strings.Contains(entries[0].Details, "supersecretpass") {
 		t.Errorf("password was not redacted: %s", entries[0].Details)
+	}
+}
+
+// What the status and the notifications keep of an error has no
+// credentials, also a password with a "/".
+func TestSafeError(t *testing.T) {
+	err := errors.New(`Get "https://bob:pa/ss@git.example/o/r.git/info/refs": token=abc123 refused`)
+	got := safeError(err)
+	if strings.Contains(got, "pa/ss") || strings.Contains(got, "abc123") || !strings.Contains(got, "git.example") {
+		t.Fatalf("safeError: %s", got)
 	}
 }
