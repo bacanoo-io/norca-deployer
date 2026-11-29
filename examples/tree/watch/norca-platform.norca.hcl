@@ -42,10 +42,6 @@ job "norca-platform" {
         env = true # NORCA_TOKEN: no static management token
       }
 
-      env {
-        NORCA_DEPLOYER_EXPERIMENTAL = "tree"
-      }
-
       template {
         destination = "secrets/norca-tree.hcl"
         data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .config }}{{ end }}"

@@ -70,7 +70,6 @@ func TestLargeNamespace(t *testing.T) {
 	tree := func(args ...string) (string, time.Duration, error) {
 		t.Helper()
 		cmd := exec.Command(bin, append([]string{"tree"}, append(args, "-d", root, "--config", config)...)...) //nolint:gosec // the binary the test built
-		cmd.Env = append(os.Environ(), "NORCA_DEPLOYER_EXPERIMENTAL=tree")
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		start := time.Now()

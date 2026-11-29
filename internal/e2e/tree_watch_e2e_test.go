@@ -277,7 +277,7 @@ func startWatcher(t *testing.T, bin, config, addr string, args ...string) *watch
 	t.Helper()
 	w := &watcher{t: t, addr: "http://" + addr}
 	w.cmd = exec.Command(bin, append([]string{"tree", "watch", "--config", config}, args...)...) //nolint:gosec // the binary the test built
-	w.cmd.Env = append(os.Environ(), "NORCA_DEPLOYER_EXPERIMENTAL=tree", "NORCA_TREE_API_TOKEN="+twToken)
+	w.cmd.Env = append(os.Environ(), "NORCA_TREE_API_TOKEN="+twToken)
 	w.cmd.Stdout, w.cmd.Stderr = w, w
 	if err := w.cmd.Start(); err != nil {
 		t.Fatal(err)

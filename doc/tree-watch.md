@@ -1,4 +1,4 @@
-# Platform tree: the watcher (experimental)
+# Platform tree: the watcher
 
 `norca-deployer tree watch` keeps a platform on a tree in Git. It is the GitOps daemon of
 [GitOps](gitops.md) with one [tree binding](tree.md#a-tree-binding-of-the-gitops-daemon), configured in the
@@ -73,7 +73,7 @@ watch {
 ## Running it
 
 ```sh
-NORCA_DEPLOYER_EXPERIMENTAL=tree norca-deployer tree watch --config norca-tree.hcl --mode plan-only
+norca-deployer tree watch --config norca-tree.hcl --mode plan-only
 ```
 
 `--mode plan-only` wins over the policy: the first run of a new watcher should only plan, with a token that can
@@ -151,8 +151,7 @@ such a supervisor:
 - it keeps no state on disk: the binding status is in the cluster, so a restarted or moved watcher goes on from it
   without applying an unchanged commit again; `placement.json` (the remembered probes, [placement](tree.md#placement-and-proxies))
   is a cache in the user's cache directory;
-- it needs `NORCA_DEPLOYER_EXPERIMENTAL=tree` in its environment while the tree commands are experimental, and the
-  master key (`--secret-key-file`) only when the startup configuration holds `!enc:` values.
+- it needs the master key (`--secret-key-file`) only when the startup configuration holds `!enc:` values.
 
 A watcher outside the cluster it manages is the **break-glass path**: it still runs when Norca is down.
 

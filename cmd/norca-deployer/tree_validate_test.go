@@ -18,7 +18,6 @@ import (
 // twice, and keeps an existing startup configuration; tree validate
 // reports a broken file in text and in JSON with exit code 1.
 func TestTreeInitAndValidate(t *testing.T) {
-	t.Setenv(experimentalEnv, "tree")
 	t.Setenv("NORCA_DEPLOYER_PLATFORM_CONFIG", "")
 
 	dir := t.TempDir()
@@ -117,7 +116,6 @@ func TestTreeValidateChangedSince(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	t.Setenv(experimentalEnv, "tree")
 	t.Setenv("NORCA_DEPLOYER_PLATFORM_CONFIG", "")
 
 	dir := t.TempDir()

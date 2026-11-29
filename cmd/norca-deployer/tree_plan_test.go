@@ -71,7 +71,6 @@ func stackPlanOf(stack, ns, action, changes string) string {
 // stack from the startup configuration, and the registry sync before the
 // plans.
 func TestTreePlanCommand(t *testing.T) {
-	t.Setenv(experimentalEnv, "tree")
 	t.Setenv("T_DEFAULT", "token-default")
 	t.Setenv("T_APPS", "token-apps")
 

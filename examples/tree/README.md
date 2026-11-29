@@ -1,6 +1,6 @@
 # Tree example
 
-A small tree for `norca-deployer tree` ([doc/tree.md](../../doc/tree.md)), experimental:
+A small tree for `norca-deployer tree` ([doc/tree.md](../../doc/tree.md)):
 
 - `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, a quota, an admission policy and an
   object kind, applied as the stack `tree-global`,
@@ -15,7 +15,7 @@ A small tree for `norca-deployer tree` ([doc/tree.md](../../doc/tree.md)), exper
 Against a development agent (`norca agent -dev`):
 
 ```sh
-export NORCA_DEPLOYER_EXPERIMENTAL=tree APP_DB_PASSWORD=example
+export APP_DB_PASSWORD=example
 cd examples/tree
 norca-deployer tree validate -d cluster-config
 norca-deployer tree plan -d cluster-config --detailed-exitcode   # 2: changes pending

@@ -10,44 +10,23 @@ import (
 	"testing"
 )
 
-// The tree commands are experimental: without NORCA_DEPLOYER_EXPERIMENTAL
-// naming them they refuse to run and are left out of the help; with it they
-// show their help.
-func TestTreeCommandIsExperimental(t *testing.T) {
-	tests := []struct {
-		name       string
-		env        string
-		code       int
-		inStdout   string
-		inStderr   string
-		rootListed bool
-	}{
-		{name: "off", env: "", code: exitError, inStderr: "the tree commands are experimental: set NORCA_DEPLOYER_EXPERIMENTAL=tree"},
-		{name: "another feature", env: "other", code: exitError, inStderr: "experimental"},
-		{name: "on", env: "other, tree", code: exitOK, inStdout: "applied as Rigger stacks", rootListed: true},
+// The tree commands are in the help and run without any switch in the
+// environment.
+func TestTreeCommandIsListed(t *testing.T) {
+	code, stdout, stderr := execute(t, "tree")
+	if code != exitOK || !strings.Contains(stdout, "applied as Rigger stacks") || stderr != "" {
+		t.Fatalf("tree = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(experimentalEnv, tt.env)
-
-			code, stdout, stderr := execute(t, "tree")
-			if code != tt.code || !strings.Contains(stdout, tt.inStdout) || !strings.Contains(stderr, tt.inStderr) {
-				t.Fatalf("tree = %d, stdout %q, stderr %q", code, stdout, stderr)
-			}
-
-			_, help, _ := execute(t, "--help")
-			if listed := strings.Contains(help, "\n  tree "); listed != tt.rootListed {
-				t.Fatalf("tree listed in the help: %v, want %v", listed, tt.rootListed)
-			}
-		})
+	_, help, _ := execute(t, "--help")
+	if !strings.Contains(help, "\n  tree ") {
+		t.Fatalf("tree is not listed in the help:\n%s", help)
 	}
 }
 
 // tree build writes the stacks of a tree to a directory; the resolved value
 // of a secret item is not among the files.
 func TestTreeBuildCommand(t *testing.T) {
-	t.Setenv(experimentalEnv, "tree")
 	t.Setenv("APP_DB_PASSWORD", "s3cret")
 
 	dir := t.TempDir()

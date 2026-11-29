@@ -5,8 +5,6 @@ an empty or an existing cluster to a GitOps daemon that applies the tree on ever
 each can be repeated, and the steps go from read-only to write-enabled in small steps: the first runs of a new
 tool are where people get hurt.
 
-The tree commands are experimental: `export NORCA_DEPLOYER_EXPERIMENTAL=tree`.
-
 ## 0. Cluster
 
 `norca-deployer apply` installs the nodes and bootstraps the ACLs ([Getting started](getting-started.md)). Keep

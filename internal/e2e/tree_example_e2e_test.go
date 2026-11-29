@@ -32,7 +32,7 @@ func TestExamplePlan(t *testing.T) {
 
 	cmd := exec.Command(bin, "tree", "plan", "--format", "json", "-d", filepath.Join(example, "cluster-config"), //nolint:gosec // the binary the test built
 		"--config", filepath.Join(example, "norca-tree.hcl"), "--server", n.addr)
-	cmd.Env = append(os.Environ(), "NORCA_DEPLOYER_EXPERIMENTAL=tree", "APP_DB_PASSWORD=example")
+	cmd.Env = append(os.Environ(), "APP_DB_PASSWORD=example")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil && !strings.Contains(err.Error(), "exit status 2") {

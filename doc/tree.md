@@ -1,4 +1,4 @@
-# Platform tree (experimental)
+# Platform tree
 
 `norca-deployer tree` manages the objects of a running Norca platform from a directory tree, usually a Git
 repository: namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets,
@@ -6,11 +6,9 @@ external services, objects, and Rigger stacks written by hand. The tree is appli
 stacks: the deployer turns each part of the tree into a stack and sends it to the servers, and the release
 engine of the servers applies it, owns what it created, and finds drift. The deployer keeps no state.
 
-The [runbook](tree-runbook.md) takes a platform under a tree step by step. The commands are experimental and hidden. They run only when the environment variable
-`NORCA_DEPLOYER_EXPERIMENTAL` names them:
+The [runbook](tree-runbook.md) takes a platform under a tree step by step:
 
 ```sh
-export NORCA_DEPLOYER_EXPERIMENTAL=tree
 norca-deployer tree init -d cluster-config
 norca-deployer tree validate -d cluster-config
 norca-deployer tree plan -d cluster-config
@@ -512,8 +510,13 @@ tree {
 }
 ```
 
-The same checks run there, before anything is sent ([configuration](configuration.md#tree)). The sections
-`security.acl.policies` and `secrets.bootstrap` keep working, and their objects can move into the tree one by one.
+The same checks run there, before anything is sent ([configuration](configuration.md#tree)).
+
+**Both ways stay.** The sections `security.acl.policies` and `secrets.bootstrap` of the node plan and the tree are
+both supported; neither is deprecated. Which one a platform uses for its ACL policies and bootstrap secrets is the
+operator's choice: the plan's sections for a small cluster kept in one file, the tree when the platform is kept in
+Git and changed by several teams. Objects can move from the plan into the tree one by one; an object both claim is
+an error of `--deploy-plan`.
 
 ## Tokens on the servers
 
