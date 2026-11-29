@@ -452,3 +452,22 @@ func resolveTree(v any, resolve func(string) (string, error)) (any, error) {
 }
 
 var reflectBinding = reflect.TypeFor[GitOpsBinding]()
+
+// ResolveGitOps resolves the secrets of bindings and notifications that are
+// not part of a plan (the watch block of norca-tree.hcl) as the plan's do:
+// baseDir is where their !file: paths are relative to.
+func ResolveGitOps(baseDir string, bindings []GitOpsBinding, notifications []GitOpsNotification, resolve func(string) (string, error)) ([]GitOpsBinding, []GitOpsNotification, error) {
+	p := &DeploymentPlan{
+		GitOps:  &GitOpsConfig{Enabled: true, Binding: bindings, Notification: notifications},
+		baseDir: baseDir,
+	}
+	resolved, err := p.ResolvedGitOpsBindings(resolve)
+	if err != nil {
+		return nil, nil, err
+	}
+	notes, err := p.ResolvedGitOpsNotifications(resolve)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, notes, nil
+}

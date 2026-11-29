@@ -40,6 +40,8 @@ type Config struct {
 	Placement *PlacementConfig `yaml:"placement"`
 	Proxies   []ProxyConfig    `yaml:"proxy"`
 	Git       *FlowConfig      `yaml:"git"`
+	// Watch is the watcher of tree watch (design §11a).
+	Watch *WatchConfig `yaml:"watch"`
 
 	// dir is the directory of the file: relative paths are below it.
 	dir string
@@ -223,6 +225,7 @@ func (c *Config) check() error {
 	}
 
 	errs = append(errs, c.checkPlacement()...)
+	errs = append(errs, c.Watch.check()...)
 
 	return errors.Join(errs...)
 }

@@ -164,7 +164,7 @@ func TestLoadConfig_Refused(t *testing.T) {
 		{name: "a scoped token for something else", body: "region \"a\" {\n  scoped_token \"x\" {\n    for = [\"apply\"]\n  }\n}\n", want: `for takes only "plan"`},
 		{name: "a kind that does not exist", body: "limits {\n  kinds = [\"namespaces\"]\n}\n", want: `"namespaces" is no kind`},
 		{name: "a negative limit", body: "limits {\n  max_changes = -1\n}\n", want: "can't be negative"},
-		{name: "an unknown key", body: "watch {\n  mode = \"apply\"\n}\n", want: `unknown key "watch"`},
+		{name: "an unknown key", body: "watch {\n  mode = \"apply\"\n}\n", want: `unknown key "mode"`},
 	}
 
 	for _, tt := range tests {

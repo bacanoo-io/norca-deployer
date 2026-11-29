@@ -1,0 +1,195 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package tree
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+const watchBlock = `
+watch {
+  listen   = ":9196"
+  debounce = "10s"
+
+  self {
+    namespace = "apps"
+    job       = "api"
+  }
+
+  binding "platform" {
+    region = "eu-1"
+
+    forgejo {
+      url     = "https://git.example/acme/platform"
+      branch  = "main"
+      subpath = "cluster-config"
+    }
+
+    policy {
+      mode       = "plan-only"
+      auto_apply = ["job"]
+    }
+  }
+
+  notification "chat" {
+    url    = "https://chat.example/hook"
+    events = ["failed"]
+  }
+}
+`
+
+func TestLoadConfig_Watch(t *testing.T) {
+	t.Parallel()
+
+	cfg, _, err := LoadConfig(writeConfig(t, t.TempDir(), watchBlock), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := cfg.Watch
+	if w == nil || w.Listen != ":9196" || w.DebounceDuration() != 10*time.Second || len(w.Notifications) != 1 {
+		t.Fatalf("watch %+v", w)
+	}
+
+	b := w.Binding()
+	if b.Name != "platform" || !b.IsTree() || b.Region != "eu-1" || b.Mode() != config.GitOpsModePlanOnly || b.EffectiveRepo().Subpath != "cluster-config" {
+		t.Fatalf("binding %+v", b)
+	}
+
+	if w.Bindings[0].Tree != nil {
+		t.Error("Binding changed the block it was read from")
+	}
+
+	if s := w.SelfJob(); s == nil || s.String() != "apps/api" {
+		t.Fatalf("self %v", s)
+	}
+}
+
+func TestLoadConfig_WatchRefused(t *testing.T) {
+	t.Parallel()
+
+	repo := "forgejo {\n url = \"https://git.example/a/b\"\n}\n"
+	for _, tt := range []struct {
+		name, body, want string
+	}{
+		{"no binding", "watch {\n listen = \":1\"\n}\n", "a binding block names the tree"},
+		{"two bindings", "watch {\n binding \"a\" {\n" + repo + "}\n binding \"b\" {\n" + repo + "}\n}\n", "one binding block, not 2"},
+		{"a namespace", "watch {\n binding \"a\" {\n namespace = \"apps\"\n" + repo + "}\n}\n", "a tree binding has no namespace"},
+		{"a published stack", "watch {\n binding \"a\" {\n source = \"acme/x\"\n}\n}\n", "not as a published stack"},
+		{"a bad debounce", "watch {\n debounce = \"soon\"\n binding \"a\" {\n" + repo + "}\n}\n", `debounce "soon"`},
+		{"half of TLS", "watch {\n tls_cert = \"c.pem\"\n binding \"a\" {\n" + repo + "}\n}\n", "tls_cert and tls_key go together"},
+		{"half a self", "watch {\n self {\n job = \"w\"\n }\n binding \"a\" {\n" + repo + "}\n}\n", "self names the namespace and the job"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := LoadConfig(writeConfig(t, t.TempDir(), tt.body), "")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("LoadConfig error %v, want one with %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// Without a self block, a watcher that runs as a Norca job knows its job
+// from the task environment.
+func TestWatchConfig_SelfFromTheTaskEnvironment(t *testing.T) {
+	t.Setenv(envJobID, "norca-platform")
+	t.Setenv(envNamespace, "platform")
+
+	if s := (&WatchConfig{}).SelfJob(); s == nil || s.String() != "platform/norca-platform" {
+		t.Fatalf("self %v", s)
+	}
+
+	if s := (&WatchConfig{Self: &SelfJob{Namespace: "a", Job: "b"}}).SelfJob(); s.String() != "a/b" {
+		t.Fatalf("the self block does not win: %v", s)
+	}
+
+	t.Setenv(envJobID, "")
+
+	if s := (*WatchConfig)(nil).SelfJob(); s != nil {
+		t.Fatalf("self %v outside a job", s)
+	}
+}
+
+// The watcher never applies a stack that changes its own job, and holds the
+// stacks after it.
+func TestBindingApplier_Self(t *testing.T) {
+	t.Parallel()
+
+	origin := &gitops.Origin{Commit: strings.Repeat("a", 40)}
+	// The guards allow deletes: the self guard holds what they let pass.
+	binding := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Prune: true}}
+	self := &SelfJob{Namespace: "apps", Job: "api"}
+
+	for _, tt := range []struct {
+		name    string
+		apps    string
+		applies string
+		held    bool
+	}{
+		{name: "an update of the job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`), held: true},
+		{name: "a delete of the job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"delete"}`), held: true},
+		{name: "an install with the job", apps: planOf("tree-ns-apps", "apps", "install", ""), held: true},
+		{name: "another job", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"job","name":"worker","action":"update"}`), applies: "apps,web"},
+		{name: "a Variable", apps: planOf("tree-ns-apps", "apps", "upgrade", `{"kind":"variable","name":"api","action":"update"}`), applies: "apps,web"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := &cluster{members: oneServer, plans: map[string]string{
+				"default": planOf("tree-global", "default", "unchanged", ""),
+				"apps":    tt.apps,
+				"web":     planOf("tree-ns-web", "web", "upgrade", `{"kind":"job","name":"site","action":"update"}`),
+			}}
+
+			res, err := (&BindingApplier{Self: self, PruneJobs: true}).ApplyTree(context.Background(), binding, fetchedTree(), origin, c, func(gitops.Event) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := strings.Join(c.applies, ","); got != tt.applies {
+				t.Errorf("applies %q, want %q", got, tt.applies)
+			}
+
+			if tt.held {
+				if res.Stacks[1].Outcome != gitops.OutcomeHeld || !strings.Contains(res.Stacks[1].Reason, "the watcher's own job apps/api") {
+					t.Errorf("apps %+v", res.Stacks[1])
+				}
+
+				if res.Stacks[2].Outcome != gitops.OutcomeHeld {
+					t.Errorf("web %+v", res.Stacks[2])
+				}
+			}
+		})
+	}
+}
+
+func TestBindingApplier_SelfIsNeverHealed(t *testing.T) {
+	t.Parallel()
+
+	b := &config.GitOpsBinding{Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Heal: []string{"job"}}}
+	a := &BindingApplier{Self: &SelfJob{Namespace: "platform", Job: "watch"}}
+	drift := func(ns, name string) []gitops.DriftedRelease {
+		return []gitops.DriftedRelease{{Namespace: ns, Release: "tree-ns-" + ns, Resources: []gitops.DriftResource{{Type: "job", Name: name, Reason: "modified"}}}}
+	}
+
+	if ok, err := a.HealAllowed(b, drift("platform", "watch")); err != nil || ok {
+		t.Errorf("own job healed: %v, %v", ok, err)
+	}
+
+	if ok, err := a.HealAllowed(b, drift("platform", "other")); err != nil || !ok {
+		t.Errorf("another job not healed: %v, %v", ok, err)
+	}
+
+	if ok, err := a.HealAllowed(b, drift("apps", "watch")); err != nil || !ok {
+		t.Errorf("a job of the same name in another namespace not healed: %v, %v", ok, err)
+	}
+}

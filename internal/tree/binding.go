@@ -4,6 +4,7 @@
 package tree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,10 @@ type BindingApplier struct {
 	// Plan, when set, is the node plan whose objects the tree must not
 	// claim (PlanConflicts).
 	Plan *config.DeploymentPlan
+	// Self is the watcher's own job (tree watch): a stack whose plan
+	// changes it is held for a tree apply, and its drift is never healed
+	// (design §11a, self-management).
+	Self *SelfJob
 }
 
 // ApplyTree is the run of a tree binding after the fetch and the
@@ -215,6 +220,9 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		switch {
 		case held != "":
 			reason = "the stack " + held + " before it is held"
+		case touchesSelf(p, a.Self):
+			reason = "its plan changes the watcher's own job " + a.Self.String() + ", which only a tree apply changes"
+			held = p.Stack.Name
 		default:
 			if kind := outside(p, auto); kind != "" {
 				reason = "its plan changes the kind " + kind + ", which policy.auto_apply does not name"
@@ -295,6 +303,50 @@ func planLine(p *Planned) string {
 	}
 
 	return line
+}
+
+// touchesSelf reports whether the plan of a stack changes the watcher's own
+// job: a change of the job, or a release of the job's namespace installed
+// with the job in its files or removed whole (the servers list no changes
+// for them).
+func touchesSelf(p *Planned, self *SelfJob) bool {
+	if self == nil || p.Stack.Namespace != self.Namespace {
+		return false
+	}
+
+	for _, rp := range p.Plan.Releases {
+		for _, c := range rp.Changes {
+			if isSelf(self, p.Stack.Namespace, c.Kind, c.Name) {
+				return true
+			}
+		}
+
+		switch {
+		case rp.Action == actionRemove:
+			return true
+		case rp.Action == actionInstall && len(rp.Changes) == 0 && definesJob(p.Stack, self.Job):
+			return true
+		}
+	}
+
+	return false
+}
+
+// isSelf reports whether a resource is the watcher's own job.
+func isSelf(self *SelfJob, namespace, resourceType, name string) bool {
+	return self != nil && namespace == self.Namespace && resourceKind(resourceType) == KindJob && name == self.Job
+}
+
+// definesJob reports whether a job file of a stack defines the job id.
+func definesJob(s *Stack, id string) bool {
+	needle := []byte(`job "` + id + `"`)
+	for name, data := range s.Files {
+		if strings.HasSuffix(name, ".norca.hcl") && bytes.Contains(data, needle) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // autoApply is the set of kinds the policy of a binding applies by
@@ -427,7 +479,7 @@ func (a *BindingApplier) HealAllowed(b *config.GitOpsBinding, drifted []gitops.D
 
 	for _, d := range drifted {
 		for _, r := range d.Resources {
-			if !heal[resourceKind(r.Type)] {
+			if !heal[resourceKind(r.Type)] || isSelf(a.Self, d.Namespace, r.Type, r.Name) {
 				return false, nil
 			}
 		}

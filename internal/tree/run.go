@@ -16,8 +16,9 @@ import (
 
 // The actions of a plan of the servers that the guards look at.
 const (
-	actionDelete = "delete"
-	actionRemove = "remove"
+	actionDelete  = "delete"
+	actionRemove  = "remove"
+	actionInstall = "install"
 )
 
 // The resource kinds of the release API whose deletion needs more than
