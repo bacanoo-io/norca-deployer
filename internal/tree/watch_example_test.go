@@ -6,14 +6,18 @@ package tree
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl"
 )
 
 // The example of tree watch: its startup configuration loads with one tree
-// binding and the watcher's own job, and the job and the policy of the
-// watcher are valid HCL.
+// binding and the watcher's own job, the job and the policy of the watcher
+// are valid HCL, and the job writes every file under /secrets/ that the
+// startup configuration names (the CA, the key of the signers and the chat
+// webhook were missing, and the watcher could not have started).
 func TestExampleWatch(t *testing.T) {
 	t.Parallel()
 
@@ -42,6 +46,27 @@ func TestExampleWatch(t *testing.T) {
 		var v map[string]any
 		if err := hcl.Decode(&v, string(data)); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	config, err := os.ReadFile(filepath.Join(root, "norca-tree.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := os.ReadFile(filepath.Join(root, "norca-platform.norca.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	named := regexp.MustCompile(`/secrets/([A-Za-z0-9._-]+)`).FindAllStringSubmatch(string(config), -1)
+	if len(named) == 0 {
+		t.Fatal("the startup configuration names no file under /secrets/")
+	}
+
+	for _, m := range named {
+		if !strings.Contains(string(job), `destination = "secrets/`+m[1]+`"`) {
+			t.Errorf("the job writes no secrets/%s, which the startup configuration names", m[1])
 		}
 	}
 }

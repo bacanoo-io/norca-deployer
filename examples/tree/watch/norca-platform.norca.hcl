@@ -1,8 +1,11 @@
 # tree watch as a Norca job: the platform watches itself from inside. One
 # instance; two would both apply. Its token is its workload identity
 # (NORCA_TOKEN), with the policy of tree-watch.acl.hcl bound to it. The
-# startup configuration and the files it names come from the Variable
-# nomad/jobs/norca-platform, never from the job file.
+# startup configuration and every file it names (the CA of the cluster, the
+# Git token, the public key of the signers, the webhook secret, the address
+# of the chat webhook) come from the Variable nomad/jobs/norca-platform,
+# never from the job file. Its items: config, ca_cert, git_token,
+# signers_key, webhook_secret, chat_webhook, api_token.
 job "norca-platform" {
   namespace   = "platform"
   datacenters = ["*"]
@@ -48,13 +51,28 @@ job "norca-platform" {
       }
 
       template {
+        destination = "secrets/norca-ca.pem"
+        data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .ca_cert }}{{ end }}"
+      }
+
+      template {
         destination = "secrets/git-token"
         data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .git_token }}{{ end }}"
       }
 
       template {
+        destination = "secrets/ops.asc"
+        data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .signers_key }}{{ end }}"
+      }
+
+      template {
         destination = "secrets/webhook-secret"
         data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .webhook_secret }}{{ end }}"
+      }
+
+      template {
+        destination = "secrets/chat-webhook"
+        data        = "{{ with nomadVar \"nomad/jobs/norca-platform\" }}{{ .chat_webhook }}{{ end }}"
       }
 
       template {

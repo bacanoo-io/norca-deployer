@@ -755,9 +755,11 @@ type GitOpsPolicy struct {
 	// after it wait too. Unset applies every stack; [] none.
 	AutoApply []string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
 	// Drift is what the daemon does when a release of the stack drifted
-	// (gitops-rigger-design.md 5.5): report (default) or heal, which
-	// applies the last good commit again. A tree binding names the kinds
-	// it heals in Heal instead.
+	// (gitops-rigger-design.md 5.5): report (default) or heal, which rolls
+	// each drifted release back to its deployed revision (applying the
+	// same commit again would change nothing: the servers skip a release
+	// whose inputs did not change). A tree binding names the kinds it heals
+	// in Heal instead.
 	Drift string `yaml:"drift,omitempty" json:"drift,omitempty"`
 	// Heal, of a tree binding, are the kinds whose drift is healed: a stack
 	// is applied again when every drifted resource of it is of one of them.

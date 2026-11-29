@@ -64,9 +64,9 @@ modules have the commit.
 
 ## A published stack
 
-A binding with `source` instead of a repository applies a stack published in a registry
-(gitops-rigger-design.md 5.2 (b)): the servers fetch it and check its signatures against the trusted keys of the
-registry, so the binding needs no `verify` block, even in mode `apply`.
+A binding with `source` instead of a repository applies a stack published in a registry: the servers fetch it
+and check its signatures against the trusted keys of the registry, so the binding needs no `verify` block, even in
+mode `apply`.
 
 ```hcl
 binding "data" {
@@ -145,6 +145,7 @@ rigger {
 | `namespace`, `region` | Where the stack is sent: those of the `rigger` block of its `stack.hcl`. Without them the `default` namespace, and the region of the server that is asked. |
 | `values` | Values of the variables of the stack. |
 | `forgejo`, `gitea`, `github`, `gitlab` | The repository; exactly one of them. |
+| `provider` | The provider, when it is not the name of the repository block: `forgejo`, `gitea`, `github` or `gitlab`. It decides the archive API a fetch uses and the webhook signature the binding takes (a push signed by another provider is refused). Rarely needed: a Gitea server described in a `forgejo` block, for example. |
 | `verify` | The keys a commit or tag must be signed with; see [below](#signed-commits-and-tags). |
 | `webhook` | The pushes that run the binding in the [daemon](#gitops-daemon). |
 | `policy` | What a run does; see [below](#policy). |

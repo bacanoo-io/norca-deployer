@@ -139,7 +139,7 @@ limits {
 
 ## Placement and proxies
 
-Where the tool runs decides how it reaches the cluster (platform design §11b). The startup configuration says it
+Where the tool runs decides how it reaches the cluster. The startup configuration says it
 once, and the tree commands, `gitops run` and `gitops daemon` (with `--tree-config`) follow it.
 
 | Placement | Where the tool runs | How it reaches the API |
