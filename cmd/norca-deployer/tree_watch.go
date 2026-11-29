@@ -1,0 +1,390 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/tree"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// defaultWatchTokenEnv is the environment variable with the token of the
+// API of tree watch.
+const defaultWatchTokenEnv = "NORCA_TREE_API_TOKEN" //nolint:gosec // G101: the name of a variable, not a token
+
+// watchFlags are the flags of tree watch.
+type watchFlags struct {
+	tree   treeFlags
+	listen string
+	mode   string
+	noPoll bool
+	// serviceName is the name of the Windows service the watcher runs
+	// as; tree service install sets it.
+	serviceName string
+}
+
+// newTreeWatchCmd is tree watch: the GitOps controller with the one tree
+// binding of the watch block of the startup configuration (design §11a).
+func newTreeWatchCmd() *cobra.Command {
+	f := &watchFlags{}
+	cmd := &cobra.Command{
+		Use:   "watch",
+		Short: "Keep the platform on a tree in Git: watch, plan and apply it continuously",
+		Long: `Run the watcher of a tree: the tree binding of the watch block of the startup
+configuration is polled and triggered by webhooks, and each new commit is
+planned and applied in the order of the tree, as the policy of the binding
+allows. Drift is checked, and healed for the kinds the policy names.
+
+The watcher never applies, heals or prunes its own job (watch.self, or the
+job of the task environment when it runs as a Norca job).
+
+API (token from api_token_env, default ` + defaultWatchTokenEnv + `; without one, loopback only):
+  POST /v1/tree/webhook   GET /healthz   GET /v1/tree/status|runs|logs|drift
+  POST /v1/tree/sync|pause|resume   GET /metrics`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return f.run(cmd)
+		},
+	}
+
+	fl := cmd.Flags()
+	fl.StringVar(&f.tree.config, "config", "", "The startup configuration with the watch block (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+")")
+	fl.StringVar(&f.tree.region, "region", "", "The region of the endpoint (default: the binding's region, else the only region of the startup configuration)")
+	fl.StringVar(&f.tree.server, "server", "", "Norca HTTP API URL (default: the region's address, NORCA_ADDR, then http://127.0.0.1:4646)")
+	fl.StringVar(&f.tree.tokenEnv, "norca-token-env", "", "Environment variable with the Norca ACL token (default: the region's token, then NORCA_TOKEN)")
+	fl.StringVar(&f.tree.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: the region's, then NORCA_CACERT)")
+	fl.BoolVar(&f.tree.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
+	fl.StringVar(&f.tree.placement, "placement", "", "Where this process runs: auto, local, proxy or node (default: the placement of the startup configuration)")
+	fl.StringVar(&f.tree.proxy, "proxy", "", "A proxy block of the startup configuration the API is reached through, or none")
+	fl.StringVar(&f.listen, "listen", "", "Listen address of the API (default: watch.listen, then "+tree.DefaultWatchListen+")")
+	fl.StringVar(&f.mode, "mode", "", "apply or plan-only: wins over the policy's mode (plan-only for a first run)")
+	fl.BoolVar(&f.noPoll, "no-poll", false, "Do not poll the Git host: run on webhooks only")
+	fl.StringVar(&f.serviceName, "service-name", "", "The name of the Windows service this process runs as (set by tree service install)")
+	_ = fl.MarkHidden("service-name")
+	return cmd
+}
+
+func (f *watchFlags) run(cmd *cobra.Command) error {
+	out := cmd.OutOrStdout()
+	cfg, warnings, err := tree.LoadConfig(f.tree.config, "")
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
+	}
+	if cfg.Watch == nil {
+		return usageError{errors.New("the startup configuration has no watch block: it names the tree binding to watch (doc/tree-watch.md)")}
+	}
+
+	b := cfg.Watch.Binding()
+	if f.mode != "" {
+		if f.mode != "apply" && f.mode != "plan-only" {
+			return usageError{fmt.Errorf("--mode %q: apply or plan-only", f.mode)}
+		}
+		policy := config.GitOpsPolicy{}
+		if b.Policy != nil {
+			policy = *b.Policy
+		}
+		policy.Mode = f.mode
+		b.Policy = &policy
+	}
+
+	region, err := cfg.Region(firstOf(f.tree.region, b.Region))
+	if err != nil {
+		return err
+	}
+	if b.Region == "" {
+		b.Region = region.Name
+	}
+
+	bindings, notifications, err := config.ResolveGitOps(cfg.Dir(), []config.GitOpsBinding{b}, cfg.Watch.Notifications, secretResolver())
+	if err != nil {
+		return err
+	}
+	if err := gitops.CheckBinding(&bindings[0]); err != nil {
+		return err
+	}
+
+	s := &treeSetup{cfg: cfg, region: region}
+	client, err := f.tree.client(s, region.TokenSource())
+	if err != nil {
+		return err
+	}
+	git, err := gitPath(cfg)
+	if err != nil {
+		return err
+	}
+
+	self := cfg.Watch.SelfJob()
+	applier := &tree.BindingApplier{Deployer: buildVersion(), Config: cfg, Self: self}
+	size := cfg.Watch.LogBufferSize
+	if size == 0 {
+		size = 500
+	}
+	tlsCert, tlsKey := "", ""
+	if cfg.Watch.TLSCert != "" {
+		tlsCert, tlsKey = cfg.Path(cfg.Watch.TLSCert), cfg.Path(cfg.Watch.TLSKey)
+	}
+	listen := firstOf(f.listen, cfg.Watch.Listen, tree.DefaultWatchListen)
+
+	d := gitops.NewDaemon(gitops.DaemonConfig{
+		ListenAddr:    listen,
+		Bindings:      bindings,
+		Logger:        gitops.NewRingLogger(size),
+		Client:        client,
+		Debounce:      cfg.Watch.DebounceDuration(),
+		APIToken:      os.Getenv(firstOf(cfg.Watch.APITokenEnv, defaultWatchTokenEnv)),
+		TLSCertFile:   tlsCert,
+		TLSKeyFile:    tlsKey,
+		Store:         &gitops.VariableStore{Client: client},
+		NoPoll:        f.noPoll,
+		Tree:          applier,
+		Notifications: notifications,
+		GitPath:       git,
+		TreeAPI:       true,
+	})
+
+	bound := &bindings[0]
+	poll := "off"
+	if every := bound.PollInterval(); every > 0 && !f.noPoll {
+		poll = every.String()
+	}
+	fmt.Fprintf(out, "=== Norca Deployer Tree Watch ===\n")
+	fmt.Fprintf(out, "Listening on: %s\n", listen)
+	fmt.Fprintf(out, "Binding %s: region %q, mode %s, poll %s (%s)\n", bound.Name, bound.Region, bound.Mode(), poll, gitops.BindingSource(bound))
+	if self != nil {
+		fmt.Fprintf(out, "Own job: %s (never applied, healed or pruned by the watcher)\n", self)
+	}
+	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
+	return runService(f.serviceName, func(ctx context.Context) error { return serveDaemonContext(ctx, out, d) })
+}
+
+// watchClientFlags are the flags of the commands that talk to a running
+// tree watch.
+type watchClientFlags struct {
+	addr        string
+	apiTokenEnv string
+}
+
+func (f *watchClientFlags) register(cmd *cobra.Command, required bool) {
+	usage := "Address of the running tree watch (host:port, :port or a URL)"
+	def := ""
+	if required {
+		def = tree.DefaultWatchListen
+	} else {
+		usage += "; without it the status is read from the cluster"
+	}
+	cmd.Flags().StringVar(&f.addr, "addr", def, usage)
+	cmd.Flags().StringVar(&f.apiTokenEnv, "api-token-env", defaultWatchTokenEnv, "Environment variable with the token of the watcher's API")
+}
+
+// call sends a request to the running watcher and returns its answer;
+// another status than want is an error.
+func (f *watchClientFlags) call(cmd *cobra.Command, method, path string, want int) ([]byte, error) {
+	req, err := http.NewRequestWithContext(cmd.Context(), method, daemonURL(f.addr, path), nil)
+	if err != nil {
+		return nil, err
+	}
+	if token := os.Getenv(f.apiTokenEnv); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the watcher at %s: %w", f.addr, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("the watcher at %s: %w", f.addr, err)
+	}
+	if resp.StatusCode != want {
+		return nil, fmt.Errorf("the watcher at %s: HTTP %d: %s", f.addr, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}
+
+// newTreeSyncCmd is tree sync: a run of the watcher now.
+func newTreeSyncCmd() *cobra.Command {
+	var f watchClientFlags
+	cmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Have the running tree watch run now",
+		Long: `Have the running tree watch run now, as a push would. It runs a Degraded
+binding and a failed commit before its retry; a paused watcher does not run
+(tree resume first).`,
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := f.call(cmd, http.MethodPost, "/v1/tree/sync", http.StatusAccepted); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "run scheduled; tree status --addr shows it")
+			return nil
+		},
+	}
+	f.register(cmd, true)
+	return cmd
+}
+
+// newTreePauseCmd is tree pause and tree resume: they stop and start the
+// applies of the watcher, which keeps watching and reporting. With --addr
+// the running watcher changes its binding status; without, the status in
+// the cluster is changed directly, for a watcher that is down.
+func newTreePauseCmd(pause bool) *cobra.Command {
+	var (
+		f      watchClientFlags
+		config string
+		why    string
+	)
+	use, short := "resume", "Let a paused or Degraded tree watch apply again"
+	if pause {
+		use, short = "pause", "Stop the applies of tree watch; it keeps watching"
+	}
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			path := "/v1/tree/resume"
+			if pause {
+				path = "/v1/tree/pause?" + url.Values{"reason": {why}}.Encode()
+			}
+			var st gitops.BindingStatus
+			if f.addr != "" {
+				body, err := f.call(cmd, http.MethodPost, path, http.StatusOK)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(body, &st); err != nil {
+					return fmt.Errorf("the answer of the watcher: %w", err)
+				}
+			} else if err := pauseInCluster(cmd, config, pause, why, &st); err != nil {
+				return err
+			}
+			if pause {
+				fmt.Fprintf(cmd.OutOrStdout(), "tree watch %s paused: it keeps watching and reporting\n", st.Binding)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "tree watch %s resumed: its next poll or push runs it (tree sync runs it now)\n", st.Binding)
+			}
+			return nil
+		},
+	}
+	f.register(cmd, false)
+	cmd.Flags().StringVar(&config, "config", "", "The startup configuration with the watch block, for the status in the cluster")
+	if pause {
+		cmd.Flags().StringVar(&why, "reason", "", "Why the watcher is paused, for the status")
+	}
+	return cmd
+}
+
+// pauseInCluster pauses or resumes the binding of the watch block in its
+// status in the cluster.
+func pauseInCluster(cmd *cobra.Command, configPath string, pause bool, why string, st *gitops.BindingStatus) error {
+	tf := treeFlags{config: configPath}
+	cfg, _, err := tree.LoadConfig(tf.config, "")
+	if err != nil {
+		return err
+	}
+	if cfg.Watch == nil {
+		return usageError{errors.New("give --addr of the running watcher, or a startup configuration with a watch block")}
+	}
+	b := cfg.Watch.Binding()
+	region, err := cfg.Region(b.Region)
+	if err != nil {
+		return err
+	}
+	client, err := tf.client(&treeSetup{cfg: cfg, region: region}, region.TokenSource())
+	if err != nil {
+		return err
+	}
+	store := &gitops.VariableStore{Client: client}
+	cur, err := store.Load(cmd.Context(), &b)
+	if err != nil {
+		return err
+	}
+	if pause {
+		cur.Pause(why)
+	} else {
+		cur.Resume()
+	}
+	cur.Updated = time.Now()
+	if err := store.Save(cmd.Context(), &b, cur); err != nil {
+		return err
+	}
+	*st = *cur
+	return nil
+}
+
+// watchStatus shows the state of a running tree watch.
+func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
+	body, err := f.call(cmd, http.MethodGet, "/v1/tree/status", http.StatusOK)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if format == "json" {
+		_, err := out.Write(body)
+		return err
+	}
+	var res gitops.TreeWatchStatus
+	if err := json.Unmarshal(body, &res); err != nil {
+		return fmt.Errorf("the answer of the watcher: %w", err)
+	}
+	fmt.Fprintf(out, "Binding %s: %s, mode %s (%s)\n", res.Binding, res.State, res.Mode, res.Source)
+	if res.StatusError != "" {
+		fmt.Fprintf(out, "The binding status was not read: %s\n", res.StatusError)
+		return nil
+	}
+	st := res.Status
+	if st == nil {
+		return nil
+	}
+	if st.Paused {
+		fmt.Fprintf(out, "Paused%s\n", reasonSuffix(st.PauseReason))
+	}
+	fmt.Fprintf(out, "Phase %s; last seen %s, last applied %s, last good %s\n",
+		firstOf(st.Phase, "-"), shortSHA(st.LastSeenCommit), shortSHA(st.LastAppliedCommit), shortSHA(st.LastGoodCommit))
+	if st.LastError != "" {
+		fmt.Fprintf(out, "Last error (%d in a row): %s\n", st.ConsecutiveFailures, st.LastError)
+	}
+	for _, so := range st.Stacks {
+		line := fmt.Sprintf("  %-28s %s", so.Stack, so.Outcome)
+		if so.Reason != "" {
+			line += ": " + so.Reason
+		}
+		fmt.Fprintln(out, line)
+	}
+	if n := len(st.Drifted); n > 0 {
+		fmt.Fprintf(out, "%d drifted releases (GET /v1/tree/drift)\n", n)
+	}
+	return nil
+}
+
+func reasonSuffix(r string) string {
+	if r == "" {
+		return ""
+	}
+	return ": " + r
+}
+
+// shortSHA is the first 12 characters of a commit, or - for none.
+func shortSHA(c string) string {
+	switch {
+	case c == "":
+		return "-"
+	case len(c) > 12:
+		return c[:12]
+	}
+	return c
+}

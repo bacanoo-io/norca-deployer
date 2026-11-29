@@ -66,7 +66,8 @@ with ` + experimentalEnv + `=tree.`,
 	}
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
-		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd(), newTreeConnectCmd())
+		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd(), newTreeConnectCmd(),
+		newTreeWatchCmd(), newTreeSyncCmd(), newTreePauseCmd(true), newTreePauseCmd(false), newTreeServiceCmd())
 	return cmd
 }
 
@@ -630,6 +631,7 @@ func newTreeStatusCmd() *cobra.Command {
 	var (
 		f        treeFlags
 		versions bool
+		watch    watchClientFlags
 	)
 
 	cmd := &cobra.Command{
@@ -638,11 +640,14 @@ func newTreeStatusCmd() *cobra.Command {
 		Long: `Show what the servers hold for each stack of the tree: the releases it owns,
 their revision, status and drift, the stack's last operation, and the releases
 of generated stacks the tree no longer has (an apply with --prune uninstalls
-them). Nothing is changed.`,
+them). Nothing is changed. With --addr, the state of a running tree watch.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.format != "text" && f.format != "json" {
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
+			}
+			if watch.addr != "" {
+				return watchStatus(cmd, &watch, f.format)
 			}
 
 			s, err := f.setup(false)
@@ -707,6 +712,7 @@ them). Nothing is changed.`,
 	}
 
 	f.register(cmd, true)
+	watch.register(cmd, false)
 	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the tree")
 	return cmd
 }
