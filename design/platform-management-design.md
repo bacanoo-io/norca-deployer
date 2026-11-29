@@ -417,7 +417,7 @@ Rules:
 
 - **A commit can never widen the process.** The kinds it may write, whether it may prune, which tokens and proxies it uses: all of that is decided by the operator at start. The tree manifest has no key that raises any of it, and `validate` rejects a tree that tries (a `limits` or `region` block in `tree.hcl`).
 - **Precedence:** flags, then environment, then the startup file, then built-in defaults. The tree manifest never overrides a startup setting.
-- **Location:** `--config FILE`, else `NORCA_DEPLOYER_PLATFORM_CONFIG`, else `./norca-tree.hcl`. `tree service install` (11a) writes `/etc/norca-deployer/norca-tree.hcl` (Windows: `%ProgramData%\norca-deployer\norca-tree.hcl`) with mode `0600`. `tree init` adds the file name to `.gitignore` and writes a commented template.
+- **Location:** `--config FILE`, else `NORCA_DEPLOYER_PLATFORM_CONFIG`, else `./norca-tree.hcl`. `tree init` adds the file name to `.gitignore` and writes a commented template.
 - **Safety checks at start:** a startup file inside the tree it applies is a `validate` warning; a file readable by group or others triggers a warning (it can hold `!enc:` tokens and proxy passwords).
 - **Reload:** `SIGHUP` re-reads `watch`, `limits`, tokens and proxy profiles. Listen address and placement type need a restart.
 - **As a Norca job** (11a): the file is delivered from the built-in secret store as a file (the `secret` block), never put in the job file.
@@ -1092,7 +1092,6 @@ norca-deployer tree cancel   [--stack S]                     # cancel the runnin
 norca-deployer tree destroy  --stack S [--yes]               # uninstall every release of one stack; never from a watcher or a push
 norca-deployer tree import   [-d DIR] [--kind K] [--adopt]   # live cluster → tree; --adopt lets the releases take the objects over
 norca-deployer tree watch    [-d DIR | --repo …] [--listen :9096] [--mode plan-only|apply]   # standalone controller (§11a)
-norca-deployer tree service  install|uninstall|status [--name N]                         # systemd / Windows service
 norca-deployer tree sync | pause | resume [--addr URL]                                    # control a running watcher
 norca-deployer tree approve  <fingerprint> [--addr URL]      # let a watcher apply its pending plan (§7.13)
 norca-deployer tree status   [--versions] [--plan]           # stacks, releases, last operations, orphan releases; versions table
@@ -1110,7 +1109,7 @@ norca-deployer tree apply --namespace apps --kind job
 
 applies `tree-ns-apps` when its plan changes only jobs, and refuses otherwise.
 
-**Further flags and commands** named in the chapters: `apply` also takes `--replan` and `--max-plan-age` (§7.13); `tree rekey --old-key-env NAME --new-key-env NAME` (§9); `tree fmt [-d DIR]` and `tree convert --to hcl|yaml` or `--to-version vN` (§4, §5.1); `tree pause [--reason TEXT]`, `resume` and `sync` (§11a); `tree watch` takes `--listen` and `--mode`; `tree service install` takes `--user` (§11a). `--region R` picks the `region` block, and so the endpoint, of a run (§6.1); every command that talks to the cluster takes it.
+**Further flags and commands** named in the chapters: `apply` also takes `--replan` and `--max-plan-age` (§7.13); `tree rekey --old-key-env NAME --new-key-env NAME` (§9); `tree fmt [-d DIR]` and `tree convert --to hcl|yaml` or `--to-version vN` (§4, §5.1); `tree pause [--reason TEXT]`, `resume` and `sync` (§11a); `tree watch` takes `--listen` and `--mode` (§11a). `--region R` picks the `region` block, and so the endpoint, of a run (§6.1); every command that talks to the cluster takes it.
 
 Gone with the tree's own engine: `--purge` (a release purges a job it deletes), `--rollback-purge`, `--ignore-open-journal`, `--unit`, `--with-deps`, `--only`, `--update-order`, `--ignore-unhealthy-deps`, `--replan-on-conflict`, `--state-dir` and `--state`, and `--on-failure continue` (now `--keep-going`).
 
@@ -1272,17 +1271,11 @@ watch {
 
 The *form* (OS service or job) is independent of the *placement* (local, proxy, client node, §11b); §11b lists which combinations make sense.
 
-#### 1. Operating system service (systemd, Windows)
+#### 1. A process outside the cluster
 
 The simplest form, and the right one for the **break-glass watcher**: it lives outside the cluster it manages, so it still runs when Norca is down and can be used to fix it.
 
-```text
-norca-deployer tree service install   --name norca-platform [--user norca-deployer]
-norca-deployer tree service uninstall --name norca-platform
-norca-deployer tree service status
-```
-
-Generates and enables a unit (not started automatically the first time, so the first run is `--mode plan-only`): a dedicated user, `CacheDirectory=` (for `placement.json`), `EnvironmentFile=` for the master key and the API token (`0600`), `Restart=on-failure`, standard hardening (`NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` the cache directory). The existing deployer already runs on Linux, macOS and Windows; the Windows form is a native service registration (details: open question 11).
+> **Decided 2026-11-29 (user):** keeping the watcher running is the operator's part, not the GitOps feature's. `tree watch` is a foreground process; the operator runs it under the supervisor of the place (a systemd unit, a Windows service wrapper, a container). The deployer generates no units and registers no services (the installers were built for T6-2 and removed again). What it gives a supervisor: a graceful stop on `SIGINT`/`SIGTERM`, `GET /healthz`, no state on disk, `SIGHUP` reload.
 
 Good for: one watcher per region endpoint, a small platform, the bootstrap period.
 
@@ -1539,7 +1532,7 @@ Phases (each shippable on its own):
 | **T3 – Tree binding and adoption** | G8a | the `tree {}` binding (§11) with `auto_apply` and `heal` per stack, `tree import` and `--adopt`, conflict checks with the plan's sections, the runbook (§11c) | a push applies the stacks the policy allows; an existing platform is adopted with no change |
 | **T4 – Connection layer** | – | placements `local`/`proxy`/`node`, proxy hops (HTTP CONNECT, SOCKS5, SSH), probes, `tree connect test` | the same tree plans identically directly and through each proxy type |
 | **T5 – More kinds** | G8b | each kind Rigger registers (roles, auth methods, binding rules, node pools, network policies, intentions, CSI volumes, Consul KV, scheduler and autopilot): its directory accepted by `validate`, its example, its e2e | the whole inventory of §2 is covered |
-| **T6 – Service forms** | G8b | `tree watch` as a standalone controller with one tree binding, `tree service install` (systemd, Windows), the self-management guard, the example Norca job; the operator form is G6 | the watcher runs as a service and as a Norca job and survives a restart |
+| **T6 – Service forms** | G8b | `tree watch` as a standalone controller with one tree binding, the self-management guard, the example Norca job, change window, freeze file, `SIGHUP` reload, graph endpoint (no service installers: the user's part); the operator form is G6 | the watcher runs under a supervisor and as a Norca job and survives a restart |
 | **T7 – Hardening and release** | – | security review, large trees, documentation `doc/tree-*.md`, `convert` and `fmt`, removal of the experimental gate | the feature is released |
 
 T1 depends only on G1, which is built (the stack bindings, `internal/gitops/stack.go`). T3 needs G2 (polling, binding status) for the controller behaviour and G5 for `heal`. T5 waits for each Rigger kind. T6 builds on G2 and G6.
@@ -1562,7 +1555,7 @@ Every question has an answer in the table *13.1* below the list, **accepted as t
 8. **Version endpoints.** Confirm which Norca endpoints expose per-server and per-client versions and the API level (agent self/members, node list) and whether Norca publishes a machine-readable feature list. If not, the `kind → minimum version` table is maintained in the deployer and has to be updated with every Norca release (a CI check against the Norca repo's feature status would keep it honest).
 9. *(Obsolete 2026-11-28: an atomic release restores Variables itself; stack secrets are not rolled back, §7.8.)*
 10. **Auto-revert interplay.** A job with `auto_revert = true` is reverted by Norca during the release's wait for healthy deployments. Whether the release then counts as failed is the release engine's rule; the deployer reports what the release reports and never issues a revert itself.
-11. **Windows service.** The deployer runs on Windows; decide between a native service registration inside the binary (`golang.org/x/sys/windows/svc`) and documenting a wrapper. Linux systemd units can simply be generated.
+11. **Windows service.** *Closed 2026-11-29 (user): no service registration and no unit generation; running the watcher as a service is the operator's part.* The deployer runs on Windows; decide between a native service registration inside the binary (`golang.org/x/sys/windows/svc`) and documenting a wrapper. Linux systemd units can simply be generated.
 12. **Event stream for drift.** Which event topics cover each managed kind (the Variables topic exists; policies, namespaces, quotas and jobs must be checked) and whether the stream resumes reliably after a watcher restart. Until confirmed, polling is the only drift mechanism.
 13. **Workload identity scope.** Confirm that an ACL policy bound to a job (`job_id`/`group`/`task`) can carry the management-like capabilities the watcher needs (namespace write, ACL policy write, Variables) without a management token, or whether some kinds (ACL, quotas, namespaces) need a token held by the OS-service watcher only.
 14. **System bus subject** for run events, and whether a job may publish to it from a task (credentials and subject namespace of the embedded NATS).
@@ -1702,7 +1695,7 @@ Found by reading the whole document again after the scope decision. The stale mu
 | G15 | **Tenant isolation.** *Accepted:* a token per namespace stack (§5.3) plus `validate --changed-since` listing touched directories and the documented `CODEOWNERS` rule | A team's commit cannot be written with a stronger token | §5.3, §11 | P3 |
 | G16 | **API load.** *Accepted:* list-then-fetch, parallel reads with a limit and a rate, blocking-query change detection, `stale` reads for drift only, backoff, visible read budget | A large tree does not make the watcher heavy for the servers | §7.15 | P6 |
 | G17 | **Shared modules outside the deployer** *(2026-11-28)*. A written stack uses a module of the tree's `modules/` as `./modules/<name>`, and the deployer adds it to the files it sends. Plain `rigger stack plan` in the stack directory does not find it. | A stack of the tree should also be planned with the `rigger` program alone | An option of `rigger stack` that names further module directories (`--modules ../../modules`), or a `modules_path` in the `rigger` block of the stack; Rigger-side, to be decided with Rigger | G8a |
-| G18 | **Size of a generated namespace stack** *(2026-11-28)*. One release `tree-<ns>` holds every plain file of a namespace. A change to one job plans the whole release, and a failure of one job fails it. | Large namespaces, `atomic` rollback of unrelated jobs | Keep one release per namespace first. If needed, one release per job file (`tree-<ns>-<job>`) and one for the rest | G8a |
+| G18 | **Size of a generated namespace stack** *(2026-11-28)*. One release `tree-<ns>` holds every plain file of a namespace. A change to one job plans the whole release, and a failure of one job fails it. | Large namespaces, `atomic` rollback of unrelated jobs | Keep one release per namespace first. If needed, one release per job file (`tree-<ns>-<job>`) and one for the rest. **Measured and decided 2026-11-29:** Norca takes at most 256 resources per release (`structs.MaxReleaseResources`; a revision's compressed content at most ~224 KiB); a namespace of more objects is refused offline. The user: one release per namespace stays, 300 jobs in a namespace is already very many; the limit is documented (`doc/tree.md`, size of a namespace); more objects go into written stacks | G8a |
 | G19 | **The namespace of `tree-global`** *(2026-11-28)*. `tree.namespace` must exist before the first apply, or be one that `tree-global` itself creates | The first apply on a new cluster | Allow only `default` (always there) until T1 shows a need for another; then apply the namespace alone in `default` first | T1 |
 | G20 | **Planning a stack before its namespace exists** *(2026-11-28)* | `tree-ns-apps` writes into `apps`, which `tree-global` creates in the same run, so the servers cannot plan it before `tree-global` is applied | Stage A plans such a stack as `install` from the offline checks and plans it again just before its apply (§7.8); the run reports that its plan was partial | T1 |
 | G21 | **A marker of the tree on the release owner** *(2026-11-28)* | A written stack removed from `stacks/` is not found for prune: the owner names only the stack | An optional tree name on `ReleaseOwner` (it has `Source` for published stacks), written by the deployer; a Norca and Rigger change. Until then: empty the stack, apply with `--prune`, then delete it (§7.4) | T2 |
