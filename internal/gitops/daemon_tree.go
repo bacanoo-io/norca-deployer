@@ -64,10 +64,11 @@ func (d *Daemon) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // treeBinding is the name of the one binding of tree watch.
 func (d *Daemon) treeBinding() string {
-	if len(d.bindings) == 0 {
+	bindings := d.Bindings()
+	if len(bindings) == 0 {
 		return ""
 	}
-	return d.bindings[0].Name
+	return bindings[0].Name
 }
 
 func (d *Daemon) handleTreeStatus(w http.ResponseWriter, r *http.Request) {
@@ -75,11 +76,12 @@ func (d *Daemon) handleTreeStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if len(d.bindings) == 0 {
+	bindings := d.Bindings()
+	if len(bindings) == 0 {
 		http.Error(w, "no tree binding", http.StatusNotFound)
 		return
 	}
-	b := d.bindings[0]
+	b := bindings[0]
 	res := TreeWatchStatus{Binding: b.Name, State: WatchIdle, Source: BindingSource(&b), Mode: b.Mode()}
 	st, err := d.reconciler.Status(r.Context(), b.Name)
 	if err != nil {

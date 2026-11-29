@@ -180,7 +180,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		return
 	}
 
-	drifted, err := Drifted(ctx, r.client, b.Region, st.stackNames())
+	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
 	if err != nil {
 		logEntry("WARN", "The drift was not read", err)
 		return

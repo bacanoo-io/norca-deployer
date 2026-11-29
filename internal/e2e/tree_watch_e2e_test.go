@@ -31,6 +31,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -770,5 +771,28 @@ watch {
 		w.api(http.MethodPost, "/v1/tree/sync", nil)
 		waitFor(t, 90*time.Second, "level nine", func() bool { return n.level() == "nine" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().State == "idle" })
+
+		// K. SIGHUP reads the configuration again: without the window a push
+		// applies at once.
+		if runtime.GOOS == "windows" {
+			return
+		}
+		writeConfig("window.hcl", "")
+		if err := w.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 10*time.Second, "the reload", func() bool {
+			var logs []runEntry
+			w.api(http.MethodGet, "/v1/tree/logs?tail=50", &logs)
+			for _, e := range logs {
+				if e.Phase == "RELOAD" {
+					return true
+				}
+			}
+			return false
+		})
+		c10 := repo.commit("level ten", tree("ten", nil))
+		w.push(c10)
+		waitFor(t, 90*time.Second, "level ten", func() bool { return n.level() == "ten" })
 	})
 }

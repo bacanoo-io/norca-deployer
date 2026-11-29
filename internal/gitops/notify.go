@@ -43,6 +43,7 @@ const (
 // Notifier posts the notifications of the daemon to its webhooks, each in
 // its own goroutine; Wait waits for those under way.
 type Notifier struct {
+	mu      sync.RWMutex
 	targets []config.GitOpsNotification
 	client  *http.Client
 	logger  *RingLogger
@@ -74,13 +75,26 @@ func (n *Notifier) Notify(note Notification) {
 	if note.Time.IsZero() {
 		note.Time = time.Now().UTC()
 	}
-	for i := range n.targets {
-		t := &n.targets[i]
+	n.mu.RLock()
+	targets := n.targets
+	n.mu.RUnlock()
+	for i := range targets {
+		t := &targets[i]
 		if !t.Wants(note.Event, note.Binding) {
 			continue
 		}
 		n.wg.Go(func() { n.deliver(t, note) })
 	}
+}
+
+// SetTargets replaces the targets (a reload); deliveries under way go on.
+func (n *Notifier) SetTargets(targets []config.GitOpsNotification) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.targets = targets
 }
 
 // Wait waits for the deliveries under way, at most until ctx ends.

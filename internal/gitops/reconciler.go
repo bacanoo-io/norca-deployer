@@ -110,6 +110,21 @@ func (r *Reconciler) SetTreeApplier(t TreeApplier) {
 	r.tree = t
 }
 
+// apiClient is the client of the cluster.
+func (r *Reconciler) apiClient() APIClient {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.client
+}
+
+// SetClient replaces the client of the cluster (a reload with a new token);
+// a run under way keeps the client it started with.
+func (r *Reconciler) SetClient(c APIClient) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.client = c
+}
+
 // SetMetrics sets the metrics the reconciler records. Call it before the
 // first run.
 func (r *Reconciler) SetMetrics(m *Metrics) {
@@ -271,7 +286,7 @@ func (r *Reconciler) cancelOnShutdown() {
 		st, err := r.updateStatus(ctx, b, nil)
 		if err == nil {
 			var names []string
-			names, err = CancelOperations(ctx, r.client, b, st)
+			names, err = CancelOperations(ctx, r.apiClient(), b, st)
 			for _, n := range names {
 				r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "CANCEL", Details: "The operation " + n + " is cancelled: the daemon stops", Operation: n})
 			}
@@ -447,7 +462,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	r.mu.Lock()
 	treeApplier := r.tree
 	r.mu.Unlock()
-	runner := Runner{Client: r.client, Tree: treeApplier, Report: func(e Event) {
+	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
@@ -551,7 +566,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return nil
 	}
 
-	drifted, err := Drifted(ctx, r.client, b.Region, st.stackNames())
+	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
 	if err != nil {
 		return fail(err)
 	}
@@ -572,7 +587,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		if d.Revision == 0 {
 			return fail(fmt.Errorf("the release %s/%s has no deployed revision to restore", d.Namespace, d.Release))
 		}
-		rev, err := RollbackRelease(ctx, r.client, ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
+		rev, err := RollbackRelease(ctx, r.apiClient(), ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
 		if err != nil {
 			return fail(err)
 		}
@@ -603,7 +618,7 @@ func (r *Reconciler) settleImages(ctx context.Context, b *config.GitOpsBinding, 
 		log("WARN", "The pending image updates were not looked at: the status was not read", err)
 		return
 	}
-	cleared, failed, err := settleImageUpdates(ctx, r.client, b, st, runErr)
+	cleared, failed, err := settleImageUpdates(ctx, r.apiClient(), b, st, runErr)
 	if err != nil {
 		log("WARN", "The pending image updates were not settled", err)
 	}

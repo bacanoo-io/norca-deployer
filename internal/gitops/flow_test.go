@@ -324,6 +324,7 @@ func hmacHex(payload []byte, secret string) string {
 
 // daemonFixture is a daemon with a Git server and a fake cluster.
 type daemonFixture struct {
+	daemon  *Daemon
 	url     string
 	norca   *fakeNorca
 	fetches *int32
@@ -365,7 +366,7 @@ func newDaemonFixture(t *testing.T, cfg DaemonConfig, bindings ...config.GitOpsB
 	t.Cleanup(d.reconciler.Close)
 	srv := httptest.NewServer(d.server.Handler)
 	t.Cleanup(srv.Close)
-	return &daemonFixture{url: srv.URL, norca: f, fetches: &fetches, auth: auth, path: path}
+	return &daemonFixture{daemon: d, url: srv.URL, norca: f, fetches: &fetches, auth: auth, path: path}
 }
 
 func planOnly() *config.GitOpsPolicy {

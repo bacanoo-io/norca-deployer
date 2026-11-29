@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 	"testing/fstest"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -41,6 +42,24 @@ type BindingApplier struct {
 	// changes it is held for a tree apply, and its drift is never healed
 	// (design §11a, self-management).
 	Self *SelfJob
+
+	// mu guards Config and Self, which a reload replaces (SetConfig).
+	mu sync.RWMutex
+}
+
+// SetConfig replaces the startup configuration and the own job (a reload
+// of tree watch); a run under way keeps what it started with.
+func (a *BindingApplier) SetConfig(cfg *Config, self *SelfJob) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Config, a.Self = cfg, self
+}
+
+// current is the startup configuration and the own job.
+func (a *BindingApplier) current() (*Config, *SelfJob) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.Config, a.Self
 }
 
 // ApplyTree is the run of a tree binding after the fetch and the
@@ -74,7 +93,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		region = defaultBindingRegion
 	}
 
-	cfg := a.Config
+	cfg, self := a.current()
 	if cfg == nil {
 		cfg = &Config{}
 	}
@@ -220,8 +239,8 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		switch {
 		case held != "":
 			reason = "the stack " + held + " before it is held"
-		case touchesSelf(p, a.Self):
-			reason = "its plan changes the watcher's own job " + a.Self.String() + ", which only a tree apply changes"
+		case touchesSelf(p, self):
+			reason = "its plan changes the watcher's own job " + self.String() + ", which only a tree apply changes"
 			held = p.Stack.Name
 		default:
 			if kind := outside(p, auto); kind != "" {
@@ -468,6 +487,7 @@ func (t TokenSource) resolve(cfg *Config) (string, error) {
 // policy.heal names. Jobs are not healed unless named: an operator's
 // emergency job scale or stop should not be undone.
 func (a *BindingApplier) HealAllowed(b *config.GitOpsBinding, drifted []gitops.DriftedRelease) (bool, error) {
+	_, self := a.current()
 	if b.Policy == nil || len(b.Policy.Heal) == 0 {
 		return false, nil
 	}
@@ -479,7 +499,7 @@ func (a *BindingApplier) HealAllowed(b *config.GitOpsBinding, drifted []gitops.D
 
 	for _, d := range drifted {
 		for _, r := range d.Resources {
-			if !heal[resourceKind(r.Type)] || isSelf(a.Self, d.Namespace, r.Type, r.Name) {
+			if !heal[resourceKind(r.Type)] || isSelf(self, d.Namespace, r.Type, r.Name) {
 				return false, nil
 			}
 		}

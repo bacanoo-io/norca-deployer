@@ -95,6 +95,14 @@ while the head has it, every run only plans, `tree sync` included, and no drift 
 reason ([GitOps](gitops.md#status-retries-and-pause) has the details). A person's `tree apply` stops for none of
 them; it warns about a `freeze` file.
 
+**Reloading the configuration.** `SIGHUP` (Linux, macOS) reads the startup configuration again without a restart:
+the binding and its policy (mode, window, `auto_apply`, `heal`, prune, `max_failures`, verify keys, webhook
+secret), the notifications, the tokens of the region (a rotated token file), and the `values` and `limits` blocks
+and `self`. A run under way ends with what it started with. A configuration that can't be read, or whose binding
+has another name, changes nothing and is logged (`FAILED`, trigger `reload`); a good one is logged as `RELOAD`,
+naming the keys that changed but only a restart applies: `listen`, `api_token_env`, `tls_cert`, `tls_key`,
+`debounce`, `log_buffer_size`, `poll_interval`, `drift_interval`, and the `git` and `proxy` blocks.
+
 ## The watcher's own job
 
 A watcher that runs as a Norca job may find its own job in the tree. It **never applies, heals or prunes its own
@@ -165,5 +173,5 @@ configuration and the ACL policy:
 
 ## Not yet
 
-the graph endpoint, the federation-forwarding probe,
-`SIGHUP` reload of the configuration, high availability (the operator form), and the chaos tests in the lab.
+the graph endpoint, the federation-forwarding probe, high availability (the operator form), and the chaos tests
+in the lab.

@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
+	"reflect"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -69,35 +72,41 @@ API (token from api_token_env, default ` + defaultWatchTokenEnv + `; without one
 	return cmd
 }
 
-func (f *watchFlags) run(cmd *cobra.Command) error {
-	out := cmd.OutOrStdout()
+// watchSetup is what the startup configuration gives tree watch.
+type watchSetup struct {
+	cfg           *tree.Config
+	bindings      []config.GitOpsBinding
+	notifications []config.GitOpsNotification
+	client        *gitops.HTTPClient
+	self          *tree.SelfJob
+}
+
+// load reads the startup configuration and builds the binding (its secrets
+// resolved), the notifications and the client of the region: at the start
+// and on each reload.
+func (f *watchFlags) load(cmd *cobra.Command) (*watchSetup, error) {
 	cfg, warnings, err := tree.LoadConfig(f.tree.config, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, w := range warnings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
 	}
 	if cfg.Watch == nil {
-		return usageError{errors.New("the startup configuration has no watch block: it names the tree binding to watch (doc/tree-watch.md)")}
+		return nil, usageError{errors.New("the startup configuration has no watch block: it names the tree binding to watch (doc/tree-watch.md)")}
 	}
 
 	b := cfg.Watch.Binding()
 	if f.mode != "" {
-		if f.mode != "apply" && f.mode != "plan-only" {
-			return usageError{fmt.Errorf("--mode %q: apply or plan-only", f.mode)}
+		if f.mode != config.GitOpsModeApply && f.mode != config.GitOpsModePlanOnly {
+			return nil, usageError{fmt.Errorf("--mode %q: apply or plan-only", f.mode)}
 		}
-		policy := config.GitOpsPolicy{}
-		if b.Policy != nil {
-			policy = *b.Policy
-		}
-		policy.Mode = f.mode
-		b.Policy = &policy
+		b = *b.WithMode(f.mode)
 	}
 
 	region, err := cfg.Region(firstOf(f.tree.region, b.Region))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if b.Region == "" {
 		b.Region = region.Name
@@ -105,24 +114,32 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 
 	bindings, notifications, err := config.ResolveGitOps(cfg.Dir(), []config.GitOpsBinding{b}, cfg.Watch.Notifications, secretResolver())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := gitops.CheckBinding(&bindings[0]); err != nil {
-		return err
+		return nil, err
 	}
 
-	s := &treeSetup{cfg: cfg, region: region}
-	client, err := f.tree.client(s, region.TokenSource())
+	client, err := f.tree.client(&treeSetup{cfg: cfg, region: region}, region.TokenSource())
+	if err != nil {
+		return nil, err
+	}
+	return &watchSetup{cfg: cfg, bindings: bindings, notifications: notifications, client: client, self: cfg.Watch.SelfJob()}, nil
+}
+
+func (f *watchFlags) run(cmd *cobra.Command) error {
+	out := cmd.OutOrStdout()
+	s, err := f.load(cmd)
 	if err != nil {
 		return err
 	}
+	cfg := s.cfg
 	git, err := gitPath(cfg)
 	if err != nil {
 		return err
 	}
 
-	self := cfg.Watch.SelfJob()
-	applier := &tree.BindingApplier{Deployer: buildVersion(), Config: cfg, Self: self}
+	applier := &tree.BindingApplier{Deployer: buildVersion(), Config: cfg, Self: s.self}
 	size := cfg.Watch.LogBufferSize
 	if size == 0 {
 		size = 500
@@ -133,24 +150,25 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 	}
 	listen := firstOf(f.listen, cfg.Watch.Listen, tree.DefaultWatchListen)
 
+	logger := gitops.NewRingLogger(size)
 	d := gitops.NewDaemon(gitops.DaemonConfig{
 		ListenAddr:    listen,
-		Bindings:      bindings,
-		Logger:        gitops.NewRingLogger(size),
-		Client:        client,
+		Bindings:      s.bindings,
+		Logger:        logger,
+		Client:        s.client,
 		Debounce:      cfg.Watch.DebounceDuration(),
 		APIToken:      os.Getenv(firstOf(cfg.Watch.APITokenEnv, defaultWatchTokenEnv)),
 		TLSCertFile:   tlsCert,
 		TLSKeyFile:    tlsKey,
-		Store:         &gitops.VariableStore{Client: client},
+		Store:         &gitops.VariableStore{Client: s.client},
 		NoPoll:        f.noPoll,
 		Tree:          applier,
-		Notifications: notifications,
+		Notifications: s.notifications,
 		GitPath:       git,
 		TreeAPI:       true,
 	})
 
-	bound := &bindings[0]
+	bound := &s.bindings[0]
 	poll := "off"
 	if every := bound.PollInterval(); every > 0 && !f.noPoll {
 		poll = every.String()
@@ -158,11 +176,94 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "=== Norca Deployer Tree Watch ===\n")
 	fmt.Fprintf(out, "Listening on: %s\n", listen)
 	fmt.Fprintf(out, "Binding %s: region %q, mode %s, poll %s (%s)\n", bound.Name, bound.Region, bound.Mode(), poll, gitops.BindingSource(bound))
-	if self != nil {
-		fmt.Fprintf(out, "Own job: %s (never applied, healed or pruned by the watcher)\n", self)
+	if s.self != nil {
+		fmt.Fprintf(out, "Own job: %s (never applied, healed or pruned by the watcher)\n", s.self)
 	}
-	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
+	fmt.Fprintf(out, "Notifications: %d\n", len(s.notifications))
+
+	// SIGHUP reads the startup configuration again.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	done := make(chan struct{})
+	defer func() { signal.Stop(hup); close(done) }()
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-hup:
+				f.reload(cmd, d, applier, logger, cfg)
+			}
+		}
+	}()
 	return serveDaemon(out, d)
+}
+
+// reload reads the startup configuration again (SIGHUP) and hands the
+// binding, the notifications, the client (a new token) and the values,
+// limits and own job of the new configuration to the running watcher. A
+// configuration that can't be read changes nothing. first is the
+// configuration the watcher started with: what differs from it in the
+// keys only a restart changes is warned about.
+func (f *watchFlags) reload(cmd *cobra.Command, d *gitops.Daemon, applier *tree.BindingApplier, logger *gitops.RingLogger, first *tree.Config) {
+	logEntry := func(phase, details string, err error) {
+		e := gitops.LogEntry{BindingName: d.Bindings()[0].Name, Trigger: "reload", Phase: phase, Details: details}
+		if err != nil {
+			e.Error = err.Error()
+		}
+		logger.Log(e)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "[ERROR] %s: %v\n", details, err)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", details)
+		}
+	}
+
+	s, err := f.load(cmd)
+	if err != nil {
+		logEntry("FAILED", "The startup configuration was not reloaded; the watcher goes on with the one it had", err)
+		return
+	}
+	restart, err := d.Reload(gitops.Reload{
+		Bindings: s.bindings, Notifications: s.notifications,
+		Client: s.client, Store: &gitops.VariableStore{Client: s.client},
+	})
+	if err != nil {
+		logEntry("FAILED", "The startup configuration was not reloaded; the watcher goes on with the one it had", err)
+		return
+	}
+	applier.SetConfig(s.cfg, s.self)
+	restart = append(restart, restartOnly(first.Watch, s.cfg.Watch)...)
+	if !reflect.DeepEqual(first.Git, s.cfg.Git) || !reflect.DeepEqual(first.Proxies, s.cfg.Proxies) {
+		restart = append(restart, "the git and proxy blocks (the path to the Git host)")
+	}
+	details := "The startup configuration is reloaded: the binding, its policy, the notifications, the tokens, values and limits"
+	if len(restart) > 0 {
+		details += "; changed but only a restart applies them: " + strings.Join(restart, ", ")
+	}
+	logEntry("RELOAD", details, nil)
+}
+
+// restartOnly names the keys of the watch block that differ and that only
+// a restart changes.
+func restartOnly(a, b *tree.WatchConfig) []string {
+	var keys []string
+	for _, k := range []struct {
+		name     string
+		old, now string
+	}{
+		{"listen", a.Listen, b.Listen},
+		{"api_token_env", a.APITokenEnv, b.APITokenEnv},
+		{"tls_cert", a.TLSCert, b.TLSCert},
+		{"tls_key", a.TLSKey, b.TLSKey},
+		{"debounce", a.Debounce, b.Debounce},
+		{"log_buffer_size", fmt.Sprint(a.LogBufferSize), fmt.Sprint(b.LogBufferSize)},
+	} {
+		if k.old != k.now {
+			keys = append(keys, k.name)
+		}
+	}
+	return keys
 }
 
 // watchClientFlags are the flags of the commands that talk to a running

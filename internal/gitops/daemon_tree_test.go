@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // call sends a request with the API token and decodes the JSON answer into
@@ -119,5 +121,42 @@ func TestDaemon_NoTreeAPI(t *testing.T) {
 	}
 	if code := f.call(t, http.MethodGet, "/healthz", "", nil); code != http.StatusOK {
 		t.Fatalf("healthz %d", code)
+	}
+}
+
+// A reload replaces the binding, its policy and the notifications; a
+// changed name is refused, a changed poll interval needs a restart.
+func TestDaemon_Reload(t *testing.T) {
+	f := newDaemonFixture(t, DaemonConfig{APIToken: "api", TreeAPI: true})
+	d := f.daemon
+	b := d.Bindings()[0]
+
+	renamed := b
+	renamed.Name = "other"
+	if _, err := d.Reload(Reload{Bindings: []config.GitOpsBinding{renamed}}); err == nil || !strings.Contains(err.Error(), "names of the bindings changed") {
+		t.Fatalf("a renamed binding: %v", err)
+	}
+
+	changed := *b.WithMode(config.GitOpsModeApply)
+	changed.Policy.PollInterval = "30s"
+	restart, err := d.Reload(Reload{
+		Bindings:      []config.GitOpsBinding{changed},
+		Notifications: []config.GitOpsNotification{{Name: "n", URL: "https://chat.example/hook"}},
+		Client:        &fakeNorca{},
+	})
+	if err != nil || len(restart) != 1 || !strings.Contains(restart[0], "poll_interval") {
+		t.Fatalf("reload: %v, restart %v", err, restart)
+	}
+	var st TreeWatchStatus
+	if f.call(t, http.MethodGet, "/v1/tree/status", "api", &st); st.Mode != config.GitOpsModeApply {
+		t.Fatalf("mode after the reload %q", st.Mode)
+	}
+	if got, _ := d.reconciler.binding(b.Name); got.Mode() != config.GitOpsModeApply {
+		t.Fatalf("the reconciler's binding %+v", got.Policy)
+	}
+	d.notifier.mu.RLock()
+	defer d.notifier.mu.RUnlock()
+	if len(d.notifier.targets) != 1 {
+		t.Fatalf("targets %v", d.notifier.targets)
 	}
 }

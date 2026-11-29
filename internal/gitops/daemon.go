@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/netpath"
@@ -54,6 +55,8 @@ type DaemonConfig struct {
 
 // Daemon represents the active GitOps HTTP service.
 type Daemon struct {
+	// mu guards bindings, which a reload replaces.
+	mu          sync.RWMutex
 	poll        bool
 	server      *http.Server
 	reconciler  *Reconciler
@@ -192,7 +195,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	provider := ""
 	known := false
 	var lastErr error
-	for _, b := range d.bindings {
+	for _, b := range d.Bindings() {
 		if bindingName != "" && b.Name != bindingName {
 			continue
 		}
@@ -289,8 +292,9 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := make([]map[string]any, 0, len(d.bindings))
-	for _, b := range d.bindings {
+	bindings := d.Bindings()
+	status := make([]map[string]any, 0, len(bindings))
+	for _, b := range bindings {
 		repo := b.EffectiveRepo()
 		recent := d.logger.Tail(1, b.Name)
 		lastStatus := "Idle"
