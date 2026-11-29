@@ -358,6 +358,9 @@ A pull request flow: CI runs `tree validate --changed-since origin/main` and
 | `tree rollback --stack S [--release R] [--revision N] [--yes]` | re-applies an earlier revision of the releases of one stack (the one before the deployed one by default) |
 | `tree destroy --stack S [--stack-namespace NS] [--yes]` | uninstalls every release of one stack; never part of a plan or an apply |
 | `tree import [--kind K]` | writes the live objects of the region as the files of the tree (below) |
+| `tree fmt [--check]` | formats the HCL files of the tree (only whitespace); `--check` writes nothing and exits with 2 when a file would change |
+| `tree convert --to hcl\|yaml` | rewrites the manifest (`tree.hcl` or `tree.yaml`) in the other format; never a native Norca file; comments are not carried over |
+| `tree rekey --old-key-file F\|--old-key-env N --new-key-file F\|--new-key-env N [--dry-run]` | encrypts every `!enc:` value of the tree again with a new key, in place; all or nothing |
 | `tree connect test [--wait D]` | probes how each region is reached through its placement and remembers it ([above](#placement-and-proxies)) |
 | `tree watch [--mode plan-only] [--listen A]` | the watcher: the tree binding of the `watch` block, applied continuously ([the watcher](tree-watch.md)) |
 | `tree sync`, `tree pause [--reason R]`, `tree resume` | a run of the running watcher now; stop and start its applies |

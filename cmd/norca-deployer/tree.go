@@ -67,7 +67,8 @@ with ` + experimentalEnv + `=tree.`,
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
 		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd(), newTreeConnectCmd(),
-		newTreeWatchCmd(), newTreeSyncCmd(), newTreePauseCmd(true), newTreePauseCmd(false))
+		newTreeWatchCmd(), newTreeSyncCmd(), newTreePauseCmd(true), newTreePauseCmd(false),
+		newTreeFmtCmd(), newTreeConvertCmd(), newTreeRekeyCmd())
 	return cmd
 }
 
