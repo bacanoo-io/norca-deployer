@@ -174,5 +174,5 @@ configuration and the ACL policy:
 
 ## Not yet
 
-the federation-forwarding probe, high availability (the operator form), and the chaos tests
+high availability (the operator form), and the chaos tests
 in the lab.

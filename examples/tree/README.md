@@ -2,9 +2,10 @@
 
 A small tree for `norca-deployer tree` ([doc/tree.md](../../doc/tree.md)), experimental:
 
-- `cluster-config/global/`: the namespaces `apps` and `web` and an ACL policy, applied as the stack
-  `tree-global`,
-- `cluster-config/namespaces/apps/`: a job, a Variable and a secret, applied as the stack `tree-ns-apps`,
+- `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, a quota, an admission policy and an
+  object kind, applied as the stack `tree-global`,
+- `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind and an external service,
+  applied as the stack `tree-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module
   `cluster-config/modules/settings/` and takes `replicas` from the startup configuration,
 - `norca-tree.hcl`: the startup configuration, outside the tree,
