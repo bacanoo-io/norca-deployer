@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes of norca-deployer. Each release is a tag `v<version>`; the section of a tag is the text of its
+GitHub release.
+
+## v0.1.0
+
+The first release of norca-deployer: the installer and lifecycle tool of Norca clusters, its GitOps controller, and
+the platform tree, which keeps the objects of a running platform in a directory tree.
+
+### Requirements
+
+- **Norca 0.3.0** servers, with Rigger stacks (the stack plan, apply, status and destroy API) and the release engine.
+- **Removing a namespace with a tree** needs a Norca build that deletes the ended operations of Rigger with their
+  namespace (norca branch `fix/namespace-delete-operations`). With an older build the namespace delete is refused
+  ("contains at least one custom object"); everything else works.
+- Building from source: Go 1.26 or newer, no cgo. The release archives are built for Linux, macOS and Windows,
+  amd64 and arm64.
+
+### Cluster installation and lifecycle
+
+- A declarative plan (YAML or HCL) installs, configures and upgrades the Norca servers and clients over SSH, or on
+  the local machine: Linux (Debian, Ubuntu, RHEL and its rebuilds, Alpine) and Windows nodes, systemd and OpenRC,
+  per-node datacenters and multi-region federation.
+- Rolling restarts of changed nodes only, with health checks; node addition and decommission; node pools, labels,
+  host networks and reserved resources.
+- Security: an internal CA with mTLS certificates, gossip encryption, ACL bootstrap, SPIFFE IDs, intermediate CAs
+  and the name-constrained node CA of the node scaling operator; secrets in the plan as `!enc:` values.
+- Artifacts downloaded and verified on the deployer machine (the nodes need no internet), host packages (APT, dnf,
+  apk) with pinned versions, scripts per phase, firewall rules, tuning, bootstrap secrets, Variables and ACL
+  policies.
+
+### Rigger stacks and GitOps
+
+- A Rigger stack of the plan applied by the servers, and stack bindings that apply stacks from Forgejo, Gitea,
+  GitHub and GitLab repositories (or published stacks of a registry): `gitops run`, on every `apply`, and the
+  `gitops daemon` (webhooks with HMAC, polling, debounce).
+- A binding that applies needs a signed commit or tag; plan-only bindings need none.
+- The binding status in the cluster (a restarted daemon goes on from it), retries of transient failures, `Degraded`
+  after `max_failures`, `gitops pause|resume|sync|cancel|destroy|rollback|status|logs|images`.
+- Drift of the releases is checked every `drift_interval`; `heal` sets a drifted release back to its deployed
+  revision.
+- Change windows (`policy.window`) and a `freeze` file in the repository stop the applies, not the watching.
+- Tests after an apply with rollback on a failure, notifications (JSON, Slack, Mattermost), Prometheus metrics,
+  the pending image-update markers of an image updater, proxies and SSH bastions on the way to Git and to the API.
+
+### The platform tree
+
+- `norca-deployer tree` keeps the objects of a running platform in a directory tree, usually a Git repository:
+  namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets, external services,
+  objects, and Rigger stacks written by hand with shared modules. The tree is applied as Rigger stacks; the servers
+  own, prune and check the drift of what it created, and the deployer keeps no state.
+- `init`, `validate` (also `--rigger`, `--changed-since`), `build`, `plan` (`--detailed-exitcode`, JSON, saved
+  plans), `apply` (guards for deletes, kinds and the number of changes; atomic restores; `--rollback-scope run`),
+  `status`, `diff`, `runs`, `graph`, `test`, `cancel`, `rollback`, `destroy`, `import`, `connect test`, `fmt`,
+  `convert`, `rekey`.
+- `tree import` writes a live platform as the files of a tree; the first apply takes the objects over unchanged.
+- `tree watch` runs the tree continuously: one tree binding from the `watch` block of `norca-tree.hcl`, with its own
+  API (`/v1/tree/status|runs|logs|drift|graph|sync|pause|resume`), the watcher's own job never applied or healed,
+  and a `SIGHUP` reload of its configuration.
+- Placements and proxies (HTTP CONNECT, SOCKS5, an SSH bastion) for the API and the Git hosts, with probes that are
+  remembered.
+- The values of a tree: `!enc:` with the tree's own key, `@path` below a values directory, `!env:` for allowed
+  names only, and `!generate:` made by the servers. A secret never appears in a plan, an output or an error.
+
+### Known limits
+
+- A namespace directory of a tree is one release and holds at most **256 objects** (Norca's limit per release);
+  a larger namespace is refused before anything is sent. Larger groups go into written stacks.
+- The format of the tree is `norca.io/tree/v1alpha1`: a later release may change it, with `tree convert
+  --to-version` to rewrite the manifests.
+- A run of a tree or a binding goes to one region, through that region's endpoint; several regions are several
+  runs.
+- The deployer installs no services: run `gitops daemon` and `tree watch` under the supervisor of your system
+  (systemd, a Windows service wrapper, a container, or a Norca job; see `doc/tree-watch.md`).
+- `SIGHUP` reload is not available on Windows.
+
+### Not in this release
+
+- The operator form of the GitOps controller (bindings as objects of the cluster, leader election, high
+  availability).
+- Kinds Rigger does not register yet: ACL roles, auth methods and binding rules, node pools, network policies,
+  service intentions, CSI volumes, Consul KV entries, the scheduler and autopilot configurations.

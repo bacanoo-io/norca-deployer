@@ -138,7 +138,7 @@ NORCA_E2E_SSH=127.0.0.1:2222 NORCA_E2E_USER=deploy NORCA_E2E_PASSWORD=... \
 
 ## Documentation
 
-The user documentation is in [doc/](doc/README.md):
+The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user documentation is in [doc/](doc/README.md):
 
 - [Getting started](doc/getting-started.md)
 - [How apply works](doc/how-apply-works.md)
@@ -152,6 +152,7 @@ The user documentation is in [doc/](doc/README.md):
 - [Bootstrap secrets and ACL policies](doc/secrets-and-policies.md)
 - [Rigger stacks](doc/rigger.md)
 - [GitOps](doc/gitops.md)
+- [Platform tree](doc/tree.md), [the watcher](doc/tree-watch.md) and [the runbook](doc/tree-runbook.md)
 - [Several datacenters with NATS](doc/multi-datacenter.md)
 - [Multi-region](doc/multi-region.md)
 - [Windows nodes](doc/windows.md)
