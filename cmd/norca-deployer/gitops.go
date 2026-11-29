@@ -433,8 +433,20 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		fmt.Fprintf(out, "  - %s: namespace %q, mode %s, poll %s (%s)\n", b.Name, b.Namespace, b.Mode(), poll, gitops.BindingSource(&b))
 	}
 
+	return serveDaemon(out, d)
+}
+
+// serveDaemon runs a daemon until it fails or the process is told to stop;
+// then it shuts it down gracefully.
+func serveDaemon(out io.Writer, d *gitops.Daemon) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serveDaemonContext(ctx, out, d)
+}
+
+// serveDaemonContext runs a daemon until it fails or ctx ends; then it
+// shuts it down gracefully.
+func serveDaemonContext(ctx context.Context, out io.Writer, d *gitops.Daemon) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Start() }()
 	select {
@@ -449,6 +461,19 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		defer cancel()
 		return d.Shutdown(shutdown)
 	}
+}
+
+// daemonURL is the URL of path on a running daemon: addr is host:port,
+// :port or a URL.
+func daemonURL(addr, path string) string {
+	base := addr
+	if strings.HasPrefix(base, ":") {
+		base = "127.0.0.1" + base
+	}
+	if !strings.Contains(base, "://") {
+		base = "http://" + base
+	}
+	return strings.TrimRight(base, "/") + path
 }
 
 // logsFlags are the flags of gitops logs.
@@ -783,13 +808,9 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			if pause {
-				st.Paused, st.PauseReason = true, why
+				st.Pause(why)
 			} else {
-				st.Paused, st.PauseReason = false, ""
-				st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
-				if st.Phase == gitops.PhaseDegraded || st.Phase == gitops.PhaseFailed {
-					st.Phase = gitops.PhaseOutOfSync
-				}
+				st.Resume()
 			}
 			st.Updated = time.Now()
 			if err := store.Save(cmd.Context(), binding, st); err != nil {

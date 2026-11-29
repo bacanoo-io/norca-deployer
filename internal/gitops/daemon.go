@@ -47,6 +47,9 @@ type DaemonConfig struct {
 	Notifications []config.GitOpsNotification
 	// GitPath is the hop of the connection layer to the Git servers.
 	GitPath *netpath.Path
+	// TreeAPI serves the API of tree watch (/v1/tree/...) for the first
+	// binding, a tree binding.
+	TreeAPI bool
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -104,6 +107,10 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	mux.HandleFunc("/v1/gitops/status", d.protected(d.handleStatus))
 	mux.HandleFunc("/v1/gitops/sync/", d.protected(d.handleSync))
 	mux.HandleFunc("/metrics", d.protected(metrics.ServeHTTP))
+	mux.HandleFunc("/healthz", d.handleHealth)
+	if cfg.TreeAPI {
+		d.routeTree(mux)
+	}
 
 	addr := cfg.ListenAddr
 	if addr == "" {

@@ -1,0 +1,123 @@
+package gitops
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// call sends a request with the API token and decodes the JSON answer into
+// out; it returns the status code.
+func (f *daemonFixture) call(t *testing.T, method, path, token string, out any) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, f.url+path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if out != nil && resp.StatusCode < 300 {
+		if err := json.Unmarshal(body, out); err != nil {
+			t.Fatalf("%s %s: %v: %s", method, path, err, body)
+		}
+	}
+	return resp.StatusCode
+}
+
+func TestDaemon_TreeAPI(t *testing.T) {
+	logger := NewRingLogger(50)
+	f := newDaemonFixture(t, DaemonConfig{Logger: logger, APIToken: "api", TreeAPI: true})
+
+	// The liveness needs no token; the rest does.
+	if code := f.call(t, http.MethodGet, "/healthz", "", nil); code != http.StatusOK {
+		t.Fatalf("healthz %d", code)
+	}
+	if code := f.call(t, http.MethodGet, "/v1/tree/status", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("status without a token %d", code)
+	}
+
+	// A push through the tree's webhook route runs the binding.
+	req, _ := http.NewRequest(http.MethodPost, f.url+"/v1/tree/webhook", strings.NewReader(push(sha)))
+	req.Header.Set("X-Forgejo-Event", "push")
+	req.Header.Set("X-Forgejo-Signature", hmacHex([]byte(push(sha)), "secret"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("webhook %d", resp.StatusCode)
+	}
+	waitFor(t, func() bool {
+		var runs []LogEntry
+		f.call(t, http.MethodGet, "/v1/tree/runs", "api", &runs)
+		return len(runs) == 1 && runs[0].Phase == "SUCCESS"
+	})
+
+	var st TreeWatchStatus
+	if code := f.call(t, http.MethodGet, "/v1/tree/status", "api", &st); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if st.Binding != "b" || st.State != WatchIdle || st.Mode != "plan-only" || st.Status == nil || st.Status.LastGoodCommit != sha {
+		t.Fatalf("status %+v", st)
+	}
+
+	var logs []LogEntry
+	if f.call(t, http.MethodGet, "/v1/tree/logs?tail=2", "api", &logs); len(logs) != 2 || logs[1].Phase != "SUCCESS" {
+		t.Fatalf("logs %+v", logs)
+	}
+
+	var drift TreeDrift
+	if code := f.call(t, http.MethodGet, "/v1/tree/drift", "api", &drift); code != http.StatusOK || drift.Binding != "b" || drift.Drifted == nil {
+		t.Fatalf("drift %d %+v", code, drift)
+	}
+
+	// Pause: the state says it, and a sync does not run.
+	var paused BindingStatus
+	if code := f.call(t, http.MethodPost, "/v1/tree/pause?reason=upgrade", "api", &paused); code != http.StatusOK || !paused.Paused || paused.PauseReason != "upgrade" {
+		t.Fatalf("pause %d %+v", code, paused)
+	}
+	if f.call(t, http.MethodGet, "/v1/tree/status", "api", &st); st.State != WatchPaused {
+		t.Fatalf("state %s", st.State)
+	}
+	if code := f.call(t, http.MethodPost, "/v1/tree/sync", "api", nil); code != http.StatusAccepted {
+		t.Fatalf("sync %d", code)
+	}
+	waitFor(t, func() bool {
+		all := logger.All()
+		return all[len(all)-1].Phase == "SKIPPED"
+	})
+
+	// Resume and sync: it runs again.
+	var resumed BindingStatus
+	if code := f.call(t, http.MethodPost, "/v1/tree/resume", "api", &resumed); code != http.StatusOK || resumed.Paused {
+		t.Fatalf("resume %d %+v", code, resumed)
+	}
+	f.call(t, http.MethodPost, "/v1/tree/sync", "api", nil)
+	waitFor(t, func() bool {
+		var runs []LogEntry
+		f.call(t, http.MethodGet, "/v1/tree/runs", "api", &runs)
+		return len(runs) == 3 && runs[2].Phase == "SUCCESS"
+	})
+
+	if code := f.call(t, http.MethodGet, "/v1/tree/sync", "api", nil); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET sync %d", code)
+	}
+}
+
+// Without TreeAPI the daemon has no tree routes, but the liveness.
+func TestDaemon_NoTreeAPI(t *testing.T) {
+	f := newDaemonFixture(t, DaemonConfig{APIToken: "api"})
+	if code := f.call(t, http.MethodGet, "/v1/tree/status", "api", nil); code != http.StatusNotFound {
+		t.Fatalf("tree status %d", code)
+	}
+	if code := f.call(t, http.MethodGet, "/healthz", "", nil); code != http.StatusOK {
+		t.Fatalf("healthz %d", code)
+	}
+}

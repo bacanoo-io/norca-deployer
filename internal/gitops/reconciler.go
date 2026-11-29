@@ -193,6 +193,30 @@ func (r *Reconciler) Status(ctx context.Context, name string) (*BindingStatus, e
 	return r.updateStatus(ctx, &b, nil)
 }
 
+// Running reports whether a run of the binding is in progress.
+func (r *Reconciler) Running(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.debouncers[name]
+	return ok && d.running
+}
+
+// SetPaused pauses (with why) or resumes a binding in its status: the
+// next run sees it.
+func (r *Reconciler) SetPaused(ctx context.Context, name string, pause bool, why string) (*BindingStatus, error) {
+	b, ok := r.binding(name)
+	if !ok {
+		return nil, fmt.Errorf("binding %q not found", name)
+	}
+	return r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		if pause {
+			st.Pause(why)
+		} else {
+			st.Resume()
+		}
+	})
+}
+
 // RegisterBinding adds a binding whose secrets are resolved to the reconciler.
 func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 	r.mu.Lock()

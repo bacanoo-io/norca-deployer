@@ -132,6 +132,22 @@ func (st *BindingStatus) RollbackCommit() string {
 	return st.PreviousAppliedCommit
 }
 
+// Pause stops the runs of the binding (gitops pause, tree pause); it is
+// still watched.
+func (st *BindingStatus) Pause(why string) {
+	st.Paused, st.PauseReason = true, why
+}
+
+// Resume lets a paused or Degraded binding run again: it also clears the
+// failures, so the failed commit runs at the next poll or push.
+func (st *BindingStatus) Resume() {
+	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
+	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
+	if st.Phase == PhaseDegraded || st.Phase == PhaseFailed {
+		st.Phase = PhaseOutOfSync
+	}
+}
+
 // endPause ends a pause until a new commit when a run of another commit
 // ran.
 func (st *BindingStatus) endPause(commit string) {
