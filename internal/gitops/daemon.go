@@ -21,6 +21,11 @@ import (
 // maxWebhookBytes is the largest payload of the providers.
 const maxWebhookBytes = 25 << 20
 
+// webhookReaders bounds the webhook bodies read at once: a body is read
+// before its signature can be checked, so the requests of a stranger must
+// not hold the memory of many of them.
+const webhookReaders = 8
+
 // DaemonConfig holds parameters for running the GitOps background daemon.
 type DaemonConfig struct {
 	ListenAddr string
@@ -68,6 +73,8 @@ type Daemon struct {
 	apiToken    string
 	tlsCertFile string
 	tlsKeyFile  string
+	// readers are the slots of the webhook bodies read at once.
+	readers chan struct{}
 }
 
 // NewDaemon creates a new GitOps Daemon.
@@ -103,6 +110,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		apiToken:    cfg.APIToken,
 		tlsCertFile: cfg.TLSCertFile,
 		tlsKeyFile:  cfg.TLSKeyFile,
+		readers:     make(chan struct{}, webhookReaders),
 	}
 
 	mux := http.NewServeMux()
@@ -160,12 +168,40 @@ func (d *Daemon) protected(next http.HandlerFunc) http.HandlerFunc {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
-		} else if host, _, err := net.SplitHostPort(r.RemoteAddr); err != nil || !net.ParseIP(host).IsLoopback() {
-			http.Error(w, "Forbidden: set an API token to read this remotely", http.StatusForbidden)
+		} else if why := notLocal(r); why != "" {
+			http.Error(w, "Forbidden: "+why+": set an API token to use the API so", http.StatusForbidden)
 			return
 		}
 		next(w, r)
 	}
+}
+
+// notLocal says why a request is not one of a program on this machine,
+// which is all that may use the API without a token; "" when it is. A
+// loopback peer is not enough: a page in a browser here can send requests
+// to 127.0.0.1 (a cross-site POST), or reach it through a name that
+// resolves to it (DNS rebinding). Browsers mark their requests with Origin
+// or Sec-Fetch-Site and send the name they used as Host; the CLI does
+// neither.
+func notLocal(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return "not from the loopback interface"
+	}
+	if r.Header.Get("Origin") != "" {
+		return "a request of a web page"
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "none" {
+		return "a request of a web page"
+	}
+	name := r.Host
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		name = h
+	}
+	if name != "localhost" && !net.ParseIP(name).IsLoopback() {
+		return "not addressed to a loopback name"
+	}
+	return ""
 }
 
 // providerMatches tells whether a signature fits the provider of a binding.
@@ -180,7 +216,14 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	select {
+	case d.readers <- struct{}{}:
+	default:
+		http.Error(w, "Busy: too many webhook requests at once", http.StatusServiceUnavailable)
+		return
+	}
 	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	<-d.readers
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)

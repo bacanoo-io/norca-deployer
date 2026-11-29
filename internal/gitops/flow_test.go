@@ -609,9 +609,60 @@ func TestDaemon_LogsWithoutATokenAreLoopbackOnly(t *testing.T) {
 		t.Fatalf("code %d", rec.Code)
 	}
 	req.RemoteAddr = "127.0.0.1:1234"
+	req.Host = "127.0.0.1:9095"
 	h(httptest.NewRecorder(), req)
 	if !called {
 		t.Fatal("loopback must pass")
+	}
+}
+
+// Without a token a loopback peer is not enough: a web page in a browser on
+// the machine (a cross-site POST, DNS rebinding) is refused; the CLI's
+// requests pass.
+func TestDaemon_NoTokenRefusesWebPages(t *testing.T) {
+	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}})
+	defer d.reconciler.Close()
+	for _, tc := range []struct {
+		name   string
+		host   string
+		header [2]string
+		pass   bool
+	}{
+		{"the CLI", "127.0.0.1:9096", [2]string{}, true},
+		{"localhost", "localhost:9096", [2]string{}, true},
+		{"IPv6", "[::1]:9096", [2]string{}, true},
+		{"a cross-site POST", "127.0.0.1:9096", [2]string{"Origin", "https://evil.example"}, false},
+		{"a page of localhost", "127.0.0.1:9096", [2]string{"Origin", "http://localhost:3000"}, false},
+		{"fetch metadata", "127.0.0.1:9096", [2]string{"Sec-Fetch-Site", "cross-site"}, false},
+		{"DNS rebinding", "evil.example:9096", [2]string{}, false},
+	} {
+		called := false
+		h := d.protected(func(http.ResponseWriter, *http.Request) { called = true })
+		req := httptest.NewRequest(http.MethodPost, "/v1/tree/pause?reason=x", nil)
+		req.RemoteAddr, req.Host = "127.0.0.1:5555", tc.host
+		if tc.header[0] != "" {
+			req.Header.Set(tc.header[0], tc.header[1])
+		}
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if called != tc.pass || (!tc.pass && rec.Code != http.StatusForbidden) {
+			t.Errorf("%s: called %v, code %d", tc.name, called, rec.Code)
+		}
+	}
+}
+
+// The webhook bodies read at once are bounded: a request beyond the slots
+// is turned away before its body is read.
+func TestDaemon_WebhookReadersAreBounded(t *testing.T) {
+	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}, Bindings: []config.GitOpsBinding{{Name: "b"}}})
+	defer d.reconciler.Close()
+	for range webhookReaders {
+		d.readers <- struct{}{}
+	}
+	rec := httptest.NewRecorder()
+	d.handleWebhook(rec, httptest.NewRequest(http.MethodPost, "/v1/gitops/webhook", strings.NewReader("{}")))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d", rec.Code)
 	}
 }
 
