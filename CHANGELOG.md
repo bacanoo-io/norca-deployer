@@ -8,6 +8,9 @@ GitHub release.
 The first release of norca-deployer: the installer and lifecycle tool of Norca clusters, its GitOps controller, and
 the platform tree, which keeps the objects of a running platform in a directory tree.
 
+norca-deployer is licensed under the Mozilla Public License 2.0; the archives carry `LICENSE` and
+`THIRD_PARTY_NOTICES.md` (the licenses of the Go modules in the binary).
+
 ### Requirements
 
 - **Norca 0.3.0** servers, with Rigger stacks (the stack plan, apply, status and destroy API) and the release engine.

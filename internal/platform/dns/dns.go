@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package dns makes Linux nodes resolve the Consul domain through the DNS
 // interface of the local Consul agent (consul.dns_forwarding): conditional
 // forwarding, so Consul answers that domain and every other name keeps being

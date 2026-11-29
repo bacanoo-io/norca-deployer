@@ -1,6 +1,7 @@
 # Release pipeline, started by pushing a tag v<version>, e.g. v0.1.0 or
 # v0.1.0-rc.1. It builds norca-deployer for the release platforms (no cgo),
-# packages each binary with LICENSE, README.md and CHANGELOG.md, writes the
+# packages each binary with LICENSE, THIRD_PARTY_NOTICES.md, README.md and
+# CHANGELOG.md, writes the
 # SHA-256 checksums, and creates a draft GitHub release whose notes are the
 # section of the tag in CHANGELOG.md. A maintainer publishes the draft.
 #
@@ -32,6 +33,12 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The third-party notices are current
+        run: go run ./tools/notices -check THIRD_PARTY_NOTICES.md
       - name: The tag, the licence and the release notes
         id: version
         env:
@@ -83,7 +90,7 @@ jobs:
           [ "$GOOS" = windows ] && exe=norca-deployer.exe
           mkdir -p "dist/$name"
           go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "dist/$name/$exe" ./cmd/norca-deployer
-          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "dist/$name/"
           cd dist
           if [ "$GOOS" = windows ]; then
             zip -qr "$name.zip" "$name"

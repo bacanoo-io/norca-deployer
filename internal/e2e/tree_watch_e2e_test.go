@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 //go:build e2e
 
 // End-to-end test of tree watch against a running agent without ACLs:

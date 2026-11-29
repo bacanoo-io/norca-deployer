@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package scripts runs the scripts of the plan on the nodes at fixed phases
 // of the deployment: with bash (the default) or sh on Linux nodes, with
 // Windows PowerShell 5.1 (powershell.exe) on Windows nodes.

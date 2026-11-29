@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package platform chooses the drivers of a node from its facts: the
 // package manager, the init system and the tuning. The drivers live in the
 // packages below it and return steps (internal/platform/step).

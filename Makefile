@@ -4,7 +4,7 @@ BINARY  := norca-deployer
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 
-.PHONY: all build build-all test test-race lint vuln fmt tidy-check clean help
+.PHONY: all build build-all test test-race lint vuln fmt tidy-check notices clean help
 
 all: fmt lint test build
 
@@ -18,6 +18,10 @@ build-all:
 	GOOS=linux   GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-linux-arm64 ./cmd/norca-deployer
 	GOOS=darwin  GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-darwin-arm64 ./cmd/norca-deployer
 	GOOS=windows GOARCH=amd64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-windows-amd64.exe ./cmd/norca-deployer
+
+## notices: Write THIRD_PARTY_NOTICES.md (the licenses of the modules in the binaries)
+notices:
+	$(GO) run ./tools/notices > THIRD_PARTY_NOTICES.md
 
 ## test: Run the tests
 test:

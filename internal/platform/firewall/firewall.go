@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package firewall opens the Norca ports on Linux nodes with ufw, firewalld,
 // nftables or, as a fallback, iptables. Windows nodes are not configured.
 //

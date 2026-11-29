@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package packages installs the host packages of a node with the package
 // manager of the node: apt (Debian, Ubuntu), dnf (RHEL, Rocky Linux,
 // AlmaLinux), apk (Alpine); none on a system without one.

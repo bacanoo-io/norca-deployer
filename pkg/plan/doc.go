@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package plan is the model of a Norca deployment plan: the types of the
 // plan (with their YAML and JSON keys; HCL uses the same keys), loading it
 // from a file or from memory, the default values, and the validation.

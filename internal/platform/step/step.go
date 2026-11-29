@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package step is the model of the changes the deployer makes on a host:
 // idempotent steps, each with its directories and files, a check and a
 // change. The drivers of packages, service, tuning, directories, binary and

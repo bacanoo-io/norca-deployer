@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package tuning tunes the host for the agent: the kernel modules and the
 // sysctl settings of a Linux node, long paths on Windows. Its drivers
 // return steps.

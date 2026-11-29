@@ -156,3 +156,8 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [Several datacenters with NATS](doc/multi-datacenter.md)
 - [Multi-region](doc/multi-region.md)
 - [Windows nodes](doc/windows.md)
+
+## License
+
+norca-deployer is licensed under the [Mozilla Public License 2.0](LICENSE). Its binaries contain third-party Go
+modules under their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), generated with `make notices`.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 //go:build e2e
 
 // End-to-end test against a real Debian node over SSH with password sudo.
