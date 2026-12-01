@@ -307,9 +307,6 @@ type CNIConfig struct {
 	ChecksumSHA256   string `yaml:"checksum_sha256,omitempty" json:"checksum_sha256,omitempty"`
 }
 
-// Federation joins the servers of this plan (one region) to the servers of
-// other regions. ACLs are bootstrapped in the authoritative region only; the
-// other regions replicate them with a management token of that region.
 // ConsulConfig wires the agents to a Consul agent on every node, such as
 // the one of the consul module. Without it the agents do not use Consul: they
 // do not register themselves there and do not look up servers there.
@@ -363,6 +360,9 @@ const (
 	DefaultConsulDNSDomain  = "consul"
 )
 
+// Federation joins the servers of this plan (one region) to the servers of
+// other regions. ACLs are bootstrapped in the authoritative region only; the
+// other regions replicate them with a management token of that region.
 type Federation struct {
 	AuthoritativeRegion string `yaml:"authoritative_region" json:"authoritative_region"`
 	// Join lists server addresses of other regions (host or host:serf_port).
