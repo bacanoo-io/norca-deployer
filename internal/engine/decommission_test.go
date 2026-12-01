@@ -69,6 +69,26 @@ func TestDecommissionByNameUsesTheInstalledNode(t *testing.T) {
 	}
 }
 
+// An entry may name the host of an installed node with its own connection
+// settings (another user, a key): the hostname and the rest of the node come
+// from the installed list, the connection from the entry.
+func TestDecommissionByHostWithAConnection(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	inst.Nodes["w2"].Node.Platform = "linux"
+	inst.Nodes["w2"].Node.PathOverrides = &config.PathConfig{DataDir: "/srv/norca"}
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{
+		Host: "10.9.0.2", Connection: config.ConnectionConfig{SSHUser: "ops"}}})
+	decom, _, err := resolveDecommission(plan, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decom[0]
+	if d.Hostname != "w2" || d.Role != "client" || d.Connection.SSHUser != "ops" || d.Platform != "linux" ||
+		d.PathOverrides == nil || d.PathOverrides.DataDir != "/srv/norca" {
+		t.Fatalf("entry not completed from the installed list: %+v", d)
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})

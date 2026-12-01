@@ -50,7 +50,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			key, e = inst.Lookup(d.Host)
 		}
 		if e != nil {
-			if !d.Connection.HasConnection() {
+			if d.Connection.HasConnection() {
+				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
+			} else {
 				d.NodeConfig = e.Node
 			}
 			if d.Role == "" {
@@ -72,6 +74,31 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		res = append(res, &d)
 	}
 	return res, done, nil
+}
+
+// withEntry is the installed node with the connection settings of a
+// decommission entry and the fields of the node that the entry sets; the
+// fields the entry leaves empty (the hostname, the platform, the paths) are
+// those the node was installed with.
+func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
+	n := installed
+	n.Connection = entry.Connection
+	if entry.Host != "" {
+		n.Host = entry.Host
+	}
+	if entry.Hostname != "" {
+		n.Hostname = entry.Hostname
+	}
+	if entry.Platform != "" {
+		n.Platform = entry.Platform
+	}
+	if entry.Arch != "" {
+		n.Arch = entry.Arch
+	}
+	if entry.PathOverrides != nil {
+		n.PathOverrides = entry.PathOverrides
+	}
+	return n
 }
 
 func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []*config.DecommissionNode) error {
