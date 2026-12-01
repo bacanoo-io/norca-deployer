@@ -160,3 +160,49 @@ func TestReadUserSecretDoesNotRewrite(t *testing.T) {
 		t.Fatalf("missing file: ok=%t err=%v", ok, err)
 	}
 }
+
+// A secret is replaced by a new file, never rewritten in place: os.WriteFile
+// truncates the file first, so a full disk or a killed run left an empty
+// file and lost the management token or a generated password (review of
+// fix/review-2026-12-01, item A6). Replaced by a rename, the old content
+// stays until the new one is complete. No temporary file is left, and the
+// new file is 0600.
+func TestWriteSecretReplacesTheFile(t *testing.T) {
+	for _, vault := range []*crypto.Vault{nil, testVault(t)} {
+		s := &Store{Dir: t.TempDir(), vault: vault, writable: true}
+		path := s.Path("management-token")
+		if _, err := s.WriteSecret(path, "old-token"); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// On Windows the file ID of a FileInfo of os.Stat is read by its
+		// path when SameFile first needs it: read it now, before the write.
+		_ = os.SameFile(before, before)
+		if _, err := s.WriteSecret(path, "new-token"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(before, after) {
+			t.Fatal("the secret file was rewritten in place")
+		}
+		if got, ok, err := s.ReadSecret(path); err != nil || !ok || got != "new-token" {
+			t.Fatalf("ReadSecret = %q, %t, %v", got, ok, err)
+		}
+		entries, err := os.ReadDir(s.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("files left next to the secret: %v", entries)
+		}
+		if runtime.GOOS != "windows" && after.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %04o", after.Mode().Perm())
+		}
+	}
+}

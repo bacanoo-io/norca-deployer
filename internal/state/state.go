@@ -102,7 +102,9 @@ func (s *Store) readSecret(path string) (val string, encrypted, ok bool, err err
 }
 
 // WriteSecret writes a secret file (0600), encrypted when a master key is
-// available. It reports whether the value is stored in plain text.
+// available. It reports whether the value is stored in plain text. The file
+// is replaced as a whole (writeFileAtomic): a failed write keeps the old
+// content.
 func (s *Store) WriteSecret(path, val string) (plain bool, err error) {
 	out := val
 	if s.vault != nil {
@@ -113,10 +115,46 @@ func (s *Store) WriteSecret(path, val string) (plain bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(path, []byte(out+"\n"), 0600); err != nil {
+	if err := writeFileAtomic(path, []byte(out+"\n")); err != nil {
 		return false, err
 	}
 	return s.vault == nil, nil
+}
+
+// writeFileAtomic writes data to a new private file (0600) next to path,
+// flushes it to the disk and renames it over path. A full disk or a killed
+// run leaves the old file as it was (and at most a temporary file), never an
+// empty or a half-written one: the management token and the generated
+// secrets exist only here.
+func writeFileAtomic(path string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+	// CreateTemp makes the file 0600; the chmod keeps that true whatever
+	// the platform defaults are.
+	if err = f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // GossipKey resolves the gossip encryption key of the plan: empty means no
