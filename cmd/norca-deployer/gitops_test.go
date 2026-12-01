@@ -531,3 +531,33 @@ func TestGitOpsRun_GeneratedValuesAreThoseOfApply(t *testing.T) {
 		t.Fatalf("values %v, want the password and the NKey of apply", values)
 	}
 }
+
+// A master key that was named but can't be used stops the generated values
+// of the bindings too, not only the encrypted ones: apply made them with
+// the key, and without it they would be read as if there were none.
+func TestPlanResolverUnusableMasterKey(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	plan, err := config.Parse([]byte("inventory:\n  masters:\n    - host: 10.0.0.1\n"), config.FormatYAML, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The value apply made, here without a master key.
+	stateDir := filepath.Join(plan.BaseDir(), config.StateDirName)
+	if _, _, err := (&state.Store{Dir: stateDir}).Generated("!generate:db", true); err != nil {
+		t.Fatal(err)
+	}
+	old := secretKey
+	secretKey = "not-a-valid-key"
+	t.Cleanup(func() { secretKey = old })
+
+	resolve := planResolver(plan)
+	if got, err := resolve("plain"); err != nil || got != "plain" {
+		t.Fatalf("a plain value: %q, %v", got, err)
+	}
+	_, err = resolve("!generate:db")
+	if err == nil || !strings.Contains(err.Error(), "master key") || !strings.Contains(err.Error(), "invalid format") {
+		t.Fatalf("err = %v, want the error of the master key", err)
+	}
+}

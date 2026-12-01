@@ -149,15 +149,22 @@ func secretResolver() func(string) (string, error) {
 // (!generate:, !nkey-seed:, !nkey-public:) as apply made them in the state
 // directory of the plan, through the resolver apply uses. It never makes
 // one: a value apply never made is an error that says to run apply first,
-// not a literal "!generate:..." sent to the servers.
+// not a literal "!generate:..." sent to the servers. A master key that was
+// named but can't be used is the error of the first generated value, as
+// secretResolver reports it at the first encrypted one.
 func planResolver(plan *config.DeploymentPlan) func(string) (string, error) {
 	secret := secretResolver()
-	store := state.OpenReadOnly(plan, vaultIfAvailable())
+	vault, keyErr := vaultIfAvailable()
+	store := state.OpenReadOnly(plan, vault)
 	return func(v string) (string, error) {
-		if res, ok, err := store.Generated(v, false); ok {
-			return res, err
+		res, ok, err := store.Generated(v, false)
+		if !ok {
+			return secret(v)
 		}
-		return secret(v)
+		if keyErr != nil {
+			return "", keyErr
+		}
+		return res, err
 	}
 }
 
