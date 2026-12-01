@@ -212,6 +212,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.checkClusterCA(all); err != nil {
 		return err
 	}
+	if err := r.resolveArtifacts(all); err != nil {
+		return fmt.Errorf("artifacts (nothing was changed): %w", err)
+	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
@@ -266,6 +269,35 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
 	}
 	fmt.Printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
+	return nil
+}
+
+// resolveArtifacts downloads (or reads) and verifies the Norca binary and
+// the CNI archive of every platform of the connected nodes, before the first
+// change on a node: a wrong release.version, a checksum mismatch or no
+// network stops the apply here. The resolver keeps the results for the
+// steps of the nodes.
+func (r *Runner) resolveArtifacts(ts []*target) error {
+	cni := r.plan.CNI != nil && r.plan.CNI.Install != nil && *r.plan.CNI.Install
+	for _, t := range ts {
+		if t.err != nil {
+			continue // a client that cannot be reached is skipped
+		}
+		if r.plan.Release.Source != config.ReleaseHostPackage {
+			goos := "linux"
+			if t.isWindows() {
+				goos = "windows"
+			}
+			if _, err := r.artifacts.NorcaBinary(r.abortCtx(), goos, t.node.Arch, t.libc()); err != nil {
+				return fmt.Errorf("norca binary for %s: %w", t.node.Host, err)
+			}
+		}
+		if cni && t.needsClient() && !t.isWindows() {
+			if _, err := r.artifacts.CNIArchive(r.abortCtx(), t.node.Arch); err != nil {
+				return fmt.Errorf("CNI plugins for %s: %w", t.node.Host, err)
+			}
+		}
+	}
 	return nil
 }
 

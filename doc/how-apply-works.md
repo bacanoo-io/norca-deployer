@@ -18,8 +18,9 @@
 - Loads or creates the CA (see [Security](security.md)).
 - Loads or generates the gossip key.
 - For a replica region, reads the replication token of the authoritative region.
-- Resolves the artifacts: the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`.
 - Connects to every node and finds out what it is: the family of its operating system, its package manager, its init system and how commands get root (`sudo` or `doas`). Each node prints a `Host:` line. Then the plan is checked against the nodes: the block of `host_packages` of each node's package manager, the package of `release.source: host-package`, the interpreter of the scripts. A node that cannot be reached or driven, or a plan that does not fit a node, stops the run **before anything changes** (a client that cannot be reached is reported and skipped, as before).
+- Compares the CA of the nodes with its own (see **Lost state** under [Local state](#local-state)).
+- Resolves the artifacts for the platforms of the nodes (operating system, architecture, C library): the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`. A wrong `release.version`, a checksum that does not match or no network stops the run **before anything changes** on a node.
 
 ### 2. Server preparation (in parallel, no restarts)
 

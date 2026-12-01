@@ -461,6 +461,33 @@ func TestNodesAreRecordedBeforeTheirFirstRestart(t *testing.T) {
 	}
 }
 
+// The artifacts are resolved in stage 1: a release whose checksum does not
+// match stops the apply before the pre_install scripts, the host packages or
+// any other change on a node.
+func TestArtifactsAreResolvedBeforeAnyChange(t *testing.T) {
+	plan := loadPlan(t, twoServerPlan+"scripts: [{name: prep, phase: pre_install, interpreter: sh, inline: 'true'}]\n")
+	equivArtifacts(t, plan)
+	plan.Release.ChecksumSHA256 = strings.Repeat("0", 64)
+	hosts := map[string]*equivHost{}
+	for _, n := range append(append([]config.NodeConfig{}, plan.Inventory.Masters...), plan.Inventory.Clients...) {
+		hosts[n.Host] = &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe, fresh: true}
+	}
+	r := NewRunner(plan, nil)
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return hosts[n.Host], nil }
+
+	err := r.Apply(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("apply = %v, want the artifact error before any change", err)
+	}
+	for host, h := range hosts {
+		for _, e := range h.events {
+			if strings.HasPrefix(e, "> ") || strings.Contains(e, "prep") {
+				t.Errorf("%s: changed before the artifacts were resolved: %s", host, e)
+			}
+		}
+	}
+}
+
 func TestAPIParsesVerboseOutput(t *testing.T) {
 	plan := &config.DeploymentPlan{Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "10.0.0.1"}}}}
 	plan.SetDefaults()
