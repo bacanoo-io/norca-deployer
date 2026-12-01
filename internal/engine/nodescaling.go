@@ -255,10 +255,27 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		case err != nil:
 			return fmt.Errorf("%s: %w", label, err)
 		case status != 200:
-			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, v.items))
+			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, nodeScalingSecrets(v.items)))
 		}
 		save(d)
 		fmt.Printf("    [OK] %s written\n", label)
 	}
 	return nil
+}
+
+// nodeScalingSecretItems are the items of the node scaling Variables that
+// are secrets. The others (paths, the service name, the agent template)
+// stay readable in an error of the server.
+var nodeScalingSecretItems = []string{"node_ca_key"}
+
+// nodeScalingSecrets returns the secret items of a Variable, trimmed: the
+// server may echo a value without its final line break.
+func nodeScalingSecrets(items map[string]string) map[string]string {
+	secrets := map[string]string{}
+	for _, k := range nodeScalingSecretItems {
+		if v := strings.TrimSpace(items[k]); v != "" {
+			secrets[k] = v
+		}
+	}
+	return secrets
 }

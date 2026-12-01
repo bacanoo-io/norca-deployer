@@ -158,6 +158,38 @@ func TestNodeScalingBootstrap(t *testing.T) {
 	}
 }
 
+// An error of the server about a node scaling Variable keeps its text; only
+// the secret item, the key of the node CA, is redacted (review 2026-11-28
+// S8.8: every item of 4 characters or more was, "service": "norca" among
+// them, so the error read `namespace "<redacted>-system" not found`).
+func TestPublishNodeScalingErrorIsReadable(t *testing.T) {
+	r, first, api := bootstrapRunner(t, nodeScalingPlan)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := IssueNodeCA(r.plan, NodeCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey, err := os.ReadFile(files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
+		`namespace "norca-system" not found (` + strings.TrimSpace(string(nodeKey)) + ")"
+
+	err = r.publishNodeScaling(first, "token")
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
+		t.Errorf("the error of the server was rewritten: %v", err)
+	}
+	if strings.Contains(err.Error(), "PRIVATE KEY") || !strings.Contains(err.Error(), "<redacted>") {
+		t.Errorf("the key of the node CA is not redacted: %v", err)
+	}
+}
+
 func TestNodeScalingPlanChecks(t *testing.T) {
 	for name, bad := range map[string]string{
 		"a bad validity": strings.Replace(nodeScalingPlan, "validity: 30d", "validity: soon", 1),
