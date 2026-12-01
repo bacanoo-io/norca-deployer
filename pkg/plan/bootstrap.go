@@ -44,6 +44,33 @@ func ParseGenerated(v string) (name string, size int, err error) {
 	return name, size, nil
 }
 
+// AtFilePrefix of a secret item value names a file; EscapedAtPrefix is a
+// literal value that starts with "@" (see ValueFile).
+const (
+	AtFilePrefix    = "@"
+	EscapedAtPrefix = "@@"
+)
+
+// ValueFile reports whether a secret item value names a file ("@path") and
+// returns its path, relative to the plan. A value that starts with "@@" is
+// no file: it is the literal text with the first "@" removed
+// (UnescapeValue), the way to write a literal value that starts with "@".
+func ValueFile(v string) (string, bool) {
+	if strings.HasPrefix(v, EscapedAtPrefix) || !strings.HasPrefix(v, AtFilePrefix) {
+		return "", false
+	}
+	return v[len(AtFilePrefix):], true
+}
+
+// UnescapeValue returns the literal of a secret item value that starts
+// with "@@" ("@@dm1n" is "@dm1n"), and v as it is otherwise.
+func UnescapeValue(v string) string {
+	if strings.HasPrefix(v, EscapedAtPrefix) {
+		return v[1:]
+	}
+	return v
+}
+
 // checkValue checks a value that may be generated; files ("@path") are
 // allowed where fileOK.
 func (p *DeploymentPlan) checkValue(what, v string, fileOK bool) error {
@@ -56,9 +83,11 @@ func (p *DeploymentPlan) checkValue(what, v string, fileOK bool) error {
 		if !generatedRe.MatchString(name) {
 			return fmt.Errorf("%s: %q: the name must be lower case letters, digits and '-'", what, v)
 		}
-	case fileOK && strings.HasPrefix(v, "@"):
-		if _, err := os.Stat(p.ResolveLocalPath(v[1:])); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
+	case fileOK && strings.HasPrefix(v, AtFilePrefix):
+		if file, ok := ValueFile(v); ok {
+			if _, err := os.Stat(p.ResolveLocalPath(file)); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
 		}
 	}
 	return nil

@@ -605,7 +605,7 @@ const (
 
 // BootstrapSecret is one secret or Variable. Item values may be plain,
 // "!enc:v1:..." (encrypted with the master key), "@path" (a file relative to
-// the plan), "!generate:<name>[:<bytes>]" (random, generated once and kept
+// the plan), "@@text" (the literal "@text"), "!generate:<name>[:<bytes>]" (random, generated once and kept
 // in .norca-deployer/generated/), "!nkey-seed:<name>" or
 // "!nkey-public:<name>" (a NATS user NKey pair, generated once).
 type BootstrapSecret struct {

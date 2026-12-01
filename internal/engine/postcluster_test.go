@@ -482,3 +482,19 @@ func TestNamespaceAPIError(t *testing.T) {
 		t.Fatalf("calls %v, err %v", api.calls, err)
 	}
 }
+
+// "@path" of a secret item is the content of the file; "@@..." is the
+// literal text with one "@" less.
+func TestResolveValueAtForms(t *testing.T) {
+	r, _, _ := bootstrapRunner(t, bootstrapPlan)
+	for v, want := range map[string]string{"@ca.pem": "CA-PEM", "@@dm1n": "@dm1n", "@@@x": "@@x"} {
+		got, err := r.resolveValue(v, true)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v, want %q", v, got, err, want)
+		}
+	}
+	// Outside secret items "@" means nothing.
+	if got, err := r.resolveValue("@@dm1n", false); err != nil || got != "@@dm1n" {
+		t.Errorf("a value of a binding: got %q, %v", got, err)
+	}
+}

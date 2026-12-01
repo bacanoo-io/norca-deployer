@@ -33,8 +33,12 @@ func (r *Runner) resolveValue(v string, fileOK bool) (string, error) {
 		return r.store.NKeySeed(strings.TrimPrefix(v, config.NKeySeedPrefix))
 	case strings.HasPrefix(v, config.NKeyPublicPrefix):
 		return r.store.NKeyPublic(strings.TrimPrefix(v, config.NKeyPublicPrefix))
-	case fileOK && strings.HasPrefix(v, "@"):
-		data, err := os.ReadFile(r.plan.ResolveLocalPath(v[1:]))
+	case fileOK && strings.HasPrefix(v, config.AtFilePrefix):
+		file, ok := config.ValueFile(v)
+		if !ok { // "@@...": a literal value with one "@" less
+			return config.UnescapeValue(v), nil
+		}
+		data, err := os.ReadFile(r.plan.ResolveLocalPath(file))
 		return string(data), err
 	}
 	return r.resolveSecret(v)

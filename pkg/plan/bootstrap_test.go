@@ -23,3 +23,34 @@ func TestNodeScalingNamespace(t *testing.T) {
 		})
 	}
 }
+
+// A secret item value "@path" is a file; "@@..." is the literal text with
+// one "@" less, the way to write a literal value that starts with "@".
+func TestSecretItemAtForms(t *testing.T) {
+	for v, want := range map[string]struct {
+		path string
+		file bool
+		lit  string
+	}{
+		"@dm1n.txt": {path: "dm1n.txt", file: true, lit: "@dm1n.txt"},
+		"@@dm1n":    {lit: "@dm1n"},
+		"@@@x":      {lit: "@@x"},
+		"plain":     {lit: "plain"},
+	} {
+		path, file := ValueFile(v)
+		if path != want.path || file != want.file || UnescapeValue(v) != want.lit {
+			t.Errorf("%q: file %q %v, literal %q", v, path, file, UnescapeValue(v))
+		}
+	}
+
+	p := validPlan()
+	p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "a/b", Items: map[string]string{"password": "@@dm1n"}}}}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("an escaped value: %v", err)
+	}
+	p.Secrets.Bootstrap[0].Items["password"] = "@dm1n"
+	if err := p.Validate(); err == nil {
+		t.Fatal("a missing file was taken")
+	}
+}
