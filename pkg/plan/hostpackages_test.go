@@ -194,3 +194,27 @@ func TestHostPackagesWarnings(t *testing.T) {
 		})
 	}
 }
+
+// The credentials of an apt repository are checked like those of a dnf
+// repository: a line break would add lines to auth.conf.d.
+func TestAptRepositoryAuth(t *testing.T) {
+	for name, tc := range map[string]struct {
+		auth RepositoryAuth
+		err  string
+	}{
+		"fine":                    {RepositoryAuth{Username: "u", Password: "p w"}, ""},
+		"password with a newline": {RepositoryAuth{Username: "u", Password: "a\nmachine evil"}, "auth.password must be one line"},
+		"password with a CR":      {RepositoryAuth{Username: "u", Password: "a\rb"}, "auth.password must be one line"},
+		"username with a CR":      {RepositoryAuth{Username: "u\rx", Password: "p"}, "auth.username must not contain whitespace"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := validPlan()
+			auth := tc.auth
+			p.HostPackages.Apt.Repositories[0].Auth = &auth
+			err := p.Validate()
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("got %v, want %q", err, tc.err)
+			}
+		})
+	}
+}

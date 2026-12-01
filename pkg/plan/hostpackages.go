@@ -585,8 +585,13 @@ func (p *DeploymentPlan) validateAptPackages(apt *AptPackages) error {
 			if a.Username == "" || a.Password == "" {
 				return fmt.Errorf("%s: auth needs username and password", what)
 			}
-			if strings.ContainsAny(a.Username, " \t\n") {
+			if strings.ContainsAny(a.Username, " \t\r\n") {
 				return fmt.Errorf("%s: auth.username must not contain whitespace", what)
+			}
+			// The password is written into auth.conf.d as it is: a line
+			// break would add lines (machines) of its own.
+			if strings.ContainsAny(a.Password, "\r\n") {
+				return fmt.Errorf("%s: auth.password must be one line", what)
 			}
 		}
 		if err := validateRoles(what, r.Roles); err != nil {
