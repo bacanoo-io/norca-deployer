@@ -27,20 +27,37 @@ norca-deployer is licensed under the Apache License 2.0; the archives carry `LIC
 - A declarative plan (YAML or HCL) installs, configures and upgrades the Norca servers and clients over SSH, or on
   the local machine: Linux (Debian, Ubuntu, RHEL and its rebuilds, Alpine) and Windows nodes, systemd and OpenRC,
   per-node datacenters and multi-region federation.
-- Rolling restarts of changed nodes only, with health checks; node addition and decommission; node pools, labels,
-  host networks and reserved resources.
-- Security: an internal CA with mTLS certificates, gossip encryption, ACL bootstrap, SPIFFE IDs, intermediate CAs
-  and the name-constrained node CA of the node scaling operator; secrets in the plan as `!enc:` values.
-- Artifacts downloaded and verified on the deployer machine (the nodes need no internet), host packages (APT, dnf,
-  apk) with pinned versions, scripts per phase, firewall rules, tuning, bootstrap secrets, Variables and ACL
-  policies.
+- Rolling restarts of changed nodes only, with health checks: a server restarts only while every other server is
+  healthy and sees a leader, new servers start before the running ones roll, and a restart that an interrupted or
+  failed apply left undone (a marker on the node) is done by the next apply.
+- Node addition and decommission: a server leaves Raft gracefully before it is uninstalled (several in one apply);
+  a node that cannot be reached or uninstalled fails the apply unless its entry says `unreachable: true`; a renamed
+  node on the same host is refused with the way to rename it. Node pools, labels, host networks and reserved
+  resources.
+- Security: an internal CA with mTLS certificates (never valid past the CA, a warning 180 days before the CA ends),
+  gossip encryption, ACL bootstrap, SPIFFE IDs, intermediate CAs and the name-constrained node CA of the node
+  scaling operator; secrets in the plan as quoted `!enc:` values. A master key that is named but cannot be used stops
+  the command; with a master key every secret the deployer stores is encrypted, the ones of earlier applies too.
+- Artifacts downloaded and verified on the deployer machine before any node is changed (the nodes need no internet),
+  with a digest per platform (`release.checksums_sha256`, `cni.checksums_sha256`) or the release's `SHA256SUMS`.
+  Host packages (APT, dnf, apk) with pinned versions (also downgraded to them), repositories removed when they
+  leave the plan, scripts per phase, firewall rules (ufw, firewalld, nftables, iptables with IPv6), tuning,
+  bootstrap secrets (`@path` for a file, `@@` for a literal `@`), Variables and ACL policies.
+- The plan is checked strictly: an unknown key at any depth, an unquoted `!` value, a second YAML document, a value of
+  the wrong kind in HCL, and a stray command-line argument are errors.
 
 ### Rigger stacks and GitOps
 
 - A Rigger stack of the plan applied by the servers, and stack bindings that apply stacks from Forgejo, Gitea,
   GitHub and GitLab repositories (or published stacks of a registry): `gitops run`, on every `apply`, and the
   `gitops daemon` (webhooks with HMAC, polling, debounce).
-- A binding that applies needs a signed commit or tag; plan-only bindings need none.
+- A binding that applies needs a signed commit or tag; so does a plan-only binding run by a webhook or by polling,
+  until the servers evaluate stacks in a process of their own.
+- A binding follows its `branch`, `ref` or `tag` (`main` when none is set) on every path; a push only triggers a run
+  of the current head, so an old delivery replayed changes nothing. Generated values (`!generate:`, `!nkey-*`) of a
+  binding are made by `apply` and only read by `gitops run` and the daemon. Any forge `provider` goes with any
+  repository block; Forgejo and GitLab under a path prefix, and a client certificate towards the cluster
+  (`--norca-client-cert`), are supported.
 - The binding status in the cluster (a restarted daemon goes on from it), retries of transient failures, `Degraded`
   after `max_failures`, `gitops pause|resume|sync|cancel|destroy|rollback|status|logs|images`.
 - Drift of the releases is checked every `drift_interval`; `heal` sets a drifted release back to its deployed
