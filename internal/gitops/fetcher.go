@@ -7,8 +7,11 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1" //nolint:gosec // G505: a hashed known_hosts entry is HMAC-SHA1 by its format
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -523,42 +526,79 @@ func sshAuth(auth *AuthCredentials, repoURL string) (client.SSHAuth, error) {
 	return keys, nil
 }
 
-// knownHostsCallback checks host keys against known_hosts lines in memory.
+// knownHostsCallback checks host keys against known_hosts lines in memory,
+// read as ssh reads them: a key under @revoked is refused for every host, a
+// line under @cert-authority names no host key (host certificates are not
+// taken), and a hashed host (|1|salt|hash, as ssh-keyscan -H writes it) is
+// matched by its HMAC.
 func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
 	type entry struct {
 		hosts []string
 		key   gossh.PublicKey
 	}
 	var entries []entry
+	revoked := map[string]bool{}
 	rest := []byte(lines)
 	for len(rest) > 0 {
-		_, hosts, key, _, next, err := gossh.ParseKnownHosts(rest)
+		marker, hosts, key, _, next, err := gossh.ParseKnownHosts(rest)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("known_hosts: %w", err)
 		}
-		entries = append(entries, entry{hosts: hosts, key: key})
 		rest = next
+		switch marker {
+		case "revoked":
+			revoked[string(key.Marshal())] = true
+		case "":
+			entries = append(entries, entry{hosts: hosts, key: key})
+		}
 	}
 	if len(entries) == 0 {
 		return nil, errors.New("known_hosts: no host keys")
 	}
 	return func(hostname string, remote net.Addr, key gossh.PublicKey) error {
+		if revoked[string(key.Marshal())] {
+			return fmt.Errorf("host key of %s is revoked in known_hosts", hostname)
+		}
 		want := knownhosts.Normalize(hostname)
 		for _, e := range entries {
 			if string(e.key.Marshal()) != string(key.Marshal()) {
 				continue
 			}
 			for _, h := range e.hosts {
-				if knownhosts.Normalize(h) == want {
+				if knownHostMatches(h, want) {
 					return nil
 				}
 			}
 		}
 		return fmt.Errorf("host key of %s is not in known_hosts", hostname)
 	}, nil
+}
+
+// knownHostMatches tells whether a host of a known_hosts line is the
+// normalized host want: by its text, or by its HMAC-SHA1 when it is hashed.
+func knownHostMatches(host, want string) bool {
+	hashed, ok := strings.CutPrefix(host, "|1|")
+	if !ok {
+		return knownhosts.Normalize(host) == want
+	}
+	salt64, hash64, ok := strings.Cut(hashed, "|")
+	if !ok {
+		return false
+	}
+	salt, err := base64.StdEncoding.DecodeString(salt64)
+	if err != nil {
+		return false
+	}
+	hash, err := base64.StdEncoding.DecodeString(hash64)
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha1.New, salt)
+	mac.Write([]byte(want))
+	return hmac.Equal(mac.Sum(nil), hash)
 }
 
 func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {

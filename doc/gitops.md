@@ -161,7 +161,7 @@ The repository block has:
 | `branch`, `ref` | What to fetch: a branch, or any revision; not both. A `ref` is a full reference name, a branch or a tag, in this order, and a commit only as a whole 40-digit ID: `ref = "2024"` is the tag or branch `2024`, never a commit whose ID starts so. A binding pinned with `ref` takes no `webhook.filter_branches`. |
 | `subpath` | The directory of the stack. |
 | `auth_secret` | Token of the provider. |
-| `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply. |
+| `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply. Hashed hosts (`ssh-keyscan -H`) are found, a key under `@revoked` is refused, and a `@cert-authority` line trusts no host key (host certificates are not taken). |
 | `ca_cert_pem`, `insecure_skip_verify` | TLS of the provider. |
 | `api_url` (`github`, `gitlab`) | API of a GitHub Enterprise Server, by default `https://<host>/api/v3`; of a GitLab, by default `https://<host>/api/v4`. A Forgejo or Gitea under a path prefix (`https://<host>/forgejo/<owner>/<repo>.git`) has its API found under the prefix. When the archive API fails, the repository is cloned and the run says why. |
 | `project_path` (`gitlab`) | Project, if it differs from the path of the URL. |

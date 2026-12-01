@@ -8,6 +8,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,6 +18,8 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/backend"
 	"github.com/go-git/go-git/v6/plumbing/transport"
+	gossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -163,4 +168,56 @@ func TestRun_ReportsTheArchiveFailure(t *testing.T) {
 		}
 	}
 	t.Fatalf("events %+v", events)
+}
+
+// The known_hosts lines of a binding are read as ssh reads them: a
+// @revoked key is refused, a @cert-authority key is no host key, and a
+// hashed host (ssh-keyscan -H) is found (review G6.7).
+func TestKnownHostsCallback_MarkersAndHashedHosts(t *testing.T) {
+	newKey := func() gossh.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := gossh.NewPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	line := func(marker, host string, key gossh.PublicKey) string {
+		if marker != "" {
+			marker += " "
+		}
+		return marker + host + " " + string(gossh.MarshalAuthorizedKey(key))
+	}
+	plain, hashed, revoked, ca, other := newKey(), newKey(), newKey(), newKey(), newKey()
+	lines := line("", "git.example", plain) +
+		line("", knownhosts.HashHostname("hashed.example"), hashed) +
+		line("", "[ported.example]:2222", hashed) +
+		line("@revoked", "git.example", revoked) +
+		line("", "git.example", revoked) +
+		line("@cert-authority", "git.example", ca)
+	check, err := knownHostsCallback(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 22}
+	for name, tc := range map[string]struct {
+		host string
+		key  gossh.PublicKey
+		ok   bool
+	}{
+		"a plain host":             {"git.example:22", plain, true},
+		"a hashed host":            {"hashed.example:22", hashed, true},
+		"a host on another port":   {"ported.example:2222", hashed, true},
+		"another key":              {"git.example:22", other, false},
+		"a revoked key":            {"git.example:22", revoked, false},
+		"the key of a CA":          {"git.example:22", ca, false},
+		"a hashed key, other host": {"other.example:22", hashed, false},
+	} {
+		if err := check(tc.host, addr, tc.key); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
