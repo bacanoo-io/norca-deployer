@@ -110,8 +110,12 @@ func parseKeyString(s string) ([]byte, error) {
 	if raw, err := base64.StdEncoding.DecodeString(s); err == nil && len(raw) == KeySize {
 		return raw, nil
 	}
-	// Raw 32 character string
+	// Raw 32 character string; 32 hex digits are a 128-bit key in hex, never
+	// the raw bytes of a 256-bit key.
 	if len(s) == KeySize {
+		if _, err := hex.DecodeString(s); err == nil {
+			return nil, errors.New("provided key is 32 hex digits, a 128-bit key; a 256-bit key is 64 hex digits (secret create-key writes one)")
+		}
 		return []byte(s), nil
 	}
 	return nil, fmt.Errorf("provided key has invalid format (32-byte hex or base64 string required)")

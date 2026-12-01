@@ -113,7 +113,7 @@ If the cluster was bootstrapped earlier but the token file is missing, `apply` w
 
 ## Secrets in the plan
 
-The master key is a 256-bit AES key. It is looked up in this order:
+The master key is a 256-bit AES key, written as 64 hex digits (as `secret create-key` writes it) or as the base64 of its 32 bytes; 32 hex digits (a 128-bit key) are refused. It is looked up in this order:
 
 1. `--secret-key`
 2. `NORCA_DEPLOYER_SECRET_KEY`

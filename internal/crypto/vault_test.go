@@ -207,6 +207,21 @@ func TestParseKeyString(t *testing.T) {
 	}
 }
 
+// 32 hex digits are a 128-bit key written in hex, not 32 raw characters: as
+// raw bytes they would be a key of 16 bytes of entropy taken without a word
+// (review 2026-11-28 S8.11).
+func TestParseKeyStringRefusesHalfLengthHex(t *testing.T) {
+	for _, s := range []string{testKeyHex[:32], strings.ToUpper(testKeyHex[:32])} {
+		key, err := parseKeyString(s)
+		if err == nil {
+			t.Fatalf("%q was taken as the key %x", s, key)
+		}
+		if !strings.Contains(err.Error(), "64 hex digits") {
+			t.Fatalf("err = %v, want it to name the length of a hex key", err)
+		}
+	}
+}
+
 func TestGenerateMasterKey(t *testing.T) {
 	hexKey, raw, err := GenerateMasterKey()
 	if err != nil {
