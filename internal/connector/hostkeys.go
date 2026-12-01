@@ -68,8 +68,7 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 			if err == nil {
 				return nil
 			}
-			var revoked *knownhosts.RevokedError
-			if errors.As(err, &revoked) {
+			if _, ok := errors.AsType[*knownhosts.RevokedError](err); ok {
 				return fmt.Errorf("host key of %s is revoked (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
 			}
 			var keyErr *knownhosts.KeyError

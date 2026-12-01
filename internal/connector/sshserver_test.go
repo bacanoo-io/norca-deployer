@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
 	"os/exec"
@@ -148,7 +149,7 @@ func (s *testSSHServer) connect(t *testing.T, become bool, cb ssh.HostKeyCallbac
 
 func (s *testSSHServer) dial(become bool, cb ssh.HostKeyCallback) (*SSHConnector, error) {
 	if cb == nil {
-		cb = ssh.InsecureIgnoreHostKey() //nolint:gosec // G106: a test server in this process
+		cb = ssh.InsecureIgnoreHostKey()
 	}
 	return NewSSHConnector(SSHOptions{
 		Host: s.host, Port: s.port, User: "deploy", Password: "x", Become: become,
@@ -175,7 +176,7 @@ func shellExec(t *testing.T) execFunc {
 		status := uint32(0)
 		if err := c.Run(); err != nil {
 			status = 1
-			if ee, ok := err.(*exec.ExitError); ok {
+			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 				status = uint32(ee.ExitCode())
 			}
 		}

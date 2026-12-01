@@ -32,8 +32,7 @@ const (
 )
 
 var (
-	releaseNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	versionTagRe  = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
+	versionTagRe = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
 	// releaseTagRe is the tag of a release of Norca or of the CNI plugins:
 	// the download URL is <download_base_url>/<version>/, and the tags have
 	// the v.

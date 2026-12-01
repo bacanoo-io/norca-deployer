@@ -136,7 +136,7 @@ func (l *LocalConnector) Chmod(path string, mode os.FileMode) error {
 // exists; mode 0 only creates it. Windows has no POSIX modes.
 func (l *LocalConnector) MkdirAll(dirPath string, mode os.FileMode) error {
 	if mode == 0 {
-		return os.MkdirAll(dirPath, 0o755)
+		return os.MkdirAll(dirPath, 0o755) //nolint:gosec // G301: mode 0 means the documented default 0755 for a new directory
 	}
 	if err := os.MkdirAll(dirPath, mode.Perm()); err != nil {
 		return err

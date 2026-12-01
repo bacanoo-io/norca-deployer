@@ -15,7 +15,7 @@ import (
 
 // secretValue is a secret value: quoted, to its quote; else everything to a
 // space, a quote or one of ",;&" (which end a value in a list or a query).
-const secretValue = `(?:"[^"]*"|'[^']*'|[^\s,;&"']+)`
+const secretValue = `(?:"[^"]*"|'[^']*'|[^\s,;&"']+)` //nolint:gosec // G101: a pattern that finds secrets, not a credential
 
 var (
 	// tokenRegex is a credential written as name: value or name=value. A

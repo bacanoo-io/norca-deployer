@@ -86,7 +86,8 @@ func isLabelled(obj map[string]any, t reflect.Type) bool {
 	}
 
 	for _, v := range obj {
-		for _, body := range v.([]map[string]any) {
+		bodies, _ := v.([]map[string]any) // every value is a list of objects: checked above
+		for _, body := range bodies {
 			for key := range body {
 				if _, isField := fieldByTag(t, key); !isField {
 					return false
