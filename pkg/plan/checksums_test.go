@@ -78,7 +78,14 @@ func TestChecksumsMapFormats(t *testing.T) {
 	}
 }
 
+// cniOn is the CNI block of an official install after SetDefaults: Validate
+// requires the download URL that SetDefaults fills for source official.
 func cniOn() *CNIConfig {
 	on := true
-	return &CNIConfig{Install: &on, Version: "v1.9.1", Source: ReleaseOfficial}
+	return &CNIConfig{
+		Install:         &on,
+		Version:         "v1.9.1",
+		Source:          ReleaseOfficial,
+		DownloadBaseURL: "https://github.com/containernetworking/plugins/releases/download",
+	}
 }
