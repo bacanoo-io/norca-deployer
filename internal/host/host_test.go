@@ -49,33 +49,33 @@ func TestParse(t *testing.T) {
 	}{
 		{"debian 12", "debian-12", "x86_64", "systemd", debianTools, Facts{
 			OSID: "debian", OSVersion: "12", Family: FamilyDebian, Arch: "amd64", Init: InitSystemd, PID1: "systemd",
-			PackageManager: "apt", HasBash: true, Firewalls: []string{"iptables"}}},
+			PackageManager: "apt", HasBash: true}},
 		{"ubuntu 24.04 is the debian family", "ubuntu-24.04", "aarch64", "systemd", append(debianTools, "ufw"), Facts{
 			OSID: "ubuntu", OSIDLike: []string{"debian"}, OSVersion: "24.04", Family: FamilyDebian, Arch: "arm64",
-			Init: InitSystemd, PID1: "systemd", PackageManager: "apt", HasBash: true, Firewalls: []string{"ufw", "iptables"}}},
+			Init: InitSystemd, PID1: "systemd", PackageManager: "apt", HasBash: true}},
 		{"rhel 9", "rhel-9", "x86_64", "systemd", rhelTools, Facts{
 			OSID: "rhel", OSIDLike: []string{"fedora"}, OSVersion: "9.9", Family: FamilyRHEL, Arch: "amd64", Init: InitSystemd,
-			PID1: "systemd", PackageManager: "dnf", HasBash: true, Firewalls: []string{"firewalld", "nft", "iptables"}}},
+			PID1: "systemd", PackageManager: "dnf", HasBash: true}},
 		{"rocky 9", "rocky-9", "x86_64", "systemd", rhelTools, Facts{
 			OSID: "rocky", OSIDLike: []string{"rhel", "centos", "fedora"}, OSVersion: "9.9", Family: FamilyRHEL, Arch: "amd64",
-			Init: InitSystemd, PID1: "systemd", PackageManager: "dnf", HasBash: true, Firewalls: []string{"firewalld", "nft", "iptables"}}},
+			Init: InitSystemd, PID1: "systemd", PackageManager: "dnf", HasBash: true}},
 		{"alma 9", "alma-9", "x86_64", "systemd", rhelTools, Facts{
 			OSID: "almalinux", OSIDLike: []string{"rhel", "centos", "fedora"}, OSVersion: "9.9", Family: FamilyRHEL, Arch: "amd64",
-			Init: InitSystemd, PID1: "systemd", PackageManager: "dnf", HasBash: true, Firewalls: []string{"firewalld", "nft", "iptables"}}},
+			Init: InitSystemd, PID1: "systemd", PackageManager: "dnf", HasBash: true}},
 		{"alpine 3.22 with openrc", "alpine-3.22", "x86_64", "init\n/run/openrc", alpineTools, Facts{
 			OSID: "alpine", OSVersion: "3.22.8", Family: FamilyAlpine, Arch: "amd64", Init: InitOpenRC, PID1: "init",
-			PackageManager: "apk", Firewalls: []string{"iptables"}}},
+			PackageManager: "apk"}},
 		{"fedora is counted to rhel", "fedora-41", "x86_64", "systemd", rhelTools, Facts{
 			OSID: "fedora", OSVersion: "41", Family: FamilyRHEL, Arch: "amd64", Init: InitSystemd, PID1: "systemd",
-			PackageManager: "dnf", HasBash: true, Firewalls: []string{"firewalld", "nft", "iptables"}}},
+			PackageManager: "dnf", HasBash: true}},
 		{"a debian derivative by ID_LIKE", "mint-22", "x86_64", "systemd", debianTools, Facts{
 			OSID: "linuxmint", OSIDLike: []string{"ubuntu", "debian"}, OSVersion: "22", Family: FamilyDebian, Arch: "amd64",
-			Init: InitSystemd, PID1: "systemd", PackageManager: "apt", HasBash: true, Firewalls: []string{"iptables"}}},
+			Init: InitSystemd, PID1: "systemd", PackageManager: "apt", HasBash: true}},
 		{"an unknown ID", "arch", "x86_64", "systemd", []string{"bash", "systemctl"}, Facts{
 			OSID: "arch", Arch: "amd64", Init: InitSystemd, PID1: "systemd", HasBash: true}},
 		{"systemd in a container: the run directory", "debian-12", "x86_64", "sh\n/run/systemd/system", debianTools, Facts{
 			OSID: "debian", OSVersion: "12", Family: FamilyDebian, Arch: "amd64", Init: InitSystemd, PID1: "sh",
-			PackageManager: "apt", HasBash: true, Firewalls: []string{"iptables"}}},
+			PackageManager: "apt", HasBash: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestParse(t *testing.T) {
 			want := tt.want
 			want.Platform, want.Tools, want.SELinux, want.CgroupV2 = "linux", tt.tools, "disabled", true
 			if got.String() != want.String() || strings.Join(got.OSIDLike, " ") != strings.Join(want.OSIDLike, " ") ||
-				got.PID1 != want.PID1 || got.HasBash != want.HasBash || strings.Join(got.Firewalls, " ") != strings.Join(want.Firewalls, " ") ||
+				got.PID1 != want.PID1 || got.HasBash != want.HasBash ||
 				got.SELinux != want.SELinux || !got.CgroupV2 || got.IsRoot {
 				t.Fatalf("Parse = %+v\nwant    %+v", *got, want)
 			}

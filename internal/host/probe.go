@@ -76,11 +76,6 @@ func Parse(out string) (*Facts, error) {
 	}
 	f.PackageManager = packageManagerOf(f.Family, f.Tools)
 	f.HasBash = f.Has("bash")
-	for _, fw := range []struct{ tool, name string }{{"ufw", "ufw"}, {"firewall-cmd", "firewalld"}, {"nft", "nft"}, {"iptables", "iptables"}} {
-		if f.Has(fw.tool) {
-			f.Firewalls = append(f.Firewalls, fw.name)
-		}
-	}
 	f.SELinux = strings.ToLower(strings.TrimSpace(sections[4]))
 	f.CgroupV2 = strings.TrimSpace(sections[5]) == "cgroup2"
 	uid, err := strconv.Atoi(strings.TrimSpace(sections[6]))

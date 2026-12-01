@@ -71,7 +71,6 @@ type Facts struct {
 	PackageManager string   `json:"package_manager"`      // apt, dnf, apk, none; empty: none found
 	Escalation     string   `json:"escalation,omitempty"` // sudo, doas, none
 	HasBash        bool     `json:"has_bash,omitempty"`   // bash is installed
-	Firewalls      []string `json:"firewalls,omitempty"`  // ufw, firewalld, nft, iptables: the tools found
 	SELinux        string   `json:"selinux,omitempty"`    // enforcing, permissive, disabled, ""
 	CgroupV2       bool     `json:"cgroup_v2,omitempty"`  // /sys/fs/cgroup is cgroup2
 	IsRoot         bool     `json:"-"`                    // the SSH user is root (uid 0)
