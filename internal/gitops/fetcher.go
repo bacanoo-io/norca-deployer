@@ -30,6 +30,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/client"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v6/plumbing/transport/ssh"
@@ -744,7 +745,10 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	var space stackSpace
 	err = tree.Files().ForEach(func(f *object.File) error {
 		relPath, ok := belowSubpath(f.Name, subpath)
-		if !ok {
+		// A symbolic link is skipped, as the archive path skips it: its
+		// blob is the link target, not a file of the stack, and a stack
+		// must be the same whether it was cloned or read from an archive.
+		if !ok || f.Mode == filemode.Symlink {
 			return nil
 		}
 		if err := space.add(f.Size); err != nil {
