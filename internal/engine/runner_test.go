@@ -30,6 +30,8 @@ type fakeCluster struct {
 	peers     int
 	// onHealth runs when a node answers the health check (a test interrupts there).
 	onHealth func(host string)
+	// onRestart runs (under the lock) when a node is restarted.
+	onRestart func(host string)
 }
 
 func (c *fakeCluster) conn(host string) *connector.FakeConnector {
@@ -40,6 +42,9 @@ func (c *fakeCluster) conn(host string) *connector.FakeConnector {
 		switch {
 		case strings.HasPrefix(cmd, "systemctl restart norca"):
 			c.events = append(c.events, "restart "+host)
+			if c.onRestart != nil {
+				c.onRestart(host)
+			}
 			return "", nil, true
 		case strings.Contains(cmd, "/v1/agent/health"):
 			c.events = append(c.events, "health "+host)
@@ -228,6 +233,40 @@ func TestRollingRestartOneServerAtATime(t *testing.T) {
 	want := "restart 10.0.0.1, health 10.0.0.1, restart 10.0.0.3, health 10.0.0.3"
 	if got != want {
 		t.Fatalf("events:\n got  %s\n want %s", got, want)
+	}
+}
+
+// A server added to a running cluster is started first: it joins through its
+// retry_join list and becomes a Raft peer, and then the running servers,
+// whose join list changed, restart one at a time and find all peers. One
+// apply is enough.
+func TestAddedServerStartsBeforeTheRollingRestart(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 4, 0)
+	cluster.peers = 3 // the fourth server is not running yet
+	for _, m := range masters {
+		m.changed = true // the join list and bootstrap_expect changed
+	}
+	for _, m := range masters[:3] {
+		m.wasRunning = true
+	}
+	cluster.onRestart = func(host string) {
+		if host == "10.0.0.4" {
+			cluster.peers = 4
+		}
+	}
+
+	if err := r.restartMasters(t.Context(), masters); err != nil {
+		t.Fatal(err)
+	}
+	var restarts []string
+	for _, e := range cluster.events {
+		if strings.HasPrefix(e, "restart ") {
+			restarts = append(restarts, e)
+		}
+	}
+	want := "restart 10.0.0.4, restart 10.0.0.1, restart 10.0.0.2, restart 10.0.0.3"
+	if got := strings.Join(restarts, ", "); got != want {
+		t.Fatalf("restarts:\n got  %s\n want %s", got, want)
 	}
 }
 

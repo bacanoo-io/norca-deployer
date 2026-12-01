@@ -45,7 +45,7 @@ The deployer records for each node whether the binary, a certificate, `norca.hcl
 ### 3. Server restarts
 
 - **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined.
-- **Existing cluster:** only changed servers restart, **one at a time**. After each restart the deployer waits until:
+- **Existing cluster:** a server whose agent is not running (a server added to the plan) is started first and joins the running ones. Then only changed servers restart, **one at a time**. After each restart the deployer waits until:
   - `/v1/agent/health?type=server` is OK,
   - a leader is elected (`/v1/status/leader`),
   - all servers of the plan are Raft peers (`/v1/status/peers`).

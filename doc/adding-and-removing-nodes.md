@@ -33,7 +33,7 @@ Clusters installed before the list existed get it on their next `apply`; nodes r
 Add the node to `inventory.masters` or `inventory.clients` and run `apply`.
 
 - **Client:** only the new node is installed. Other nodes do not change and are not restarted.
-- **Server:** every server's configuration changes (join list, `bootstrap_expect`), so the existing servers restart one at a time with health, leader and peer checks. **Keep an odd number of servers and add them one plan change at a time.**
+- **Server:** the new server is started first; it joins the running servers through its join list and becomes a Raft peer. Every server's configuration changes (join list, `bootstrap_expect`), so the existing servers then restart one at a time with health, leader and peer checks. The clients' configuration lists the servers too, so every client restarts as well (in batches; allocations keep running). One `apply` is enough. **Keep an odd number of servers and add them one plan change at a time.**
 
 The new node gets a certificate from the existing CA, the existing gossip key and the same release.
 

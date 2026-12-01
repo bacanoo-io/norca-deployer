@@ -568,9 +568,10 @@ func (r *Runner) needsRestart(t *target) bool {
 
 // restartMasters restarts the servers that need it. A new cluster (no server
 // running yet) starts all servers at once, because a single server cannot
-// elect a leader before bootstrap_expect servers joined. An existing cluster
-// restarts one server at a time and waits until it is healthy, has a leader
-// and sees all peers, so that quorum is kept.
+// elect a leader before bootstrap_expect servers joined. In an existing
+// cluster the servers that are not running (added ones) start first and
+// join; then the running servers restart one at a time, each waited for
+// until it is healthy, has a leader and sees all peers.
 func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	bootstrap := true
 	for _, t := range masters {
@@ -594,7 +595,34 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.restartDone(t)
 		}
 	} else {
+		// Servers whose agent is not running (added to the plan, or
+		// stopped) start first: they join the running servers through
+		// their retry_join list and become Raft peers, so that the servers
+		// restarted after them find all peers of the plan.
+		var started []*target
 		for _, t := range masters {
+			if t.wasRunning {
+				continue
+			}
+			if ctx.Err() != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
+			}
+			fmt.Printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
+			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
+				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			}
+			started = append(started, t)
+		}
+		for _, t := range started {
+			if err := r.waitHealthy(t, expectPeers); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
+			}
+			r.restartDone(t)
+		}
+		for _, t := range masters {
+			if !t.wasRunning {
+				continue // started above
+			}
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the restart of "+t.node.Host))
 			}
