@@ -36,6 +36,22 @@ type testSSHServer struct {
 // startSSHServer starts a test SSH server with the given host keys.
 func startSSHServer(t *testing.T, hostKeys []ssh.Signer, run execFunc) *testSSHServer {
 	t.Helper()
+	return startSSHServerWith(t, hostKeys, run, false)
+}
+
+// startSSHServerFS starts a test SSH server whose SFTP serves the file
+// system of this machine (a POSIX system), as the SFTP server of a node does
+// for root.
+func startSSHServerFS(t *testing.T, run execFunc) *testSSHServer {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths and modes")
+	}
+	return startSSHServerWith(t, []ssh.Signer{hostKey(t, "ed25519")}, run, true)
+}
+
+func startSSHServerWith(t *testing.T, hostKeys []ssh.Signer, run execFunc, realFS bool) *testSSHServer {
+	t.Helper()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil },
 	}
@@ -53,14 +69,14 @@ func startSSHServer(t *testing.T, hostKeys []ssh.Signer, run execFunc) *testSSHS
 			if err != nil {
 				return
 			}
-			go serveSSHConn(c, cfg, run)
+			go serveSSHConn(c, cfg, run, realFS)
 		}
 	}()
 	addr := ln.Addr().(*net.TCPAddr)
 	return &testSSHServer{host: "127.0.0.1", port: addr.Port}
 }
 
-func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc) {
+func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc, realFS bool) {
 	sconn, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		_ = c.Close()
@@ -77,11 +93,11 @@ func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc) {
 		if err != nil {
 			continue
 		}
-		go serveSSHSession(ch, chReqs, run)
+		go serveSSHSession(ch, chReqs, run, realFS)
 	}
 }
 
-func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc) {
+func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc, realFS bool) {
 	defer ch.Close()
 	for req := range reqs {
 		switch req.Type {
@@ -100,6 +116,14 @@ func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc) {
 			return
 		case "subsystem":
 			_ = req.Reply(true, nil)
+			if realFS {
+				srv, err := sftp.NewServer(ch)
+				if err == nil {
+					_ = srv.Serve()
+					_ = srv.Close()
+				}
+				return
+			}
 			srv := sftp.NewRequestServer(ch, sftp.InMemHandler())
 			_ = srv.Serve()
 			_ = srv.Close()

@@ -8,10 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -374,6 +376,44 @@ func (s *SSHConnector) FileExists(path string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+var _ Chmoder = (*SSHConnector)(nil)
+
+// FileMode implements Chmoder: over SFTP, or with stat through the
+// escalation. A Windows node has no POSIX modes.
+func (s *SSHConnector) FileMode(path string) (os.FileMode, error) {
+	if s.windows {
+		return 0, errors.ErrUnsupported
+	}
+	if s.become {
+		stdout, stderr, err := s.run("stat -c %a " + ShellQuote(path))
+		if err != nil {
+			return 0, fmt.Errorf("failed to read the mode of remote file (%s): %w (%s)", path, err, strings.TrimSpace(stderr))
+		}
+		m, err := strconv.ParseUint(strings.TrimSpace(stdout), 8, 32)
+		if err != nil {
+			return 0, fmt.Errorf("unexpected mode of remote file (%s): %q", path, stdout)
+		}
+		return os.FileMode(m).Perm(), nil
+	}
+	fi, err := s.sftpClient.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read the mode of remote file (%s): %w", path, err)
+	}
+	return fi.Mode().Perm(), nil
+}
+
+// Chmod implements Chmoder.
+func (s *SSHConnector) Chmod(path string, mode os.FileMode) error {
+	if s.windows {
+		return errors.ErrUnsupported
+	}
+	if s.become {
+		_, err := s.ExecuteCommand(fmt.Sprintf("chmod %04o %s", mode.Perm(), ShellQuote(path)))
+		return err
+	}
+	return s.sftpClient.Chmod(path, mode.Perm())
 }
 
 // MkdirAll implements Connector: the directory is created and gets the mode,

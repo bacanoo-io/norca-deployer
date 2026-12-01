@@ -5,19 +5,44 @@ package connector
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
 // SyncFile writes content to a remote file unless it already has exactly
-// that content. It reports whether the file changed.
+// that content; a file with that content and another mode gets the mode
+// (when the connector is a Chmoder). It reports whether the file changed.
 func SyncFile(conn Connector, path string, content []byte, mode os.FileMode) (bool, error) {
 	if current, err := conn.ReadFile(path); err == nil && bytes.Equal(current, content) {
-		return false, nil
+		return syncMode(conn, path, mode)
 	}
 	if err := conn.CopyFile(bytes.NewReader(content), path, mode); err != nil {
 		return false, fmt.Errorf("failed to write %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// syncMode sets the mode of a file that has another one; it reports whether
+// it did.
+func syncMode(conn Connector, path string, mode os.FileMode) (bool, error) {
+	c, ok := conn.(Chmoder)
+	if !ok || mode == 0 {
+		return false, nil
+	}
+	got, err := c.FileMode(path)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read the mode of %s: %w", path, err)
+	}
+	if got.Perm() == mode.Perm() {
+		return false, nil
+	}
+	if err := c.Chmod(path, mode.Perm()); err != nil {
+		return false, fmt.Errorf("failed to set the mode of %s: %w", path, err)
 	}
 	return true, nil
 }

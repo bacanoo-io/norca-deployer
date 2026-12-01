@@ -5,6 +5,7 @@ package connector
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -78,6 +79,30 @@ func (f *FakeConnector) FileExists(p string) (bool, error) {
 }
 
 func (f *FakeConnector) MkdirAll(string, os.FileMode) error { return nil }
+
+var _ Chmoder = (*FakeConnector)(nil)
+
+// FileMode implements Chmoder: the mode of the last write or Chmod; a file
+// without one has no modes (errors.ErrUnsupported).
+func (f *FakeConnector) FileMode(p string) (os.FileMode, error) {
+	if _, ok := f.Files[p]; !ok {
+		return 0, os.ErrNotExist
+	}
+	m, ok := f.Modes[p]
+	if !ok {
+		return 0, errors.ErrUnsupported
+	}
+	return m, nil
+}
+
+// Chmod implements Chmoder.
+func (f *FakeConnector) Chmod(p string, mode os.FileMode) error {
+	if _, ok := f.Files[p]; !ok {
+		return os.ErrNotExist
+	}
+	f.Modes[p] = mode
+	return nil
+}
 
 func (f *FakeConnector) Close() error { return nil }
 

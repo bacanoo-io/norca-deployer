@@ -4,10 +4,14 @@
 package connector
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // A Windows binary staged earlier (norca.exe.new) whose run ended before
@@ -42,4 +46,55 @@ func TestSyncLocalFileRemovesAStaleStagedWindowsBinary(t *testing.T) {
 	if len(c.Files) != 0 {
 		t.Fatalf("copied although unchanged: %v", c.Files)
 	}
+}
+
+// A file with the right content and a wrong mode gets its mode, as put_file
+// of the install script does; that is a change.
+func TestSyncFileCorrectsTheMode(t *testing.T) {
+	content := []byte("key\n")
+
+	t.Run("fake", func(t *testing.T) {
+		c := NewFakeConnector()
+		c.Files["/etc/norca.d/tls/key.pem"] = content
+		c.Modes["/etc/norca.d/tls/key.pem"] = 0o644
+		changed, err := SyncFile(c, "/etc/norca.d/tls/key.pem", content, 0o600)
+		if err != nil || !changed || c.Modes["/etc/norca.d/tls/key.pem"] != 0o600 {
+			t.Fatalf("changed=%t err=%v mode=%o", changed, err, c.Modes["/etc/norca.d/tls/key.pem"])
+		}
+		if changed, err := SyncFile(c, "/etc/norca.d/tls/key.pem", content, 0o600); err != nil || changed {
+			t.Fatalf("second sync: changed=%t err=%v", changed, err)
+		}
+	})
+
+	check := func(t *testing.T, conn Connector) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "key.pem")
+		if err := os.WriteFile(p, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := SyncFile(conn, p, content, 0o600)
+		if err != nil || !changed {
+			t.Fatalf("changed=%t err=%v", changed, err)
+		}
+		if m := modeOf(t, p); m != 0o600 {
+			t.Fatalf("mode %o, want 600", m)
+		}
+		if changed, err := SyncFile(conn, p, content, 0o600); err != nil || changed {
+			t.Fatalf("second sync: changed=%t err=%v", changed, err)
+		}
+	}
+	t.Run("local", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX modes")
+		}
+		check(t, NewLocalConnector(context.Background()))
+	})
+	t.Run("ssh with become", func(t *testing.T) {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+		check(t, srv.connect(t, true, nil))
+	})
+	t.Run("ssh as root", func(t *testing.T) {
+		srv := startSSHServerFS(t, shellExec(t))
+		check(t, srv.connect(t, false, nil))
+	})
 }

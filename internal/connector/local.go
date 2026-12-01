@@ -6,6 +6,7 @@ package connector
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -87,6 +88,28 @@ func (l *LocalConnector) FileExists(path string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+var _ Chmoder = (*LocalConnector)(nil)
+
+// FileMode implements Chmoder.
+func (l *LocalConnector) FileMode(path string) (os.FileMode, error) {
+	if runtime.GOOS == "windows" {
+		return 0, errors.ErrUnsupported
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Mode().Perm(), nil
+}
+
+// Chmod implements Chmoder.
+func (l *LocalConnector) Chmod(path string, mode os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return errors.ErrUnsupported
+	}
+	return os.Chmod(path, mode.Perm())
 }
 
 // MkdirAll implements Connector: the directory is created and gets the mode

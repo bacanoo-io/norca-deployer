@@ -30,3 +30,14 @@ type Connector interface {
 	// Close releases any open connections and resources.
 	Close() error
 }
+
+// Chmoder is a connector that reads and sets the permission bits of a file
+// of the node. SyncFile uses it to correct the mode of a file whose content
+// is right already. A node without POSIX modes (Windows) answers
+// errors.ErrUnsupported.
+type Chmoder interface {
+	// FileMode returns the permission bits of a file.
+	FileMode(path string) (os.FileMode, error)
+	// Chmod sets the permission bits of a file.
+	Chmod(path string, mode os.FileMode) error
+}
