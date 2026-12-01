@@ -189,10 +189,12 @@ policy {
 - `prune = true` uninstalls the releases the stack owns and no longer has. Without it they stay, and the plan
   says so; a stack that differs from the cluster only by such releases is in sync.
 
-**A binding with `mode = "apply"` needs a `verify` block.** The servers evaluate a stack in their own process:
-a stack that exhausts its memory ends the leader, and applying on every push would put that within reach of
-everyone who can push. So the servers are sent to apply only what a signed commit or tag vouches for. A
-binding with `plan-only` needs no `verify`.
+**A binding with `mode = "apply"` needs a `verify` block, and so does a `plan-only` binding that a webhook or the
+poll runs.** The servers evaluate the code of a stack in their own process, to plan it as to apply it: a stack
+that exhausts its memory ends the leader, and running every push would put that within reach of everyone who can
+push. So the servers are sent only what a signed commit or tag vouches for. A `plan-only` binding without a webhook
+and with `poll_interval = "off"` runs only by hand (`apply`, `gitops run`) and needs no `verify`. The rule is
+lifted once Norca evaluates stacks in a child process of their own.
 
 ## Status, retries and pause
 

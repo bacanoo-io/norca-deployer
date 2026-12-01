@@ -33,8 +33,9 @@ watch {
     }
 
     policy {
-      mode       = "plan-only"
-      auto_apply = ["job"]
+      mode          = "plan-only"
+      poll_interval = "off"
+      auto_apply    = ["job"]
     }
   }
 

@@ -890,12 +890,20 @@ const (
 )
 
 // GitOpsApplyNeedsVerify says why a binding that applies needs a verify
-// block. Until the servers evaluate a stack in a process of its own, an
-// evaluation that runs out of memory or overflows its call stack ends the
-// leader, and applying on every push puts that within reach of everyone
-// who can push.
-const GitOpsApplyNeedsVerify = "mode apply needs a verify block with public_keys: the servers evaluate a stack in their own process, " +
-	"so they are sent to apply only what a signed commit or tag vouches for; mode plan-only needs none"
+// block. The servers evaluate the code of a stack in their own process, to
+// plan it as to apply it: until they evaluate it in a child process (Rigger
+// 4.6d-4), an evaluation that runs out of memory or overflows its call
+// stack ends the leader, and running every push puts that within reach of
+// everyone who can push.
+const GitOpsApplyNeedsVerify = "mode apply needs a verify block with public_keys: the servers evaluate the code of a stack in their own process, " +
+	"so they are sent only what a signed commit or tag vouches for; without one, a binding may only plan, run by hand (mode plan-only, no webhook, poll_interval \"off\")"
+
+// GitOpsUnattendedPlanNeedsVerify says why a plan-only binding that a
+// webhook or the poll runs needs a verify block too: a plan is an
+// evaluation of the stack's code in the servers' process as well.
+const GitOpsUnattendedPlanNeedsVerify = "a plan-only binding that a webhook or the poll runs needs a verify block with public_keys: " +
+	"the servers evaluate the code of a stack in their own process to plan it too, so they are sent only what a signed commit or tag vouches for; " +
+	"without one, run it by hand only (no webhook, poll_interval \"off\")"
 
 // DefaultGitOpsRegistry is the registry of a published stack by default.
 const DefaultGitOpsRegistry = "global"

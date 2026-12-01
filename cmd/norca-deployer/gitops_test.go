@@ -313,7 +313,7 @@ func TestGitOpsRun_BindingOfThePlan(t *testing.T) {
 	plan := filepath.Join(t.TempDir(), "plan.yaml")
 	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
 		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + stackRepo(t) + "\n          subpath: stacks/a\n" +
-		"        values:\n          replicas: 3\n        policy:\n          mode: plan-only\n"
+		"        values:\n          replicas: 3\n        policy:\n          mode: plan-only\n          poll_interval: 'off'\n"
 	if err := os.WriteFile(plan, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestGitOps_WebhookLineAndUnknownBinding(t *testing.T) {
 	plan := filepath.Join(t.TempDir(), "plan.yaml")
 	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
 		"      - name: platform\n        namespace: production\n        forgejo:\n          url: https://git.example/o/r.git\n" +
-		"        webhook:\n          secret_key: s\n        policy:\n          mode: plan-only\n"
+		"        webhook:\n          secret_key: s\n        verify:\n          public_keys: [KEY]\n        policy:\n          mode: plan-only\n"
 	if err := os.WriteFile(plan, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}

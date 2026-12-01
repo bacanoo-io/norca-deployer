@@ -164,7 +164,8 @@ rigger {
         url = "https://g.example/o/r.git"
       }
       policy {
-        mode = "plan-only"
+        mode          = "plan-only"
+        poll_interval = "off"
       }
     }
   }
@@ -243,6 +244,7 @@ func TestGitOpsUnderRiggerNeedsNoStackOfThePlan(t *testing.T) {
           url: https://f.example/o/r.git
         policy:
           mode: plan-only
+          poll_interval: "off"
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -272,13 +274,13 @@ func TestGitOpsBothPlaces(t *testing.T) {
     bindings:
       - name: a
         forgejo: {url: "https://f.example/o/a.git"}
-        policy: {mode: plan-only}
+        policy: {mode: plan-only, poll_interval: "off"}
 gitops:
   enabled: true
   bindings:
     - name: b
       forgejo: {url: "https://f.example/o/b.git"}
-      policy: {mode: plan-only}
+      policy: {mode: plan-only, poll_interval: "off"}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +315,7 @@ func TestGitOpsValidation(t *testing.T) {
 		return "gitops:\n  enabled: true\n  bindings:\n" + rest
 	}
 	planOnly := "      policy:\n        mode: plan-only\n"
-	good := "    - name: a\n      forgejo:\n        url: https://f/o/r.git\n" + planOnly
+	good := "    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      verify:\n        public_keys: [KEY]\n" + planOnly
 	for name, tc := range map[string]struct{ plan, want string }{
 		"no name":     {bind("    - forgejo:\n        url: https://f/o/r.git\n" + planOnly), "binding name"},
 		"no provider": {bind("    - name: a\n" + planOnly), "exactly one"},
@@ -341,11 +343,14 @@ func TestGitOpsValidation(t *testing.T) {
 	}
 }
 
-// The servers evaluate a stack in their own process, so a binding that
-// applies needs signed commits or tags; one that only plans does not.
+// The servers evaluate the code of a stack in their own process, to apply
+// it and to plan it: a binding that applies needs signed commits or tags,
+// and so does one that only plans when a webhook or the poll runs it
+// (review G5.4, until Rigger 4.6d-4); one run only by hand does not.
 func TestGitOpsApplyNeedsVerify(t *testing.T) {
 	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: https://f/o/r.git\n"
 	verify := "      verify:\n        public_keys: [KEY]\n"
+	hook := "      webhook:\n        secret_key: s\n"
 	for name, tc := range map[string]struct {
 		rest string
 		ok   bool
@@ -355,9 +360,11 @@ func TestGitOpsApplyNeedsVerify(t *testing.T) {
 		"apply with verify turned off":     {"      policy:\n        mode: apply\n      verify:\n        enabled: false\n        public_keys: [KEY]\n", false},
 		"the default mode with verify":     {verify, true},
 		"apply with verify":                {verify + "      policy:\n        mode: apply\n        prune: true\n", true},
-		"plan-only without verify":         {"      policy:\n        mode: plan-only\n", true},
-		"plan-only with verify turned off": {"      policy:\n        mode: plan-only\n      verify:\n        enabled: false\n", true},
-		"plan-only with verify":            {verify + "      policy:\n        mode: plan-only\n", true},
+		"plan-only, polled, no verify":     {"      policy:\n        mode: plan-only\n", false},
+		"plan-only with verify turned off": {"      policy:\n        mode: plan-only\n      verify:\n        enabled: false\n", false},
+		"plan-only, a webhook, no verify":  {hook + "      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", false},
+		"plan-only by hand, no verify":     {"      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", true},
+		"plan-only with verify":            {verify + hook + "      policy:\n        mode: plan-only\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadFromFile(writePlan(t, "p.yaml", head+tc.rest))
@@ -386,7 +393,7 @@ func TestGitOpsApplyNeedsVerify(t *testing.T) {
 func TestGitOpsUnknownKeysAreRefused(t *testing.T) {
 	yamlPlan := func(binding, policy string) string {
 		return "gitops:\n  enabled: true\n  bindings:\n    - name: a\n" + binding +
-			"      forgejo:\n        url: https://f/o/r.git\n      policy:\n        mode: plan-only\n" + policy
+			"      forgejo:\n        url: https://f/o/r.git\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n" + policy
 	}
 	hclPlan := func(binding, policy string) string {
 		return "gitops {\n  enabled = true\n  binding \"a\" {\n" + binding +
@@ -446,6 +453,8 @@ func TestGitOpsResolvedBindings(t *testing.T) {
         ca_cert_pem: "!file:ca.pem"
       webhook:
         secret_key: "!enc:hook"
+      verify:
+        public_keys: [KEY]
       policy:
         mode: plan-only
       values:
@@ -519,6 +528,8 @@ func TestGitOpsResolvedBindings_FileSecretsEndWithoutALineBreak(t *testing.T) {
         ca_cert_pem: "!file:ca.pem"
       webhook:
         secret_key: "!file:hook.secret"
+      verify:
+        public_keys: [KEY]
       policy:
         mode: plan-only
 `)
@@ -543,7 +554,7 @@ func TestGitOpsResolvedBindings_FileSecretsEndWithoutALineBreak(t *testing.T) {
 }
 
 func TestGitOpsVerifyConfig(t *testing.T) {
-	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      policy:\n        mode: plan-only\n"
+	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"
 	if _, err := LoadFromFile(writePlan(t, "p.yaml", head+"      verify:\n        public_keys: []\n")); err == nil || !strings.Contains(err.Error(), "public_keys") {
 		t.Fatalf("got %v", err)
 	}
@@ -617,7 +628,7 @@ func TestGitOpsPolicyPollAndFailures(t *testing.T) {
 func TestGitOpsTreeBinding(t *testing.T) {
 	hcl := "rigger {\n  gitops {\n    enabled = true\n    binding \"cluster\" {\n      region = \"eu-1\"\n" +
 		"      forgejo {\n        url     = \"https://f/o/r.git\"\n        subpath = \"cluster-config\"\n      }\n      workbook {}\n" +
-		"      policy {\n        mode = \"plan-only\"\n      }\n    }\n  }\n}\n"
+		"      policy {\n        mode = \"plan-only\"\n        poll_interval = \"off\"\n      }\n    }\n  }\n}\n"
 	plan, err := LoadFromFile(writePlan(t, "p.hcl", hcl))
 	if err != nil {
 		t.Fatal(err)
@@ -626,7 +637,7 @@ func TestGitOpsTreeBinding(t *testing.T) {
 		t.Fatalf("bindings %+v", b)
 	}
 
-	yaml := "gitops:\n  enabled: true\n  bindings:\n    - name: cluster\n      forgejo:\n        url: https://f/o/r.git\n      workbook: {}\n      policy:\n        mode: plan-only\n"
+	yaml := "gitops:\n  enabled: true\n  bindings:\n    - name: cluster\n      forgejo:\n        url: https://f/o/r.git\n      workbook: {}\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"
 	plan, err = LoadFromFile(writePlan(t, "p.yaml", yaml))
 	if err != nil {
 		t.Fatal(err)
@@ -651,8 +662,8 @@ func TestGitOpsTreeBinding(t *testing.T) {
 // The drift policy: drift for a stack binding, heal for a tree binding, the
 // interval.
 func TestGitOpsDriftPolicy(t *testing.T) {
-	stack := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n"
-	tree := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      workbook: {}\n      policy:\n        mode: plan-only\n"
+	stack := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"
+	tree := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n      workbook: {}\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"
 	for name, tc := range map[string]struct{ plan, want string }{
 		"drift of a stack binding":    {stack + "        drift: heal\n", ""},
 		"a bad drift":                 {stack + "        drift: fix\n", `drift "fix" is not report or heal`},
@@ -708,7 +719,10 @@ gitops {
   enabled = true
   binding "shop" {
     forgejo { url = "u" }
-    policy { mode = "plan-only" }
+    policy {
+      mode          = "plan-only"
+      poll_interval = "off"
+    }
   }
   notification "ops" {
     url      = "https://hooks.example/T0/secret"
@@ -728,7 +742,7 @@ gitops {
 		t.Fatalf("notifications %+v", ns)
 	}
 
-	base := "gitops:\n  enabled: true\n  bindings:\n    - name: shop\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n  notifications:\n    - name: ops\n"
+	base := "gitops:\n  enabled: true\n  bindings:\n    - name: shop\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n  notifications:\n    - name: ops\n"
 	plan, err = LoadFromFile(writePlan(t, "p.yaml", base+"      url: \"!enc:abc\"\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -786,7 +800,7 @@ func TestGitOpsSourceBinding(t *testing.T) {
 		"values files":  {base + "      source: acme/data\n      values_files: [v.vars.hcl]\n", "takes values, not values_files"},
 		"a workbook":    {base + "      source: acme/data\n      workbook: {}\n", "a workbook binding has a repository"},
 		"a bad name":    {base + "      source: \"https://x/y\"\n", "is not <namespace>/<name> or <name>"},
-		"version alone": {base + "      version: \"1.0\"\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n", "version and registry are keys of a binding of a published stack"},
+		"version alone": {base + "      version: \"1.0\"\n      forgejo:\n        url: u\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n", "version and registry are keys of a binding of a published stack"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -799,7 +813,7 @@ func TestGitOpsSourceBinding(t *testing.T) {
 // values_files, sync_registries and cancel_on_shutdown of a binding.
 func TestGitOpsBindingAdditions(t *testing.T) {
 	base := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: u\n"
-	plan, err := LoadFromFile(writePlan(t, "p.yaml", base+"      values_files: [values/prod.vars.hcl]\n      sync_registries: [global]\n      policy:\n        mode: plan-only\n        cancel_on_shutdown: true\n"))
+	plan, err := LoadFromFile(writePlan(t, "p.yaml", base+"      values_files: [values/prod.vars.hcl]\n      sync_registries: [global]\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n        cancel_on_shutdown: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,9 +823,9 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ plan, want string }{
-		"a file outside":     {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
-		"not vars.hcl":       {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n", "a *.vars.hcl file below the subpath"},
-		"a workbook":         {base + "      workbook: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n", "a workbook binding takes no values_files"},
+		"a file outside":     {base + "      values_files: [../x.vars.hcl]\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n", "a *.vars.hcl file below the subpath"},
+		"not vars.hcl":       {base + "      values_files: [values/x.yaml]\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n", "a *.vars.hcl file below the subpath"},
+		"a workbook":         {base + "      workbook: {}\n      values_files: [v.vars.hcl]\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n", "a workbook binding takes no values_files"},
 		"test value":         {base + "      policy:\n        mode: plan-only\n        test: always\n", `policy test "always" is not off or after-apply`},
 		"on_test alone":      {base + "      policy:\n        mode: plan-only\n        on_test_failure: rollback\n", "policy on_test_failure needs test"},
 		"on_test value":      {base + "      policy:\n        mode: plan-only\n        test: after-apply\n        on_test_failure: retry\n", `policy on_test_failure "retry" is not report or rollback`},
@@ -831,9 +845,9 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 func TestGitOpsGitLabAPIURL(t *testing.T) {
 	for _, tc := range []struct{ file, plan string }{
 		{"p.yaml", "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      gitlab:\n        url: https://example.com/gitlab/g/p.git\n" +
-			"        api_url: https://example.com/gitlab/api/v4\n      policy:\n        mode: plan-only\n"},
+			"        api_url: https://example.com/gitlab/api/v4\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"},
 		{"p.hcl", "gitops {\n  enabled = true\n  binding \"a\" {\n    gitlab {\n      url     = \"https://example.com/gitlab/g/p.git\"\n" +
-			"      api_url = \"https://example.com/gitlab/api/v4\"\n    }\n    policy {\n      mode = \"plan-only\"\n    }\n  }\n}\n"},
+			"      api_url = \"https://example.com/gitlab/api/v4\"\n    }\n    policy {\n      mode = \"plan-only\"\n      poll_interval = \"off\"\n    }\n  }\n}\n"},
 	} {
 		plan, err := LoadFromFile(writePlan(t, tc.file, tc.plan))
 		if err != nil {

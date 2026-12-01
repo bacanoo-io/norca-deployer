@@ -222,7 +222,7 @@ func TestDeployGitOpsLeavesAStackInSyncAlone(t *testing.T) {
 
 func TestDeployGitOpsOnlyPlans(t *testing.T) {
 	url, _, _ := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, "", "        policy:\n          mode: plan-only\n          prune: true\n"))
+	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, "", "        policy:\n          mode: plan-only\n          prune: true\n          poll_interval: 'off'\n"))
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
 
 	if err := r.deployGitOps(first, "token"); err != nil {

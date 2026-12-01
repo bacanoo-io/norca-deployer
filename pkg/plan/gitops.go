@@ -302,7 +302,16 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
-	return validatePolicy(b)
+	if err := validatePolicy(b); err != nil {
+		return err
+	}
+	// TODO(4.6d-4): lift this and the verify requirement of mode apply
+	// together once Rigger evaluates stacks in a child process on the
+	// servers (Rigger 4.6d-4 on norca main): a plan is an evaluation too.
+	if b.PlanOnly() && !b.Verify.Active() && (b.Webhook != nil || b.PollInterval() > 0) {
+		return fmt.Errorf("gitops binding %s: %s", b.Name, GitOpsUnattendedPlanNeedsVerify)
+	}
+	return nil
 }
 
 // sourceNameRe is the name of a published stack: <namespace>/<name> or

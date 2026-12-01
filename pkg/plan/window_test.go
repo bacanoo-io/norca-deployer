@@ -93,7 +93,7 @@ func TestChangeWindow_OpenAndNext(t *testing.T) {
 func TestChangeWindow_OfABinding(t *testing.T) {
 	t.Parallel()
 
-	b := &GitOpsBinding{Name: "a", Forgejo: &RepoConfig{URL: "https://f/o/r.git"}, Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly, Window: "Mon 25:00-26:00"}}
+	b := &GitOpsBinding{Name: "a", Forgejo: &RepoConfig{URL: "https://f/o/r.git"}, Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly, PollInterval: GitOpsPollOff, Window: "Mon 25:00-26:00"}}
 	if err := ValidateGitOpsBinding(b); err == nil || !strings.Contains(err.Error(), "policy window") {
 		t.Fatalf("a bad window: %v", err)
 	}
