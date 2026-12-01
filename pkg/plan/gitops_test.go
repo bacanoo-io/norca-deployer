@@ -21,7 +21,7 @@ func TestGitOpsProviderAndRepositoryBlock(t *testing.T) {
 				if provider != "" {
 					binding += "      provider: " + provider + "\n"
 				}
-				binding += "      policy: {mode: plan-only}\n      " + block + ":\n        url: https://git.example/o/r.git\n        auth_secret: token\n"
+				binding += "      policy: {mode: plan-only, poll_interval: \"off\"}\n      " + block + ":\n        url: https://git.example/o/r.git\n        auth_secret: token\n"
 				plan, err := LoadFromFile(writePlan(t, "p.yaml", binding))
 				if err != nil {
 					t.Fatal(err)
@@ -62,7 +62,10 @@ func TestGitOpsProviderAndRepositoryBlock(t *testing.T) {
 // branches: a push to such a branch would make the daemon deploy that
 // branch in place of the pinned revision, and the next apply go back.
 func TestGitOpsRefIsPinned(t *testing.T) {
-	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      policy: {mode: plan-only}\n      forgejo:\n        url: https://git.example/o/r.git\n"
+	// The rows with a webhook need verify (a plan-only binding a webhook
+	// or the poll runs, review G5.4).
+	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      policy: {mode: plan-only}\n      verify: {public_keys: [KEY]}\n" +
+		"      forgejo:\n        url: https://git.example/o/r.git\n"
 	tests := []struct {
 		name, binding, err string
 	}{

@@ -197,7 +197,7 @@ func TestGitOpsLabelsThatAreKeyNames(t *testing.T) {
 				repo = "    github {\n      url = \"https://github.com/o/r.git\"\n    }\n"
 			}
 			plan, err := LoadFromFile(writePlan(t, "p.hcl", "gitops {\n  enabled = true\n  binding \""+label+"\" {\n"+repo+
-				"    policy {\n      mode = \"plan-only\"\n    }\n  }\n  notification \""+label+"\" {\n    url = \"https://hooks.example/x\"\n  }\n}\n"))
+				"    policy {\n      mode = \"plan-only\"\n      poll_interval = \"off\"\n    }\n  }\n  notification \""+label+"\" {\n    url = \"https://hooks.example/x\"\n  }\n}\n"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +223,7 @@ func TestGitOpsLabelsThatAreKeyNames(t *testing.T) {
 
 	// An unlabelled block keeps its name key.
 	plan, err = LoadFromFile(writePlan(t, "p.hcl", "gitops {\n  enabled = true\n  binding {\n    name = \"a\"\n"+
-		"    forgejo {\n      url = \"https://f.example/o/r.git\"\n    }\n    policy {\n      mode = \"plan-only\"\n    }\n  }\n}\n"))
+		"    forgejo {\n      url = \"https://f.example/o/r.git\"\n    }\n    policy {\n      mode = \"plan-only\"\n      poll_interval = \"off\"\n    }\n  }\n}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

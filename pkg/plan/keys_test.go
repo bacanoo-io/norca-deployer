@@ -48,7 +48,8 @@ func TestUnknownKeysAreRefused(t *testing.T) {
 	}
 
 	// The keys the types have are taken.
-	ok := keysPlanHead + "security:\n  tls_enabled: false\n" + binding + "      policy: {mode: plan-only}\n      webhook: {secret_key: s, filter_branches: [main]}\n"
+	ok := keysPlanHead + "security:\n  tls_enabled: false\n" + binding + "      policy: {mode: plan-only}\n      webhook: {secret_key: s, filter_branches: [main]}\n" +
+		"      verify: {public_keys: [KEY]}\n"
 	if _, err := Parse([]byte(ok), FormatYAML, ""); err != nil {
 		t.Fatal(err)
 	}
