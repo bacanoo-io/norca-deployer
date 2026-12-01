@@ -16,10 +16,10 @@ import (
 
 // newNodeScalingCmd builds the `node-scaling` command group (install-script).
 func newNodeScalingCmd() *cobra.Command {
-	nsCmd := &cobra.Command{
+	nsCmd := asGroup(&cobra.Command{
 		Use:   "node-scaling",
 		Short: "Prepare the machines of the node scaling operator",
-	}
+	})
 	var arch string
 	scriptCmd := &cobra.Command{
 		Use:   "install-script",

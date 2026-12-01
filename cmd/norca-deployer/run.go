@@ -105,6 +105,17 @@ func usageArgs(v cobra.PositionalArgs) cobra.PositionalArgs {
 	}
 }
 
+// asGroup makes cmd a command group that refuses an argument no command of
+// it has. Without a RunE cobra answers any argument of a group with its help
+// and exit code 0, so a mistyped command would look like a success; without
+// an argument the group prints its help.
+func asGroup(cmd *cobra.Command) *cobra.Command {
+	cmd.Args = usageArgs(cobra.NoArgs)
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+
+	return cmd
+}
+
 func isUsageError(err error) bool {
 	if _, ok := errors.AsType[usageError](err); ok {
 		return true

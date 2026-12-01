@@ -14,13 +14,14 @@ import (
 
 // newPkiCmd builds the `pki` command group (issue-intermediate, issue-node-ca).
 func newPkiCmd() *cobra.Command {
-	pkiCmd := &cobra.Command{
+	pkiCmd := asGroup(&cobra.Command{
 		Use:   "pki",
 		Short: "Manage certificates of the cluster CA",
-	}
+	})
 	inter := engine.IntermediateOptions{}
 	interCmd := &cobra.Command{
 		Use:   "issue-intermediate",
+		Args:  usageArgs(cobra.NoArgs),
 		Short: "Issue an intermediate CA signed by the cluster CA (for a system with a PKI of its own)",
 		Long: "Issues an intermediate CA signed by the cluster CA, with the SPIFFE trust domain of the plan\n" +
 			"as URI SAN, into certs/<name>-ca.pem, <name>-ca-key.pem and <name>-ca-chain.pem.\n" +
@@ -54,6 +55,7 @@ func newPkiCmd() *cobra.Command {
 	nodeCA := engine.NodeCAOptions{}
 	nodeCACmd := &cobra.Command{
 		Use:   "issue-node-ca",
+		Args:  usageArgs(cobra.NoArgs),
 		Short: "Issue the name-constrained intermediate CA of a region for nodes that join by themselves",
 		Long: "Issues an intermediate CA signed by the cluster CA that may only sign client certificates of\n" +
 			"one region (client.<region>.norca, localhost, 127.0.0.1 and URIs of the SPIFFE trust domain),\n" +

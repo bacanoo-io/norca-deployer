@@ -32,16 +32,13 @@ const planSchema = "norca.io/workbook/plan/v1"
 // from a directory tree, applied as Rigger stacks
 // (design/platform-management-design.md).
 func newTreeCmd() *cobra.Command {
-	cmd := &cobra.Command{
+	cmd := asGroup(&cobra.Command{
 		Use:   "workbook",
 		Short: "Manage the objects of a running platform from a workbook",
 		Long: `Manage the objects of a running Norca platform (namespaces, ACL policies,
 jobs, Variables, secrets, objects, ...) from a workbook: a directory of files,
 usually a Git repository. The workbook is applied as Rigger stacks.`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
-	}
+	})
 
 	cmd.AddCommand(newTreeInitCmd(), newTreeValidateCmd(), newTreeBuildCmd(), newTreePlanCmd(), newTreeApplyCmd(), newTreeStatusCmd(),
 		newTreeTestCmd(), newTreeCancelCmd(), newTreeDestroyCmd(), newTreeRunsCmd(), newTreeDiffCmd(), newTreeGraphCmd(), newTreeRollbackCmd(), newTreeImportCmd(), newTreeConnectCmd(),

@@ -17,6 +17,7 @@ func newValidateCmd() *cobra.Command {
 	validateCmd := &cobra.Command{
 		Use:   "validate",
 		Short: "Validate configuration syntax and logical constraints",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormat(*format); err != nil {
 				return err

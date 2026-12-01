@@ -15,14 +15,15 @@ import (
 
 // newSecretCmd builds the `secret` command group (create-key, encrypt).
 func newSecretCmd() *cobra.Command {
-	secretCmd := &cobra.Command{
+	secretCmd := asGroup(&cobra.Command{
 		Use:   "secret",
 		Short: "Manage encrypted credentials and Master Key",
-	}
+	})
 
 	secretCmd.AddCommand(&cobra.Command{
 		Use:   "create-key",
 		Short: "Generate a new 256-bit AES Master Key file (.norca-deployer.key)",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			hexKey, _, err := crypto.GenerateMasterKey()

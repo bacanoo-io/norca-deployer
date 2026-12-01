@@ -22,6 +22,7 @@ func newPlanCmd() *cobra.Command {
 	planCmd := &cobra.Command{
 		Use:   "plan",
 		Short: "Display execution plan without modifying any infrastructure (Dry-Run)",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormat(*format); err != nil {
 				return err

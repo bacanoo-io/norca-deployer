@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 const exampleSingleNode = "../../examples/nodes/single-node.yaml"
@@ -49,6 +51,78 @@ func TestExitCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stray argument is a wrong command line: apply prod.yaml (the -c
+// forgotten) must not apply the default plan, and an unknown command of a
+// group must not print the help and exit 0.
+func TestStrayArgumentsAreUsageErrors(t *testing.T) {
+	example, err := filepath.Abs(exampleSingleNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A command that ignored its argument would run here, where it can
+	// write nothing that stays.
+	t.Chdir(t.TempDir())
+
+	tests := []struct {
+		name     string
+		args     []string
+		inStderr string
+	}{
+		{"apply with the plan as argument", []string{"apply", "prod.yaml"}, `unknown command "prod.yaml"`},
+		{"plan with an argument", []string{"plan", "prod.yaml"}, `unknown command "prod.yaml"`},
+		{"validate with a stray argument", []string{"validate", "-c", example, "stray"}, `unknown command "stray"`},
+		{"init with an argument", []string{"init", "x"}, `unknown command "x"`},
+		{"secret create-key with an argument", []string{"secret", "create-key", "x"}, `unknown command "x"`},
+		{"pki issue-node-ca with an argument", []string{"pki", "issue-node-ca", "x"}, `unknown command "x"`},
+		{"gitops status with an argument", []string{"gitops", "status", "x"}, `unknown command "x"`},
+		{"gitops logs with two arguments", []string{"gitops", "logs", "a", "b"}, "accepts at most 1 arg"},
+		{"unknown command of secret", []string{"secret", "bogus"}, `unknown command "bogus" for "norca-deployer secret"`},
+		{"unknown command of pki", []string{"pki", "bogus"}, `unknown command "bogus" for "norca-deployer pki"`},
+		{"unknown command of gitops", []string{"gitops", "bogus"}, `unknown command "bogus" for "norca-deployer gitops"`},
+		{"unknown command of node-scaling", []string{"node-scaling", "bogus"}, `unknown command "bogus" for "norca-deployer node-scaling"`},
+		{"unknown command of workbook", []string{"workbook", "bogus"}, `unknown command "bogus" for "norca-deployer workbook"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, _, stderr := execute(t, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d (stderr: %q)", code, exitUsage, stderr)
+			}
+			if !strings.Contains(stderr, tt.inStderr) {
+				t.Fatalf("stderr = %q, want it to contain %q", stderr, tt.inStderr)
+			}
+		})
+	}
+}
+
+// A command group without arguments still prints its help.
+func TestCommandGroupWithoutArgumentsPrintsHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, group := range []string{"secret", "pki", "gitops", "node-scaling", "workbook"} {
+		t.Run(group, func(t *testing.T) {
+			code, stdout, stderr := execute(t, group)
+			if code != exitOK || !strings.Contains(stdout, "Available Commands") {
+				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Every command but the root checks its arguments: without Args cobra
+// passes any argument through to a command that ignores it.
+func TestEveryCommandChecksItsArguments(t *testing.T) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.HasParent() && c.Args == nil && c.Name() != "help" && c.Name() != "completion" {
+			t.Errorf("%s has no Args", c.CommandPath())
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(newRootCmd())
 }
 
 // Diagnostics belong to stderr: stdout carries the output of the command only,

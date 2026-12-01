@@ -17,6 +17,7 @@ func newApplyCmd() *cobra.Command {
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply configuration and provision cluster nodes idempotently",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {

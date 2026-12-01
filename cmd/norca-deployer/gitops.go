@@ -578,16 +578,17 @@ func stackDir(subpath string) string {
 }
 
 func newGitOpsCmd() *cobra.Command {
-	cmd := &cobra.Command{
+	cmd := asGroup(&cobra.Command{
 		Use:   "gitops",
 		Short: "Rigger stacks applied from Git repositories: one run, the webhook daemon and its logs",
-	}
+	})
 
 	// 1. norca-deployer gitops run
 	run := &runFlags{}
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Fetch a stack directory into memory and have the servers plan and apply it",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run.run(cmd)
 		},
@@ -627,6 +628,7 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run the continuous webhook listener daemon",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return daemon.run(cmd)
 		},
@@ -648,6 +650,7 @@ func newGitOpsCmd() *cobra.Command {
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "Display status of configured GitOps bindings",
+		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			plan, err := config.LoadFromFile(configFile)
@@ -698,6 +701,7 @@ func newGitOpsCmd() *cobra.Command {
 	logsCmd := &cobra.Command{
 		Use:   "logs [binding-name]",
 		Short: "Display in-memory ring-buffer execution and audit logs",
+		Args:  usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			binding := ""
 			if len(args) > 0 {
