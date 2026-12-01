@@ -72,6 +72,10 @@ type FetchResult struct {
 	// Signed what carries the signature: "commit" or "tag <name>".
 	Signer string
 	Signed string
+
+	// ArchiveError is why the archive API of the host was not used, when
+	// it was asked and the repository was cloned instead.
+	ArchiveError string
 }
 
 // Signature says what was verified: "commit signed by <key>" or "tag <name>

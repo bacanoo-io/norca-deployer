@@ -529,6 +529,9 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: fetching %s from %s: %w", b.Name, what, source, err)
 	}
+	if res.ArchiveError != "" {
+		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used (" + res.ArchiveError + "): the repository was cloned", Commit: res.CommitSHA})
+	}
 	if res.Signer != "" {
 		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
 	}

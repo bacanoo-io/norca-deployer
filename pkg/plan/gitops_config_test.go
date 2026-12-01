@@ -821,3 +821,24 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 		})
 	}
 }
+
+// A self-managed GitLab whose API is not at the root of its host (one
+// under a path prefix) is named by api_url, as a GitHub Enterprise Server
+// is (review G6.1).
+func TestGitOpsGitLabAPIURL(t *testing.T) {
+	for _, tc := range []struct{ file, plan string }{
+		{"p.yaml", "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      gitlab:\n        url: https://example.com/gitlab/g/p.git\n" +
+			"        api_url: https://example.com/gitlab/api/v4\n      policy:\n        mode: plan-only\n"},
+		{"p.hcl", "gitops {\n  enabled = true\n  binding \"a\" {\n    gitlab {\n      url     = \"https://example.com/gitlab/g/p.git\"\n" +
+			"      api_url = \"https://example.com/gitlab/api/v4\"\n    }\n    policy {\n      mode = \"plan-only\"\n    }\n  }\n}\n"},
+	} {
+		plan, err := LoadFromFile(writePlan(t, tc.file, tc.plan))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.file, err)
+		}
+		b := plan.AllGitOpsBindings()[0]
+		if got := b.EffectiveAPIURL(); got != "https://example.com/gitlab/api/v4" {
+			t.Fatalf("%s: api url %q", tc.file, got)
+		}
+	}
+}

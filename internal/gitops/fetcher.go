@@ -111,8 +111,17 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 		return nil, err
 	}
 	res.Signer, res.Signed = c.signer, c.signed
+	if archiveErr != nil && !errors.Is(archiveErr, errNoArchiveAPI) {
+		// A host whose archive API is not where it was looked for: said,
+		// not hidden behind the clone.
+		res.ArchiveError = archiveErr.Error()
+	}
 	return res, nil
 }
+
+// errNoArchiveAPI is a repository URL that no archive API serves (SSH, a
+// file): it is cloned without a word.
+var errNoArchiveAPI = errors.New("no archive API for this URL")
 
 // defaultBranch is what an archive is asked for when nothing else is named.
 const defaultBranch = "main"
@@ -286,7 +295,7 @@ func stripCredentialsOnRedirect(req *http.Request, via []*http.Request) error {
 func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions, ref, subpath string) (map[string][]byte, string, error) {
 	u, err := url.Parse(opts.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, "", errors.New("no archive API for this URL")
+		return nil, "", errNoArchiveAPI
 	}
 	archiveURL, headers, err := buildArchiveURLAndHeaders(provider, opts, ref)
 	if err != nil {
@@ -335,8 +344,16 @@ func buildArchiveURLAndHeaders(provider string, opts *FetchOptions, ref string) 
 
 	switch provider {
 	case "forgejo", "gitea":
-		// Forgejo & Gitea: /api/v1/repos/{owner}/{repo}/archive/{ref}.tar.gz
-		archiveURL := fmt.Sprintf("%s/api/v1/repos/%s/archive/%s.tar.gz", baseURL, trimmedPath, url.PathEscape(ref))
+		// Forgejo & Gitea: /api/v1/repos/{owner}/{repo}/archive/{ref}.tar.gz.
+		// A repository is owner/repo, the last two segments of the path;
+		// what comes before them is the prefix the forge is served under,
+		// and its API is under it too.
+		prefix, ownerRepo := "", trimmedPath
+		if segments := strings.Split(trimmedPath, "/"); len(segments) > 2 {
+			prefix = "/" + strings.Join(segments[:len(segments)-2], "/")
+			ownerRepo = strings.Join(segments[len(segments)-2:], "/")
+		}
+		archiveURL := fmt.Sprintf("%s%s/api/v1/repos/%s/archive/%s.tar.gz", baseURL, prefix, ownerRepo, url.PathEscape(ref))
 		if token != "" {
 			headers["Authorization"] = "token " + token
 		}

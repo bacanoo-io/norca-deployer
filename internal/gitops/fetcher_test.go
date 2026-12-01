@@ -7,8 +7,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/backend"
+	"github.com/go-git/go-git/v6/plumbing/transport"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 func TestExtractTarGzStream(t *testing.T) {
@@ -94,4 +102,65 @@ func TestBuildArchiveURL(t *testing.T) {
 	if headers["Authorization"] != "token my-pat-token" {
 		t.Errorf("expected token header, got %s", headers["Authorization"])
 	}
+}
+
+// A Forgejo or Gitea under a path prefix has its API under that prefix: the
+// archive request and its token go there, not to the root of the host
+// (review G6.1).
+func TestBuildArchiveURL_ForgeUnderAPathPrefix(t *testing.T) {
+	for _, provider := range []string{"forgejo", "gitea"} {
+		opts := &FetchOptions{URL: "https://example.com/forgejo/acme/env.git"}
+		got, _, err := buildArchiveURLAndHeaders(provider, opts, "v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "https://example.com/forgejo/api/v1/repos/acme/env/archive/v1.tar.gz"; got != want {
+			t.Errorf("%s: got %s, want %s", provider, got, want)
+		}
+	}
+}
+
+// gitHTTPServer serves the repository of dir over smart HTTP at /o/r.git,
+// and answers 404 to everything else, as a host without the archive API
+// of the provider does.
+func gitHTTPServer(t *testing.T, dir string) string {
+	t.Helper()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := backend.New(transport.MapLoader{"o/r.git": repo.Storer, "/o/r.git": repo.Storer})
+	srv := httptest.NewServer(b)
+	t.Cleanup(srv.Close)
+	return srv.URL + "/o/r.git"
+}
+
+// When the archive API fails and the clone works, the result says why the
+// archive was not used: a forge whose archive API is not where it is
+// looked for is no longer cloned without a word (review G6.1).
+func TestFetch_ArchiveFailureBeforeTheCloneIsReported(t *testing.T) {
+	dir, _, second := localRepo(t)
+	res, err := FetchStackInMemory(context.Background(), &FetchOptions{Provider: "forgejo", URL: gitHTTPServer(t, dir), Subpath: "stacks/a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CommitSHA != second || !strings.Contains(res.ArchiveError, "HTTP 404") {
+		t.Fatalf("commit %s, archive error %q", res.CommitSHA, res.ArchiveError)
+	}
+}
+
+// The run reports the archive failure before the clone it fell back to.
+func TestRun_ReportsTheArchiveFailure(t *testing.T) {
+	dir, _, _ := localRepo(t)
+	var events []Event
+	r := &Runner{Client: &fakeNorca{}, Report: func(e Event) { events = append(events, e) }}
+	b := &config.GitOpsBinding{Name: "b", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: gitHTTPServer(t, dir), Subpath: "stacks/a"}}
+	_, _ = r.Run(t.Context(), b, FetchOptionsFor(b), nil)
+	for _, e := range events {
+		if e.Phase == PhaseFetch && strings.Contains(e.Details, "archive API") && strings.Contains(e.Details, "HTTP 404") {
+			return
+		}
+	}
+	t.Fatalf("events %+v", events)
 }

@@ -163,7 +163,7 @@ The repository block has:
 | `auth_secret` | Token of the provider. |
 | `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply. |
 | `ca_cert_pem`, `insecure_skip_verify` | TLS of the provider. |
-| `api_url` (`github`) | API of a GitHub Enterprise Server; by default `https://<host>/api/v3`. |
+| `api_url` (`github`, `gitlab`) | API of a GitHub Enterprise Server, by default `https://<host>/api/v3`; of a GitLab, by default `https://<host>/api/v4`. A Forgejo or Gitea under a path prefix (`https://<host>/forgejo/<owner>/<repo>.git`) has its API found under the prefix. When the archive API fails, the repository is cloned and the run says why. |
 | `project_path` (`gitlab`) | Project, if it differs from the path of the URL. |
 
 `!enc:` values are decrypted with the master key, and a value that can't be is an error. `!file:` reads a file

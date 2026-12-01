@@ -958,10 +958,13 @@ func (b *GitOpsBinding) EffectiveProvider() string {
 	return "forgejo"
 }
 
-// EffectiveAPIURL returns the API URL of a GitHub binding.
+// EffectiveAPIURL returns the API URL of a GitHub or GitLab binding.
 func (b *GitOpsBinding) EffectiveAPIURL() string {
-	if b.EffectiveProvider() == "github" && b.GitHub != nil {
+	switch {
+	case b.EffectiveProvider() == "github" && b.GitHub != nil:
 		return b.GitHub.APIURL
+	case b.EffectiveProvider() == "gitlab" && b.GitLab != nil:
+		return b.GitLab.APIURL
 	}
 	return ""
 }
@@ -1017,6 +1020,9 @@ type GitHubConfig struct {
 type GitLabConfig struct {
 	RepoConfig  `yaml:",inline"`
 	ProjectPath string `yaml:"project_path,omitempty" json:"project_path,omitempty"`
+	// APIURL is the API of a GitLab that does not serve it at the root of
+	// its host, such as one under a path prefix.
+	APIURL string `yaml:"api_url,omitempty" json:"api_url,omitempty"`
 }
 
 // WebhookConfig defines webhook callback authentication and filtering.
