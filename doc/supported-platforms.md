@@ -26,7 +26,7 @@ What the deployer installs Norca on, in one place. Details are in [Getting start
 | --- | --- | --- | --- | --- | --- | --- |
 | `host_packages.apt` | Debian, Ubuntu | apt of Debian 11+ / Ubuntu 20.04+ | deb822 sources with `Signed-By` (key inline or as a file) | `.deb` | yes | `apt-mark hold` |
 | `host_packages.dnf` | RHEL, Rocky Linux, AlmaLinux | dnf 4 and dnf5 | `.repo` files, `gpgcheck=1` (ASCII-armored key) | `.rpm` | yes | versionlock (the plugin on dnf 4, built into dnf5) |
-| `host_packages.apk` | Alpine | apk 2.14 and apk 3 | `/etc/apk/repositories` lines; signed by a key of Alpine or by a key of the plan | `.apk` | yes | `name=version` in `/etc/apk/world` |
+| `host_packages.apk` | Alpine | apk 2.14 and apk 3 | `/etc/apk/repositories.d/norca.list` lines (`/etc/apk/repositories` stays yours); signed by a key of Alpine or by a key of the plan | `.apk` | yes | `name=version` in `/etc/apk/world` |
 | none | Windows | | | | | |
 
 - **Unsigned repositories are not supported.** The node never downloads a key itself: it comes from the plan (or, on Alpine, is one of Alpine's own).
