@@ -42,6 +42,10 @@ func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
 func (p *DeploymentPlan) validateSPIFFE() error {
 	td, err := p.SPIFFETrustDomain()
 	if err != nil || td == nil {
+		if err != nil && p.Security.PKI.SPIFFE.derived {
+			return fmt.Errorf("security.pki.spiffe.trust_domain is not set, and the one made of metadata.name %q is invalid "+
+				"(set security.pki.spiffe.trust_domain or change metadata.name): %w", p.Metadata.Name, err)
+		}
 		if err != nil {
 			return fmt.Errorf("security.pki.spiffe.trust_domain: %w", err)
 		}

@@ -549,6 +549,10 @@ type SPIFFEConfig struct {
 	// TrustDomain, e.g. "prod.example.com"; default "<metadata.name>.norca".
 	// Changing it re-issues every node certificate.
 	TrustDomain string `yaml:"trust_domain,omitempty" json:"trust_domain,omitempty"`
+
+	// derived notes a trust domain SetDefaults made of metadata.name, for
+	// an error that names the key the user wrote.
+	derived bool
 }
 
 type ACLConfig struct {

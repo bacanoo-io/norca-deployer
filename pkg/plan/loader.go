@@ -209,6 +209,7 @@ func (p *DeploymentPlan) SetDefaults() {
 	}
 	if s := p.Security.PKI; s != nil && s.SPIFFE != nil && s.SPIFFE.Enabled && s.SPIFFE.TrustDomain == "" {
 		s.SPIFFE.TrustDomain = strings.ToLower(p.Metadata.Name) + ".norca"
+		s.SPIFFE.derived = true
 	}
 	if r := p.Rigger; r != nil {
 		if r.RunOn == "" {

@@ -72,3 +72,17 @@ func TestPortRanges(t *testing.T) {
 		})
 	}
 }
+
+// A trust domain that the plan does not set comes from metadata.name: an
+// invalid one names that key, not a key the user did not write.
+func TestDerivedTrustDomainError(t *testing.T) {
+	head := "inventory:\n  masters:\n    - host: 10.0.0.1\nsecurity:\n  tls_enabled: true\n  pki:\n    spiffe:\n      enabled: true\n"
+	_, err := Parse([]byte("metadata: {name: My Cluster}\n"+head), FormatYAML, "")
+	if err == nil || !strings.Contains(err.Error(), "metadata.name") || !strings.Contains(err.Error(), "security.pki.spiffe.trust_domain") {
+		t.Fatalf("got %v", err)
+	}
+	_, err = Parse([]byte(head+"      trust_domain: my cluster\n"), FormatYAML, "")
+	if err == nil || strings.Contains(err.Error(), "metadata.name") || !strings.Contains(err.Error(), "security.pki.spiffe.trust_domain") {
+		t.Fatalf("a trust domain of the plan: %v", err)
+	}
+}
