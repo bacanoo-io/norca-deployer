@@ -16,6 +16,18 @@ func TestDecodeHCLErrors(t *testing.T) {
 		"unknown key":    {`metadata { nme = "x" }`, `metadata: unknown key "nme"`},
 		"repeated block": {"metadata { name = \"a\" }\nmetadata { name = \"b\" }", "metadata: block given 2 times"},
 		"syntax":         {`metadata {`, ""},
+		// An unquoted number in a string field: HCL reads 0755 as 493 and
+		// 1.10 as 1.1, where YAML keeps the text.
+		"octal mode": {"inventory {\n  clients {\n    host = \"10.0.0.2\"\n    client_settings {\n      custom_host_volumes {\n        name = \"v\"\n        path = \"/v\"\n        mode = 0755\n      }\n    }\n  }\n}\n",
+			`inventory.clients[0].client_settings.custom_host_volumes[0].mode: quote the value`},
+		"version":    {"release {\n  version = 1.10\n}\n", `release.version: quote the value`},
+		"env number": {"scripts {\n  name = \"a\"\n  env {\n    A = 1\n  }\n}\n", `scripts[0].env.A: quote the value`},
+		// A value of the wrong kind names its key, not a line of the
+		// YAML the HCL is turned into.
+		"port as text": {"inventory {\n  masters {\n    host = \"10.0.0.1\"\n    connection {\n      ssh_port = \"abc\"\n    }\n  }\n}\n",
+			`inventory.masters[0].connection.ssh_port: expected a number`},
+		"bool as text":   {"tuning {\n  apply_sysctl = \"yes\"\n}\n", `tuning.apply_sysctl: expected true or false`},
+		"bool as number": {"tuning {\n  apply_sysctl = 1\n}\n", `tuning.apply_sysctl: expected true or false`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

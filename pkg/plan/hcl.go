@@ -144,8 +144,40 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 	case reflect.Interface:
 		return generic(v), nil
 	default:
-		return v, nil
+		return scalar(v, t, path)
 	}
+}
+
+// scalar checks a value of HCL against the kind of its field, so that a
+// wrong one is reported with its key, not with a line of the YAML the plan
+// is turned into: a number for a string field is refused (HCL reads 0755
+// as 493 and 1.10 as 1.1, where YAML keeps the text), a text for a number
+// or a boolean too.
+func scalar(v any, t reflect.Type, path string) (any, error) {
+	isNumber := false
+	switch v.(type) {
+	case int, int64, float64:
+		isNumber = true
+	}
+	_, isText := v.(string)
+	_, isBool := v.(bool)
+
+	switch t.Kind() {
+	case reflect.String:
+		if isNumber {
+			return nil, fmt.Errorf("%s: quote the value (%v): HCL reads an unquoted number as a number, which may not be the text written", where(path), v)
+		}
+	case reflect.Bool:
+		if !isBool {
+			return nil, fmt.Errorf("%s: expected true or false, not %#v", where(path), v)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		if isText || isBool {
+			return nil, fmt.Errorf("%s: expected a number, not %#v", where(path), v)
+		}
+	}
+	return v, nil
 }
 
 // single returns the one object of a block. A block decodes as a list of
