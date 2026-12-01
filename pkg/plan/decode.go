@@ -4,7 +4,10 @@
 package plan
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 
 	"github.com/hashicorp/hcl"
@@ -57,15 +60,26 @@ func DecodeInto(data []byte, format Format, target any) error {
 
 // decodeYAML decodes a YAML (or JSON) document into target, a pointer, and
 // refuses a key that the type of target does not have at any depth
-// (checkKnownKeys). An empty document leaves target as it is.
+// (checkKnownKeys). An empty document leaves target as it is. The data is
+// one document: a second one would be dropped without a word.
 func decodeYAML(data []byte, target any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+
 		return err
 	}
 
-	if doc.Kind == 0 {
-		return nil
+	var next yaml.Node
+	switch err := dec.Decode(&next); {
+	case err == nil:
+		return fmt.Errorf("line %d: a second YAML document: the file must be one YAML document", next.Line)
+	case !errors.Is(err, io.EOF):
+		return err
 	}
 
 	if err := checkKnownKeys(&doc, reflect.TypeOf(target)); err != nil {
