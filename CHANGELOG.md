@@ -30,13 +30,15 @@ norca-deployer is licensed under the Apache License 2.0; the archives carry `LIC
 - Rolling restarts of changed nodes only, with health checks: a server restarts only while every other server is
   healthy and sees a leader, new servers start before the running ones roll, and a restart that an interrupted or
   failed apply left undone (a marker on the node) is done by the next apply.
-- Node addition and decommission: a server leaves Raft gracefully before it is uninstalled (several in one apply);
+- Node addition and decommission: a server leaves Raft gracefully before it is uninstalled (several in one apply),
+  only while the other servers keep a majority;
   a node that cannot be reached or uninstalled fails the apply unless its entry says `unreachable: true`; a renamed
   node on the same host is refused with the way to rename it; replacing all servers in one apply is refused (add
   the new servers first, then decommission the old ones). Node pools, labels, host networks and reserved
   resources.
 - Security: an internal CA with mTLS certificates (never valid past the CA, a warning 180 days before the CA ends),
-  gossip encryption, ACL bootstrap, SPIFFE IDs, intermediate CAs and the name-constrained node CA of the node
+  gossip encryption, ACL bootstrap (a new cluster is bootstrapped with the stored management token, which is never
+  set aside), SPIFFE IDs, intermediate CAs and the name-constrained node CA of the node
   scaling operator; secrets in the plan as quoted `!enc:` values. A master key that is named but cannot be used stops
   the command; with a master key every secret the deployer stores is encrypted, the ones of earlier applies too.
 - Artifacts downloaded and verified on the deployer machine before any node is changed (the nodes need no internet),
