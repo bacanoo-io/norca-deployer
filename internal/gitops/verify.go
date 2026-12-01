@@ -81,7 +81,8 @@ func verifySignature(repo *git.Repository, commit *object.Commit, tagName string
 	}
 	e, err := verifyAny(commit, keys)
 	if err != nil {
-		return "", "", fmt.Errorf("commit %s is not signed by a trusted key: %w", commit.Hash, err)
+		// Not "key: <error>": the log would read it as a credential.
+		return "", "", fmt.Errorf("commit %s is not signed by any trusted key (%w)", commit.Hash, err)
 	}
 	return signerName(e), "commit", nil
 }

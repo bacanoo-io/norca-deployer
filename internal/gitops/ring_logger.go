@@ -6,14 +6,23 @@ package gitops
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
+// secretChars are the characters of a secret value: those of tokens,
+// base64 (+, /, =) and URL-safe base64.
+const secretChars = `[a-zA-Z0-9_\-\.!~+/=]+`
+
 var (
-	tokenRegex    = regexp.MustCompile(`(?i)(token|bearer|password|secret|key)[:= ]+([a-zA-Z0-9_\-\.!]+)`)
-	authHeadRegex = regexp.MustCompile(`(?i)Authorization:\s*Basic\s+[a-zA-Z0-9+/=]+`)
+	// tokenRegex is a credential written as name: value or name=value. A
+	// space alone does not make one: "ACL token not found" is a message.
+	tokenRegex = regexp.MustCompile(`(?i)(token|password|secret|key)\s*[:=]\s*` + secretChars)
+	// bearerRegex is the value of a bearer token, which follows a space.
+	bearerRegex   = regexp.MustCompile(`(?i)\b(bearer)\s+` + secretChars)
+	authHeadRegex = regexp.MustCompile(`(?i)Authorization:\s*(Basic|Bearer|token)\s+` + secretChars)
 	// urlUserRegex runs to the "@": a password may hold a "/".
 	urlUserRegex = regexp.MustCompile(`://[^@\s]+@`)
 )
@@ -101,8 +110,15 @@ func redact(s string) string {
 	if s == "" {
 		return ""
 	}
+	s = authHeadRegex.ReplaceAllString(s, "Authorization: ${1} [REDACTED]")
+	s = bearerRegex.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasSuffix(m, "[REDACTED]") {
+			return m
+		}
+		name, _, _ := strings.Cut(m, " ")
+		return name + " [REDACTED]"
+	})
 	s = tokenRegex.ReplaceAllString(s, "${1}: [REDACTED]")
-	s = authHeadRegex.ReplaceAllString(s, "Authorization: Basic [REDACTED]")
 	s = urlUserRegex.ReplaceAllString(s, "://[REDACTED]@")
 	return s
 }

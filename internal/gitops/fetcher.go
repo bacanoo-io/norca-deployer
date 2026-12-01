@@ -504,7 +504,7 @@ func sshAuth(auth *AuthCredentials, repoURL string) (client.SSHAuth, error) {
 	}
 	keys, err := gitssh.NewPublicKeys(user, []byte(auth.SSHPrivateKey), auth.Password)
 	if err != nil {
-		return nil, fmt.Errorf("SSH private key: %w", err)
+		return nil, fmt.Errorf("the SSH private key does not parse (%w)", err)
 	}
 	if auth.KnownHosts != "" {
 		callback, err := knownHostsCallback(auth.KnownHosts)

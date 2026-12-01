@@ -145,6 +145,10 @@ func TestVerify(t *testing.T) {
 				if !strings.Contains(err.Error(), "signature") {
 					t.Fatalf("got %v", err)
 				}
+				// What the log and the status keep of it reads as written.
+				if got := safeError(err); got != err.Error() {
+					t.Fatalf("redacted to %q", got)
+				}
 				return
 			}
 			if err != nil {
