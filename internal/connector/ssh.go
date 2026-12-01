@@ -376,13 +376,29 @@ func (s *SSHConnector) FileExists(path string) (bool, error) {
 	return false, err
 }
 
+// MkdirAll implements Connector: the directory is created and gets the mode,
+// also when it exists (as ensure_dir of the install script does), however
+// the node is reached; mode 0 only creates it.
 func (s *SSHConnector) MkdirAll(dirPath string, mode os.FileMode) error {
 	if s.become {
-		cmd := fmt.Sprintf("mkdir -p %s && chmod %04o %s", ShellQuote(dirPath), mode.Perm(), ShellQuote(dirPath))
+		cmd := "mkdir -p " + ShellQuote(dirPath)
+		if mode != 0 {
+			cmd += fmt.Sprintf(" && chmod %04o %s", mode.Perm(), ShellQuote(dirPath))
+		}
 		_, err := s.ExecuteCommand(cmd)
 		return err
 	}
-	return s.sftpClient.MkdirAll(s.sftpPath(dirPath))
+	p := s.sftpPath(dirPath)
+	if err := s.sftpClient.MkdirAll(p); err != nil {
+		return fmt.Errorf("failed to create remote directory (%s): %w", dirPath, err)
+	}
+	// Windows SFTP servers do not map POSIX modes.
+	if mode != 0 {
+		if err := s.sftpClient.Chmod(p, mode.Perm()); err != nil && !s.windows {
+			return fmt.Errorf("failed to set the mode of the remote directory (%s): %w", dirPath, err)
+		}
+	}
+	return nil
 }
 
 func (s *SSHConnector) sftpPath(p string) string {

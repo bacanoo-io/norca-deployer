@@ -42,3 +42,29 @@ func TestFileExistsWithBecome(t *testing.T) {
 		}
 	})
 }
+
+// With become a directory gets its mode on every apply; mode 0 only creates
+// it (a volume without mode whose directory the workload restricted).
+func TestMkdirAllWithBecome(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+	conn := srv.connect(t, true, nil)
+	dir := filepath.Join(t.TempDir(), "volume")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if m := modeOf(t, dir); m != 0o700 {
+		t.Fatalf("mode %o, want 700", m)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.MkdirAll(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if m := modeOf(t, dir); m != 0o750 {
+		t.Fatalf("mode 0 changed the mode to %o", m)
+	}
+}

@@ -623,7 +623,9 @@ func (r *Runner) prepareHostVolumes(t *target) error {
 		return nil
 	}
 	for _, hv := range cs.CustomHostVolumes {
-		mode := os.FileMode(0755)
+		// Without a mode the directory is created and keeps the mode it
+		// has: a workload may have restricted it.
+		mode := os.FileMode(0)
 		if hv.Mode != "" {
 			var m uint32
 			if _, err := fmt.Sscanf(hv.Mode, "%o", &m); err != nil {

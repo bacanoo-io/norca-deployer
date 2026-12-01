@@ -22,7 +22,9 @@ type Connector interface {
 	// FileExists checks whether a file exists on the target host.
 	FileExists(path string) (bool, error)
 
-	// MkdirAll creates a directory including any necessary parent directories.
+	// MkdirAll creates a directory including any necessary parent
+	// directories, and sets the mode of the directory whether it was created
+	// or not (not on Windows); mode 0 creates it and leaves the mode alone.
 	MkdirAll(dirPath string, mode os.FileMode) error
 
 	// Close releases any open connections and resources.

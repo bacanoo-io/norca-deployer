@@ -5,6 +5,7 @@ package connector
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -70,8 +71,17 @@ func newSFTPConnector(t *testing.T, windows, failSetstat bool) (*SSHConnector, *
 	h.FileCmd = cmdFunc(func(r *sftp.Request) error {
 		if r.Method == "Setstat" {
 			rec.add("chmod")
+			if r.AttrFlags().Permissions {
+				rec.add(fmt.Sprintf("chmod %s %o", r.Filepath, r.Attributes().FileMode().Perm()))
+			}
 			if failSetstat {
 				return errors.New("operation not permitted")
+			}
+			// The in-memory server keeps no modes, and its Setstat
+			// cannot open a directory: a change of the mode only is
+			// recorded.
+			if !r.AttrFlags().Size {
+				return nil
 			}
 		}
 		return cmd.Filecmd(r)
@@ -142,5 +152,33 @@ func TestNewSSHConnectorRequiresAHostKeyCheck(t *testing.T) {
 	_, err := NewSSHConnector(SSHOptions{Host: "127.0.0.1", Port: 1, User: "root", Password: "x"})
 	if err == nil || !strings.Contains(err.Error(), "host key") {
 		t.Fatalf("err = %v, want a refusal without a host key check", err)
+	}
+}
+
+// As root (no become) a directory gets its mode on every apply, as with
+// become and in the install script; mode 0 only creates it.
+func TestMkdirAllSetsTheModeOverSFTP(t *testing.T) {
+	conn, rec := newSFTPConnector(t, false, false)
+	if err := conn.MkdirAll("/etc/norca.d/tls", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rec.index("chmod /etc/norca.d/tls 700") < 0 {
+		t.Fatalf("the mode was not set: %v", rec.events)
+	}
+	if err := conn.MkdirAll("/srv/volume", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rec.events {
+		if strings.HasPrefix(e, "chmod /srv/volume") {
+			t.Fatalf("mode 0 changed the mode: %v", rec.events)
+		}
+	}
+}
+
+// A Windows SFTP server does not map modes: a failed chmod is no error.
+func TestMkdirAllToleratesAFailedModeOnWindows(t *testing.T) {
+	conn, _ := newSFTPConnector(t, true, true)
+	if err := conn.MkdirAll(`C:\norca\apps`, 0o755); err != nil {
+		t.Fatal(err)
 	}
 }

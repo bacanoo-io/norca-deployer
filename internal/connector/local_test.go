@@ -6,6 +6,8 @@ package connector
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -41,5 +43,51 @@ func TestLocalConnectorRunsACommand(t *testing.T) {
 	out, err := NewLocalConnector(context.Background()).ExecuteCommand("echo hello")
 	if err != nil {
 		t.Fatalf("%v (%s)", err, out)
+	}
+}
+
+// modeOf returns the permission bits of a path.
+func modeOf(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// A directory gets its mode whatever the umask, also when it exists; mode 0
+// only creates it.
+func TestLocalMkdirAllSetsTheMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	conn := NewLocalConnector(context.Background())
+	base := t.TempDir()
+
+	fresh := filepath.Join(base, "fresh", "dir")
+	if err := conn.MkdirAll(fresh, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if m := modeOf(t, fresh); m != 0o775 {
+		t.Fatalf("new directory %o, want 775 (the umask applied)", m)
+	}
+
+	existing := filepath.Join(base, "existing")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.MkdirAll(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if m := modeOf(t, existing); m != 0o700 {
+		t.Fatalf("existing directory %o, want 700", m)
+	}
+
+	if err := conn.MkdirAll(existing, 0); err != nil {
+		t.Fatal(err)
+	}
+	if m := modeOf(t, existing); m != 0o700 {
+		t.Fatalf("mode 0 changed the mode to %o", m)
 	}
 }

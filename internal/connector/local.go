@@ -89,8 +89,20 @@ func (l *LocalConnector) FileExists(path string) (bool, error) {
 	return false, err
 }
 
+// MkdirAll implements Connector: the directory is created and gets the mode
+// whatever the umask, also when it exists; mode 0 only creates it. Windows
+// has no POSIX modes.
 func (l *LocalConnector) MkdirAll(dirPath string, mode os.FileMode) error {
-	return os.MkdirAll(dirPath, mode)
+	if mode == 0 {
+		return os.MkdirAll(dirPath, 0o755)
+	}
+	if err := os.MkdirAll(dirPath, mode.Perm()); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return os.Chmod(dirPath, mode.Perm())
 }
 
 func (l *LocalConnector) Close() error {
