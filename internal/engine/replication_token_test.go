@@ -47,6 +47,10 @@ func newACLCLI() *aclCLI {
 			}
 			return fmt.Sprintf(`{"AccessorID": "a", "SecretID": %q}`, a.bootstrapped), nil, true
 		case strings.Contains(cmd, "'acl' 'token' 'self'"):
+			// As Norca's command: client flags only, so -json is refused.
+			if strings.Contains(cmd, "'-json'") {
+				return "flag provided but not defined: -json Usage: norca acl token self [options]", errors.New("exit 1"), true
+			}
 			env := string(a.conn.Files["/var/lib/norca-deployer/cli.env"])
 			if a.bootstrapped != "" && strings.Contains(env, "NORCA_TOKEN='"+a.bootstrapped+"'") {
 				return `{"Type": "management"}`, nil, true

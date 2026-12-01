@@ -1223,7 +1223,7 @@ func setAside(path string) (string, error) {
 func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 	var accepted bool
 	err := r.waitFor("an answer whether the cluster accepts the ACL token", func() (bool, string) {
-		out, err := first.cli(r, token).run([]string{"acl", "token", "self", "-json"}, nil)
+		out, err := first.cli(r, token).run([]string{"acl", "token", "self"}, nil)
 		switch {
 		case err == nil:
 			accepted = true
