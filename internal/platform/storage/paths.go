@@ -5,7 +5,6 @@ package storage
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -87,10 +86,10 @@ func ResolveNodePaths(node *config.NodeConfig, plan *config.DeploymentPlan) *Res
 
 	// Build native application subdirectories
 	if isWin {
-		rp.AppsBinDir = filepath.Join(rp.AppsDir, "bin")
-		rp.AppsWorkDir = filepath.Join(rp.AppsDir, "work")
-		rp.AppsConfigDir = filepath.Join(rp.AppsDir, "config")
-		rp.AppsDataDir = filepath.Join(rp.AppsDir, "data")
+		rp.AppsBinDir = windowsJoin(rp.AppsDir, "bin")
+		rp.AppsWorkDir = windowsJoin(rp.AppsDir, "work")
+		rp.AppsConfigDir = windowsJoin(rp.AppsDir, "config")
+		rp.AppsDataDir = windowsJoin(rp.AppsDir, "data")
 	} else {
 		rp.AppsBinDir = rp.AppsDir + "/bin"
 		rp.AppsWorkDir = rp.AppsDir + "/work"
@@ -99,6 +98,14 @@ func ResolveNodePaths(node *config.NodeConfig, plan *config.DeploymentPlan) *Res
 	}
 
 	return rp
+}
+
+// windowsJoin joins a path of a Windows node with a name. The separator is
+// the one of Windows whatever system the deployer runs on (filepath.Join
+// would use "/" on Linux and macOS): the paths go into norca.hcl, and the
+// same plan must give the same file from any operator system.
+func windowsJoin(dir, name string) string {
+	return strings.TrimRight(dir, `\/`) + `\` + name
 }
 
 // GenerateHostVolumeBlocks produces HCL host_volume blocks for norca.hcl.
