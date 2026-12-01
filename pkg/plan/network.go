@@ -83,6 +83,7 @@ func (p *DeploymentPlan) validateNetwork() error {
 	for key, list := range map[string][]string{
 		"cluster_cidrs":   fw.ClusterCIDRs,
 		"api_cidrs":       fw.APICIDRs,
+		"leafnode_cidrs":  fw.LeafNodeCIDRs,
 		"ephemeral_cidrs": fw.EphemeralCIDRs,
 	} {
 		for _, c := range list {
