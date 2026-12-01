@@ -290,12 +290,22 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Trigger reconciliation after the debounce window
+	// 3. Trigger reconciliation after the debounce window. An event that
+	// names no repository runs nothing: one secret may sign the events of
+	// several repositories (a group webhook).
 	matched := 0
+	if event.RepoURL == "" && isDeployEvent(event) {
+		d.logger.Log(LogEntry{
+			Provider: provider,
+			Trigger:  "webhook",
+			Phase:    "WARN",
+			Details:  fmt.Sprintf("A %s event that names no repository was ignored", event.Event),
+		})
+	}
 	for i := range signed {
 		b := &signed[i]
 		repo := b.EffectiveRepo()
-		if event.RepoURL != "" && repoPath(event.RepoURL) != repoPath(repo.URL) {
+		if event.RepoURL == "" || repoPath(event.RepoURL) != repoPath(repo.URL) {
 			continue
 		}
 		if bindingMatches(event, b) {

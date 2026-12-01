@@ -446,10 +446,11 @@ func (w *watcher) waitRun(commit string, k int) runEntry {
 	return found[k-1]
 }
 
-// push posts a signed Forgejo push of commit to the watcher.
-func (w *watcher) push(commit string) {
+// push posts a signed Forgejo push of commit of the repository to the
+// watcher.
+func (w *watcher) push(repo *treeRepo, commit string) {
 	w.t.Helper()
-	payload := []byte(`{"ref":"refs/heads/main","after":"` + commit + `"}`)
+	payload := []byte(`{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"` + repo.url() + `"}}`)
 	mac := hmac.New(sha256.New, []byte(twSecret))
 	mac.Write(payload)
 	req, _ := http.NewRequestWithContext(w.t.Context(), http.MethodPost, w.addr+"/v1/workbook/webhook", bytes.NewReader(payload))
@@ -580,7 +581,7 @@ watch {
 		if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("status without the token: %v %v", resp, err)
 		}
-		w.push(c1)
+		w.push(repo, c1)
 		if run := w.waitRuns(1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "planned") {
 			t.Fatalf("run %+v", run)
 		}
@@ -636,7 +637,7 @@ watch {
 	// D. A push of a new commit applies it.
 	c2 := repo.commit("level two", tree("two", nil))
 	t.Run("push", func(t *testing.T) {
-		w.push(c2)
+		w.push(repo, c2)
 		waitFor(t, 90*time.Second, "level two", func() bool { return n.level() == "two" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().Status.LastAppliedCommit == c2 })
 
@@ -658,7 +659,7 @@ watch {
 	// rest of its stack.
 	c3 := repo.commit("the watcher's job", tree("three", map[string]string{"namespaces/tw/jobs/watcher.norca.hcl": watcherJob}))
 	t.Run("own job", func(t *testing.T) {
-		w.push(c3)
+		w.push(repo, c3)
 		if run := w.waitRun(c3, 1); run.Phase != "SUCCESS" {
 			t.Fatalf("run %+v", run)
 		}
@@ -688,7 +689,7 @@ watch {
 		if st := w.status(); st.State != "paused" {
 			t.Fatalf("state %s", st.State)
 		}
-		w.push(c4)
+		w.push(repo, c4)
 		if run := w.waitRun(c4, 1); run.Phase != "SKIPPED" {
 			t.Fatalf("run %+v", run)
 		}
@@ -708,7 +709,7 @@ watch {
 	// clears it.
 	c5 := repo.commit("an invalid file", tree("five", map[string]string{"namespaces/tw/jobs/x.hcl": "job {}"}))
 	t.Run("invalid", func(t *testing.T) {
-		w.push(c5)
+		w.push(repo, c5)
 		if run := w.waitRun(c5, 1); run.Phase != "FAILED" || !strings.Contains(run.Error, "the extension names no kind") {
 			t.Fatalf("run %+v", run)
 		}
@@ -728,7 +729,7 @@ watch {
 		}
 
 		c6 := repo.commit("level six", tree("six", nil))
-		w.push(c6)
+		w.push(repo, c6)
 		waitFor(t, 90*time.Second, "level six", func() bool { return n.level() == "six" })
 		waitFor(t, 10*time.Second, "the status", func() bool {
 			st := w.status()
@@ -753,7 +754,7 @@ watch {
 	// a commit without it applies.
 	t.Run("freeze", func(t *testing.T) {
 		c7 := repo.commit("frozen", tree("seven", map[string]string{"freeze": "incident 42: failover\n"}))
-		w.push(c7)
+		w.push(repo, c7)
 		if run := w.waitRun(c7, 1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "planned") {
 			t.Fatalf("run %+v", run)
 		}
@@ -768,7 +769,7 @@ watch {
 			t.Fatalf("level %q while frozen", got)
 		}
 		c8 := repo.commit("thawed", tree("eight", nil))
-		w.push(c8)
+		w.push(repo, c8)
 		waitFor(t, 90*time.Second, "level eight", func() bool { return n.level() == "eight" })
 		waitFor(t, 10*time.Second, "the status", func() bool { return w.status().State == "idle" })
 	})
@@ -780,7 +781,7 @@ watch {
 		closed := time.Now().UTC().Add(48 * time.Hour).Weekday().String()[:3] + " 00:00-24:00 UTC"
 		w := startWatcher(t, bin, writeConfig("window.hcl", closed), listen, "--no-poll")
 		c9 := repo.commit("level nine", tree("nine", nil))
-		w.push(c9)
+		w.push(repo, c9)
 		if run := w.waitRun(c9, 1); run.Phase != "SUCCESS" || !strings.Contains(run.Details, "planned") {
 			t.Fatalf("run %+v", run)
 		}
@@ -811,7 +812,7 @@ watch {
 			return false
 		})
 		c10 := repo.commit("level ten", tree("ten", nil))
-		w.push(c10)
+		w.push(repo, c10)
 		waitFor(t, 90*time.Second, "level ten", func() bool { return n.level() == "ten" })
 	})
 }

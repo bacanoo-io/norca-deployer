@@ -98,3 +98,17 @@ func TestParseWebhookPayload(t *testing.T) {
 		t.Error("event should not match main branch")
 	}
 }
+
+// A GitLab release hook names its project under "project", not
+// "repository": the repository check of the daemon needs it (review G5.2).
+func TestParseWebhookPayload_RepositoryOfAGitLabRelease(t *testing.T) {
+	payload := []byte(`{"object_kind":"release","action":"create","tag":"v1.2.0",` +
+		`"project":{"git_http_url":"https://gitlab.example/g/p.git","web_url":"https://gitlab.example/g/p"}}`)
+	event, err := ParseWebhookPayload("gitlab", "release", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.RepoURL != "https://gitlab.example/g/p.git" || event.Tag != "v1.2.0" {
+		t.Fatalf("got repository %q, tag %q", event.RepoURL, event.Tag)
+	}
+}

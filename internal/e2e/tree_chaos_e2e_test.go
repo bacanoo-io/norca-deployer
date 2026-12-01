@@ -318,7 +318,7 @@ watch {
 	// The base: the first commit applied on a quiet cluster.
 	c1 := repo.commit("level one", chaosTree("one"))
 	w = start()
-	w.push(c1)
+	w.push(repo, c1)
 	settled(t, w, h, c1, "one", 4*time.Minute)
 	revs := h.revisions()
 	t.Logf("level one applied, the release has %d revisions, the leader is %s", revs, h.leader())
@@ -337,7 +337,7 @@ watch {
 			}
 		}()
 		c := repo.commit("level two", chaosTree("two"))
-		w.push(c)
+		w.push(repo, c)
 		waitFor(t, 2*time.Minute, "a failed run of the commit while the API is down", func() bool {
 			for _, r := range w.runs() {
 				if r.CommitSHA == c && r.Phase == "FAILED" {
@@ -367,7 +367,7 @@ watch {
 	t.Run("leader-change", func(t *testing.T) {
 		dump(t)
 		c := repo.commit("level three", chaosTree("three"))
-		w.push(c)
+		w.push(repo, c)
 		applying(t, w, c)
 		time.Sleep(3 * time.Second) // the operation is on the servers
 		old := h.leader()
@@ -390,7 +390,7 @@ watch {
 	t.Run("watcher-killed", func(t *testing.T) {
 		dump(t)
 		c := repo.commit("level four", chaosTree("four"))
-		w.push(c)
+		w.push(repo, c)
 		applying(t, w, c)
 		time.Sleep(3 * time.Second)
 		_ = w.cmd.Process.Kill()
@@ -410,12 +410,12 @@ watch {
 	t.Run("flapping", func(t *testing.T) {
 		dump(t)
 		c5 := repo.commit("level five", chaosTree("five"))
-		w.push(c5)
+		w.push(repo, c5)
 		applying(t, w, c5)
 		c6 := repo.commit("level six", chaosTree("six"))
-		w.push(c6)
+		w.push(repo, c6)
 		c7 := repo.commit("level five again", chaosTree("five"))
-		w.push(c7)
+		w.push(repo, c7)
 		settled(t, w, h, c7, "five", 8*time.Minute)
 		t.Logf("five %.12s, six %.12s, five again %.12s", c5, c6, c7)
 		got := h.revisions()
@@ -431,7 +431,7 @@ watch {
 		bad := chaosTree("seven")
 		bad["namespaces/chaos/variables/config.var.hcl"] = "variable \"config\" {\n  path = \n"
 		c8 := repo.commit("a broken file", bad)
-		w.push(c8)
+		w.push(repo, c8)
 		waitFor(t, 2*time.Minute, "the broken commit refused", func() bool {
 			return w.status().Status.LastFailedCommit == c8
 		})
@@ -439,7 +439,7 @@ watch {
 			t.Fatalf("a broken commit changed the cluster: %q", got)
 		}
 		c9 := repo.commit("level eight", chaosTree("eight"))
-		w.push(c9)
+		w.push(repo, c9)
 		settled(t, w, h, c9, "eight", 5*time.Minute)
 	})
 }

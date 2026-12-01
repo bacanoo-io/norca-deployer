@@ -475,7 +475,7 @@ func TestDaemon_APinnedBindingIgnoresBranchPushes(t *testing.T) {
 		"the tag the ref names is moved": {"refs/tags/v1.4.0", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			payload := `{"ref":"` + tc.ref + `","after":"` + sha + `"}`
+			payload := `{"ref":"` + tc.ref + `","after":"` + sha + `","repository":{"clone_url":"https://git.example/o/r.git"}}`
 			if got := f.matched(t, "push", "secret", payload); got != tc.want {
 				t.Fatalf("matched %d bindings, want %d", got, tc.want)
 			}
@@ -495,8 +495,9 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("timed out")
 }
 
+// push is the payload of a push to main of the repository o/r.
 func push(sha string) string {
-	return `{"ref":"refs/heads/main","after":"` + sha + `"}`
+	return `{"ref":"refs/heads/main","after":"` + sha + `","repository":{"clone_url":"https://git.example/o/r.git"}}`
 }
 
 func TestDaemon_DebounceRunsTheLatestPushOnce(t *testing.T) {
@@ -626,6 +627,25 @@ func TestDaemon_ForgedAndForeignRequests(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if n := atomic.LoadInt32(f.fetches); n != 0 {
 		t.Fatalf("%d fetches", n)
+	}
+}
+
+// An event that names no repository runs no binding: with one secret for
+// several bindings (a group webhook) it would run each against its own
+// repository (review G5.2).
+func TestDaemon_AnEventWithoutARepositoryRunsNothing(t *testing.T) {
+	logger := NewRingLogger(10)
+	f := newDaemonFixture(t, DaemonConfig{Logger: logger},
+		config.GitOpsBinding{Name: "one", Namespace: "one", Policy: planOnly(), Forgejo: &config.RepoConfig{URL: "/o/r.git", Branch: "main"},
+			Webhook: &config.WebhookConfig{SecretKey: "group"}},
+		config.GitOpsBinding{Name: "two", Namespace: "two", Policy: planOnly(), Forgejo: &config.RepoConfig{URL: "/o/other.git", Branch: "main"},
+			Webhook: &config.WebhookConfig{SecretKey: "group"}})
+	if got := f.matched(t, "push", "group", `{"ref":"refs/heads/main","after":"`+sha+`"}`); got != 0 {
+		t.Fatalf("matched %d bindings", got)
+	}
+	all := logger.All()
+	if len(all) != 1 || !strings.Contains(all[0].Details, "names no repository") {
+		t.Fatalf("log %+v", all)
 	}
 }
 

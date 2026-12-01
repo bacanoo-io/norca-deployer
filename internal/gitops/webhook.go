@@ -119,6 +119,12 @@ func ParseWebhookPayload(provider, eventType string, payload []byte) (*WebhookEv
 			HTMLURL  string `json:"html_url"`
 			GitHTTP  string `json:"git_http_url"`
 		} `json:"repository"`
+		// Project is where a GitLab hook names its project; a release
+		// hook has no repository.
+		Project struct {
+			GitHTTP string `json:"git_http_url"`
+			WebURL  string `json:"web_url"`
+		} `json:"project"`
 		Commits []struct {
 			ID      string `json:"id"`
 			Message string `json:"message"`
@@ -183,13 +189,12 @@ func ParseWebhookPayload(provider, eventType string, payload []byte) (*WebhookEv
 		}
 	}
 
-	// Repo URL
-	if raw.Repository.CloneURL != "" {
-		event.RepoURL = raw.Repository.CloneURL
-	} else if raw.Repository.GitHTTP != "" {
-		event.RepoURL = raw.Repository.GitHTTP
-	} else {
-		event.RepoURL = raw.Repository.HTMLURL
+	// The repository: the first URL the payload has.
+	for _, u := range []string{raw.Repository.CloneURL, raw.Repository.GitHTTP, raw.Repository.HTMLURL, raw.Project.GitHTTP, raw.Project.WebURL} {
+		if u != "" {
+			event.RepoURL = u
+			break
+		}
 	}
 
 	return event, nil
@@ -234,6 +239,12 @@ func MatchEvent(event *WebhookEvent, filterEvents, filterBranches, filterTags []
 		targetBranch = "main"
 	}
 	return event.Branch == targetBranch
+}
+
+// isDeployEvent tells whether an event is of a kind that can deploy: a push
+// or a published release, not a ping.
+func isDeployEvent(event *WebhookEvent) bool {
+	return event.Event == "push" || event.Event == "release"
 }
 
 // bindingMatches tells whether an event runs a binding: MatchEvent with the
