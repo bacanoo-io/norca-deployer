@@ -7,7 +7,7 @@
 
 > **Revision 2026-11-28: the tree on Rigger.** The pack manager is gone (Rigger step 4.10) and Rigger releases now hold every kind this tree writes. Decided on 2026-11-28:
 >
-> - **Names.** The tree manifest is `tree.hcl`, the command group `norca-deployer tree …`, and the examples name the root `cluster-config/`. The word *platform* stays for the running Norca platform, the platform team and the `platform` namespace. It was dropped as a name because the deployer already uses it for host platforms (`internal/platform`, supported platforms).
+> - **Names.** The tree manifest is `workbook.hcl`, the command group `norca-deployer workbook …`, and the examples name the root `cluster-config/`. The word *platform* stays for the running Norca platform, the platform team and the `platform` namespace. It was dropped as a name because the deployer already uses it for host platforms (`internal/platform`, supported platforms).
 > - **The layout of §4 stays** (`global/`, `namespaces/<ns>/`, `kv/`; `regions/<r>/` went with the multi-region design in the third round, and `shared/` was merged into `global/`). It gains a top-level `modules/` (local Rigger modules shared by the tree) and a top-level `stacks/` (Rigger stacks). Plain job files keep working under `namespaces/<ns>/jobs/`.
 > - **The tree is applied as Rigger stacks** (gitops-rigger-design.md section 7). The deployer builds one generated stack from `global/`, one per namespace from the files under `namespaces/<ns>/`, and sends each written stack of `stacks/` as it is (§4.1). The release engine of the servers does the ordering, ownership, prune, drift and history.
 > - **First round (2026-11-28):** §1, §2 (rows 22 and 23), §3, §4, §5.1, §6.2, §7.5 and the names everywhere.
@@ -135,7 +135,7 @@ The existing post-cluster sections `security.acl.policies` and `secrets.bootstra
 
 ## 4. Directory Layout
 
-One repository (or one directory) = one tree = one platform. The examples name its root `cluster-config/`. The root has a small `tree.hcl` and these trees:
+One repository (or one directory) = one tree = one platform. The examples name its root `cluster-config/`. The root has a small `workbook.hcl` and these trees:
 
 - `modules/`: local Rigger modules the stacks of the tree share.
 - `stacks/`: Rigger stacks written by hand.
@@ -147,7 +147,7 @@ Kinds marked *(no Rigger kind yet)* are refused by `validate` until Rigger has t
 
 ```text
 cluster-config/
-├── tree.hcl                       # tree manifest: format version, requires, namespace of the generated global stack, stack order (§5.1)
+├── workbook.hcl                       # tree manifest: format version, requires, namespace of the generated global stack, stack order (§5.1)
 ├── README.md
 ├── .gitattributes                 # written by `tree init` (§4, file-system hazards)
 │
@@ -220,7 +220,7 @@ An application team owns a namespace: its jobs, its secrets, its intentions and 
 | Files | Primary | Secondary |
 |---|---|---|
 | Native Norca objects (jobs, policies, namespaces, quotas, ...) | `<name>.<kind>.hcl`, jobs `<name>.norca.hcl` (naming rules below) | none: they are module files |
-| Deployer manifests (`tree.hcl`, secrets of `namespaces/<ns>/secrets/`) | **`.hcl`** | `.yaml`/`.yml` with the **same keys** |
+| Deployer manifests (`workbook.hcl`, secrets of `namespaces/<ns>/secrets/`) | **`.hcl`** | `.yaml`/`.yml` with the **same keys** |
 | Rigger files (modules, stacks, values, locks) | the file names of rigger-design.md 4.5 | none: Rigger reads HCL only |
 | Values of a stack | `values/*.vars.hcl` | none |
 
@@ -228,7 +228,7 @@ Rules:
 
 - **HCL is the reference format.** All examples, `tree init` output, `tree import` output and the documentation use HCL. A YAML file is accepted wherever a manifest is, and is never required.
 - **One decode path, like the deployer plan.** `pkg/plan/hcl.go` already loads HCL plans by shaping them into the YAML decoder, so both formats share keys, defaults and validation. The platform manifests reuse that mechanism; nothing can exist in one format only. Nested objects are blocks, lists of objects are repeated blocks, and a **block label is the `name`** (`region "eu-1" { ... }` is a YAML list entry with `name: eu-1`).
-- **Never both for the same object.** `tree.hcl` and `tree.yaml` side by side is a validation error (ambiguous), not a merge. Mixing formats between *different* files is fine.
+- **Never both for the same object.** `workbook.hcl` and `workbook.yaml` side by side is a validation error (ambiguous), not a merge. Mixing formats between *different* files is fine.
 - **Order is explicit.** The decoder returns labelled blocks sorted by label, so anything where order matters is a list attribute (`layers`, `stack_order`), never the order of blocks in the file.
 - **Conversion.** `tree convert --to hcl|yaml [-d DIR]` rewrites the manifests (never the native Norca files), so a team can move either way; comments are lost when converting from YAML. `tree fmt` formats HCL.
 
@@ -259,7 +259,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 | Part of the tree | Becomes | Namespace of the stack | Releases |
 | --- | --- | --- | --- |
-| `global/` | the generated stack `tree-global` | `tree.namespace` of `tree.hcl` (default `default`, which always exists) | one release `tree-global`, from one implicit module of the files |
+| `global/` | the generated stack `tree-global` | `tree.namespace` of `workbook.hcl` (default `default`, which always exists) | one release `tree-global`, from one implicit module of the files |
 | `namespaces/<ns>/` | the generated stack `tree-ns-<ns>` | `<ns>` | one release `tree-<ns>`, from one implicit module of the files |
 | `stacks/<name>/` | that stack, as written | its `rigger` block | its module blocks |
 | `modules/<name>/` | nothing of its own: copied into each stack that uses it | – | – |
@@ -281,7 +281,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 **Values of a written stack.** `values/default.vars.hcl` of the stack, then the values of the run: the `values` of the `region` block in the startup configuration, or of the binding (§5.2, doc/gitops.md `values`); a later source wins per variable. The deployer sends the merged values as the values file of the request (`RiggerStackRequest.Values`).
 
-**Order.** `tree-global` first. Then the stacks named in `stack_order` of `tree.hcl` (§5.1), in that order: written stacks and generated namespace stacks alike. Then the other `tree-ns-*` stacks in name order, then the other written stacks in name order. One stack at a time; the first stack that fails stops the run, and the plan of the rest is reported, not applied. Inside a stack the servers order the releases by their references and kinds (rigger-design.md 6.5, the fixed kind order of section 5).
+**Order.** `tree-global` first. Then the stacks named in `stack_order` of `workbook.hcl` (§5.1), in that order: written stacks and generated namespace stacks alike. Then the other `tree-ns-*` stacks in name order, then the other written stacks in name order. One stack at a time; the first stack that fails stops the run, and the plan of the rest is reported, not applied. Inside a stack the servers order the releases by their references and kinds (rigger-design.md 6.5, the fixed kind order of section 5).
 
 **Tokens.** The servers check release write in the namespace of the request and write each release with the caller's token in the release's own namespace (`norca/rigger_operation.go` `authorizeRiggerStack`, `norca/rigger_host.go`). A token therefore needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every namespace a stack writes to. A written stack that also uses registry modules needs `read` on `rigger.norca.io/Registry`. The scoped tokens of §5.3 map to stacks: the token of `tree-ns-<ns>` is the one scoped to `<ns>`.
 
@@ -293,7 +293,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 Two files with two jobs. Keeping them apart lets the tree live in Git without credentials, and stops a commit from widening what the program may do. *(Decision on review item G1: the machine and credential settings are given when the program starts.)*
 
-| | **Tree manifest** `tree.hcl` | **Startup configuration** |
+| | **Tree manifest** `workbook.hcl` | **Startup configuration** |
 |---|---|---|
 | Lives | in the tree, in Git | outside Git: on the machine, or in the job, that runs the program |
 | Says | what the files mean | how this process runs and what it may do |
@@ -302,9 +302,9 @@ Two files with two jobs. Keeping them apart lets the tree live in Git without cr
 | Changed by | a commit | the operator |
 | Can a commit change it? | yes | **no** |
 
-### 5.1 Tree manifest: `tree.hcl`
+### 5.1 Tree manifest: `workbook.hcl`
 
-Portable and free of credentials. (`tree.yaml` is accepted as the equivalent secondary form.)
+Portable and free of credentials. (`workbook.yaml` is accepted as the equivalent secondary form.)
 
 ```hcl
 tree {
@@ -326,7 +326,7 @@ The YAML form has the same keys. Environments are layers of trees (6.3); `layers
 - `tree.environment` is optional and only informs (decided 2026-11-28): it names the environment in the plan heading, the JSON output and the binding status, so a reader sees which environment a plan is for. It changes nothing that is applied. With `environment = "prod"` (or `production`), `validate` warns for every namespace the tree writes whose meta `environment` is not `production` or `prod`, because the releases there are not atomic by default (§7.8).
 - `tree.namespace` must be a namespace that exists before the first apply, or one of the namespaces `tree-global` itself creates: the deployer then applies the namespace in `default` first. Which of the two is simpler is decided at implementation.
 - `stack_order` names written stacks (directories of `stacks/`) and generated namespace stacks (`tree-ns-<ns>` of a directory `namespaces/<ns>/`). Any other name, and `tree-global`, is a `validate` error.
-- Registries and `trust` are not in `tree.hcl`: a written stack names them in its own `rigger` block, and the generated stacks use no registry.
+- Registries and `trust` are not in `workbook.hcl`: a written stack names them in its own `rigger` block, and the generated stacks use no registry.
 - The `graph` and `defaults` blocks of the earlier draft are gone. Ordering is §4.1, and whether a stack waits for healthy deployments is the `atomic`/`timeout` of its modules (rigger-design.md 6.4).
 
 **Format version** *(review item G9)*. `tree.version` names the format of the tree (`norca.io/tree/v1alpha1`), independent of the `requires` block (which is about Norca versions) and of the tool version.
@@ -339,10 +339,10 @@ The YAML form has the same keys. Environments are layers of trees (6.3); `layers
 
 ### 5.2 Startup configuration
 
-A file read when the program starts (`norca-tree.hcl`), or the same settings as flags and environment variables for simple cases (`--server`, `NORCA_ADDR`, `NORCA_TOKEN` as in the existing `clusterFlags`). It is **not part of the tree** and not committed.
+A file read when the program starts (`norca-workbook.hcl`), or the same settings as flags and environment variables for simple cases (`--server`, `NORCA_ADDR`, `NORCA_TOKEN` as in the existing `clusterFlags`). It is **not part of the tree** and not committed.
 
 ```hcl
-# norca-tree.hcl - read when the program starts; never committed
+# norca-workbook.hcl - read when the program starts; never committed
 
 # One `region` block per region, each with its own endpoint (6.1). A run goes to one of them (--region).
 region "eu-1" {
@@ -415,9 +415,9 @@ limits {                                     # what this process may do; a commi
 
 Rules:
 
-- **A commit can never widen the process.** The kinds it may write, whether it may prune, which tokens and proxies it uses: all of that is decided by the operator at start. The tree manifest has no key that raises any of it, and `validate` rejects a tree that tries (a `limits` or `region` block in `tree.hcl`).
+- **A commit can never widen the process.** The kinds it may write, whether it may prune, which tokens and proxies it uses: all of that is decided by the operator at start. The tree manifest has no key that raises any of it, and `validate` rejects a tree that tries (a `limits` or `region` block in `workbook.hcl`).
 - **Precedence:** flags, then environment, then the startup file, then built-in defaults. The tree manifest never overrides a startup setting.
-- **Location:** `--config FILE`, else `NORCA_DEPLOYER_PLATFORM_CONFIG`, else `./norca-tree.hcl`. `tree init` adds the file name to `.gitignore` and writes a commented template.
+- **Location:** `--config FILE`, else `NORCA_DEPLOYER_WORKBOOK_CONFIG`, else `./norca-workbook.hcl`. `tree init` adds the file name to `.gitignore` and writes a commented template.
 - **Safety checks at start:** a startup file inside the tree it applies is a `validate` warning; a file readable by group or others triggers a warning (it can hold `!enc:` tokens and proxy passwords).
 - **Reload:** `SIGHUP` re-reads `watch`, `limits`, tokens and proxy profiles. Listen address and placement type need a restart.
 - **As a Norca job** (11a): the file is delivered from the built-in secret store as a file (the `secret` block), never put in the job file.
@@ -528,7 +528,7 @@ Rules:
 - **`plan` scope.** Plans, `status` and the drift watch use the token with `for = ["plan"]` if present: a stack plan needs release `read` and read on what it compares (13a, G25). A resource it may not write shows `Permission denied` in the plan. Writes never use the read token.
 - **Preflight check** (stage A of 7.8, before any write): `acl token self` is read for every declared token and checked against the rows of the table for the kinds in each stack's plan and the namespaces it writes to. A missing capability is reported as `token "apps" cannot write job in namespace app-x (stack tree-ns-app-x)`, and the run stops with zero writes.
 - **Narrower, never wider.** `limits.kinds` is still the outer boundary: a stack whose plan writes a kind outside it is blocked, whatever its token could do.
-- **In the tree.** The tree carries no token: a `scoped_token` or `token` in `tree.hcl` is rejected (§5.2 rules). Which team's directory is written with which token is the operator's decision, which is also how the namespace-scoped tokens of G15 are realised.
+- **In the tree.** The tree carries no token: a `scoped_token` or `token` in `workbook.hcl` is rejected (§5.2 rules). Which team's directory is written with which token is the operator's decision, which is also how the namespace-scoped tokens of G15 are realised.
 - **Watcher.** A stack with no usable token is planned and reported only. `SIGHUP` reloads tokens.
 - **Logs** record the token **name** (`foundation`), never the secret or its accessor.
 - **The safe first rollout** is a management token for `tree-global` and scoped tokens for the namespace stacks.
@@ -556,7 +556,7 @@ Two supported patterns:
 2. **One repo, one directory per environment**, with shared pieces pulled in by layers:
 
 ```hcl
-# envs/prod/tree.hcl
+# envs/prod/workbook.hcl
 layers = [
   "../../common",         # lowest priority
   ".",                    # this directory wins
@@ -689,7 +689,7 @@ Every `plan`/`apply` starts with a **preflight version check**, per region, befo
 
 1. **Reachability and identity**: the region is reachable the way `placement` says (§11b; the probes are cached in `placement.json`), and the region name returned by the cluster equals the one in the startup configuration.
 2. **Consistency**: all servers of a region on the same `major.minor` (patch may differ). Mixed versions mean an upgrade is running → `apply` is **refused** unless `--allow-mixed-versions`; `plan` only warns. This is the same reason `apply` of the node installer rolls servers one at a time.
-3. **Tree requirement**: `tree.hcl` may declare the Norca versions the files were written for:
+3. **Tree requirement**: `workbook.hcl` may declare the Norca versions the files were written for:
 
    ```hcl
    requires {
@@ -802,7 +802,7 @@ The one file the tool still writes is a **cache**: the probe results of the plac
 
 | Need | Earlier draft | Now |
 | --- | --- | --- |
-| Order between groups of objects | units and tiers | the stack order of §4.1, with `stack_order` in `tree.hcl` (§5.1). `stack_order` may name written stacks and the generated namespace stacks `tree-ns-<ns>`; `tree-global` is always first |
+| Order between groups of objects | units and tiers | the stack order of §4.1, with `stack_order` in `workbook.hcl` (§5.1). `stack_order` may name written stacks and the generated namespace stacks `tree-ns-<ns>`; `tree-global` is always first |
 | "B after A is healthy" | `depends_on` with a gate | inside a stack, `module.<a>.<output>` or `depends_on = [module.a]`: Rigger waits until release `a` is ready (its deployments healthy) before it applies `b` (rigger-design.md 6.5) |
 | A dependency on something the tree does not install | `references.hcl` (pack releases, jobs, services, secrets, Variables of others) | for a module installed by another stack: `requires { module "<name>" { version = "..." } }` in the module's `metadata.hcl`, checked at plan. For a namespace, quota, node pool or secret: the cross-reference check of `validate` (§7.5) |
 | Gates `ready` (service readiness) and `tested` (last release test) | four gates | Rigger's gate is "ready". `ready` by service checks and `tested` are ideas for Rigger, not for the deployer |
@@ -1096,7 +1096,7 @@ norca-deployer tree sync | pause | resume [--addr URL]                          
 norca-deployer tree approve  <fingerprint> [--addr URL]      # let a watcher apply its pending plan (§7.13)
 norca-deployer tree status   [--versions] [--plan]           # stacks, releases, last operations, orphan releases; versions table
 norca-deployer tree convert  --to hcl|yaml [-d DIR]          # manifests only; `tree fmt` formats HCL
-norca-deployer tree init     [-d DIR]                        # skeleton tree + tree.hcl + commented norca-tree.hcl template + .gitignore
+norca-deployer tree init     [-d DIR]                        # skeleton tree + workbook.hcl + commented norca-workbook.hcl template + .gitignore
 ```
 
 Common flags: `--config FILE` (startup configuration, §5.2), `-d/--dir` (tree, default `./cluster-config`), `--placement auto|local|proxy|node` (default `auto`) and `--proxy NAME` (§11b). `--kind` takes kind identifiers or groups, comma separated (§8.1); an unknown one is an error.
@@ -1136,7 +1136,7 @@ Gone with the tree's own engine: `--purge` (a release purges a job it deletes), 
 
 ## 11. GitOps Integration
 
-*(Revised 2026-11-28.)* A tree in Git is applied by the GitOps controller of [gitops-rigger-design.md](gitops-rigger-design.md) section 5, through a **tree binding**: a stack binding whose `subpath` points at the root of a tree (`tree.hcl`) instead of one stack directory. One run applies every stack of the tree in the order of §4.1. The controller's loop, polling, retries, circuit breaker, drift reaction, notifications and status are the ones of gitops-rigger-design.md section 5; this section adds only what is particular to a tree.
+*(Revised 2026-11-28.)* A tree in Git is applied by the GitOps controller of [gitops-rigger-design.md](gitops-rigger-design.md) section 5, through a **tree binding**: a stack binding whose `subpath` points at the root of a tree (`workbook.hcl`) instead of one stack directory. One run applies every stack of the tree in the order of §4.1. The controller's loop, polling, retries, circuit breaker, drift reaction, notifications and status are the ones of gitops-rigger-design.md section 5; this section adds only what is particular to a tree.
 
 ```hcl
 rigger {
@@ -1314,7 +1314,7 @@ job "norca-platform" {
       driver = "docker"            # or exec2 with the single static binary
       config {
         image = "registry.example.com/norca-deployer:0.9"
-        args  = ["tree", "watch", "--config", "/secrets/norca-tree.hcl", "--listen", ":9096"]
+        args  = ["tree", "watch", "--config", "/secrets/norca-workbook.hcl", "--listen", ":9096"]
       }
       identity {
         env = true                 # workload identity: no static management token
@@ -1403,7 +1403,7 @@ The tool talks to the Norca HTTP API (and the KV endpoint, the Git provider, and
 A default placement for the process and an optional override per region. **Proxy profiles** are named and referenced, so the settings are written once and remembered by name:
 
 ```hcl
-# norca-tree.hcl (startup configuration)
+# norca-workbook.hcl (startup configuration)
 placement {
   type  = "proxy"                       # local | proxy | node   (default: auto, see below)
   proxy = "bastion"                     # a proxy profile below; omit for a direct connection
@@ -1504,7 +1504,7 @@ The watcher's API (`/v1/tree/...`, §11a) answers only on loopback without a tok
 |---|---|---|
 | 0. **Cluster** | `norca-deployer apply` installs the nodes (existing flow, §3) and does the ACL bootstrap; the management token is kept outside Git | `norca status` shows a healthy cluster, all servers on the same version (7.7) |
 | 1. **Tokens** | Create the policies for the tool (the per-kind table of §5.3): a read-only token for `status` and the drift watch, a token per namespace stack if wanted, a management token for `tree-global`. Put them in the startup configuration as `scoped_token` entries | `tree connect test` passes through the intended placement and proxy (11b); the preflight of stage A reports every token's capabilities |
-| 2. **Tree** | `tree init` writes the skeleton, `tree.hcl` with its `version`, `.gitattributes` and `.gitignore`. For an existing platform: `tree import` writes what is live, then `import --adopt` lets the releases take the objects over **without changing them** | `tree validate` is clean offline; `tree plan` against the adopted cluster shows **no changes** (or only the differences the team accepts) |
+| 2. **Tree** | `tree init` writes the skeleton, `workbook.hcl` with its `version`, `.gitattributes` and `.gitignore`. For an existing platform: `tree import` writes what is live, then `import --adopt` lets the releases take the objects over **without changing them** | `tree validate` is clean offline; `tree plan` against the adopted cluster shows **no changes** (or only the differences the team accepts) |
 | 3. **CI** | Add `tree validate` and `plan --detailed-exitcode --format json` to pull requests (§11); add the `CODEOWNERS` rule of §11 | A test PR with a deliberate error fails; a PR with a change shows the plan |
 | 4. **Watcher, read only** | `tree watch --mode plan-only` as an OS service or a Norca job (11a), `limits.kinds` restricted to the safe kinds | The watcher reports the plan of each commit and the drift, writes nothing; metrics show the read budget (7.15) |
 | 5. **First apply, foundation** | A manual `tree apply --stack tree-global` with `--prune` **off** | The operation shows what was created; a second `apply` plans `unchanged` |
@@ -1527,7 +1527,7 @@ Phases (each shippable on its own):
 | Phase | Step | Content | Done when |
 |---|---|---|---|
 | **T0 – Foundations** | – | `internal/values`, the stack client made reusable outside a binding (files in, plan, apply, follow), the experimental gate, the doc-example test | the pieces are tested; nothing user-visible changed |
-| **T1 – Tree to stacks** | G8a | `tree.hcl` and the startup configuration, the tree loader with the naming and file-system rules, generated stacks (implicit module, secrets), written stacks (shared modules, values), `tree init|validate|plan|apply|status` for the supported kinds, guards, atomic by `on_failure`, scoped tokens per stack | a tree with `global/`, two namespaces and one written stack plans, applies, applies again with no change, and an invalid file changes nothing |
+| **T1 – Tree to stacks** | G8a | `workbook.hcl` and the startup configuration, the tree loader with the naming and file-system rules, generated stacks (implicit module, secrets), written stacks (shared modules, values), `tree init|validate|plan|apply|status` for the supported kinds, guards, atomic by `on_failure`, scoped tokens per stack | a tree with `global/`, two namespaces and one written stack plans, applies, applies again with no change, and an invalid file changes nothing |
 | **T2 – Safe operations** | G8a | prune rules (§7.4), uninstall of removed generated stacks, orphan report, `max_changes`, rename hint, `--rollback-scope run`, `tree rollback`, version preflight (§7.7), saved plans and JSON (§7.13), `validate --changed-since`, `tree graph` | deletions only with their flags; a stale saved plan is refused |
 | **T3 – Tree binding and adoption** | G8a | the `tree {}` binding (§11) with `auto_apply` and `heal` per stack, `tree import` and `--adopt`, conflict checks with the plan's sections, the runbook (§11c) | a push applies the stacks the policy allows; an existing platform is adopted with no change |
 | **T4 – Connection layer** | – | placements `local`/`proxy`/`node`, proxy hops (HTTP CONNECT, SOCKS5, SSH), probes, `tree connect test` | the same tree plans identically directly and through each proxy type |
@@ -1537,7 +1537,7 @@ Phases (each shippable on its own):
 
 T1 depends only on G1, which is built (the stack bindings, `internal/gitops/stack.go`). T3 needs G2 (polling, binding status) for the controller behaviour and G5 for `heal`. T5 waits for each Rigger kind. T6 builds on G2 and G6.
 
-Testing: every ` ```hcl ` example of this document is parsed by a Go test, and so is `examples/cluster-config/`; the built stacks of the examples are checked with `rigger stack validate` in CI; an end-to-end test applies a tree to `norca agent -dev` and to a region of the lab.
+Testing: the example `examples/workbook/cluster-config/` with its startup configuration `examples/workbook/norca-workbook.hcl` is built offline by `TestExampleTree` (internal/tree/example_test.go), kept formatted by `TestExamplesAreFormatted` (internal/tree/tools_test.go) and planned against a server by the e2e test `TestExamplePlan` (internal/e2e/tree_example_e2e_test.go); the ` ```hcl ` examples of this document are not parsed by a test, and the CI does not run `rigger stack validate` on the built stacks; an end-to-end test applies a tree to `norca agent -dev` and to a region of the lab.
 
 ---
 
@@ -1737,8 +1737,8 @@ Found by reading the whole document again after the scope decision. The stale mu
 | What does it manage? | API objects of a running Norca platform, written as Rigger releases. Today: quotas, namespaces, ACL policies, admission policies, object kinds, Variables, external services, custom objects, jobs and secrets. As Rigger registers them: ACL roles, auth methods and binding rules, node pools, network policies, intentions, CSI volumes, Consul KV, scheduler and autopilot settings |
 | What does it not do? | Install nodes (that is `apply`), manage tokens, operate keyrings/Raft, take over releases of other stacks |
 | Engine | None of its own. The tree is built into Rigger stacks (`tree-global`, `tree-ns-<ns>`, the written stacks of `stacks/`) and the servers' release engine applies them (§4.1) |
-| File format | Native Norca files named by Rigger's extensions (`<name>.<kind>.hcl`), Rigger modules and stacks, and the HCL deployer manifests (`tree.hcl`, secrets); YAML is a secondary form of the manifests only |
-| Layout | `cluster-config/` with `tree.hcl`, `modules/`, `stacks/`, `global/`, `namespaces/<ns>/`, `kv/` |
+| File format | Native Norca files named by Rigger's extensions (`<name>.<kind>.hcl`), Rigger modules and stacks, and the HCL deployer manifests (`workbook.hcl`, secrets); YAML is a secondary form of the manifests only |
+| Layout | `cluster-config/` with `workbook.hcl`, `modules/`, `stacks/`, `global/`, `namespaces/<ns>/`, `kv/` |
 | Regions | One run per region, through that region's endpoint; several regions are several runs (§6.1). The multi-region design is not part of this document |
 | State | None local. Ownership, digests, history and generated values are the releases', operations' and stacks' on the servers (§7.9); only a placement cache is written |
 | Versions | Preflight: servers consistent, tree `requires` range, kinds supported, node-plan version match (§7.7) |
@@ -1746,7 +1746,7 @@ Found by reading the whole document again after the scope decision. The stale mu
 | Failure | Invalid input stops before any write; a failed release is restored by the server when atomic; `--rollback-scope run` also rolls back the releases the run changed; `tree rollback` re-applies a release revision (§7.8) |
 | Deletion | A file removed is a resource deleted by the release upgrade, guarded by `--prune`, `--prune-jobs` and `--prune-data`; a release removed is uninstalled only with `--prune`; secrets are never deleted (§7.4) |
 | GitOps | A tree binding of the GitOps controller (gitops-rigger-design.md section 5): one run applies every stack of the tree; `auto_apply` and `heal` per kind, decided per stack and per release (§11) |
-| Configuration | Two files: the **tree manifest** `tree.hcl` (in Git: format version, `requires`, the namespace of `tree-global`, `stack_order`, `layers`) and the **startup configuration** `norca-tree.hcl` (outside Git: cluster, tokens per stack, placement, limits, watch). A commit can never widen what the process may do |
+| Configuration | Two files: the **tree manifest** `workbook.hcl` (in Git: format version, `requires`, the namespace of `tree-global`, `stack_order`, `layers`) and the **startup configuration** `norca-workbook.hcl` (outside Git: cluster, tokens per stack, placement, limits, watch). A commit can never widen what the process may do |
 | Plans | The servers' plan of every stack, `plan --out` and `apply FILE` with stale-plan refusal, `--format json`, exit codes `0`-`4` (§7.13, §10) |
 | Placement | `local`, `proxy` (direct, HTTP CONNECT, SOCKS5, SSH bastion, reverse proxy), `node` (§11b) |
 | Day 0 | A written runbook from an empty cluster to a watcher that applies (§11c) |

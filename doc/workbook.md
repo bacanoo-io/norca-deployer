@@ -82,7 +82,7 @@ may do is in the startup configuration, outside the workbook, so that a commit c
 
 ## The startup configuration
 
-The workbook commands read `--config FILE`, else the file `NORCA_DEPLOYER_PLATFORM_CONFIG` names, else
+The workbook commands read `--config FILE`, else the file `NORCA_DEPLOYER_WORKBOOK_CONFIG` names, else
 `./norca-workbook.hcl` when it exists. Flags win over the file. `workbook init` writes a commented template with mode
 `0600`. A configuration inside the workbook, or one that others may read, is warned about.
 

@@ -132,6 +132,22 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// The environment variable of the startup configuration has the name of the
+// workbook (doc/workbook.md).
+func TestLoadConfig_Env(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "startup.hcl")
+	if err := os.WriteFile(path, []byte("region \"eu-1\" {\n  address = \"https://n.example:4646\"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NORCA_DEPLOYER_WORKBOOK_CONFIG", path)
+	t.Chdir(t.TempDir())
+
+	c, _, err := LoadConfig("", "")
+	if err != nil || len(c.Regions) != 1 || c.Regions[0].Name != "eu-1" {
+		t.Fatalf("the file of NORCA_DEPLOYER_WORKBOOK_CONFIG: %+v, %v", c, err)
+	}
+}
+
 func TestLoadConfig_NoFile(t *testing.T) {
 	t.Setenv(ConfigEnv, "")
 	t.Chdir(t.TempDir())
