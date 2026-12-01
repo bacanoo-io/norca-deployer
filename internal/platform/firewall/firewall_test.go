@@ -655,6 +655,55 @@ func TestRulesBusLeafNodePort(t *testing.T) {
 	}
 }
 
+// firewalld has no comments: the deployer records the ports and rich rules
+// it added on the node, and removes the recorded ones the plan no longer
+// names (an old extra port), never an SSH port.
+func TestFirewalldRemovesRecordedPorts(t *testing.T) {
+	oldRich := `rule family="ipv4" source address="10.8.0.0/24" port port="7000" protocol="tcp" accept`
+	c := connector.NewFakeConnector()
+	c.Files[FirewalldRecord] = []byte("port 22/tcp\nport 4222/tcp\nrich " + oldRich + "\n")
+	c.Handler = func(cmd string) (string, error, bool) {
+		switch {
+		case strings.HasPrefix(cmd, "command -v ufw"):
+			return "", errors.New("not found"), true
+		case strings.HasPrefix(cmd, "command -v firewall-cmd"):
+			return "running", nil, true
+		case cmd == "firewall-cmd --permanent --list-ports":
+			return "22/tcp 4222/tcp 8080/tcp", nil, true
+		case cmd == "firewall-cmd --permanent --list-rich-rules":
+			return oldRich, nil, true
+		}
+		return "", nil, false
+	}
+	s := Spec{Ports: ports, Server: true, SSHPorts: []int{22}, Extra: []Extra{{Port: "4223", Proto: "tcp"}}}
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	for _, want := range []string{
+		"firewall-cmd --permanent --remove-port=4222/tcp",
+		"firewall-cmd --permanent --remove-rich-rule='" + oldRich + "'",
+	} {
+		if !strings.Contains(cmds, want) {
+			t.Fatalf("missing %q:\n%s", want, cmds)
+		}
+	}
+	for _, keep := range []string{"--remove-port=22/tcp", "--remove-port=8080/tcp"} {
+		if strings.Contains(cmds, keep) {
+			t.Fatalf("removed a port that is not the deployer's to remove (%s):\n%s", keep, cmds)
+		}
+	}
+	record := string(c.Files[FirewalldRecord])
+	for _, want := range []string{"port 4646/tcp", "port 4223/tcp"} {
+		if !strings.Contains(record, want) {
+			t.Fatalf("record lacks %q:\n%s", want, record)
+		}
+	}
+	if strings.Contains(record, "4222") || strings.Contains(record, "7000") {
+		t.Fatalf("record keeps a removed entry:\n%s", record)
+	}
+}
+
 // With firewalld, turning the leaf node listener off removes the rule an
 // earlier plan made for its port.
 func TestFirewalldRemovesLeafNodePort(t *testing.T) {

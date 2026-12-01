@@ -15,6 +15,7 @@ package firewall
 import (
 	"fmt"
 	"net/netip"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,11 @@ const (
 	idPrefix = "norca:"
 	// legacyPrefix starts the ufw comments of earlier deployer versions.
 	legacyPrefix = "Norca "
+
+	// FirewalldRecord lists the ports and rich rules the deployer added to
+	// firewalld, which has no comments to mark them: one "port <port>/<proto>"
+	// or "rich <rule>" per line.
+	FirewalldRecord = "/var/lib/norca-deployer/firewalld"
 )
 
 // Spec describes what a node needs.
@@ -588,11 +594,19 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		}
 	}
 
-	// Remove Norca ports and rich rules the plan no longer asks for.
+	// Remove Norca ports and rich rules the plan no longer asks for: the
+	// ports of the plan and those the deployer recorded earlier (an old
+	// extra port, an old HTTP port, a replaced range), never an SSH port
+	// (firewalld denies by default).
+	recPorts, recRich := readFirewalldRecord(conn)
+	keep := map[string]bool{}
+	for _, p := range s.SSHPorts {
+		keep[strconv.Itoa(p)+"/tcp"] = true
+	}
 	out, _ := conn.ExecuteCommand("firewall-cmd --permanent --list-ports")
 	for p := range strings.FieldsSeq(out) {
 		port, _, _ := strings.Cut(p, "/")
-		if managed[port] && !wantPorts[p] {
+		if (managed[port] || recPorts[p]) && !wantPorts[p] && !keep[p] {
 			res.run(conn, "firewall-cmd --permanent --remove-port="+p)
 		}
 	}
@@ -602,6 +616,10 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		if rich == "" || wantRich[rich] {
 			continue
 		}
+		if recRich[rich] {
+			res.run(conn, "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
+			continue
+		}
 		for port := range managed {
 			if strings.Contains(rich, `port port="`+port+`"`) {
 				res.run(conn, "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
@@ -609,8 +627,54 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 			}
 		}
 	}
+	writeFirewalldRecord(conn, res, wantPorts, wantRich)
 	res.run(conn, "firewall-cmd --reload")
 	return res, nil
+}
+
+// readFirewalldRecord reads the ports and rich rules the deployer added to
+// firewalld earlier; a node without the record has none.
+func readFirewalldRecord(conn connector.Connector) (ports, rich map[string]bool) {
+	ports, rich = map[string]bool{}, map[string]bool{}
+	data, err := conn.ReadFile(FirewalldRecord)
+	if err != nil {
+		return ports, rich
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		kind, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch kind {
+		case "port":
+			ports[value] = true
+		case "rich":
+			rich[value] = true
+		}
+	}
+	return ports, rich
+}
+
+// writeFirewalldRecord records the ports and rich rules the plan asks for,
+// for the cleanup of a later apply; a failure is a warning.
+func writeFirewalldRecord(conn connector.Connector, res *Result, ports, rich map[string]bool) {
+	var lines []string
+	for p := range ports {
+		lines = append(lines, "port "+p)
+	}
+	for r := range rich {
+		lines = append(lines, "rich "+r)
+	}
+	sort.Strings(lines)
+	content := strings.Join(lines, "\n")
+	if content != "" {
+		content += "\n"
+	}
+	err := conn.MkdirAll(path.Dir(FirewalldRecord), 0o700)
+	if err == nil {
+		_, err = connector.SyncFile(conn, FirewalldRecord, []byte(content), 0o600)
+	}
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("the record of the firewalld rules (%s) was not written: %v; "+
+			"a port the plan drops later may stay open", FirewalldRecord, err))
+	}
 }
 
 // ---------------------------------------------------------------------------
