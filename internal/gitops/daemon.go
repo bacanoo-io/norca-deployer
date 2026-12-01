@@ -24,6 +24,10 @@ import (
 // maxWebhookBytes is the largest payload of the providers.
 const maxWebhookBytes = 25 << 20
 
+// refusedLogEvery is how often a refused webhook request is logged at
+// most: anyone can send them, and the log is shared with the runs.
+const refusedLogEvery = time.Minute
+
 // webhookReaders bounds the webhook bodies read at once: a body is read
 // before its signature can be checked, so the requests of a stranger must
 // not hold the memory of many of them.
@@ -78,6 +82,13 @@ type Daemon struct {
 	tlsKeyFile  string
 	// readers are the slots of the webhook bodies read at once.
 	readers chan struct{}
+
+	// refusedMu guards refusedLogged, when a refused request was last
+	// logged, and refusedSince, how many were refused since without an
+	// entry.
+	refusedMu     sync.Mutex
+	refusedLogged time.Time
+	refusedSince  int
 }
 
 // NewDaemon creates a new GitOps Daemon.
@@ -275,12 +286,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if lastErr == nil {
 			lastErr = errors.New("no binding has a webhook")
 		}
-		d.logger.Log(LogEntry{
-			Trigger: "webhook",
-			Phase:   "FAILED",
-			Details: fmt.Sprintf("Webhook verification failed from %s: %v", r.RemoteAddr, lastErr),
-			Error:   lastErr.Error(),
-		})
+		d.logRefused(r, lastErr)
 		d.metrics.webhook(claimedProvider(r), "unauthorized")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -325,6 +331,28 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"accepted","matched_bindings":%d,"provider":%q}`, matched, provider)))
+}
+
+// logRefused logs a refused webhook request, at most one in
+// refusedLogEvery, with the count of those refused in between: they would
+// push the entries of the runs out of the ring. The metric counts each.
+func (d *Daemon) logRefused(r *http.Request, err error) {
+	d.refusedMu.Lock()
+	now, last := time.Now(), d.refusedLogged
+	if !last.IsZero() && now.Sub(last) < refusedLogEvery {
+		d.refusedSince++
+		d.refusedMu.Unlock()
+		return
+	}
+	more := d.refusedSince
+	d.refusedLogged, d.refusedSince = now, 0
+	d.refusedMu.Unlock()
+
+	details := fmt.Sprintf("Webhook verification failed from %s: %v", r.RemoteAddr, err)
+	if more > 0 {
+		details += fmt.Sprintf(" (%d more refused since %s, not logged)", more, last.UTC().Format(time.RFC3339))
+	}
+	d.logger.Log(LogEntry{Trigger: "webhook", Phase: "FAILED", Details: details, Error: err.Error()})
 }
 
 func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {

@@ -406,7 +406,9 @@ Its phases are `TRIGGER`, `FETCH`, `VERIFY`, `PLAN`, `APPLY`, `OPERATION` (a rec
 and `SUCCESS` or `FAILED`.
 
 The logs are in memory (`log_buffer_size` entries, shared by the bindings) and are lost when the daemon stops, as
-are pending events; the binding status is in the cluster and stays. The daemon runs where you start it; it isn't installed into the cluster by `apply`.
+are pending events; the binding status is in the cluster and stays. A webhook request with a wrong signature is
+logged at most once a minute, with the count of those refused in between, so that it can't push the runs out of
+the log; the metric `norca_deployer_gitops_webhook_deliveries_total{result="unauthorized"}` counts each. The daemon runs where you start it; it isn't installed into the cluster by `apply`.
 
 ## Notifications
 

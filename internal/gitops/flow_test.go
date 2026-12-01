@@ -649,6 +649,32 @@ func TestDaemon_AnEventWithoutARepositoryRunsNothing(t *testing.T) {
 	}
 }
 
+// Requests without a valid signature do not flood the log of the daemon:
+// a run's FAILED entry stays, and the refused requests are logged at most
+// once a minute with their count (review G6.3).
+func TestDaemon_RefusedRequestsDoNotFloodTheLog(t *testing.T) {
+	logger := NewRingLogger(200)
+	f := newDaemonFixture(t, DaemonConfig{Logger: logger})
+	logger.Log(LogEntry{BindingName: "b", Trigger: "webhook", Phase: "FAILED", Details: "the run failed"})
+	for range 300 {
+		if status := f.post(t, "", "push", "wrong", push(sha)); status != http.StatusUnauthorized {
+			t.Fatalf("status %d", status)
+		}
+	}
+	if got := logger.Tail(1, "b"); len(got) != 1 || got[0].Details != "the run failed" {
+		t.Fatalf("the run's entry is lost: %+v", got)
+	}
+	refused := 0
+	for _, e := range logger.All() {
+		if strings.Contains(e.Details, "Webhook verification failed") {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Fatalf("%d entries of refused requests", refused)
+	}
+}
+
 func TestDaemon_SameRepositoryWithAnotherHostDeploys(t *testing.T) {
 	f := newDaemonFixture(t, DaemonConfig{})
 	own := `{"ref":"refs/heads/main","after":"` + sha + `","repository":{"clone_url":"https://public.example/O/R.git"}}`
