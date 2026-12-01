@@ -371,7 +371,28 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// after=log-n: all the entries after that one (gitops logs -f), and how
+	// many were dropped from the ring before they were read.
+	_, last, _ := d.logger.Since(0, "")
 	entries := d.logger.Tail(n, bindingFilter)
+	if a := r.URL.Query().Get("after"); a != "" {
+		after, ok := LogSeq(a)
+		if !ok {
+			after, ok = LogSeq("log-" + a)
+		}
+		if !ok {
+			http.Error(w, fmt.Sprintf("after %q is not a log entry ID (log-<n>)", a), http.StatusBadRequest)
+			return
+		}
+		var missed uint64
+		entries, last, missed = d.logger.Since(after, bindingFilter)
+		if missed > 0 {
+			w.Header().Set("X-Gitops-Log-Missed", strconv.FormatUint(missed, 10))
+		}
+	}
+	if last > 0 {
+		w.Header().Set("X-Gitops-Log-Last", fmt.Sprintf("log-%d", last))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(entries)
 }

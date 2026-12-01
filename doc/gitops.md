@@ -406,7 +406,9 @@ norca-deployer gitops logs platform -f
 
 An entry of the log names the binding, the commit and, once the run knows them, the stack and the operation.
 Its phases are `TRIGGER`, `FETCH`, `VERIFY`, `PLAN`, `APPLY`, `OPERATION` (a record of the log of the operation)
-and `SUCCESS` or `FAILED`.
+and `SUCCESS` or `FAILED`. `-f` prints every entry logged after the ones shown (`GET /v1/gitops/logs?after=log-<n>`
+gives them all, with the newest ID in the `X-Gitops-Log-Last` header); when the log dropped entries before they
+were read (more than `log_buffer_size` in between), it says how many (`X-Gitops-Log-Missed`).
 
 The logs are in memory (`log_buffer_size` entries, shared by the bindings) and are lost when the daemon stops, as
 are pending events; the binding status is in the cluster and stays. A webhook request with a wrong signature is

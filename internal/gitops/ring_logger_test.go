@@ -4,8 +4,11 @@
 package gitops
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -97,5 +100,62 @@ func TestRedact_ErrorsOfTheFetch(t *testing.T) {
 	_, err := sshAuth(&AuthCredentials{SSHPrivateKey: "not a key"}, "ssh://git@h/o/r.git")
 	if err == nil || strings.Contains(redact(err.Error()), "REDACTED") {
 		t.Fatalf("got %v, redacted %q", err, redact(fmt.Sprint(err)))
+	}
+}
+
+// The logs API gives the entries after one the reader has, all of them, and
+// says how many were dropped from the ring before they could be read:
+// gitops logs -f loses no entry without a word (review G6.8).
+func TestDaemon_LogsAfterAnEntry(t *testing.T) {
+	logger := NewRingLogger(5)
+	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}, Logger: logger, APIToken: "api"})
+	defer d.reconciler.Close()
+	srv := httptest.NewServer(d.server.Handler)
+	defer srv.Close()
+	get := func(query string) ([]LogEntry, http.Header) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/gitops/logs?"+query, nil)
+		req.Header.Set("Authorization", "Bearer api")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var entries []LogEntry
+		if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+			t.Fatal(err)
+		}
+		return entries, resp.Header
+	}
+	ids := func(entries []LogEntry) string {
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.ID)
+		}
+		return strings.Join(out, " ")
+	}
+
+	for i := range 4 {
+		logger.Log(LogEntry{BindingName: []string{"a", "b"}[i%2], Details: fmt.Sprint(i)})
+	}
+	entries, h := get("tail=1")
+	if ids(entries) != "log-4" || h.Get("X-Gitops-Log-Last") != "log-4" {
+		t.Fatalf("tail: %s, last %q", ids(entries), h.Get("X-Gitops-Log-Last"))
+	}
+	entries, h = get("after=log-1")
+	if ids(entries) != "log-2 log-3 log-4" || h.Get("X-Gitops-Log-Missed") != "" {
+		t.Fatalf("after: %s, missed %q", ids(entries), h.Get("X-Gitops-Log-Missed"))
+	}
+	if entries, _ = get("after=log-1&binding=a"); ids(entries) != "log-3" {
+		t.Fatalf("after, one binding: %s", ids(entries))
+	}
+
+	// Six more: the ring of five has dropped log-2 to log-5.
+	for i := range 6 {
+		logger.Log(LogEntry{BindingName: "a", Details: fmt.Sprint(i)})
+	}
+	entries, h = get("after=log-1")
+	if ids(entries) != "log-6 log-7 log-8 log-9 log-10" || h.Get("X-Gitops-Log-Missed") != "4" || h.Get("X-Gitops-Log-Last") != "log-10" {
+		t.Fatalf("after a gap: %s, missed %q, last %q", ids(entries), h.Get("X-Gitops-Log-Missed"), h.Get("X-Gitops-Log-Last"))
 	}
 }

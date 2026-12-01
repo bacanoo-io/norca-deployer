@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -16,18 +17,22 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
 // stackRepo serves the archive of a repository with a stack at stacks/a, as
@@ -366,4 +371,97 @@ func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
 	if b, err := f.resolveBinding(&cobra.Command{}); err != nil || b.EffectiveProvider() != "forgejo" {
 		t.Fatalf("--provider: %v %v", b, err)
 	}
+}
+
+// fakeLogs is the logs API of a daemon: its entries, all of them after
+// ?after=, else the last ?tail=.
+type fakeLogs struct {
+	mu       sync.Mutex
+	entries  []gitops.LogEntry
+	requests int
+}
+
+func (f *fakeLogs) add(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for range n {
+		f.entries = append(f.entries, gitops.LogEntry{ID: fmt.Sprintf("log-%d", len(f.entries)+1), Phase: "PLAN", Details: fmt.Sprintf("entry %d", len(f.entries)+1)})
+	}
+}
+
+func (f *fakeLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests++
+	out := f.entries
+	if after := r.URL.Query().Get("after"); after != "" {
+		n, _ := gitops.LogSeq(after)
+		out = f.entries[min(int(n), len(f.entries)):]
+	} else if tail, _ := strconv.Atoi(r.URL.Query().Get("tail")); tail < len(out) {
+		out = out[len(out)-tail:]
+	}
+	if len(f.entries) > 0 {
+		w.Header().Set("X-Gitops-Log-Last", f.entries[len(f.entries)-1].ID)
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// gitops logs -f prints every entry the daemon logged, also more than
+// --tail between two reads (review G6.8).
+func TestGitOpsLogs_FollowPrintsEveryEntry(t *testing.T) {
+	daemon := &fakeLogs{}
+	daemon.add(1)
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+
+	var out syncBuffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd.SetContext(ctx)
+	f := &logsFlags{addr: srv.URL, tail: 50, follow: true, every: 10 * time.Millisecond}
+	done := make(chan error, 1)
+	go func() { done <- f.run(cmd, "") }()
+
+	// The first read is done: 120 entries come before the next.
+	deadline := time.Now().Add(3 * time.Second)
+	for daemon.count() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	daemon.add(120)
+	for strings.Count(out.String(), "entry ") < 121 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), "entry "); got != 121 {
+		t.Fatalf("%d entries printed, want 121:\n%s", got, out.String())
+	}
+}
+
+func (f *fakeLogs) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
+// syncBuffer is a buffer the command writes while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

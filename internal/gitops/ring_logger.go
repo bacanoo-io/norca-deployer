@@ -6,6 +6,7 @@ package gitops
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,10 +54,6 @@ func (r *RingLogger) Log(entry LogEntry) {
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now().UTC()
 	}
-	if entry.ID == "" {
-		id := r.seq.Add(1)
-		entry.ID = fmt.Sprintf("log-%d", id)
-	}
 
 	// Redact sensitive patterns in details and messages
 	entry.Details = redact(entry.Details)
@@ -67,6 +64,13 @@ func (r *RingLogger) Log(entry LogEntry) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	// The number is taken under the lock: the ring holds the entries in
+	// the order of their numbers, which a reader of Since relies on.
+	entry.seq = r.seq.Add(1)
+	if entry.ID == "" {
+		entry.ID = fmt.Sprintf("log-%d", entry.seq)
+	}
 
 	r.entries[r.cursor] = entry
 	r.cursor = (r.cursor + 1) % r.capacity
@@ -99,6 +103,38 @@ func (r *RingLogger) Tail(n int, bindingFilter string) []LogEntry {
 		return all[len(all)-n:]
 	}
 	return all
+}
+
+// Since returns the entries logged after the one numbered after (the n of
+// its ID log-n), optionally of one binding, all that the ring still has. It
+// also returns the number of the newest entry, and how many entries after
+// after, of any binding, were dropped from the ring before this read.
+func (r *RingLogger) Since(after uint64, bindingFilter string) (entries []LogEntry, last, missed uint64) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	start := (r.cursor - r.count + r.capacity) % r.capacity
+	for i := range r.count {
+		e := r.entries[(start+i)%r.capacity]
+		if i == 0 && e.seq > after+1 {
+			missed = e.seq - after - 1
+		}
+		last = e.seq
+		if e.seq > after && (bindingFilter == "" || e.BindingName == bindingFilter) {
+			entries = append(entries, e)
+		}
+	}
+	return entries, last, missed
+}
+
+// LogSeq is the number of a log ID (log-n); false for another ID.
+func LogSeq(id string) (uint64, bool) {
+	n, ok := strings.CutPrefix(id, "log-")
+	if !ok {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(n, 10, 64)
+	return seq, err == nil
 }
 
 // All returns all recorded entries in chronological order.

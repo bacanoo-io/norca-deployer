@@ -521,6 +521,8 @@ type logsFlags struct {
 	tail        int
 	follow      bool
 	apiTokenEnv string
+	// every is how often -f reads the logs again; 0 is every 2 seconds.
+	every time.Duration
 }
 
 // url returns the logs URL of the daemon: addr is host:port, :port or a URL.
@@ -540,7 +542,30 @@ func (f *logsFlags) url(binding string) string {
 	return strings.TrimRight(base, "/") + "/v1/gitops/logs?" + q.Encode()
 }
 
-func (f *logsFlags) fetch(ctx context.Context, target string) ([]gitops.LogEntry, error) {
+// logsPage is what one read of the logs API gives: the entries, the ID of
+// the newest entry of the daemon, and how many entries were dropped from
+// its log before they were read.
+type logsPage struct {
+	entries []gitops.LogEntry
+	last    string
+	missed  string
+}
+
+// urlAfter is the logs URL of the entries after the one with ID after; the
+// last --tail entries when after is empty.
+func (f *logsFlags) urlAfter(binding, after string) string {
+	if after == "" {
+		return f.url(binding)
+	}
+	q := url.Values{"after": {after}}
+	if binding != "" {
+		q.Set("binding", binding)
+	}
+	base, _, _ := strings.Cut(f.url(binding), "?")
+	return base + "?" + q.Encode()
+}
+
+func (f *logsFlags) fetch(ctx context.Context, target string) (*logsPage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
@@ -556,11 +581,11 @@ func (f *logsFlags) fetch(ctx context.Context, target string) ([]gitops.LogEntry
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("the daemon answered HTTP %d", resp.StatusCode)
 	}
-	var entries []gitops.LogEntry
-	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+	page := &logsPage{last: resp.Header.Get("X-Gitops-Log-Last"), missed: resp.Header.Get("X-Gitops-Log-Missed")}
+	if err := json.NewDecoder(resp.Body).Decode(&page.entries); err != nil {
 		return nil, fmt.Errorf("failed to parse logs from daemon: %w", err)
 	}
-	return entries, nil
+	return page, nil
 }
 
 func printLogEntry(out io.Writer, e gitops.LogEntry) {
@@ -574,38 +599,54 @@ func printLogEntry(out io.Writer, e gitops.LogEntry) {
 func (f *logsFlags) run(cmd *cobra.Command, binding string) error {
 	out := cmd.OutOrStdout()
 	target := f.url(binding)
-	entries, err := f.fetch(cmd.Context(), target)
+	page, err := f.fetch(cmd.Context(), target)
 	if err != nil {
 		return fmt.Errorf("could not read the logs of the GitOps daemon at %s: %w (start it with: norca-deployer gitops daemon)", target, err)
 	}
-	fmt.Fprintf(out, "=== GitOps In-Memory Execution Logs (%d entries) ===\n", len(entries))
-	seen := map[string]bool{}
-	for _, e := range entries {
-		seen[e.ID] = true
+	fmt.Fprintf(out, "=== GitOps In-Memory Execution Logs (%d entries) ===\n", len(page.entries))
+	for _, e := range page.entries {
 		printLogEntry(out, e)
 	}
 	if !f.follow {
 		return nil
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// -f asks for every entry after the newest the daemon had, however
+	// many came in between, and says when its log dropped some first.
+	last := page.last
+
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ticker := time.NewTicker(2 * time.Second)
+	every := f.every
+	if every <= 0 {
+		every = 2 * time.Second
+	}
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			entries, err := f.fetch(cmd.Context(), target)
+			page, err := f.fetch(ctx, f.urlAfter(binding, last))
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			for _, e := range entries {
-				if !seen[e.ID] {
-					seen[e.ID] = true
-					printLogEntry(out, e)
-				}
+			if page.missed != "" {
+				fmt.Fprintf(out, "[...] %s entries were dropped from the log of the daemon before they were read (log_buffer_size)\n", page.missed)
+			}
+			for _, e := range page.entries {
+				printLogEntry(out, e)
+			}
+			if page.last != "" {
+				last = page.last
 			}
 		}
 	}

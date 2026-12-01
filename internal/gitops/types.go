@@ -119,4 +119,7 @@ type LogEntry struct {
 	Details     string    `json:"details"`
 	DurationMs  int64     `json:"duration_ms,omitempty"`
 	Error       string    `json:"error,omitempty"`
+
+	// seq is the number the ring gave the entry, in the order it logged it.
+	seq uint64
 }
