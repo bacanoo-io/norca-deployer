@@ -86,3 +86,28 @@ func TestNodeSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+// node_scaling.client goes into the agent template of the scaled nodes: it
+// is checked like client_defaults.
+func TestNodeScalingClientValidation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cs   ClientSettings
+		want string
+	}{
+		"meta key":       {cs: ClientSettings{Meta: map[string]string{"bad key!": "x"}}, want: "meta key"},
+		"pool all":       {cs: ClientSettings{NodePool: "all"}, want: "node_pool"},
+		"reserved":       {cs: ClientSettings{Reserved: &ReservedConfig{CPU: -5}}, want: "reserved values"},
+		"device":         {cs: ClientSettings{RawExecAllowedDevices: []string{"/etc/passwd"}}, want: "raw_exec_allowed_devices"},
+		"drain deadline": {cs: ClientSettings{DrainOnShutdown: &DrainOnShutdownConfig{Deadline: "banana"}}, want: "deadline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := tc.cs
+			p := validPlan()
+			p.NodeScaling = &NodeScalingConfig{Client: &cs}
+			err := p.Validate()
+			if err == nil || !strings.Contains(err.Error(), "node_scaling.client") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want node_scaling.client: %q", err, tc.want)
+			}
+		})
+	}
+}

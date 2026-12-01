@@ -206,6 +206,11 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 	if err := check("client_defaults", p.ClientDefaults); err != nil {
 		return err
 	}
+	if ns := p.NodeScaling; ns != nil {
+		if err := check("node_scaling.client", ns.Client); err != nil {
+			return err
+		}
+	}
 	for i := range p.Inventory.Masters {
 		if err := check("master "+NodeKey(&p.Inventory.Masters[i]), p.Inventory.Masters[i].ClientSettings); err != nil {
 			return err
