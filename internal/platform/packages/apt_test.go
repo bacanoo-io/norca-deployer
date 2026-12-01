@@ -345,3 +345,30 @@ func TestAptDroppedRepositories(t *testing.T) {
 		t.Fatalf("script with an empty selection: %v, %v", steps, err)
 	}
 }
+
+// Without update_cache a repository whose files changed (a new one) is
+// indexed right away, as dnf and apk do; with update_cache the install step
+// refreshes the indexes anyway.
+func TestAptRepositoryIndexedWhenItChanged(t *testing.T) {
+	hp := testHostPackages()
+	off := false
+	hp.UpdateCache = &off
+	plan := &config.DeploymentPlan{HostPackages: hp}
+	steps, err := Apt{}.Steps(Select(hp.Apt, testNode, false), Context{Plan: plan, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := stepNamed(t, steps, "apt repository internal")
+	if repo.Check != "true" || !strings.Contains(repo.Apply, "apt-get update -q -o DPkg::Lock::Timeout=300") {
+		t.Fatalf("repository step without update_cache: check %q apply %q", repo.Check, repo.Apply)
+	}
+
+	hp.UpdateCache = nil
+	steps, err = Apt{}.Steps(Select(hp.Apt, testNode, false), Context{Plan: plan, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo := stepNamed(t, steps, "apt repository internal"); repo.Apply != "" || repo.Check != "" {
+		t.Fatalf("repository step with update_cache: check %q apply %q", repo.Check, repo.Apply)
+	}
+}

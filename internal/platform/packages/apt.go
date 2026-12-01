@@ -325,10 +325,22 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		Apply: "if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then\n" +
 			"  die \"host_packages need a Debian-based node with apt-get and dpkg\"\nfi",
 	}}
+	lockTimeout := hp.LockTimeout
+	if lockTimeout <= 0 {
+		lockTimeout = DefaultLockTimeout
+	}
+	q := connector.ShellQuote
 	for i := range sel.Repositories {
 		s, err := repositoryStep(c, &sel.Repositories[i])
 		if err != nil {
 			return nil, err
+		}
+		if hp.UpdateCache != nil && !*hp.UpdateCache {
+			// Without update_cache nothing else reads the index of a new
+			// or changed repository: read it when its files changed.
+			s.Check = "true"
+			s.Apply = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\nlog %s", lockTimeout,
+				q("repository "+sel.Repositories[i].Name+": indexes read"))
 		}
 		steps = append(steps, s)
 	}
@@ -336,11 +348,6 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	if len(sel.Packages) == 0 {
 		return steps, nil
 	}
-	lockTimeout := hp.LockTimeout
-	if lockTimeout <= 0 {
-		lockTimeout = DefaultLockTimeout
-	}
-	q := connector.ShellQuote
 
 	var targets, has, expect []string
 	for i := range sel.Packages {

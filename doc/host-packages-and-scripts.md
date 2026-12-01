@@ -111,7 +111,7 @@ host_packages:
 
 - Installation uses `apt-get install -y --no-install-recommends --allow-change-held-packages` with `--force-confdef --force-confold`, so local configuration files are kept. Afterwards the installed versions are checked against the requested ones.
 - `hold: true` holds the package; when the plan no longer asks for the hold, the deployer releases it.
-- `update_cache` (default `true`) runs `apt-get update` first; `lock_timeout` (default 300 s) waits for the dpkg lock.
+- `update_cache` (default `true`) runs `apt-get update` first; with `update_cache: false` it runs only when the files of a repository changed, so a new repository is indexed. `lock_timeout` (default 300 s) waits for the dpkg lock.
 - The names and versions follow the rules of Debian.
 
 ### Local `.deb` files (no repository)
