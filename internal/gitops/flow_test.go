@@ -525,6 +525,30 @@ func TestDaemon_APinnedBindingIgnoresBranchPushes(t *testing.T) {
 	}
 }
 
+// A binding pinned to a tag runs on a push of that tag without filter_tags:
+// the ref names the tag, only the kind of event counts (review of
+// fix/review-2026-12-01, B6).
+func TestDaemon_ABindingPinnedToATagRunsWithoutFilterTags(t *testing.T) {
+	hook := &config.WebhookConfig{SecretKey: "secret", Events: []string{"push"}}
+	f := newDaemonFixture(t, DaemonConfig{},
+		config.GitOpsBinding{Name: "tag", Namespace: "a", Policy: planOnly(), Forgejo: &config.RepoConfig{URL: "/o/r.git", Ref: "refs/tags/v1.4.0"}, Webhook: hook})
+	for name, tc := range map[string]struct {
+		ref  string
+		want int
+	}{
+		"the tag the ref names": {"refs/tags/v1.4.0", 1},
+		"another tag":           {"refs/tags/v1.5.0", 0},
+		"a push to main":        {"refs/heads/main", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := `{"ref":"` + tc.ref + `","after":"` + sha + `","repository":{"clone_url":"https://git.example/o/r.git"}}`
+			if got := f.matched(t, "push", "secret", payload); got != tc.want {
+				t.Fatalf("matched %d bindings, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

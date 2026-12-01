@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -204,22 +205,8 @@ func ParseWebhookPayload(provider, eventType string, payload []byte) (*WebhookEv
 // Without events only pushes count, and an event without a branch or tag, or
 // a deleted one, has nothing to deploy.
 func MatchEvent(event *WebhookEvent, filterEvents, filterBranches, filterTags []string, targetBranch string) bool {
-	if event.Deleted {
-		return false
-	}
-
 	// 1. Event Type Filter
-	if len(filterEvents) == 0 {
-		filterEvents = []string{"push"}
-	}
-	matched := false
-	for _, e := range filterEvents {
-		if strings.EqualFold(e, event.Event) {
-			matched = true
-			break
-		}
-	}
-	if !matched {
+	if !matchEventType(event, filterEvents) {
 		return false
 	}
 
@@ -241,6 +228,18 @@ func MatchEvent(event *WebhookEvent, filterEvents, filterBranches, filterTags []
 	return event.Branch == targetBranch
 }
 
+// matchEventType tells whether an event is of a kind the filter names
+// (default: push) and does not delete its branch or tag.
+func matchEventType(event *WebhookEvent, filterEvents []string) bool {
+	if event.Deleted {
+		return false
+	}
+	if len(filterEvents) == 0 {
+		filterEvents = []string{"push"}
+	}
+	return slices.ContainsFunc(filterEvents, func(e string) bool { return strings.EqualFold(e, event.Event) })
+}
+
 // isDeployEvent tells whether an event is of a kind that can deploy: a push
 // or a published release, not a ping.
 func isDeployEvent(event *WebhookEvent) bool {
@@ -258,15 +257,15 @@ func bindingMatches(event *WebhookEvent, b *config.GitOpsBinding) bool {
 	if repo.Ref == "" {
 		return MatchEvent(event, w.Events, w.FilterBranches, w.FilterTags, repo.Branch)
 	}
-	switch {
-	case event.Tag != "":
-		if event.Tag != strings.TrimPrefix(repo.Ref, "refs/tags/") {
-			return false
-		}
-	case event.Branch != strings.TrimPrefix(repo.Ref, "refs/heads/"):
+	if event.Tag != "" {
+		// The tag is the ref: the ref names it, so filter_tags does not
+		// have to; only the kind of event counts.
+		return event.Tag == strings.TrimPrefix(repo.Ref, "refs/tags/") && matchEventType(event, w.Events)
+	}
+	if event.Branch != strings.TrimPrefix(repo.Ref, "refs/heads/") {
 		return false
 	}
-	return MatchEvent(event, w.Events, nil, w.FilterTags, event.Branch)
+	return MatchEvent(event, w.Events, nil, nil, event.Branch)
 }
 
 // matchAny matches with path patterns: * stops at a /, on every platform.
