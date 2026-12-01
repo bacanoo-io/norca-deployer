@@ -171,6 +171,55 @@ func TestDefaultDenyEnablesUFWWithSSH(t *testing.T) {
 	}
 }
 
+// default_deny turned off again: ufw stays on with deny incoming (the
+// deployer does not turn it off), so the SSH rule it made for default_deny
+// must stay, or every new SSH connection is refused.
+func TestUFWKeepsTheSSHRuleWhenDefaultDenyGoesOff(t *testing.T) {
+	added := `Added user rules (see 'ufw status' for running firewall):
+ufw allow 22/tcp comment 'norca:22/tcp:any'
+ufw allow 2200/tcp comment 'norca:2200/tcp:any'
+ufw allow 4646/tcp comment 'norca:4646/tcp:any'`
+	c := ufwFake(true, added)
+	s := Spec{Ports: ports, Server: true, SSHPorts: []int{2200}}
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	for _, keep := range []string{"ufw delete allow 22/tcp", "ufw delete allow 2200/tcp"} {
+		if strings.Contains(cmds, keep) {
+			t.Fatalf("removed the SSH rule (%s):\n%s", keep, cmds)
+		}
+	}
+	// Without default_deny no SSH rule is added.
+	if strings.Contains(cmds, "ufw allow 22/tcp comment") {
+		t.Fatalf("added an SSH rule without default_deny:\n%s", cmds)
+	}
+}
+
+// A rule the administrator made without a comment is not taken over: adding
+// the same rule with a comment would rewrite the comment of the
+// administrator's rule, and a later apply would delete it as the
+// deployer's.
+func TestUFWLeavesAnIdenticalRuleOfTheAdministrator(t *testing.T) {
+	added := `Added user rules (see 'ufw status' for running firewall):
+ufw allow 22/tcp
+ufw allow 4646/tcp`
+	c := ufwFake(true, added)
+	s := Spec{Ports: ports, Server: true, DefaultDeny: true}
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	for _, skip := range []string{"ufw allow 22/tcp comment", "ufw allow 4646/tcp comment"} {
+		if strings.Contains(cmds, skip) {
+			t.Fatalf("took over the administrator's rule (%s):\n%s", skip, cmds)
+		}
+	}
+	if !strings.Contains(cmds, "ufw allow 4647/tcp comment 'norca:4647/tcp:any'") {
+		t.Fatalf("the other rules are missing:\n%s", cmds)
+	}
+}
+
 // The rules of bridge mode name the bridge of the client: "nomad" unless the
 // spec names another. The rules an earlier version made for cni0 are
 // removed, after the new ones are there.

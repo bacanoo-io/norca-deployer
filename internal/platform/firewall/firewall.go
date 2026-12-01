@@ -404,24 +404,52 @@ func ufwEgress(bridge string) string { return "route allow in on " + bridge }
 
 func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error) {
 	res := &Result{Backend: "ufw"}
+
+	// The rules as they are, before anything is added: the deployer's own
+	// (with an identifier) and the others.
+	out, _ := conn.ExecuteCommand("ufw show added")
+	type addedRule struct{ spec, comment string }
+	var existing []addedRule
+	foreign := map[string]bool{}
+	for line := range strings.SplitSeq(out, "\n") {
+		spec, comment, ok := splitUFWLine(strings.TrimSpace(line))
+		if !ok {
+			continue
+		}
+		existing = append(existing, addedRule{spec, comment})
+		if !ownComment(comment) {
+			foreign[spec] = true
+		}
+	}
+
 	want := map[string]bool{}
-	for _, r := range s.Rules() {
-		spec := ufwSpec(r)
+	allow := func(spec, id string) {
 		want[spec] = true
-		res.run(conn, "ufw "+spec+" comment "+connector.ShellQuote(r.ID()))
+		// The same rule of the administrator already allows it; adding it
+		// with a comment would rewrite the administrator's comment, and the
+		// rule would be deleted as the deployer's later.
+		if !foreign[spec] {
+			res.run(conn, "ufw "+spec+" comment "+connector.ShellQuote(id))
+		}
+	}
+	for _, r := range s.Rules() {
+		allow(ufwSpec(r), r.ID())
 	}
 	if s.Client {
-		egress := ufwEgress(s.bridge())
-		want[egress] = true
-		res.run(conn, "ufw "+egress+" comment "+connector.ShellQuote(idPrefix+"cni-egress"))
+		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress")
+	}
+	// ufw stays on with deny incoming when default_deny is turned off (the
+	// deployer does not turn it off), so the SSH rules it made for
+	// default_deny stay too; without them every new SSH connection would be
+	// refused.
+	for _, p := range s.SSHPorts {
+		want[ufwSpec(Rule{Port: strconv.Itoa(p), Proto: "tcp"})] = true
 	}
 
 	// Remove the deployer's rules the plan no longer asks for.
-	out, _ := conn.ExecuteCommand("ufw show added")
-	for line := range strings.SplitSeq(out, "\n") {
-		line = strings.TrimSpace(line)
-		spec, comment, ok := splitUFWLine(line)
-		if !ok || !(strings.HasPrefix(comment, idPrefix) || strings.HasPrefix(comment, legacyPrefix)) || want[spec] {
+	for _, r := range existing {
+		spec := r.spec
+		if !ownComment(r.comment) || want[spec] {
 			continue
 		}
 		if after, ok0 := strings.CutPrefix(spec, "route "); ok0 {
@@ -444,6 +472,12 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		res.run(conn, "ufw reload")
 	}
 	return res, nil
+}
+
+// ownComment says whether a ufw comment marks a rule of the deployer (of this
+// or an earlier version).
+func ownComment(comment string) bool {
+	return strings.HasPrefix(comment, idPrefix) || strings.HasPrefix(comment, legacyPrefix)
 }
 
 // splitUFWLine splits a line of `ufw show added` ("ufw allow ... comment

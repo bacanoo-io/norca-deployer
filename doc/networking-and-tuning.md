@@ -72,6 +72,8 @@ An empty list means **any source**; `plan` prints `ANY source` for such ports. A
 
 **`default_deny: true`** denies incoming traffic unless a rule allows it: the nftables table of the deployer gets the policy `drop` (it still lets in loopback, replies, ICMP and DHCP replies), or ufw is turned on with `ufw default deny incoming` and `allow outgoing` when the node has ufw but no `nft`. Before that, the deployer allows the SSH port it connected on and every port `sshd` listens on, so it cannot lock itself out (without `ss`, as on Alpine without `iproute2`: the ports of `sshd -T` that a socket of `/proc/net/tcp` listens on). A running firewalld already denies by default. Without `nft`, ufw or a running firewalld, `default_deny` fails the node; install `nftables` (or ufw) with [host packages](host-packages-and-scripts.md).
 
+Turning `default_deny` off again does not turn ufw off: it stays on with `deny incoming`, so the deployer keeps the SSH rules it made for `default_deny` and the node stays reachable; turn ufw off or delete those rules yourself if you no longer want them. (The nftables table goes back to the policy `accept`.)
+
 **Backends**, in this order:
 
 - **ufw**, when active: `ufw allow` rules with the source, `ufw route allow out on nomad` rules for bridge-mode allocations and `ufw route allow in on nomad` for their egress.
@@ -82,7 +84,7 @@ An empty list means **any source**; `plan` prints `ANY source` for such ports. A
 
 A node that has `nft` and no active ufw (a Debian 12 node, for example) uses the nftables backend; the iptables rules an earlier deployer version made there stay in the running ruleset until the next reboot (they are `ACCEPT` rules and were never persisted). When ufw or firewalld filters a node later, the deployer removes its nftables table, file and boot unit or service, whose `drop` policy would still filter what the other firewall lets in. A restart of `nftables.service` with a ruleset that starts with `flush ruleset` removes the table until the next `apply` or boot.
 
-**Rule management.** Every rule carries an identifier (`norca:<port>/<proto>:<source>`, as a ufw, iptables or nftables comment). A later `apply` adds the rules the plan asks for first, then removes its own rules the plan no longer asks for (for example after a CIDR change), including the open rules of earlier deployer versions; the nftables backend replaces its whole table in one transaction. Rules it did not create are not touched; with firewalld it only manages the Norca ports.
+**Rule management.** Every rule carries an identifier (`norca:<port>/<proto>:<source>`, as a ufw, iptables or nftables comment). A later `apply` adds the rules the plan asks for first, then removes its own rules the plan no longer asks for (for example after a CIDR change), including the open rules of earlier deployer versions; the nftables backend replaces its whole table in one transaction. Rules it did not create are not touched: when ufw already has the same rule without a comment of the deployer (an administrator's `ufw allow 22/tcp`), the deployer does not add it again, as that would put its comment on the administrator's rule. With firewalld it only manages the Norca ports.
 
 **Notes**
 
