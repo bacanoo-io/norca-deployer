@@ -141,13 +141,17 @@ func (p *DeploymentPlan) validateNetwork() error {
 	if fw == nil {
 		return nil
 	}
-	for key, list := range map[string][]string{
-		"cluster_cidrs":   fw.ClusterCIDRs,
-		"api_cidrs":       fw.APICIDRs,
-		"leafnode_cidrs":  fw.LeafNodeCIDRs,
-		"ephemeral_cidrs": fw.EphemeralCIDRs,
+	for _, source := range []struct {
+		key  string
+		list []string
+	}{
+		{"cluster_cidrs", fw.ClusterCIDRs},
+		{"api_cidrs", fw.APICIDRs},
+		{"leafnode_cidrs", fw.LeafNodeCIDRs},
+		{"ephemeral_cidrs", fw.EphemeralCIDRs},
 	} {
-		for _, c := range list {
+		key := source.key
+		for _, c := range source.list {
 			if _, _, err := net.ParseCIDR(c); err != nil && net.ParseIP(c) == nil {
 				return fmt.Errorf("tuning.firewall.%s: %q is not a CIDR or an IP address", key, c)
 			}

@@ -5,6 +5,7 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -125,7 +126,8 @@ func (p *DeploymentPlan) validateSecrets() error {
 		if len(b.Items) == 0 {
 			return fmt.Errorf("%s: items are required", what)
 		}
-		for k, v := range b.Items {
+		for _, k := range slices.Sorted(maps.Keys(b.Items)) {
+			v := b.Items[k]
 			if !itemNameRe.MatchString(k) {
 				return fmt.Errorf("%s: invalid item name %q", what, k)
 			}

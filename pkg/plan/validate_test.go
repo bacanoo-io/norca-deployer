@@ -81,3 +81,53 @@ func TestReleaseAndCNISources(t *testing.T) {
 		})
 	}
 }
+
+// A plan with several errors reports the same first one on every run: the
+// checks that range over a map take its keys in order.
+func TestFirstErrorIsStable(t *testing.T) {
+	tests := map[string]func(p *DeploymentPlan){
+		"meta keys": func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{Meta: map[string]string{"b ad": "", "a bad": "", "c bad": "", "d bad": ""}}
+		},
+		"node pool meta": func(p *DeploymentPlan) {
+			p.NodePools = []NodePoolConfig{{Name: "p", Meta: map[string]string{"b ad": "", "a bad": "", "c bad": "", "d bad": ""}}}
+		},
+		"script env": func(p *DeploymentPlan) {
+			p.Scripts[0].Env = map[string]string{"B-X": "", "A-X": "", "C-X": "", "D-X": ""}
+		},
+		"secret items": func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{{
+				Type: SecretTypeSecret, Path: "a/b", Namespace: "default",
+				Items: map[string]string{"b bad": "x", "a bad": "x", "c bad": "x", "d bad": "x"},
+			}}}
+		},
+		"rigger vars": func(p *DeploymentPlan) {
+			p.Rigger = &RiggerConfig{StackDir: "s", Vars: map[string]string{"B": "", "A": "", "C": "", "D": ""}}
+		},
+		"firewall lists": func(p *DeploymentPlan) {
+			p.Tuning.Firewall = &FirewallConfig{ClusterCIDRs: []string{"x"}, APICIDRs: []string{"x"}, LeafNodeCIDRs: []string{"x"}, EphemeralCIDRs: []string{"x"}}
+		},
+		"dnf urls": func(p *DeploymentPlan) {
+			p.HostPackages.Dnf = &DnfPackages{Repositories: []DnfRepository{{Name: "d", BaseURL: "ftp://x", Metalink: "ftp://y", Key: testKey}}}
+		},
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			first := ""
+			for range 50 {
+				p := validPlan()
+				mutate(p)
+				err := p.Validate()
+				if err == nil {
+					t.Fatal("no error")
+				}
+				if first == "" {
+					first = err.Error()
+				}
+				if err.Error() != first {
+					t.Fatalf("first error %q, then %q", first, err.Error())
+				}
+			}
+		})
+	}
+}

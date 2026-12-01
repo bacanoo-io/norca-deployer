@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -684,7 +685,8 @@ func (p *DeploymentPlan) validateDnfPackages(dnf *DnfPackages) error {
 		if (r.BaseURL == "") == (r.Metalink == "") {
 			return fmt.Errorf("%s: exactly one of baseurl or metalink is required", what)
 		}
-		for key, v := range map[string]string{"baseurl": r.BaseURL, "metalink": r.Metalink} {
+		for _, u := range []struct{ key, value string }{{"baseurl", r.BaseURL}, {"metalink", r.Metalink}} {
+			key, v := u.key, u.value
 			if v == "" {
 				continue
 			}
@@ -871,7 +873,7 @@ func (p *DeploymentPlan) validateScripts() error {
 		if _, err := p.ScriptBody(s); err != nil {
 			return err
 		}
-		for k := range s.Env {
+		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 			if !envNameRe.MatchString(k) {
 				return fmt.Errorf("%s: invalid environment variable name %q", what, k)
 			}

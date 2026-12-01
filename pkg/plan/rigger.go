@@ -6,6 +6,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -149,7 +150,7 @@ func (p *DeploymentPlan) validateRigger() error {
 		return errors.New("rigger: binary is the program of run_on: local; on the first server norca rigger runs")
 	}
 
-	for name := range r.Vars {
+	for _, name := range slices.Sorted(maps.Keys(r.Vars)) {
 		if !riggerVarName.MatchString(name) {
 			return fmt.Errorf("rigger: %q is not the name of a variable", name)
 		}

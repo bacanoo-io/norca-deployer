@@ -10,6 +10,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -151,7 +152,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if cs == nil {
 			return nil
 		}
-		for k := range cs.Meta {
+		for _, k := range slices.Sorted(maps.Keys(cs.Meta)) {
 			if !metaKeyRe.MatchString(k) {
 				return fmt.Errorf("%s: meta key %q must be letters, digits, '_', '.' or '-'", what, k)
 			}
@@ -232,7 +233,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 			return fmt.Errorf("%s: listed twice", what)
 		}
 		seen[np.Name] = true
-		for k := range np.Meta {
+		for _, k := range slices.Sorted(maps.Keys(np.Meta)) {
 			if !metaKeyRe.MatchString(k) {
 				return fmt.Errorf("%s: meta key %q is invalid", what, k)
 			}
