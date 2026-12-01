@@ -86,3 +86,33 @@ func TestDerivedTrustDomainError(t *testing.T) {
 		t.Fatalf("a trust domain of the plan: %v", err)
 	}
 }
+
+// ca_cert_path and ca_key_path name one CA together: with only one of them
+// the engine ignored the setting and generated a new CA, although the docs
+// promise that apply fails (review 2026-11-28 S4).
+func TestValidateCAPathsGoTogether(t *testing.T) {
+	tests := []struct {
+		name       string
+		cert, key  string
+		wantErrStr string // "" is valid
+	}{
+		{"neither", "", "", ""},
+		{"both", "corp-ca.pem", "corp-ca-key.pem", ""},
+		{"only the certificate", "corp-ca.pem", "", "ca_cert_path and ca_key_path go together"},
+		{"only the key", "", "corp-ca-key.pem", "ca_cert_path and ca_key_path go together"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := validPlan()
+			p.Security.TLSEnabled = true
+			p.Security.PKI = &PKIConfig{CACertPath: tt.cert, CAKeyPath: tt.key}
+			err := p.Validate()
+			switch {
+			case tt.wantErrStr == "" && err != nil:
+				t.Fatalf("valid plan rejected: %v", err)
+			case tt.wantErrStr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrStr)):
+				t.Fatalf("got %v, want an error with %q", err, tt.wantErrStr)
+			}
+		})
+	}
+}

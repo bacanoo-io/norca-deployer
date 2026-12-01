@@ -508,6 +508,9 @@ func (p *DeploymentPlan) Validate() error {
 	if err := p.validateNetwork(); err != nil {
 		return err
 	}
+	if err := p.validatePKI(); err != nil {
+		return err
+	}
 	if err := p.validateSPIFFE(); err != nil {
 		return err
 	}

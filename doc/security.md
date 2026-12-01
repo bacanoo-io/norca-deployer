@@ -5,7 +5,7 @@
 With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
 
 **CA selection, in this order:**
-1. `security.pki.ca_cert_path` and `ca_key_path` (your own CA). If they cannot be loaded, `apply` fails rather than create a second CA.
+1. `security.pki.ca_cert_path` and `ca_key_path` (your own CA), always both: one without the other is a validation error. If they cannot be loaded, `apply` fails rather than create a second CA.
 2. `certs/norca-ca.pem` from an earlier `apply`.
 3. A new CA, valid for 10 years, written to `certs/` (key mode 0600).
 

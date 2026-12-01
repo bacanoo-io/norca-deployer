@@ -37,6 +37,19 @@ func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
 	return pki.TrustDomain(s.SPIFFE.TrustDomain)
 }
 
+// validatePKI checks that a configured CA names both of its files: with only
+// one of them the engine would generate a CA the user did not choose.
+func (p *DeploymentPlan) validatePKI() error {
+	s := p.Security.PKI
+	if s == nil {
+		return nil
+	}
+	if (s.CACertPath == "") != (s.CAKeyPath == "") {
+		return fmt.Errorf("security.pki.ca_cert_path and ca_key_path go together: set both to use your own CA, or neither")
+	}
+	return nil
+}
+
 // validateSPIFFE checks the trust domain and that the region and the node
 // names can be SPIFFE path segments.
 func (p *DeploymentPlan) validateSPIFFE() error {

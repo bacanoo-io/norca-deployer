@@ -157,7 +157,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `verify_server_hostname` | `false` | Check role names on RPC |
 | `verify_https_client` | `false` | Require client certificates on the HTTP API; issues `certs/cli.pem` |
 | `gossip_encryption_key` | | `AUTO_GENERATE`, a base64 key (16/24/32 bytes), an `!enc:` secret, or empty |
-| `pki.ca_cert_path`, `pki.ca_key_path` | | Use an existing CA |
+| `pki.ca_cert_path`, `pki.ca_key_path` | | Use an existing CA; set both or neither |
 | `pki.generate_worker_pool_cert` | `false` | Issue `certs/client-pool.pem` |
 | `pki.server_additional_dns_sans` | | Extra DNS names in server certificates |
 | `pki.server_additional_ip_sans` | | Extra IP addresses in server certificates |
