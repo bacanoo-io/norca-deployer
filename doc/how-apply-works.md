@@ -121,6 +121,8 @@ On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the r
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has: the deployer does not rotate the CA of a running cluster.
 
+**State of an earlier cluster.** The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `namespaces/`, `nodescaler/`) record what was written to the cluster, and a stored management token is the token of the cluster that bootstrapped it. When no server ran before the `apply` (the nodes were set up anew, for example after Norca was removed from them), these digests are set aside as `<directory>.before-<time>` and everything is written again. A stored management token is checked with the cluster at every `apply`: one that a new cluster refuses is set aside the same way and the ACLs are bootstrapped anew; one that a running cluster refuses stops the `apply` (put the cluster's management token into the file).
+
 ## Failure handling
 
 - An error on a node is reported with the node address. Servers: the run stops before restarts. Clients: the other clients of the batch finish, then the rollout stops.

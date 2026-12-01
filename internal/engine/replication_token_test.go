@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,5 +241,72 @@ func TestManagementTokenSurvivesAFailedWrite(t *testing.T) {
 	}
 	if stored, ok, _ := r.store.ReadSecret(tokenPath); !ok || stored != cli.bootstrapped {
 		t.Fatalf("stored %q", stored)
+	}
+}
+
+// The nodes were set up anew (no server ran before this apply) with the
+// state directory of an earlier cluster: its management token is refused by
+// the new cluster, and the digests of the policies, secrets and namespaces
+// are those of the old one. The apply bootstraps the ACLs and writes
+// everything again; the old records are set aside, not deleted.
+func TestNewClusterSetsAsideTheRecordsOfAnEarlierOne(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan)
+	tokenPath := r.plan.ResolveLocalPath(r.plan.Security.ACL.ManagementTokenOutput)
+	if _, err := r.store.WriteSecret(tokenPath, "00000000-0000-4000-8000-0000000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.applyACLPolicies(first, "old"); err != nil { // the digest of the earlier cluster
+		t.Fatal(err)
+	}
+	api.calls = nil
+
+	cli := newACLCLI() // a new cluster: not bootstrapped
+	apiConn := first.conn.(*connector.FakeConnector)
+	acl := cli.conn.Handler
+	cli.conn.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "'acl' ") {
+			return acl(cmd)
+		}
+		return apiConn.Handler(cmd)
+	}
+	first.conn = cli.conn
+	r.newCluster = true
+
+	token, err := r.aclBootstrap(first)
+	if err != nil || token == "" || token != cli.bootstrapped {
+		t.Fatalf("token %q, err %v, want a new bootstrap (%q)", token, err, cli.bootstrapped)
+	}
+	if err := r.forgetEarlierCluster(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.applyACLPolicies(first, token); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(api.calls, "POST /v1/acl/policy/audit") {
+		t.Fatalf("the policy of the new cluster was skipped: %v", api.calls)
+	}
+	old, _ := filepath.Glob(tokenPath + ".before-*")
+	if len(old) != 1 {
+		t.Fatalf("the old token was not set aside: %v", old)
+	}
+}
+
+// A running cluster that refuses the stored token is an error, not a new
+// bootstrap.
+func TestRejectedTokenOfARunningCluster(t *testing.T) {
+	r, first, _ := bootstrapRunner(t, bootstrapPlan)
+	tokenPath := r.plan.ResolveLocalPath(r.plan.Security.ACL.ManagementTokenOutput)
+	if _, err := r.store.WriteSecret(tokenPath, "00000000-0000-4000-8000-0000000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	cli := newACLCLI()
+	cli.bootstrapped = "00000000-0000-4000-8000-0000000000bb"
+	first.conn = cli.conn
+
+	if _, err := r.aclBootstrap(first); err == nil || !strings.Contains(err.Error(), tokenPath) {
+		t.Fatalf("err = %v, want the rejected token named", err)
+	}
+	if len(cli.bootstrapArgs) != 0 {
+		t.Fatal("bootstrapped a running cluster")
 	}
 }

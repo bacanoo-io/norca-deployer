@@ -57,6 +57,8 @@ type Runner struct {
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
 	newCA bool
+	// newCluster: no server ran before this apply (restartMasters).
+	newCluster bool
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -635,6 +637,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	}
 	expectPeers := len(masters)
 
+	r.newCluster = bootstrap
 	if bootstrap {
 		fmt.Printf("    New cluster: starting all %d servers\n", len(masters))
 		for _, t := range masters {
@@ -976,6 +979,9 @@ func (r *Runner) resolveReplicationToken() error {
 // Variables) and applies the Rigger stack and the GitOps bindings, all
 // through the first server.
 func (r *Runner) postClusterTasks(first *target) error {
+	if err := r.forgetEarlierCluster(); err != nil {
+		return err
+	}
 	token, err := r.aclBootstrap(first)
 	if err != nil {
 		return err
@@ -1025,8 +1031,20 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	if token, ok, err := r.store.ReadSecret(tokenPath); err != nil {
 		return "", err
 	} else if ok {
-		fmt.Printf("    ACL management token loaded from %s\n", tokenPath)
-		return token, nil
+		// The stored token may be that of an earlier cluster on the same
+		// nodes: the cluster is asked.
+		if r.tokenAccepted(first, token) {
+			fmt.Printf("    ACL management token loaded from %s\n", tokenPath)
+			return token, nil
+		}
+		if !r.newCluster {
+			return "", fmt.Errorf("the cluster does not accept the ACL management token in %s: put the management token of this cluster there and apply again", tokenPath)
+		}
+		aside, err := setAside(tokenPath)
+		if err != nil {
+			return "", err
+		}
+		fmt.Printf("    [WARN] The new cluster does not accept the management token in %s (of an earlier cluster); it was set aside as %s, and the ACLs are bootstrapped anew\n", tokenPath, aside)
 	}
 	if !acl.AutoBootstrap {
 		fmt.Printf("    ACL auto bootstrap disabled; no management token in %s\n", tokenPath)
@@ -1075,6 +1093,49 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 		return "", fmt.Errorf("acl bootstrap returned another token than the secret it was given")
 	}
 	return r.storeManagementToken(tokenPath, resp.SecretID)
+}
+
+// earlierClusterRecords are the directories of .norca-deployer whose digests
+// record what the deployer wrote to the cluster.
+var earlierClusterRecords = []string{"acl-policies", "secrets", "node-pools", "namespaces", "nodescaler"}
+
+// forgetEarlierCluster sets the records of what the deployer wrote to a
+// cluster aside when no server ran before this apply: the nodes were set up
+// anew (reinstalled or reset), and the digests of the policies, secrets,
+// node pools, namespaces and node scaling Variables are those of an earlier
+// cluster, which would skip writing them to this one. A cluster that was
+// only stopped gets everything written again, which changes nothing.
+func (r *Runner) forgetEarlierCluster() error {
+	if !r.newCluster {
+		return nil
+	}
+	var moved []string
+	for _, kind := range earlierClusterRecords {
+		aside, err := setAside(r.store.Path(kind))
+		if err != nil {
+			return err
+		}
+		if aside != "" {
+			moved = append(moved, aside)
+		}
+	}
+	if len(moved) > 0 {
+		fmt.Printf("    New cluster: the records of what was written to an earlier one were set aside: %s\n", strings.Join(moved, ", "))
+	}
+	return nil
+}
+
+// setAside renames path to <path>.before-<time> and returns the new name, or
+// "" when there is no such file or directory.
+func setAside(path string) (string, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	aside := path + ".before-" + time.Now().UTC().Format("20060102T150405Z")
+	if err := os.Rename(path, aside); err != nil {
+		return "", fmt.Errorf("set aside %s: %w", path, err)
+	}
+	return aside, nil
 }
 
 // tokenAccepted reports whether the cluster accepts token.
