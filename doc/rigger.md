@@ -73,7 +73,7 @@ The stack is applied with the command `stack apply` of Rigger. Two settings choo
 | `run_on` | The program | On the operator machine |
 | --- | --- | --- |
 | `server` (default) | `norca rigger` on the first server, on a copy of the stack | Nothing to install: the `norca` binary of the server has the commands of Rigger |
-| `local` | The `rigger` program on the operator machine | `rigger` on the `PATH`, or `binary` names it |
+| `local` | The `rigger` program on the operator machine | `rigger` on the `PATH`, or `binary` names it (a path is relative to the plan file) |
 
 | `mode` | Who applies the stack |
 | --- | --- |

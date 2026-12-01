@@ -562,6 +562,32 @@ rigger:
 	}
 }
 
+// A binary given as a path is relative to the plan file, like stack_dir and
+// values; a bare name is looked up on the PATH (review 2026-11-28 S8.9).
+func TestDeployRiggerLocalBinaryRelativeToThePlan(t *testing.T) {
+	fake, record := fakeRigger(t)
+
+	r, first, _ := bootstrapRunner(t, bootstrapPlan+"\nrigger:\n  stack_dir: stacks/platform\n  run_on: local\n  binary: ./bin/rigger\n")
+	writeStack(t, r, "stacks/platform")
+	script, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, filepath.Join(r.plan.BaseDir(), "bin"), map[string]string{"rigger": string(script)})
+	if err := os.Chmod(filepath.Join(r.plan.BaseDir(), "bin", "rigger"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The working directory is not the directory of the plan.
+	t.Chdir(t.TempDir())
+
+	if err := r.deployRigger(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(record); err != nil || !strings.Contains(string(calls), " stack apply ") {
+		t.Fatalf("the rigger of the plan directory was not run: %q, %v", calls, err)
+	}
+}
+
 // The rigger program of this machine sends the stack to the servers by
 // default, through the API the deployer serves for it.
 func TestDeployRiggerLocalEmbedded(t *testing.T) {

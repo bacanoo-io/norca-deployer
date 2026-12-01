@@ -214,7 +214,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	if rc.RunsOnServer() {
 		prog, err = serverRigger(first.cli(r, token), dir, values)
 	} else {
-		prog, err = localRigger(first.cli(r, token), rc.Binary, dir, values)
+		prog, err = localRigger(first.cli(r, token), r.riggerBinary(rc.Binary), dir, values)
 	}
 
 	if err != nil {
@@ -254,6 +254,16 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	fmt.Printf("    [OK] Rigger stack applied\n")
 
 	return nil
+}
+
+// riggerBinary is the rigger program of run_on: local: a path (one with a
+// separator) is relative to the plan file, like every path of a plan; a
+// bare name is looked up on the PATH.
+func (r *Runner) riggerBinary(binary string) string {
+	if !strings.ContainsAny(binary, `/\`) {
+		return binary
+	}
+	return r.plan.ResolveLocalPath(filepath.FromSlash(binary))
 }
 
 // riggerApplyArgs are the arguments of rigger stack apply for the section:
