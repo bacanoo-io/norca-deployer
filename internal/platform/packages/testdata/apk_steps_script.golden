@@ -90,7 +90,10 @@ log 'repositories: indexes read'
 fi
 
 # apk keys the plan dropped
-if step_out=$(
+step_errexit=$-
+set +e
+step_out=$(
+set -e
 apk_keys_keep='packager-6b0763be.rsa.pub'
 if [ -f /var/lib/norca-deployer/apk-keys ]; then
   while IFS= read -r apk_key; do
@@ -103,11 +106,9 @@ if [ -f /var/lib/norca-deployer/apk-keys ]; then
 fi
 mkdir -p /var/lib/norca-deployer
 printf '%s\n' "$apk_keys_keep" >/var/lib/norca-deployer/apk-keys
-); then
-  step_rc=0
-else
-  step_rc=1
-fi
+)
+step_rc=$?
+case $step_errexit in *e*) set -e ;; esac
 step_lines 'apk keys the plan dropped' "$step_rc" "$step_out"
 
 # apk packages
