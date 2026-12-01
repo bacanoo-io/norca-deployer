@@ -185,6 +185,52 @@ rigger {
 	}
 }
 
+// The label of a binding or a notification may be the name of one of its
+// keys: binding "github" { github { ... } } is the binding github, not an
+// unlabelled binding whose key github is given twice.
+func TestGitOpsLabelsThatAreKeyNames(t *testing.T) {
+	for _, label := range []string{"name", "namespace", "region", "values", "provider", "forgejo", "gitea", "github", "gitlab", "webhook", "verify", "policy"} {
+		t.Run(label, func(t *testing.T) {
+			repo := "    forgejo {\n      url = \"https://f.example/o/r.git\"\n    }\n"
+			if label == "github" {
+				repo = "    github {\n      url = \"https://github.com/o/r.git\"\n    }\n"
+			}
+			plan, err := LoadFromFile(writePlan(t, "p.hcl", "gitops {\n  enabled = true\n  binding \""+label+"\" {\n"+repo+
+				"    policy {\n      mode = \"plan-only\"\n    }\n  }\n  notification \""+label+"\" {\n    url = \"https://hooks.example/x\"\n  }\n}\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := plan.AllGitOpsBindings()
+			if len(b) != 1 || b[0].Name != label || b[0].EffectiveRepo().URL == "" || !b[0].PlanOnly() {
+				t.Fatalf("got %+v", b)
+			}
+			n := plan.GitOps.AllNotifications()
+			if len(n) != 1 || n[0].Name != label || n[0].URL != "https://hooks.example/x" {
+				t.Fatalf("got %+v", n)
+			}
+		})
+	}
+
+	// A notification named after its only key.
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", "gitops {\n  enabled = true\n  notification \"url\" {\n    url = \"https://hooks.example/x\"\n  }\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := plan.GitOps.AllNotifications(); len(n) != 1 || n[0].Name != "url" {
+		t.Fatalf("got %+v", n)
+	}
+
+	// An unlabelled block keeps its name key.
+	plan, err = LoadFromFile(writePlan(t, "p.hcl", "gitops {\n  enabled = true\n  binding {\n    name = \"a\"\n"+
+		"    forgejo {\n      url = \"https://f.example/o/r.git\"\n    }\n    policy {\n      mode = \"plan-only\"\n    }\n  }\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := plan.AllGitOpsBindings(); len(b) != 1 || b[0].Name != "a" {
+		t.Fatalf("got %+v", b)
+	}
+}
+
 // A rigger section may hold bindings only: the stack of the plan and the
 // stacks of repositories are apart.
 func TestGitOpsUnderRiggerNeedsNoStackOfThePlan(t *testing.T) {

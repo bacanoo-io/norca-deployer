@@ -55,3 +55,43 @@ func TestDecodeIntoRefusesUnknownKeys(t *testing.T) {
 		t.Fatalf("an empty document: %v", err)
 	}
 }
+
+// labelledTarget has labelled blocks, as the startup configuration of a
+// workbook has region "eu-1" { ... }.
+type labelledTarget struct {
+	Regions []labelledRegion `yaml:"region"`
+}
+
+type labelledRegion struct {
+	Name      string            `yaml:"name"`
+	Address   string            `yaml:"address"`
+	Placement *decodeSubItem    `yaml:"placement"`
+	Values    map[string]string `yaml:"values"`
+}
+
+func (labelledRegion) LabelledBlock() {}
+
+// The label of a LabelledBlock may be the name of one of its keys.
+func TestDecodeIntoLabelsThatAreKeyNames(t *testing.T) {
+	for _, label := range []string{"eu-1", "name", "address", "placement", "values"} {
+		t.Run(label, func(t *testing.T) {
+			var target labelledTarget
+			doc := "region \"" + label + "\" {\n  address = \"https://n.example:4646\"\n  placement {\n    text = \"t\"\n  }\n}\n"
+			if err := DecodeInto([]byte(doc), FormatHCL, &target); err != nil {
+				t.Fatal(err)
+			}
+			if len(target.Regions) != 1 || target.Regions[0].Name != label || target.Regions[0].Address == "" || target.Regions[0].Placement.Text != "t" {
+				t.Fatalf("got %+v", target.Regions)
+			}
+		})
+	}
+
+	// Unlabelled, with a block whose keys are not keys of a region.
+	var target labelledTarget
+	if err := DecodeInto([]byte("region {\n  name = \"eu\"\n  placement {\n    text = \"t\"\n  }\n}\n"), FormatHCL, &target); err != nil {
+		t.Fatal(err)
+	}
+	if len(target.Regions) != 1 || target.Regions[0].Name != "eu" {
+		t.Fatalf("got %+v", target.Regions)
+	}
+}

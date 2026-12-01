@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -39,19 +38,11 @@ func expandLabelled(list []any, at string, t reflect.Type) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		labels := make([]string, 0, len(obj))
-		for key := range obj {
-			if _, isField := fieldByTag(t, key); isField {
-				labels = nil
-				break
-			}
-			labels = append(labels, key)
-		}
-		if len(labels) == 0 {
+		if !isLabelled(obj, t) {
 			res = append(res, item)
 			continue
 		}
-		sort.Strings(labels)
+		labels := slices.Sorted(maps.Keys(obj))
 		for _, label := range labels {
 			blocks, ok := obj[label].([]map[string]any)
 			if !ok {
@@ -65,6 +56,45 @@ func expandLabelled(list []any, at string, t reflect.Type) ([]any, error) {
 		}
 	}
 	return res, nil
+}
+
+// isLabelled reports whether the object HCL made of a block of the struct
+// type t holds labelled blocks (each label with the bodies of its blocks)
+// rather than being the body of an unlabelled block. The two have the same
+// form, so the shape decides, not the names alone, since a label may be the
+// name of a key of t (binding "github" { github { ... } }): a label holds a
+// list of objects, never a value; a key that is no key of t can only be a
+// label; and when every key is also a key of t, the objects are the bodies
+// of labelled blocks if their keys are keys of t, while the objects of an
+// unlabelled block's own blocks (the url of its forgejo block) are not.
+func isLabelled(obj map[string]any, t reflect.Type) bool {
+	if len(obj) == 0 {
+		return false
+	}
+
+	everyKeyIsAField := true
+	for key, v := range obj {
+		if _, isBlocks := v.([]map[string]any); !isBlocks {
+			return false
+		}
+		if _, isField := fieldByTag(t, key); !isField {
+			everyKeyIsAField = false
+		}
+	}
+	if !everyKeyIsAField {
+		return true
+	}
+
+	for _, v := range obj {
+		for _, body := range v.([]map[string]any) {
+			for key := range body {
+				if _, isField := fieldByTag(t, key); !isField {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // UnmarshalYAML reads a binding and refuses a key it does not have: a key
