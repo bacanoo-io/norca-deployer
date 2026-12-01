@@ -414,7 +414,9 @@ func (s *SSHConnector) FileMode(path string) (os.FileMode, error) {
 		return 0, errors.ErrUnsupported
 	}
 	if s.become {
-		stdout, stderr, err := s.run("stat -c %a " + ShellQuote(path))
+		// -L: the mode of the file a link points to, as SFTP's Stat gives
+		// it (a link itself is always 777).
+		stdout, stderr, err := s.run("stat -L -c %a " + ShellQuote(path))
 		if err != nil {
 			return 0, fmt.Errorf("failed to read the mode of remote file (%s): %w (%s)", path, err, strings.TrimSpace(stderr))
 		}

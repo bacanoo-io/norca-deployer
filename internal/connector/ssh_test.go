@@ -43,6 +43,30 @@ func TestFileExistsWithBecome(t *testing.T) {
 	})
 }
 
+// With become the mode of a symbolic link is that of its target, as over
+// SFTP and locally: the link itself is always 777, and a file reached by a
+// link would get its mode set on every apply (review of
+// fix/review-2026-12-01, B9).
+func TestFileModeWithBecomeFollowsALink(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+	conn := srv.connect(t, true, nil)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "norca.hcl")
+	if err := os.WriteFile(target, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.hcl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := conn.FileMode(link); err != nil || m != 0o640 {
+		t.Fatalf("FileMode(link) = %o, %v; want 640", m, err)
+	}
+}
+
 // With become a mode with the sticky bit keeps it, whether given with the
 // flags of os.FileMode or in its octal places (review of
 // fix/review-2026-12-01, B4).
