@@ -643,35 +643,62 @@ func legacyIPTables(p Ports) []string {
 
 func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	res := &Result{Backend: "iptables"}
-	want := map[string]bool{}
+	// IPv6 traffic goes through ip6tables: a rule with an IPv6 source is
+	// for ip6tables only, a rule for any source is for both.
+	tools := []string{"iptables"}
+	if installed(conn, "ip6tables") {
+		tools = append(tools, "ip6tables")
+	}
+	want := map[string]map[string]bool{}
+	for _, tool := range tools {
+		want[tool] = map[string]bool{}
+	}
+	ensure := func(tool, id, rule string) {
+		want[tool][id] = true
+		res.run(conn, tool+" -C "+rule+" 2>/dev/null || "+tool+" -I "+rule)
+	}
+	var noIP6 []string
 	for _, r := range s.Rules() {
-		want[r.ID()] = true
-		rule := iptablesRule(r)
-		res.run(conn, "iptables -C "+rule+" 2>/dev/null || iptables -I "+rule)
+		v6 := strings.Contains(r.Source, ":")
+		if v6 && len(tools) == 1 {
+			noIP6 = append(noIP6, r.ID())
+			continue
+		}
+		for _, tool := range tools {
+			if r.Source == "" || v6 == (tool == "ip6tables") {
+				ensure(tool, r.ID(), iptablesRule(r))
+			}
+		}
+	}
+	if len(noIP6) > 0 {
+		res.Warnings = append(res.Warnings, "no ip6tables on the node: the rules with an IPv6 source are not applied ("+
+			strings.Join(noIP6, ", ")+")")
 	}
 	if s.Client {
 		id := idPrefix + "cni-egress"
-		want[id] = true
-		rule := "FORWARD -i " + s.bridge() + " -m comment --comment " + id + " -j ACCEPT"
-		res.run(conn, "iptables -C "+rule+" 2>/dev/null || iptables -I "+rule)
+		for _, tool := range tools {
+			ensure(tool, id, "FORWARD -i "+s.bridge()+" -m comment --comment "+id+" -j ACCEPT")
+		}
 	}
 
 	// Remove tagged rules the plan no longer asks for, and legacy rules.
-	for _, chain := range []string{"INPUT", "FORWARD"} {
-		out, _ := conn.ExecuteCommand("iptables -S " + chain)
-		for line := range strings.SplitSeq(out, "\n") {
-			line = strings.TrimSpace(line)
-			i := strings.Index(line, "--comment ")
-			if !strings.HasPrefix(line, "-A ") || i < 0 {
-				continue
-			}
-			id := strings.Trim(strings.Fields(line[i+len("--comment "):])[0], `"`)
-			// A rule of an earlier deployer version for the wrong bridge
-			// has the identifier of the rule that replaces it.
-			isStale := s.bridge() != staleBridge &&
-				(strings.Contains(line, " -o "+staleBridge+" ") || strings.Contains(line, " -i "+staleBridge+" "))
-			if strings.HasPrefix(id, idPrefix) && (!want[id] || isStale) {
-				res.run(conn, "iptables -D "+strings.TrimPrefix(line, "-A "))
+	for _, tool := range tools {
+		for _, chain := range []string{"INPUT", "FORWARD"} {
+			out, _ := conn.ExecuteCommand(tool + " -S " + chain)
+			for line := range strings.SplitSeq(out, "\n") {
+				line = strings.TrimSpace(line)
+				i := strings.Index(line, "--comment ")
+				if !strings.HasPrefix(line, "-A ") || i < 0 {
+					continue
+				}
+				id := strings.Trim(strings.Fields(line[i+len("--comment "):])[0], `"`)
+				// A rule of an earlier deployer version for the wrong bridge
+				// has the identifier of the rule that replaces it.
+				isStale := s.bridge() != staleBridge &&
+					(strings.Contains(line, " -o "+staleBridge+" ") || strings.Contains(line, " -i "+staleBridge+" "))
+				if strings.HasPrefix(id, idPrefix) && (!want[tool][id] || isStale) {
+					res.run(conn, tool+" -D "+strings.TrimPrefix(line, "-A "))
+				}
 			}
 		}
 	}

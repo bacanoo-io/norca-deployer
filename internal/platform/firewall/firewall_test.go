@@ -435,6 +435,84 @@ func TestIPTablesTaggedRulesAndWarning(t *testing.T) {
 	}
 }
 
+// The iptables fallback puts an IPv6 source into ip6tables, a rule for any
+// source into both, and removes stale rules of both.
+func TestIPTablesIPv6(t *testing.T) {
+	handler := func(ip6tables bool) func(cmd string) (string, error, bool) {
+		return func(cmd string) (string, error, bool) {
+			switch {
+			case strings.HasPrefix(cmd, "command -v ufw"), strings.HasPrefix(cmd, "command -v firewall-cmd"), strings.HasPrefix(cmd, "command -v nft"):
+				return "", errors.New("not found"), true
+			case strings.HasPrefix(cmd, "command -v ip6tables"):
+				if !ip6tables {
+					return "", errors.New("not found"), true
+				}
+			case cmd == "ip6tables -S INPUT":
+				return "-P INPUT ACCEPT\n-A INPUT -s 2001:db8:9::/48 -p tcp -m tcp --dport 4647 -m comment --comment norca:4647/tcp:2001:db8:9::/48 -j ACCEPT", nil, true
+			}
+			return "", nil, true
+		}
+	}
+	s := Spec{Ports: ports, Server: true, ClusterCIDRs: []string{"10.8.0.0/24", "2001:db8::/32"}}
+
+	c := connector.NewFakeConnector()
+	c.Handler = handler(true)
+	res, err := Configure(c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v4, v6 []string
+	for _, cmd := range c.Commands {
+		switch {
+		case strings.HasPrefix(cmd, "iptables -C"):
+			v4 = append(v4, cmd)
+		case strings.HasPrefix(cmd, "ip6tables -C"):
+			v6 = append(v6, cmd)
+		}
+	}
+	all4, all6 := strings.Join(v4, "\n"), strings.Join(v6, "\n")
+	if strings.Contains(all4, "2001:db8") || strings.Contains(all6, "10.8.0.0") {
+		t.Fatalf("a rule in the wrong family:\niptables:\n%s\nip6tables:\n%s", all4, all6)
+	}
+	for _, want := range []string{
+		"ip6tables -I INPUT -s 2001:db8::/32 -p tcp --dport 4647 -m comment --comment norca:4647/tcp:2001:db8::/32 -j ACCEPT",
+		"ip6tables -I INPUT -p tcp --dport 4646 -m comment --comment norca:4646/tcp:any -j ACCEPT",
+	} {
+		if !strings.Contains(all6, want) {
+			t.Fatalf("missing %q:\n%s", want, all6)
+		}
+	}
+	for _, want := range []string{
+		"iptables -I INPUT -s 10.8.0.0/24 -p tcp --dport 4647",
+		"iptables -I INPUT -p tcp --dport 4646 -m comment --comment norca:4646/tcp:any -j ACCEPT",
+	} {
+		if !strings.Contains(all4, want) {
+			t.Fatalf("missing %q:\n%s", want, all4)
+		}
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	if !strings.Contains(cmds, "ip6tables -D INPUT -s 2001:db8:9::/48 -p tcp -m tcp --dport 4647 -m comment --comment norca:4647/tcp:2001:db8:9::/48 -j ACCEPT") {
+		t.Fatalf("stale IPv6 rule not removed:\n%s", cmds)
+	}
+	if strings.Contains(strings.Join(res.Warnings, " "), "ip6tables") {
+		t.Fatalf("warnings: %v", res.Warnings)
+	}
+
+	// Without ip6tables: no IPv6 rule, a warning.
+	c = connector.NewFakeConnector()
+	c.Handler = handler(false)
+	res, err = Configure(c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmds := strings.Join(c.Commands, "\n"); strings.Contains(cmds, "2001:db8::/32") {
+		t.Fatalf("an IPv6 rule without ip6tables:\n%s", cmds)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, " "), "ip6tables") {
+		t.Fatalf("no warning about ip6tables: %v", res.Warnings)
+	}
+}
+
 func TestFirewalldRichRules(t *testing.T) {
 	c := connector.NewFakeConnector()
 	c.Handler = func(cmd string) (string, error, bool) {
