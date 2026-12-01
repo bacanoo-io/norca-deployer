@@ -125,6 +125,9 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 			}
 		}
 		return "", nil
+	case strings.HasPrefix(cmd, "rm -f ") && len(unquote(cmd)) == 3:
+		delete(h.files, unquote(cmd)[2])
+		return "", nil
 	case strings.HasPrefix(cmd, "dpkg-deb -f "):
 		w := unquote(cmd)
 		if f, ok := h.debs[path.Base(w[2])]; ok {
@@ -234,7 +237,7 @@ func equivPackages(plan *config.DeploymentPlan, arch string) (map[string][2]stri
 var equivProbe = debianProbe
 
 // recordPlan provisions every node of a plan twice on a fake host (fresh,
-// then again) and returns the transcript (the commands and the file writes
+// then again after a healthy restart of the agent) and returns the transcript (the commands and the file writes
 // of prepareNode in order, and the files of each node) and the commands of
 // the Linux nodes.
 func recordPlan(t *testing.T, file string) (string, []string) {
@@ -271,6 +274,8 @@ func recordPlanWith(t *testing.T, plan *config.DeploymentPlan, probe string) (st
 			for _, e := range h.events {
 				b.WriteString(e + "\n")
 			}
+			// The agent is restarted and healthy between the two runs.
+			r.restartDone(t2)
 		}
 		if !tg.isWindows() {
 			cmds = append(cmds, h.cmds...)

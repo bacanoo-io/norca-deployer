@@ -123,6 +123,8 @@ type target struct {
 	drivers *platform.Drivers
 
 	changed bool // binary, certificates, configuration or service changed
+	// markerWritten: the restart marker is on the node (restartMarker).
+	markerWritten bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
@@ -335,6 +337,15 @@ func (r *Runner) prepareNode(t *target) error {
 	isWin := t.isWindows()
 	paths := t.paths
 
+	if err := r.loadRestartMarker(t); err != nil {
+		return err
+	}
+	// The package of release.source host-package can replace the binary.
+	if r.plan.Release.Source == config.ReleaseHostPackage {
+		if err := r.markRestartPending(t); err != nil {
+			return err
+		}
+	}
 	binaryBefore := r.binaryDigest(t)
 
 	// 0. Scripts of phase pre_install
@@ -393,7 +404,11 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 
-	// 3. Norca binary
+	// 3. Norca binary. From here on the steps can need the agent
+	// restarted: the restart marker is written before them.
+	if err := r.markRestartPending(t); err != nil {
+		return err
+	}
 	bin, err := r.binaryStep(t)
 	if err != nil {
 		return fmt.Errorf("norca binary: %w", err)
@@ -462,6 +477,11 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 	t.wasRunning = svc.IsRunning(conn)
+	if !t.changed {
+		if err := clearRestartMarker(t); err != nil {
+			return err
+		}
+	}
 
 	status := "unchanged"
 	if t.changed {
@@ -469,6 +489,76 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 	fmt.Printf("    [OK] [%s] Provisioned (%s)\n", node.Host, status)
 	return nil
+}
+
+// The restart marker of a node records "files written, agent not restarted
+// yet": it is written before the first step that can need a restart and
+// removed after a healthy restart, or at the end of a preparation that
+// changed nothing. An apply that stops between the two (a failed restart, a
+// failed node, an interrupt) leaves it, and the next apply restarts the
+// agent although its files are unchanged by then.
+
+// restartMarker is the path of the restart marker on the node.
+func restartMarker(t *target) string {
+	if t.isWindows() {
+		return scripts.WindowsDeployerDir + `\restart-pending`
+	}
+	return cliStateDir + "/restart-pending"
+}
+
+// loadRestartMarker marks the node changed when an earlier apply left its
+// restart marker.
+func (r *Runner) loadRestartMarker(t *target) error {
+	pending, err := t.conn.FileExists(restartMarker(t))
+	if err != nil {
+		return fmt.Errorf("restart marker: %w", err)
+	}
+	if pending {
+		fmt.Printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
+		t.changed, t.markerWritten = true, true
+	}
+	return nil
+}
+
+// markRestartPending writes the restart marker of the node, once.
+func (r *Runner) markRestartPending(t *target) error {
+	if t.markerWritten {
+		return nil
+	}
+	dir := cliStateDir
+	if t.isWindows() {
+		dir = scripts.WindowsDeployerDir
+	}
+	if err := t.conn.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("restart marker: %w", err)
+	}
+	if err := t.conn.CopyFile(strings.NewReader("written by norca-deployer: the agent restarts at the next apply\n"), restartMarker(t), 0o600); err != nil {
+		return fmt.Errorf("restart marker: %w", err)
+	}
+	t.markerWritten = true
+	return nil
+}
+
+// clearRestartMarker removes the restart marker of the node.
+func clearRestartMarker(t *target) error {
+	cmd := "rm -f " + connector.ShellQuote(restartMarker(t))
+	if t.isWindows() {
+		cmd = "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + connector.PSQuote(restartMarker(t))
+	}
+	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+		return fmt.Errorf("restart marker not removed: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	t.markerWritten = false
+	return nil
+}
+
+// restartDone clears the restart marker of a node whose agent was restarted
+// and is healthy. A marker that cannot be removed only costs a restart more
+// at the next apply.
+func (r *Runner) restartDone(t *target) {
+	if err := clearRestartMarker(t); err != nil {
+		fmt.Printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
+	}
 }
 
 // needsRestart reports whether the agent has to be (re)started.
@@ -501,6 +591,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			if err := r.waitHealthy(t, expectPeers); err != nil {
 				return err
 			}
+			r.restartDone(t)
 		}
 	} else {
 		for _, t := range masters {
@@ -518,6 +609,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			if err := r.waitHealthy(t, expectPeers); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
+			r.restartDone(t)
 		}
 	}
 
@@ -564,6 +656,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 						t.err = err
 						return
 					}
+					r.restartDone(t)
 				}
 				t.err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(), r.resolveSecret)
 			}(t)

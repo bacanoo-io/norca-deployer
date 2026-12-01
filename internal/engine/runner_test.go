@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -132,6 +133,83 @@ func TestApplyRefusesANewCAForNodesOfAnotherCA(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(plan.BaseDir(), f)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s was written by the refused apply (stat: %v)", f, err)
 		}
+	}
+}
+
+// restartPendingPlan is a plan of one Debian server for the tests of the
+// restart marker.
+const restartPendingPlan = `
+metadata: {name: prod, region: eu}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+`
+
+// A node whose files changed but whose agent was not restarted (the restart
+// failed, a later node failed, the apply was interrupted) is restarted by the
+// next apply, although its files are now unchanged. A healthy restart clears
+// that, and an unchanged node is left without a marker.
+func TestRestartPendingSurvivesAFailedRestart(t *testing.T) {
+	plan := loadPlan(t, restartPendingPlan)
+	equivArtifacts(t, plan)
+	r := NewRunner(plan, nil)
+	r.artifacts = artifacts.NewResolver(plan, t.TempDir())
+	h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe}
+	r.connect = func(*config.NodeConfig) (connector.Connector, error) { return h, nil }
+	prepare := func(fresh bool) *target {
+		t.Helper()
+		h.fresh = fresh
+		tg := r.targets(plan.Inventory.Masters, true)[0]
+		if err := r.prepareNode(tg); err != nil {
+			t.Fatal(err)
+		}
+		return tg
+	}
+
+	// The first apply writes the binary and norca.hcl; its restart fails.
+	first := prepare(true)
+	if !first.changed {
+		t.Fatal("the first apply changed nothing")
+	}
+	if ok, _ := h.FileExists(restartMarker(first)); !ok {
+		t.Fatal("no restart marker after a change")
+	}
+
+	// The next apply finds the same files: the restart is still due.
+	second := prepare(false)
+	if !r.needsRestart(second) || !second.changed {
+		t.Fatal("the restart that did not happen is lost: the second apply would not restart the node")
+	}
+
+	// A healthy restart clears it; then nothing is due any more.
+	r.restartDone(second)
+	third := prepare(false)
+	if third.changed {
+		t.Fatal("the node is restarted again after a healthy restart")
+	}
+	if ok, _ := h.FileExists(restartMarker(third)); ok {
+		t.Fatal("an unchanged node keeps a restart marker")
+	}
+}
+
+// The rolling restart clears the marker of a server only after it is healthy.
+func TestHealthyRestartClearsTheMarker(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 2, 0)
+	for _, m := range masters {
+		m.wasRunning, m.changed = true, true
+	}
+	cluster.unhealthy["10.0.0.2"] = true
+
+	if err := r.restartMasters(t.Context(), masters); err == nil {
+		t.Fatal("expected the unhealthy server to stop the rollout")
+	}
+	clear := "rm -f " + connector.ShellQuote(restartMarker(masters[0]))
+	first, second := masters[0].conn.(*connector.FakeConnector), masters[1].conn.(*connector.FakeConnector)
+	if got := first.CommandsWithPrefix(clear); len(got) != 1 {
+		t.Errorf("the healthy server's marker was not cleared: %q", first.Commands)
+	}
+	if got := second.CommandsWithPrefix(clear); len(got) != 0 {
+		t.Errorf("the unhealthy server's marker was cleared: %q", second.Commands)
 	}
 }
 

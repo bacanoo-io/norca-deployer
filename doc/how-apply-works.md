@@ -40,7 +40,7 @@ On every server, in this order:
 
 Each item is a step: its files are written only when their content differs, and its change runs only when its check finds something to do, so **a second `apply` changes nothing**. The commands run in `sh` on the node (dash on Debian and Ubuntu), each starting with a comment that names its step (`# apply: apt packages`). The install script of a scaled machine is made of the same steps (see [Node scaling machines](node-scaling-machines.md)).
 
-The deployer records for each node whether the binary, a certificate, `norca.hcl` or the service unit changed. If any server fails here, the run stops **before any agent is restarted**.
+The deployer records for each node whether the binary, a certificate, `norca.hcl` or the service unit changed. Before the first of these steps it writes a restart marker on the node (`/var/lib/norca-deployer/restart-pending`, on Windows `C:\ProgramData\norca-deployer\restart-pending`); the marker is removed after the agent was restarted and is healthy, or at once when nothing changed. A node that still has the marker at the next `apply` (its restart failed, another node failed first, or the apply was interrupted) is restarted, although its files are unchanged by then. If any server fails here, the run stops **before any agent is restarted**.
 
 ### 3. Server restarts
 
@@ -88,6 +88,7 @@ These calls use the `norca` CLI on the first server (`norca operator api`), so t
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling |
+| A change of an earlier `apply` whose restart did not happen (the restart marker is on the node) | Yes |
 
 A node whose agent is not running is always started. Successfully provisioned nodes are recorded in the list of installed nodes after their restart (or check).
 
@@ -109,7 +110,7 @@ A node whose agent is not running is always started. Successfully provisioned no
 | `.norca-deployer/secrets/`, `acl-policies/`, `namespaces/` | Digests of the written secrets and policies and of the namespace entries |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
 
-On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, copied `.deb` files and temporary CLI files; on the first server also `rigger/`, the copy of the Rigger stack while it is applied).
+On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the restart marker, copied `.deb` files and temporary CLI files; on the first server also `rigger/`, the copy of the Rigger stack while it is applied).
 
 **Lost state.** Without `certs/` an `apply` makes a new CA (and, with `AUTO_GENERATE`, a new gossip key). Agents restarted with them are not trusted by the rest of the cluster ("x509: certificate signed by unknown authority", "No cluster leader"). So, after connecting to the nodes and before it changes anything, `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. A node set up with another CA stops the run: the error names the nodes and the SHA-256 fingerprints of both CAs, nothing is changed on a node, and the new CA and gossip key are not kept. Then:
 
@@ -122,9 +123,9 @@ The same check stops an `apply` whose `ca_cert_path` names another CA than the c
 ## Failure handling
 
 - An error on a node is reported with the node address. Servers: the run stops before restarts. Clients: the other clients of the batch finish, then the rollout stops.
-- Fix the cause and run `apply` again. Everything that was already done is skipped.
+- Fix the cause and run `apply` again. What was already done is skipped; a node whose files the failed run changed but whose agent it did not restart is restarted (the restart marker).
 
 ## Interrupting an apply
 
-- **Ctrl-C (or SIGTERM) once:** the step in progress is finished and the apply stops. A server or client that is being restarted is restarted and checked healthy; the next server, the next batch of clients and the post-cluster phase are not started. Nodes that were not started yet are skipped. The exit code is `130`. Run `apply` again to continue: what was done is skipped.
+- **Ctrl-C (or SIGTERM) once:** the step in progress is finished and the apply stops. A server or client that is being restarted is restarted and checked healthy; the next server, the next batch of clients and the post-cluster phase are not started. Nodes that were not started yet are skipped. The exit code is `130`. Run `apply` again to continue: what was done is skipped, and the nodes that were changed but not restarted are restarted.
 - **Ctrl-C a second time:** what is in progress is cut at once. The SSH sessions and local commands are closed, downloads and the wait for a node to become healthy end. A command that had already started on a node may run to its end there.
