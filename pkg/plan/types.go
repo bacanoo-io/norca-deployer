@@ -1012,8 +1012,10 @@ type InventoryConfig struct {
 	Masters []NodeConfig `yaml:"masters" json:"masters"`
 	Clients []NodeConfig `yaml:"clients,omitempty" json:"clients,omitempty"`
 	// Decommission lists nodes that apply takes out of the cluster and
-	// uninstalls. The deployer keeps no record of installed nodes, so a node
-	// that is only deleted from masters/clients keeps running.
+	// uninstalls. A node that is only deleted from masters/clients is not
+	// uninstalled: apply finds it in the list of installed nodes
+	// (.norca-deployer/nodes-<region>.json) and stops until it is listed
+	// here.
 	Decommission []DecommissionNode `yaml:"decommission,omitempty" json:"decommission,omitempty"`
 }
 
