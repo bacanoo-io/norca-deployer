@@ -349,9 +349,16 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
-	var targets, has, expect []string
+	var targets, has, expect, heldOnce []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
+		if p.File == "" && p.Hold && p.Version == "" {
+			// Installed once, by its own step: an install of the name on
+			// every apply would move it to the candidate past the hold.
+			heldOnce = append(heldOnce, p.Name)
+			expect = append(expect, "expect_package "+q(p.Name)+" ''")
+			continue
+		}
 		if p.File == "" {
 			spec := p.Name
 			if p.Version != "" {
@@ -393,19 +400,25 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		expect = append(expect, "expect_package "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
 	}
 
+	update := ""
+	if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
+		update = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\n", lockTimeout)
+	}
 	if len(targets) > 0 {
-		var apply strings.Builder
-		if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
-			fmt.Fprintf(&apply, "apt-get update -q -o DPkg::Lock::Timeout=%d\n", lockTimeout)
-		}
-		apply.WriteString(InstallCommand(targets, lockTimeout))
-		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: apply.String()}
+		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + InstallCommand(targets, lockTimeout)}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
 			s.Check = strings.Join(has, " &&\n  ")
 		}
 		steps = append(steps, s)
+	}
+	for _, name := range heldOnce {
+		steps = append(steps, step.Step{
+			Name: "apt package " + name + " (held)", Functions: aptFunctions,
+			Check: "apt_has " + q(name) + " ''",
+			Apply: update + InstallCommand([]string{name}, lockTimeout),
+		})
 	}
 
 	var holds strings.Builder

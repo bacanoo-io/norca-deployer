@@ -372,3 +372,26 @@ func TestAptRepositoryIndexedWhenItChanged(t *testing.T) {
 		t.Fatalf("repository step with update_cache: check %q apply %q", repo.Check, repo.Apply)
 	}
 }
+
+// A held package without a version is installed once: an apt-get install
+// of its name on every apply would upgrade it past the hold.
+func TestAptHeldPackageWithoutVersion(t *testing.T) {
+	hp := testHostPackages()
+	hp.Apt.Install = append(hp.Apt.Install, config.HostPackage{Name: "mycorp-agent", Hold: true})
+	steps, err := Apt{}.Steps(Select(hp.Apt, testNode, false), Context{Plan: &config.DeploymentPlan{HostPackages: hp}, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if main := stepNamed(t, steps, "apt packages"); strings.Contains(main.Apply, "mycorp-agent") ||
+		!strings.Contains(main.Apply, "'norca-redis=8.0.2-1norca1' 'jq'") {
+		t.Fatalf("the install of every apply names the held package:\n%s", main.Apply)
+	}
+	held := stepNamed(t, steps, "apt package mycorp-agent (held)")
+	if held.Check != "apt_has 'mycorp-agent' ''" || !strings.Contains(held.Apply, "'mycorp-agent'") ||
+		!strings.Contains(held.Apply, "apt-get update") {
+		t.Fatalf("held step: check %q apply %q", held.Check, held.Apply)
+	}
+	if !strings.Contains(stepNamed(t, steps, "apt holds").Apply, "apt-mark hold 'mycorp-agent'") {
+		t.Fatal("the package is not held")
+	}
+}
