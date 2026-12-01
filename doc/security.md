@@ -141,6 +141,8 @@ An encrypted value that cannot be decrypted is an error; it is never sent as is.
 | `strict` | The key must already be in `known_hosts_file` |
 | `off` | No check (lab use only) |
 
+When the known hosts files have keys of the node, the deployer asks the node only for those key types, so a file with only the node's `ssh-ed25519` line (from `ssh-keyscan -t ed25519` or a first OpenSSH login) works although the node also has an ECDSA key. A key marked `@revoked` is refused as revoked.
+
 ## Files
 
 - `init` writes the plan with mode 0600 and overwrites an existing file only with `--force`.

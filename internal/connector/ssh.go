@@ -130,6 +130,7 @@ func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	}
 	// The handshake has the same timeout as the dial (ssh.Dial did this).
 	_ = conn.SetDeadline(time.Now().Add(opts.Timeout))
+	config.HostKeyAlgorithms = hostKeyAlgorithms(hostKeyCallback, addr, conn.RemoteAddr())
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
 	if err != nil {
 		_ = conn.Close()

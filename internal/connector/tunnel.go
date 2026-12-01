@@ -147,7 +147,9 @@ func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
 		return nil, fmt.Errorf("dialing the bastion %s: %w", addr, err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(t.opts.Timeout))
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, t.config)
+	config := *t.config
+	config.HostKeyAlgorithms = hostKeyAlgorithms(config.HostKeyCallback, addr, conn.RemoteAddr())
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, &config)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("the SSH handshake with the bastion %s: %w", addr, err)
