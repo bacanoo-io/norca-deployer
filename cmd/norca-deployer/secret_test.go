@@ -4,9 +4,15 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
 // A master key that was named but cannot be used stops the command; without
@@ -59,6 +65,55 @@ func TestSecretResolverUnusableMasterKey(t *testing.T) {
 	_, err := resolve("!enc:v1:aes-gcm:AAAA")
 	if err == nil || !strings.Contains(err.Error(), "master key") || !strings.Contains(err.Error(), "invalid format") {
 		t.Fatalf("err = %v, want the error of the master key", err)
+	}
+}
+
+func TestSecretCreateKey(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
+	t.Chdir(t.TempDir())
+	if code, stdout, stderr := execute(t, "secret", "create-key"); code != exitOK || !strings.Contains(stdout, "[OK]") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	first, err := os.ReadFile(".norca-deployer.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crypto.ResolveMasterKey("", ""); err != nil {
+		t.Fatalf("the new key does not parse: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(".norca-deployer.key"); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("mode = %v, %v; want 0600", fi.Mode().Perm(), err)
+		}
+	}
+
+	code, _, stderr := execute(t, "secret", "create-key")
+	if code != exitError || !strings.Contains(stderr, "already exists") {
+		t.Fatalf("second create-key: code=%d stderr=%q", code, stderr)
+	}
+	if again, err := os.ReadFile(".norca-deployer.key"); err != nil || string(again) != string(first) {
+		t.Fatalf("the existing key was changed: %q, %v", again, err)
+	}
+}
+
+// The key file is created only when nothing is at its name: a symlink there
+// (even one to a file that does not exist yet) is not followed, so the key
+// does not land somewhere else (review 2026-11-28 S8.12: os.Stat, then
+// os.WriteFile).
+func TestSecretCreateKeyDoesNotFollowASymlink(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	target := filepath.Join(dir, "elsewhere.key")
+	if err := os.Symlink(target, ".norca-deployer.key"); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	code, _, stderr := execute(t, "secret", "create-key")
+	if code != exitError || !strings.Contains(stderr, "already exists") {
+		t.Fatalf("code=%d stderr=%q, want the existing-key error", code, stderr)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the key was written through the symlink to %s (%v)", target, err)
 	}
 }
 

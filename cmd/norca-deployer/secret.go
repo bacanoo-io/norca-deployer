@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -26,16 +27,8 @@ func newSecretCmd() *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
-			hexKey, _, err := crypto.GenerateMasterKey()
-			if err != nil {
-				return fmt.Errorf("key generation error: %w", err)
-			}
-			if _, err := os.Stat(".norca-deployer.key"); err == nil {
-				return errors.New(".norca-deployer.key already exists; it decrypts your existing secrets")
-			}
-			err = os.WriteFile(".norca-deployer.key", []byte(hexKey), 0600)
-			if err != nil {
-				return fmt.Errorf("failed to save key file: %w", err)
+			if err := createKeyFile(".norca-deployer.key"); err != nil {
+				return err
 			}
 			fmt.Fprintf(out, "[OK] New Master Key saved to .norca-deployer.key\n")
 			return nil
@@ -69,6 +62,32 @@ func newSecretCmd() *cobra.Command {
 	})
 
 	return secretCmd
+}
+
+// createKeyFile writes a new master key to path, which must not exist: the
+// file is created exclusively (O_EXCL), so an existing key, a symlink or a
+// second create-key running at the same time is never overwritten. A key
+// that could not be written completely is removed.
+func createKeyFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists; it decrypts your existing secrets", path)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to save key file: %w", err)
+	}
+	hexKey, _, err := crypto.GenerateMasterKey()
+	if err == nil {
+		_, err = f.WriteString(hexKey)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path) // a partial key must not look like a key
+		return fmt.Errorf("failed to save key file: %w", err)
+	}
+	return nil
 }
 
 // vaultIfAvailable returns the vault of the master key, or nil when no source
