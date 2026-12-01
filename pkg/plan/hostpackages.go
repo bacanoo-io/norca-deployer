@@ -438,13 +438,11 @@ func yamlKeys(t reflect.Type) map[string]bool {
 }
 
 // checkKeys refuses the keys of a mapping that the type of what does not
-// have; a key of the repositories of another manager is named as such.
+// have, its own or one a merge key (<<) brings; a key of the repositories
+// of another manager is named as such.
 func checkKeys(node *yaml.Node, what string, own repositoryKeys, others ...repositoryKeys) error {
-	if node.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		k := node.Content[i]
+	for _, kv := range mappingPairs(node) {
+		k := kv.key
 		if own.keys[k.Value] {
 			continue
 		}

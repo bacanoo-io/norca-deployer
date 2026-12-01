@@ -114,18 +114,13 @@ func (p *GitOpsPolicy) UnmarshalYAML(node *yaml.Node) error {
 	return node.Decode((*plain)(p))
 }
 
-// knownKeys refuses a key of a YAML mapping that is no field of t.
+// knownKeys refuses a key of a YAML mapping that is no field of t, its own
+// or one a merge key (<<) brings. Anything but a mapping is left to the
+// decoder, which says what is wrong.
 func knownKeys(node *yaml.Node, t reflect.Type, what string) error {
-	if node.Kind != yaml.MappingNode {
-		return nil // the decoder says what is wrong
-	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key := node.Content[i]
-		if key.Tag == "!!merge" {
-			continue
-		}
-		if _, ok := fieldByTag(t, key.Value); !ok {
-			return fmt.Errorf("%s (line %d): unknown key %q", what, key.Line, key.Value)
+	for _, kv := range mappingPairs(node) {
+		if _, ok := fieldByTag(t, kv.key.Value); !ok {
+			return fmt.Errorf("%s (line %d): unknown key %q", what, kv.key.Line, kv.key.Value)
 		}
 	}
 	return nil
