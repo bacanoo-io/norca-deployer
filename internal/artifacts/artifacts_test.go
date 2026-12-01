@@ -201,6 +201,65 @@ func TestStaleCachedSumsDownloadedAgain(t *testing.T) {
 	}
 }
 
+// Two nodes of different platforms resolve their archives at the same time:
+// the one checksum file of the release is downloaded once, not twice into
+// the same .part file (review 2026-11-28 S8.3: "The process cannot access
+// the file because it is being used by another process" on Windows).
+func TestConcurrentPlatformsShareTheSumsDownload(t *testing.T) {
+	archives := map[string][]byte{
+		"norca_1.2.3_linux_amd64.tar.gz": tarGz(t, "norca_1.2.3_linux_amd64/norca", []byte("amd64")),
+		"norca_1.2.3_linux_arm64.tar.gz": tarGz(t, "norca_1.2.3_linux_arm64/norca", []byte("arm64")),
+	}
+	var sumsHits atomic.Int32
+	second := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.2.3/norca_1.2.3_SHA256SUMS" {
+			if sumsHits.Add(1) == 2 {
+				close(second)
+			}
+			// Hold the first answer until a second request comes (or a
+			// while), so that two downloads would overlap.
+			select {
+			case <-second:
+			case <-time.After(500 * time.Millisecond):
+			}
+			for name, data := range archives {
+				fmt.Fprintf(w, "%s  %s\n", hexSum(data), name)
+				w.(http.Flusher).Flush()
+				time.Sleep(20 * time.Millisecond)
+			}
+			return
+		}
+		if data, ok := archives[strings.TrimPrefix(r.URL.Path, "/v1.2.3/")]; ok {
+			w.Write(data)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	plan := &config.DeploymentPlan{Release: config.ReleaseConfig{Version: "v1.2.3", Source: config.ReleaseCustomURL, DownloadBaseURL: srv.URL}}
+	res := quickResolver(plan, t.TempDir())
+
+	errs := make(chan error, 2)
+	for _, arch := range []string{"amd64", "arm64"} {
+		go func() {
+			f, err := res.NorcaBinary(t.Context(), "linux", arch, LibcGlibc)
+			if err == nil && f.SHA256 != hexSum([]byte(arch)) {
+				err = fmt.Errorf("%s: the binary of another platform", arch)
+			}
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := sumsHits.Load(); n != 1 {
+		t.Errorf("the checksum file was downloaded %d times, want once", n)
+	}
+}
+
 func TestChecksumMismatchRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".sha256") {

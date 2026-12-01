@@ -51,6 +51,9 @@ type Resolver struct {
 
 	mu      sync.Mutex
 	results map[string]*result
+	// files serializes the work on one cache file that several platforms
+	// share, such as the checksum file of a release (fileLock).
+	files map[string]*sync.Mutex
 }
 
 // SetLog sends the reports of the downloads to w instead of stdout: a
@@ -71,6 +74,7 @@ func NewResolver(plan *config.DeploymentPlan, cacheDir string) *Resolver {
 		log:        os.Stdout,
 		retryDelay: 2 * time.Second,
 		results:    map[string]*result{},
+		files:      map[string]*sync.Mutex{},
 	}
 }
 
@@ -254,6 +258,10 @@ func (r *Resolver) withSums(fetch func(fresh bool) (*remoteFile, error)) (*remot
 // list is used as it is (fresh forces the download): once the files are
 // cached, an apply does not depend on the release server.
 func (r *Resolver) sums(ctx context.Context, url, dest, name string, fresh bool) (string, bool, error) {
+	// The nodes of several platforms share the checksum file of a release:
+	// one downloads it, the others then find it in the cache.
+	unlock := r.fileLock(dest)
+	defer unlock()
 	if !fresh {
 		if sum, err := lookupSum(dest, name); err == nil {
 			return sum, true, nil
@@ -264,6 +272,19 @@ func (r *Resolver) sums(ctx context.Context, url, dest, name string, fresh bool)
 	}
 	sum, err := lookupSum(dest, name)
 	return sum, false, err
+}
+
+// fileLock locks the cache file path for the caller and returns the unlock.
+func (r *Resolver) fileLock(path string) (unlock func()) {
+	r.mu.Lock()
+	m, ok := r.files[path]
+	if !ok {
+		m = &sync.Mutex{}
+		r.files[path] = m
+	}
+	r.mu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 // releaseArchive resolves the release archive of a platform (sources
