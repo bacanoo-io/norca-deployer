@@ -218,3 +218,31 @@ func TestAptRepositoryAuth(t *testing.T) {
 		})
 	}
 }
+
+// A local package file is needed for the architectures of the nodes that
+// can take the block: a node whose host_facts name another package manager
+// never installs it.
+func TestPackageFileArchitectures(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "foo_amd64.deb"), []byte("deb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := "host_packages:\n  apt:\n    install:\n      - {name: foo, file: 'foo_{arch}.deb'}\n" +
+		"inventory:\n  masters:\n    - host: 10.0.0.1\n  clients:\n    - host: 10.0.0.2\n      arch: arm64\n"
+	for name, tc := range map[string]struct{ facts, err string }{
+		"arm64 client on dnf":        {"      host_facts: {package_manager: dnf}\n", ""},
+		"arm64 client without facts": {"", "foo_arm64.deb"},
+		"arm64 client on apt":        {"      host_facts: {package_manager: apt}\n", "foo_arm64.deb"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, "p.yaml")
+			if err := os.WriteFile(path, []byte(plan+tc.facts), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadFromFile(path)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("got %v, want %q", err, tc.err)
+			}
+		})
+	}
+}

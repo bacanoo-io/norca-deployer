@@ -652,8 +652,9 @@ func (p *DeploymentPlan) validatePackageList(list []HostPackage, rules packageRu
 			if !strings.HasSuffix(pkg.File, rules.ext) {
 				return fmt.Errorf("%s: file %q must be a %s", what, pkg.File, rules.ext)
 			}
-			// Every architecture of the selected Linux nodes needs its file.
-			for _, arch := range p.archesFor(pkg.Roles, pkg.Hosts) {
+			// Every architecture of the selected Linux nodes that can take
+			// the block needs its file.
+			for _, arch := range p.archesFor(rules.block, pkg.Roles, pkg.Hosts) {
 				if _, err := os.Stat(rules.file(pkg, arch)); err != nil {
 					return fmt.Errorf("%s: %w", what, err)
 				}
@@ -825,12 +826,18 @@ func (p *DeploymentPlan) validateApkPackages(apk *ApkPackages) error {
 	})
 }
 
-// archesFor returns the architectures of the Linux nodes a filter selects.
-func (p *DeploymentPlan) archesFor(roles, hosts []string) []string {
+// archesFor returns the architectures of the Linux nodes a filter selects
+// that can take the block of the package manager: a node whose host_facts
+// name another package manager never installs from it. A node whose manager
+// is detected only at apply counts, since it may be this one.
+func (p *DeploymentPlan) archesFor(manager string, roles, hosts []string) []string {
 	set := map[string]bool{}
 	add := func(nodes []NodeConfig, isMaster bool) {
 		for i := range nodes {
 			n := &nodes[i]
+			if hf := n.HostFacts; hf != nil && hf.PackageManager != "" && hf.PackageManager != manager {
+				continue
+			}
 			if n.Platform == "linux" && AppliesTo(roles, hosts, n, isMaster) {
 				set[n.Arch] = true
 			}
@@ -838,11 +845,7 @@ func (p *DeploymentPlan) archesFor(roles, hosts []string) []string {
 	}
 	add(p.Inventory.Masters, true)
 	add(p.Inventory.Clients, false)
-	var res []string
-	for a := range set {
-		res = append(res, a)
-	}
-	return res
+	return slices.Sorted(maps.Keys(set))
 }
 
 func (p *DeploymentPlan) validateScripts() error {
