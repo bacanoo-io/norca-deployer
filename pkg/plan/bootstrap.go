@@ -237,9 +237,6 @@ func (p *DeploymentPlan) validateNodeScaling() error {
 	if !p.Security.TLSEnabled {
 		return fmt.Errorf("node_scaling: needs security.tls_enabled: a scaled node joins with a certificate of the node CA")
 	}
-	if p.Metadata.Region == "" {
-		return fmt.Errorf("node_scaling: needs metadata.region")
-	}
 	if ns.Validity != "" && !nodeScalingValidityRe.MatchString(ns.Validity) {
 		return fmt.Errorf("node_scaling.validity: %q must be days (60d) or hours (720h)", ns.Validity)
 	}
