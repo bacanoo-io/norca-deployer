@@ -203,7 +203,11 @@ func TestHealthyRestartClearsTheMarker(t *testing.T) {
 	for _, m := range masters {
 		m.wasRunning, m.changed = true, true
 	}
-	cluster.unhealthy["10.0.0.2"] = true
+	cluster.onRestart = func(host string) {
+		if host == "10.0.0.2" {
+			cluster.unhealthy[host] = true
+		}
+	}
 
 	if err := r.restartMasters(t.Context(), masters); err == nil {
 		t.Fatal("expected the unhealthy server to stop the rollout")
@@ -230,7 +234,9 @@ func TestRollingRestartOneServerAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(cluster.events, ", ")
-	want := "restart 10.0.0.1, health 10.0.0.1, restart 10.0.0.3, health 10.0.0.3"
+	// Before each restart the other servers are checked.
+	want := "health 10.0.0.2, health 10.0.0.3, restart 10.0.0.1, health 10.0.0.1, " +
+		"health 10.0.0.1, health 10.0.0.2, restart 10.0.0.3, health 10.0.0.3"
 	if got != want {
 		t.Fatalf("events:\n got  %s\n want %s", got, want)
 	}
@@ -278,6 +284,27 @@ func TestBootstrapStartsAllServersFirst(t *testing.T) {
 	got := strings.Join(cluster.events[:3], ", ")
 	if got != "restart 10.0.0.1, restart 10.0.0.2, restart 10.0.0.3" {
 		t.Fatalf("a new cluster must start all servers before waiting: %v", cluster.events)
+	}
+}
+
+// A server is stopped only while every other server of the plan is healthy
+// and sees a leader: with the agent of s3 down, restarting s1 would leave
+// s2 alone, without a quorum.
+func TestRollingRestartChecksTheOtherServersFirst(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 3, 0)
+	for _, m := range masters {
+		m.wasRunning, m.changed = true, true
+	}
+	cluster.unhealthy["10.0.0.3"] = true
+
+	err := r.restartMasters(t.Context(), masters)
+	if err == nil || !strings.Contains(err.Error(), "10.0.0.3") || !strings.Contains(err.Error(), "quorum") {
+		t.Fatalf("err = %v, want a refusal that names 10.0.0.3", err)
+	}
+	for _, e := range cluster.events {
+		if strings.HasPrefix(e, "restart ") {
+			t.Fatalf("a server was restarted while another one is down: %v", cluster.events)
+		}
 	}
 }
 
@@ -453,7 +480,7 @@ func TestRollingRestartStopsBetweenServersWhenInterrupted(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	got := strings.Join(cluster.events, ", ")
-	if got != "restart 10.0.0.1, health 10.0.0.1" {
+	if got != "health 10.0.0.2, health 10.0.0.3, restart 10.0.0.1, health 10.0.0.1" {
 		t.Fatalf("events = %s, want only the first server, restarted and checked", got)
 	}
 }

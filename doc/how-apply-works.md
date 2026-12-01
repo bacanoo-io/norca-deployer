@@ -50,7 +50,7 @@ The deployer records for each node whether the binary, a certificate, `norca.hcl
   - a leader is elected (`/v1/status/leader`),
   - all servers of the plan are Raft peers (`/v1/status/peers`).
 
-  If a server does not become healthy within `upgrade.health_timeout` seconds, the rollout stops and the remaining servers are left untouched, so the quorum is kept.
+  Before a server is restarted, every other server of the plan must answer its health check and see a leader (the Raft peer count cannot show a stopped server: it stays in the configuration). A server that is not healthy within `upgrade.health_timeout` seconds, the restarted one or another one, stops the rollout and the remaining servers are left untouched, so a restart never takes away the quorum that a stopped server left. (A cluster of one or two servers has no failure tolerance: its restart is an outage either way.)
 - `post_install` scripts run on each server afterwards.
 
 ### 4. Clients

@@ -630,6 +630,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				fmt.Printf("    [%s] unchanged, not restarted\n", t.node.Host)
 				continue
 			}
+			if err := r.othersHealthy(t, masters); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 			fmt.Printf("    [%s] restarting...\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
@@ -698,6 +701,34 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 		}
 	}
 	return collect(clients)
+}
+
+// othersHealthy waits until every server of the plan but t answers its
+// health check and sees a leader, so that stopping t keeps the quorum. The
+// Raft peer count cannot tell: a stopped server stays in the configuration.
+// A server that is not healthy within upgrade.health_timeout stops the
+// rollout before t is touched.
+func (r *Runner) othersHealthy(t *target, masters []*target) error {
+	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	for _, o := range masters {
+		if o == t {
+			continue
+		}
+		cli := o.cli(r, "")
+		for {
+			ok, reason := cli.healthy(0)
+			if ok {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first", o.node.Host, reason, t.node.Host)
+			}
+			if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+				return fmt.Errorf("node [%s]: waiting for the other servers to be healthy aborted: %w", t.node.Host, err)
+			}
+		}
+	}
+	return nil
 }
 
 // waitHealthy polls the agent until it is healthy or the timeout expires.
