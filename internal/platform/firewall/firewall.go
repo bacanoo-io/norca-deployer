@@ -423,9 +423,10 @@ func ufwSource(src string) string {
 	return src
 }
 
-// normalizeUFWSpec writes the source of a rule of `ufw show added` as
-// ufwSource does, so that the comparison with the wanted rules does not
-// depend on whether ufw rewrote it.
+// normalizeUFWSpec writes a rule the way `ufw show added` prints it: the
+// source as ufwSource does, and no source at all for 0.0.0.0/0 or ::/0,
+// which ufw stores as "anywhere" of that family. The comparison with the
+// wanted rules then does not depend on whether ufw rewrote the rule.
 func normalizeUFWSpec(spec string) string {
 	f := strings.Fields(spec)
 	for i := 1; i < len(f); i++ {
@@ -433,7 +434,61 @@ func normalizeUFWSpec(spec string) string {
 			f[i] = ufwSource(f[i])
 		}
 	}
+	switch {
+	case len(f) == 9 && f[0] == "allow" && f[1] == "from" && isAnySource(f[2]) &&
+		f[3] == "to" && f[4] == "any" && f[5] == "port" && f[7] == "proto":
+		return "allow " + f[6] + "/" + f[8]
+	case len(f) == 7 && f[0] == "route" && f[5] == "from" && isAnySource(f[6]):
+		return strings.Join(f[:5], " ")
+	}
 	return strings.Join(f, " ")
+}
+
+// isAnySource says whether a source is every address of a family
+// (0.0.0.0/0 or ::/0).
+func isAnySource(src string) bool {
+	p, err := netip.ParsePrefix(src)
+	return err == nil && p.Bits() == 0
+}
+
+// ufwFamilies are the address families a ufw rule is stored for: a rule
+// without a source is stored for both, one with a source for the family of
+// the source.
+type ufwFamilies uint8
+
+const (
+	ufwV4 ufwFamilies = 1 << iota
+	ufwV6
+	ufwBoth = ufwV4 | ufwV6
+)
+
+// ruleFamilies returns the families ufw stores a rule from src for.
+func ruleFamilies(src string) ufwFamilies {
+	switch {
+	case src == "":
+		return ufwBoth
+	case strings.Contains(src, ":"):
+		return ufwV6
+	}
+	return ufwV4
+}
+
+// ufwFamilySpec writes a rule that `ufw show added` prints without a source
+// ("allow 4646/tcp", "route allow out on nomad") for one family only, with
+// anySource 0.0.0.0/0 or ::/0, so that deleting it leaves the rule of the
+// other family alone. Other rules give "".
+func ufwFamilySpec(printed, anySource string) string {
+	f := strings.Fields(printed)
+	switch {
+	case len(f) == 5 && f[0] == "route" && f[1] == "allow":
+		return printed + " from " + anySource
+	case len(f) == 2 && f[0] == "allow":
+		port, proto, ok := strings.Cut(f[1], "/")
+		if ok {
+			return "allow from " + anySource + " to any port " + port + " proto " + proto
+		}
+	}
+	return ""
 }
 
 // ufwEgress lets allocations in bridge mode reach the network.
@@ -459,40 +514,73 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		}
 	}
 
-	want := map[string]bool{}
-	allow := func(spec, id string) {
-		want[spec] = true
+	// want holds the wanted rules as `ufw show added` prints them, with the
+	// families they are wanted for; wantIDs the comments they get.
+	want := map[string]ufwFamilies{}
+	wantIDs := map[string]bool{}
+	allow := func(spec, id string, families ufwFamilies) {
+		printed := normalizeUFWSpec(spec)
+		want[printed] |= families
+		wantIDs[id] = true
 		// The same rule of the administrator already allows it; adding it
 		// with a comment would rewrite the administrator's comment, and the
 		// rule would be deleted as the deployer's later.
-		if !foreign[spec] {
+		if !foreign[printed] {
 			res.run(conn, "ufw "+spec+" comment "+connector.ShellQuote(id))
 		}
 	}
 	for _, r := range s.Rules() {
-		allow(ufwSpec(r), r.ID())
+		allow(ufwSpec(r), r.ID(), ruleFamilies(r.Source))
 	}
 	if s.Client {
-		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress")
+		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress", ufwBoth)
 	}
 	// ufw stays on with deny incoming when default_deny is turned off (the
 	// deployer does not turn it off), so the SSH rules it made for
 	// default_deny stay too; without them every new SSH connection would be
 	// refused.
 	for _, p := range s.SSHPorts {
-		want[ufwSpec(Rule{Port: strconv.Itoa(p), Proto: "tcp"})] = true
+		want[ufwSpec(Rule{Port: strconv.Itoa(p), Proto: "tcp"})] |= ufwBoth
 	}
 
 	// Remove the deployer's rules the plan no longer asks for.
-	for _, r := range existing {
-		spec := r.spec
-		if !ownComment(r.comment) || want[normalizeUFWSpec(spec)] {
-			continue
+	deleted := map[string]bool{}
+	remove := func(spec string) {
+		if deleted[spec] {
+			return
 		}
-		if after, ok0 := strings.CutPrefix(spec, "route "); ok0 {
+		deleted[spec] = true
+		if after, ok := strings.CutPrefix(spec, "route "); ok {
 			res.run(conn, "ufw route delete "+after)
 		} else {
 			res.run(conn, "ufw delete "+spec)
+		}
+	}
+	for _, r := range existing {
+		if !ownComment(r.comment) {
+			continue
+		}
+		printed := normalizeUFWSpec(r.spec)
+		families, wanted := want[printed]
+		switch {
+		case !wanted:
+			remove(r.spec)
+		case families != ufwBoth && !wantIDs[r.comment]:
+			// ufw prints a rule without a source alike for IPv4, IPv6 and
+			// both; a comment the plan does not give is that of a rule the
+			// plan no longer asks for in one family (the add rewrote the
+			// comment of the rule it wants). Delete the other family by its
+			// own form, never the rule the plan keeps.
+			if families&ufwV4 == 0 {
+				if spec := ufwFamilySpec(printed, "0.0.0.0/0"); spec != "" {
+					remove(spec)
+				}
+			}
+			if families&ufwV6 == 0 {
+				if spec := ufwFamilySpec(printed, "::/0"); spec != "" {
+					remove(spec)
+				}
+			}
 		}
 	}
 

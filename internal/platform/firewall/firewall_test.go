@@ -267,6 +267,80 @@ func TestUFWKeepsARuleWhoseSourceUFWRewrites(t *testing.T) {
 	}
 }
 
+// ufw stores a source of 0.0.0.0/0 or ::/0 as no source and prints the rule
+// without "from" (output of ufw 0.36.2 on Ubuntu 24.04 after the first
+// apply of this spec). The second apply must keep these rules.
+func TestUFWKeepsTheRulesOfAnAnySource(t *testing.T) {
+	added := `Added user rules (see 'ufw status' for running firewall):
+ufw allow 4646/tcp comment 'norca:4646/tcp:0.0.0.0/0'
+ufw allow 20000:32000/tcp comment 'norca:20000:32000/tcp:0.0.0.0/0'
+ufw allow 20000:32000/udp comment 'norca:20000:32000/udp:0.0.0.0/0'
+ufw route allow out on nomad comment 'norca:fwd:0.0.0.0/0'
+ufw route allow in on nomad comment 'norca:cni-egress'
+ufw allow 4646/tcp comment 'norca:4646/tcp:::/0'`
+	c := ufwFake(true, added)
+	s := Spec{Ports: ports, Client: true, OpenEphemeral: true, EphemeralCIDRs: []string{"0.0.0.0/0"},
+		Extra: []Extra{{Port: "4646", Proto: "tcp", Sources: []string{"0.0.0.0/0", "::/0"}}}}
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	if strings.Contains(cmds, "ufw delete") || strings.Contains(cmds, "ufw route delete") {
+		t.Fatalf("deleted a rule of the plan:\n%s", cmds)
+	}
+	// The rules are added for the family the source names, not for both.
+	for _, want := range []string{
+		"ufw allow from 0.0.0.0/0 to any port 20000:32000 proto tcp comment 'norca:20000:32000/tcp:0.0.0.0/0'",
+		"ufw route allow out on nomad from 0.0.0.0/0 comment 'norca:fwd:0.0.0.0/0'",
+		"ufw allow from ::/0 to any port 4646 proto tcp comment 'norca:4646/tcp:::/0'",
+	} {
+		if !strings.Contains(cmds, want) {
+			t.Fatalf("missing %q:\n%s", want, cmds)
+		}
+	}
+}
+
+// A rule for any source that the plan narrows to one family (any ->
+// 0.0.0.0/0) loses its other family only: ufw prints both forms alike, so
+// the deployer deletes the IPv6 half by its own form, never the IPv4 rule
+// the plan keeps.
+func TestUFWNarrowsAnAnyRuleToOneFamily(t *testing.T) {
+	tests := []struct {
+		name, source, added, wantDelete string
+	}{
+		{"ipv4 kept", "0.0.0.0/0", "ufw allow 4646/tcp comment 'norca:4646/tcp:any'",
+			"ufw delete allow from ::/0 to any port 4646 proto tcp"},
+		{"ipv6 kept", "::/0", "ufw allow 4646/tcp comment 'norca:4646/tcp:any'",
+			"ufw delete allow from 0.0.0.0/0 to any port 4646 proto tcp"},
+		{"ipv4 kept, v4 rewritten already", "0.0.0.0/0",
+			"ufw allow 4646/tcp comment 'norca:4646/tcp:0.0.0.0/0'\nufw allow 4646/tcp comment 'norca:4646/tcp:any'",
+			"ufw delete allow from ::/0 to any port 4646 proto tcp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := ufwFake(true, "Added user rules (see 'ufw status' for running firewall):\n"+tt.added)
+			s := Spec{Extra: []Extra{{Port: "4646", Proto: "tcp", Sources: []string{tt.source}}}}
+			if _, err := Configure(c, s); err != nil {
+				t.Fatal(err)
+			}
+			deletes := c.CommandsWithPrefix("ufw delete")
+			if len(deletes) != 1 || deletes[0] != tt.wantDelete {
+				t.Fatalf("deletes = %q, want [%q]", deletes, tt.wantDelete)
+			}
+		})
+	}
+	c := ufwFake(true, "Added user rules (see 'ufw status' for running firewall):\n"+
+		"ufw route allow out on nomad comment 'norca:fwd:any'")
+	s := Spec{Client: true, OpenEphemeral: true, EphemeralCIDRs: []string{"0.0.0.0/0"}}
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	if deletes := c.CommandsWithPrefix("ufw route delete"); len(deletes) != 1 ||
+		deletes[0] != "ufw route delete allow out on nomad from ::/0" {
+		t.Fatalf("route deletes = %q", deletes)
+	}
+}
+
 // default_deny on a ufw that is already active sets deny incoming and
 // leaves the outgoing policy of the administrator alone; a ufw the deployer
 // turns on gets allow outgoing.
