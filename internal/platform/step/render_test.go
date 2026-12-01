@@ -122,6 +122,47 @@ func TestRenderRunsTwice(t *testing.T) {
 	}
 }
 
+// A failing command in the middle of a Lines step fails the step, as it
+// does over SSH (set -eu): the body must not run as the condition of an if,
+// where the shells turn errexit off.
+func TestRenderLinesStepStopsAtAFailingCommand(t *testing.T) {
+	for name, argv := range shells(t) {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			after := filepath.Join(dir, "after")
+			steps := []Step{{Name: "dns", Lines: true, Apply: "false\ntouch " + q(after) + "\necho 'changed dns'"}}
+			body, err := Render(steps, RenderOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := "set -eu\n" + helpers + body + "\necho END\n"
+			c := exec.Command(argv[0], append(argv[1:], "-c", script)...)
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir()}
+			out, _ := c.CombinedOutput()
+			if !strings.Contains(string(out), "DIE dns: failed") || strings.Contains(string(out), "END") {
+				t.Fatalf("the step did not fail:\n%s\nscript:\n%s", out, script)
+			}
+			if _, err := os.Stat(after); err == nil {
+				t.Fatal("the step went on after the failing command")
+			}
+		})
+
+		// A step that succeeds leaves errexit of the script on.
+		t.Run(name+" keeps errexit", func(t *testing.T) {
+			steps := []Step{{Name: "ok", Lines: true, Apply: "echo 'unchanged ok'"}}
+			body, err := Render(steps, RenderOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := "set -eu\n" + helpers + body + "\ncase $- in *e*) echo ERREXIT ;; esac\n"
+			out, err := exec.Command(argv[0], append(argv[1:], "-c", script)...).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "ERREXIT") {
+				t.Fatalf("%v:\n%s", err, out)
+			}
+		})
+	}
+}
+
 func TestRenderRefuses(t *testing.T) {
 	tests := []struct {
 		name string

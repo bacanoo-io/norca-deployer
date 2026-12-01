@@ -124,7 +124,10 @@ log 'repository docker: metadata read'
 fi
 
 # dnf repositories the plan dropped
-if step_out=$(
+step_errexit=$-
+set +e
+step_out=$(
+set -e
 for f in /etc/yum.repos.d/norca-*.repo /etc/pki/rpm-gpg/norca-*.asc; do
   [ -e "$f" ] || continue
   case ${f##*/} in
@@ -133,11 +136,9 @@ for f in /etc/yum.repos.d/norca-*.repo /etc/pki/rpm-gpg/norca-*.asc; do
   rm -f "$f"
   echo "removed $f"
 done
-); then
-  step_rc=0
-else
-  step_rc=1
-fi
+)
+step_rc=$?
+case $step_errexit in *e*) set -e ;; esac
 step_lines 'dnf repositories the plan dropped' "$step_rc" "$step_out"
 
 # dnf packages

@@ -109,7 +109,13 @@ func renderStep(b *strings.Builder, s *Step, opts RenderOptions) error {
 	switch {
 	case apply == "":
 	case s.Lines:
-		fmt.Fprintf(b, "%sif step_out=$(\n%s\n); then\n%s  step_rc=0\n%selse\n%s  step_rc=1\n%sfi\n", indent, apply, indent, indent, indent, indent)
+		// The body is not the condition of an if (or a part of && or ||):
+		// there the shells ignore errexit, also a set -e of the body itself,
+		// and a failing command in the middle would not stop the step. It
+		// runs with set -e, as over SSH; errexit of the script is off for the
+		// assignment only.
+		fmt.Fprintf(b, "%sstep_errexit=$-\n%sset +e\n%sstep_out=$(\nset -e\n%s\n)\n%sstep_rc=$?\n%scase $step_errexit in *e*) set -e ;; esac\n",
+			indent, indent, indent, apply, indent, indent)
 		fmt.Fprintf(b, "%sstep_lines %s \"$step_rc\" \"$step_out\"\n", indent, connector.ShellQuote(s.Name))
 	case s.Check == "":
 		b.WriteString(apply + "\n")
