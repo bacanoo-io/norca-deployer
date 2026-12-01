@@ -103,7 +103,7 @@ Plans can be written in YAML or HCL; both formats use the same keys, and the YAM
 | `certs/` | The cluster CA, the client pool and operator certificates |
 | `.norca-deployer/gossip.key` | Gossip encryption key |
 | `.norca-deployer/management-token` | ACL management token (encrypted when a master key exists) |
-| `.norca-deployer/nodes-<region>.json` | Installed nodes (role, node definition, release) |
+| `.norca-deployer/nodes-<region>.json` | Installed nodes (role, node definition, release, state) |
 | `.norca-deployer/generated/`, `nkeys/` | Generated passwords and NATS NKeys |
 | `.norca-deployer/known_hosts` | Trusted SSH host keys |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
