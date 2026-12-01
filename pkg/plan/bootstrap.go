@@ -243,7 +243,7 @@ func (p *DeploymentPlan) validateNodeScaling() error {
 	if ns.Validity != "" && !nodeScalingValidityRe.MatchString(ns.Validity) {
 		return fmt.Errorf("node_scaling.validity: %q must be days (60d) or hours (720h)", ns.Validity)
 	}
-	if ns.Namespace != "" && !releaseNameRe.MatchString(ns.Namespace) {
+	if ns.Namespace != "" && !namespaceRe.MatchString(ns.Namespace) {
 		return fmt.Errorf("node_scaling.namespace: %q is not a namespace name", ns.Namespace)
 	}
 	return nil
