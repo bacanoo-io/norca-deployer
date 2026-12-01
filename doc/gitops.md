@@ -158,7 +158,7 @@ The repository block has:
 | Setting | |
 | --- | --- |
 | `url` | Repository URL, http(s) or SSH. Required. |
-| `branch`, `ref` | What to fetch: a branch, or any revision. |
+| `branch`, `ref` | What to fetch: a branch, or any revision; not both. A binding pinned with `ref` takes no `webhook.filter_branches`. |
 | `subpath` | The directory of the stack. |
 | `auth_secret` | Token of the provider. |
 | `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply. |

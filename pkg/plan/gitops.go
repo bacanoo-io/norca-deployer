@@ -247,6 +247,15 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 	if slices.Contains(strings.Split(repo.Subpath, "/"), "..") {
 		return fmt.Errorf("gitops binding %s: subpath %q leaves the repository", b.Name, repo.Subpath)
 	}
+	// A binding pinned with ref follows no branch: the fetch takes ref,
+	// and a push to a branch must not deploy that branch in its place.
+	if repo.Ref != "" && repo.Branch != "" {
+		return fmt.Errorf("gitops binding %s: branch and ref exclude each other: ref pins the binding to one revision, branch follows a branch", b.Name)
+	}
+	if repo.Ref != "" && b.Webhook != nil && len(b.Webhook.FilterBranches) > 0 {
+		return fmt.Errorf("gitops binding %s: a binding pinned with ref takes no webhook.filter_branches: "+
+			"a push to such a branch would deploy the branch in place of ref %q", b.Name, repo.Ref)
+	}
 
 	if b.Verify.Active() && len(b.Verify.PublicKeys) == 0 {
 		return fmt.Errorf("gitops binding %s: verify needs public_keys", b.Name)
