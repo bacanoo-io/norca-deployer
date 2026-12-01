@@ -267,6 +267,34 @@ func TestUFWKeepsARuleWhoseSourceUFWRewrites(t *testing.T) {
 	}
 }
 
+// default_deny on a ufw that is already active sets deny incoming and
+// leaves the outgoing policy of the administrator alone; a ufw the deployer
+// turns on gets allow outgoing.
+func TestUFWOutgoingPolicyOnlyWhenTheDeployerEnablesUFW(t *testing.T) {
+	s := Spec{Ports: ports, Server: true, DefaultDeny: true}
+
+	c := ufwFake(true, "")
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds := strings.Join(c.Commands, "\n")
+	if !strings.Contains(cmds, "ufw default deny incoming") {
+		t.Fatalf("no deny incoming:\n%s", cmds)
+	}
+	if strings.Contains(cmds, "ufw default allow outgoing") {
+		t.Fatalf("changed the outgoing policy of an active ufw:\n%s", cmds)
+	}
+
+	c = ufwFake(false, "")
+	if _, err := Configure(c, s); err != nil {
+		t.Fatal(err)
+	}
+	cmds = strings.Join(c.Commands, "\n")
+	if !strings.Contains(cmds, "ufw default allow outgoing") || !strings.Contains(cmds, "ufw --force enable") {
+		t.Fatalf("a ufw the deployer turns on lacks allow outgoing:\n%s", cmds)
+	}
+}
+
 // The rules of bridge mode name the bridge of the client: "nomad" unless the
 // spec names another. The rules an earlier version made for cni0 are
 // removed, after the new ones are there.

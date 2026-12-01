@@ -497,7 +497,11 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 
 	if enable || s.DefaultDeny {
 		res.run(conn, "ufw default deny incoming")
-		res.run(conn, "ufw default allow outgoing")
+		// The outgoing policy of a ufw that was already active is the
+		// administrator's.
+		if enable {
+			res.run(conn, "ufw default allow outgoing")
+		}
 		res.run(conn, "ufw --force enable")
 	} else {
 		res.run(conn, "ufw reload")
