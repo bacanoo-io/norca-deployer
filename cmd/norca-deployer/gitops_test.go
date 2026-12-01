@@ -33,6 +33,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // stackRepo serves the archive of a repository with a stack at stacks/a, as
@@ -484,5 +486,48 @@ func TestGitOps_WebhookLineAndUnknownBinding(t *testing.T) {
 	code, _, stderr = execute(t, "gitops", "run", "-c", plan, "--binding", "nope")
 	if code == exitOK || !strings.Contains(stderr, `binding "nope" is not in the plan`) {
 		t.Fatalf("code %d stderr %s", code, stderr)
+	}
+}
+
+// gitops run sends the generated values of a binding as apply made them,
+// read from the state directory of the plan; one apply never made is an
+// error that says to run apply first, never a literal "!generate:" (review
+// G1).
+func TestGitOpsRun_GeneratedValuesAreThoseOfApply(t *testing.T) {
+	c, server := newCluster(t)
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + stackRepo(t) + "\n          subpath: stacks/a\n" +
+		"        values:\n          password: '!generate:db'\n          bus: '!nkey-public:bus'\n        policy:\n          mode: plan-only\n          poll_interval: 'off'\n"
+	if err := os.WriteFile(plan, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server)
+	if code == exitOK || !strings.Contains(stderr, "run apply first") {
+		t.Fatalf("before apply: code %d stderr %s", code, stderr)
+	}
+
+	store := &state.Store{Dir: filepath.Join(dir, config.StateDirName)}
+	password, _, err := store.Generated("!generate:db", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus, _, err := store.Generated("!nkey-public:bus", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server); code != exitOK {
+		t.Fatalf("after apply: code %d stderr %s", code, stderr)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var values map[string]string
+	if err := json.Unmarshal(c.bodies[len(c.bodies)-1]["ValuesJSON"], &values); err != nil {
+		t.Fatal(err)
+	}
+	if values["password"] != password || values["bus"] != bus {
+		t.Fatalf("values %v, want the password and the NKey of apply", values)
 	}
 }

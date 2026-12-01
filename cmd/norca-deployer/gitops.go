@@ -24,6 +24,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/netpath"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -143,6 +144,23 @@ func secretResolver() func(string) (string, error) {
 	}
 }
 
+// planResolver resolves the values of a plan's bindings outside apply: the
+// secrets as secretResolver, and the generated values and NKeys
+// (!generate:, !nkey-seed:, !nkey-public:) as apply made them in the state
+// directory of the plan, through the resolver apply uses. It never makes
+// one: a value apply never made is an error that says to run apply first,
+// not a literal "!generate:..." sent to the servers.
+func planResolver(plan *config.DeploymentPlan) func(string) (string, error) {
+	secret := secretResolver()
+	store := state.OpenReadOnly(plan, vaultIfAvailable())
+	return func(v string) (string, error) {
+		if res, ok, err := store.Generated(v, false); ok {
+			return res, err
+		}
+		return secret(v)
+	}
+}
+
 // runFlags are the flags of gitops run.
 type runFlags struct {
 	cluster    clusterFlags
@@ -206,7 +224,7 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 		if err != nil {
 			return nil, fmt.Errorf("--url or a binding in the configuration is required: %w", err)
 		}
-		bindings, err := plan.ResolvedGitOpsBindings(secretResolver())
+		bindings, err := plan.ResolvedGitOpsBindings(planResolver(plan))
 		if err != nil {
 			return nil, err
 		}
@@ -424,7 +442,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("failed to load configuration (%s): %w", configFile, err)
 	}
-	bindings, err := plan.ResolvedGitOpsBindings(secretResolver())
+	bindings, err := plan.ResolvedGitOpsBindings(planResolver(plan))
 	if err != nil {
 		return err
 	}
@@ -1026,7 +1044,7 @@ func resolvedBinding(name string) (*config.GitOpsBinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	bindings, err := plan.ResolvedGitOpsBindings(secretResolver())
+	bindings, err := plan.ResolvedGitOpsBindings(planResolver(plan))
 	if err != nil {
 		return nil, err
 	}

@@ -78,6 +78,11 @@ func (w *WatchConfig) check() []error {
 			errs = append(errs, fmt.Errorf("watch: binding %s: a workbook binding has no namespace: each stack has its own", b.Name))
 		}
 
+		if f := config.GeneratedForm(b.Values); f != "" {
+			errs = append(errs, fmt.Errorf("watch: binding %s: values: %q: a generated value or NKey is read from the state directory of a plan, "+
+				"which the watch block has none of: give the value with !enc: or !file:", b.Name, f))
+		}
+
 		if b.IsSource() {
 			errs = append(errs, fmt.Errorf("watch: binding %s: a workbook is watched in a repository, not as a published stack (source)", b.Name))
 		} else if b.Namespace == "" && b.Name != "" {

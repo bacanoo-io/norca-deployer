@@ -592,6 +592,34 @@ func resolveTree(v any, resolve func(string) (string, error)) (any, error) {
 	return v, nil
 }
 
+// GeneratedForm returns the first generated value or NKey
+// (!generate:, !nkey-seed:, !nkey-public:) in a tree of values, "" when it
+// has none: they are read from the state directory of a plan, which a
+// binding outside a plan (the watch block of a workbook) does not have.
+func GeneratedForm(v any) string {
+	switch t := v.(type) {
+	case string:
+		for _, p := range []string{GeneratePrefix, NKeySeedPrefix, NKeyPublicPrefix} {
+			if strings.HasPrefix(t, p) {
+				return t
+			}
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			if f := GeneratedForm(t[k]); f != "" {
+				return f
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if f := GeneratedForm(e); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
 var reflectBinding = reflect.TypeFor[GitOpsBinding]()
 
 // ResolveGitOps resolves the secrets of bindings and notifications that are

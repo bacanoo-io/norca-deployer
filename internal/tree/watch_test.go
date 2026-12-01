@@ -87,6 +87,10 @@ func TestLoadConfig_WatchRefused(t *testing.T) {
 		{"a bad debounce", "watch {\n debounce = \"soon\"\n binding \"a\" {\n" + repo + "}\n}\n", `debounce "soon"`},
 		{"half of TLS", "watch {\n tls_cert = \"c.pem\"\n binding \"a\" {\n" + repo + "}\n}\n", "tls_cert and tls_key go together"},
 		{"half a self", "watch {\n self {\n job = \"w\"\n }\n binding \"a\" {\n" + repo + "}\n}\n", "self names the namespace and the job"},
+		// The watch block has no plan, so no state directory where apply
+		// keeps generated values (review G1).
+		{"a generated value", "watch {\n binding \"a\" {\n" + repo + " values = {\n nested = { password = \"!generate:db\" }\n }\n}\n}\n", `"!generate:db": a generated value`},
+		{"an NKey", "watch {\n binding \"a\" {\n" + repo + " values = {\n bus = \"!nkey-public:bus\"\n }\n}\n}\n", `"!nkey-public:bus": a generated value`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

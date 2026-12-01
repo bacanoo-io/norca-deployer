@@ -22,17 +22,12 @@ import (
 // resolveValue resolves a value of a secret item or of a GitOps binding: an
 // encrypted value, a generated value or NKey, or (fileOK) "@path".
 func (r *Runner) resolveValue(v string, fileOK bool) (string, error) {
+	// The generated forms by the one resolver gitops run and the daemon
+	// use too; apply makes what is not made yet.
+	if res, ok, err := r.store.Generated(v, true); ok {
+		return res, err
+	}
 	switch {
-	case strings.HasPrefix(v, config.GeneratePrefix):
-		name, size, err := config.ParseGenerated(v)
-		if err != nil {
-			return "", err
-		}
-		return r.store.GeneratedValue(name, size)
-	case strings.HasPrefix(v, config.NKeySeedPrefix):
-		return r.store.NKeySeed(strings.TrimPrefix(v, config.NKeySeedPrefix))
-	case strings.HasPrefix(v, config.NKeyPublicPrefix):
-		return r.store.NKeyPublic(strings.TrimPrefix(v, config.NKeyPublicPrefix))
 	case fileOK && strings.HasPrefix(v, config.AtFilePrefix):
 		file, ok := config.ValueFile(v)
 		if !ok { // "@@...": a literal value with one "@" less
