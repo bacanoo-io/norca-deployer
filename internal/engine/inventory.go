@@ -75,8 +75,11 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		d.SetNodeDefaults()
 		// The plan validation compares the entries with the inventory
 		// before the host of an entry is known; a node renamed on the same
-		// host is found here, before anything is changed.
-		if n := planNodeAt(plan, d.Host, d.ClusterAddress); n != nil {
+		// host is found here, before anything is changed. An entry marked
+		// unreachable uninstalls nothing from its host (it takes the node
+		// out of the cluster by its name): a machine that is gone for good
+		// may have left its address to a node of the plan.
+		if n := planNodeAt(plan, d.Host, d.ClusterAddress); n != nil && !d.Unreachable {
 			return nil, nil, fmt.Errorf("decommission %s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
 				"a rename is not a removal. %s", name, d.Host, config.NodeKey(n), renameHint)
 		}

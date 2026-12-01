@@ -145,6 +145,28 @@ func TestDecommissionOfARenamedNodeIsRefused(t *testing.T) {
 	}
 }
 
+// A machine that is gone for good, whose address a new node of the plan got:
+// an unreachable: true entry uninstalls nothing from that address (it takes
+// the node out of the cluster by its name), so it is no rename and is not
+// refused (review of fix/review-2026-12-01, item A5).
+func TestUnreachableEntryOfAReusedAddress(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	plan := planWith([]string{"s1"}, nil)
+	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.9.0.2", Hostname: "w5"}}
+	plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Hostname: "w2"}, Unreachable: true}}
+
+	decom, _, err := resolveDecommission(plan, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decom) != 1 || decom[0].Hostname != "w2" {
+		t.Fatalf("decommission entries: %+v", decom)
+	}
+	if err := checkInventory(plan, inst, decom); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
