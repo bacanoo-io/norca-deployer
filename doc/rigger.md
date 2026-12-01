@@ -30,6 +30,7 @@ A short stack can be written in the plan with `stack` instead of `stack_dir`: it
 
 ```yaml
 rigger:
+  sync_registries: [global]
   stack: |
     rigger {
       name      = "platform"
@@ -37,8 +38,8 @@ rigger:
     }
 
     module "cache" {
-      source  = "builtin/redis"
-      version = "~> 0.3"
+      source  = "norca/redis"
+      version = "~> 0.4"
     }
 ```
 
@@ -46,6 +47,8 @@ In an HCL plan the stack is a `stack` block, whose body is the `stack.hcl`:
 
 ```hcl
 rigger {
+  sync_registries = ["global"]
+
   stack {
     rigger {
       name      = "platform"
@@ -53,8 +56,8 @@ rigger {
     }
 
     module "cache" {
-      source  = "builtin/redis"
-      version = "~> 0.3"
+      source  = "norca/redis"
+      version = "~> 0.4"
     }
   }
 }
@@ -101,7 +104,7 @@ rigger:
 - `global` is the global registry, which every cluster has. Another name is a registry of the cluster (an object of the kind `rigger.norca.io/Registry`), which must exist: the deployer does not create it.
 - The program runs `registry sync <name>` for each name where it runs (`run_on`), against the region of the first server. A sync that fails stops the apply, before the stack is sent.
 - The registries are synced at every apply, so the servers move to what a registry offers now. The versions of the stack do not move with it: its lock file names them.
-- A stack of `builtin/` modules and of modules of its own directory needs no registry.
+- A stack of only the modules of its own directory needs no registry. Rigger has no built-in modules: `builtin/<name>` is refused, and the redis module is `norca/redis` of the global registry.
 - With `standalone` the program fetches the modules itself, and the key is refused.
 
 ## What happens
@@ -147,7 +150,7 @@ Without it the apply of a cluster of the region `eu` stops with `Unexpected resp
 ## Notes
 
 - **Secrets come first.** The secrets and Variables a module reads are written before the stack is applied: put them into `secrets.bootstrap` (generated or encrypted, see [Bootstrap secrets](secrets-and-policies.md)), not into the values of the stack as plain text. The namespace `norca-system` of the operator modules exists by then too.
-- **Modules are fetched where the program runs**, also with `embedded`: the program loads the stack with the modules its lock file names before it sends it. With `run_on: server` that is the first server, which must reach the Git and OCI sources of the stack; its cache is the cache directory of the user the commands of the deployer run as there (`~/.cache/rigger`). With `embedded` the servers fetch the modules too. `builtin/<name>` modules ship inside Norca and Rigger.
+- **Modules are fetched where the program runs**, also with `embedded`: the program loads the stack with the modules its lock file names before it sends it. With `run_on: server` that is the first server, which must reach the Git and OCI sources of the stack; its cache is the cache directory of the user the commands of the deployer run as there (`~/.cache/rigger`). With `embedded` the servers fetch the modules too.
 - A stack in a directory (`stack_dir`) uses its own `rigger.lock.hcl`; run `rigger stack sync` (or `norca rigger stack sync`) there and commit the lock before `apply`.
 - `vars` are arguments of the program, visible in the process list of the machine it runs on: no secrets in them. A value file is copied to the first server as a private file and removed with the copy.
 - A Windows first server takes no copy of a stack: use `run_on: local`.

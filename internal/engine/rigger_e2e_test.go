@@ -55,7 +55,9 @@ func (l *localState) MkdirAll(dir string, mode os.FileMode) error {
 // of the stack, and with the rigger program through the proxy and the norca
 // CLI; applied by the servers and by the program. Each way applies a stack
 // written in the plan, and a stack directory with a value file from beside
-// it and a variable. NORCA_DEPLOYER_RIGGER_E2E=1, with norca and rigger on
+// it and a variable, with the module norca/redis of the global registry
+// (Rigger has no built-in modules), so the machine and the agent reach the
+// global registry. NORCA_DEPLOYER_RIGGER_E2E=1, with norca and rigger on
 // the PATH; for an agent of another region than global (norca agent -dev
 // -region eu), NORCA_REGION names it, and the stacks name it as well.
 func TestDeployRiggerAgainstAgent(t *testing.T) {
@@ -82,6 +84,12 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
 				section += "  binary: " + riggerBin + "\n"
 			}
 
+			// The servers fetch norca/redis only from the global registry
+			// they synced; the program of standalone fetches it itself.
+			if mode == config.RiggerEmbedded {
+				section += "  sync_registries: [global]\n"
+			}
+
 			name := "deployer-e2e-" + runOn + "-" + mode
 
 			t.Run(runOn+"/"+mode+"/stack in the plan", func(t *testing.T) {
@@ -93,8 +101,8 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
     }
 
     module "cache" {
-      source  = "builtin/redis"
-      version = "~> 0.3"
+      source  = "norca/redis"
+      version = "~> 0.4"
       wait    = false
 
       values = {
@@ -109,7 +117,7 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
 
 				// The lock file of the sync is in the state, wherever the
 				// program ran.
-				if data, err := os.ReadFile(filepath.Join(stack, riggerLockFile)); err != nil || !strings.Contains(string(data), "builtin/redis") {
+				if data, err := os.ReadFile(filepath.Join(stack, riggerLockFile)); err != nil || !strings.Contains(string(data), "norca/redis") {
 					t.Errorf("the lock file in the state = %q, %v", data, err)
 				}
 
@@ -133,8 +141,8 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
 }
 
 module "cache" {
-  source  = "builtin/redis"
-  version = "~> 0.3"
+  source  = "norca/redis"
+  version = "~> 0.4"
   wait    = false
 
   values = {

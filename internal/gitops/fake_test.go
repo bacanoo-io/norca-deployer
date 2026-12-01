@@ -17,7 +17,7 @@ import (
 
 // stackHCL is the stack.hcl of the stacks of the tests. The version of its
 // module tells the commits of a test repository apart.
-const stackHCL = "rigger {\n  name      = \"demo\"\n  namespace = \"production\"\n}\n\nmodule \"cache\" {\n  source  = \"builtin/redis\"\n  version = \"0.1.0\"\n}\n"
+const stackHCL = "rigger {\n  name      = \"demo\"\n  namespace = \"production\"\n}\n\nmodule \"cache\" {\n  source  = \"norca/redis\"\n  version = \"0.1.0\"\n}\n"
 
 const sha = "7f8b91a24d8c910283e5891d1209384bcdaef190"
 
@@ -48,7 +48,7 @@ func planOf(more string, releases ...fakeRelease) fakeAnswer {
 		rp := map[string]any{
 			"release": map[string]string{"namespace": "production", "name": r.name},
 			"action":  r.action,
-			"module":  map[string]string{"name": "redis", "source": "builtin/redis", "version": "0.1.0"},
+			"module":  map[string]string{"name": "redis", "source": "norca/redis", "version": "0.1.0"},
 		}
 		if r.takesOver != "" {
 			rp["takes_over"] = r.takesOver
