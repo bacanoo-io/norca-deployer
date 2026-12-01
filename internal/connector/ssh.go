@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -352,15 +351,18 @@ func (s *SSHConnector) ReadFile(remotePath string) ([]byte, error) {
 
 func (s *SSHConnector) FileExists(path string) (bool, error) {
 	if s.become {
-		_, _, err := s.run("test -e " + ShellQuote(path))
-		if err == nil {
+		// The answer is printed: an exit status of 1 is also what sudo
+		// gives when it cannot run the command (it asks for a password).
+		stdout, stderr, err := s.run("if [ -e " + ShellQuote(path) + " ]; then echo present; else echo absent; fi")
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("failed to check remote file (%s): %w (%s)", path, err, strings.TrimSpace(stderr))
+		case strings.TrimSpace(stdout) == "present":
 			return true, nil
-		}
-		exitError := &ssh.ExitError{}
-		if errors.As(err, &exitError) {
+		case strings.TrimSpace(stdout) == "absent":
 			return false, nil
 		}
-		return false, err
+		return false, fmt.Errorf("failed to check remote file (%s): unexpected output %q", path, stdout)
 	}
 
 	_, err := s.sftpClient.Stat(s.sftpPath(path))

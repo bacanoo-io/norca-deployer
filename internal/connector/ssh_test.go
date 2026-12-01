@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// With become, FileExists answers "no" only when the file is missing; a
+// failure of sudo (it asks for a password) is an error, not "no".
+func TestFileExistsWithBecome(t *testing.T) {
+	t.Run("sudo fails", func(t *testing.T) {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(string, []byte) (string, string, uint32) {
+			return "", "sudo: a password is required\n", 1
+		})
+		conn := srv.connect(t, true, nil)
+		ok, err := conn.FileExists("/etc/norca.d/norca.hcl")
+		if err == nil || !strings.Contains(err.Error(), "a password is required") {
+			t.Fatalf("FileExists = %t, %v; want the error of sudo", ok, err)
+		}
+	})
+
+	t.Run("present and missing", func(t *testing.T) {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+		conn := srv.connect(t, true, nil)
+		dir := t.TempDir()
+		present := filepath.Join(dir, "present")
+		if err := os.WriteFile(present, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := conn.FileExists(present); err != nil || !ok {
+			t.Fatalf("present: %t, %v", ok, err)
+		}
+		if ok, err := conn.FileExists(filepath.Join(dir, "missing")); err != nil || ok {
+			t.Fatalf("missing: %t, %v", ok, err)
+		}
+	})
+}
