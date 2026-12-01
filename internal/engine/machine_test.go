@@ -360,8 +360,15 @@ func TestInstallScriptHostVolumes(t *testing.T) {
 	plan := loadPlan(t, yaml)
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, plan)
 	script := generate(t, plan, MachineScriptOptions{})
+	// A volume without a mode is created with 0755 and an existing one
+	// keeps its mode (a workload may have restricted it), as
+	// prepareHostVolumes does on an inventory client (review of
+	// fix/review-2026-12-01, item A9).
+	if strings.Contains(script, "\nensure_dir '/srv/scratch'") {
+		t.Error("the script sets the mode of an existing /srv/scratch")
+	}
 	for _, want := range []string{
-		"ensure_dir '/srv/shared' 0750", "ensure_dir '/srv/scratch' 0755",
+		"ensure_dir '/srv/shared' 0750", "[ -d '/srv/scratch' ] || ensure_dir '/srv/scratch' 0755",
 		"chown '1000:1000' '/srv/shared'",
 		"ensure_dir '" + paths.AppsBinDir + "' 0755", "ensure_dir '" + paths.AppsWorkDir + "' 0770",
 		"ensure_dir '" + paths.AppsDataDir + "' 0750",

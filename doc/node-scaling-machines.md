@@ -187,7 +187,8 @@ build) are functions of that family. In order:
      [Alpine: dnsmasq](networking-and-tuning.md#alpine-dnsmasq) before the install script.
 3. **Directories** with the modes above, and `/var/lib/norca-deployer` (`0700`); the directories
    of the host volumes of the client settings (`native_app_volumes`, and `custom_host_volumes`
-   with their `mode`, `0755` by default, and `owner`), as `apply` makes them on an inventory client.
+   with their `mode` and `owner`; without `mode` a new directory is `0755` and an existing one keeps
+   its mode), as `apply` makes them on an inventory client.
 4. **The norca binary**: download the release archive (on Alpine the `_musl` archive), check its
    SHA-256, extract `norca` and install it. A marker with the digests of the archive and of the binary skips the download on
    the next run, but a binary that was changed since is replaced.

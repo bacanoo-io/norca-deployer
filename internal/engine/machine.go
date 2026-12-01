@@ -342,27 +342,29 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 }
 
 // hostVolumesStep creates the directories of the custom host volumes of a
-// scaled node with their mode (0755 by default) and owner, as
-// prepareHostVolumes does on an inventory client: the agent refuses to start
-// with a missing one.
+// scaled node with their mode and owner, as prepareHostVolumes does on an
+// inventory client: the agent refuses to start with a missing one. A volume
+// without a mode is created with 0755, and an existing one keeps the mode it
+// has (a workload may have restricted it), as on an inventory client.
 func hostVolumesStep(volumes []config.HostVolumeConfig) (step.Step, error) {
 	s := step.Step{Name: "host volumes"}
-	var chown strings.Builder
+	var create, chown strings.Builder
 	for _, hv := range volumes {
-		mode := os.FileMode(0o755)
-		if hv.Mode != "" {
+		q := connector.ShellQuote(hv.Path)
+		if hv.Mode == "" {
+			create.WriteString("[ -d " + q + " ] || ensure_dir " + q + " 0755\n")
+		} else {
 			m, err := strconv.ParseUint(hv.Mode, 8, 32)
 			if err != nil {
 				return step.Step{}, fmt.Errorf("host volume %q: invalid mode %q", hv.Name, hv.Mode)
 			}
-			mode = os.FileMode(m)
+			s.Dirs = append(s.Dirs, step.Dir{Path: hv.Path, Mode: os.FileMode(m)})
 		}
-		s.Dirs = append(s.Dirs, step.Dir{Path: hv.Path, Mode: mode})
 		if hv.Owner != "" {
-			chown.WriteString("chown " + connector.ShellQuote(hv.Owner) + " " + connector.ShellQuote(hv.Path) + "\n")
+			chown.WriteString("chown " + connector.ShellQuote(hv.Owner) + " " + q + "\n")
 		}
 	}
-	s.Apply = chown.String()
+	s.Apply = create.String() + chown.String()
 	return s, nil
 }
 
