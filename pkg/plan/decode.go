@@ -4,10 +4,7 @@
 package plan
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"reflect"
 
 	"github.com/hashicorp/hcl"
@@ -28,7 +25,7 @@ var labelledBlock = reflect.TypeFor[LabelledBlock]()
 // manifest of a tree) into target, a pointer to a struct with yaml tags,
 // the way a plan is decoded: HCL is shaped after the type of target and
 // decoded through the YAML decoder, so both formats share keys and checks.
-// Unlike a plan, an unknown key is an error in both formats. JSON is read
+// An unknown key is an error in both formats, at every depth. JSON is read
 // as YAML.
 func DecodeInto(data []byte, format Format, target any) error {
 	if t := reflect.TypeOf(target); t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
@@ -55,12 +52,25 @@ func DecodeInto(data []byte, format Format, target any) error {
 		return fmt.Errorf("unknown format %q (yaml, hcl or json)", format)
 	}
 
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
+	return decodeYAML(data, target)
+}
 
-	if err := dec.Decode(target); err != nil && !errors.Is(err, io.EOF) {
+// decodeYAML decodes a YAML (or JSON) document into target, a pointer, and
+// refuses a key that the type of target does not have at any depth
+// (checkKnownKeys). An empty document leaves target as it is.
+func decodeYAML(data []byte, target any) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
 
-	return nil
+	if doc.Kind == 0 {
+		return nil
+	}
+
+	if err := checkKnownKeys(&doc, reflect.TypeOf(target)); err != nil {
+		return err
+	}
+
+	return doc.Decode(target)
 }

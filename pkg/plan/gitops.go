@@ -67,10 +67,9 @@ func expandLabelled(list []any, at string, t reflect.Type) ([]any, error) {
 	return res, nil
 }
 
-// UnmarshalYAML reads a binding and refuses a key it does not have. The HCL
-// decoder refuses unknown keys everywhere; YAML and JSON ignore them, and
-// here a key that is ignored would have a stack applied in another way than
-// the plan says.
+// UnmarshalYAML reads a binding and refuses a key it does not have: a key
+// that is ignored would have a stack applied in another way than the plan
+// says. The keys below the binding are checked by checkKnownKeys.
 func (b *GitOpsBinding) UnmarshalYAML(node *yaml.Node) error {
 	if err := knownKeys(node, reflectBinding, "gitops binding"); err != nil {
 		return err

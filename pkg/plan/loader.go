@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -66,7 +67,7 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
 		}
 	case FormatYAML, FormatJSON, "":
-		if err := yaml.Unmarshal(data, plan); err != nil {
+		if err := decodeYAML(data, plan); err != nil {
 			return nil, fmt.Errorf("invalid %s syntax: %w", strings.ToUpper(string(orYAML(format))), err)
 		}
 	default:
@@ -97,15 +98,16 @@ const packsKey = "packs"
 var errPacksSection = errors.New("packs: the pack manager is gone from Norca, modules of Rigger replace the packs: " +
 	"write a rigger section (GitOps bindings go under rigger.gitops or the top-level gitops)")
 
-// UnmarshalYAML reads a plan and notes the packs key, with or without a
-// value. YAML and JSON ignore a key the plan does not have, and a plan whose
-// packs were silently left out would look applied; Validate refuses it.
+// UnmarshalYAML reads a plan, refuses a key it does not have and notes the
+// packs key, with or without a value: a plan whose packs were silently left
+// out would look applied; Validate refuses it with its reason.
 func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].Value == packsKey {
-				p.hasPacksKey = true
-			}
+	for _, kv := range mappingPairs(node) {
+		switch _, known := fieldByTag(reflect.TypeFor[DeploymentPlan](), kv.key.Value); {
+		case kv.key.Value == packsKey:
+			p.hasPacksKey = true
+		case !known:
+			return fmt.Errorf("plan (line %d): unknown key %q", kv.key.Line, kv.key.Value)
 		}
 	}
 
