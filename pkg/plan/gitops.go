@@ -240,9 +240,9 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 	default:
 		return fmt.Errorf("gitops binding %s: unknown provider %q", b.Name, b.Provider)
 	}
-	repo := b.EffectiveRepo()
+	block, repo := b.RepoBlock()
 	if repo.URL == "" {
-		return fmt.Errorf("gitops binding %s: the url of the %s block is required", b.Name, b.EffectiveProvider())
+		return fmt.Errorf("gitops binding %s: the url of the %s block is required", b.Name, block)
 	}
 	if slices.Contains(strings.Split(repo.Subpath, "/"), "..") {
 		return fmt.Errorf("gitops binding %s: subpath %q leaves the repository", b.Name, repo.Subpath)
@@ -425,7 +425,11 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 			}
 			*field = v
 		}
-		switch b.EffectiveProvider() {
+		// The copy goes into the block the binding has, whichever provider
+		// it names; a binding without one (of a published stack) gets none.
+		switch block, _ := b.RepoBlock(); block {
+		case "forgejo":
+			b.Forgejo = &repo
 		case "gitea":
 			b.Gitea = &repo
 		case "github":
@@ -436,8 +440,6 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 			gl := *b.GitLab
 			gl.RepoConfig = repo
 			b.GitLab = &gl
-		default:
-			b.Forgejo = &repo
 		}
 		if b.Webhook != nil {
 			w := *b.Webhook

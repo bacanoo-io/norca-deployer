@@ -707,7 +707,11 @@ type GitOpsBinding struct {
 	SyncRegistries []string `yaml:"sync_registries,omitempty" json:"sync_registries,omitempty"`
 
 	// Provider settings
-	Provider string        `yaml:"provider,omitempty" json:"provider,omitempty"` // forgejo (default), gitea, github, gitlab
+	// Provider is the forge API the binding uses (archive, status, webhook
+	// signature): forgejo, gitea, github or gitlab; default the name of the
+	// repository block. Any provider goes with any block, which holds the
+	// URL, the credentials and the other repository settings.
+	Provider string        `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Forgejo  *RepoConfig   `yaml:"forgejo,omitempty" json:"forgejo,omitempty"`
 	Gitea    *RepoConfig   `yaml:"gitea,omitempty" json:"gitea,omitempty"`
 	GitHub   *GitHubConfig `yaml:"github,omitempty" json:"github,omitempty"`
@@ -949,30 +953,32 @@ func (b *GitOpsBinding) EffectiveAPIURL() string {
 	return ""
 }
 
-// EffectiveRepo returns the repository configuration for this binding.
+// EffectiveRepo returns the repository configuration for this binding: the
+// one of its repository block, whichever provider it names (the provider
+// decides the API, the block holds the repository). An empty one when the
+// binding has no block.
 func (b *GitOpsBinding) EffectiveRepo() *RepoConfig {
-	switch b.EffectiveProvider() {
-	case "gitea":
-		if b.Gitea != nil {
-			return b.Gitea
-		}
-	case "github":
-		if b.GitHub != nil {
-			return &b.GitHub.RepoConfig
-		}
-	case "gitlab":
-		if b.GitLab != nil {
-			return &b.GitLab.RepoConfig
-		}
-	default: // forgejo
-		if b.Forgejo != nil {
-			return b.Forgejo
-		}
-	}
-	if b.Forgejo != nil {
-		return b.Forgejo
+	if _, repo := b.RepoBlock(); repo != nil {
+		return repo
 	}
 	return &RepoConfig{}
+}
+
+// RepoBlock returns the name of the repository block of the binding
+// (forgejo, gitea, github or gitlab) and its repository settings; "" and
+// nil without one. Validation allows exactly one block.
+func (b *GitOpsBinding) RepoBlock() (string, *RepoConfig) {
+	switch {
+	case b.Forgejo != nil:
+		return "forgejo", b.Forgejo
+	case b.Gitea != nil:
+		return "gitea", b.Gitea
+	case b.GitHub != nil:
+		return "github", &b.GitHub.RepoConfig
+	case b.GitLab != nil:
+		return "gitlab", &b.GitLab.RepoConfig
+	}
+	return "", nil
 }
 
 // RepoConfig defines common repository settings for Forgejo and Gitea.

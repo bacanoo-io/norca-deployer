@@ -363,6 +363,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; not of a workbook binding |
 | `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run |
 | `bindings[].forgejo`, `gitea`, `github`, `gitlab` | | The repository, exactly one: `url`, `branch` or `ref`, `subpath` (the directory with the `stack.hcl`), `auth_secret`, `ssh_private_key`, `known_hosts`, `ca_cert_pem`, `insecure_skip_verify`; `api_url` (`github`), `project_path` (`gitlab`) |
+| `bindings[].provider` | the name of the repository block | The forge API of the binding (archive, status, webhook signature): `forgejo`, `gitea`, `github` or `gitlab`. Any provider goes with any repository block, which only gives the URL, the credentials and the other repository settings |
 | `bindings[].verify.public_keys` | | Armored PGP public keys: the stack needs a commit or tag signed with one of them |
 | `bindings[].verify.enabled` | `true` | `false` turns the check off and keeps the keys |
 | `bindings[].webhook.secret_key` | | Secret of the webhook of the provider; required with `webhook` |
