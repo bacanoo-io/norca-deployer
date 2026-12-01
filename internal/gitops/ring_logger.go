@@ -13,17 +13,23 @@ import (
 	"time"
 )
 
-// secretChars are the characters of a secret value: those of tokens,
-// base64 (+, /, =) and URL-safe base64.
-const secretChars = `[a-zA-Z0-9_\-\.!~+/=]+`
+// secretValue is a secret value: quoted, to its quote; else everything to a
+// space, a quote or one of ",;&" (which end a value in a list or a query).
+const secretValue = `(?:"[^"]*"|'[^']*'|[^\s,;&"']+)`
 
 var (
 	// tokenRegex is a credential written as name: value or name=value. A
 	// space alone does not make one: "ACL token not found" is a message.
-	tokenRegex = regexp.MustCompile(`(?i)(token|password|secret|key)\s*[:=]\s*` + secretChars)
+	tokenRegex = regexp.MustCompile(`(?i)(token|password|secret|key)\s*[:=]\s*` + secretValue)
+	// jsonKeyRegex is a credential as a key of a JSON object.
+	jsonKeyRegex = regexp.MustCompile(`(?i)(token|password|secret|key)"\s*:\s*"[^"]*"`)
+	// headerRegex is a secret header of the providers, also written as
+	// "name value".
+	headerRegex = regexp.MustCompile(`(?i)\b(X-Gitlab-Token|Private-Token|X-Hub-Signature-256|X-Hub-Signature|` +
+		`X-Gitea-Signature|X-Forgejo-Signature|X-Gogs-Signature)(?:\s*:\s*|\s+)` + secretValue)
 	// bearerRegex is the value of a bearer token, which follows a space.
-	bearerRegex   = regexp.MustCompile(`(?i)\b(bearer)\s+` + secretChars)
-	authHeadRegex = regexp.MustCompile(`(?i)Authorization:\s*(Basic|Bearer|token)\s+` + secretChars)
+	bearerRegex   = regexp.MustCompile(`(?i)\b(bearer)\s+` + secretValue)
+	authHeadRegex = regexp.MustCompile(`(?i)Authorization:\s*(Basic|Bearer|token)\s+` + secretValue)
 	// urlUserRegex runs to the "@": a password may hold a "/".
 	urlUserRegex = regexp.MustCompile(`://[^@\s]+@`)
 )
@@ -154,6 +160,8 @@ func redact(s string) string {
 		name, _, _ := strings.Cut(m, " ")
 		return name + " [REDACTED]"
 	})
+	s = headerRegex.ReplaceAllString(s, "${1}: [REDACTED]")
+	s = jsonKeyRegex.ReplaceAllString(s, `${1}":"[REDACTED]"`)
 	s = tokenRegex.ReplaceAllString(s, "${1}: [REDACTED]")
 	s = urlUserRegex.ReplaceAllString(s, "://[REDACTED]@")
 	return s

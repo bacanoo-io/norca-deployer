@@ -94,6 +94,30 @@ func TestRedact_WholeSecretsAndOrdinaryMessages(t *testing.T) {
 	}
 }
 
+// A quoted value is taken to its quote, an unquoted one to a space or one
+// of ,;&, a JSON key and the secret headers of the providers too (review
+// of fix/review-2026-12-01, B5).
+func TestRedact_QuotedJSONAndHeaderSecrets(t *testing.T) {
+	for in, want := range map[string]string{
+		`password = "hunter2"`:                 "password: [REDACTED]",
+		`password: "s3 cr3t", user=bob`:        "password: [REDACTED], user=bob",
+		`token='a b' sent`:                     "token: [REDACTED] sent",
+		`{"token":"abcdef123"}`:                `{"token":"[REDACTED]"}`,
+		`{"password": "x y", "user": "bob"}`:   `{"password":"[REDACTED]", "user": "bob"}`,
+		"password=p@ss#w0rd":                   "password: [REDACTED]",
+		"secret=abc%2Fdef refused":             "secret: [REDACTED] refused",
+		"GET /api?private_token=abc&page=2":    "GET /api?private_token: [REDACTED]&page=2",
+		"X-Gitlab-Token abcdef":                "X-Gitlab-Token: [REDACTED]",
+		"X-Gitlab-Token: abcdef":               "X-Gitlab-Token: [REDACTED]",
+		"X-Hub-Signature-256: sha256=0123abcd": "X-Hub-Signature-256: [REDACTED]",
+		"PRIVATE-TOKEN glpat-xyz":              "PRIVATE-TOKEN: [REDACTED]",
+	} {
+		if got := redact(in); got != want {
+			t.Errorf("redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // The errors of a verification and of a deploy key read as they were
 // written, not as a redacted credential.
 func TestRedact_ErrorsOfTheFetch(t *testing.T) {
