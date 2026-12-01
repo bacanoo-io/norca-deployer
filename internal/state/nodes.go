@@ -13,9 +13,9 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// InstalledNode is a node that an apply installed. The node definition is
-// kept so that a node can be decommissioned after it was deleted from the
-// plan, with the connection settings it was installed with.
+// InstalledNode is a node that an apply installed, or began to install. The
+// node definition is kept so that a node can be decommissioned after it was
+// deleted from the plan, with the connection settings it was installed with.
 type InstalledNode struct {
 	Role        string            `json:"role"` // master or client
 	Node        config.NodeConfig `json:"node"`
@@ -24,7 +24,23 @@ type InstalledNode struct {
 	UpdatedAt   time.Time         `json:"updated_at"`
 	// Facts are what the deployer found on the node at the last apply.
 	Facts *host.Facts `json:"facts,omitempty"`
+	// State is StateInstalling from the first change of Norca on the node
+	// until its agent was healthy, then StateInstalled (empty: installed).
+	State string `json:"state,omitempty"`
 }
+
+// The states of an installed node.
+const (
+	// StateInstalling: the deployer began to write Norca to the node and
+	// its agent was not healthy yet.
+	StateInstalling = "installing"
+	// StateInstalled: the agent was healthy after an apply.
+	StateInstalled = "installed"
+)
+
+// Installed reports whether the agent of the node was healthy after an
+// apply.
+func (e *InstalledNode) Installed() bool { return e.State != StateInstalling }
 
 // Installed is the list of installed nodes of one region, keyed by
 // config.NodeKey.
@@ -65,7 +81,7 @@ func (s *Store) SaveInstalled(inst *Installed) error {
 }
 
 // Record marks a node as installed with the given release and the facts
-// the probe found (nil: unknown).
+// the probe found (nil: unknown): its agent is healthy.
 func (inst *Installed) Record(node *config.NodeConfig, role, release string, facts *host.Facts) {
 	now := time.Now().UTC()
 	key := config.NodeKey(node)
@@ -74,10 +90,25 @@ func (inst *Installed) Record(node *config.NodeConfig, role, release string, fac
 		e = &InstalledNode{InstalledAt: now}
 		inst.Nodes[key] = e
 	}
-	e.Role, e.Node, e.Release, e.UpdatedAt = role, *node, release, now
+	e.Role, e.Node, e.Release, e.UpdatedAt, e.State = role, *node, release, now, StateInstalled
 	if facts != nil {
 		e.Facts = facts
 	}
+}
+
+// RecordInstalling adds a node that is not in the list as installing, before
+// the first change of Norca on it, so that the list knows it even when the
+// apply fails before its agent is healthy. It reports whether it added the
+// node; a node in the list is left as it is.
+func (inst *Installed) RecordInstalling(node *config.NodeConfig, role, release string, facts *host.Facts) bool {
+	key := config.NodeKey(node)
+	if inst.Nodes[key] != nil {
+		return false
+	}
+	now := time.Now().UTC()
+	inst.Nodes[key] = &InstalledNode{Role: role, Node: *node, Release: release, InstalledAt: now, UpdatedAt: now,
+		Facts: facts, State: StateInstalling}
+	return true
 }
 
 // Lookup finds an installed node by its key, host or hostname.

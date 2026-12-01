@@ -293,13 +293,6 @@ func recordPlanWith(t *testing.T, plan *config.DeploymentPlan, probe string) (st
 	return b.String(), cmds
 }
 
-func roleOf(isMaster bool) string {
-	if isMaster {
-		return config.RoleMaster
-	}
-	return config.RoleClient
-}
-
 // equivHostPackages are the packages of the plan, of every package manager.
 func equivHostPackages(plan *config.DeploymentPlan) []config.HostPackage {
 	if apt := plan.AptPackages(); apt != nil {

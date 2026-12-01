@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -379,6 +380,84 @@ func TestClientBatchStopsAfterFailure(t *testing.T) {
 		if e == "restart 10.0.1.3" || e == "restart 10.0.1.4" {
 			t.Fatalf("second batch restarted after a failed batch: %v", cluster.events)
 		}
+	}
+}
+
+// A client of a later batch is not restarted when an earlier batch failed:
+// it runs the old files, so the list does not record it as installed with
+// the new release.
+func TestClientsOfAStoppedRolloutAreNotRecorded(t *testing.T) {
+	r, _, clients, cluster := testRunner(t, 1, 4)
+	r.plan.Upgrade.MaxParallelClients = 2
+	r.store = &state.Store{Dir: t.TempDir()}
+	inst, err := r.store.LoadInstalled(r.plan.Metadata.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.installed = inst
+	for _, c := range clients {
+		c.wasRunning, c.changed = true, true
+	}
+	cluster.unhealthy["10.0.1.1"] = true
+
+	if err := r.restartClients(t.Context(), clients); err == nil {
+		t.Fatal("expected an error")
+	}
+	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"10.0.1.1", "10.0.1.3", "10.0.1.4"} {
+		if _, e := inst.Lookup(host); e != nil && e.Installed() {
+			t.Errorf("%s is recorded as installed although its agent was not restarted healthy", host)
+		}
+	}
+	if _, e := inst.Lookup("10.0.1.2"); e == nil || !e.Installed() {
+		t.Error("10.0.1.2 was restarted healthy and is not recorded")
+	}
+}
+
+// twoServerPlan is a new cluster of two Debian servers and a client.
+const twoServerPlan = `
+metadata: {name: prod, region: eu}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+    - {host: 10.0.0.2, hostname: s2}
+  clients:
+    - {host: 10.0.1.1, hostname: w1}
+`
+
+// The first apply of a new cluster whose servers miss their health check
+// leaves Norca on them: the list of installed nodes has them (installing),
+// so that deleting one from the plan is noticed by the next apply.
+func TestNodesAreRecordedBeforeTheirFirstRestart(t *testing.T) {
+	old := healthPollInterval
+	healthPollInterval = time.Millisecond
+	t.Cleanup(func() { healthPollInterval = old })
+	plan := loadPlan(t, twoServerPlan)
+	plan.Upgrade.HealthTimeout = 1
+	equivArtifacts(t, plan)
+	hosts := map[string]*equivHost{}
+	for _, n := range append(append([]config.NodeConfig{}, plan.Inventory.Masters...), plan.Inventory.Clients...) {
+		hosts[n.Host] = &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe, fresh: true}
+	}
+	r := NewRunner(plan, nil)
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return hosts[n.Host], nil }
+
+	if err := r.Apply(t.Context()); err == nil || !strings.Contains(err.Error(), "not healthy") {
+		t.Fatalf("apply = %v, want the failed health check", err)
+	}
+	inst, err := state.OpenReadOnly(plan, nil).LoadInstalled(plan.Metadata.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"s1", "s2"} {
+		if e := inst.Nodes[name]; e == nil || e.State != state.StateInstalling || e.Role != config.RoleMaster {
+			t.Errorf("%s with Norca written is not in the list as installing: %+v", name, e)
+		}
+	}
+	if e := inst.Nodes["w1"]; e != nil {
+		t.Errorf("w1 was never touched and is in the list: %+v", e)
 	}
 }
 

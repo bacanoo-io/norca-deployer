@@ -4,7 +4,7 @@ The inventory of the plan is the desired set of nodes. `apply` installs what is 
 
 ## The list of installed nodes
 
-After a node was provisioned and its agent is healthy, `apply` records it in `.norca-deployer/nodes-<region>.json`: its role, the node definition from the plan (including the connection settings), the release and the time of installation and of the last update. The file is 0600 and encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
+`apply` records each node in `.norca-deployer/nodes-<region>.json`: its role, the node definition from the plan (including the connection settings), the release, its state and the time of installation and of the last update. A new node is recorded as `installing` before the first file of Norca is written to it (the binary), so that an apply that fails or is interrupted before its agent is healthy still leaves it in the list; it becomes `installed`, with the release of the plan, once its agent was restarted (or found running unchanged) and healthy. A node whose restart did not come (an earlier server or batch of clients failed) keeps its entry and release. Both states count as installed for the checks below. The file is 0600 and encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
 
 The list complements the comparison with the nodes themselves. Comparing a node with the plan only works for nodes the plan still names; the list also knows the nodes the plan no longer names. Before changing anything, `apply` checks:
 
@@ -25,6 +25,8 @@ Node Status (6):
   - norca-worker-03      10.8.0.22       client new
   - norca-worker-02      10.8.0.21       client decommission
 ```
+
+A node recorded during a failed apply shows `installing v0.2.0 (its agent was never healthy)`.
 
 Clusters installed before the list existed get it on their next `apply`; nodes removed from those plans earlier are not known to it.
 

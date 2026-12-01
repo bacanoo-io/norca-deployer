@@ -90,7 +90,7 @@ These calls use the `norca` CLI on the first server (`norca operator api`), so t
 | `apply --force-restart` | Every agent, rolling |
 | A change of an earlier `apply` whose restart did not happen (the restart marker is on the node) | Yes |
 
-A node whose agent is not running is always started. Successfully provisioned nodes are recorded in the list of installed nodes after their restart (or check).
+A node whose agent is not running is always started. A node is recorded in the list of installed nodes as `installing` before the first file of Norca is written to it, and as `installed` after its restart (or check) found it healthy (see [Adding and removing nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes)).
 
 ## Local state
 
@@ -103,7 +103,7 @@ A node whose agent is not running is always started. Successfully provisioned no
 | `certs/cli.pem` | Operator certificate (`security.verify_https_client`) |
 | `.norca-deployer/gossip.key` | Gossip key (`AUTO_GENERATE`) |
 | `.norca-deployer/management-token` | ACL management token |
-| `.norca-deployer/nodes-<region>.json` | Installed nodes with role, node definition and release (encrypted when a master key exists) |
+| `.norca-deployer/nodes-<region>.json` | Installed nodes with role, node definition, release and state (encrypted when a master key exists) |
 | `.norca-deployer/known_hosts` | Host keys trusted on first use |
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |
 | `.norca-deployer/generated/`, `nkeys/` | Generated values and NATS NKey seeds (encrypted when a master key exists) |

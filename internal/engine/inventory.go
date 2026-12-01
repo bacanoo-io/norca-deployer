@@ -113,11 +113,42 @@ func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []
 	return nil
 }
 
-// recordInstalled adds the successfully provisioned nodes to the list.
+// roleOf is the role of a node of masters or clients.
+func roleOf(isMaster bool) string {
+	if isMaster {
+		return config.RoleMaster
+	}
+	return config.RoleClient
+}
+
+// recordInstalling adds a node that is not in the list as installing (see
+// beginNorcaChanges). The nodes are prepared in parallel, so the list is
+// locked. A runner without a list (the tests of prepareNode) records
+// nothing.
+func (r *Runner) recordInstalling(t *target) error {
+	if r.installed == nil || r.store == nil {
+		return nil
+	}
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	if !r.installed.RecordInstalling(t.node, roleOf(t.isMaster), r.plan.Release.Version, t.facts) {
+		return nil
+	}
+	if err := r.store.SaveInstalled(r.installed); err != nil {
+		return fmt.Errorf("failed to save the installed nodes: %w", err)
+	}
+	return nil
+}
+
+// recordInstalled records the nodes whose agent runs what this apply wrote
+// and was healthy as installed, with the release of the plan. A node that
+// was not restarted (its rollout stopped before it) keeps its entry.
 func (r *Runner) recordInstalled(ts []*target, role string) error {
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
 	changed := false
 	for _, t := range ts {
-		if t.err == nil && t.conn != nil {
+		if t.settled && t.conn != nil {
 			r.installed.Record(t.node, role, r.plan.Release.Version, t.facts)
 			changed = true
 		}
@@ -165,6 +196,9 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 		status := "new"
 		if e := inst.Nodes[key]; e != nil {
 			status = "installed " + e.Release
+			if !e.Installed() {
+				status = "installing " + e.Release + " (its agent was never healthy)"
+			}
 			if e.Facts != nil {
 				status += " on " + e.Facts.String()
 			}

@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -60,8 +61,11 @@ type Runner struct {
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
 	installed *state.Installed
-	decom     []*config.DecommissionNode
-	decomDone []string // decommission entries removed by an earlier apply
+	// installedMu guards installed while the nodes are prepared in
+	// parallel.
+	installedMu sync.Mutex
+	decom       []*config.DecommissionNode
+	decomDone   []string // decommission entries removed by an earlier apply
 
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
@@ -125,6 +129,9 @@ type target struct {
 	changed bool // binary, certificates, configuration or service changed
 	// markerWritten: the restart marker is on the node (restartMarker).
 	markerWritten bool
+	// settled: the agent runs what this apply wrote and was healthy
+	// (restarted and checked, or running and unchanged).
+	settled bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
@@ -225,11 +232,14 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 	}
 	fmt.Printf("==> [3/5] Rolling restart of Master nodes...\n")
-	if err := r.restartMasters(ctx, masters); err != nil {
-		return err
-	}
+	restartErr := r.restartMasters(ctx, masters)
+	// The servers that were healthy are recorded also when the rollout
+	// stopped at another one.
 	if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
-		return err
+		return errors.Join(restartErr, err)
+	}
+	if restartErr != nil {
+		return restartErr
 	}
 
 	var clientErr error
@@ -342,7 +352,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 	// The package of release.source host-package can replace the binary.
 	if r.plan.Release.Source == config.ReleaseHostPackage {
-		if err := r.markRestartPending(t); err != nil {
+		if err := r.beginNorcaChanges(t); err != nil {
 			return err
 		}
 	}
@@ -404,9 +414,9 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 
-	// 3. Norca binary. From here on the steps can need the agent
-	// restarted: the restart marker is written before them.
-	if err := r.markRestartPending(t); err != nil {
+	// 3. Norca binary. From here on the steps install Norca and can need
+	// the agent restarted.
+	if err := r.beginNorcaChanges(t); err != nil {
 		return err
 	}
 	bin, err := r.binaryStep(t)
@@ -552,10 +562,22 @@ func clearRestartMarker(t *target) error {
 	return nil
 }
 
+// beginNorcaChanges comes before the first step that writes Norca to the
+// node: the restart marker is written, and a node that is not in the list of
+// installed nodes is recorded there as installing, so that an apply that
+// fails before its agent is healthy still leaves it known.
+func (r *Runner) beginNorcaChanges(t *target) error {
+	if err := r.markRestartPending(t); err != nil {
+		return err
+	}
+	return r.recordInstalling(t)
+}
+
 // restartDone clears the restart marker of a node whose agent was restarted
 // and is healthy. A marker that cannot be removed only costs a restart more
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
+	t.settled = true
 	if err := clearRestartMarker(t); err != nil {
 		fmt.Printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
 	}
@@ -628,6 +650,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			if !r.needsRestart(t) {
 				fmt.Printf("    [%s] unchanged, not restarted\n", t.node.Host)
+				t.settled = true
 				continue
 			}
 			if err := r.othersHealthy(t, masters); err != nil {
@@ -677,6 +700,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 				defer wg.Done()
 				if !r.needsRestart(t) {
 					fmt.Printf("    [%s] unchanged, not restarted\n", t.node.Host)
+					t.settled = true
 				} else {
 					fmt.Printf("    [%s] restarting...\n", t.node.Host)
 					if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {

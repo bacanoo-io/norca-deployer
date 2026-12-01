@@ -62,3 +62,44 @@ func TestInstalledRoundTripEncrypted(t *testing.T) {
 		t.Fatal("regions must not share the list")
 	}
 }
+
+// A node is in the list from the first change of Norca on it (installing)
+// until it is decommissioned; a healthy agent makes it installed. An entry
+// that is installed already stays so while a new release is written.
+func TestInstalledStates(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	inst, err := s.LoadInstalled("eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := config.NodeConfig{Host: "10.0.0.5", Hostname: "w5"}
+	if !inst.RecordInstalling(&node, config.RoleClient, "v0.2.0", nil) {
+		t.Fatal("a new node was not recorded")
+	}
+	if e := inst.Nodes["w5"]; e.State != StateInstalling || e.Release != "v0.2.0" || e.Installed() {
+		t.Fatalf("new node: %+v", e)
+	}
+	if inst.RecordInstalling(&node, config.RoleClient, "v0.2.0", nil) {
+		t.Fatal("a node in the list was recorded again")
+	}
+	inst.Record(&node, config.RoleClient, "v0.2.0", nil)
+	if e := inst.Nodes["w5"]; e.State != StateInstalled || !e.Installed() {
+		t.Fatalf("healthy node: %+v", e)
+	}
+	if inst.RecordInstalling(&node, config.RoleClient, "v0.3.0", nil) {
+		t.Fatal("an installed node went back to installing")
+	}
+	if e := inst.Nodes["w5"]; e.State != StateInstalled || e.Release != "v0.2.0" {
+		t.Fatalf("installed node after a new release was written: %+v", e)
+	}
+	if err := s.SaveInstalled(inst); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.LoadInstalled("eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := again.Nodes["w5"]; e.State != StateInstalled {
+		t.Fatalf("after reload: %+v", e)
+	}
+}
