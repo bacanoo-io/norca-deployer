@@ -22,7 +22,8 @@ func TestParseMetricsRetention(t *testing.T) {
 			t.Errorf("%s: got %v, %v; want %v", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "7 days", "1.5d", "1d-1h", "week"} {
+	// 213505 days overflow a time.Duration and wrapped to about a day.
+	for _, in := range []string{"", "7 days", "1.5d", "1d-1h", "week", "213505d", "106752d", "106751d2562047h"} {
 		if _, err := ParseMetricsRetention(in); err == nil {
 			t.Errorf("%q: no error", in)
 		}

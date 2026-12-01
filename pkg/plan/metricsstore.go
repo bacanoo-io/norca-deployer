@@ -5,6 +5,7 @@ package plan
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -56,14 +57,15 @@ func ParseMetricsRetention(s string) (time.Duration, error) {
 	if m == nil {
 		return time.ParseDuration(s)
 	}
-	days, err := strconv.ParseInt(m[1], 10, 32)
-	if err != nil {
+	const day = 24 * time.Hour
+	days, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || days > math.MaxInt64/int64(day) {
 		return 0, fmt.Errorf("invalid duration %q", s)
 	}
-	d := time.Duration(days) * 24 * time.Hour
+	d := time.Duration(days) * day
 	if m[2] != "" {
 		rest, err := time.ParseDuration(m[2])
-		if err != nil || rest < 0 {
+		if err != nil || rest < 0 || d > math.MaxInt64-rest {
 			return 0, fmt.Errorf("invalid duration %q", s)
 		}
 		d += rest
