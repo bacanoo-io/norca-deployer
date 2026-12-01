@@ -277,9 +277,9 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 | --- | --- | --- |
 | `update_cache` | `true` | Refresh the package index before installing (`apt-get update`; `dnf install --refresh`; `apk add -U`) |
 | `lock_timeout` | `300` | Wait for the lock of the package manager (apt, apk) or for the other dnf, yum and rpm processes (dnf) in seconds |
-| `apt.repositories[]` | | `name`, `uri`, `suite`, `components`, `architectures`, `key` or `key_file`, `roles`, `pin_priority`, `pin_packages`, `pin_release`, `auth.username`, `auth.password` |
+| `apt.repositories[]` | | `name`, `uri`, `suite`, `components`, `architectures`, `key` or `key_file`, `roles`, `pin_priority`, `pin_packages`, `pin_release`, `auth.username`, `auth.password` (an `https` `uri` only) |
 | `apt.install[]` | | `name`, `version` (Debian version), `hold`, `file` (`.deb`), `sha256`, `roles`, `hosts` |
-| `dnf.repositories[]` | | `name`, `baseurl` or `metalink`, `key` or `key_file` (ASCII-armored), `priority` (1-99), `include`, `exclude`, `auth.username`, `auth.password`, `roles` |
+| `dnf.repositories[]` | | `name`, `baseurl` or `metalink`, `key` or `key_file` (ASCII-armored), `priority` (1-99), `include`, `exclude`, `auth.username`, `auth.password` (an `https` location only), `roles` |
 | `dnf.install[]` | | `name`, `version` (`[epoch:]version-release`), `hold` (versionlock), `file` (`.rpm`), `sha256`, `roles`, `hosts` |
 | `apk.repositories[]` | | `name`, `url`, `key_file`, or `key` with `key_name` (an RSA public key, installed under that name; none for a repository signed by a key apk has), `tagged`, `roles`; no credentials (`auth` is refused) |
 | `apk.install[]` | | `name`, `version` (`version-rN`), `hold` (the version in `/etc/apk/world`), `repository` (a tagged repository), `file` (`.apk`), `sha256`, `roles`, `hosts` |

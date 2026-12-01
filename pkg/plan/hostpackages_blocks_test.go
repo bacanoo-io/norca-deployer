@@ -251,6 +251,15 @@ func TestValidateDnfPackages(t *testing.T) {
 		{"include with a space", func(d *DnfPackages) { d.Repositories[0].Include = []string{"a b"} }, "invalid include or exclude entry"},
 		{"exclude with a comma", func(d *DnfPackages) { d.Repositories[0].Exclude = []string{"a,b"} }, "invalid include or exclude entry"},
 		{"auth without password", func(d *DnfPackages) { d.Repositories[0].Auth = &RepositoryAuth{Username: "u"} }, "auth needs username and password"},
+		{"auth over http", func(d *DnfPackages) {
+			d.Repositories[0].BaseURL = "http://x.example.com/el9"
+			d.Repositories[0].Auth = &RepositoryAuth{Username: "u", Password: "p"}
+		}, "credentials need an https repository"},
+		{"auth with an http metalink", func(d *DnfPackages) {
+			d.Repositories[0].BaseURL, d.Repositories[0].Metalink = "", "http://m.example.com/metalink?repo=x"
+			d.Repositories[0].Auth = &RepositoryAuth{Username: "u", Password: "p"}
+		}, "credentials need an https repository"},
+		{"http without auth", func(d *DnfPackages) { d.Repositories[0].BaseURL = "http://x.example.com/el9" }, ""},
 		{"password of two lines", func(d *DnfPackages) {
 			d.Repositories[0].Auth = &RepositoryAuth{Username: "u", Password: "p\ngpgcheck=0"}
 		}, "auth.password must be one line"},

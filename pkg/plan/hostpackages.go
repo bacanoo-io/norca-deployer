@@ -594,6 +594,11 @@ func (p *DeploymentPlan) validateAptPackages(apt *AptPackages) error {
 			if strings.ContainsAny(a.Password, "\r\n") {
 				return fmt.Errorf("%s: auth.password must be one line", what)
 			}
+			// Basic auth over http would travel in clear text (and apt
+			// sends credentials without a scheme to https only).
+			if u.Scheme != "https" {
+				return fmt.Errorf("%s: credentials need an https repository (uri %q)", what, r.URI)
+			}
 		}
 		if err := validateRoles(what, r.Roles); err != nil {
 			return err
@@ -749,6 +754,12 @@ func (p *DeploymentPlan) validateDnfPackages(dnf *DnfPackages) error {
 			}
 			if strings.ContainsAny(a.Password, "\r\n") {
 				return fmt.Errorf("%s: auth.password must be one line", what)
+			}
+			// Basic auth over http would travel in clear text.
+			for key, v := range map[string]string{"baseurl": r.BaseURL, "metalink": r.Metalink} {
+				if v != "" && !strings.HasPrefix(strings.ToLower(v), "https://") {
+					return fmt.Errorf("%s: credentials need an https repository (%s %q)", what, key, v)
+				}
 			}
 		}
 		if err := validateRoles(what, r.Roles); err != nil {

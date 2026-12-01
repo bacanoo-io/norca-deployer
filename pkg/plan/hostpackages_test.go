@@ -56,6 +56,10 @@ func TestValidateHostPackagesAndScripts(t *testing.T) {
 		"backup recipient": {func(p *DeploymentPlan) {
 			p.Backup = &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "b"}}
 		}, "age recipient"},
+		"auth over http": {func(p *DeploymentPlan) {
+			r := &p.HostPackages.Apt.Repositories[0]
+			r.URI, r.Auth = "http://apt.example.com/debian", &RepositoryAuth{Username: "u", Password: "p"}
+		}, "credentials need an https repository"},
 	}
 	for name, tc := range cases {
 		p := validPlan()
