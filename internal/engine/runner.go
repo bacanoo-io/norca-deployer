@@ -1033,25 +1033,30 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 		return "", nil
 	}
 
-	args := []string{"acl", "bootstrap", "-json"}
-	var out string
-	var err error
-	if r.bootstrapSecret != "" {
-		// The servers carry this secret as acl.replication_token already
-		// (resolveReplicationToken): it becomes the management token. It is
-		// passed as a file, not on stdin, so it arrives without a CR.
-		out, err = first.cli(r, "").runFileArg(args, []byte(r.bootstrapSecret))
-	} else {
-		out, err = first.cli(r, "").run(args, nil)
+	// The bootstrap uses a secret chosen and kept before it
+	// (<token file>.pending): when the token cannot be stored after the
+	// bootstrap (a full disk, a killed run), the next apply finds the same
+	// secret and stores it once the cluster accepts it. An authoritative
+	// region chose it already (resolveReplicationToken): its servers carry
+	// it as acl.replication_token.
+	if r.bootstrapSecret == "" {
+		secret, err := r.store.PendingBootstrapSecret(tokenPath)
+		if err != nil {
+			return "", err
+		}
+		r.bootstrapSecret = secret
 	}
+	// The secret is passed as a file, not on stdin, so that it arrives
+	// without a CR.
+	out, err := first.cli(r, "").runFileArg([]string{"acl", "bootstrap", "-json"}, []byte(r.bootstrapSecret))
 	if err != nil {
 		if strings.Contains(out, "bootstrap already done") || strings.Contains(out, "ACL bootstrap already done") {
 			// An earlier apply may have bootstrapped with the chosen
 			// secret and stopped before it stored the token.
-			if r.bootstrapSecret != "" && r.tokenAccepted(first, r.bootstrapSecret) {
+			if r.tokenAccepted(first, r.bootstrapSecret) {
 				return r.storeManagementToken(tokenPath, r.bootstrapSecret)
 			}
-			if r.bootstrapSecret != "" {
+			if r.plan.Federation != nil {
 				fmt.Printf("    [WARN] ACLs were bootstrapped before with another token: the servers' acl.replication_token is not valid; put the management token into %s and apply again\n", tokenPath)
 			}
 			fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
@@ -1066,7 +1071,7 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	if start < 0 || json.Unmarshal([]byte(out[start:]), &resp) != nil || resp.SecretID == "" {
 		return "", fmt.Errorf("unexpected acl bootstrap output: %s", out)
 	}
-	if r.bootstrapSecret != "" && resp.SecretID != r.bootstrapSecret {
+	if resp.SecretID != r.bootstrapSecret {
 		return "", fmt.Errorf("acl bootstrap returned another token than the secret it was given")
 	}
 	return r.storeManagementToken(tokenPath, resp.SecretID)

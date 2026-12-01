@@ -193,3 +193,52 @@ func TestReplicationTokenOtherPlans(t *testing.T) {
 		})
 	}
 }
+
+// Without federation too the bootstrap uses a secret chosen and kept before:
+// when the management token cannot be stored after the bootstrap (a full
+// disk, a directory that cannot be written, a killed run), the next apply
+// finds the pending secret, sees that the cluster accepts it and stores it,
+// instead of skipping every step that needs the token.
+func TestManagementTokenSurvivesAFailedWrite(t *testing.T) {
+	r, first, _ := bootstrapRunner(t, bootstrapPlan)
+	cli := newACLCLI()
+	first.conn = cli.conn
+	tokenPath := r.plan.ResolveLocalPath(r.plan.Security.ACL.ManagementTokenOutput)
+	// Right after the bootstrap the token file becomes a directory: the
+	// token cannot be written.
+	inner := cli.conn.Handler
+	cli.conn.Handler = func(cmd string) (string, error, bool) {
+		out, err, ok := inner(cmd)
+		if strings.Contains(cmd, "'acl' 'bootstrap'") {
+			_ = os.MkdirAll(tokenPath, 0o700)
+		}
+		return out, err, ok
+	}
+	if err := r.resolveReplicationToken(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.aclBootstrap(first); err == nil {
+		t.Fatal("the failed write of the token was not reported")
+	}
+	if cli.bootstrapped == "" {
+		t.Fatal("the cluster was not bootstrapped")
+	}
+	cli.conn.Handler = inner
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+
+	r2, first2, _ := bootstrapRunner(t, bootstrapPlan)
+	r2.plan, r2.store = r.plan, r.store
+	first2.conn = cli.conn
+	if err := r2.resolveReplicationToken(); err != nil {
+		t.Fatal(err)
+	}
+	token, err := r2.aclBootstrap(first2)
+	if err != nil || token == "" || token != cli.bootstrapped {
+		t.Fatalf("second apply: token %q, err %v, want the bootstrapped %q", token, err, cli.bootstrapped)
+	}
+	if stored, ok, _ := r.store.ReadSecret(tokenPath); !ok || stored != cli.bootstrapped {
+		t.Fatalf("stored %q", stored)
+	}
+}

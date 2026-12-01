@@ -9,12 +9,13 @@ import (
 	"os"
 )
 
-// The ACL bootstrap secret of an authoritative region. Its servers carry the
-// management token as acl.replication_token, so they need it in their
-// configuration before the first start, when the ACL system is not
-// bootstrapped yet. The deployer therefore chooses the secret itself, keeps
-// it next to the management token file until the bootstrap is done, and
-// hands it to `norca acl bootstrap`, which makes it the management token.
+// The ACL bootstrap secret. The deployer chooses it itself, keeps it next to
+// the management token file until the token is stored, and hands it to
+// `norca acl bootstrap`, which makes it the management token: a token that
+// could not be stored after the bootstrap is found again. The servers of an
+// authoritative region also carry it as acl.replication_token, so they need
+// it in their configuration before the first start, when the ACL system is
+// not bootstrapped yet.
 
 // pendingSuffix names the file of a bootstrap secret not yet used.
 const pendingSuffix = ".pending"
