@@ -158,7 +158,7 @@ The repository block has:
 | Setting | |
 | --- | --- |
 | `url` | Repository URL, http(s) or SSH. Required. |
-| `branch`, `ref` | What to fetch: a branch, or any revision; not both. A binding pinned with `ref` takes no `webhook.filter_branches`. |
+| `branch`, `ref` | What to fetch: a branch, or any revision; not both. A `ref` is a full reference name, a branch or a tag, in this order, and a commit only as a whole 40-digit ID: `ref = "2024"` is the tag or branch `2024`, never a commit whose ID starts so. A binding pinned with `ref` takes no `webhook.filter_branches`. |
 | `subpath` | The directory of the stack. |
 | `auth_secret` | Token of the provider. |
 | `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply. |

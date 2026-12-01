@@ -639,19 +639,14 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 		if head.Name().IsBranch() {
 			res.head = head.Name().Short()
 		}
-	} else {
-		var last error
-		for _, candidate := range []string{revision, "refs/remotes/origin/" + revision, "refs/tags/" + revision} {
-			h, err := repo.ResolveRevision(plumbing.Revision(candidate))
-			if err == nil {
-				hash, last = *h, nil
-				break
-			}
-			last = err
+	} else if wantedCommit(opts) != "" {
+		h, err := repo.ResolveRevision(plumbing.Revision(revision))
+		if err != nil {
+			return nil, fmt.Errorf("revision %s: %w", revision, err)
 		}
-		if last != nil {
-			return nil, fmt.Errorf("revision %s: %w", revision, last)
-		}
+		hash = *h
+	} else if hash, err = clonedRef(repo, revision); err != nil {
+		return nil, err
 	}
 
 	// The head of an annotated tag can be the tag.
@@ -709,6 +704,25 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	}
 	res.files = files
 	return res, nil
+}
+
+// clonedRef finds a ref of a binding in a clone by the rule of the poll
+// (refNames): a reference by its name, never a bare name as the start of a
+// hash; a whole commit ID last. The branches of a clone are those of the
+// remote.
+func clonedRef(repo *git.Repository, ref string) (plumbing.Hash, error) {
+	for _, name := range refNames(ref) {
+		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok {
+			name = "refs/remotes/origin/" + branch
+		}
+		if r, err := repo.Reference(plumbing.ReferenceName(name), true); err == nil {
+			return r.Hash(), nil
+		}
+	}
+	if fullCommit.MatchString(ref) {
+		return plumbing.NewHash(ref), nil
+	}
+	return plumbing.ZeroHash, fmt.Errorf("revision %s: %w", ref, ErrNoHead)
 }
 
 func buildFetchResult(provider, ref, subpath, commit string, files map[string][]byte, rootFile string) (*FetchResult, error) {

@@ -54,6 +54,16 @@ func HeadCommit(ctx context.Context, opts *FetchOptions) (string, error) {
 	return pickHead(refs, opts)
 }
 
+// refNames are the reference names a ref of a binding may stand for on the
+// remote, in the order they are tried: a full reference name, a branch, a
+// tag. Only after them, and only when it is a whole one, is a ref a commit
+// ID: git takes a bare name as an abbreviated hash first, so a tag such as
+// "2024" or a branch such as "cafe" would fetch whatever commit starts so.
+// The poll and the clone resolve a ref by this one rule.
+func refNames(ref string) []string {
+	return []string{"refs/" + strings.TrimPrefix(ref, "refs/"), "refs/heads/" + ref, "refs/tags/" + ref}
+}
+
 // pickHead finds the commit of the options in the references of a remote.
 func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 	byName := map[string]*plumbing.Reference{}
@@ -102,15 +112,14 @@ func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 
 		return "", fmt.Errorf("branch %s: %w", opts.Branch, ErrNoHead)
 	case opts.Ref != "":
-		ref := strings.TrimPrefix(opts.Ref, "refs/")
-		for _, name := range []string{"refs/" + ref, "refs/heads/" + opts.Ref} {
+		for _, name := range refNames(opts.Ref) {
+			// An annotated tag is peeled to its commit.
+			if h, ok := resolve(name + "^{}"); ok {
+				return h, nil
+			}
 			if h, ok := resolve(name); ok {
 				return h, nil
 			}
-		}
-
-		if h, ok := tag(opts.Ref); ok {
-			return h, nil
 		}
 
 		if fullCommit.MatchString(opts.Ref) {

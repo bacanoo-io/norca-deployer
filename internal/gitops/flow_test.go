@@ -299,6 +299,53 @@ func TestFetch_GoGitFallback(t *testing.T) {
 	}
 }
 
+// A ref is a tag or a branch before it is a commit, and a commit only when
+// it is a whole one: a tag named like the start of another commit's hash
+// fetches the tagged commit, in the clone as in the poll (review G2).
+func TestFetch_RefNamesATagOrBranchBeforeAHash(t *testing.T) {
+	dir, first, second := localRepo(t)
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := second[:7]
+	if _, err := repo.CreateTag(prefix, plumbing.NewHash(first), nil); err != nil {
+		t.Fatal(err)
+	}
+	url := "file://" + filepath.ToSlash(dir)
+
+	for name, tc := range map[string]struct {
+		ref    string
+		commit string
+	}{
+		"a tag named like a hash": {prefix, first},
+		"a full tag name":         {"refs/tags/" + prefix, first},
+		"a branch":                {branchOf(t, dir), second},
+		"a full branch name":      {"refs/heads/" + branchOf(t, dir), second},
+		"a whole commit":          {first, first},
+		"an abbreviated commit":   {first[:7], ""},
+		"a tag that is not there": {"v9", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := &FetchOptions{URL: url, Subpath: "stacks/a", Ref: tc.ref}
+			res, err := fetchWithGoGit(context.Background(), opts, "stacks/a")
+			head, herr := HeadCommit(context.Background(), opts)
+			if tc.commit == "" {
+				if err == nil || herr == nil {
+					t.Fatalf("clone %v, poll %v: the ref must not resolve", err, herr)
+				}
+				return
+			}
+			if err != nil || herr != nil {
+				t.Fatalf("clone %v, poll %v", err, herr)
+			}
+			if res.commit != tc.commit || head != tc.commit {
+				t.Fatalf("clone %s, poll %s, want %s", res.commit, head, tc.commit)
+			}
+		})
+	}
+}
+
 func branchOf(t *testing.T, dir string) string {
 	t.Helper()
 	repo, err := git.PlainOpen(dir)
