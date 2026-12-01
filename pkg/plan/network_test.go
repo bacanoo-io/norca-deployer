@@ -34,3 +34,41 @@ func TestFirewallSourceLists(t *testing.T) {
 		})
 	}
 }
+
+// Ports are 1 to 65535, a range goes up, and two services of the agent do
+// not share a port.
+func TestPortRanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(p *DeploymentPlan)
+		err    string
+	}{
+		{"extra port too high", func(p *DeploymentPlan) { p.Tuning.Firewall.ExtraPorts = []FirewallPort{{Port: "99999"}} }, "extra_ports[0]"},
+		{"extra range down", func(p *DeploymentPlan) { p.Tuning.Firewall.ExtraPorts = []FirewallPort{{Port: "5000-4000"}} }, "extra_ports[0]"},
+		{"extra range", func(p *DeploymentPlan) {
+			p.Tuning.Firewall.ExtraPorts = []FirewallPort{{Port: "4222-4223"}, {Port: "65535"}}
+		}, ""},
+		{"http too high", func(p *DeploymentPlan) { p.Network.Ports.HTTP = 70000 }, "network.ports.http"},
+		{"rpc negative", func(p *DeploymentPlan) { p.Network.Ports.RPC = -5 }, "network.ports.rpc"},
+		{"bus too high", func(p *DeploymentPlan) { p.Network.Ports.Bus = 65536 }, "network.ports.bus"},
+		{"two services on one port", func(p *DeploymentPlan) { p.Network.Ports.Serf = 4646 }, "network.ports.serf"},
+		{"bus on the http port", func(p *DeploymentPlan) { p.Network.Ports.BusCluster = 4646 }, "network.ports.bus_cluster"},
+		{"leaf node port without leaf nodes", func(p *DeploymentPlan) { p.Network.Ports.BusLeafNode = 4646 }, ""},
+		{"leaf node port", func(p *DeploymentPlan) {
+			p.Bus = &BusConfig{LeafNodes: true}
+			p.Network.Ports.BusLeafNode = 4647
+		}, "network.ports.bus_leafnode"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := validPlan()
+			p.Tuning.ApplyFirewallRules = true
+			p.Tuning.Firewall = &FirewallConfig{}
+			tt.mutate(p)
+			err := p.Validate()
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Fatalf("got %v, want %q", err, tt.err)
+			}
+		})
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -57,8 +59,63 @@ func (p *DeploymentPlan) validateSPIFFE() error {
 	return nil
 }
 
-// validateNetwork checks the bind address and the firewall sources.
+// validatePorts checks the ports of network.ports: each 1 to 65535 (0 of
+// the bus ports is the default), and no two services of the agent on one
+// port (the leaf node port only when bus.leafnodes uses it).
+func (p *DeploymentPlan) validatePorts() error {
+	ports := p.Network.Ports
+	bus, cluster := ports.BusPorts()
+	list := []struct {
+		key        string
+		set, value int
+	}{
+		{"http", ports.HTTP, ports.HTTP},
+		{"rpc", ports.RPC, ports.RPC},
+		{"serf", ports.Serf, ports.Serf},
+		{"bus", ports.Bus, bus},
+		{"bus_cluster", ports.BusCluster, cluster},
+		{"bus_leafnode", ports.BusLeafNode, ports.BusLeafNodePort()},
+	}
+	used := map[int]string{}
+	for _, port := range list {
+		if port.set < 0 || port.set > maxPort {
+			return fmt.Errorf("network.ports.%s: %d is not a port (1-%d)", port.key, port.set, maxPort)
+		}
+		if port.key == "bus_leafnode" && (p.Bus == nil || !p.Bus.LeafNodes) {
+			continue
+		}
+		if other, ok := used[port.value]; ok {
+			return fmt.Errorf("network.ports.%s: port %d is also the port of %s", port.key, port.value, other)
+		}
+		used[port.value] = port.key
+	}
+	return nil
+}
+
+// maxPort is the highest TCP and UDP port.
+const maxPort = 65535
+
+// parsePortRange parses "4222" or "4222-4223": ports 1 to 65535, the
+// range going up.
+func parsePortRange(s string) (low, high int, ok bool) {
+	if !portRangeRe.MatchString(s) {
+		return 0, 0, false
+	}
+	lowText, highText, isRange := strings.Cut(s, "-")
+	low, _ = strconv.Atoi(lowText)
+	high = low
+	if isRange {
+		high, _ = strconv.Atoi(highText)
+	}
+	return low, high, low <= high && high <= maxPort
+}
+
+// validateNetwork checks the bind address, the ports and the firewall
+// sources.
 func (p *DeploymentPlan) validateNetwork() error {
+	if err := p.validatePorts(); err != nil {
+		return err
+	}
 	// Without bind_address each node listens on its cluster address, which
 	// must then be an IP address (the agent cannot bind to a DNS name).
 	if p.Network.BindAddress == "" && !p.Network.MatchesInterface() {
@@ -94,8 +151,8 @@ func (p *DeploymentPlan) validateNetwork() error {
 	}
 	for i, ep := range fw.ExtraPorts {
 		what := fmt.Sprintf("tuning.firewall.extra_ports[%d]", i)
-		if !portRangeRe.MatchString(ep.Port) {
-			return fmt.Errorf("%s: port %q must be a port or a range like 4222-4223", what, ep.Port)
+		if _, _, ok := parsePortRange(ep.Port); !ok {
+			return fmt.Errorf("%s: port %q must be a port (1-%d) or a range like 4222-4223", what, ep.Port, maxPort)
 		}
 		switch ep.Proto {
 		case "", "tcp", "udp", "both":
