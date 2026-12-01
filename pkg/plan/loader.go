@@ -155,7 +155,9 @@ func (p *DeploymentPlan) SetDefaults() {
 	if p.Release.Source == "" {
 		p.Release.Source = "official"
 	}
-	if p.Release.DownloadBaseURL == "" {
+	// A custom-url source names its own URL; only the official one has a
+	// default.
+	if p.Release.DownloadBaseURL == "" && p.Release.Source == ReleaseOfficial {
 		p.Release.DownloadBaseURL = "https://github.com/bacanoo-io/norca/releases/download"
 	}
 	if p.Release.Source == ReleaseHostPackage && p.Release.Package == "" {
@@ -176,7 +178,7 @@ func (p *DeploymentPlan) SetDefaults() {
 	if p.CNI.Source == "" {
 		p.CNI.Source = ReleaseOfficial
 	}
-	if p.CNI.DownloadBaseURL == "" {
+	if p.CNI.DownloadBaseURL == "" && p.CNI.Source == ReleaseOfficial {
 		p.CNI.DownloadBaseURL = "https://github.com/containernetworking/plugins/releases/download"
 	}
 

@@ -52,3 +52,32 @@ func TestValidateBecomeMethodAndHostFacts(t *testing.T) {
 		})
 	}
 }
+
+// The release and the CNI plugins are downloaded from
+// <download_base_url>/<version>/: the version is a tag with its v, and a
+// custom-url source has a URL of its own.
+func TestReleaseAndCNISources(t *testing.T) {
+	tests := []struct {
+		name, plan, err string
+	}{
+		{"official", "", ""},
+		{"release version without v", "release: {version: 0.3.0}\n", `release.version "0.3.0" must look like v1.2.3`},
+		{"cni version without v", "cni: {version: 1.9.1}\n", `cni.version "1.9.1" must look like v1.9.1`},
+		{"release custom-url without url", "release: {source: custom-url}\n", "release.download_base_url is required for source custom-url"},
+		{"release custom-url", "release: {source: custom-url, download_base_url: https://mirror.example/norca}\n", ""},
+		{"cni custom-url without url", "cni: {source: custom-url}\n", "cni.download_base_url is required for source custom-url"},
+		{"cni url", "cni: {source: custom-url, download_base_url: not a url}\n", `cni.download_base_url "not a url" must be an http(s) URL`},
+		{"cni custom-url", "cni: {source: custom-url, download_base_url: https://mirror.example/cni}\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := Parse([]byte("inventory:\n  masters:\n    - host: 10.0.0.1\n"+tt.plan), FormatYAML, "")
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Fatalf("got %v, want %q", err, tt.err)
+			}
+			if tt.name == "official" && (p.Release.DownloadBaseURL == "" || p.CNI.DownloadBaseURL == "") {
+				t.Fatal("the official source has no URL")
+			}
+		})
+	}
+}

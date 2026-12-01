@@ -34,7 +34,11 @@ const (
 var (
 	releaseNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	versionTagRe  = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
-	sha256Re      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// releaseTagRe is the tag of a release of Norca or of the CNI plugins:
+	// the download URL is <download_base_url>/<version>/, and the tags have
+	// the v.
+	releaseTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
+	sha256Re     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // validateCluster checks the inventory, release, CNI, security and Rigger
@@ -116,11 +120,11 @@ func (p *DeploymentPlan) validateCluster() error {
 	r := &p.Release
 	switch r.Source {
 	case ReleaseOfficial, ReleaseCustomURL:
-		if !versionTagRe.MatchString(r.Version) {
+		if !releaseTagRe.MatchString(r.Version) {
 			return fmt.Errorf("release.version %q must look like v1.2.3", r.Version)
 		}
-		if u, err := url.Parse(r.DownloadBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") {
-			return fmt.Errorf("release.download_base_url %q must be an http(s) URL", r.DownloadBaseURL)
+		if err := checkDownloadBaseURL("release", r.Source, r.DownloadBaseURL); err != nil {
+			return err
 		}
 	case ReleaseLocalPath:
 		if r.LocalBinaryPath == "" {
@@ -149,8 +153,11 @@ func (p *DeploymentPlan) validateCluster() error {
 	if c := p.CNI; c != nil && c.Install != nil && *c.Install {
 		switch c.Source {
 		case ReleaseOfficial, ReleaseCustomURL:
-			if !versionTagRe.MatchString(c.Version) {
+			if !releaseTagRe.MatchString(c.Version) {
 				return fmt.Errorf("cni.version %q must look like v1.9.1", c.Version)
+			}
+			if err := checkDownloadBaseURL("cni", c.Source, c.DownloadBaseURL); err != nil {
+				return err
 			}
 		case ReleaseLocalPath:
 			if c.LocalArchivePath == "" {
@@ -211,6 +218,19 @@ func (p *DeploymentPlan) validateCluster() error {
 	}
 	if err := p.validateACLPolicies(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkDownloadBaseURL checks the download_base_url of the release or the
+// CNI plugins (what): required for source custom-url, an http(s) URL with a
+// host.
+func checkDownloadBaseURL(what, source, raw string) error {
+	if raw == "" && source == ReleaseCustomURL {
+		return fmt.Errorf("%s.download_base_url is required for source custom-url", what)
+	}
+	if u, err := url.Parse(raw); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("%s.download_base_url %q must be an http(s) URL", what, raw)
 	}
 	return nil
 }
