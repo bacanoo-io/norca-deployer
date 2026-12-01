@@ -71,9 +71,36 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		case d.Hostname == "":
 			return nil, nil, fmt.Errorf("decommission %s: hostname is required (the cluster knows nodes by name)", name)
 		}
+		// The plan validation compares the entries with the inventory
+		// before the host of an entry is known; a node renamed on the same
+		// host is found here, before anything is changed.
+		if n := planNodeAt(plan, d.Host, d.ClusterAddress); n != nil {
+			return nil, nil, fmt.Errorf("decommission %s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
+				"a rename is not a removal. %s", name, d.Host, config.NodeKey(n), renameHint)
+		}
 		res = append(res, &d)
 	}
 	return res, done, nil
+}
+
+// renameHint says how a node is renamed on the same host.
+const renameHint = "To rename a node, take it out of masters/clients and list its old name under inventory.decommission, " +
+	"apply (Norca is uninstalled from it), then add it under the new name and apply again"
+
+// planNodeAt returns the node of masters or clients whose host or cluster
+// address is one of addrs (empty ones are ignored), or nil.
+func planNodeAt(plan *config.DeploymentPlan, addrs ...string) *config.NodeConfig {
+	for _, nodes := range [][]config.NodeConfig{plan.Inventory.Masters, plan.Inventory.Clients} {
+		for i := range nodes {
+			n := &nodes[i]
+			for _, a := range addrs {
+				if a != "" && (a == n.Host || a == n.ClusterAddress) {
+					return n
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // withEntry is the installed node with the connection settings of a
@@ -116,17 +143,27 @@ func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []
 		}
 	}
 
-	var orphans, roleChanges []string
+	var orphans, renamed, roleChanges []string
 	for _, key := range inst.Keys() {
 		e := inst.Nodes[key]
 		role, ok := inPlan[key]
 		switch {
 		case leaving[key]:
 		case !ok:
+			if n := planNodeAt(plan, e.Node.Host, e.Node.ClusterAddress); n != nil {
+				renamed = append(renamed, fmt.Sprintf("%s (%s, now %s in the plan)", key, e.Node.Host, config.NodeKey(n)))
+				continue
+			}
 			orphans = append(orphans, fmt.Sprintf("%s (%s, %s)", key, e.Node.Host, e.Role))
 		case role != e.Role:
 			roleChanges = append(roleChanges, fmt.Sprintf("%s (%s -> %s)", key, e.Role, role))
 		}
+	}
+	if len(renamed) > 0 {
+		return fmt.Errorf("installed nodes renamed on the same host: %s\n"+
+			"  A rename is not a removal: listing the old name under inventory.decommission would uninstall the node. "+
+			"Use the old name in the plan again, or: %s",
+			strings.Join(renamed, ", "), renameHint)
 	}
 	if len(orphans) > 0 {
 		return fmt.Errorf("installed nodes missing from the plan: %s\n"+

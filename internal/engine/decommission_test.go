@@ -89,6 +89,26 @@ func TestDecommissionByHostWithAConnection(t *testing.T) {
 	}
 }
 
+// A node renamed on the same host: following the guard's hint and listing
+// the old name under decommission would uninstall the node that runs under
+// the new name. The entry is refused, and the guard explains the rename.
+func TestDecommissionOfARenamedNodeIsRefused(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	plan := planWith([]string{"s1"}, nil)
+	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.9.0.2", Hostname: "w2-new"}}
+
+	err := checkInventory(plan, inst, nil)
+	if err == nil || !strings.Contains(err.Error(), "w2") || !strings.Contains(err.Error(), "rename") {
+		t.Fatalf("guard = %v, want the rename explained", err)
+	}
+
+	plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Hostname: "w2"}}}
+	_, _, err = resolveDecommission(plan, inst)
+	if err == nil || !strings.Contains(err.Error(), "10.9.0.2") || !strings.Contains(err.Error(), "w2-new") {
+		t.Fatalf("resolve = %v, want the entry refused", err)
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})

@@ -76,3 +76,7 @@ The entries can stay in the plan: a later `apply` reports them as decommissioned
 ## Replacing a node
 
 To replace a machine under the same name, decommission the old node in one `apply`, then add the new machine in the next. To change a node's role, do the same: decommission it, then add it with the new role.
+
+## Renaming a node
+
+A rename is not a removal. When the `hostname` of an installed node changes in the plan while its host stays, `apply` stops before anything changes and names the node as renamed; a decommission entry whose host is the host of a node of the plan is refused too, because it would uninstall Norca from the node that runs under the new name. To rename a node, use two applies: take it out of `masters`/`clients` and list its old name under `inventory.decommission`, apply (Norca is uninstalled from it), then add it under the new name and apply again.
