@@ -437,3 +437,18 @@ func TestDnfFunctions(t *testing.T) {
 		})
 	}
 }
+
+// A node whose selection became empty still loses the repository files of
+// the deployer (they stay enabled, with their credentials, otherwise).
+func TestDnfDroppedRepositoriesWithAnEmptySelection(t *testing.T) {
+	steps, err := Dnf{}.Steps(&Selection{}, Context{Plan: &config.DeploymentPlan{}, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || !strings.Contains(stepNamed(t, steps, "dnf repositories the plan dropped").Apply, "norca-*.repo") {
+		t.Fatalf("steps %+v", steps)
+	}
+	if steps, err := (Dnf{}).Steps(&Selection{}, Context{Plan: &config.DeploymentPlan{}, Script: true}); err != nil || steps != nil {
+		t.Fatalf("script with an empty selection: %v, %v", steps, err)
+	}
+}

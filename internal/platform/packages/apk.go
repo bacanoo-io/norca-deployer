@@ -212,10 +212,16 @@ func apkPackageOf(p *config.HostPackage) apkPackage {
 // versions. Every apk call waits for the lock of apk at most
 // host_packages.lock_timeout (apk --wait).
 func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
-	if sel.Empty() {
+	// An empty selection still removes the repositories and keys an earlier
+	// plan gave the node; a new machine has none.
+	if sel.Empty() && c.Script {
 		return nil, nil
 	}
 	hp := c.Plan.HostPackages
+	if hp == nil {
+		// A plan without host_packages: the cleanup only.
+		hp = &config.HostPackages{}
+	}
 	lockTimeout := hp.LockTimeout
 	if lockTimeout <= 0 {
 		lockTimeout = DefaultLockTimeout

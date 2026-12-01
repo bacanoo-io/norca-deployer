@@ -151,7 +151,7 @@ func TestSteps(t *testing.T) {
 	for _, s := range steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"apt", "apt repository internal (with credentials)", "apt packages", "apt holds", "apt versions"}
+	want := []string{"apt", "apt repository internal (with credentials)", "apt repositories the plan dropped", "apt packages", "apt holds", "apt versions"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps %q, want %q", names, want)
 	}
@@ -218,8 +218,8 @@ func TestStepsBinaryKey(t *testing.T) {
 		repo.Remove[0] != "/etc/apt/keyrings/norca-internal.asc" {
 		t.Fatalf("a binary key goes to a .gpg keyring: %+v", repo)
 	}
-	if len(steps) != 2 {
-		t.Fatalf("repositories only: %d steps", len(steps))
+	if len(steps) != 3 {
+		t.Fatalf("repositories and their cleanup only: %d steps", len(steps))
 	}
 }
 
@@ -301,5 +301,47 @@ func TestNoPackageManager(t *testing.T) {
 	}
 	if (Apt{}).Arch("arm") != "armhf" || (Apt{}).Arch("amd64") != "amd64" {
 		t.Error("the Debian names of the architectures")
+	}
+}
+
+// The files of a repository the plan no longer gives the node are removed,
+// also when the node has nothing else of the apt block (an empty selection,
+// a plan without host_packages); the install script of a new machine has
+// nothing to clean up.
+func TestAptDroppedRepositories(t *testing.T) {
+	hp := testHostPackages()
+	plan := &config.DeploymentPlan{HostPackages: hp}
+
+	steps, err := Apt{}.Steps(&Selection{}, Context{Plan: &config.DeploymentPlan{}, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 {
+		t.Fatalf("an empty selection: %d steps, want the cleanup only", len(steps))
+	}
+	drop := stepNamed(t, steps, "apt repositories the plan dropped")
+	for _, want := range []string{SourcesDir + "/norca-*.sources", KeyringsDir + "/norca-*.asc", KeyringsDir + "/norca-*.gpg",
+		PreferencesDir + "/norca-*.pref", AuthDir + "/norca-*.conf", "removed"} {
+		if !strings.Contains(drop.Apply, want) {
+			t.Errorf("cleanup lacks %q:\n%s", want, drop.Apply)
+		}
+	}
+	if !drop.Lines || strings.Contains(drop.Apply, "case") {
+		t.Errorf("cleanup of an empty selection keeps something:\n%s", drop.Apply)
+	}
+
+	steps, err = Apt{}.Steps(Select(hp.Apt, testNode, false), Context{Plan: plan, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop = stepNamed(t, steps, "apt repositories the plan dropped")
+	for _, keep := range []string{"norca-internal.sources", "norca-internal.asc", "norca-internal.gpg", "norca-internal.pref", "norca-internal.conf"} {
+		if !strings.Contains(drop.Apply, keep) {
+			t.Errorf("cleanup does not keep %s:\n%s", keep, drop.Apply)
+		}
+	}
+
+	if steps, err := (Apt{}).Steps(&Selection{}, Context{Plan: plan, Arch: "amd64", Script: true}); err != nil || steps != nil {
+		t.Fatalf("script with an empty selection: %v, %v", steps, err)
 	}
 }

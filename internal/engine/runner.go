@@ -342,18 +342,19 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 
-	// 0b. Host packages: the block of the node's package manager
-	if sel := packageSelection(r.plan, t); !sel.Empty() {
-		if isWin {
-			fmt.Printf("    [WARN] [%s] host_packages skipped on a Windows node\n", node.Host)
-		} else {
-			steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret})
-			if err != nil {
-				return fmt.Errorf("host packages: %w", err)
-			}
-			if err := r.runSteps(t, "host packages", steps); err != nil {
-				return err
-			}
+	// 0b. Host packages: the block of the node's package manager; on Linux
+	// also with an empty selection, which removes the repositories an
+	// earlier plan gave the node
+	switch sel := packageSelection(r.plan, t); {
+	case isWin && !sel.Empty():
+		fmt.Printf("    [WARN] [%s] host_packages skipped on a Windows node\n", node.Host)
+	case !isWin:
+		steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret})
+		if err != nil {
+			return fmt.Errorf("host packages: %w", err)
+		}
+		if err := r.runSteps(t, "host packages", steps); err != nil {
+			return err
 		}
 	}
 	// 0c. The init system can start the services of the packages (OpenRC:

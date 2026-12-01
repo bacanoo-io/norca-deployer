@@ -312,7 +312,12 @@ func (Apt) Arch(goarch string) string { return config.DebArch(goarch) }
 // at its version); the holds; the check of the installed versions.
 func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	if sel.Empty() {
-		return nil, nil
+		// The files of repositories an earlier plan gave the node; a new
+		// machine has none.
+		if c.Script {
+			return nil, nil
+		}
+		return []step.Step{aptDroppedRepositoriesStep(nil)}, nil
 	}
 	hp := c.Plan.HostPackages
 	steps := []step.Step{{
@@ -327,6 +332,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		}
 		steps = append(steps, s)
 	}
+	steps = append(steps, aptDroppedRepositoriesStep(sel.Repositories))
 	if len(sel.Packages) == 0 {
 		return steps, nil
 	}
@@ -451,6 +457,27 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
 	s.Files = append(s.Files, step.File{Path: AuthPath(repo), Mode: 0o600, Content: []byte(RenderAuth(repo, password))})
 	return s, nil
+}
+
+// aptDroppedRepositoriesStep removes the files of the deployer's
+// repositories (source, keyrings, pin, credentials) that the plan no longer
+// gives the node, so that a dropped repository does not stay configured.
+func aptDroppedRepositoriesStep(keep []config.AptRepository) step.Step {
+	var b strings.Builder
+	b.WriteString("for f in " + SourcesDir + "/norca-*.sources " + KeyringsDir + "/norca-*.asc " + KeyringsDir + "/norca-*.gpg " +
+		PreferencesDir + "/norca-*.pref " + AuthDir + "/norca-*.conf; do\n")
+	b.WriteString("  [ -e \"$f\" ] || continue\n")
+	if len(keep) > 0 {
+		names := make([]string, 0, 5*len(keep))
+		for i := range keep {
+			r := &keep[i]
+			names = append(names, path.Base(SourcePath(r)), path.Base(KeyringPath(r, true)), path.Base(KeyringPath(r, false)),
+				path.Base(PreferencesPath(r)), path.Base(AuthPath(r)))
+		}
+		b.WriteString("  case ${f##*/} in\n  " + strings.Join(names, " | ") + ") continue ;;\n  esac\n")
+	}
+	b.WriteString("  rm -f \"$f\"\n  echo \"removed $f\"\ndone")
+	return step.Step{Name: "apt repositories the plan dropped", Lines: true, Apply: b.String()}
 }
 
 // None is the driver of a node without a package manager (an immutable

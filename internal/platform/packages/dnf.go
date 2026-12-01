@@ -255,7 +255,12 @@ func (Dnf) Arch(goarch string) string { return config.RPMArch(goarch) }
 // manager processes first, at most host_packages.lock_timeout.
 func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	if sel.Empty() {
-		return nil, nil
+		// The repositories an earlier plan gave the node; a new machine
+		// has none.
+		if c.Script {
+			return nil, nil
+		}
+		return []step.Step{droppedRepositoriesStep(nil)}, nil
 	}
 	hp := c.Plan.HostPackages
 	lockTimeout := hp.LockTimeout

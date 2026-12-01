@@ -326,3 +326,19 @@ func TestApkFunctions(t *testing.T) {
 		})
 	}
 }
+
+// A node whose selection became empty still loses the repository list and
+// the keys of the deployer.
+func TestApkDroppedRepositoriesWithAnEmptySelection(t *testing.T) {
+	steps, err := Apk{}.Steps(&Selection{}, Context{Plan: &config.DeploymentPlan{}, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repos := stepNamed(t, steps, "apk repositories"); !slices.Equal(repos.Remove, []string{ApkRepositoriesFile}) {
+		t.Fatalf("repositories step %+v", repos)
+	}
+	stepNamed(t, steps, "apk keys the plan dropped")
+	if steps, err := (Apk{}).Steps(&Selection{}, Context{Plan: &config.DeploymentPlan{}, Script: true}); err != nil || steps != nil {
+		t.Fatalf("script with an empty selection: %v, %v", steps, err)
+	}
+}
