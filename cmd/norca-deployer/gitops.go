@@ -216,7 +216,10 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 				break
 			}
 		}
-		if b.Name == "" {
+		switch {
+		case b.Name == "" && f.binding != "":
+			return nil, fmt.Errorf("binding %q is not in the plan %s", f.binding, configFile)
+		case b.Name == "":
 			return nil, errors.New("--url or a configured binding is required")
 		}
 	} else {
@@ -762,8 +765,12 @@ func newGitOpsCmd() *cobra.Command {
 					fmt.Fprintf(out, "  Policy:  mode: %s, prune: %t, verify: %t\n", b.Mode(), b.Prune(), b.Verify.Active())
 					fmt.Fprintf(out, "  Repo:    %s (%s, branch: %s)\n", gitops.SanitizeURL(repo.URL), b.EffectiveProvider(), repo.Branch)
 				}
-				if b.Webhook != nil && len(b.Webhook.Events) > 0 {
-					fmt.Fprintf(out, "  Webhook: events: %v, branches: %v\n", b.Webhook.Events, b.Webhook.FilterBranches)
+				if b.Webhook != nil {
+					events := b.Webhook.Events
+					if len(events) == 0 {
+						events = []string{"push"} // the default of the daemon
+					}
+					fmt.Fprintf(out, "  Webhook: events: %v, branches: %v, tags: %v\n", events, b.Webhook.FilterBranches, b.Webhook.FilterTags)
 				}
 				if store != nil {
 					writeBindingStatus(cmd, out, store, &b)

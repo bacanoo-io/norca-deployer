@@ -465,3 +465,24 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// gitops status shows the webhook of a binding also when it names no
+// events (it takes pushes), and gitops run --binding names an unknown
+// binding (review G6.10).
+func TestGitOps_WebhookLineAndUnknownBinding(t *testing.T) {
+	plan := filepath.Join(t.TempDir(), "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: https://git.example/o/r.git\n" +
+		"        webhook:\n          secret_key: s\n        policy:\n          mode: plan-only\n"
+	if err := os.WriteFile(plan, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := execute(t, "gitops", "status", "-c", plan, "--server", "http://127.0.0.1:1")
+	if code != exitOK || !strings.Contains(stdout, "Webhook: events: [push]") {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	code, _, stderr = execute(t, "gitops", "run", "-c", plan, "--binding", "nope")
+	if code == exitOK || !strings.Contains(stderr, `binding "nope" is not in the plan`) {
+		t.Fatalf("code %d stderr %s", code, stderr)
+	}
+}
