@@ -325,23 +325,11 @@ func (p *DeploymentPlan) SetDefaults() {
 		}
 	}
 
+	// The node keys of a decommission entry are completed from the list of
+	// installed nodes first (by the engine), so that what the entry leaves
+	// empty is the installed node's; SetNodeDefaults fills the rest then.
 	for i := range p.Inventory.Decommission {
 		d := &p.Inventory.Decommission[i]
-		if d.Platform == "" {
-			d.Platform = "linux"
-		}
-		if d.Arch == "" {
-			d.Arch = "amd64"
-		}
-		if d.Connection.Mode == "" {
-			d.Connection.Mode = "ssh"
-		}
-		if d.Connection.SSHPort == 0 {
-			d.Connection.SSHPort = 22
-		}
-		if d.Connection.HostKeyChecking == "" {
-			d.Connection.HostKeyChecking = HostKeyTOFU
-		}
 		if d.DrainDeadline <= 0 {
 			d.DrainDeadline = 600
 		}

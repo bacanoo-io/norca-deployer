@@ -1070,6 +1070,28 @@ type DecommissionNode struct {
 	Unreachable bool `yaml:"unreachable,omitempty" json:"unreachable,omitempty"`
 }
 
+// SetNodeDefaults fills the node keys the entry leaves empty with the
+// defaults of a node (linux, amd64, ssh on port 22, tofu). SetDefaults of the
+// plan leaves them empty: the engine first takes them from the installed
+// node, which a default would hide.
+func (d *DecommissionNode) SetNodeDefaults() {
+	if d.Platform == "" {
+		d.Platform = "linux"
+	}
+	if d.Arch == "" {
+		d.Arch = "amd64"
+	}
+	if d.Connection.Mode == "" {
+		d.Connection.Mode = "ssh"
+	}
+	if d.Connection.SSHPort == 0 {
+		d.Connection.SSHPort = 22
+	}
+	if d.Connection.HostKeyChecking == "" {
+		d.Connection.HostKeyChecking = HostKeyTOFU
+	}
+}
+
 type NodeConfig struct {
 	Host     string `yaml:"host" json:"host"`
 	Hostname string `yaml:"hostname" json:"hostname"`

@@ -537,7 +537,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `hostname` / `host` | | The node; for a node in the installed list one of them is enough |
 | `role` | from the installed list | `master` or `client`; required for a node not in the list |
-| `connection` and other node keys | from the installed list | Required for a node not in the list |
+| `connection` and other node keys | from the installed list | Required for a node not in the list. An entry with its own `connection` keeps the `ssh_port` and `host_key_checking` of the installed node when it does not set them; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node |
 | `drain_deadline` | `600` | Seconds a client's allocations have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir` |
 | `unreachable` | `false` | The machine is gone for good: it is taken out of the cluster without a connection to it, nothing is uninstalled, and it is forgotten. Without it a node that cannot be reached fails the `apply`. Cannot be combined with `purge_data` |

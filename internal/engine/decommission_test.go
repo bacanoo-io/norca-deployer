@@ -90,6 +90,41 @@ func TestDecommissionByHostWithAConnection(t *testing.T) {
 	}
 }
 
+// An entry with connection settings for a Windows node, as a plan file
+// writes it (loaded, with the defaults of the plan): the platform, the
+// architecture and the SSH port the entry does not set stay those of the
+// installed node; the defaults of the plan do not turn it into a Linux node
+// on port 22 (review of fix/review-2026-12-01, item A4).
+func TestDecommissionEntryKeepsThePlatformOfTheInstalledNode(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	w2 := &inst.Nodes["w2"].Node
+	w2.Platform, w2.Arch = "windows", "arm64"
+	w2.Connection.SSHPort, w2.Connection.HostKeyChecking, w2.Connection.KnownHostsFile = 2222, config.HostKeyStrict, "/etc/norca/known_hosts"
+	plan := loadPlan(t, `metadata: {name: prod, region: global}
+inventory:
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  decommission:
+    - {hostname: w2, connection: {ssh_user: Administrator, ssh_password: secret}}
+    - {hostname: w9, role: client, host: 10.9.0.9, connection: {ssh_user: root}}
+`)
+	decom, _, err := resolveDecommission(plan, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decom[0]
+	c := d.Connection
+	if d.Platform != "windows" || d.Arch != "arm64" || c.SSHPort != 2222 || c.HostKeyChecking != config.HostKeyStrict ||
+		c.KnownHostsFile != "/etc/norca/known_hosts" || c.SSHUser != "Administrator" || c.Mode != "ssh" {
+		t.Fatalf("entry of the installed Windows node: %+v", d.NodeConfig)
+	}
+	// A node that is not in the list gets the defaults of a node.
+	d = decom[1]
+	c = d.Connection
+	if d.Platform != "linux" || d.Arch != "amd64" || c.Mode != "ssh" || c.SSHPort != 22 || c.HostKeyChecking != config.HostKeyTOFU {
+		t.Fatalf("entry of a node that is not in the list: %+v", d.NodeConfig)
+	}
+}
+
 // A node renamed on the same host: following the guard's hint and listing
 // the old name under decommission would uninstall the node that runs under
 // the new name. The entry is refused, and the guard explains the rename.

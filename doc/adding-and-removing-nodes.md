@@ -51,7 +51,7 @@ inventory:
       purge_data: true            # also delete data, log and application directories
 ```
 
-An entry needs the hostname or host of a node in the installed list. It may give its own connection settings (another user or key); the rest of the node (hostname, platform, paths) still comes from the list. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
+An entry needs the hostname or host of a node in the installed list. It may give its own connection settings (another user or key); the rest of the node (hostname, platform, architecture, paths) still comes from the list, and so do the SSH port and the host key checking (with its `known_hosts_file`) when the entry does not set them. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
 
 The removal runs in the post-cluster stage, after the remaining nodes were rolled out and after the ACL bootstrap; with ACLs the management token is required. Clients go first, then servers one at a time.
 

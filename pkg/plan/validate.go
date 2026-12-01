@@ -127,7 +127,12 @@ func (p *DeploymentPlan) validateCluster() error {
 		if d.Unreachable && d.PurgeData {
 			return fmt.Errorf("%s: purge_data needs the machine, and unreachable: true says it is gone; remove one of them", what)
 		}
-		if err := check("decommission", i, &d.NodeConfig); err != nil {
+		// The node keys the entry leaves empty come from the installed
+		// node or the defaults of a node (SetNodeDefaults); the ones it
+		// sets are checked.
+		withDefaults := *d
+		withDefaults.SetNodeDefaults()
+		if err := check("decommission", i, &withDefaults.NodeConfig); err != nil {
 			return err
 		}
 	}

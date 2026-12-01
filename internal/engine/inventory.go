@@ -71,6 +71,8 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		case d.Hostname == "":
 			return nil, nil, fmt.Errorf("decommission %s: hostname is required (the cluster knows nodes by name)", name)
 		}
+		// What neither the entry nor the installed node sets.
+		d.SetNodeDefaults()
 		// The plan validation compares the entries with the inventory
 		// before the host of an entry is known; a node renamed on the same
 		// host is found here, before anything is changed.
@@ -105,11 +107,23 @@ func planNodeAt(plan *config.DeploymentPlan, addrs ...string) *config.NodeConfig
 
 // withEntry is the installed node with the connection settings of a
 // decommission entry and the fields of the node that the entry sets; the
-// fields the entry leaves empty (the hostname, the platform, the paths) are
-// those the node was installed with.
+// fields the entry leaves empty (the hostname, the platform, the
+// architecture, the paths) are those the node was installed with. Of the
+// connection, the entry's settings are used; the SSH port and the host key
+// checking (with its known_hosts file) it leaves empty belong to the machine
+// and stay the installed node's. The plan gives the entry no defaults for
+// them (DecommissionNode.SetNodeDefaults runs after this), so an empty field
+// is one the plan file left empty.
 func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	n := installed
 	n.Connection = entry.Connection
+	if n.Connection.SSHPort == 0 {
+		n.Connection.SSHPort = installed.Connection.SSHPort
+	}
+	if n.Connection.HostKeyChecking == "" && n.Connection.KnownHostsFile == "" {
+		n.Connection.HostKeyChecking = installed.Connection.HostKeyChecking
+		n.Connection.KnownHostsFile = installed.Connection.KnownHostsFile
+	}
 	if entry.Host != "" {
 		n.Host = entry.Host
 	}
