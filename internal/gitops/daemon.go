@@ -298,7 +298,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if event.RepoURL != "" && repoPath(event.RepoURL) != repoPath(repo.URL) {
 			continue
 		}
-		if MatchEvent(event, b.Webhook.Events, b.Webhook.FilterBranches, b.Webhook.FilterTags, repo.Branch) {
+		if bindingMatches(event, b) {
 			matched++
 			d.reconciler.Schedule(b.Name, event)
 		}

@@ -377,6 +377,8 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Filters.** `events` defaults to `push`; `release` counts published releases. A branch push needs
   `filter_branches`, or the `branch` of the binding (by default `main`). A tag needs `filter_tags`. `*` stops at a
   `/`. The repository of the event must have the path of the binding, and pings and deleted refs run nothing.
+  A binding pinned by `ref` follows no branch: only a push to the branch its `ref` names, or of the tag it names
+  (with `filter_tags`), runs it.
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
 - **What runs.** The pushed commit, or the tag.

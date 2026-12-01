@@ -15,6 +15,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // VerifyWebhookSignature verifies the cryptographic HMAC or secret token from the request.
@@ -232,6 +234,28 @@ func MatchEvent(event *WebhookEvent, filterEvents, filterBranches, filterTags []
 		targetBranch = "main"
 	}
 	return event.Branch == targetBranch
+}
+
+// bindingMatches tells whether an event runs a binding: MatchEvent with the
+// binding's filters. A binding pinned by `ref` follows no branch and no tag
+// stream: an event runs it only when it moves the ref itself, a push to the
+// branch the ref names or of the tag it names; a push to main must not
+// deploy main in place of the pinned revision.
+func bindingMatches(event *WebhookEvent, b *config.GitOpsBinding) bool {
+	repo := b.EffectiveRepo()
+	w := b.Webhook
+	if repo.Ref == "" {
+		return MatchEvent(event, w.Events, w.FilterBranches, w.FilterTags, repo.Branch)
+	}
+	switch {
+	case event.Tag != "":
+		if event.Tag != strings.TrimPrefix(repo.Ref, "refs/tags/") {
+			return false
+		}
+	case event.Branch != strings.TrimPrefix(repo.Ref, "refs/heads/"):
+		return false
+	}
+	return MatchEvent(event, w.Events, nil, w.FilterTags, event.Branch)
 }
 
 // matchAny matches with path patterns: * stops at a /, on every platform.
