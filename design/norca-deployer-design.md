@@ -655,11 +655,13 @@ MAIN COMMANDS:
   destroy       Remove the cluster or a given node
 ```
 
+**Not built:** of this catalog only `plan` and `apply` exist. `volumes list|prepare`, `upgrade`, `node drain|resume|add|remove`, `bundle create`, `apply --bundle`, `acl bootstrap`, `pki issue-client`, `preflight`, `tuning apply`, `tui` and `destroy` are not commands of the deployer (adding and removing nodes is done by `apply` with the inventory and `inventory.decommission`). The commands that exist are listed in the README.
+
 ---
 
 ## 13b. Debian Packages and Executable Bash Scripts
 
-Before Norca is configured, `apply` can install Debian packages from given APT repositories and run bash scripts in fixed phases. Both run only on Linux nodes; on Windows nodes they are skipped with a warning.
+Before Norca is configured, `apply` can install Debian packages from given APT repositories and run bash scripts in fixed phases. The packages are for Linux nodes only; scripts run on Windows nodes too, with Windows PowerShell (as the README says).
 
 ### 13b.1. Order of Execution per Node
 
