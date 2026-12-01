@@ -299,6 +299,144 @@ func TestLookupSum(t *testing.T) {
 	}
 }
 
+// releaseServer serves the archives of release v1.2.3 and its SHA256SUMS;
+// sumsHits counts the requests of the SHA256SUMS.
+func releaseServer(t *testing.T, archives map[string][]byte, sumsHits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.2.3/norca_1.2.3_SHA256SUMS" {
+			sumsHits.Add(1)
+			for name, data := range archives {
+				fmt.Fprintf(w, "%s  %s\n", hexSum(data), name)
+			}
+			return
+		}
+		if data, ok := archives[strings.TrimPrefix(r.URL.Path, "/v1.2.3/")]; ok {
+			w.Write(data)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// release.checksums_sha256 gives the digest of each platform's archive by
+// the name of the platform in the archive names; a platform it lacks is
+// checked with the SHA256SUMS of the release (review 2026-11-28 S3).
+func TestReleaseChecksumsPerPlatform(t *testing.T) {
+	archives := map[string][]byte{
+		"norca_1.2.3_linux_amd64.tar.gz":      []byte("amd64"),
+		"norca_1.2.3_linux_amd64_musl.tar.gz": []byte("amd64 musl"),
+		"norca_1.2.3_linux_arm64.tar.gz":      []byte("arm64"),
+	}
+	var sumsHits atomic.Int32
+	srv := releaseServer(t, archives, &sumsHits)
+	plan := &config.DeploymentPlan{Release: config.ReleaseConfig{
+		Version: "v1.2.3", Source: config.ReleaseCustomURL, DownloadBaseURL: srv.URL,
+		ChecksumsSHA256: map[string]string{
+			"linux_amd64":      strings.ToUpper(hexSum([]byte("amd64"))),
+			"linux_amd64_musl": hexSum([]byte("amd64 musl")),
+		},
+	}}
+	res := quickResolver(plan, t.TempDir())
+	for _, tc := range []struct{ arch, libc, archive string }{
+		{"amd64", LibcGlibc, "norca_1.2.3_linux_amd64.tar.gz"},
+		{"amd64", LibcMusl, "norca_1.2.3_linux_amd64_musl.tar.gz"},
+	} {
+		d, err := res.ReleaseDownload(t.Context(), "linux", tc.arch, tc.libc)
+		if err != nil || d.SHA256 != hexSum(archives[tc.archive]) {
+			t.Fatalf("%s: %+v, %v", tc.archive, d, err)
+		}
+	}
+	if n := sumsHits.Load(); n != 0 {
+		t.Fatalf("the SHA256SUMS was downloaded %d times for platforms with a digest in the plan", n)
+	}
+	d, err := res.ReleaseDownload(t.Context(), "linux", "arm64", LibcGlibc)
+	if err != nil || d.SHA256 != hexSum(archives["norca_1.2.3_linux_arm64.tar.gz"]) || sumsHits.Load() != 1 {
+		t.Fatalf("a platform without a digest in the plan: %+v, %v (%d SHA256SUMS requests)", d, err, sumsHits.Load())
+	}
+
+	// The digest of the plan is the one checked.
+	plan.Release.ChecksumsSHA256["linux_amd64"] = strings.Repeat("0", 64)
+	if _, err := quickResolver(plan, t.TempDir()).ReleaseDownload(t.Context(), "linux", "amd64", LibcGlibc); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := quickResolver(plan, t.TempDir()).ReleaseDownload(t.Context(), "linux", "amd64", LibcGlibc); d.SHA256 != strings.Repeat("0", 64) {
+		t.Fatalf("digest %s, want the one of the plan", d.SHA256)
+	}
+}
+
+// release.checksum_sha256 is the digest of one archive: a plan that needs a
+// second platform gets an error that names the map, not a check of the
+// second archive against the first one's digest (review 2026-11-28 S3).
+func TestReleaseChecksumScalarIsForOnePlatform(t *testing.T) {
+	archives := map[string][]byte{
+		"norca_1.2.3_linux_amd64.tar.gz":      []byte("amd64"),
+		"norca_1.2.3_linux_amd64_musl.tar.gz": []byte("amd64 musl"),
+	}
+	var sumsHits atomic.Int32
+	srv := releaseServer(t, archives, &sumsHits)
+	plan := &config.DeploymentPlan{Release: config.ReleaseConfig{
+		Version: "v1.2.3", Source: config.ReleaseCustomURL, DownloadBaseURL: srv.URL,
+		ChecksumSHA256: hexSum([]byte("amd64")),
+	}}
+	res := quickResolver(plan, t.TempDir())
+	for range 2 {
+		if d, err := res.ReleaseDownload(t.Context(), "linux", "amd64", LibcGlibc); err != nil || d.SHA256 != hexSum([]byte("amd64")) {
+			t.Fatalf("the one platform: %+v, %v", d, err)
+		}
+	}
+	d, err := res.ReleaseDownload(t.Context(), "linux", "amd64", LibcMusl)
+	if err == nil {
+		t.Fatalf("a second platform got %s", d.SHA256)
+	}
+	for _, want := range []string{"release.checksum_sha256", "release.checksums_sha256", "linux_amd64", "linux_amd64_musl"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not name %s: %v", want, err)
+		}
+	}
+}
+
+// The same for the CNI plugins, whose archives differ by architecture.
+func TestCNIChecksums(t *testing.T) {
+	archives := map[string][]byte{"amd64": []byte("cni amd64"), "arm64": []byte("cni arm64")}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for arch, data := range archives {
+			name := "cni-plugins-linux-" + arch + "-v1.9.1.tgz"
+			switch r.URL.Path {
+			case "/v1.9.1/" + name:
+				w.Write(data)
+				return
+			case "/v1.9.1/" + name + ".sha256":
+				fmt.Fprintf(w, "%s  %s\n", hexSum(data), name)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	plan := cniPlan(srv.URL)
+	plan.CNI.ChecksumsSHA256 = map[string]string{"linux_arm64": hexSum(archives["arm64"])}
+	res := quickResolver(plan, t.TempDir())
+	for _, arch := range []string{"amd64", "arm64"} {
+		if d, err := res.CNIDownload(t.Context(), arch); err != nil || d.SHA256 != hexSum(archives[arch]) {
+			t.Fatalf("%s: %+v, %v", arch, d, err)
+		}
+	}
+
+	plan = cniPlan(srv.URL)
+	plan.CNI.ChecksumSHA256 = hexSum(archives["amd64"])
+	res = quickResolver(plan, t.TempDir())
+	if _, err := res.CNIDownload(t.Context(), "amd64"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.CNIDownload(t.Context(), "arm64"); err == nil || !strings.Contains(err.Error(), "cni.checksums_sha256") {
+		t.Fatalf("a second architecture with cni.checksum_sha256: %v", err)
+	}
+}
+
 func TestChecksumMismatchRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".sha256") {

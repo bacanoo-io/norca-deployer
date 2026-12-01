@@ -305,6 +305,13 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 	}
 
 	if machine != nil && machine.JoinDownload != nil {
+		// A URL of the plan is one file, the build for machine.arch: it is
+		// not written into the script of another architecture.
+		if !machine.JoinDownload.Official() && arch != machine.MachineArch() {
+			return "", fmt.Errorf("node_scaling.machine.join_download.url is one norca-join binary, for linux/%s (node_scaling.machine.arch): "+
+				"a script for linux/%s needs the binary of that architecture: use a plan with node_scaling.machine.arch %s and its URL, "+
+				"or join_download source official", machine.MachineArch(), arch, arch)
+		}
 		d, err := res.JoinDownload(ctx, machine.JoinDownload, arch)
 		if err != nil {
 			return "", err
@@ -335,8 +342,12 @@ func machineBinaryStep(ctx context.Context, plan *config.DeploymentPlan, res *ar
 		if boot {
 			return step.Step{}, fmt.Errorf("install: boot needs a release the machine can download, not release.source local-path")
 		}
+		sum, err := res.ReleaseDigest("linux", arch, libc)
+		if err != nil {
+			return step.Step{}, fmt.Errorf("norca release: %w", err)
+		}
 		var verify string
-		if sum := strings.ToLower(plan.Release.ChecksumSHA256); sum != "" {
+		if sum != "" {
 			verify = "verify \"$NORCA_BINARY\" " + q(sum) + "\n"
 		}
 		return step.Step{
@@ -383,8 +394,12 @@ func machineCNIStep(ctx context.Context, plan *config.DeploymentPlan, res *artif
 		if boot {
 			return step.Step{}, fmt.Errorf("install: boot needs CNI plugins the machine can download, not cni.source local-path")
 		}
+		sum, err := res.CNIDigest(arch)
+		if err != nil {
+			return step.Step{}, fmt.Errorf("CNI plugins: %w", err)
+		}
 		var verify string
-		if sum := strings.ToLower(c.ChecksumSHA256); sum != "" {
+		if sum != "" {
 			verify = "verify \"$NORCA_CNI_ARCHIVE\" " + q(sum) + "\n"
 		}
 		return step.Step{

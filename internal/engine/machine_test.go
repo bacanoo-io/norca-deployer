@@ -31,6 +31,10 @@ const (
 	sumRelease = "1111111111111111111111111111111111111111111111111111111111111111"
 	sumCNI     = "2222222222222222222222222222222222222222222222222222222222222222"
 	sumJoin    = "3333333333333333333333333333333333333333333333333333333333333333"
+	// The digests of the other release archives of officialRelease.
+	sumReleaseMusl      = "4444444444444444444444444444444444444444444444444444444444444444"
+	sumReleaseARM64     = "5555555555555555555555555555555555555555555555555555555555555555"
+	sumReleaseARM64Musl = "6666666666666666666666666666666666666666666666666666666666666666"
 )
 
 // machinePlan is a plan for scaled machines; release is its release block.
@@ -73,7 +77,18 @@ inventory:
 `
 }
 
-const officialRelease = `release: {version: v0.3.0, download_base_url: https://mirror.example/norca, checksum_sha256: ` + sumRelease + `}`
+// officialRelease pins the digest of each release archive a test script
+// names: the glibc and the musl build of amd64, arm64 and 386.
+const officialRelease = `release:
+  version: v0.3.0
+  download_base_url: https://mirror.example/norca
+  checksums_sha256:
+    linux_amd64: ` + sumRelease + `
+    linux_amd64_musl: ` + sumReleaseMusl + `
+    linux_arm64: ` + sumReleaseARM64 + `
+    linux_arm64_musl: ` + sumReleaseARM64Musl + `
+    linux_386: ` + sumRelease + `
+    linux_386_musl: ` + sumRelease
 
 const joinMachine = `  machine:
     join_binary: /opt/norca/bin/norca-join
@@ -153,8 +168,9 @@ func TestInstallScriptOfficialRelease(t *testing.T) {
 	if again := generate(t, plan, MachineScriptOptions{}); again != script {
 		t.Fatal("the script is not deterministic")
 	}
-	// Another architecture.
-	arm := generate(t, plan, MachineScriptOptions{Arch: "arm64"})
+	// Another architecture (join_download.url is the amd64 binary: a plan
+	// without it).
+	arm := generate(t, loadPlan(t, machinePlan(officialRelease, "")), MachineScriptOptions{Arch: "arm64"})
 	if !strings.Contains(arm, "norca_0.3.0_linux_arm64.tar.gz") || !strings.Contains(arm, "cni-plugins-linux-arm64-v1.9.1.tgz") {
 		t.Fatal("the arm64 script downloads other files")
 	}
@@ -279,6 +295,69 @@ func TestInstallScriptLocalPathAndHostPackage(t *testing.T) {
 	cni := loadPlan(t, strings.Replace(machinePlan(officialRelease, ""), "  version: v1.9.1\n", "  version: v1.9.1\n  source: local-path\n  local_archive_path: ./cni.tgz\n", 1))
 	if script := generate(t, cni, MachineScriptOptions{}); !strings.Contains(script, "NORCA_CNI_ARCHIVE") || strings.Contains(script, "cni.tgz\"") {
 		t.Error("cni local-path: the script does not take the archive from NORCA_CNI_ARCHIVE")
+	}
+}
+
+// Each family of the script checks its own release archive against its own
+// digest: glibc and musl differ, and so do the architectures (review
+// 2026-11-28 S3: one release.checksum_sha256 was written after every fetch
+// of every family and architecture, so the Alpine machines and every
+// machine of another architecture stopped at verify).
+func TestInstallScriptDigestOfEachArchive(t *testing.T) {
+	// The apt and the apk family, without join_download.url (one binary).
+	plan := loadPlan(t, strings.Replace(machinePlan(officialRelease, ""), "node_scaling:", apkBlock+"node_scaling:", 1))
+	for _, tc := range []struct {
+		arch           string
+		glibc, musl    string
+		glibcSum, mSum string
+	}{
+		{"amd64", "norca_0.3.0_linux_amd64.tar.gz", "norca_0.3.0_linux_amd64_musl.tar.gz", sumRelease, sumReleaseMusl},
+		{"arm64", "norca_0.3.0_linux_arm64.tar.gz", "norca_0.3.0_linux_arm64_musl.tar.gz", sumReleaseARM64, sumReleaseARM64Musl},
+	} {
+		script := generate(t, plan, MachineScriptOptions{Arch: tc.arch})
+		for archive, sum := range map[string]string{tc.glibc: tc.glibcSum, tc.musl: tc.mSum} {
+			want := "fetch 'https://mirror.example/norca/v0.3.0/" + archive + "' \"$work/norca.tar.gz\"\n" +
+				"verify \"$work/norca.tar.gz\" '" + sum + "'"
+			if !strings.Contains(script, want) {
+				t.Errorf("%s: the script has no %q", tc.arch, want)
+			}
+		}
+	}
+
+	// One digest for two archives is refused, naming the map.
+	scalar := strings.Replace(alpineMachinePlan(), officialRelease,
+		"release: {version: v0.3.0, download_base_url: https://mirror.example/norca, checksum_sha256: "+sumRelease+"}", 1)
+	sp := loadPlan(t, scalar)
+	_, err := GenerateInstallScript(context.Background(), sp, artifacts.NewResolver(sp, t.TempDir()), MachineScriptOptions{})
+	if err == nil || !strings.Contains(err.Error(), "release.checksums_sha256") || !strings.Contains(err.Error(), "linux_amd64_musl") {
+		t.Fatalf("one digest for the glibc and the musl archive: %v", err)
+	}
+
+	// local-path: the image build names the file, the script checks it
+	// against the digest of the family's platform.
+	local := strings.Replace(alpineMachinePlan(), officialRelease, `release:
+  version: v0.3.0
+  source: local-path
+  local_binary_path: ./norca{musl}
+  checksums_sha256: {linux_amd64: `+sumRelease+`, linux_amd64_musl: `+sumReleaseMusl+`}`, 1)
+	script := generate(t, loadPlan(t, local), MachineScriptOptions{})
+	for _, sum := range []string{sumRelease, sumReleaseMusl} {
+		if !strings.Contains(script, "verify \"$NORCA_BINARY\" '"+sum+"'") {
+			t.Errorf("local-path: the script does not check NORCA_BINARY against %s", sum)
+		}
+	}
+}
+
+// join_download.url is one file, for node_scaling.machine.arch: a script for
+// another architecture would install it there (review 2026-11-28 S3).
+func TestInstallScriptJoinURLOfAnotherArch(t *testing.T) {
+	plan := loadPlan(t, machinePlan(officialRelease, joinMachine))
+	if script := generate(t, plan, MachineScriptOptions{Arch: "amd64"}); !strings.Contains(script, "norca-join_linux_amd64") {
+		t.Fatal("the script of machine.arch has no norca-join")
+	}
+	_, err := GenerateInstallScript(context.Background(), plan, artifacts.NewResolver(plan, t.TempDir()), MachineScriptOptions{Arch: "arm64"})
+	if err == nil || !strings.Contains(err.Error(), "join_download") || !strings.Contains(err.Error(), "arm64") {
+		t.Fatalf("an arm64 script with the amd64 norca-join: %v", err)
 	}
 }
 

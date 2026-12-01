@@ -54,6 +54,9 @@ type Resolver struct {
 	// files serializes the work on one cache file that several platforms
 	// share, such as the checksum file of a release (fileLock).
 	files map[string]*sync.Mutex
+	// digestPlatform is, per setting ("release", "cni"), the platform its
+	// one digest (checksum_sha256) was first used for (planDigest).
+	digestPlatform map[string]string
 }
 
 // SetLog sends the reports of the downloads to w instead of stdout: a
@@ -75,6 +78,8 @@ func NewResolver(plan *config.DeploymentPlan, cacheDir string) *Resolver {
 		retryDelay: 2 * time.Second,
 		results:    map[string]*result{},
 		files:      map[string]*sync.Mutex{},
+
+		digestPlatform: map[string]string{},
 	}
 }
 
@@ -114,6 +119,58 @@ func libcSuffix(libc string) string {
 	return ""
 }
 
+// Platform is the name of a platform in the names of the release archives
+// and in the keys of checksums_sha256: <os>_<arch>, with _musl for the musl
+// build (linux_amd64, linux_arm64_musl, windows_amd64).
+func Platform(goos, arch, libc string) string {
+	return goos + "_" + arch + libcSuffix(libc)
+}
+
+// ReleaseDigest is the digest the plan gives for the release archive (or
+// the local file of local-path) of a platform; "" when it gives none, and
+// the SHA256SUMS of the release is used.
+func (r *Resolver) ReleaseDigest(goos, arch, libc string) (string, error) {
+	rel := r.plan.Release
+	return r.planDigest("release", rel.ChecksumSHA256, rel.ChecksumsSHA256, Platform(goos, arch, libc))
+}
+
+// CNIDigest is the digest the plan gives for the CNI plugin archive of a
+// Linux architecture, as ReleaseDigest.
+func (r *Resolver) CNIDigest(arch string) (string, error) {
+	c := r.plan.CNI
+	return r.planDigest("cni", c.ChecksumSHA256, c.ChecksumsSHA256, Platform("linux", arch, LibcGlibc))
+}
+
+// planDigest is the digest of the setting (release, cni) for a platform: its
+// entry of checksums_sha256, or checksum_sha256, the digest of one archive,
+// as long as the plan needs the archive of one platform only. A second
+// platform is an error that names the map: checking its archive against the
+// digest of another one can only fail, and an install script that does so
+// fails on every machine.
+func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string, platform string) (string, error) {
+	if len(perPlatform) > 0 {
+		// A platform without an entry is checked as without any digest:
+		// with the checksum file of the release.
+		return strings.ToLower(perPlatform[platform]), nil
+	}
+	if one == "" {
+		return "", nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	first, ok := r.digestPlatform[setting]
+	if !ok {
+		r.digestPlatform[setting] = platform
+		first = platform
+	}
+	if first != platform {
+		return "", fmt.Errorf("%[1]s.checksum_sha256 is the digest of one archive, but this plan needs the archives of %[2]s and %[3]s: "+
+			"give %[1]s.checksums_sha256 with the digest of each (keys %[2]s, %[3]s), or no digest (the checksum file of the release is used)",
+			setting, first, platform)
+	}
+	return strings.ToLower(one), nil
+}
+
 // NorcaBinary returns the norca binary for a platform; libc is the C
 // library of a Linux node (LibcGlibc or LibcMusl).
 func (r *Resolver) NorcaBinary(ctx context.Context, goos, arch, libc string) (*File, error) {
@@ -143,12 +200,16 @@ func (r *Resolver) releaseBinary(ctx context.Context, name, goos, arch, libc str
 	if goos == "windows" {
 		binName = name + ".exe"
 	}
-	target := goos + "_" + arch + libcSuffix(libc)
+	target := Platform(goos, arch, libc)
 	switch rel.Source {
 	case config.ReleaseLocalPath:
+		sum, err := r.ReleaseDigest(goos, arch, libc)
+		if err != nil {
+			return nil, err
+		}
 		src := r.plan.ResolveLocalPath(expandRelease(rel.LocalBinaryPath, goos, arch, libc))
 		if isArchive(src) {
-			if err := verifyOptional(src, rel.ChecksumSHA256); err != nil {
+			if err := verifyOptional(src, sum); err != nil {
 				return nil, err
 			}
 			dest := filepath.Join(r.cacheDir, "norca", "local", target, binName)
@@ -157,7 +218,7 @@ func (r *Resolver) releaseBinary(ctx context.Context, name, goos, arch, libc str
 			}
 			return fileWithDigest(dest)
 		}
-		if err := verifyOptional(src, rel.ChecksumSHA256); err != nil {
+		if err := verifyOptional(src, sum); err != nil {
 			return nil, err
 		}
 		return fileWithDigest(src)
@@ -303,9 +364,12 @@ func (r *Resolver) releaseArchive(ctx context.Context, goos, arch, libc string, 
 	base := strings.TrimRight(rel.DownloadBaseURL, "/") + "/" + rel.Version + "/"
 	dir := filepath.Join(r.cacheDir, "norca", version)
 
-	rf := &remoteFile{url: base + archiveName, name: archiveName, sha256: strings.ToLower(rel.ChecksumSHA256), dir: dir}
+	sum, err := r.ReleaseDigest(goos, arch, libc)
+	if err != nil {
+		return nil, err
+	}
+	rf := &remoteFile{url: base + archiveName, name: archiveName, sha256: sum, dir: dir}
 	if rf.sha256 == "" {
-		var err error
 		if rf.sha256, rf.cachedSums, err = r.sums(ctx, base+sumsName, filepath.Join(dir, sumsName), archiveName, fresh); err != nil {
 			return nil, err
 		}
@@ -319,8 +383,12 @@ func (r *Resolver) CNIArchive(ctx context.Context, arch string) (*File, error) {
 		c := r.plan.CNI
 		switch c.Source {
 		case config.ReleaseLocalPath:
+			sum, err := r.CNIDigest(arch)
+			if err != nil {
+				return nil, err
+			}
 			src := r.plan.ResolveLocalPath(expand(c.LocalArchivePath, "linux", arch))
-			if err := verifyOptional(src, c.ChecksumSHA256); err != nil {
+			if err := verifyOptional(src, sum); err != nil {
 				return nil, err
 			}
 			return fileWithDigest(src)
@@ -350,9 +418,12 @@ func (r *Resolver) cniArchive(ctx context.Context, arch string, fresh bool) (*re
 	name := fmt.Sprintf("cni-plugins-linux-%s-%s.tgz", arch, c.Version)
 	url := strings.TrimRight(c.DownloadBaseURL, "/") + "/" + c.Version + "/" + name
 	dir := filepath.Join(r.cacheDir, "cni", c.Version)
-	rf := &remoteFile{url: url, name: name, sha256: strings.ToLower(c.ChecksumSHA256), dir: dir}
+	sum, err := r.CNIDigest(arch)
+	if err != nil {
+		return nil, err
+	}
+	rf := &remoteFile{url: url, name: name, sha256: sum, dir: dir}
 	if rf.sha256 == "" {
-		var err error
 		if rf.sha256, rf.cachedSums, err = r.sums(ctx, url+".sha256", filepath.Join(dir, name+".sha256"), name, fresh); err != nil {
 			return nil, err
 		}

@@ -277,10 +277,16 @@ type MetadataConfig struct {
 }
 
 type ReleaseConfig struct {
-	Version         string `yaml:"version" json:"version"`
-	Source          string `yaml:"source,omitempty" json:"source,omitempty"` // official, custom-url, local-path, host-package
-	ChecksumSHA256  string `yaml:"checksum_sha256,omitempty" json:"checksum_sha256,omitempty"`
-	DownloadBaseURL string `yaml:"download_base_url,omitempty" json:"download_base_url,omitempty"`
+	Version string `yaml:"version" json:"version"`
+	Source  string `yaml:"source,omitempty" json:"source,omitempty"` // official, custom-url, local-path, host-package
+	// ChecksumSHA256 is the digest of one archive: valid only while the
+	// plan needs the archive of one platform. ChecksumsSHA256 gives one
+	// per platform (linux_amd64, linux_arm64_musl, windows_amd64: the names
+	// of the release archives); a platform it lacks is checked with the
+	// SHA256SUMS of the release. Not both.
+	ChecksumSHA256  string            `yaml:"checksum_sha256,omitempty" json:"checksum_sha256,omitempty"`
+	ChecksumsSHA256 map[string]string `yaml:"checksums_sha256,omitempty" json:"checksums_sha256,omitempty"`
+	DownloadBaseURL string            `yaml:"download_base_url,omitempty" json:"download_base_url,omitempty"`
 	// LocalBinaryPath is the norca binary or a release archive (.tar.gz,
 	// .zip) on the deployer machine; {os} and {arch} are replaced.
 	LocalBinaryPath string `yaml:"local_binary_path,omitempty" json:"local_binary_path,omitempty"`
@@ -304,7 +310,10 @@ type CNIConfig struct {
 	Source           string `yaml:"source,omitempty" json:"source,omitempty"`   // official, custom-url, local-path
 	DownloadBaseURL  string `yaml:"download_base_url,omitempty" json:"download_base_url,omitempty"`
 	LocalArchivePath string `yaml:"local_archive_path,omitempty" json:"local_archive_path,omitempty"` // {arch} is replaced
-	ChecksumSHA256   string `yaml:"checksum_sha256,omitempty" json:"checksum_sha256,omitempty"`
+	// ChecksumSHA256 and ChecksumsSHA256 as in ReleaseConfig; the keys of
+	// the map are linux_<arch>.
+	ChecksumSHA256  string            `yaml:"checksum_sha256,omitempty" json:"checksum_sha256,omitempty"`
+	ChecksumsSHA256 map[string]string `yaml:"checksums_sha256,omitempty" json:"checksums_sha256,omitempty"`
 }
 
 // ConsulConfig wires the agents to a Consul agent on every node, such as

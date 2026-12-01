@@ -193,6 +193,7 @@ func equivArtifacts(t *testing.T, plan *config.DeploymentPlan) {
 			t.Fatal(err)
 		}
 		plan.Release.Source, plan.Release.LocalBinaryPath, plan.Release.ChecksumSHA256 = config.ReleaseLocalPath, bin, ""
+		plan.Release.ChecksumsSHA256 = nil
 	}
 	if c := plan.CNI; c != nil && c.Install != nil && *c.Install && c.Source != config.ReleaseLocalPath {
 		var buf bytes.Buffer
@@ -206,7 +207,7 @@ func equivArtifacts(t *testing.T, plan *config.DeploymentPlan) {
 		if err := os.WriteFile(tgz, buf.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		c.Source, c.LocalArchivePath, c.ChecksumSHA256 = config.ReleaseLocalPath, tgz, ""
+		c.Source, c.LocalArchivePath, c.ChecksumSHA256, c.ChecksumsSHA256 = config.ReleaseLocalPath, tgz, "", nil
 	}
 }
 

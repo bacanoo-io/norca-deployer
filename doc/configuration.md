@@ -88,7 +88,8 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `source` | `official` | `official`: GitHub release archive verified with `SHA256SUMS` (Alpine nodes get the `_musl` archive). `custom-url`: same layout under `download_base_url`. `local-path`: binary or archive from the operator machine. `host-package`: the binary comes from a package installed by `host_packages` (apt, dnf or apk) |
 | `download_base_url` | GitHub releases of Norca (`official`) | Base URL for `official` / `custom-url`; required for `custom-url` |
 | `local_binary_path` | | File for `local-path`: a binary or a `.tar.gz` / `.zip` archive; `{os}` and `{arch}` are replaced, and `{musl}` is `_musl` for an Alpine node and empty for the others (`norca_{os}_{arch}{musl}`) |
-| `checksum_sha256` | | Optional digest the artifact must match. It names one file: with nodes of several architectures, or Alpine nodes next to others, leave it empty (the `SHA256SUMS` of the release has each archive) |
+| `checksum_sha256` | | Optional digest the artifact must match. It is the digest of one file, so it is valid only while the plan needs the archive of one platform: a second one (nodes of another architecture, Alpine nodes next to others, an install script with a glibc and an Alpine family) is an error that names `checksums_sha256`. Not together with `checksums_sha256` |
+| `checksums_sha256` | | Optional digest per platform, keyed by the platform part of the archive names: `linux_amd64`, `linux_arm64`, `linux_amd64_musl` (the Alpine build), `windows_amd64`, ... A platform without an entry is checked as without any digest: with the `SHA256SUMS` of the release (with `local-path`, not at all) |
 | `package` | `norca` | Package name for `host-package`; it must be installed on every node |
 
 ## cni
@@ -100,7 +101,8 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `source` | `official` | `official`, `custom-url` or `local-path` |
 | `download_base_url` | GitHub releases of containernetworking/plugins (`official`) | For `official` / `custom-url`; required for `custom-url` |
 | `local_archive_path` | | Archive for `local-path`; `{arch}` is replaced |
-| `checksum_sha256` | | Optional digest |
+| `checksum_sha256` | | Optional digest of the archive; valid only while the plan needs the archive of one architecture, as `release.checksum_sha256` |
+| `checksums_sha256` | | Optional digest per architecture: `linux_amd64`, `linux_arm64`, ... (no `_musl`: the plugins serve every C library). A missing one is checked with the `.sha256` file next to the archive. Not together with `checksum_sha256` |
 
 ## upgrade
 
@@ -466,7 +468,8 @@ node_scaling:
 ```
 
 With `official`, `url` and `checksum_sha256` are refused (the release gives both), and so is an
-`arch` the release has no build for (`arm`, `386`: use `url` with a build of your own).
+`arch` the release has no build for (`arm`, `386`: use `url` with a build of your own). A `url` is the build for
+`node_scaling.machine.arch`: `install-script --arch` for another architecture refuses it.
 
 The template is the configuration of a client of the plan without what belongs to one node: the
 name, datacenter, pool, class and meta come from the node group, and the agent takes its own

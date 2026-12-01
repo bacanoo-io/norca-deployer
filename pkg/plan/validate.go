@@ -158,8 +158,8 @@ func (p *DeploymentPlan) validateCluster() error {
 	default:
 		return fmt.Errorf("release.source %q must be official, custom-url, local-path or host-package", r.Source)
 	}
-	if r.ChecksumSHA256 != "" && !sha256Re.MatchString(strings.ToLower(r.ChecksumSHA256)) {
-		return fmt.Errorf("release.checksum_sha256 must be 64 hex characters")
+	if err := validateChecksums("release", r.ChecksumSHA256, r.ChecksumsSHA256, releasePlatformRe, "linux_amd64, linux_arm64_musl, windows_amd64"); err != nil {
+		return err
 	}
 
 	// CNI
@@ -179,8 +179,8 @@ func (p *DeploymentPlan) validateCluster() error {
 		default:
 			return fmt.Errorf("cni.source %q must be official, custom-url or local-path", c.Source)
 		}
-		if c.ChecksumSHA256 != "" && !sha256Re.MatchString(strings.ToLower(c.ChecksumSHA256)) {
-			return fmt.Errorf("cni.checksum_sha256 must be 64 hex characters")
+		if err := validateChecksums("cni", c.ChecksumSHA256, c.ChecksumsSHA256, cniPlatformRe, "linux_amd64, linux_arm64"); err != nil {
+			return err
 		}
 	}
 
