@@ -9,6 +9,8 @@
 package packages
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path"
@@ -29,6 +31,9 @@ const (
 	AuthDir        = "/etc/apt/auth.conf.d"
 	// DebDir holds the .deb files copied by the deployer.
 	DebDir = "/var/lib/norca-deployer/debs"
+	// AptIndexDir holds, per repository, the digest of its files whose
+	// indexes apt-get update read last (without update_cache).
+	AptIndexDir = "/var/lib/norca-deployer/apt-index"
 
 	// DefaultLockTimeout is the dpkg lock wait in seconds without host_packages.lock_timeout.
 	DefaultLockTimeout = 300
@@ -345,10 +350,16 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {
 			// Without update_cache nothing else reads the index of a new
-			// or changed repository: read it when its files changed.
-			s.Check = "true"
-			s.Apply = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\nlog %s", lockTimeout,
-				q("repository "+sel.Repositories[i].Name+": indexes read"))
+			// or changed repository: read it when its files changed, and
+			// again until an update has read these files (a stamp of their
+			// digest, written after the update), so that a failed update
+			// is not forgotten once the files are in place.
+			stamp := q(path.Join(AptIndexDir, sel.Repositories[i].Name))
+			digest := q(filesDigest(s.Files))
+			s.Dirs = append(s.Dirs, step.Dir{Path: AptIndexDir, Mode: 0o700})
+			s.Check = fmt.Sprintf(`[ "$(cat %s 2>/dev/null)" = %s ]`, stamp, digest)
+			s.Apply = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\nprintf '%%s\\n' %s >%s\nlog %s", lockTimeout,
+				digest, stamp, q("repository "+sel.Repositories[i].Name+": indexes read"))
 		}
 		steps = append(steps, s)
 	}
@@ -485,6 +496,16 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
 	s.Files = append(s.Files, step.File{Path: AuthPath(repo), Mode: 0o600, Content: []byte(RenderAuth(repo, password))})
 	return s, nil
+}
+
+// filesDigest is the SHA-256 of the paths and contents of files, hex.
+func filesDigest(files []step.File) string {
+	h := sha256.New()
+	for _, f := range files {
+		fmt.Fprintf(h, "%s\x00%d\x00", f.Path, len(f.Content))
+		h.Write(f.Content)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // aptDroppedRepositoriesStep removes the files of the deployer's

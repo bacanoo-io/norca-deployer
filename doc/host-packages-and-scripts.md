@@ -112,7 +112,7 @@ host_packages:
 - Installation uses `apt-get install -y --no-install-recommends --allow-change-held-packages` with `--force-confdef --force-confold`, so local configuration files are kept. Afterwards the installed versions are checked against the requested ones.
 - **A package with a `version` (or a local `.deb`) ends at that version**, also when the node has a newer one (an upgrade by hand or by unattended-upgrades, a lower version in the plan): the install then adds `--allow-downgrades`. As with apk, the plan's version wins.
 - `hold: true` holds the package; when the plan no longer asks for the hold, the deployer releases it. A held package without a `version` is installed once and then stays at its version (as with apk); give it a `version` to move it with the plan.
-- `update_cache` (default `true`) runs `apt-get update` first; with `update_cache: false` it runs only when the files of a repository changed, so a new repository is indexed. `lock_timeout` (default 300 s) waits for the dpkg lock.
+- `update_cache` (default `true`) runs `apt-get update` first; with `update_cache: false` it runs only when the files of a repository changed, so a new repository is indexed, and again on the next apply until an update has read them (a digest in `/var/lib/norca-deployer/apt-index/`), so a failed update is retried. `lock_timeout` (default 300 s) waits for the dpkg lock.
 - The names and versions follow the rules of Debian.
 
 ### Local `.deb` files (no repository)

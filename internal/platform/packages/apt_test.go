@@ -5,7 +5,9 @@ package packages
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -359,7 +361,7 @@ func TestAptRepositoryIndexedWhenItChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := stepNamed(t, steps, "apt repository internal")
-	if repo.Check != "true" || !strings.Contains(repo.Apply, "apt-get update -q -o DPkg::Lock::Timeout=300") {
+	if !strings.Contains(repo.Check, AptIndexDir+"/internal") || !strings.Contains(repo.Apply, "apt-get update -q -o DPkg::Lock::Timeout=300") {
 		t.Fatalf("repository step without update_cache: check %q apply %q", repo.Check, repo.Apply)
 	}
 
@@ -370,6 +372,73 @@ func TestAptRepositoryIndexedWhenItChanged(t *testing.T) {
 	}
 	if repo := stepNamed(t, steps, "apt repository internal"); repo.Apply != "" || repo.Check != "" {
 		t.Fatalf("repository step with update_cache: check %q apply %q", repo.Check, repo.Apply)
+	}
+}
+
+// Without update_cache a failed apt-get update after a change of a
+// repository is tried again on the next apply, although its files are
+// written already: the check is a stamp of the files, written after a
+// successful update (review of fix/review-2026-12-01, B7).
+func TestAptRepositoryIndexRetriedAfterAFailedUpdate(t *testing.T) {
+	hp := testHostPackages()
+	off := false
+	hp.UpdateCache = &off
+	plan := &config.DeploymentPlan{HostPackages: hp}
+	repoStep := func() *step.Step {
+		steps, err := Apt{}.Steps(Select(hp.Apt, testNode, false), Context{Plan: plan, Arch: "amd64"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stepNamed(t, steps, "apt repository internal")
+	}
+	first := repoStep()
+	hp.Apt.Repositories[0].URI = "https://mirror.example.com/debian"
+	if moved := repoStep(); moved.Check == first.Check {
+		t.Fatalf("the check does not follow the files of the repository: %q", moved.Check)
+	}
+	hp.Apt.Repositories[0].URI = "https://apt.example.com/debian"
+
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
+		t.Skip("the stamp is under /var/lib/norca-deployer: a Linux test container as root")
+	}
+	s := repoStep()
+	t.Cleanup(func() { _ = os.RemoveAll(AptIndexDir) })
+	// apt-get is a script of a directory first in PATH (a function name
+	// can't have a "-" in dash).
+	bin := t.TempDir()
+	run := func(failUpdate bool, body string) error {
+		t.Helper()
+		status := "0"
+		if failUpdate {
+			status = "100"
+		}
+		if err := os.WriteFile(filepath.Join(bin, "apt-get"), []byte("#!/bin/sh\nexit "+status+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range s.Dirs {
+			if err := os.MkdirAll(d.Path, d.Mode.Perm()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := exec.Command("sh", "-c", "set -eu\nlog() { :; }\n"+body)
+		c.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Logf("%s: %v %s", body, err, out)
+		}
+		return err
+	}
+	if err := run(true, s.Apply); err == nil {
+		t.Fatal("the apply passed with a failing apt-get update")
+	}
+	if err := run(false, s.Check); err == nil {
+		t.Fatal("after a failed update the check says the indexes are read: the next apply would not read them")
+	}
+	if err := run(false, s.Apply); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(false, s.Check); err != nil {
+		t.Fatalf("after a successful update the check fails: %v", err)
 	}
 }
 
