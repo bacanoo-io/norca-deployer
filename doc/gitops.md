@@ -389,7 +389,9 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   (with `filter_tags`), runs it.
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
-- **What runs.** The pushed commit, or the tag.
+- **What runs.** An event is a trigger only: the run takes the head its branch, or its tag, has on the Git host
+  when the run starts (as the poll reads it), never the commit named in the payload. A replayed or redelivered
+  old push runs the current head, which is usually already in sync.
 - **Proxies.** With `--workbook-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
   that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
   ([Placement and proxies](workbook.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can

@@ -238,6 +238,10 @@ func TestVerify_DaemonRefusesAnUnsignedPush(t *testing.T) {
 	rec.RegisterBinding(config.GitOpsBinding{Name: "b", Namespace: "production",
 		Forgejo: &config.RepoConfig{URL: url, Branch: branchOf(t, r.dir)},
 		Verify:  &config.VerifyConfig{PublicKeys: []string{key}}})
+	// A push runs the head of its branch: first the unsigned commit, then
+	// the signed one.
+	head := r.unsigned
+	rec.head = func(context.Context, *FetchOptions) (string, error) { return head, nil }
 
 	err := rec.ReconcileBinding(context.Background(), "b", "webhook", &WebhookEvent{Branch: branchOf(t, r.dir), CommitSHA: r.unsigned})
 	if err == nil || f.count("") != 0 {
@@ -251,6 +255,7 @@ func TestVerify_DaemonRefusesAnUnsignedPush(t *testing.T) {
 		t.Fatalf("entry %+v", failed)
 	}
 
+	head = r.signed
 	if err := rec.ReconcileBinding(context.Background(), "b", "webhook", &WebhookEvent{Branch: branchOf(t, r.dir), CommitSHA: r.signed}); err != nil {
 		t.Fatal(err)
 	}

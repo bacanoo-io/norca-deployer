@@ -349,6 +349,31 @@ func TestReconciler_Poll(t *testing.T) {
 	}
 }
 
+// A webhook event is a trigger only: the run takes the head of the branch
+// or the tag as the Git host has it when the run starts, never the commit
+// of the payload, so a replayed or redelivered old push deploys nothing old
+// (review G5.3).
+func TestReconciler_AWebhookRunsTheCurrentHead(t *testing.T) {
+	old, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for name, event := range map[string]*WebhookEvent{
+		"a push":    {Event: "push", Branch: "main", CommitSHA: old},
+		"a release": {Event: "release", Tag: "v1", CommitSHA: old},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPollFixture(t, 2)
+			f.head.Store(head)
+			f.r.Schedule("b", event)
+			waitFor(t, func() bool { return f.norca.count(planCall) == 1 })
+			if got := f.norca.asked()[0].Origin["commit"]; got != head {
+				t.Fatalf("the run took commit %s, want the head %s", got, head)
+			}
+			if st := f.status(t); st.LastSeenCommit != head {
+				t.Fatalf("status %+v", st)
+			}
+		})
+	}
+}
+
 // newTarballServer is a Git host whose archive API answers the stack of
 // the fake cluster's tests.
 func newTarballServer(t *testing.T) string {

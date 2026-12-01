@@ -369,8 +369,9 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 }
 
 // ReconcileBinding runs a binding: it fetches its stack directory and has
-// the servers plan and apply it. The event selects what to fetch: the
-// pushed commit or the tag.
+// the servers plan and apply it. The event selects what to fetch: its
+// branch or tag at the commit the poll saw, or, for a webhook, at the head
+// they have when the run starts.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
@@ -399,6 +400,17 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		r.logger.Log(e)
 	}
 	log("TRIGGER", fmt.Sprintf("Reconciliation triggered via %s", trigger), nil)
+
+	// A webhook is a trigger only: the run takes the head of the branch or
+	// the tag as the Git host has it now, never the commit of the payload,
+	// so a replayed or redelivered old push deploys nothing old.
+	if trigger == triggerWebhook && event != nil && !binding.IsSource() {
+		var err error
+		if event, err = r.currentHead(ctx, &binding, event); err != nil {
+			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
+		}
+		entry.CommitSHA = event.CommitSHA
+	}
 
 	// The status decides whether this run may start: a paused binding, a
 	// failed commit before its retry or a Degraded one do not run.
@@ -761,12 +773,35 @@ func stackKey(b *config.GitOpsBinding) string {
 	return strings.Join([]string{b.Region, b.Namespace, host, repoPath(repo.URL), subpath}, "\x00")
 }
 
-// applyEvent points the options at what an event carries.
+// currentHead returns the event with the commit its branch or tag has now
+// in place of the commit of its payload; on an error, with no commit, so
+// the fetch takes the tip by its name.
+func (r *Reconciler) currentHead(ctx context.Context, b *config.GitOpsBinding, event *WebhookEvent) (*WebhookEvent, error) {
+	now := *event
+	now.CommitSHA = ""
+	opts := r.fetchOptions(b)
+	applyEvent(opts, &now)
+	head, err := r.head(ctx, opts)
+	if err != nil {
+		return &now, err
+	}
+	if head != event.CommitSHA {
+		// The message was of the pushed commit.
+		now.Message = ""
+	}
+	now.CommitSHA = head
+	return &now, nil
+}
+
+// applyEvent points the options at what an event carries: its branch or
+// tag, and the commit the run takes (the head the poll or currentHead
+// read).
 func applyEvent(opts *FetchOptions, event *WebhookEvent) {
 	switch {
 	case event == nil:
 	case event.Tag != "":
 		opts.Tag, opts.Branch, opts.Ref = event.Tag, "", ""
+		opts.CommitSHA = event.CommitSHA
 	case event.Branch != "":
 		opts.Branch, opts.Ref = event.Branch, ""
 		opts.CommitSHA = event.CommitSHA

@@ -455,6 +455,9 @@ func newDaemonFixture(t *testing.T, cfg DaemonConfig, bindings ...config.GitOpsB
 	}
 	d := NewDaemon(cfg)
 	t.Cleanup(d.reconciler.Close)
+	// The head of every branch and tag of the Git server is sha: a push
+	// runs the head, not the commit of its payload.
+	d.reconciler.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
 	srv := httptest.NewServer(d.server.Handler)
 	t.Cleanup(srv.Close)
 	return &daemonFixture{daemon: d, url: srv.URL, norca: f, fetches: &fetches, auth: auth, path: path}
@@ -881,9 +884,10 @@ func TestReconciler_CloseTwice(t *testing.T) {
 }
 
 func TestReconciler_TagEventFetchesTheTag(t *testing.T) {
+	// The commit of the event is the head of the tag its run read.
 	opts := &FetchOptions{Branch: "main", Ref: "x"}
 	applyEvent(opts, &WebhookEvent{Tag: "v1", CommitSHA: "abc"})
-	if opts.Tag != "v1" || opts.Branch != "" || opts.Ref != "" || opts.CommitSHA != "" {
+	if opts.Tag != "v1" || opts.Branch != "" || opts.Ref != "" || opts.CommitSHA != "abc" {
 		t.Fatalf("got %+v", opts)
 	}
 	opts = &FetchOptions{Branch: "release/v2"}
