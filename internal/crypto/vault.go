@@ -100,6 +100,16 @@ func ReadKeyFile(path string) ([]byte, error) {
 	return parseKeyString(string(data))
 }
 
+// errHalfLengthHexKey refuses a key of 32 hex digits. Earlier versions took
+// such a key (from `openssl rand -hex 16`) as its 32 characters, so what was
+// encrypted with it is decrypted with the base64 of those characters, the
+// same 32 bytes. The error says how to make that form; it does not show the
+// key.
+var errHalfLengthHexKey = errors.New("provided key is 32 hex digits, a 128-bit key; a 256-bit key is 64 hex digits (secret create-key writes one). " +
+	"A key of 32 hex digits that earlier versions accepted was used as its 32 characters: to keep decrypting what it encrypted, " +
+	"give the base64 of those characters instead, the same 32 bytes: printf '%s' \"$KEY\" | base64 " +
+	"(PowerShell: [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($KEY)))")
+
 func parseKeyString(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
 	// Try hex decoding
@@ -114,7 +124,7 @@ func parseKeyString(s string) ([]byte, error) {
 	// the raw bytes of a 256-bit key.
 	if len(s) == KeySize {
 		if _, err := hex.DecodeString(s); err == nil {
-			return nil, errors.New("provided key is 32 hex digits, a 128-bit key; a 256-bit key is 64 hex digits (secret create-key writes one)")
+			return nil, errHalfLengthHexKey
 		}
 		return []byte(s), nil
 	}

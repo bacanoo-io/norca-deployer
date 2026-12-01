@@ -222,6 +222,31 @@ func TestParseKeyStringRefusesHalfLengthHex(t *testing.T) {
 	}
 }
 
+// A key of 32 hex digits (openssl rand -hex 16) was taken as its 32 raw
+// characters before it was refused, so secrets may be encrypted with it. The
+// error says how to keep using it: its base64 form, which is the same 32
+// bytes, and how to make that form; the key itself is not in the error
+// (review of fix/review-2026-12-01, item A8).
+func TestHalfLengthHexKeyKeepsWorkingAsBase64(t *testing.T) {
+	old := testKeyHex[:32]
+	_, err := parseKeyString(old)
+	if err == nil {
+		t.Fatal("32 hex digits were taken")
+	}
+	for _, want := range []string{"base64", "printf '%s'", "ToBase64String"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say how to keep the key (%q): %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), old) {
+		t.Fatalf("the error shows the key: %v", err)
+	}
+	key, err := parseKeyString(base64.StdEncoding.EncodeToString([]byte(old)))
+	if err != nil || string(key) != old {
+		t.Fatalf("the base64 form is not the key used before: %q, %v", key, err)
+	}
+}
+
 func TestGenerateMasterKey(t *testing.T) {
 	hexKey, raw, err := GenerateMasterKey()
 	if err != nil {

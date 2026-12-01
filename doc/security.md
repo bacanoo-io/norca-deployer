@@ -115,7 +115,7 @@ If the cluster was bootstrapped earlier but the token file is missing, `apply` w
 
 ## Secrets in the plan
 
-The master key is a 256-bit AES key, written as 64 hex digits (as `secret create-key` writes it) or as the base64 of its 32 bytes; 32 hex digits (a 128-bit key) are refused. It is looked up in this order:
+The master key is a 256-bit AES key, written as 64 hex digits (as `secret create-key` writes it) or as the base64 of its 32 bytes; 32 hex digits (a 128-bit key) are refused. Earlier versions took a key of 32 hex digits (for example from `openssl rand -hex 16`) as its 32 characters; to keep decrypting what such a key encrypted, give the base64 of those characters instead, which is the same key: `printf '%s' "$KEY" | base64` (PowerShell: `[Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($KEY))`). It is looked up in this order:
 
 1. `--secret-key`
 2. `NORCA_DEPLOYER_SECRET_KEY`
