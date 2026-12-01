@@ -262,6 +262,10 @@ func output(stdout, stderr string, err error) (string, error) {
 	return out, nil
 }
 
+// CopyFile implements Connector. As root the content goes to a temporary
+// file next to the destination, which is renamed into place (posix-rename),
+// so that a broken transfer never leaves a cut file; on a Windows node the
+// file is written in place (a staged binary is a separate .new file).
 func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.FileMode) error {
 	if s.become {
 		return s.copyFileBecome(srcReader, destPath, mode)
@@ -270,9 +274,23 @@ func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.Fi
 	_ = s.sftpClient.MkdirAll(s.sftpPath(RemoteDir(destPath)))
 	destPath = s.sftpPath(destPath)
 
-	destFile, err := s.sftpClient.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	target, flags := destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC
+	if !s.windows {
+		suffix := make([]byte, 8)
+		if _, err := rand.Read(suffix); err != nil {
+			return err
+		}
+		target, flags = destPath+".norca-tmp-"+hex.EncodeToString(suffix), os.O_CREATE|os.O_WRONLY|os.O_EXCL
+	}
+	discard := func() {
+		if target != destPath {
+			_ = s.sftpClient.Remove(target)
+		}
+	}
+
+	destFile, err := s.sftpClient.OpenFile(target, flags)
 	if err != nil {
-		return fmt.Errorf("failed to open remote destination file (%s): %w", destPath, err)
+		return fmt.Errorf("failed to open remote destination file (%s): %w", target, err)
 	}
 
 	// Set the mode before any content is written. SFTP creates the file with
@@ -280,8 +298,9 @@ func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.Fi
 	// such a file, not even briefly, nor stay there when the chmod fails: fail
 	// closed. Windows SFTP servers do not map POSIX modes, so a failure is
 	// tolerated there.
-	if err := s.sftpClient.Chmod(destPath, mode); err != nil && !s.windows {
+	if err := s.sftpClient.Chmod(target, mode); err != nil && !s.windows {
 		_ = destFile.Close() // still empty
+		discard()
 		return fmt.Errorf("failed to set the mode of the remote file (%s): %w", destPath, err)
 	}
 
@@ -289,10 +308,18 @@ func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.Fi
 	// Closing a written file can fail (the server reports a write error late);
 	// the content is not on the target then.
 	if closeErr := destFile.Close(); copyErr == nil && closeErr != nil {
+		discard()
 		return fmt.Errorf("failed to close remote file (%s): %w", destPath, closeErr)
 	}
 	if copyErr != nil {
+		discard()
 		return fmt.Errorf("SFTP file transfer error (%s): %w", destPath, copyErr)
+	}
+	if target != destPath {
+		if err := s.sftpClient.PosixRename(target, destPath); err != nil {
+			discard()
+			return fmt.Errorf("failed to move the remote file into place (%s): %w", destPath, err)
+		}
 	}
 	return nil
 }

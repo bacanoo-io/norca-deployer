@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
 )
@@ -62,15 +63,33 @@ func (l *LocalConnector) ExecuteCommand(cmd string) (string, error) {
 	return output, nil
 }
 
+// CopyFile implements Connector: the content goes to a private temporary
+// file next to the destination, gets the mode (whatever the umask) and is
+// renamed into place, so that a broken write never leaves a cut file.
 func (l *LocalConnector) CopyFile(srcReader io.Reader, destPath string, mode os.FileMode) error {
-	destFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), "."+filepath.Base(destPath)+".norca-tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create destination file (%s): %w", destPath, err)
 	}
-	defer destFile.Close()
+	discard := func() { _ = os.Remove(tmp.Name()) }
 
-	if _, err := io.Copy(destFile, srcReader); err != nil {
-		return fmt.Errorf("failed to copy file contents (%s): %w", destPath, err)
+	_, copyErr := io.Copy(tmp, srcReader)
+	if closeErr := tmp.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		discard()
+		return fmt.Errorf("failed to copy file contents (%s): %w", destPath, copyErr)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmp.Name(), mode.Perm()); err != nil {
+			discard()
+			return fmt.Errorf("failed to set the mode of %s: %w", destPath, err)
+		}
+	}
+	if err := os.Rename(tmp.Name(), destPath); err != nil {
+		discard()
+		return fmt.Errorf("failed to move %s into place: %w", destPath, err)
 	}
 	return nil
 }

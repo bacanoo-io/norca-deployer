@@ -55,6 +55,14 @@ type cmdFunc func(*sftp.Request) error
 
 func (f cmdFunc) Filecmd(r *sftp.Request) error { return f(r) }
 
+// renameCmd adds the posix-rename extension to a cmdFunc.
+type renameCmd struct {
+	cmdFunc
+	rename func(*sftp.Request) error
+}
+
+func (c renameCmd) PosixRename(r *sftp.Request) error { return c.rename(r) }
+
 // newSFTPConnector returns a connector whose SFTP client talks to an in-memory
 // server that records the order of the operations. failSetstat makes every
 // chmod fail.
@@ -66,9 +74,14 @@ func newSFTPConnector(t *testing.T, windows, failSetstat bool) (*SSHConnector, *
 	h.FilePut = putFunc(func(r *sftp.Request) (io.WriterAt, error) {
 		w, err := put.Filewrite(r)
 		rec.add("open")
+		rec.add("open " + r.Filepath)
 		return recWriter{w, rec}, err
 	})
-	h.FileCmd = cmdFunc(func(r *sftp.Request) error {
+	renamer := cmd.(sftp.PosixRenameFileCmder)
+	h.FileCmd = renameCmd{rename: func(r *sftp.Request) error {
+		rec.add("rename " + r.Filepath + " " + r.Target)
+		return renamer.PosixRename(r)
+	}, cmdFunc: func(r *sftp.Request) error {
 		if r.Method == "Setstat" {
 			rec.add("chmod")
 			if r.AttrFlags().Permissions {
@@ -85,7 +98,7 @@ func newSFTPConnector(t *testing.T, windows, failSetstat bool) (*SSHConnector, *
 			}
 		}
 		return cmd.Filecmd(r)
-	})
+	}}
 
 	clientRead, serverWrite := io.Pipe()
 	serverRead, clientWrite := io.Pipe()
@@ -106,6 +119,63 @@ func newSFTPConnector(t *testing.T, windows, failSetstat bool) (*SSHConnector, *
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return &SSHConnector{sftpClient: client, windows: windows}, rec
+}
+
+// failingReader returns some data, then an error: a broken transfer.
+type failingReader struct{ sent bool }
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if r.sent {
+		return 0, errors.New("connection reset")
+	}
+	r.sent = true
+	return copy(p, "partial"), nil
+}
+
+// As root the file is written to a temporary file next to it and renamed
+// into place: a broken transfer leaves the old file whole.
+func TestCopyFileReplacesTheFileByRename(t *testing.T) {
+	conn, rec := newSFTPConnector(t, false, false)
+	const dest = "/etc/norca.d/norca.hcl"
+	if err := conn.CopyFile(strings.NewReader("old\n"), dest, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if rec.index("open "+dest) >= 0 {
+		t.Fatalf("the destination was opened for writing: %v", rec.events)
+	}
+	renamed := false
+	for _, e := range rec.events {
+		if strings.HasPrefix(e, "rename ") && strings.HasSuffix(e, " "+dest) {
+			renamed = true
+		}
+	}
+	if !renamed {
+		t.Fatalf("no rename into place: %v", rec.events)
+	}
+
+	if err := conn.CopyFile(&failingReader{}, dest, 0o640); err == nil {
+		t.Fatal("a broken transfer succeeded")
+	}
+	f, err := conn.sftpClient.Open(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(f)
+	_ = f.Close()
+	if string(data) != "old\n" {
+		t.Fatalf("after a broken transfer the file is %q", data)
+	}
+	entries, err := conn.sftpClient.ReadDir("/etc/norca.d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("files left behind: %v", names)
+	}
 }
 
 // A private key must never be written into a file with the default mode: the

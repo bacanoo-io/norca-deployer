@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,5 +90,30 @@ func TestLocalMkdirAllSetsTheMode(t *testing.T) {
 	}
 	if m := modeOf(t, existing); m != 0o700 {
 		t.Fatalf("mode 0 changed the mode to %o", m)
+	}
+}
+
+// A local write replaces the file by rename (a broken transfer leaves the
+// old file whole) and gives it its mode whatever the umask.
+func TestLocalCopyFileReplacesByRename(t *testing.T) {
+	conn := NewLocalConnector(context.Background())
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "norca.hcl")
+	if err := conn.CopyFile(strings.NewReader("old"), dest, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if m := modeOf(t, dest); m != 0o664 {
+			t.Fatalf("mode %o, want 664 (the umask applied)", m)
+		}
+	}
+	if err := conn.CopyFile(&failingReader{}, dest, 0o664); err == nil {
+		t.Fatal("a broken transfer succeeded")
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "old" {
+		t.Fatalf("after a broken transfer the file is %q, %v", data, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("files left behind: %v", entries)
 	}
 }
