@@ -686,6 +686,29 @@ func TestDaemon_ProviderOfTheSignatureMustFitTheBinding(t *testing.T) {
 	}
 }
 
+// Forgejo signs with its own header and Gitea's: a gitea binding served by
+// a Forgejo server takes its webhooks (review G5.5).
+func TestDaemon_AGiteaBindingTakesAForgejoServersWebhook(t *testing.T) {
+	f := newDaemonFixture(t, DaemonConfig{},
+		config.GitOpsBinding{Name: "b", Namespace: "production", Provider: "gitea", Policy: planOnly(),
+			Forgejo: &config.RepoConfig{URL: "/o/r.git", Branch: "main"}, Webhook: &config.WebhookConfig{SecretKey: "secret"}})
+	payload := push(sha)
+	req, _ := http.NewRequest(http.MethodPost, f.url+"/v1/gitops/webhook", strings.NewReader(payload))
+	req.Header.Set("X-Forgejo-Event", "push")
+	req.Header.Set("X-Gitea-Event", "push")
+	req.Header.Set("X-Forgejo-Signature", hmacHex([]byte(payload), "secret"))
+	req.Header.Set("X-Gitea-Signature", hmacHex([]byte(payload), "secret"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	waitFor(t, func() bool { return f.norca.count(planCall) == 1 })
+}
+
 func TestDaemon_LogsAndStatusNeedTheToken(t *testing.T) {
 	f := newDaemonFixture(t, DaemonConfig{APIToken: "api"})
 	get := func(path, token string) int {

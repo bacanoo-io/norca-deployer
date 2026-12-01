@@ -208,9 +208,13 @@ func notLocal(r *http.Request) string {
 }
 
 // providerMatches tells whether a signature fits the provider of a binding.
-// Forgejo also sends the Gitea headers.
+// Forgejo and Gitea share their API and payloads, and Forgejo sends the
+// Gitea headers next to its own: a request with both is classed forgejo.
+// So either signature fits a binding of either; GitHub and GitLab only
+// their own.
 func providerMatches(binding, signature string) bool {
-	return binding == signature || (binding == "forgejo" && signature == "gitea")
+	giteaLike := func(p string) bool { return p == "forgejo" || p == "gitea" }
+	return binding == signature || (giteaLike(binding) && giteaLike(signature))
 }
 
 func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {

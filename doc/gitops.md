@@ -373,8 +373,9 @@ NORCA_GITOPS_API_TOKEN=... norca-deployer gitops daemon --addr :9095 \
 Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL finds the bindings by their secret;
 `?binding=<name>` names one.
 
-- **Authentication.** Each binding has its `secret_key`, and the provider of the signature must fit the binding.
-  Secrets don't leave the memory of the daemon.
+- **Authentication.** Each binding has its `secret_key`, and the provider of the signature must fit the binding;
+  Forgejo and Gitea signatures fit a binding of either (Forgejo sends both headers). Secrets don't leave the
+  memory of the daemon.
 - **Filters.** `events` defaults to `push`; `release` counts published releases. A branch push needs
   `filter_branches`, or the `branch` of the binding (by default `main`). A tag needs `filter_tags`. `*` stops at a
   `/`. The repository of the event must have the path of the binding (an event that names none runs nothing and
