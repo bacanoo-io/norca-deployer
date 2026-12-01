@@ -43,6 +43,30 @@ func TestFileExistsWithBecome(t *testing.T) {
 	})
 }
 
+// With become a mode with the sticky bit keeps it, whether given with the
+// flags of os.FileMode or in its octal places (review of
+// fix/review-2026-12-01, B4).
+func TestMkdirAllWithBecomeKeepsTheSpecialBits(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+	conn := srv.connect(t, true, nil)
+	for i, mode := range []os.FileMode{os.FileMode(0o1755), os.ModeSticky | 0o755} {
+		dir := filepath.Join(t.TempDir(), "shared")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.MkdirAll(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("case %d: mode %v, want the sticky bit and 755", i, fi.Mode())
+		}
+	}
+}
+
 // With become a directory gets its mode on every apply; mode 0 only creates
 // it (a volume without mode whose directory the workload restricted).
 func TestMkdirAllWithBecome(t *testing.T) {

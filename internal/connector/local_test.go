@@ -93,6 +93,28 @@ func TestLocalMkdirAllSetsTheMode(t *testing.T) {
 	}
 }
 
+// A mode with the sticky bit keeps it, whether given with the flags of
+// os.FileMode or in its octal places (review of fix/review-2026-12-01, B4).
+func TestLocalMkdirAllKeepsTheSpecialBits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	conn := NewLocalConnector(context.Background())
+	for i, mode := range []os.FileMode{os.FileMode(0o1755), os.ModeSticky | 0o755} {
+		dir := filepath.Join(t.TempDir(), "shared")
+		if err := conn.MkdirAll(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("case %d: mode %v, want the sticky bit and 755", i, fi.Mode())
+		}
+	}
+}
+
 // A local write replaces the file by rename (a broken transfer leaves the
 // old file whole) and gives it its mode whatever the umask.
 func TestLocalCopyFileReplacesByRename(t *testing.T) {

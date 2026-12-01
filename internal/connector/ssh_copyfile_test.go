@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -86,6 +87,8 @@ func newSFTPConnector(t *testing.T, windows, failSetstat bool) (*SSHConnector, *
 			rec.add("chmod")
 			if r.AttrFlags().Permissions {
 				rec.add(fmt.Sprintf("chmod %s %o", r.Filepath, r.Attributes().FileMode().Perm()))
+				// With the setuid, setgid and sticky bits.
+				rec.add(fmt.Sprintf("mode %s %04o", r.Filepath, r.Attributes().Mode&0o7777))
 			}
 			if failSetstat {
 				return errors.New("operation not permitted")
@@ -241,6 +244,30 @@ func TestMkdirAllSetsTheModeOverSFTP(t *testing.T) {
 	for _, e := range rec.events {
 		if strings.HasPrefix(e, "chmod /srv/volume") {
 			t.Fatalf("mode 0 changed the mode: %v", rec.events)
+		}
+	}
+}
+
+// A mode with the sticky, setgid or setuid bit keeps it, whether it is
+// given with the flags of os.FileMode or in its octal places, as a mode
+// parsed from "1777" is (review of fix/review-2026-12-01, B4).
+func TestMkdirAllKeepsTheSpecialBitsOverSFTP(t *testing.T) {
+	conn, rec := newSFTPConnector(t, false, false)
+	for _, tc := range []struct {
+		mode os.FileMode
+		want string
+	}{
+		{os.FileMode(0o1777), "mode /tmp/shared 1777"},
+		{os.ModeSticky | 0o777, "mode /tmp/shared 1777"},
+		{os.FileMode(0o2775), "mode /srv/team 2775"},
+		{os.ModeSetgid | 0o775, "mode /srv/team 2775"},
+	} {
+		dir := strings.Fields(tc.want)[1]
+		if err := conn.MkdirAll(dir, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if rec.index(tc.want) < 0 {
+			t.Fatalf("mode %v: no %q in %v", tc.mode, tc.want, rec.events)
 		}
 	}
 }

@@ -89,7 +89,7 @@ func renderStep(b *strings.Builder, s *Step, opts RenderOptions) error {
 		b.WriteString(indent + "step_changed=0\n")
 	}
 	for _, d := range s.Dirs {
-		fmt.Fprintf(b, "%s%s %s %04o\n", indent, "ensure_dir", connector.ShellQuote(d.Path), d.Mode.Perm())
+		fmt.Fprintf(b, "%s%s %s %04o\n", indent, "ensure_dir", connector.ShellQuote(d.Path), connector.ChmodBits(d.Mode))
 	}
 	for _, f := range s.Files {
 		// A here-document is not indented: its lines are the content.

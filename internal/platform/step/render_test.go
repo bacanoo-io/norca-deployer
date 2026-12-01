@@ -187,6 +187,28 @@ func TestRenderRefuses(t *testing.T) {
 	}
 }
 
+// A directory mode keeps its sticky, setgid and setuid bits, as flags of
+// os.FileMode or in their octal places (review of fix/review-2026-12-01, B4).
+func TestRenderDirKeepsTheSpecialBits(t *testing.T) {
+	for _, tc := range []struct {
+		mode os.FileMode
+		want string
+	}{
+		{os.FileMode(0o1777), "ensure_dir '/tmp/shared' 1777\n"},
+		{os.ModeSticky | 0o777, "ensure_dir '/tmp/shared' 1777\n"},
+		{os.ModeSetgid | 0o775, "ensure_dir '/tmp/shared' 2775\n"},
+		{0o755, "ensure_dir '/tmp/shared' 0755\n"},
+	} {
+		out, err := Render([]Step{{Name: "volumes", Dirs: []Dir{{Path: "/tmp/shared", Mode: tc.mode}}}}, RenderOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("mode %v: no %q in\n%s", tc.mode, tc.want, out)
+		}
+	}
+}
+
 func TestShellFile(t *testing.T) {
 	if got := ShellFile("/a", "0644", []byte("x\ny\n")); got != "put_file '/a' 0644 <<'NORCA_EOF'\nx\ny\nNORCA_EOF" {
 		t.Fatalf("text: %q", got)
