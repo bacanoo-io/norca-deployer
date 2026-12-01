@@ -123,7 +123,12 @@ On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the r
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has: the deployer does not rotate the CA of a running cluster.
 
-**State of an earlier cluster.** The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `namespaces/`, `nodescaler/`) record what was written to the cluster, and a stored management token is the token of the cluster that bootstrapped it. When no server ran before the `apply` (the nodes were set up anew, for example after Norca was removed from them), these digests are set aside as `<directory>.before-<time>` and everything is written again. A stored management token is checked with the cluster at every `apply`: one that a new cluster refuses is set aside the same way and the ACLs are bootstrapped anew; one that a running cluster refuses stops the `apply` (put the cluster's management token into the file).
+**State of an earlier cluster.** The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `namespaces/`, `nodescaler/`) record what was written to the cluster. They are set aside as `<directory>.before-<time>`, and everything is written again, when an `apply` starts the servers from none running (the nodes may have been set up anew, for example after Norca was removed from them) and right before an ACL bootstrap. They are set aside before the servers start, so an `apply` that stops before the post-cluster phase leaves none of them to the next one. A cluster that was only stopped gets the same writes again, which change nothing.
+
+The stored management token is never set aside or replaced: the servers may carry it as `acl.replication_token`, and the replica regions hold it. Every `apply` asks the cluster whether it accepts the token. Only the answer that the token is not found counts as a refusal; a cluster that cannot answer yet (no leader, an agent that does not answer) is asked again for up to `upgrade.health_timeout` seconds, and then the `apply` stops. A cluster that refuses the token is bootstrapped with it as the bootstrap secret (with `auto_bootstrap: true`; without it the `apply` stops):
+
+- a cluster whose ACLs were never bootstrapped (a new cluster, also when the `apply` that started it stopped before the post-cluster phase) takes the stored token as its management token, so the token stays the same;
+- a cluster whose ACLs were bootstrapped with another token refuses the bootstrap, and the `apply` stops: put the cluster's management token into the file.
 
 ## Failure handling
 

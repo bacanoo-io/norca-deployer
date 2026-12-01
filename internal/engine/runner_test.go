@@ -87,6 +87,7 @@ func testRunner(t *testing.T, masters, clients int) (*Runner, []*target, []*targ
 	plan.Upgrade.HealthTimeout = 1
 
 	r := NewRunner(plan, nil)
+	r.store = &state.Store{Dir: t.TempDir()}
 	cluster := &fakeCluster{unhealthy: map[string]bool{}, peers: masters}
 	mk := func(nodes []config.NodeConfig, isMaster bool) []*target {
 		var ts []*target
@@ -285,6 +286,37 @@ func TestBootstrapStartsAllServersFirst(t *testing.T) {
 	got := strings.Join(cluster.events[:3], ", ")
 	if got != "restart 10.0.0.1, restart 10.0.0.2, restart 10.0.0.3" {
 		t.Fatalf("a new cluster must start all servers before waiting: %v", cluster.events)
+	}
+}
+
+// An apply that starts the servers of a cluster from none running sets the
+// digests of what was written to an earlier cluster aside before it starts
+// them: an apply that then stops before the post-cluster phase leaves the
+// next one, which finds the servers running, nothing of the earlier cluster
+// to skip writes by (review of fix/review-2026-12-01, item A1, scenario A).
+// A running cluster keeps them.
+func TestNewClusterStartSetsAsideTheRecords(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("running %t", running), func(t *testing.T) {
+			r, masters, _, cluster := testRunner(t, 3, 0)
+			records := r.store.Path("namespaces")
+			if err := os.MkdirAll(records, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			masters[0].wasRunning = running
+			masters[1].changed = true
+			// A server does not come up healthy: the apply stops before
+			// the post-cluster phase.
+			cluster.unhealthy["10.0.0.2"] = true
+
+			if err := r.restartMasters(t.Context(), masters); err == nil {
+				t.Fatal("the unhealthy server was not reported")
+			}
+			aside, _ := filepath.Glob(records + ".before-*")
+			if _, err := os.Stat(records); running != (err == nil) || running == (len(aside) == 1) {
+				t.Fatalf("records kept: %v, set aside: %v", err == nil, aside)
+			}
+		})
 	}
 }
 
