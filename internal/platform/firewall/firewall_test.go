@@ -220,6 +220,53 @@ ufw allow 4646/tcp`
 	}
 }
 
+// ufw prints a source the way it stores it: without /32 and /128 and with
+// the host bits zeroed. The deployer adds it in that form already.
+func TestUFWSpecNormalizesTheSource(t *testing.T) {
+	tests := []struct {
+		name, source, want string
+	}{
+		{"ipv4 host", "198.51.100.7/32", "allow from 198.51.100.7 to any port 4652 proto tcp"},
+		{"ipv4 address", "198.51.100.7", "allow from 198.51.100.7 to any port 4652 proto tcp"},
+		{"ipv4 host bits", "10.0.0.5/8", "allow from 10.0.0.0/8 to any port 4652 proto tcp"},
+		{"ipv6 host", "2001:DB8:0:0::1/128", "allow from 2001:db8::1 to any port 4652 proto tcp"},
+		{"ipv6 network", "2001:db8::5/32", "allow from 2001:db8::/32 to any port 4652 proto tcp"},
+		{"not an address", "example.org", "allow from example.org to any port 4652 proto tcp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ufwSpec(Rule{Port: "4652", Proto: "tcp", Source: tt.source}); got != tt.want {
+				t.Fatalf("ufwSpec = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	fwd := ufwSpec(Rule{Forward: true, Bridge: "nomad", Source: "10.8.0.9/24"})
+	if fwd != "route allow out on nomad from 10.8.0.0/24" {
+		t.Fatalf("forward spec = %q", fwd)
+	}
+}
+
+// A /32 source is printed by ufw without the prefix: the rule is the one the
+// plan wants and is not deleted right after it was added, whichever form
+// ufw prints.
+func TestUFWKeepsARuleWhoseSourceUFWRewrites(t *testing.T) {
+	for _, printed := range []string{"198.51.100.7", "198.51.100.7/32"} {
+		t.Run(printed, func(t *testing.T) {
+			added := "Added user rules (see 'ufw status' for running firewall):\n" +
+				"ufw allow from " + printed + " to any port 4646 proto tcp comment 'norca:4646/tcp:198.51.100.7/32'"
+			c := ufwFake(true, added)
+			s := Spec{Ports: ports, Server: true, APICIDRs: []string{"198.51.100.7/32"}}
+			if _, err := Configure(c, s); err != nil {
+				t.Fatal(err)
+			}
+			cmds := strings.Join(c.Commands, "\n")
+			if strings.Contains(cmds, "ufw delete") {
+				t.Fatalf("deleted the rule of the plan:\n%s", cmds)
+			}
+		})
+	}
+}
+
 // The rules of bridge mode name the bridge of the client: "nomad" unless the
 // spec names another. The rules an earlier version made for cni0 are
 // removed, after the new ones are there.

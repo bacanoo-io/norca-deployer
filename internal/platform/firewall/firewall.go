@@ -14,6 +14,7 @@ package firewall
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -387,16 +388,46 @@ func (res *Result) run(conn connector.Connector, cmd string) {
 // ufwSpec is the rule in the form `ufw show added` prints it, without the
 // comment.
 func ufwSpec(r Rule) string {
+	src := ufwSource(r.Source)
 	if r.Forward {
-		if r.Source == "" {
+		if src == "" {
 			return "route allow out on " + r.Bridge
 		}
-		return "route allow out on " + r.Bridge + " from " + r.Source
+		return "route allow out on " + r.Bridge + " from " + src
 	}
-	if r.Source == "" {
+	if src == "" {
 		return "allow " + r.Port + "/" + r.Proto
 	}
-	return "allow from " + r.Source + " to any port " + r.Port + " proto " + r.Proto
+	return "allow from " + src + " to any port " + r.Port + " proto " + r.Proto
+}
+
+// ufwSource writes a source the way ufw stores and prints it: a single host
+// without /32 or /128, a network with its host bits zeroed, IPv6 in its
+// short form. A source that is not an address is left as it is.
+func ufwSource(src string) string {
+	if p, err := netip.ParsePrefix(src); err == nil {
+		if p.IsSingleIP() {
+			return p.Addr().String()
+		}
+		return p.Masked().String()
+	}
+	if a, err := netip.ParseAddr(src); err == nil {
+		return a.String()
+	}
+	return src
+}
+
+// normalizeUFWSpec writes the source of a rule of `ufw show added` as
+// ufwSource does, so that the comparison with the wanted rules does not
+// depend on whether ufw rewrote it.
+func normalizeUFWSpec(spec string) string {
+	f := strings.Fields(spec)
+	for i := 1; i < len(f); i++ {
+		if f[i-1] == "from" {
+			f[i] = ufwSource(f[i])
+		}
+	}
+	return strings.Join(f, " ")
 }
 
 // ufwEgress lets allocations in bridge mode reach the network.
@@ -418,7 +449,7 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		}
 		existing = append(existing, addedRule{spec, comment})
 		if !ownComment(comment) {
-			foreign[spec] = true
+			foreign[normalizeUFWSpec(spec)] = true
 		}
 	}
 
@@ -449,7 +480,7 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 	// Remove the deployer's rules the plan no longer asks for.
 	for _, r := range existing {
 		spec := r.spec
-		if !ownComment(r.comment) || want[spec] {
+		if !ownComment(r.comment) || want[normalizeUFWSpec(spec)] {
 			continue
 		}
 		if after, ok0 := strings.CutPrefix(spec, "route "); ok0 {
