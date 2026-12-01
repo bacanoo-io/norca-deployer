@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -352,6 +353,82 @@ func TestConfiguredCAKeyIsNotRewritten(t *testing.T) {
 	}
 	if got := readFile(t, keyPath); got != string(ca.KeyPEM) {
 		t.Fatal("the key file named in the plan was rewritten")
+	}
+}
+
+// writeCAFiles writes a new CA with the given validity into dir and returns the
+// paths of its certificate and key.
+func writeCAFiles(t *testing.T, dir string, years int) (certPath, keyPath string) {
+	t.Helper()
+	td, _ := pki.TrustDomain("prod.example")
+	ca, err := pki.NewCA("external", years, td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath = filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem")
+	if err := os.WriteFile(certPath, ca.CertPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, ca.KeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+// A configured CA outside certs/ with local client certificates: certs/ is
+// created for them (review 2026-11-28 S5: it was created only for a new CA,
+// and the write failed with "cannot find the path specified").
+func TestLocalClientCertsWithAConfiguredCA(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	certPath, keyPath := writeCAFiles(t, t.TempDir(), 5)
+	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
+	plan.Security.PKI.GenerateWorkerPoolCert = true
+	plan.Security.VerifyHTTPSClient = true
+
+	if err := NewRunner(plan, nil).initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"client-pool.pem", "client-pool-key.pem", "cli.pem", "cli-key.pem"} {
+		if _, err := os.Stat(filepath.Join(plan.BaseDir(), "certs", name)); err != nil {
+			t.Errorf("certs/%s: %v", name, err)
+		}
+	}
+}
+
+// A local client certificate whose key file is gone is issued again: a
+// certificate without its key is of no use (review 2026-11-28 S8.10).
+func TestLocalClientCertWithoutItsKeyIsReissued(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	plan.Security.VerifyHTTPSClient = true
+	if err := NewRunner(plan, nil).initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	certs := filepath.Join(plan.BaseDir(), "certs")
+	certBefore := readFile(t, filepath.Join(certs, "cli.pem"))
+
+	// Unchanged while both files are there.
+	if err := NewRunner(plan, nil).initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(certs, "cli.pem")) != certBefore {
+		t.Fatal("a fitting certificate was issued again")
+	}
+
+	if err := os.Remove(filepath.Join(certs, "cli-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRunner(plan, nil).initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(filepath.Join(certs, "cli-key.pem"))
+	if err != nil {
+		t.Fatalf("the key was not issued again: %v", err)
+	}
+	if readFile(t, filepath.Join(certs, "cli.pem")) == certBefore {
+		t.Fatal("the certificate was kept without its key")
+	}
+	if _, err := tls.X509KeyPair([]byte(readFile(t, filepath.Join(certs, "cli.pem"))), key); err != nil {
+		t.Fatalf("the new certificate and key are no pair: %v", err)
 	}
 }
 

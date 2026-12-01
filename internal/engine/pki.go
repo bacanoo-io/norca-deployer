@@ -6,6 +6,7 @@ package engine
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -251,7 +252,8 @@ func (r *Runner) spiffeID(parts ...string) (*url.URL, error) {
 }
 
 // issueLocalClientCert issues a client certificate into certs/ once (again
-// when it no longer fits, e.g. after enabling SPIFFE).
+// when it no longer fits, e.g. after enabling SPIFFE, or when its key file
+// is missing or is not the key of the certificate).
 func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
 	sid, err := r.spiffeID(spiffeName)
 	if err != nil {
@@ -259,14 +261,20 @@ func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
 	}
 	id := pki.ClientIdentity(r.plan.Metadata.Region).WithSPIFFE(sid)
 	certPath := filepath.Join(dir, name+".pem")
-	if data, err := os.ReadFile(certPath); err == nil && r.ca.Reusable(data, id, certMinValidity) {
+	keyPath := filepath.Join(dir, name+"-key.pem")
+	if r.localClientCertReusable(certPath, keyPath, id) {
 		return nil
+	}
+	// certs/ exists already only when this run made the CA: a configured
+	// CA may be anywhere.
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
 	bundle, err := r.ca.Issue(id, 3)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, name+"-key.pem"), bundle.KeyPEM, 0600); err != nil {
+	if err := os.WriteFile(keyPath, bundle.KeyPEM, 0600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(certPath, bundle.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
@@ -274,6 +282,21 @@ func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
 	}
 	fmt.Printf("    Client certificate generated (%s)\n", certPath)
 	return nil
+}
+
+// localClientCertReusable reports whether the local client certificate fits
+// the identity and the CA and its key file holds the key of the certificate.
+func (r *Runner) localClientCertReusable(certPath, keyPath string, id pki.Identity) bool {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil || !r.ca.Reusable(certPEM, id, certMinValidity) {
+		return false
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false
+	}
+	_, err = tls.X509KeyPair(certPEM, keyPEM)
+	return err == nil
 }
 
 // nodeIdentity is the certificate identity of a node.
