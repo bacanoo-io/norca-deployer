@@ -323,11 +323,14 @@ func TestGitOpsValidation(t *testing.T) {
 		"subpath":     {bind("    - name: a\n      forgejo:\n        url: u\n        subpath: ../x\n" + planOnly), "leaves"},
 		"no secret":   {bind(good + "      webhook:\n        events: [push]\n"), "secret_key"},
 		"pattern":     {bind(good + "      webhook:\n        secret_key: s\n        filter_branches: ['[']\n"), "invalid filter"},
-		"debounce":    {"gitops:\n  enabled: true\n  debounce_duration: soon\n", "debounce_duration"},
-		"mode":        {bind("    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: dry-run\n"), `mode "dry-run"`},
-		"poll":        {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: 2s\n"), `poll_interval "2s": a duration of at least 10s`},
-		"poll text":   {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: often\n"), `poll_interval "often"`},
-		"failures":    {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        max_failures: -1\n"), "max_failures can't be negative"},
+		// Webhook settings that can never fire (review G6.6).
+		"event":            {bind(good + "      webhook:\n        secret_key: s\n        events: [pushes]\n"), `webhook event "pushes" is not push or release`},
+		"release, no tags": {bind(good + "      webhook:\n        secret_key: s\n        events: [release]\n"), "the release event needs filter_tags"},
+		"debounce":         {"gitops:\n  enabled: true\n  debounce_duration: soon\n", "debounce_duration"},
+		"mode":             {bind("    - name: a\n      forgejo:\n        url: u\n      policy:\n        mode: dry-run\n"), `mode "dry-run"`},
+		"poll":             {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: 2s\n"), `poll_interval "2s": a duration of at least 10s`},
+		"poll text":        {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        poll_interval: often\n"), `poll_interval "often"`},
+		"failures":         {bind("    - name: a\n      forgejo:\n        url: u\n" + planOnly + "        max_failures: -1\n"), "max_failures can't be negative"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan))

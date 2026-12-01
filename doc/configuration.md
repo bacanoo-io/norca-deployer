@@ -369,7 +369,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].verify.public_keys` | | Armored PGP public keys: the stack needs a commit or tag signed with one of them |
 | `bindings[].verify.enabled` | `true` | `false` turns the check off and keeps the keys |
 | `bindings[].webhook.secret_key` | | Secret of the webhook of the provider; required with `webhook` |
-| `bindings[].webhook.events` | `push` | `push`, `release` |
+| `bindings[].webhook.events` | `push` | `push`, `release`; `release` needs `filter_tags` |
 | `bindings[].webhook.filter_branches` | the `branch` of the binding, else `main` | Patterns of the branches whose pushes run the binding |
 | `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding; without it no tag does |
 | `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack, which needs `verify`; `plan-only`: they plan it, and the plan is logged |

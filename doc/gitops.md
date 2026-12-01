@@ -381,7 +381,8 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Authentication.** Each binding has its `secret_key`, and the provider of the signature must fit the binding;
   Forgejo and Gitea signatures fit a binding of either (Forgejo sends both headers). Secrets don't leave the
   memory of the daemon.
-- **Filters.** `events` defaults to `push`; `release` counts published releases. A branch push needs
+- **Filters.** `events` defaults to `push`; `release` counts published releases, and needs `filter_tags`; any
+  other event is refused when the plan is loaded. A branch push needs
   `filter_branches`, or the `branch` of the binding (by default `main`). A tag needs `filter_tags`. `*` stops at a
   `/`. The repository of the event must have the path of the binding (an event that names none runs nothing and
   is logged), and pings and deleted refs run nothing. A binding pinned by `ref` follows no branch: only a push to the branch its `ref` names, or of the tag it names

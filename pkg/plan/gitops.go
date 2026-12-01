@@ -398,6 +398,19 @@ func validatePolicy(b *GitOpsBinding) error {
 		if w.SecretKey == "" {
 			return fmt.Errorf("gitops binding %s: the webhook needs a secret_key", b.Name)
 		}
+		// The daemon runs push and release events only, and a tag only
+		// through filter_tags: other settings would never fire.
+		for _, e := range w.Events {
+			switch strings.ToLower(e) {
+			case "push":
+			case "release":
+				if len(w.FilterTags) == 0 {
+					return fmt.Errorf("gitops binding %s: the release event needs filter_tags: a release runs the binding for the tags they match", b.Name)
+				}
+			default:
+				return fmt.Errorf("gitops binding %s: webhook event %q is not push or release", b.Name, e)
+			}
+		}
 		for _, list := range [][]string{w.FilterBranches, w.FilterTags} {
 			for _, pattern := range list {
 				if _, err := path.Match(pattern, ""); err != nil {
