@@ -351,6 +351,8 @@ norca-deployer gitops run \
 ```
 
 Without `--url` it runs a binding of the plan (`--binding`, by default the first), and the flags override it.
+With `--url` and without `--provider`, the provider comes from the host of the URL: `github.com` is `github`, a
+host with `gitlab` or `gitea` in its name is that one, any other `forgejo`.
 `--tag`, `--ref` and `--commit` select other revisions. `--ssh-key-file`, `--known-hosts-file`, `--ca-cert`,
 `--insecure-skip-tls-verify` and `--api-url` match the settings above.
 

@@ -221,7 +221,10 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 		}
 	} else {
 		b.Name = flagsBinding
-		b.Provider = f.provider
+		// Without --provider, the host of the URL says which it is: a
+		// binding without one would be forgejo, and its archive asked for
+		// at GitHub.
+		b.Provider = cmp.Or(f.provider, gitops.DetectProvider(f.url))
 		repo := &config.RepoConfig{URL: f.url}
 		switch b.EffectiveProvider() {
 		case "gitea":
@@ -640,7 +643,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.StringVar(&run.tag, "tag", "", "Tag to fetch")
 	f.StringVar(&run.ref, "ref", "", "Any revision to fetch")
 	f.StringVar(&run.commit, "commit", "", "Commit to fetch")
-	f.StringVar(&run.provider, "provider", "", "Git provider (forgejo, gitea, github, gitlab)")
+	f.StringVar(&run.provider, "provider", "", "Git provider (forgejo, gitea, github, gitlab; default: from the host of --url)")
 	f.StringVar(&run.subpath, "subpath", "", "Directory of the stack within the repository (it has the stack.hcl)")
 	f.StringVar(&run.token, "token", "", "Git token, or !enc:v1:... (prefer --token-env: arguments are visible to other processes)")
 	f.StringVar(&run.tokenEnv, "token-env", "", "Environment variable containing the Git token")

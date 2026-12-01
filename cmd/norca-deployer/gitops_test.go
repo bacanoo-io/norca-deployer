@@ -26,6 +26,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 // stackRepo serves the archive of a repository with a stack at stacks/a, as
@@ -339,5 +341,29 @@ func TestGitOpsRun_BindingOfThePlan(t *testing.T) {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
+	}
+}
+
+// Without --provider the provider of --url is guessed from its host, as a
+// fetch of the options would (review G6.5).
+func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://github.com/o/r.git":         "github",
+		"https://gitlab.example.com/g/p.git": "gitlab",
+		"https://gitea.example.com/o/r.git":  "gitea",
+		"https://git.example.com/o/r.git":    "forgejo",
+	} {
+		f := &runFlags{url: url}
+		b, err := f.resolveBinding(&cobra.Command{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.EffectiveProvider(); got != want || b.EffectiveRepo().URL != url {
+			t.Errorf("%s: provider %s, want %s", url, got, want)
+		}
+	}
+	f := &runFlags{url: "https://github.com/o/r.git", provider: "forgejo"}
+	if b, err := f.resolveBinding(&cobra.Command{}); err != nil || b.EffectiveProvider() != "forgejo" {
+		t.Fatalf("--provider: %v %v", b, err)
 	}
 }

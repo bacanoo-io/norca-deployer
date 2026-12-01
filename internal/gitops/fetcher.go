@@ -201,6 +201,13 @@ func repoPath(repoURL string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.Trim(p, "/"), ".git"))
 }
 
+// DetectProvider guesses the provider of a repository URL that names none,
+// from its host, never from its path: github.com, a host with "gitlab" or
+// "gitea" in its name, else forgejo.
+func DetectProvider(repoURL string) string {
+	return detectProvider(repoURL)
+}
+
 // detectProvider guesses the provider from the host, never from the path of
 // a repository.
 func detectProvider(repoURL string) string {
