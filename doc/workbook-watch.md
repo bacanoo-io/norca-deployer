@@ -66,7 +66,9 @@ watch {
   the binding's `region`, else `--region`, else the only `region` block; the endpoint and the tokens are those of
   the region block, with its `scoped_token` blocks per stack ([tokens](workbook.md#the-startup-configuration)).
 - `!file:` paths and `tls_cert`/`tls_key` are relative to the startup configuration; `!enc:` values are
-  decrypted with the master key (`--secret-key-file`).
+  decrypted with the master key (`--secret-key-file`). The generated forms (`!generate:`, `!nkey-seed:`,
+  `!nkey-public:`) are refused in the binding's `values`: they are kept in the state directory of a plan, which the
+  watch block has none of.
 - `values` and `limits` of the same file hold for the runs, as for `workbook apply`.
 - `notification` blocks are those of the GitOps daemon.
 
