@@ -587,6 +587,37 @@ func TestIPTablesIPv6(t *testing.T) {
 	}
 }
 
+// A node with ip6tables but without IPv6 (ipv6.disable=1) gets no IPv6
+// rules: ip6tables fails there, and every rule would warn on every apply
+// (review of fix/review-2026-12-01, B8).
+func TestIPTablesWithoutIPv6InTheKernel(t *testing.T) {
+	c := connector.NewFakeConnector()
+	c.Handler = func(cmd string) (string, error, bool) {
+		switch {
+		case strings.HasPrefix(cmd, "command -v ufw"), strings.HasPrefix(cmd, "command -v firewall-cmd"), strings.HasPrefix(cmd, "command -v nft"):
+			return "", errors.New("not found"), true
+		case strings.HasPrefix(cmd, "ip6tables"):
+			return "ip6tables v1.8.9 (nf_tables): can't initialize ip6tables table `filter': Address family not supported by protocol",
+				errors.New("exit status 3"), true
+		}
+		return "", nil, true
+	}
+	s := Spec{Ports: ports, Server: true, ClusterCIDRs: []string{"10.8.0.0/24", "2001:db8::/32"}}
+	res, err := Configure(c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range c.Commands {
+		if strings.HasPrefix(cmd, "ip6tables -C") || strings.HasPrefix(cmd, "ip6tables -D") {
+			t.Fatalf("an IPv6 rule on a node without IPv6: %s", cmd)
+		}
+	}
+	warnings := strings.Join(res.Warnings, "\n")
+	if strings.Count(warnings, "ip6tables") != 1 || !strings.Contains(warnings, "2001:db8::/32") {
+		t.Fatalf("want one warning about the IPv6 rules, got:\n%s", warnings)
+	}
+}
+
 func TestFirewalldRichRules(t *testing.T) {
 	c := connector.NewFakeConnector()
 	c.Handler = func(cmd string) (string, error, bool) {

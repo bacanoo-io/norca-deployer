@@ -796,10 +796,14 @@ func legacyIPTables(p Ports) []string {
 func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	res := &Result{Backend: "iptables"}
 	// IPv6 traffic goes through ip6tables: a rule with an IPv6 source is
-	// for ip6tables only, a rule for any source is for both.
+	// for ip6tables only, a rule for any source is for both. A kernel
+	// without IPv6 (ipv6.disable=1) has the binary but no table: ip6tables
+	// fails there, so it is used only when it can list its INPUT chain.
 	tools := []string{"iptables"}
 	if installed(conn, "ip6tables") {
-		tools = append(tools, "ip6tables")
+		if _, err := conn.ExecuteCommand("ip6tables -S INPUT"); err == nil {
+			tools = append(tools, "ip6tables")
+		}
 	}
 	want := map[string]map[string]bool{}
 	for _, tool := range tools {
@@ -823,7 +827,7 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 		}
 	}
 	if len(noIP6) > 0 {
-		res.Warnings = append(res.Warnings, "no ip6tables on the node: the rules with an IPv6 source are not applied ("+
+		res.Warnings = append(res.Warnings, "no ip6tables on the node, or no IPv6 in its kernel: the rules with an IPv6 source are not applied ("+
 			strings.Join(noIP6, ", ")+")")
 	}
 	if s.Client {
