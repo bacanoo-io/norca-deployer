@@ -552,7 +552,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `ssh_password` | | Password (may be `!enc:`) |
 | `become` | `false` | Run the commands as root with `sudo` or `doas` (Linux only; nothing is needed when `ssh_user` is root) |
 | `become_method` | detected | `sudo` or `doas`; without it `sudo` when the node has it, else `doas` |
-| `become_password` | | sudo password (may be `!enc:`); not with `doas`, which does not read one |
+| `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
 | `known_hosts_file` | | Known hosts file for `strict` |
 

@@ -21,13 +21,16 @@ const (
 // runs in sh (dash on Debian and Ubuntu, bash on RHEL, busybox ash on
 // Alpine), not in the login shell of the SSH user, so it must not use bash
 // features. password says that sudo reads the password of the user on
-// stdin; doas cannot (the plan refuses become_password with doas).
+// stdin; doas cannot (the plan refuses become_password with doas). The
+// command itself then reads /dev/null: when sudo does not ask (NOPASSWD,
+// cached credentials) the password is still on stdin, and the command must
+// not get it.
 func PosixCommand(cmd string, esc Escalation, password bool) string {
 	inner := "sh -c " + ShellQuote(cmd)
 	switch esc {
 	case EscalationSudo:
 		if password {
-			return "sudo -S -p '' -- " + inner
+			return "sudo -S -p '' -- sh -c " + ShellQuote("exec </dev/null\n"+cmd)
 		}
 		return "sudo -n -- " + inner
 	case EscalationDoas:

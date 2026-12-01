@@ -4,6 +4,8 @@
 package connector
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -19,7 +21,8 @@ func TestPosixCommand(t *testing.T) {
 	}{
 		{"no escalation runs sh, not the login shell", EscalationNone, false, "sh -c " + quoted},
 		{"sudo without a password", EscalationSudo, false, "sudo -n -- sh -c " + quoted},
-		{"sudo reads the password on stdin", EscalationSudo, true, "sudo -S -p '' -- sh -c " + quoted},
+		{"sudo reads the password on stdin, the command does not", EscalationSudo, true,
+			"sudo -S -p '' -- sh -c " + ShellQuote("exec </dev/null\n"+cmd)},
 		{"doas", EscalationDoas, false, "doas -n -- sh -c " + quoted},
 	}
 	for _, tt := range tests {
@@ -31,6 +34,30 @@ func TestPosixCommand(t *testing.T) {
 				t.Fatal("the command runs in bash")
 			}
 		})
+	}
+}
+
+// When sudo does not ask (NOPASSWD, cached credentials), the password is
+// still on stdin: the command itself must not get it.
+func TestPosixCommandKeepsThePasswordFromTheCommand(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("no POSIX sh")
+	}
+	wrapped := PosixCommand("cat; echo done", EscalationSudo, true)
+	// Run what sudo runs, with what sudo leaves on stdin.
+	inner, ok := strings.CutPrefix(wrapped, "sudo -S -p '' -- ")
+	if !ok {
+		t.Fatalf("command %q", wrapped)
+	}
+	c := exec.Command(sh, "-c", inner)
+	c.Stdin = strings.NewReader("secret\n")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if strings.Contains(string(out), "secret") || !strings.Contains(string(out), "done") {
+		t.Fatalf("output %q", out)
 	}
 }
 
