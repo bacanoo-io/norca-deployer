@@ -18,11 +18,11 @@ With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
 | Server | `server.<region>.norca` | `server.<region>.norca`, `*.server.<region>.norca`, `*.<region>.norca`, `localhost`, `*.norca.internal`, `pki.server_additional_dns_sans` | `host`, `cluster_address`, `127.0.0.1`, `pki.server_additional_ip_sans` |
 | Client | `client.<region>.norca` | `client.<region>.norca`, `*.client.<region>.norca`, `localhost` | `127.0.0.1` |
 
-Node certificates are valid for 3 years.
+Node certificates are valid for 3 years, and never beyond the end of the CA that signs them. The deployer has no CA rotation: when the CA has less than 180 days left, `apply` warns.
 
 Norca checks the role names, not the peer IP addresses (`verify_server_hostname: true`). A client certificate is therefore independent of the node address. With `pki.generate_worker_pool_cert: true`, `certs/client-pool.pem` is issued once for clients that join outside the deployer.
 
-An existing certificate on a node is kept while it is signed by the CA, carries the expected names (and exactly the expected SPIFFE ID) and is valid for more than 30 days. Otherwise it is re-issued and the agent restarts.
+An existing certificate on a node is kept while it is signed by the CA, carries the expected names (and exactly the expected SPIFFE ID) and is valid for more than 30 days (or, near the end of the CA, until the CA ends: a new certificate could not live longer). Otherwise it is re-issued and the agent restarts.
 
 **HTTP client certificates:** `security.verify_https_client: true` makes the HTTP API require a client certificate. The deployer then issues `certs/cli.pem` for operators.
 
@@ -60,7 +60,7 @@ A system that runs a PKI of its own, with a signing CA, can chain it up to the c
 norca-deployer pki issue-intermediate -c cluster.yaml --name mesh
 ```
 
-It writes `certs/mesh-ca.pem`, `certs/mesh-ca-key.pem` (0600) and `certs/mesh-ca-chain.pem` (intermediate and root). The intermediate carries `spiffe://<trust_domain>`, is valid for 5 years (`--years`) and allows one more CA level below it (`--max-path-len`, for a signer of the other PKI). An existing intermediate is only replaced with `--force`.
+It writes `certs/mesh-ca.pem`, `certs/mesh-ca-key.pem` (0600) and `certs/mesh-ca-chain.pem` (intermediate and root). The intermediate carries `spiffe://<trust_domain>`, is valid for 5 years (`--years`; refused when it would end after the cluster CA) and allows one more CA level below it (`--max-path-len`, for a signer of the other PKI). An existing intermediate is only replaced with `--force`.
 
 ### Node CA for nodes that come up by themselves
 

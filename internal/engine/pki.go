@@ -74,6 +74,7 @@ func (r *Runner) loadPKI() error {
 			}
 		}
 		r.checkCATrustDomain()
+		warnCAExpiry(ca)
 		return nil
 	}
 	ca, err := pki.NewCA(r.plan.Metadata.Name, 10, td)
@@ -270,7 +271,7 @@ func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
-	bundle, err := r.ca.Issue(id, 3)
+	bundle, err := r.issueLeaf(id)
 	if err != nil {
 		return err
 	}
@@ -288,7 +289,7 @@ func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
 // the identity and the CA and its key file holds the key of the certificate.
 func (r *Runner) localClientCertReusable(certPath, keyPath string, id pki.Identity) bool {
 	certPEM, err := os.ReadFile(certPath)
-	if err != nil || !r.ca.Reusable(certPEM, id, certMinValidity) {
+	if err != nil || !r.ca.Reusable(certPEM, id, r.leafMinValidity()) {
 		return false
 	}
 	keyPEM, err := os.ReadFile(keyPath)
@@ -297,6 +298,37 @@ func (r *Runner) localClientCertReusable(certPath, keyPath string, id pki.Identi
 	}
 	_, err = tls.X509KeyPair(certPEM, keyPEM)
 	return err == nil
+}
+
+// leafYears is the validity of the node and local client certificates; a
+// leaf never outlives its CA.
+const leafYears = 3
+
+// caExpiryWarning is the remaining validity of the CA below which apply
+// warns: the deployer has no CA rotation, and every leaf ends with the CA.
+const caExpiryWarning = 180 * 24 * time.Hour
+
+// issueLeaf signs a node or local client certificate for leafYears, but
+// never beyond the end of the CA (pki IssueFor clamps it).
+func (r *Runner) issueLeaf(id pki.Identity) (*pki.CertificateBundle, error) {
+	return r.ca.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
+}
+
+// leafMinValidity is the remaining validity below which a leaf is issued
+// again: certMinValidity, but less near the end of the CA. A new leaf
+// cannot live longer than the CA, so issuing it would only restart the agent
+// on every apply.
+func (r *Runner) leafMinValidity() time.Duration {
+	return min(certMinValidity, time.Until(r.ca.Certificate.NotAfter)-time.Hour)
+}
+
+// warnCAExpiry warns when the CA ends within caExpiryWarning.
+func warnCAExpiry(ca *pki.CertificateAuthority) {
+	end := ca.Certificate.NotAfter
+	if left := time.Until(end); left < caExpiryWarning {
+		fmt.Printf("    [WARN] The CA expires on %s (in %d days); the node certificates end with it and the deployer has no CA rotation\n",
+			end.Format(time.DateOnly), int(left.Hours()/24))
+	}
 }
 
 // nodeIdentity is the certificate identity of a node.
@@ -360,12 +392,12 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 	certPath := joinPath(paths, paths.TLSDir, certName)
 	keyPath := joinPath(paths, paths.TLSDir, keyName)
 
-	if current, err := conn.ReadFile(certPath); err == nil && r.ca.Reusable(current, id, certMinValidity) {
+	if current, err := conn.ReadFile(certPath); err == nil && r.ca.Reusable(current, id, r.leafMinValidity()) {
 		if exists, _ := conn.FileExists(keyPath); exists {
 			return changed, nil
 		}
 	}
-	bundle, err := r.ca.Issue(id, 3)
+	bundle, err := r.issueLeaf(id)
 	if err != nil {
 		return false, err
 	}
@@ -504,6 +536,12 @@ func IssueIntermediate(plan *config.DeploymentPlan, o IntermediateOptions) ([]st
 				return nil, fmt.Errorf("%s already exists (use --force to replace the intermediate)", f)
 			}
 		}
+	}
+	// norca-pki does not clamp an intermediate to its CA: refuse one that
+	// would outlive it, as pki.IssueNodeCA does.
+	if end := time.Now().AddDate(o.Years, 0, 0); end.After(ca.Certificate.NotAfter) {
+		return nil, fmt.Errorf("the cluster CA expires on %s, before the intermediate would (%s): give fewer --years",
+			ca.Certificate.NotAfter.Format(time.DateOnly), end.Format(time.DateOnly))
 	}
 	bundle, err := ca.IssueIntermediate(fmt.Sprintf("%s %s Intermediate CA", plan.Metadata.Name, o.Name), o.Years, o.MaxPathLen, td)
 	if err != nil {

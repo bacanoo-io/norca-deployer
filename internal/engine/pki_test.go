@@ -4,10 +4,15 @@
 package engine
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -134,6 +139,132 @@ func TestIssueIntermediate(t *testing.T) {
 	}
 	if _, err := IssueIntermediate(plan, IntermediateOptions{Name: "Mesh CA", Years: 5}); err == nil {
 		t.Fatal("invalid name accepted")
+	}
+}
+
+// An intermediate CA cannot outlive the CA that signs it (review 2026-11-28
+// S8.1: --years 5 under a CA of one year gave 5 years).
+func TestIssueIntermediateBeyondTheCA(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	certPath, keyPath := writeCAFiles(t, t.TempDir(), 1)
+	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
+
+	files, err := IssueIntermediate(plan, IntermediateOptions{Name: "mesh", Years: 5, MaxPathLen: 1})
+	if err == nil {
+		inter, _ := os.ReadFile(files[0])
+		t.Fatalf("an intermediate until %s was issued under a CA of one year", certNotAfter(t, inter).Format(time.DateOnly))
+	}
+	if !strings.Contains(err.Error(), "cluster CA expires on") {
+		t.Fatalf("err = %v, want the end of the cluster CA", err)
+	}
+}
+
+func certNotAfter(t *testing.T, certPEM []byte) time.Time {
+	t.Helper()
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("no PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert.NotAfter
+}
+
+// caValidFor writes a self-signed CA that ends after the validity into dir
+// and returns the paths of its certificate and key.
+func caValidFor(t *testing.T, dir string, validity time.Duration) (certPath, keyPath string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "short Root CA", Organization: []string{"short"}},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(validity),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath = filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+// Node and local client certificates end with their CA at the latest
+// (review 2026-11-28 S8.1: they got 3 years under a CA of one year).
+func TestLeavesDoNotOutliveTheCA(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	certPath, keyPath := writeCAFiles(t, t.TempDir(), 1)
+	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
+	plan.Security.VerifyHTTPSClient = true
+
+	r := NewRunner(plan, nil)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	caEnd := r.ca.Certificate.NotAfter
+	if got := certNotAfter(t, []byte(readFile(t, filepath.Join(plan.BaseDir(), "certs", "cli.pem")))); got.After(caEnd) {
+		t.Errorf("cli.pem ends %s, after its CA (%s)", got.Format(time.DateOnly), caEnd.Format(time.DateOnly))
+	}
+
+	node := &plan.Inventory.Masters[0]
+	conn := connector.NewFakeConnector()
+	tg := &target{node: node, isMaster: true, paths: storage.ResolveNodePaths(node, plan), conn: conn}
+	if _, err := r.provisionCertificates(tg); err != nil {
+		t.Fatal(err)
+	}
+	if got := certNotAfter(t, conn.Files["/etc/norca.d/tls/server.pem"]); got.After(caEnd) {
+		t.Errorf("server.pem ends %s, after its CA (%s)", got.Format(time.DateOnly), caEnd.Format(time.DateOnly))
+	}
+}
+
+// A CA near its end gives its leaves no more than what it has left, and such a
+// leaf is kept: a new one could not live longer, and issuing it would restart
+// the agent on every apply. loadPKI warns about the end of the CA.
+func TestCANearItsEnd(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	certPath, keyPath := caValidFor(t, t.TempDir(), 10*24*time.Hour)
+	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
+	plan.Security.PKI.SPIFFE = nil
+
+	r := NewRunner(plan, nil)
+	out := captureStdout(t, func() {
+		if err := r.initPKI(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "[WARN]") || !strings.Contains(out, "expires on") {
+		t.Errorf("no warning about the end of the CA:\n%s", out)
+	}
+
+	node := &plan.Inventory.Clients[0]
+	conn := connector.NewFakeConnector()
+	tg := &target{node: node, paths: storage.ResolveNodePaths(node, plan), conn: conn}
+	if changed, err := r.provisionCertificates(tg); err != nil || !changed {
+		t.Fatalf("first issue: changed=%t err=%v", changed, err)
+	}
+	if got := certNotAfter(t, conn.Files["/etc/norca.d/tls/client.pem"]); got.After(r.ca.Certificate.NotAfter) {
+		t.Fatalf("client.pem ends %s, after its CA", got)
+	}
+	if changed, err := r.provisionCertificates(tg); err != nil || changed {
+		t.Fatalf("second run: changed=%t err=%v (a leaf that cannot get longer was issued again)", changed, err)
 	}
 }
 
