@@ -4,6 +4,8 @@
 package engine
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,10 +96,11 @@ func TestRoleChangeIsRefused(t *testing.T) {
 }
 
 // fakeAPI answers the API calls of the first server and records them.
+// servers are the Raft peers by node name; a peer removal takes one out.
 type fakeAPI struct {
-	mu     sync.Mutex
-	events []string
-	peers  int
+	mu      sync.Mutex
+	events  []string
+	servers []string
 }
 
 func (a *fakeAPI) conn() *connector.FakeConnector {
@@ -122,18 +125,24 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			a.events = append(a.events, "purge")
 			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"):
-			return ok(`{"Servers":[{"ID":"a","Node":"s1.global"},{"ID":"c","Node":"s3.global"}]}`)
+			var servers []string
+			for _, s := range a.servers {
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"addr-%s"}`, s, s, s))
+			}
+			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/raft/peer"):
-			a.events = append(a.events, "remove-peer "+cmd[strings.Index(cmd, "id="):strings.Index(cmd, "id=")+4])
-			a.peers--
+			_, id, _ := strings.Cut(cmd, "id=id-")
+			id, _, _ = strings.Cut(id, "'")
+			a.events = append(a.events, "remove-peer "+id)
+			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id })
 			return ok(``)
 		case strings.Contains(cmd, "/v1/agent/force-leave"):
 			a.events = append(a.events, "force-leave")
 			return ok(``)
 		case strings.Contains(cmd, "/v1/status/peers"):
-			peers := make([]string, a.peers)
-			for i := range peers {
-				peers[i] = `"x"`
+			var peers []string
+			for _, s := range a.servers {
+				peers = append(peers, `"addr-`+s+`"`)
 			}
 			return ok("[" + strings.Join(peers, ",") + "]")
 		}
@@ -232,18 +241,41 @@ func TestUninstallKillsWhatTheAgentLeaves(t *testing.T) {
 func TestDecommissionServerLeavesRaftAfterStop(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
-	api := &fakeAPI{peers: 2}
+	api := &fakeAPI{servers: []string{"s1", "s3"}}
 	r, first, nodes := decomRunner(t, plan, inst, api)
 
 	if err := r.decommission(first, ""); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(api.events, ", ")
-	if got != "uninstall s3, remove-peer id=c, force-leave" {
+	if got != "uninstall s3, remove-peer s3, force-leave" {
 		t.Fatalf("events: %s", got)
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
 		t.Fatal("data removed without purge_data")
+	}
+}
+
+// Several servers leave in one apply: after each removal the apply waits
+// for that removal, not for the final peer count of the plan.
+func TestDecommissionTwoServersInOneApply(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "s4": "master", "s5": "master"})
+	plan := planWith([]string{"s1", "s2", "s3"}, nil,
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s5"}},
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s4"}})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3", "s4", "s5"}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2,s3" {
+		t.Fatalf("raft peers after the apply: %s", got)
+	}
+	for _, name := range []string{"s4", "s5"} {
+		if _, e := inst.Lookup(name); e != nil {
+			t.Errorf("%s is still in the installed list", name)
+		}
 	}
 }
 

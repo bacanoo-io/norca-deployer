@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,7 +166,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return fmt.Errorf("raft configuration: %w", err)
 	}
-	removed := false
+	var removed []string // the Raft addresses of the removed peers
 	for _, s := range cfg.Servers {
 		if s.Node != member && s.Node != d.Hostname {
 			continue
@@ -173,29 +174,31 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 		if status, out, err := cli.api("DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("remove raft peer %s", s.ID), status, out, err)
 		}
-		removed = true
+		removed = append(removed, s.Address)
 	}
 	// Serf would otherwise list the server as failed for a long time.
 	if status, out, err := cli.api("POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
 		fmt.Printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
 	}
-	if removed {
-		fmt.Printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
-	} else {
+	if len(removed) == 0 {
 		fmt.Printf("    %s is not a Raft peer\n", d.Hostname)
+		return nil
 	}
+	fmt.Printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
 
-	// The remaining servers must agree on the new peer set.
-	want := len(r.plan.Inventory.Masters)
+	// The removal is committed when the peers (the Raft configuration of
+	// the leader) no longer list it. Other servers of the same apply may
+	// still be peers, so the count of the plan is no measure here.
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	for {
 		status, out, err := cli.api("GET", "/v1/status/peers", nil)
 		var peers []string
-		if err == nil && status == 200 && json.Unmarshal([]byte(out), &peers) == nil && len(peers) == want {
+		if err == nil && status == 200 && json.Unmarshal([]byte(out), &peers) == nil &&
+			!slices.ContainsFunc(peers, func(p string) bool { return slices.Contains(removed, p) }) {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the cluster has %d raft peers after removing %s, want %d: %s", len(peers), d.Hostname, want, out)
+			return fmt.Errorf("the raft peers still list %s (%s) after its removal: %s", d.Hostname, strings.Join(removed, ", "), out)
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
 			return fmt.Errorf("removing %s aborted: %w", d.Hostname, err)
