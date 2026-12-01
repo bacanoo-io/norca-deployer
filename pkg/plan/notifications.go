@@ -133,11 +133,13 @@ func checkNotificationURL(raw string) error {
 }
 
 // ResolvedGitOpsNotifications returns copies of the notifications of the
-// daemon's GitOps block with their URLs decrypted by resolve and their
+// enabled GitOps blocks with their URLs decrypted by resolve and their
 // !file: URLs read.
 func (p *DeploymentPlan) ResolvedGitOpsNotifications(resolve func(string) (string, error)) ([]GitOpsNotification, error) {
-	g := p.gitOpsConfig()
-	notifications := g.AllNotifications()
+	var notifications []GitOpsNotification
+	for _, g := range p.enabledGitOpsConfigs() {
+		notifications = append(notifications, g.AllNotifications()...)
+	}
 	for i := range notifications {
 		n := &notifications[i]
 		v := n.URL

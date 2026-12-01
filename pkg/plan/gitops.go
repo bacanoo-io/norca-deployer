@@ -186,6 +186,37 @@ func (p *DeploymentPlan) validateGitOps() error {
 			return err
 		}
 	}
+	return p.validateDaemonSettings()
+}
+
+// validateDaemonSettings refuses two enabled GitOps blocks that set a
+// setting of the daemon to different values, or a notification of one
+// name: the daemon has one of each.
+func (p *DeploymentPlan) validateDaemonSettings() error {
+	var debounce time.Duration
+	var buffer int
+	notes := map[string]bool{}
+	for i, g := range p.enabledGitOpsConfigs() {
+		if g.DebounceDuration != "" {
+			d, _ := time.ParseDuration(g.DebounceDuration)
+			if i > 0 && debounce != 0 && d != debounce {
+				return fmt.Errorf("gitops: debounce_duration is %s in rigger.gitops and %s in gitops: the daemon has one", debounce, d)
+			}
+			debounce = d
+		}
+		if g.LogBufferSize != 0 {
+			if i > 0 && buffer != 0 && g.LogBufferSize != buffer {
+				return fmt.Errorf("gitops: log_buffer_size is %d in rigger.gitops and %d in gitops: the daemon has one", buffer, g.LogBufferSize)
+			}
+			buffer = g.LogBufferSize
+		}
+		for _, n := range g.AllNotifications() {
+			if notes[n.Name] {
+				return fmt.Errorf("gitops notification %s: the name is given in rigger.gitops and in gitops", n.Name)
+			}
+			notes[n.Name] = true
+		}
+	}
 	return nil
 }
 
@@ -378,30 +409,42 @@ func validatePolicy(b *GitOpsBinding) error {
 	return nil
 }
 
-// GitOpsDebounce returns the debounce window; 0 means the default.
+// GitOpsDebounce returns the debounce window: the one of the first enabled
+// GitOps block that sets it (validation refuses two different ones); 0
+// means the default.
 func (p *DeploymentPlan) GitOpsDebounce() time.Duration {
-	if g := p.gitOpsConfig(); g != nil {
-		d, _ := time.ParseDuration(g.DebounceDuration)
-		return d
+	for _, g := range p.enabledGitOpsConfigs() {
+		if g.DebounceDuration != "" {
+			d, _ := time.ParseDuration(g.DebounceDuration)
+			return d
+		}
 	}
 	return 0
 }
 
-// GitOpsLogBufferSize returns the size of the log buffer; 0 means the default.
+// GitOpsLogBufferSize returns the size of the log buffer, as
+// GitOpsDebounce; 0 means the default.
 func (p *DeploymentPlan) GitOpsLogBufferSize() int {
-	if g := p.gitOpsConfig(); g != nil {
-		return g.LogBufferSize
+	for _, g := range p.enabledGitOpsConfigs() {
+		if g.LogBufferSize != 0 {
+			return g.LogBufferSize
+		}
 	}
 	return 0
 }
 
-// gitOpsConfig is the block whose settings the daemon takes: rigger.gitops
-// before the top-level gitops.
-func (p *DeploymentPlan) gitOpsConfig() *GitOpsConfig {
-	if p.Rigger != nil && p.Rigger.GitOps != nil {
-		return p.Rigger.GitOps
+// enabledGitOpsConfigs are the GitOps blocks whose settings the daemon
+// takes: the enabled ones, rigger.gitops before the top-level gitops. A
+// disabled block runs nothing, so its settings count for nothing either.
+func (p *DeploymentPlan) enabledGitOpsConfigs() []*GitOpsConfig {
+	var res []*GitOpsConfig
+	if p.Rigger != nil && p.Rigger.GitOps != nil && p.Rigger.GitOps.Enabled {
+		res = append(res, p.Rigger.GitOps)
 	}
-	return p.GitOps
+	if p.GitOps != nil && p.GitOps.Enabled {
+		res = append(res, p.GitOps)
+	}
+	return res
 }
 
 // ResolvedGitOpsBindings returns copies of the bindings with their secrets

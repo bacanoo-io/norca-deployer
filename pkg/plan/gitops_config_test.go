@@ -262,7 +262,8 @@ func TestGitOpsUnderRiggerNeedsNoStackOfThePlan(t *testing.T) {
 	}
 }
 
-// The bindings of rigger.gitops come before those of the top-level gitops.
+// The bindings of rigger.gitops come before those of the top-level gitops;
+// a setting of the daemon comes from the block that sets it.
 func TestGitOpsBothPlaces(t *testing.T) {
 	plan, err := LoadFromFile(writePlan(t, "p.yaml", `rigger:
   gitops:
@@ -274,7 +275,6 @@ func TestGitOpsBothPlaces(t *testing.T) {
         policy: {mode: plan-only}
 gitops:
   enabled: true
-  debounce_duration: 9s
   bindings:
     - name: b
       forgejo: {url: "https://f.example/o/b.git"}

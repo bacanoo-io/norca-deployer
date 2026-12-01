@@ -6,6 +6,7 @@ package plan
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // provider names the forge API a binding uses; the repository block gives
@@ -77,6 +78,48 @@ func TestGitOpsRefIsPinned(t *testing.T) {
 			_, err := LoadFromFile(writePlan(t, "p.yaml", tt.binding))
 			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
 				t.Fatalf("got %v, want %q", err, tt.err)
+			}
+		})
+	}
+}
+
+// The daemon takes each setting from the GitOps blocks that are enabled:
+// rigger.gitops first, then the top-level gitops; a disabled block, or one
+// that does not set the value, gives way to the other.
+func TestGitOpsDaemonSettings(t *testing.T) {
+	top := "gitops:\n  enabled: true\n  debounce_duration: 30s\n  log_buffer_size: 999\n  notifications:\n    - name: ops\n      url: https://hooks.example/x\n"
+	tests := []struct {
+		name, plan string
+		debounce   time.Duration
+		buffer     int
+		notes      int
+		err        string
+	}{
+		{"rigger.gitops disabled", "rigger:\n  gitops:\n    enabled: false\n    debounce_duration: 1s\n" + top, 30 * time.Second, 999, 1, ""},
+		{"rigger.gitops sets nothing", "rigger:\n  gitops:\n    enabled: true\n" + top, 30 * time.Second, 999, 1, ""},
+		{"only rigger.gitops", "rigger:\n  gitops:\n    enabled: true\n    debounce_duration: 2s\n", 2 * time.Second, 0, 0, ""},
+		{"the same value twice", "rigger:\n  gitops:\n    enabled: true\n    debounce_duration: 30s\n" + top, 30 * time.Second, 999, 1, ""},
+		{"two values", "rigger:\n  gitops:\n    enabled: true\n    debounce_duration: 2s\n" + top, 0, 0, 0, "debounce_duration"},
+		{"two buffers", "rigger:\n  gitops:\n    enabled: true\n    log_buffer_size: 5\n" + top, 0, 0, 0, "log_buffer_size"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := LoadFromFile(writePlan(t, "p.yaml", tt.plan))
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("got %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.GitOpsDebounce() != tt.debounce || plan.GitOpsLogBufferSize() != tt.buffer {
+				t.Fatalf("debounce %s, buffer %d", plan.GitOpsDebounce(), plan.GitOpsLogBufferSize())
+			}
+			notes, err := plan.ResolvedGitOpsNotifications(func(v string) (string, error) { return v, nil })
+			if err != nil || len(notes) != tt.notes {
+				t.Fatalf("notifications %+v, %v", notes, err)
 			}
 		})
 	}

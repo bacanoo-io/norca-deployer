@@ -341,7 +341,7 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 
 ## gitops
 
-Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindings` with a `name`, or in HCL a `binding "<name>"` block.
+Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindings` with a `name`, or in HCL a `binding "<name>"` block. When both blocks are there, the daemon runs the bindings and the notifications of the enabled ones and takes `debounce_duration` and `log_buffer_size` from the enabled block that sets them; two enabled blocks with different values, or a notification name in both, are an error.
 
 | Key | Default | Description |
 | --- | --- | --- |
