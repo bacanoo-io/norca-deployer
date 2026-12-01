@@ -137,23 +137,81 @@ func TestRoleChangeIsRefused(t *testing.T) {
 }
 
 // fakeAPI answers the API calls of the first server and records them.
-// servers are the Raft peers by node name; a peer removal takes one out.
-// The nodes named in unreachable cannot be connected to, and on those in
-// failUninstall the removal of the files fails.
+// servers are the Raft peers by node name (the voters); the cluster has a
+// leader while a majority of them runs, and a peer removal through the
+// leader needs one. The nodes named in unreachable cannot be connected to
+// and do not run; on those in failUninstall the removal of the files fails.
+// A server whose norca.hcl had leave_on_interrupt when it was restarted
+// leaves Raft when it is stopped, as Norca's Server.Leave does.
 type fakeAPI struct {
 	mu            sync.Mutex
 	events        []string
 	servers       []string
 	unreachable   map[string]bool
 	failUninstall map[string]bool
+	down          map[string]bool // servers whose agent was stopped
+	leaveOnInt    map[string]bool
+	noHCL         map[string]bool // nodes without a norca.hcl
 }
+
+// quorum reports whether a majority of the Raft voters runs (under mu).
+func (a *fakeAPI) quorum() bool {
+	up := 0
+	for _, s := range a.servers {
+		if !a.down[s] && !a.unreachable[s] {
+			up++
+		}
+	}
+	return up*2 > len(a.servers)
+}
+
+// fakeHCL is the norca.hcl of a node that is decommissioned.
+const fakeHCL = "/etc/norca.d/norca.hcl"
 
 // node is the connection to a node that is decommissioned.
 func (a *fakeAPI) node(name string) *connector.FakeConnector {
 	f := probed(debianProbe)
+	if !a.noHCL[name] {
+		f.Files[fakeHCL] = []byte("server {\n  enabled = true\n}\n")
+	}
+	ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 	f.Handler = func(cmd string) (string, error, bool) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if a.down == nil {
+			a.down, a.leaveOnInt = map[string]bool{}, map[string]bool{}
+		}
+		switch {
+		case strings.HasPrefix(cmd, "systemctl restart norca"):
+			a.events = append(a.events, "restart "+name)
+			a.down[name] = false
+			a.leaveOnInt[name] = strings.Contains(string(f.Files[fakeHCL]), "leave_on_interrupt = true")
+			return "", nil, true
+		case strings.HasPrefix(cmd, "systemctl stop norca") || strings.Contains(cmd, "systemctl disable --now norca"):
+			if !a.down[name] {
+				a.events = append(a.events, "stop "+name)
+				if a.leaveOnInt[name] && slices.Contains(a.servers, name) && a.quorum() {
+					a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == name })
+					a.events = append(a.events, "left "+name)
+				}
+				a.down[name] = true
+			}
+			if strings.HasPrefix(cmd, "systemctl stop norca") {
+				return "", nil, true
+			}
+		case strings.Contains(cmd, "/v1/agent/health"):
+			if a.down[name] {
+				return "< HTTP/1.1 500 Internal Server Error\n{\"server\":{\"ok\":false}}", nil, true
+			}
+			return ok(`{"server":{"ok":true}}`)
+		case strings.Contains(cmd, "/v1/status/leader"):
+			if !a.quorum() {
+				return ok(`""`)
+			}
+			return ok(`"addr-s1"`)
+		case strings.Contains(cmd, "/v1/status/peers"):
+			return ok(`["addr-s1"]`)
+		}
 		if strings.Contains(cmd, "rm -f '/usr/local/bin/norca'") {
 			a.events = append(a.events, "uninstall "+name)
 			if a.failUninstall[name] {
@@ -193,6 +251,9 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/raft/peer"):
+			if !a.quorum() {
+				return "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", nil, true
+			}
 			_, id, _ := strings.Cut(cmd, "id=id-")
 			id, _, _ = strings.Cut(id, "'")
 			a.events = append(a.events, "remove-peer "+id)
@@ -258,7 +319,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(api.events, ", ")
-	if got != "connect w2, drain, drain-status, gc, uninstall w2, purge" {
+	if got != "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge" {
 		t.Fatalf("events: %s", got)
 	}
 	script := strings.Join(nodes["w2"].Commands, "\n")
@@ -303,7 +364,12 @@ func TestUninstallKillsWhatTheAgentLeaves(t *testing.T) {
 	}
 }
 
-func TestDecommissionServerLeavesRaftAfterStop(t *testing.T) {
+// A leaving server leaves Raft while it runs: it is restarted with
+// leave_on_interrupt, stopped with SIGINT (Norca's graceful leave), and
+// uninstalled only after the Raft configuration no longer lists it. From 2
+// servers to 1 the remaining one keeps a quorum throughout; stopping the
+// server first would leave it alone in a configuration of two.
+func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
 	api := &fakeAPI{servers: []string{"s1", "s3"}}
@@ -313,11 +379,57 @@ func TestDecommissionServerLeavesRaftAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(api.events, ", ")
-	if got != "connect s3, uninstall s3, remove-peer s3, force-leave" {
+	if got != "connect s3, restart s3, stop s3, left s3, uninstall s3, force-leave" {
 		t.Fatalf("events: %s", got)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1" {
+		t.Fatalf("raft peers: %s", got)
+	}
+	if !strings.Contains(string(nodes["s3"].Files[fakeHCL]), "\nleave_on_interrupt = true\n") {
+		t.Fatalf("norca.hcl of the leaving server:\n%s", nodes["s3"].Files[fakeHCL])
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
 		t.Fatal("data removed without purge_data")
+	}
+}
+
+// A server that cannot leave by itself (here its norca.hcl is gone) is
+// stopped and then removed through the leader, while the others hold the
+// quorum.
+func TestDecommissionServerWithoutAGracefulLeave(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noHCL: map[string]bool{"s3": true}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "connect s3, stop s3, remove-peer s3, uninstall s3, force-leave" {
+		t.Fatalf("events: %s", got)
+	}
+}
+
+// From 3 servers to 1: each leaves in turn while the others hold the quorum.
+func TestDecommissionThreeServersToOne(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
+	plan := planWith([]string{"s1"}, nil,
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s2"}},
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1" {
+		t.Fatalf("raft peers: %s (events %v)", got, api.events)
+	}
+	for _, name := range []string{"s2", "s3"} {
+		if _, e := inst.Lookup(name); e != nil {
+			t.Errorf("%s is still in the installed list", name)
+		}
 	}
 }
 

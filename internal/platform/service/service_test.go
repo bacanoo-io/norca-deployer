@@ -6,6 +6,9 @@ package service
 import (
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 )
 
 // inOrder fails the test when a part of want is missing from script or comes
@@ -36,5 +39,32 @@ func TestSystemdRemoveStepsKillTheCgroupOfTheUnit(t *testing.T) {
 	)
 	if strings.Contains(apply, "--kill-who") {
 		t.Fatalf("the kill names an option older systemd versions refuse:\n%s", apply)
+	}
+}
+
+// Stop stops the agent with the stop signal of the init system (SIGINT; a
+// Windows service stop is an interrupt to the agent too), so that an agent
+// with leave_on_interrupt leaves the cluster; the service stays.
+func TestStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		m    Manager
+		want string
+	}{
+		"systemd": {Systemd{}, "systemctl stop norca"},
+		"openrc":  {OpenRC{}, "rc-service norca stop"},
+		"windows": {Windows{}, "Stop-Service -Name norca"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := connector.NewFakeConnector()
+			if err := tc.m.Stop(conn); err != nil {
+				t.Fatal(err)
+			}
+			if len(conn.Commands) != 1 || !strings.HasPrefix(conn.Commands[0], tc.want) {
+				t.Fatalf("commands = %q, want %q", conn.Commands, tc.want)
+			}
+		})
+	}
+	if !strings.Contains(LinuxUnit(&storage.ResolvedPaths{}, 0), "KillSignal=SIGINT") {
+		t.Fatal("the unit does not stop the agent with SIGINT")
 	}
 }

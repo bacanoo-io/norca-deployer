@@ -136,6 +136,16 @@ func (OpenRC) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error 
 	return nil
 }
 
+// Stop implements Manager: SIGINT, SIGKILL after 90 seconds (retry of the
+// script).
+func (OpenRC) Stop(conn connector.Connector) error {
+	out, err := conn.ExecuteCommand("rc-service " + Name + " stop")
+	if err != nil {
+		return fmt.Errorf("rc-service norca stop failed: %w (output: %s)", err, out)
+	}
+	return nil
+}
+
 // IsRunning implements Manager: the status is 0 when the service is
 // started (3 stopped, 32 crashed, 8 starting).
 func (OpenRC) IsRunning(conn connector.Connector) bool {

@@ -68,7 +68,7 @@ Clients are prepared in parallel like the servers, then restarted in batches of 
 ### 5. Post-cluster tasks (through the first server)
 
 - **ACL bootstrap** once, when `security.acl.auto_bootstrap` is set; the token is stored locally. A replica region does not bootstrap; it uses the authoritative region's token.
-- **Decommission:** nodes under `inventory.decommission` are drained or removed from Raft, stopped and uninstalled (see [Adding and removing nodes](adding-and-removing-nodes.md)).
+- **Decommission:** clients under `inventory.decommission` are drained, uninstalled and purged; servers leave Raft while they still run, then they are uninstalled (see [Adding and removing nodes](adding-and-removing-nodes.md)).
 - The **ACL policies** of `security.acl.policies`, optionally bound to jobs, and the **node pools** of `node_pools` (description and meta).
 - **Namespaces:** `norca-system`, the namespace of the operator modules, and those of `namespaces`; a missing one is created, and none is deleted (see [Namespaces](secrets-and-policies.md#namespaces)).
 - The **secrets and Variables** of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)), and with `node_scaling.enabled` the Variables of the node scaling operator.

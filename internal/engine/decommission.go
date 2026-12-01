@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -159,65 +158,164 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 	}
 }
 
+// decommissionServer takes a server out of Raft while it still runs, so
+// that the remaining servers keep their quorum: from two servers to one
+// the one left alone in a configuration of two would have none, and a peer
+// removal through the leader could not be committed. The server is
+// restarted with leave_on_interrupt and stopped with SIGINT, which makes
+// Norca leave gracefully (as leader it removes itself, else it waits until
+// the leader removed it); stopping it first and removing the peer then, as
+// the leader re-adds every alive server, is no option either. Only after
+// the Raft configuration no longer lists it is Norca uninstalled. A server
+// still listed then (it did not leave by itself, or it is marked
+// unreachable) is removed through the leader.
 func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) error {
 	n, err := r.openDecommissioned(d)
 	if err != nil {
 		return err
 	}
 	defer n.close()
-	// Stop the agent first: the remaining servers keep the quorum, and the
-	// leaving server cannot rejoin after it was removed from Raft.
+
+	member := d.Hostname + "." + r.plan.Metadata.Region
+	peers, err := raftPeers(cli, d, member)
+	if err != nil {
+		return err
+	}
+	wasPeer := len(peers) > 0
+	if wasPeer && n != nil {
+		if err := r.leaveRaft(cli, n, d, member); err != nil {
+			// The leader re-adds a server that still runs: it is stopped
+			// before its peer is removed (which needs the quorum of the
+			// others).
+			fmt.Printf("    [WARN] %s did not leave Raft by itself: %v; stopping it and removing it through the leader\n", d.Hostname, err)
+			if err := n.drivers.Service.Stop(n.conn); err != nil {
+				return fmt.Errorf("%s: %w", d.Host, err)
+			}
+		}
+	}
+	if err := r.removeRaftPeers(cli, d, member); err != nil {
+		return err
+	}
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
-
-	member := d.Hostname + "." + r.plan.Metadata.Region
-	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
-	if err != nil || status != 200 {
-		return apiError("raft configuration", status, out, err)
-	}
-	var cfg struct {
-		Servers []struct{ ID, Node, Address string }
-	}
-	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
-		return fmt.Errorf("raft configuration: %w", err)
-	}
-	var removed []string // the Raft addresses of the removed peers
-	for _, s := range cfg.Servers {
-		if s.Node != member && s.Node != d.Hostname {
-			continue
-		}
-		if status, out, err := cli.api("DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
-			return apiError(fmt.Sprintf("remove raft peer %s", s.ID), status, out, err)
-		}
-		removed = append(removed, s.Address)
-	}
-	// Serf would otherwise list the server as failed for a long time.
+	// Serf would otherwise list the server as failed (or left) for a long
+	// time.
 	if status, out, err := cli.api("POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
 		fmt.Printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
 	}
-	if len(removed) == 0 {
+	if wasPeer {
+		fmt.Printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
+	} else {
 		fmt.Printf("    %s is not a Raft peer\n", d.Hostname)
-		return nil
 	}
-	fmt.Printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
+	return nil
+}
 
-	// The removal is committed when the peers (the Raft configuration of
-	// the leader) no longer list it. Other servers of the same apply may
-	// still be peers, so the count of the plan is no measure here.
+// raftServer is a server of the Raft configuration.
+type raftServer struct{ ID, Node, Address string }
+
+// raftPeers returns the entries of the Raft configuration (asked through
+// the first server, which forwards to the leader) that are the server d.
+func raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
+	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
+	if err != nil || status != 200 {
+		return nil, apiError("raft configuration", status, out, err)
+	}
+	var cfg struct{ Servers []raftServer }
+	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
+		return nil, fmt.Errorf("raft configuration: %w", err)
+	}
+	var res []raftServer
+	for _, s := range cfg.Servers {
+		if s.Node == member || s.Node == d.Hostname {
+			res = append(res, s)
+		}
+	}
+	return res, nil
+}
+
+// leaveOnInterrupt is what decommission adds to the norca.hcl of a leaving
+// server.
+const leaveOnInterrupt = "\n# Added by norca-deployer for the decommission: the stop leaves Raft.\nleave_on_interrupt = true\n"
+
+// leaveRaft makes the leaving server leave Raft by itself: leave_on_interrupt
+// into its norca.hcl, a restart so that the agent reads it (a reload does
+// not), a wait until it is back with a leader, then the stop (SIGINT), and a
+// wait until the Raft configuration no longer lists it.
+func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionNode, member string) error {
+	path := joinPath(n.paths, n.paths.ConfigDir, "norca.hcl")
+	hcl, err := n.conn.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !strings.Contains(string(hcl), "\nleave_on_interrupt = true\n") {
+		if _, err := connector.SyncFile(n.conn, path, append(hcl, leaveOnInterrupt...), 0o640); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+	}
+	fmt.Printf("    [%s] restarting with leave_on_interrupt, to leave Raft...\n", d.Host)
+	if err := n.drivers.Service.Restart(n.conn, n.paths); err != nil {
+		return err
+	}
+	own := &remoteCLI{conn: n.conn, plan: r.plan, node: &d.NodeConfig, paths: n.paths, isMaster: true}
+	if err := r.waitFor(d.Hostname+" healthy with a leader", func() (bool, string) { return own.healthy(0) }); err != nil {
+		return err
+	}
+	if err := n.drivers.Service.Stop(n.conn); err != nil {
+		return err
+	}
+	if err := r.waitRaftGone(cli, d, member); err != nil {
+		return err
+	}
+	fmt.Printf("    [OK] %s left Raft\n", d.Hostname)
+	return nil
+}
+
+// removeRaftPeers removes the entries of the server d that the Raft
+// configuration still has through the leader, and waits until they are gone.
+// Other servers of the same apply may still be peers, so the count of the
+// plan is no measure here.
+func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) error {
+	peers, err := raftPeers(cli, d, member)
+	if err != nil || len(peers) == 0 {
+		return err
+	}
+	for _, s := range peers {
+		if status, out, err := cli.api("DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
+			return apiError(fmt.Sprintf("remove raft peer %s", s.ID), status, out, err)
+		}
+	}
+	return r.waitRaftGone(cli, d, member)
+}
+
+// waitRaftGone waits until the Raft configuration no longer lists d.
+func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, member string) error {
+	return r.waitFor(d.Hostname+" gone from the raft configuration", func() (bool, string) {
+		peers, err := raftPeers(cli, d, member)
+		switch {
+		case err != nil:
+			return false, err.Error()
+		case len(peers) > 0:
+			return false, fmt.Sprintf("still listed as %s (%s)", peers[0].ID, peers[0].Address)
+		}
+		return true, ""
+	})
+}
+
+// waitFor polls check until it is true, for up to upgrade.health_timeout.
+func (r *Runner) waitFor(what string, check func() (bool, string)) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	for {
-		status, out, err := cli.api("GET", "/v1/status/peers", nil)
-		var peers []string
-		if err == nil && status == 200 && json.Unmarshal([]byte(out), &peers) == nil &&
-			!slices.ContainsFunc(peers, func(p string) bool { return slices.Contains(removed, p) }) {
+		ok, reason := check()
+		if ok {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the raft peers still list %s (%s) after its removal: %s", d.Hostname, strings.Join(removed, ", "), out)
+			return fmt.Errorf("not %s after %ds: %s", what, r.plan.Upgrade.HealthTimeout, reason)
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
-			return fmt.Errorf("removing %s aborted: %w", d.Hostname, err)
+			return fmt.Errorf("waiting for %s aborted: %w", what, err)
 		}
 	}
 }

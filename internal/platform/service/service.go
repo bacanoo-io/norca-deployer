@@ -34,6 +34,8 @@ type Manager interface {
 	Restart(conn connector.Connector, paths *storage.ResolvedPaths) error
 	// IsRunning reports whether the agent runs.
 	IsRunning(conn connector.Connector) bool
+	// Stop stops the agent and leaves the service installed.
+	Stop(conn connector.Connector) error
 }
 
 // LinuxUnit renders the systemd unit. The agent runs as root: clients need
@@ -128,6 +130,16 @@ func (Systemd) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error
 	return nil
 }
 
+// Stop implements Manager: the unit stops the agent with SIGINT
+// (KillSignal) and waits until it exited.
+func (Systemd) Stop(conn connector.Connector) error {
+	out, err := conn.ExecuteCommand("systemctl stop " + Name)
+	if err != nil {
+		return fmt.Errorf("systemctl stop norca failed: %w (output: %s)", err, out)
+	}
+	return nil
+}
+
 // IsRunning implements Manager.
 func (Systemd) IsRunning(conn connector.Connector) bool {
 	out, err := conn.ExecuteCommand("systemctl is-active " + Name)
@@ -192,6 +204,17 @@ if (Test-Path -LiteralPath ` + connector.PSQuote(staged) + `) { Move-Item -Force
 Start-Service -Name norca`
 	if out, err := conn.ExecuteCommand(script); err != nil {
 		return fmt.Errorf("failed to restart the Windows service: %w (output: %s)", err, out)
+	}
+	return nil
+}
+
+// Stop implements Manager: the service stop reaches the agent as an
+// interrupt.
+func (Windows) Stop(conn connector.Connector) error {
+	script := `Stop-Service -Name norca -ErrorAction Stop
+(Get-Service -Name norca).WaitForStatus('Stopped', '00:01:00')`
+	if out, err := conn.ExecuteCommand(script); err != nil {
+		return fmt.Errorf("failed to stop the Windows service: %w (output: %s)", err, out)
 	}
 	return nil
 }

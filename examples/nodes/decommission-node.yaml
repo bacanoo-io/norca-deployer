@@ -8,9 +8,10 @@
 #                  stops Norca on it, purges the node from the cluster and
 #                  uninstalls Norca;
 #   for a server:  first restarts the remaining servers without it (one at a
-#                  time, quorum kept), then stops it, removes it from Raft and
-#                  Serf, waits until the remaining servers agree on the new
-#                  peer set, and uninstalls Norca.
+#                  time, quorum kept), then lets it leave Raft while it still
+#                  runs (restarted with leave_on_interrupt, stopped with
+#                  SIGINT), waits until the Raft configuration no longer has
+#                  it, uninstalls Norca and removes it from Serf.
 #
 # Clients are removed first, then servers one at a time.
 #
