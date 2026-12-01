@@ -129,7 +129,7 @@ The first of these that is set is the key. When it cannot be read or is not a ke
 - `scripts[].env` values
 - `security.gossip_encryption_key`
 
-An encrypted value that cannot be decrypted is an error; it is never sent as is. With a master key, the gossip key, the management token and the key of the generated CA are also stored encrypted.
+An encrypted value that cannot be decrypted is an error; it is never sent as is. With a master key, the deployer's own secrets are also stored encrypted: the gossip key, the management token (and the bootstrap secret kept before it), the installed nodes, the generated values and NKey seeds, and the key of the generated CA. A master key that appears later encrypts the ones still in plain text in place on the next `apply` (each is reported as "encrypted with the master key"); commands that change nothing, such as `plan`, leave them as they are. Files you name in the plan (`security.pki.ca_key_path`, `consul.token_file`, `federation.replication_token_file`) are read, and decrypted when encrypted, but never rewritten.
 
 ## SSH host keys
 

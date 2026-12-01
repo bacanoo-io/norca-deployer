@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -484,6 +485,19 @@ func TestConfiguredCAKeyIsNotRewritten(t *testing.T) {
 	}
 	if got := readFile(t, keyPath); got != string(ca.KeyPEM) {
 		t.Fatal("the key file named in the plan was rewritten")
+	}
+
+	// As in apply, with the store that encrypts the deployer's own plain
+	// secrets when it reads them.
+	r := NewRunner(plan, testVault(t))
+	if r.store, err = state.Open(plan, r.vault); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, keyPath); got != string(ca.KeyPEM) {
+		t.Fatal("apply rewrote the key file named in the plan")
 	}
 }
 

@@ -573,12 +573,14 @@ func (r *Runner) secretStore() *state.Store {
 }
 
 // loadCA loads the CA; the key file may be encrypted with the master key.
+// It never rewrites the key file: a configured one is the user's, and the
+// generated one is encrypted by protectCAKey.
 func loadCA(store *state.Store, certPath, keyPath string) (*pki.CertificateAuthority, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read CA certificate file: %w", err)
 	}
-	key, ok, err := store.ReadSecret(keyPath)
+	key, ok, err := store.ReadUserSecret(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read CA key file: %w", err)
 	}

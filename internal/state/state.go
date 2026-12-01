@@ -23,6 +23,9 @@ import (
 type Store struct {
 	Dir   string
 	vault *crypto.Vault
+	// writable is set by Open: ReadSecret may then encrypt a plain secret
+	// in place. A store of OpenReadOnly never changes a file by reading.
+	writable bool
 }
 
 // Open returns the store of a plan and creates its directory.
@@ -31,7 +34,7 @@ func Open(plan *config.DeploymentPlan, vault *crypto.Vault) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create state directory %s: %w", dir, err)
 	}
-	return &Store{Dir: dir, vault: vault}, nil
+	return &Store{Dir: dir, vault: vault, writable: true}, nil
 }
 
 // OpenReadOnly returns the store of a plan without creating its directory
@@ -49,26 +52,53 @@ func (s *Store) CacheDir() string { return s.Path("cache") }
 // KnownHostsPath is the known_hosts file of the tofu host key checking.
 func (s *Store) KnownHostsPath() string { return s.Path("known_hosts") }
 
-// ReadSecret reads a secret file; encrypted content is decrypted.
+// ReadSecret reads a secret file of the deployer; encrypted content is
+// decrypted. A file in plain text, stored before there was a master key, is
+// encrypted in place when the store has a master key and may write (Open,
+// not OpenReadOnly), so that a master key made later protects every secret
+// and not only the ones written after it.
 func (s *Store) ReadSecret(path string) (string, bool, error) {
+	val, encrypted, ok, err := s.readSecret(path)
+	if err != nil || !ok || encrypted || s.vault == nil || !s.writable {
+		return val, ok, err
+	}
+	if _, err := s.WriteSecret(path, val); err != nil {
+		return "", false, fmt.Errorf("failed to encrypt %s with the master key: %w", path, err)
+	}
+	fmt.Printf("    %s encrypted with the master key\n", path)
+	return val, true, nil
+}
+
+// ReadUserSecret reads a secret file that belongs to the user, such as one
+// named in the plan; encrypted content is decrypted, and the file is never
+// rewritten.
+func (s *Store) ReadUserSecret(path string) (string, bool, error) {
+	val, _, ok, err := s.readSecret(path)
+	return val, ok, err
+}
+
+// readSecret reads a secret file and decrypts encrypted content; encrypted
+// reports whether the file was encrypted, ok whether it exists.
+func (s *Store) readSecret(path string) (val string, encrypted, ok bool, err error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	val := strings.TrimSpace(string(data))
-	if strings.HasPrefix(val, crypto.EncryptedPrefix) {
-		if s.vault == nil {
-			return "", false, fmt.Errorf("%s is encrypted but no master key is available", path)
-		}
-		val, err = s.vault.Decrypt(val)
-		if err != nil {
-			return "", false, fmt.Errorf("%s: %w", path, err)
-		}
+	val = strings.TrimSpace(string(data))
+	if !strings.HasPrefix(val, crypto.EncryptedPrefix) {
+		return val, false, true, nil
 	}
-	return val, true, nil
+	if s.vault == nil {
+		return "", true, false, fmt.Errorf("%s is encrypted but no master key is available", path)
+	}
+	val, err = s.vault.Decrypt(val)
+	if err != nil {
+		return "", true, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return val, true, true, nil
 }
 
 // WriteSecret writes a secret file (0600), encrypted when a master key is

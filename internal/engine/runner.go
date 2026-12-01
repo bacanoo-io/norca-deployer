@@ -172,7 +172,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	if c := r.plan.Consul; c != nil && c.TokenFile != "" {
 		path := r.plan.ResolveLocalPath(c.TokenFile)
-		token, ok, err := store.ReadSecret(path)
+		token, ok, err := store.ReadUserSecret(path)
 		if err != nil {
 			return fmt.Errorf("consul token: %w", err)
 		}
@@ -726,7 +726,7 @@ func (r *Runner) resolveReplicationToken() error {
 			return nil
 		}
 		path := r.plan.ResolveLocalPath(r.plan.Federation.ReplicationTokenFile)
-		token, ok, err := r.store.ReadSecret(path)
+		token, ok, err := r.store.ReadUserSecret(path)
 		if err != nil {
 			return fmt.Errorf("replication token: %w", err)
 		}
