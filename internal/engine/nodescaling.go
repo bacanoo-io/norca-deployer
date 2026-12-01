@@ -5,7 +5,9 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -131,6 +133,11 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	return sb.String()
 }
 
+// errNoNodeCA is the error of a bootstrap Variable whose node CA was not
+// made yet (pki issue-node-ca): the only one that leaves the Variable out
+// with a warning.
+var errNoNodeCA = errors.New("no node CA")
+
 // nodeScalingBootstrap returns the items of the bootstrap Variable, or an
 // error naming what is missing.
 func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error) {
@@ -142,8 +149,11 @@ func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error
 	}
 	prefix := filepath.Join(plan.BaseDir(), "certs", "node-ca-"+region)
 	nodeCA, err := os.ReadFile(prefix + ".pem")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w for region %s (run `norca-deployer pki issue-node-ca`)", errNoNodeCA, region)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("no node CA for region %s (run `norca-deployer pki issue-node-ca`): %w", region, err)
+		return nil, fmt.Errorf("the node CA of region %s: %w", region, err)
 	}
 	nodeKey, err := os.ReadFile(prefix + "-key.pem")
 	if err != nil {
@@ -232,9 +242,13 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		path  string
 		items map[string]string
 	}{{nodeScalingNetworkPath(region), nodeScalingNetwork(r.plan)}}
-	if items, err := r.nodeScalingBootstrapItems(); err != nil {
+	items, err := r.nodeScalingBootstrapItems()
+	switch {
+	case errors.Is(err, errNoNodeCA):
 		fmt.Printf("    [WARN] node_scaling: the bootstrap is not written: %v\n", err)
-	} else {
+	case err != nil:
+		return fmt.Errorf("node_scaling: the bootstrap Variable: %w", err)
+	default:
 		vars = append(vars, struct {
 			path  string
 			items map[string]string

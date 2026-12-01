@@ -480,7 +480,9 @@ of the agent are those of an inventory client; the install script of the machine
 volume directories. Consul is not set up on a scaled node (its agent gets a `consul` block that
 turns the Consul integration off: no advertising, no joining through Consul; `consul.dns_forwarding`
 is done by the install script of the machine). It needs `security.tls_enabled` and `metadata.region`. Without a
-node CA the bootstrap is not written and `apply` says so:
+node CA the bootstrap is not written and `apply` says so (a warning); any other error of the
+bootstrap Variable (an unreadable node CA key, a failed download for the install script of
+`install: boot`) fails the `apply`:
 
 ```shell
 norca-deployer pki issue-node-ca -c cluster.yaml --region eu

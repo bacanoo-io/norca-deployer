@@ -357,6 +357,32 @@ func (p *DeploymentPlan) validateNodeMachine(m *NodeMachineConfig) error {
 			return fmt.Errorf("node_scaling.machine.install boot needs CNI plugins the machine can download " +
 				"(cni.source official or custom-url, not local-path); use install: image")
 		}
+		// The script is in the user data of every machine: no
+		// credentials of a repository a scaled client gets (apk takes
+		// none at all).
+		client := &NodeConfig{Platform: "linux"}
+		if hp := p.HostPackages; hp != nil {
+			var withAuth []string
+			if hp.Apt != nil {
+				for _, r := range hp.Apt.Repositories {
+					if r.Auth != nil && AppliesTo(r.Roles, nil, client, false) {
+						withAuth = append(withAuth, "host_packages.apt repository "+r.Name)
+					}
+				}
+			}
+			if hp.Dnf != nil {
+				for _, r := range hp.Dnf.Repositories {
+					if r.Auth != nil && AppliesTo(r.Roles, nil, client, false) {
+						withAuth = append(withAuth, "host_packages.dnf repository "+r.Name)
+					}
+				}
+			}
+			if len(withAuth) > 0 {
+				return fmt.Errorf("node_scaling.machine.install boot: %s has auth, and at boot the credentials would travel "+
+					"in the user data of every machine; use install: image (or limit the repository to roles: [master])",
+					strings.Join(withAuth, ", "))
+			}
+		}
 	}
 	return nil
 }

@@ -71,7 +71,7 @@ The keys are in the [configuration reference](configuration.md#node_scaling).
 - The release and the CNI plugins must be downloadable: `release.source` `official`,
   `custom-url` or `host-package`, and `cni.source` not `local-path`. The plan check refuses
   `local-path` with `boot`.
-- An APT or dnf repository with `auth` is refused (apk repositories take no credentials at all): its password would travel in the user data of
+- An APT or dnf repository with `auth` that a scaled client gets is refused by the plan check (apk repositories take no credentials at all; a repository with `roles: [master]` is not in the script): its password would travel in the user data of
   every machine (`... has credentials: at boot they would travel in the user data of the machine;
   use node_scaling.machine.install: image`).
 - One region has one bootstrap Variable, so the script is for one architecture

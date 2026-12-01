@@ -401,7 +401,16 @@ func TestInstallScriptPackagesOutOfReach(t *testing.T) {
 
 	auth := strings.Replace(machinePlan(officialRelease, "  machine: {install: boot}"), "        pin_priority: 600",
 		"        pin_priority: 600\n        auth: {username: u, password: secret-pass}", 1)
-	plan := loadPlan(t, auth)
+	// The plan check refuses it already; the script refuses it too.
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(path, []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPlanErr(path); err == nil || !strings.Contains(err.Error(), "install: image") {
+		t.Fatalf("plan with boot and repository credentials: %v", err)
+	}
+	plan := loadPlan(t, strings.Replace(auth, "{install: boot}", "{install: image}", 1))
+	plan.NodeScaling.Machine.Install = config.MachineInstallBoot
 	if _, err := GenerateInstallScript(context.Background(), plan, artifacts.NewResolver(plan, t.TempDir()), MachineScriptOptions{}); err == nil ||
 		!strings.Contains(err.Error(), "install: image") {
 		t.Fatalf("boot with repository credentials: %v", err)

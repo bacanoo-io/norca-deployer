@@ -242,6 +242,9 @@ func TestPublishNodeScalingNamespace(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, first, api := bootstrapRunner(t, tc.plan)
+			if err := r.initPKI(); err != nil {
+				t.Fatal(err)
+			}
 			// Without a node CA only the network Variable is written.
 			if err := r.publishNodeScaling(first, "token"); err != nil {
 				t.Fatal(err)
@@ -250,5 +253,26 @@ func TestPublishNodeScalingNamespace(t *testing.T) {
 				t.Fatalf("calls: %s", got)
 			}
 		})
+	}
+}
+
+// Only a missing node CA (not made yet) is a warning; any other error of the
+// bootstrap Variable (here the key of the node CA is gone; also a failed
+// download for the install script) fails the apply instead of leaving the
+// Variable missing or old behind a [SUCCESS].
+func TestPublishNodeScalingBootstrapErrors(t *testing.T) {
+	r, first, _ := bootstrapRunner(t, nodeScalingPlan)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := IssueNodeCA(r.plan, NodeCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.publishNodeScaling(first, "token"); err == nil || !strings.Contains(err.Error(), "key of the node CA") {
+		t.Fatalf("err = %v, want the unreadable key of the node CA", err)
 	}
 }

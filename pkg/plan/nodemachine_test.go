@@ -168,3 +168,28 @@ func TestNodeMachineValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// With install: boot the install script travels in the user data of every
+// machine: an APT or dnf repository with credentials that a scaled client
+// would get is refused at validate, not only when the script is rendered.
+func TestNodeMachineBootRefusesRepositoryCredentials(t *testing.T) {
+	boot := func(p *DeploymentPlan) *DeploymentPlan {
+		p.NodeScaling = &NodeScalingConfig{Machine: &NodeMachineConfig{Install: MachineInstallBoot}}
+		return p
+	}
+	p := boot(validPlan())
+	p.HostPackages.Apt.Repositories[0].Auth = &RepositoryAuth{Username: "u", Password: "p"}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "auth") || !strings.Contains(err.Error(), "internal") {
+		t.Fatalf("apt repository with auth: %v", err)
+	}
+	p.HostPackages.Apt.Repositories[0].Roles = []string{RoleMaster} // not on a scaled client
+	if err := p.Validate(); err != nil {
+		t.Fatalf("a servers-only repository with auth: %v", err)
+	}
+	p = boot(validPlan())
+	p.HostPackages.Dnf = &DnfPackages{Repositories: []DnfRepository{{Name: "corp", BaseURL: "https://rpm.example.com/el9", Key: testKey,
+		Auth: &RepositoryAuth{Username: "u", Password: "p"}}}}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "corp") {
+		t.Fatalf("dnf repository with auth: %v", err)
+	}
+}
