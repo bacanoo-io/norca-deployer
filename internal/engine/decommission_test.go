@@ -214,7 +214,7 @@ func TestUninstallKillsWhatTheAgentLeaves(t *testing.T) {
 	at := 0
 	for _, w := range []string{
 		"systemctl disable --now norca",
-		"systemctl kill --kill-whom=all --signal=SIGKILL norca",
+		"systemctl kill --signal=SIGKILL norca",
 		"rm -f /etc/systemd/system/norca.service",
 		"xargs docker rm -f",
 		`echo 1 >"${d}cgroup.kill"`,

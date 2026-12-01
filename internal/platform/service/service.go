@@ -106,11 +106,13 @@ func (Systemd) InstallSteps(paths *storage.ResolvedPaths, fdLimit int) []step.St
 // leaves the task executors and the log plugins of the agent (norca
 // executor, logmon, docker_logger) running in its cgroup: they are killed
 // while the unit still exists, so that nothing of the agent outlives it.
+// The kill names no --kill-whom: systemd before 252 calls that option
+// --kill-who and refuses the other name, and "all" is the default of both.
 func (Systemd) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 	return []step.Step{{
 		Name: "norca service removed",
 		Apply: "systemctl disable --now " + Name + " >/dev/null 2>&1 || true\n" +
-			"systemctl kill --kill-whom=all --signal=SIGKILL " + Name + " >/dev/null 2>&1 || true\n" +
+			"systemctl kill --signal=SIGKILL " + Name + " >/dev/null 2>&1 || true\n" +
 			"rm -f " + UnitPath + "\n" +
 			"systemctl daemon-reload >/dev/null 2>&1 || true\n" +
 			"systemctl reset-failed " + Name + " >/dev/null 2>&1 || true",

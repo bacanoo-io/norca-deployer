@@ -24,11 +24,17 @@ func inOrder(t *testing.T, script string, want ...string) {
 
 // The unit has KillMode=process: the removal kills what the stop leaves in
 // its cgroup (executors, logmon, docker_logger) while the unit still exists.
+// The kill names no --kill-whom: systemd before 252 knows only --kill-who
+// and refuses the command, and "all" is the default of both.
 func TestSystemdRemoveStepsKillTheCgroupOfTheUnit(t *testing.T) {
-	inOrder(t, Systemd{}.RemoveSteps(testPaths)[0].Apply,
+	apply := Systemd{}.RemoveSteps(testPaths)[0].Apply
+	inOrder(t, apply,
 		"systemctl disable --now norca",
-		"systemctl kill --kill-whom=all --signal=SIGKILL norca",
+		"systemctl kill --signal=SIGKILL norca",
 		"rm -f "+UnitPath,
 		"systemctl daemon-reload",
 	)
+	if strings.Contains(apply, "--kill-who") {
+		t.Fatalf("the kill names an option older systemd versions refuse:\n%s", apply)
+	}
 }
