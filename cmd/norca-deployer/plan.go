@@ -32,8 +32,12 @@ func newPlanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
 			if *format == formatJSON {
-				report, err := engine.InventoryReport(plan, vaultIfAvailable())
+				report, err := engine.InventoryReport(plan, vault)
 				if err != nil {
 					return err
 				}
@@ -186,7 +190,7 @@ func newPlanCmd() *cobra.Command {
 			}
 
 			// Plan compared with the nodes installed by earlier applies.
-			report, err := engine.InventoryReport(plan, vaultIfAvailable())
+			report, err := engine.InventoryReport(plan, vault)
 			if err != nil {
 				return err
 			}

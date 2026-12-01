@@ -71,12 +71,20 @@ func newSecretCmd() *cobra.Command {
 	return secretCmd
 }
 
-// vaultIfAvailable returns the vault of the master key, or nil without a key.
-func vaultIfAvailable() *crypto.Vault {
+// vaultIfAvailable returns the vault of the master key, or nil when no source
+// of the key is set. A key that was named but cannot be read or parsed is an
+// error: running on without it would store the secrets unencrypted.
+func vaultIfAvailable() (*crypto.Vault, error) {
 	key, err := crypto.ResolveMasterKey(secretKey, secretKeyFile)
-	if err != nil {
-		return nil
+	if errors.Is(err, crypto.ErrNoMasterKey) {
+		return nil, nil
 	}
-	v, _ := crypto.NewVault(key)
-	return v
+	if err != nil {
+		return nil, fmt.Errorf("master key: %w", err)
+	}
+	v, err := crypto.NewVault(key)
+	if err != nil {
+		return nil, fmt.Errorf("master key: %w", err)
+	}
+	return v, nil
 }

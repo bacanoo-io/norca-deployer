@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 )
@@ -20,6 +21,11 @@ const (
 	EncryptedPrefix = "!enc:v1:aes-gcm:"
 	KeySize         = 32 // AES-256 (32 bytes)
 )
+
+// ErrNoMasterKey means that no source of the master key is set: no flag, no
+// environment variable, no key file and no default key file. A source that
+// is set but cannot be used is another error.
+var ErrNoMasterKey = errors.New("master encryption key not found (use --secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)")
 
 // Vault manages AES-256-GCM encryption and decryption of secrets and credentials.
 type Vault struct {
@@ -34,7 +40,14 @@ func NewVault(key []byte) (*Vault, error) {
 	return &Vault{key: key}, nil
 }
 
-// ResolveMasterKey resolves the encryption key from available sources in order of precedence.
+// defaultKeyFile is the master key that `secret create-key` writes into the
+// current directory.
+const defaultKeyFile = ".norca-deployer.key"
+
+// ResolveMasterKey resolves the encryption key from available sources in
+// order of precedence. It returns ErrNoMasterKey only when no source is set;
+// a source that is set but cannot be read or parsed is an error of its own,
+// and the later sources are not tried.
 func ResolveMasterKey(keyFlag, keyFile string) ([]byte, error) {
 	// 1. Direct command line flag
 	if keyFlag != "" {
@@ -52,18 +65,26 @@ func ResolveMasterKey(keyFlag, keyFile string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to read key file (%s): %w", keyFile, err)
 		}
-		return parseKeyString(strings.TrimSpace(string(data)))
+		key, err := parseKeyString(string(data))
+		if err != nil {
+			return nil, fmt.Errorf("key file %s: %w", keyFile, err)
+		}
+		return key, nil
 	}
 
 	// 4. Local default key file
-	if _, err := os.Stat(".norca-deployer.key"); err == nil {
-		data, err := os.ReadFile(".norca-deployer.key")
-		if err == nil {
-			return parseKeyString(strings.TrimSpace(string(data)))
-		}
+	data, err := os.ReadFile(defaultKeyFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrNoMasterKey
+	case err != nil:
+		return nil, fmt.Errorf("failed to read key file (%s): %w", defaultKeyFile, err)
 	}
-
-	return nil, errors.New("master encryption key not found (use --secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)")
+	key, err := parseKeyString(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("key file %s: %w", defaultKeyFile, err)
+	}
+	return key, nil
 }
 
 // ReadKeyFile reads a key from one file only: unlike ResolveMasterKey it

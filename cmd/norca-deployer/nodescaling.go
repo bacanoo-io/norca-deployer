@@ -42,7 +42,10 @@ func newNodeScalingCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("invalid configuration: %w", err)
 			}
-			vault := vaultIfAvailable()
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
 			res := artifacts.NewResolver(plan, state.OpenReadOnly(plan, vault).CacheDir())
 			// stdout is the script: the downloads of checksum files are
 			// reported on stderr.

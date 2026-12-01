@@ -33,7 +33,9 @@ func newPkiCmd() *cobra.Command {
 				return err
 			}
 			inter.Force = force
-			inter.Vault = vaultIfAvailable()
+			if inter.Vault, err = vaultIfAvailable(); err != nil {
+				return err
+			}
 			files, err := engine.IssueIntermediate(plan, inter)
 			if err != nil {
 				return err
@@ -71,7 +73,9 @@ func newPkiCmd() *cobra.Command {
 				return err
 			}
 			nodeCA.Force = force
-			nodeCA.Vault = vaultIfAvailable()
+			if nodeCA.Vault, err = vaultIfAvailable(); err != nil {
+				return err
+			}
 			files, err := engine.IssueNodeCA(plan, nodeCA)
 			if err != nil {
 				return err

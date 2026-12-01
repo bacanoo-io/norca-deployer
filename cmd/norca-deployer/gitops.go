@@ -90,12 +90,16 @@ func gitPath(cfg *tree.Config) (*netpath.Path, error) {
 }
 
 // secretResolver decrypts !enc: values; one that can't be decrypted is an
-// error, never a credential.
+// error, never a credential. A master key that was named but can't be used
+// is the error of the first encrypted value.
 func secretResolver() func(string) (string, error) {
-	vault := vaultIfAvailable()
+	vault, keyErr := vaultIfAvailable()
 	return func(v string) (string, error) {
 		if !strings.HasPrefix(strings.TrimSpace(v), crypto.EncryptedPrefix) {
 			return v, nil
+		}
+		if keyErr != nil {
+			return "", keyErr
 		}
 		if vault == nil {
 			return "", errors.New("an encrypted secret is configured but no master key is available (use --secret-key or NORCA_DEPLOYER_SECRET_KEY)")

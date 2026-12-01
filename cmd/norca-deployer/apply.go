@@ -31,7 +31,11 @@ func newApplyCmd() *cobra.Command {
 			gentle, abort, stop := interruptContexts(cmd.Context(), sig, cmd.ErrOrStderr())
 			defer stop()
 
-			runner := engine.NewRunner(plan, vaultIfAvailable())
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
+			runner := engine.NewRunner(plan, vault)
 			runner.ForceRestart = forceRestart
 			runner.Abort = abort
 			if err := runner.Apply(gentle); err != nil {
