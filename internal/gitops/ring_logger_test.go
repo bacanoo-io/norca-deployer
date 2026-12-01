@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -181,5 +182,68 @@ func TestDaemon_LogsAfterAnEntry(t *testing.T) {
 	entries, h = get("after=log-1")
 	if ids(entries) != "log-6 log-7 log-8 log-9 log-10" || h.Get("X-Gitops-Log-Missed") != "4" || h.Get("X-Gitops-Log-Last") != "log-10" {
 		t.Fatalf("after a gap: %s, missed %q, last %q", ids(entries), h.Get("X-Gitops-Log-Missed"), h.Get("X-Gitops-Log-Last"))
+	}
+}
+
+// A reader whose entry is newer than the newest of the daemon has a
+// daemon that restarted (its numbers start again at log-1): it gets all
+// the entries, flagged, not nothing until the numbers pass its entry
+// (review of fix/review-2026-12-01, B10).
+func TestDaemon_LogsAfterARestart(t *testing.T) {
+	logger := NewRingLogger(10)
+	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}, Logger: logger, APIToken: "api"})
+	defer d.reconciler.Close()
+	for i := range 3 {
+		logger.Log(LogEntry{BindingName: "a", Details: fmt.Sprint(i)})
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/gitops/logs?after=log-40", nil)
+	req.Header.Set("Authorization", "Bearer api")
+	d.server.Handler.ServeHTTP(rec, req)
+	var entries []LogEntry
+	if err := json.NewDecoder(rec.Body).Decode(&entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 || rec.Header().Get("X-Gitops-Log-Restarted") != "1" || rec.Header().Get("X-Gitops-Log-Last") != "log-3" {
+		t.Fatalf("%d entries, restarted %q, last %q", len(entries), rec.Header().Get("X-Gitops-Log-Restarted"), rec.Header().Get("X-Gitops-Log-Last"))
+	}
+}
+
+// The tail and the newest entry are read together: an entry logged
+// between them would be printed twice by gitops logs -f, once in the tail
+// and once after the older newest entry (review of fix/review-2026-12-01,
+// B10).
+func TestDaemon_LogsTailAndLastAgree(t *testing.T) {
+	logger := NewRingLogger(1000)
+	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}, Logger: logger, APIToken: "api"})
+	defer d.reconciler.Close()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				logger.Log(LogEntry{BindingName: "a"})
+			}
+		}
+	})
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	for range 2000 {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/gitops/logs?tail=5", nil)
+		req.Header.Set("Authorization", "Bearer api")
+		d.server.Handler.ServeHTTP(rec, req)
+		var entries []LogEntry
+		if err := json.NewDecoder(rec.Body).Decode(&entries); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(entries); n > 0 && entries[n-1].ID != rec.Header().Get("X-Gitops-Log-Last") {
+			t.Fatalf("the tail ends at %s, the newest entry is %q", entries[n-1].ID, rec.Header().Get("X-Gitops-Log-Last"))
+		}
 	}
 }

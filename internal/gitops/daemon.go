@@ -372,10 +372,10 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// after=log-n: all the entries after that one (gitops logs -f), and how
-	// many were dropped from the ring before they were read.
-	_, last, _ := d.logger.Since(0, "")
-	entries := d.logger.Tail(n, bindingFilter)
+	// after=log-n: all the entries after that one (gitops logs -f), how
+	// many were dropped from the ring before they were read, and whether
+	// the daemon restarted since (its numbers start again).
+	entries, last := d.logger.TailAndLast(n, bindingFilter)
 	if a := r.URL.Query().Get("after"); a != "" {
 		after, ok := LogSeq(a)
 		if !ok {
@@ -386,9 +386,13 @@ func (d *Daemon) handleLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var missed uint64
-		entries, last, missed = d.logger.Since(after, bindingFilter)
+		var restarted bool
+		entries, last, missed, restarted = d.logger.Since(after, bindingFilter)
 		if missed > 0 {
 			w.Header().Set("X-Gitops-Log-Missed", strconv.FormatUint(missed, 10))
+		}
+		if restarted {
+			w.Header().Set("X-Gitops-Log-Restarted", "1")
 		}
 	}
 	if last > 0 {

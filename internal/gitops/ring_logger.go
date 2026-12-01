@@ -90,6 +90,11 @@ func (r *RingLogger) Tail(n int, bindingFilter string) []LogEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	return r.tailLocked(n, bindingFilter)
+}
+
+// tailLocked is Tail with the lock held.
+func (r *RingLogger) tailLocked(n int, bindingFilter string) []LogEntry {
 	if n <= 0 || n > r.count {
 		n = r.count
 	}
@@ -111,14 +116,31 @@ func (r *RingLogger) Tail(n int, bindingFilter string) []LogEntry {
 	return all
 }
 
-// Since returns the entries logged after the one numbered after (the n of
-// its ID log-n), optionally of one binding, all that the ring still has. It
-// also returns the number of the newest entry, and how many entries after
-// after, of any binding, were dropped from the ring before this read.
-func (r *RingLogger) Since(after uint64, bindingFilter string) (entries []LogEntry, last, missed uint64) {
+// TailAndLast returns Tail and the number of the newest entry (of any
+// binding; 0 without one), read together: an entry logged between two
+// reads would be in the tail but newer than the number, and a reader that
+// goes on after the number would get it twice.
+func (r *RingLogger) TailAndLast(n int, bindingFilter string) (entries []LogEntry, last uint64) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	return r.tailLocked(n, bindingFilter), r.seq.Load()
+}
+
+// Since returns the entries logged after the one numbered after (the n of
+// its ID log-n), optionally of one binding, all that the ring still has. It
+// also returns the number of the newest entry, and how many entries after
+// after, of any binding, were dropped from the ring before this read. An
+// after newer than the newest entry is of a daemon that restarted, whose
+// numbers start again at 1: then all the entries come, and restarted is
+// true.
+func (r *RingLogger) Since(after uint64, bindingFilter string) (entries []LogEntry, last, missed uint64, restarted bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if after > r.seq.Load() {
+		after, restarted = 0, true
+	}
 	start := (r.cursor - r.count + r.capacity) % r.capacity
 	for i := range r.count {
 		e := r.entries[(start+i)%r.capacity]
@@ -130,7 +152,7 @@ func (r *RingLogger) Since(after uint64, bindingFilter string) (entries []LogEnt
 			entries = append(entries, e)
 		}
 	}
-	return entries, last, missed
+	return entries, last, missed, restarted
 }
 
 // LogSeq is the number of a log ID (log-n); false for another ID.

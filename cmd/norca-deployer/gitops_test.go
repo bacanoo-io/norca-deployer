@@ -398,7 +398,12 @@ func (f *fakeLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out := f.entries
 	if after := r.URL.Query().Get("after"); after != "" {
 		n, _ := gitops.LogSeq(after)
-		out = f.entries[min(int(n), len(f.entries)):]
+		if int(n) > len(f.entries) {
+			// A daemon that restarted: everything, flagged.
+			w.Header().Set("X-Gitops-Log-Restarted", "1")
+			n = 0
+		}
+		out = f.entries[n:]
 	} else if tail, _ := strconv.Atoi(r.URL.Query().Get("tail")); tail < len(out) {
 		out = out[len(out)-tail:]
 	}
@@ -441,6 +446,45 @@ func TestGitOpsLogs_FollowPrintsEveryEntry(t *testing.T) {
 	}
 	if got := strings.Count(out.String(), "entry "); got != 121 {
 		t.Fatalf("%d entries printed, want 121:\n%s", got, out.String())
+	}
+}
+
+// gitops logs -f says that the daemon restarted, and prints its new log
+// from its first entry (review of fix/review-2026-12-01, B10).
+func TestGitOpsLogs_FollowSaysTheDaemonRestarted(t *testing.T) {
+	daemon := &fakeLogs{}
+	daemon.add(5)
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+
+	var out syncBuffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd.SetContext(ctx)
+	f := &logsFlags{addr: srv.URL, tail: 50, follow: true, every: 10 * time.Millisecond}
+	done := make(chan error, 1)
+	go func() { done <- f.run(cmd, "") }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for daemon.count() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	// The daemon restarts: its numbers start again.
+	daemon.mu.Lock()
+	daemon.entries = nil
+	daemon.mu.Unlock()
+	daemon.add(2)
+	for strings.Count(out.String(), "entry ") < 7 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), "entry "); got != 7 || !strings.Contains(out.String(), "the daemon restarted") {
+		t.Fatalf("%d entries printed, want 7 and the restart:\n%s", got, out.String())
 	}
 }
 

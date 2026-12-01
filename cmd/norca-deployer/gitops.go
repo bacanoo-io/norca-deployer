@@ -571,12 +571,14 @@ func (f *logsFlags) url(binding string) string {
 }
 
 // logsPage is what one read of the logs API gives: the entries, the ID of
-// the newest entry of the daemon, and how many entries were dropped from
-// its log before they were read.
+// the newest entry of the daemon, how many entries were dropped from its
+// log before they were read, and whether the daemon restarted since the
+// entry asked after.
 type logsPage struct {
-	entries []gitops.LogEntry
-	last    string
-	missed  string
+	entries   []gitops.LogEntry
+	last      string
+	missed    string
+	restarted bool
 }
 
 // urlAfter is the logs URL of the entries after the one with ID after; the
@@ -609,7 +611,8 @@ func (f *logsFlags) fetch(ctx context.Context, target string) (*logsPage, error)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("the daemon answered HTTP %d", resp.StatusCode)
 	}
-	page := &logsPage{last: resp.Header.Get("X-Gitops-Log-Last"), missed: resp.Header.Get("X-Gitops-Log-Missed")}
+	page := &logsPage{last: resp.Header.Get("X-Gitops-Log-Last"), missed: resp.Header.Get("X-Gitops-Log-Missed"),
+		restarted: resp.Header.Get("X-Gitops-Log-Restarted") != ""}
 	if err := json.NewDecoder(resp.Body).Decode(&page.entries); err != nil {
 		return nil, fmt.Errorf("failed to parse logs from daemon: %w", err)
 	}
@@ -666,6 +669,11 @@ func (f *logsFlags) run(cmd *cobra.Command, binding string) error {
 			}
 			if err != nil {
 				return err
+			}
+			if page.restarted {
+				fmt.Fprintln(out, "[...] the daemon restarted: its log starts again")
+				// A daemon without an entry yet: everything it logs.
+				last = "log-0"
 			}
 			if page.missed != "" {
 				fmt.Fprintf(out, "[...] %s entries were dropped from the log of the daemon before they were read (log_buffer_size)\n", page.missed)
