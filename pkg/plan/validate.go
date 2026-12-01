@@ -124,6 +124,9 @@ func (p *DeploymentPlan) validateCluster() error {
 		if d.Role != "" && d.Role != RoleMaster && d.Role != RoleClient {
 			return fmt.Errorf("%s: role %q must be master or client", what, d.Role)
 		}
+		if d.Unreachable && d.PurgeData {
+			return fmt.Errorf("%s: purge_data needs the machine, and unreachable: true says it is gone; remove one of them", what)
+		}
 		if err := check("decommission", i, &d.NodeConfig); err != nil {
 			return err
 		}

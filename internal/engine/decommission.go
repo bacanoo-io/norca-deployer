@@ -67,6 +67,13 @@ func (r *Runner) decommission(first *target, token string) error {
 }
 
 func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) error {
+	// Connected first: a node that cannot be reached stops here, before it
+	// is drained.
+	n, err := r.openDecommissioned(d)
+	if err != nil {
+		return err
+	}
+	defer n.close()
 	id, err := nodeID(cli, d.Hostname)
 	if err != nil {
 		return err
@@ -83,7 +90,9 @@ func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) 
 		}
 	}
 	// The agent is stopped before the purge, or it would register again.
-	r.uninstall(d)
+	if err := r.uninstall(n, d); err != nil {
+		return err
+	}
 	if id != "" {
 		if status, out, err := cli.api("POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
@@ -151,9 +160,16 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 }
 
 func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) error {
+	n, err := r.openDecommissioned(d)
+	if err != nil {
+		return err
+	}
+	defer n.close()
 	// Stop the agent first: the remaining servers keep the quorum, and the
 	// leaving server cannot rejoin after it was removed from Raft.
-	r.uninstall(d)
+	if err := r.uninstall(n, d); err != nil {
+		return err
+	}
 
 	member := d.Hostname + "." + r.plan.Metadata.Region
 	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
@@ -206,25 +222,53 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 }
 
+// decomNode is the connection to a node that is decommissioned; nil for a
+// node marked unreachable.
+type decomNode struct {
+	conn    connector.Connector
+	drivers *platform.Drivers
+	paths   *storage.ResolvedPaths
+}
+
+func (n *decomNode) close() {
+	if n != nil {
+		_ = n.conn.Close()
+	}
+}
+
+// openDecommissioned connects to a node to decommission. A node marked
+// unreachable (a machine that is gone for good) is not connected to: it
+// gets nil. Any other node that cannot be reached or driven is an error,
+// before anything is changed for it: its agent may still run.
+func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, error) {
+	if d.Unreachable {
+		fmt.Printf("    %s is marked unreachable: it is taken out of the cluster, and Norca is not uninstalled from it\n", d.Hostname)
+		return nil, nil
+	}
+	conn, facts, err := r.openNode(&d.NodeConfig)
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): %w\n"+
+			"  If the machine is gone for good, set unreachable: true on its inventory.decommission entry", d.Host, err)
+	}
+	drivers, err := platform.For(facts)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%s: Norca cannot be uninstalled: %w", d.Host, err)
+	}
+	return &decomNode{conn: conn, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}, nil
+}
+
 // uninstall stops the agent on the node and removes the service, the
 // configuration, the certificates and the binary; with purge_data also the
 // data, log and application directories. Host packages, CNI plugins, sysctl
-// and firewall settings stay. A node that cannot be reached (e.g. a deleted
-// machine) is only reported.
-func (r *Runner) uninstall(d *config.DecommissionNode) {
-	conn, facts, err := r.openNode(&d.NodeConfig)
-	if err != nil {
-		fmt.Printf("    [WARN] %s not reachable, Norca not uninstalled from it: %v\n", d.Host, err)
-		return
+// and firewall settings stay. A failed step is an error: the node is kept in
+// the installed list. A node marked unreachable (n nil) is skipped.
+func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
+	if n == nil {
+		return nil
 	}
-	defer conn.Close()
-	drivers, err := platform.For(facts)
-	if err != nil {
-		fmt.Printf("    [WARN] %s: Norca not uninstalled: %v\n", d.Host, err)
-		return
-	}
-	paths := storage.ResolveNodePaths(&d.NodeConfig, r.plan)
-	steps := drivers.Service.RemoveSteps(paths)
+	conn, paths := n.conn, n.paths
+	steps := n.drivers.Service.RemoveSteps(paths)
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true, Apply: windowsUninstallScript(paths, d.PurgeData)})
 	} else {
@@ -232,14 +276,14 @@ func (r *Runner) uninstall(d *config.DecommissionNode) {
 	}
 	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows")}
 	if _, _, err := ex.RunAll(r.abortCtx(), steps); err != nil {
-		fmt.Printf("    [WARN] %s: uninstall incomplete: %v\n", d.Host, err)
-		return
+		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
 	}
 	what := "service, configuration, certificates and binary"
 	if d.PurgeData {
 		what += ", data, logs and applications"
 	}
 	fmt.Printf("    [OK] %s: Norca stopped; %s removed\n", d.Host, what)
+	return nil
 }
 
 // taskCgroups is the cgroup (v2) under which the agent makes one cgroup per

@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -137,10 +138,31 @@ func TestRoleChangeIsRefused(t *testing.T) {
 
 // fakeAPI answers the API calls of the first server and records them.
 // servers are the Raft peers by node name; a peer removal takes one out.
+// The nodes named in unreachable cannot be connected to, and on those in
+// failUninstall the removal of the files fails.
 type fakeAPI struct {
-	mu      sync.Mutex
-	events  []string
-	servers []string
+	mu            sync.Mutex
+	events        []string
+	servers       []string
+	unreachable   map[string]bool
+	failUninstall map[string]bool
+}
+
+// node is the connection to a node that is decommissioned.
+func (a *fakeAPI) node(name string) *connector.FakeConnector {
+	f := probed(debianProbe)
+	f.Handler = func(cmd string) (string, error, bool) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if strings.Contains(cmd, "rm -f '/usr/local/bin/norca'") {
+			a.events = append(a.events, "uninstall "+name)
+			if a.failUninstall[name] {
+				return "rm: cannot remove: Read-only file system", errors.New("exit status 1"), true
+			}
+		}
+		return "", nil, false
+	}
+	return f
 }
 
 func (a *fakeAPI) conn() *connector.FakeConnector {
@@ -211,11 +233,14 @@ func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installe
 	}
 	nodes := map[string]*connector.FakeConnector{}
 	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
-		f := probed(debianProbe)
-		nodes[n.Hostname] = f
 		api.mu.Lock()
-		api.events = append(api.events, "uninstall "+n.Hostname)
-		api.mu.Unlock()
+		defer api.mu.Unlock()
+		api.events = append(api.events, "connect "+n.Hostname)
+		if api.unreachable[n.Hostname] {
+			return nil, errors.New("dial tcp " + n.Host + ":22: i/o timeout")
+		}
+		f := api.node(n.Hostname)
+		nodes[n.Hostname] = f
 		return f, nil
 	}
 	m := &plan.Inventory.Masters[0]
@@ -233,7 +258,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(api.events, ", ")
-	if got != "drain, drain-status, gc, uninstall w2, purge" {
+	if got != "connect w2, drain, drain-status, gc, uninstall w2, purge" {
 		t.Fatalf("events: %s", got)
 	}
 	script := strings.Join(nodes["w2"].Commands, "\n")
@@ -288,7 +313,7 @@ func TestDecommissionServerLeavesRaftAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(api.events, ", ")
-	if got != "uninstall s3, remove-peer s3, force-leave" {
+	if got != "connect s3, uninstall s3, remove-peer s3, force-leave" {
 		t.Fatalf("events: %s", got)
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
@@ -313,6 +338,81 @@ func TestDecommissionTwoServersInOneApply(t *testing.T) {
 		t.Fatalf("raft peers after the apply: %s", got)
 	}
 	for _, name := range []string{"s4", "s5"} {
+		if _, e := inst.Lookup(name); e != nil {
+			t.Errorf("%s is still in the installed list", name)
+		}
+	}
+}
+
+// A failed uninstall is no removal: the apply fails, the client is not
+// purged and stays in the installed list, so the next apply tries again.
+func TestFailedUninstallKeepsTheNode(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
+	api := &fakeAPI{failUninstall: map[string]bool{"w2": true}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	err := r.decommission(first, "")
+	if err == nil || !strings.Contains(err.Error(), "uninstall") {
+		t.Fatalf("err = %v, want the failed uninstall", err)
+	}
+	if slices.Contains(api.events, "purge") {
+		t.Fatalf("purged after a failed uninstall: %v", api.events)
+	}
+	if _, e := inst.Lookup("w2"); e == nil {
+		t.Fatal("the node was forgotten after a failed uninstall")
+	}
+}
+
+// A node that cannot be reached is an error that names unreachable: true,
+// and it stays in the list; a server is not taken out of Raft either.
+func TestUnreachableNodeNeedsTheKey(t *testing.T) {
+	for _, role := range []string{"client", "master"} {
+		t.Run(role, func(t *testing.T) {
+			inst := installedWith(map[string]string{"s1": "master", "s3": "master", "w2": "client"})
+			leaving, masters := "w2", []string{"s1", "s3"}
+			if role == "master" {
+				leaving, masters = "s3", []string{"s1", "w2"}
+				inst.Nodes["w2"].Role = "master"
+			}
+			plan := planWith(masters, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: leaving}})
+			api := &fakeAPI{servers: []string{"s1", "s3", "w2"}, unreachable: map[string]bool{leaving: true}}
+			r, first, _ := decomRunner(t, plan, inst, api)
+
+			err := r.decommission(first, "")
+			if err == nil || !strings.Contains(err.Error(), "unreachable: true") {
+				t.Fatalf("err = %v, want the key named", err)
+			}
+			for _, e := range api.events {
+				if e == "purge" || strings.HasPrefix(e, "remove-peer") {
+					t.Fatalf("taken out of the cluster although it may still run: %v", api.events)
+				}
+			}
+			if _, e := inst.Lookup(leaving); e == nil {
+				t.Fatal("the node was forgotten")
+			}
+		})
+	}
+}
+
+// unreachable: true: a machine that is gone for good is taken out of the
+// cluster without a connection, and forgotten.
+func TestUnreachableKeySkipsTheUninstall(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "w2": "client"})
+	plan := planWith([]string{"s1", "s2"}, nil,
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}, Unreachable: true},
+		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}, Unreachable: true})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, unreachable: map[string]bool{"w2": true, "s3": true}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "drain, drain-status, gc, purge, remove-peer s3, force-leave" {
+		t.Fatalf("events: %s", got)
+	}
+	for _, name := range []string{"w2", "s3"} {
 		if _, e := inst.Lookup(name); e != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}

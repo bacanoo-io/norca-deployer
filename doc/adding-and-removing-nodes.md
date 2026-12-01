@@ -69,7 +69,14 @@ The removal runs in the post-cluster stage, after the remaining nodes were rolle
 
 **Uninstall** removes the service, `norca.hcl`, the TLS files, the binary and `/var/lib/norca-deployer`; on Windows the service, the binary, the configuration and the TLS files. On Linux it also kills what the agent leaves running when it stops (the service keeps the task executors and log plugins over a restart of the agent) and, with cgroup v2, what still runs in the cgroups of its tasks. With `purge_data` the data directory (after unmounting allocation mounts), the log directory and the application directory are deleted too. **Host packages, CNI plugins, sysctl and firewall settings are left in place.**
 
-A machine that cannot be reached (for example, already deleted) is still removed from the cluster; `apply` prints a warning that Norca could not be uninstalled from it.
+The deployer connects to the leaving node before it changes anything for it. A node that cannot be reached, or whose uninstall fails, fails the `apply`: it is not purged or removed from Raft, it stays in the list of installed nodes, and the next `apply` tries again. A machine that is gone for good (deleted, its disk wiped) gets `unreachable: true`: it is taken out of the cluster without a connection (a client is drained and purged, a server is removed from Raft and Serf) and forgotten, and nothing is uninstalled. Do not use it for a machine that may come back: its agent would join the cluster again.
+
+```yaml
+inventory:
+  decommission:
+    - hostname: norca-worker-05
+      unreachable: true     # the machine is gone; nothing to uninstall
+```
 
 The entries can stay in the plan: a later `apply` reports them as decommissioned earlier and does nothing.
 

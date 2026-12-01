@@ -188,3 +188,25 @@ func TestFieldsThatWereNotChecked(t *testing.T) {
 		t.Fatalf("warnings %q", w)
 	}
 }
+
+// unreachable: true takes a machine that is gone for good out of the cluster
+// without uninstalling Norca from it; purge_data needs the machine.
+func TestValidateDecommissionUnreachable(t *testing.T) {
+	plan, err := loadBody(t, "plan.yaml", `
+metadata: {name: prod, region: eu}
+inventory:
+  masters: [{host: 10.0.0.1, hostname: s1}]
+  decommission:
+    - {hostname: w2, unreachable: true}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := plan.Inventory.Decommission[0]; !d.Unreachable {
+		t.Fatalf("unreachable not read: %+v", d)
+	}
+	plan.Inventory.Decommission[0].PurgeData = true
+	if err := plan.Validate(); err == nil || !strings.Contains(err.Error(), "purge_data") {
+		t.Fatalf("unreachable with purge_data: %v", err)
+	}
+}

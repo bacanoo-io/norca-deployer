@@ -1063,6 +1063,11 @@ type DecommissionNode struct {
 	DrainDeadline int `yaml:"drain_deadline,omitempty" json:"drain_deadline,omitempty"`
 	// PurgeData also deletes data_dir, log_dir and apps_dir.
 	PurgeData bool `yaml:"purge_data,omitempty" json:"purge_data,omitempty"`
+	// Unreachable marks a machine that is gone for good: it is taken out
+	// of the cluster without a connection to it, and Norca is not
+	// uninstalled from it. Without it a node that cannot be reached fails
+	// the decommission.
+	Unreachable bool `yaml:"unreachable,omitempty" json:"unreachable,omitempty"`
 }
 
 type NodeConfig struct {

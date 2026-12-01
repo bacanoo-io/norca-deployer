@@ -538,6 +538,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `connection` and other node keys | from the installed list | Required for a node not in the list |
 | `drain_deadline` | `600` | Seconds a client's allocations have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir` |
+| `unreachable` | `false` | The machine is gone for good: it is taken out of the cluster without a connection to it, nothing is uninstalled, and it is forgotten. Without it a node that cannot be reached fails the `apply`. Cannot be combined with `purge_data` |
 
 ### connection
 
