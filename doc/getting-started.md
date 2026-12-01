@@ -53,7 +53,7 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
 
    ```sh
    norca-deployer secret create-key                 # writes .norca-deployer.key (keep it safe)
-   norca-deployer secret encrypt 'ssh-password'     # paste the !enc:v1:... output into the plan
+   norca-deployer secret encrypt 'ssh-password'     # paste the "!enc:v1:..." output into the plan, quotes included
    ```
 
 3. **Check the plan.**

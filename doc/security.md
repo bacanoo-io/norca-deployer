@@ -120,7 +120,7 @@ The master key is a 256-bit AES key. It is looked up in this order:
 3. `--secret-key-file`
 4. `.norca-deployer.key` in the current directory (created by `secret create-key`)
 
-`norca-deployer secret encrypt '<value>'` prints an `!enc:v1:aes-gcm:...` value (AES-256-GCM). These fields accept encrypted values:
+`norca-deployer secret encrypt '<value>'` prints an `"!enc:v1:aes-gcm:..."` value (AES-256-GCM) in double quotes. In YAML the value must stay quoted: unquoted, `!enc:...` (like `!generate:...`, `!nkey-seed:...` and `!file:...`) is a YAML tag, which YAML reads as an empty value, so the deployer refuses such a value with the path of its key. These fields accept encrypted values:
 
 - `connection.ssh_password`, `ssh_key_passphrase`, `ssh_private_key`, `become_password`
 - `host_packages.apt.repositories[].auth.password`

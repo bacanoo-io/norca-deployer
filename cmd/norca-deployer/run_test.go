@@ -125,6 +125,19 @@ func TestEveryCommandChecksItsArguments(t *testing.T) {
 	walk(newRootCmd())
 }
 
+// secret encrypt prints the value in double quotes: unquoted, YAML reads
+// !enc:... as a tag with an empty value.
+func TestSecretEncryptPrintsAQuotedValue(t *testing.T) {
+	key := strings.Repeat("ab", 32)
+	code, stdout, stderr := execute(t, "secret", "encrypt", "--secret-key", key, "pw")
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "\n\"!enc:v1:aes-gcm:") || !strings.HasSuffix(stdout, "\"\n") {
+		t.Fatalf("stdout = %q, want the value in double quotes", stdout)
+	}
+}
+
 // Diagnostics belong to stderr: stdout carries the output of the command only,
 // so that it can be piped.
 func TestErrorsGoToStderrNotStdout(t *testing.T) {

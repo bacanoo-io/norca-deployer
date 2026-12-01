@@ -43,7 +43,7 @@ norca-deployer init -c cluster-deploy.yaml
 
 # 2. Optional: create a master key to encrypt secrets and the ACL token
 norca-deployer secret create-key
-norca-deployer secret encrypt 'my-ssh-password'   # prints !enc:v1:aes-gcm:...
+norca-deployer secret encrypt 'my-ssh-password'   # prints "!enc:v1:aes-gcm:...": paste it with the quotes
 
 # 3. Check the plan and see what will happen
 norca-deployer validate -c cluster-deploy.yaml

@@ -95,3 +95,51 @@ func TestDecodeIntoLabelsThatAreKeyNames(t *testing.T) {
 		t.Fatalf("got %+v", target.Regions)
 	}
 }
+
+// Unquoted, !enc:..., !generate:... and the other value forms are YAML
+// tags, whose value YAML reads as empty: such a value is refused with the
+// path of its key, and the quoted value is taken.
+func TestUnquotedTaggedValuesAreRefused(t *testing.T) {
+	head := "inventory:\n  masters:\n    - host: 10.0.0.1\n"
+	tests := []struct {
+		name, plan, at string
+	}{
+		{"gossip key", head + "security:\n  gossip_encryption_key: !enc:v1:aes-gcm:AAAA\n", "security.gossip_encryption_key (line 5)"},
+		{"ssh password", "inventory:\n  masters:\n    - host: 10.0.0.1\n      connection:\n        ssh_user: deploy\n        ssh_password: !enc:v1:aes-gcm:BBBB\n",
+			"inventory.masters[0].connection.ssh_password (line 6)"},
+		{"generated secret", head + "secrets:\n  bootstrap:\n    - path: a/b\n      items:\n        password: !generate:pw\n",
+			"secrets.bootstrap[0].items.password (line 8)"},
+		{"free-form value", head + "gitops:\n  enabled: false\n  bindings:\n    - name: a\n      values:\n        seed: !nkey-seed:app\n",
+			"gitops.bindings[0].values.seed (line 9)"},
+		{"file value", head + "gitops:\n  enabled: false\n  notifications:\n    - name: n\n      url: !file:hook.txt\n",
+			"gitops.notifications[0].url (line 8)"},
+		{"in a list", head + "gitops:\n  enabled: false\n  bindings:\n    - name: a\n      verify:\n        public_keys:\n          - !file:key.asc\n",
+			"gitops.bindings[0].verify.public_keys[0] (line 10)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.plan), FormatYAML, "")
+			if err == nil || !strings.Contains(err.Error(), tt.at) || !strings.Contains(err.Error(), "quote the value") {
+				t.Fatalf("got %v, want an error at %s", err, tt.at)
+			}
+		})
+	}
+
+	p, err := Parse([]byte(head+"security:\n  gossip_encryption_key: \"!enc:v1:aes-gcm:AAAA\"\n"), FormatYAML, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Security.GossipEncryptionKey != "!enc:v1:aes-gcm:AAAA" {
+		t.Fatalf("quoted value read as %q", p.Security.GossipEncryptionKey)
+	}
+
+	// The standard tags of YAML stay.
+	if _, err := Parse([]byte(head+"metadata:\n  name: !!str 123\n"), FormatYAML, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var target decodeTarget
+	if err := DecodeInto([]byte("name: !enc:v1:aes-gcm:AAAA\n"), FormatYAML, &target); err == nil || !strings.Contains(err.Error(), "quote the value") {
+		t.Fatalf("DecodeInto: %v", err)
+	}
+}

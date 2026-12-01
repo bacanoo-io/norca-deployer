@@ -60,7 +60,10 @@ func newSecretCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("encryption failed: %w", err)
 			}
-			fmt.Fprintf(out, "Encrypted value:\n%s\n", encrypted)
+			// In double quotes, as the plan needs it: unquoted, YAML reads
+			// !enc:... as a tag with an empty value (the base64 text needs
+			// no escaping).
+			fmt.Fprintf(out, "Encrypted value:\n\"%s\"\n", encrypted)
 			return nil
 		},
 	})

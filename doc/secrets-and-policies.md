@@ -67,7 +67,7 @@ With ACLs the writes use the management token; without a token the entries are s
 | Form | Value |
 | --- | --- |
 | `plain text` | As written (avoid for real secrets: the plan is a file) |
-| `!enc:v1:aes-gcm:...` | Encrypted with the master key (`norca-deployer secret encrypt`) |
+| `!enc:v1:aes-gcm:...` | Encrypted with the master key (`norca-deployer secret encrypt`); in YAML every `!` form is quoted (`"!enc:..."`), an unquoted one is refused |
 | `@path` | Content of a file on the operator machine, relative to the plan |
 | `!generate:<name>` | 32 random bytes, base64url (43 characters) |
 | `!generate:<name>:<bytes>` | The same with 16 to 512 random bytes |
