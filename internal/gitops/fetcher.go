@@ -530,28 +530,57 @@ func sshAuth(auth *AuthCredentials, repoURL string) (client.SSHAuth, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the SSH private key does not parse (%w)", err)
 	}
-	if auth.KnownHosts != "" {
-		callback, err := knownHostsCallback(auth.KnownHosts)
-		if err != nil {
-			return nil, err
-		}
-		keys.HostKeyCallback = callback
+	if auth.KnownHosts == "" {
+		return keys, nil
 	}
-	return keys, nil
+	known, err := parseKnownHosts(auth.KnownHosts)
+	if err != nil {
+		return nil, err
+	}
+	keys.HostKeyCallback = known.check
+	return &knownHostsAuth{PublicKeys: keys, known: known}, nil
 }
 
-// knownHostsCallback checks host keys against known_hosts lines in memory,
-// read as ssh reads them: a key under @revoked is refused for every host, a
-// line under @cert-authority names no host key (host certificates are not
-// taken), and a hashed host (|1|salt|hash, as ssh-keyscan -H writes it) is
-// matched by its HMAC.
-func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
-	type entry struct {
-		hosts []string
-		key   gossh.PublicKey
+// knownHostsAuth is the SSH authentication of a repository with known hosts
+// in memory. It names the host key algorithms of the keys it knows: without
+// them go-git takes them from the known_hosts files of the user, and fails
+// when there are none ("unable to find any valid known_hosts file") or lets
+// the client ask for a key type the lines do not have.
+type knownHostsAuth struct {
+	*gitssh.PublicKeys
+	known *knownHosts
+}
+
+// ClientConfig implements client.SSHAuth.
+func (a *knownHostsAuth) ClientConfig(ctx context.Context, req *transport.Request) (*gossh.ClientConfig, error) {
+	cfg, err := a.PublicKeys.ClientConfig(ctx, req)
+	if err != nil {
+		return nil, err
 	}
-	var entries []entry
-	revoked := map[string]bool{}
+	host := ""
+	if req != nil && req.URL != nil {
+		host = net.JoinHostPort(req.URL.Hostname(), cmp.Or(req.URL.Port(), "22"))
+	}
+	cfg.HostKeyAlgorithms = a.known.algorithms(host)
+	return cfg, nil
+}
+
+// knownHosts are known_hosts lines in memory, read as ssh reads them: a key
+// under @revoked is refused for every host, a line under @cert-authority
+// names no host key (host certificates are not taken), and a hashed host
+// (|1|salt|hash, as ssh-keyscan -H writes it) is matched by its HMAC.
+type knownHosts struct {
+	entries []knownHostsEntry
+	revoked map[string]bool
+}
+
+type knownHostsEntry struct {
+	hosts []string
+	key   gossh.PublicKey
+}
+
+func parseKnownHosts(lines string) (*knownHosts, error) {
+	k := &knownHosts{revoked: map[string]bool{}}
 	rest := []byte(lines)
 	for len(rest) > 0 {
 		marker, hosts, key, _, next, err := gossh.ParseKnownHosts(rest)
@@ -564,31 +593,77 @@ func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
 		rest = next
 		switch marker {
 		case "revoked":
-			revoked[string(key.Marshal())] = true
+			k.revoked[string(key.Marshal())] = true
 		case "":
-			entries = append(entries, entry{hosts: hosts, key: key})
+			k.entries = append(k.entries, knownHostsEntry{hosts: hosts, key: key})
 		}
 	}
-	if len(entries) == 0 {
+	if len(k.entries) == 0 {
 		return nil, errors.New("known_hosts: no host keys")
 	}
-	return func(hostname string, remote net.Addr, key gossh.PublicKey) error {
-		if revoked[string(key.Marshal())] {
-			return fmt.Errorf("host key of %s is revoked in known_hosts", hostname)
+	return k, nil
+}
+
+// knownHostsCallback checks host keys against known_hosts lines in memory.
+func knownHostsCallback(lines string) (gossh.HostKeyCallback, error) {
+	k, err := parseKnownHosts(lines)
+	if err != nil {
+		return nil, err
+	}
+	return k.check, nil
+}
+
+// check is the gossh.HostKeyCallback of the lines.
+func (k *knownHosts) check(hostname string, _ net.Addr, key gossh.PublicKey) error {
+	if k.revoked[string(key.Marshal())] {
+		return fmt.Errorf("host key of %s is revoked in known_hosts", hostname)
+	}
+	for _, e := range k.forHost(hostname) {
+		if string(e.key.Marshal()) == string(key.Marshal()) {
+			return nil
 		}
-		want := knownhosts.Normalize(hostname)
-		for _, e := range entries {
-			if string(e.key.Marshal()) != string(key.Marshal()) {
-				continue
-			}
-			for _, h := range e.hosts {
-				if knownHostMatches(h, want) {
-					return nil
-				}
+	}
+	return fmt.Errorf("host key of %s is not in known_hosts", hostname)
+}
+
+// forHost returns the entries that name a host ("host:port").
+func (k *knownHosts) forHost(hostname string) []knownHostsEntry {
+	want := knownhosts.Normalize(hostname)
+	var found []knownHostsEntry
+	for _, e := range k.entries {
+		if slices.ContainsFunc(e.hosts, func(h string) bool { return knownHostMatches(h, want) }) {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
+// algorithms returns the host key algorithms of the keys the lines have for
+// a host ("host:port"), for ssh.ClientConfig.HostKeyAlgorithms. A host the
+// lines do not name gets those of every key, so that the check, not the
+// lookup of a known_hosts file, refuses it.
+func (k *knownHosts) algorithms(hostname string) []string {
+	entries := k.forHost(hostname)
+	if len(entries) == 0 {
+		entries = k.entries
+	}
+	var algos []string
+	for _, e := range entries {
+		if k.revoked[string(e.key.Marshal())] {
+			continue
+		}
+		types := []string{e.key.Type()}
+		if e.key.Type() == gossh.KeyAlgoRSA {
+			// An RSA key signs with SHA-2 too.
+			types = []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, gossh.KeyAlgoRSA}
+		}
+		for _, a := range types {
+			if !slices.Contains(algos, a) {
+				algos = append(algos, a)
 			}
 		}
-		return fmt.Errorf("host key of %s is not in known_hosts", hostname)
-	}, nil
+	}
+	return algos
 }
 
 // knownHostMatches tells whether a host of a known_hosts line is the

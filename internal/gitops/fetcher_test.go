@@ -8,12 +8,18 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/pem"
 	"net"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/backend"
@@ -168,6 +174,122 @@ func TestRun_ReportsTheArchiveFailure(t *testing.T) {
 		}
 	}
 	t.Fatalf("events %+v", events)
+}
+
+// sshGitServer is an SSH server with an ECDSA and an Ed25519 host key that
+// takes any client key and refuses the git command; exec reports that a
+// client got through the handshake.
+func sshGitServer(t *testing.T) (addr string, ecdsaKey, ed25519Key gossh.PublicKey, exec <-chan struct{}) {
+	t.Helper()
+	cfg := &gossh.ServerConfig{
+		PublicKeyCallback: func(gossh.ConnMetadata, gossh.PublicKey) (*gossh.Permissions, error) { return nil, nil },
+	}
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, priv := range []any{ecPriv, edPriv} {
+		signer, err := gossh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AddHostKey(signer)
+		if signer.PublicKey().Type() == gossh.KeyAlgoED25519 {
+			ed25519Key = signer.PublicKey()
+		} else {
+			ecdsaKey = signer.PublicKey()
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	execs := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, chans, reqs, err := gossh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				go gossh.DiscardRequests(reqs)
+				for nc := range chans {
+					ch, requests, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					for req := range requests {
+						_ = req.Reply(false, nil)
+						if req.Type == "exec" {
+							execs <- struct{}{}
+							_ = ch.Close()
+						}
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), ecdsaKey, ed25519Key, execs
+}
+
+// The known hosts of a binding are all the client needs: no known_hosts
+// file on the machine, and the host key algorithm is that of the key the
+// binding knows, whichever the client prefers (review of
+// fix/review-2026-12-01, B2).
+func TestFetch_SSHWithInMemoryKnownHostsOnly(t *testing.T) {
+	t.Run("no known_hosts file", func(t *testing.T) {
+		t.Setenv("SSH_KNOWN_HOSTS", filepath.Join(t.TempDir(), "absent"))
+		testSSHFetchWithInMemoryKnownHosts(t)
+	})
+	t.Run("a known_hosts file without the host", func(t *testing.T) {
+		empty := filepath.Join(t.TempDir(), "known_hosts")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SSH_KNOWN_HOSTS", empty)
+		testSSHFetchWithInMemoryKnownHosts(t)
+	})
+}
+
+func testSSHFetchWithInMemoryKnownHosts(t *testing.T) {
+	addr, ecdsaKey, ed25519Key, execs := sshGitServer(t)
+	_, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := gossh.MarshalPrivateKey(clientPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]gossh.PublicKey{"ecdsa": ecdsaKey, "ed25519": ed25519Key} {
+		t.Run(name, func(t *testing.T) {
+			opts := &FetchOptions{
+				URL: "ssh://git@" + addr + "/repo.git",
+				Auth: &AuthCredentials{
+					SSHPrivateKey: string(pem.EncodeToMemory(block)),
+					KnownHosts:    knownhosts.Line([]string{knownhosts.Normalize(addr)}, key),
+				},
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err := fetchWithGoGit(ctx, opts, "")
+			select {
+			case <-execs:
+			default:
+				t.Fatalf("the clone did not get through the SSH handshake: %v", err)
+			}
+		})
+	}
 }
 
 // The known_hosts lines of a binding are read as ssh reads them: a
