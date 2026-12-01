@@ -278,9 +278,10 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		provider = p
 		signed = append(signed, b)
 	}
+	// An unknown binding answers as a wrong signature does: a 404 would let
+	// anyone probe the names of the bindings without the secret.
 	if !known {
-		http.Error(w, "Unknown binding", http.StatusNotFound)
-		return
+		lastErr = fmt.Errorf("no binding %q", bindingName)
 	}
 	if len(signed) == 0 {
 		if lastErr == nil {

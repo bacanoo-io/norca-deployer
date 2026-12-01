@@ -376,7 +376,7 @@ NORCA_GITOPS_API_TOKEN=... norca-deployer gitops daemon --addr :9095 \
 ```
 
 Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL finds the bindings by their secret;
-`?binding=<name>` names one.
+`?binding=<name>` names one; a name that is not a binding is answered `401`, as a wrong signature is.
 
 - **Authentication.** Each binding has its `secret_key`, and the provider of the signature must fit the binding;
   Forgejo and Gitea signatures fit a binding of either (Forgejo sends both headers). Secrets don't leave the

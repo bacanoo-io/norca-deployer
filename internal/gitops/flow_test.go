@@ -612,7 +612,9 @@ func TestDaemon_ForgedAndForeignRequests(t *testing.T) {
 	if status := f.post(t, "", "push", "wrong", push(sha)); status != 401 {
 		t.Fatalf("status %d", status)
 	}
-	if status := f.post(t, "?binding=other", "push", "secret", push(sha)); status != 404 {
+	// An unknown binding answers as a wrong signature does: names can't be
+	// probed without the secret (review G6.11).
+	if status := f.post(t, "?binding=other", "push", "secret", push(sha)); status != 401 {
 		t.Fatalf("status %d", status)
 	}
 	// Another repository under the same webhook secret.
