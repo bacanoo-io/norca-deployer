@@ -439,6 +439,9 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.hostPackagesWarning(); w != "" {
 		res = append(res, w)
 	}
+	if w := p.driverWarning(); w != "" {
+		res = append(res, w)
+	}
 	return res
 }
 

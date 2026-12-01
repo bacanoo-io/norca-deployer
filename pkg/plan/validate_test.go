@@ -131,3 +131,60 @@ func TestFirstErrorIsStable(t *testing.T) {
 		})
 	}
 }
+
+// Fields that end up in file names, the agent configuration or the
+// selection of nodes are checked.
+func TestFieldsThatWereNotChecked(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(p *DeploymentPlan)
+		err    string
+	}{
+		{"bind address", func(p *DeploymentPlan) { p.Network.BindAddress = "not an ip" }, "network.bind_address"},
+		{"bind address ip", func(p *DeploymentPlan) { p.Network.BindAddress = "0.0.0.0" }, ""},
+		{"bind address template", func(p *DeploymentPlan) { p.Network.BindAddress = `{{ GetPrivateIP }}` }, ""},
+		{"region", func(p *DeploymentPlan) { p.Metadata.Region = "../../x" }, "metadata.region"},
+		{"datacenter", func(p *DeploymentPlan) { p.Metadata.Datacenter = "a b" }, "metadata.datacenter"},
+		{"datacenter of a node", func(p *DeploymentPlan) { p.Inventory.Masters[0].Datacenter = "a/b" }, "datacenter"},
+		{"region with a dot", func(p *DeploymentPlan) { p.Metadata.Region = "eu-west.1" }, ""},
+		{"driver name", func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{Drivers: []string{"docker,exec"}}
+		}, "drivers"},
+		{"host volume without name", func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{CustomHostVolumes: []HostVolumeConfig{{Path: "/data"}}}
+		}, "custom_host_volumes[0]"},
+		{"host volume relative path", func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{CustomHostVolumes: []HostVolumeConfig{{Name: "data", Path: "data"}}}
+		}, "custom_host_volumes[0]"},
+		{"host volume on windows", func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{CustomHostVolumes: []HostVolumeConfig{{Name: "data", Path: `C:\data`}}}
+		}, ""},
+		{"host volume", func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ClientSettings = &ClientSettings{CustomHostVolumes: []HostVolumeConfig{{Name: "data", Path: "/data"}}}
+		}, ""},
+		{"script hosts", func(p *DeploymentPlan) { p.Scripts[0].Hosts = []string{"nope"} }, `scripts[0]: hosts: "nope"`},
+		{"script hosts of the plan", func(p *DeploymentPlan) { p.Scripts[0].Hosts = []string{"10.0.0.1"} }, ""},
+		{"package hosts", func(p *DeploymentPlan) { p.HostPackages.Apt.Install[0].Hosts = []string{"nope"} }, `host_packages.apt.install[0]: hosts: "nope"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := validPlan()
+			tt.mutate(p)
+			err := p.Validate()
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Fatalf("got %v, want %q", err, tt.err)
+			}
+		})
+	}
+
+	// A driver that is no built-in driver of Norca may be a plugin: a
+	// warning, not an error.
+	p := validPlan()
+	p.Inventory.Masters[0].ClientSettings = &ClientSettings{Drivers: []string{"docker", "bogus"}}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if w := strings.Join(p.Warnings(), "\n"); !strings.Contains(w, `"bogus"`) {
+		t.Fatalf("warnings %q", w)
+	}
+}

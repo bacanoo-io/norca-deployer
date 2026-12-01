@@ -28,7 +28,46 @@ var (
 	metaKeyRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 	nodeLabelRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	portListRe  = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*$`)
+	// driverNameRe is a task driver as driver.allowlist lists it (comma
+	// separated).
+	driverNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	windowsAbsRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 )
+
+// builtinDrivers are the task drivers Norca has; another name may be a
+// plugin, which validate warns about.
+var builtinDrivers = []string{"docker", "exec", "exec2", "java", "qemu", "raw_exec"}
+
+// driverWarning names the drivers of the plan that are no built-in driver
+// of Norca.
+func (p *DeploymentPlan) driverWarning() string {
+	var unknown []string
+	add := func(cs *ClientSettings) {
+		if cs == nil {
+			return
+		}
+		for _, d := range cs.Drivers {
+			if !slices.Contains(builtinDrivers, d) && !slices.Contains(unknown, d) {
+				unknown = append(unknown, d)
+			}
+		}
+	}
+	add(p.ClientDefaults)
+	for i := range p.Inventory.Masters {
+		add(p.Inventory.Masters[i].ClientSettings)
+	}
+	for i := range p.Inventory.Clients {
+		add(p.Inventory.Clients[i].ClientSettings)
+	}
+	if p.NodeScaling != nil {
+		add(p.NodeScaling.Client)
+	}
+	if len(unknown) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("drivers: %q are no built-in drivers of Norca (%s): fine for a driver plugin, a typing error otherwise",
+		unknown, strings.Join(builtinDrivers, ", "))
+}
 
 // DynamicPortRange returns the range of the dynamic allocation ports.
 func (p *DeploymentPlan) DynamicPortRange() (int, int) {
@@ -196,6 +235,19 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		}
 		if strings.Contains(cs.Extra, "\x00") {
 			return fmt.Errorf("%s: extra contains a NUL byte", what)
+		}
+		for _, d := range cs.Drivers {
+			if !driverNameRe.MatchString(d) {
+				return fmt.Errorf("%s: drivers: %q is not the name of a driver", what, d)
+			}
+		}
+		for i, hv := range cs.CustomHostVolumes {
+			if !metaKeyRe.MatchString(hv.Name) {
+				return fmt.Errorf("%s: custom_host_volumes[%d]: name %q must be letters, digits, '_', '.' or '-'", what, i, hv.Name)
+			}
+			if !strings.HasPrefix(hv.Path, "/") && !windowsAbsRe.MatchString(hv.Path) {
+				return fmt.Errorf("%s: custom_host_volumes[%d] (%s): path %q must be an absolute path", what, i, hv.Name, hv.Path)
+			}
 		}
 		for _, dev := range cs.RawExecAllowedDevices {
 			if dev != "*" && !strings.HasPrefix(path.Clean(dev), "/dev/") {

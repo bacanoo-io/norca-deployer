@@ -77,8 +77,8 @@ The body of the block is taken as it is written, one level of indentation less: 
 | Key | Default | Description |
 | --- | --- | --- |
 | `name` | `norca-cluster` | Cluster name; the CN of a generated CA |
-| `region` | `global` | Region of every node in the plan |
-| `datacenter` | `dc1` | Default datacenter; `inventory.*.datacenter` overrides it |
+| `region` | `global` | Region of every node in the plan: letters, digits, `_`, `.` and `-` (not first) |
+| `datacenter` | `dc1` | Default datacenter; `inventory.*.datacenter` overrides it. Letters, digits, `_`, `.` and `-` (not first) |
 
 ## release
 
@@ -137,7 +137,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `bind_address` | | Listen address; empty: the cluster address of each node (HTTP also `127.0.0.1`) |
+| `bind_address` | | Listen address: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`); empty: the cluster address of each node (HTTP also `127.0.0.1`) |
 | `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Allocation port range; the firewall opens the same range |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Agent ports |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers (NATS embedded in Norca): consumers, and the routes between the servers |
@@ -296,7 +296,7 @@ See [Host packages and scripts](host-packages-and-scripts.md).
 | `families` | all | Only on nodes of these families: `debian`, `rhel`, `alpine`, `windows`; they must fit the interpreter (`windows` only with `powershell` or none, Linux families only with `bash`, `sh` or none, not both without an interpreter) |
 | `path` / `inline` | | Script file (relative to the plan) or body; exactly one |
 | `roles` | all | `master`, `client` |
-| `hosts` | all | Host addresses or hostnames |
+| `hosts` | all | Host addresses or hostnames of nodes of the plan (another one is an error) |
 | `env` | | Environment variables; values may be `!enc:` secrets |
 | `timeout` | `600` | Seconds; then the script is stopped (on Windows with the processes it started) and the node fails |
 | `always` | `false` | Run on every apply |
@@ -564,13 +564,13 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `drivers` | `[docker, exec]` | `driver.allowlist` |
+| `drivers` | `[docker, exec]` | `driver.allowlist`. A name that is no built-in driver of Norca (`docker`, `exec`, `exec2`, `java`, `qemu`, `raw_exec`) is a warning of `validate`: fine for a driver plugin |
 | `enable_raw_exec` | `false` | Enable the `raw_exec` plugin |
 | `raw_exec_allowed_devices` | | Devices `raw_exec` tasks may use beyond the default ones (cgroups v2 filters them): paths under `/dev`, e.g. `[/dev/fuse]` for FUSE mounts, or `["*"]`; written as `allowed_devices` of the `raw_exec` plugin |
 | `network_interface` | | Interface for allocation addresses |
 | `gc_disk_usage_threshold` | | Allocation GC threshold in percent |
 | `native_app_volumes.enable_defaults` | `false` | Native application host volumes under `apps_dir` |
-| `custom_host_volumes[]` | | `name`, `path`, `read_only`, `owner`, `mode` |
+| `custom_host_volumes[]` | | `name`, `path` (absolute), `read_only`, `owner`, `mode` |
 | `node_class` | | `${node.class}` |
 | `node_pool` | `default` | Node pool of the node |
 | `meta` | | Labels `${meta.<key>}` |

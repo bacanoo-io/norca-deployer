@@ -663,6 +663,24 @@ func (p *DeploymentPlan) validatePackageList(list []HostPackage, rules packageRu
 		if err := validateRoles(what, pkg.Roles); err != nil {
 			return err
 		}
+		if err := p.validateHosts(what, pkg.Hosts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateHosts refuses a hosts entry that is no host or hostname of a node
+// of the plan: it would select no node without a word.
+func (p *DeploymentPlan) validateHosts(what string, hosts []string) error {
+	for _, h := range hosts {
+		known := false
+		for _, n := range slices.Concat(p.Inventory.Masters, p.Inventory.Clients) {
+			known = known || h == n.Host || h == n.Hostname && h != ""
+		}
+		if !known {
+			return fmt.Errorf("%s: hosts: %q is no host or hostname of a node of the plan", what, h)
+		}
 	}
 	return nil
 }
@@ -885,6 +903,9 @@ func (p *DeploymentPlan) validateScripts() error {
 			return fmt.Errorf("%s: timeout must not be negative", what)
 		}
 		if err := validateRoles(what, s.Roles); err != nil {
+			return err
+		}
+		if err := p.validateHosts(what, s.Hosts); err != nil {
 			return err
 		}
 	}

@@ -39,14 +39,27 @@ var (
 	// the v.
 	releaseTagRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`)
 	sha256Re     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// locationNameRe is a region or a datacenter.
+	locationNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
 // validateCluster checks the inventory, release, CNI, security and Rigger
 // settings that the original validation did not cover.
 func (p *DeploymentPlan) validateCluster() error {
+	// The region names the file of the installed nodes
+	// (nodes-<region>.json) and both go into the agent configuration.
+	if !locationNameRe.MatchString(p.Metadata.Region) {
+		return fmt.Errorf("metadata.region %q must be letters, digits, '_', '.' or '-' (not first)", p.Metadata.Region)
+	}
+	if !locationNameRe.MatchString(p.Metadata.Datacenter) {
+		return fmt.Errorf("metadata.datacenter %q must be letters, digits, '_', '.' or '-' (not first)", p.Metadata.Datacenter)
+	}
 	seen := map[string]string{}
 	check := func(role string, idx int, n *NodeConfig) error {
 		what := fmt.Sprintf("%s[%d] (%s)", role, idx, n.Host)
+		if n.Datacenter != "" && !locationNameRe.MatchString(n.Datacenter) {
+			return fmt.Errorf("%s: datacenter %q must be letters, digits, '_', '.' or '-' (not first)", what, n.Datacenter)
+		}
 		switch n.Platform {
 		case "linux", "windows":
 		default:
