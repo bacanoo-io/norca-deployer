@@ -536,15 +536,28 @@ func lookupSum(sumsPath, name string) (string, error) {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
+	// bare is the digest of a file that holds nothing else: such a
+	// single-entry checksum file names no file at all.
+	var bare string
+	lines := 0
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		lines++
 		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
 			return strings.ToLower(fields[0]), nil
 		}
-		// Single-entry checksum files may name the file differently.
-		if len(fields) >= 1 && len(fields[0]) == 64 && !strings.Contains(sc.Text(), " ") {
-			return strings.ToLower(fields[0]), nil
+		if len(fields) == 1 && len(fields[0]) == 64 {
+			bare = fields[0]
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("%s: %w", filepath.Base(sumsPath), err)
+	}
+	if lines == 1 && bare != "" {
+		return strings.ToLower(bare), nil
 	}
 	return "", fmt.Errorf("%s has no checksum for %s", filepath.Base(sumsPath), name)
 }

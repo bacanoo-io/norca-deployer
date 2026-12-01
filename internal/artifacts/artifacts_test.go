@@ -260,6 +260,45 @@ func TestConcurrentPlatformsShareTheSumsDownload(t *testing.T) {
 	}
 }
 
+func TestLookupSum(t *testing.T) {
+	a, b := hexSum([]byte("a")), hexSum([]byte("b"))
+	tests := []struct {
+		name    string
+		content string
+		file    string
+		want    string // "" means an error
+	}{
+		{"two spaces", a + "  a.tgz\n" + b + "  b.tgz\n", "b.tgz", b},
+		{"binary mode", a + " *a.tgz\n", "a.tgz", a},
+		{"tabs", a + "\ta.tgz\n" + b + "\tb.tgz\n", "b.tgz", b},
+		{"upper case digest", strings.ToUpper(a) + "  a.tgz\n", "a.tgz", a},
+		{"only a digest", a + "\n", "anything.tgz", a},
+		{"not listed", a + "  a.tgz\n" + b + "  b.tgz\n", "c.tgz", ""},
+		// review 2026-11-28 S8.7: a tab-separated line passed for the file
+		// with only a digest, and the first digest came back for any name.
+		{"not listed, tabs", a + "\ta.tgz\n" + b + "\tb.tgz\n", "c.tgz", ""},
+		{"not listed, one tab line", a + "\ta.tgz\n", "c.tgz", ""},
+		{"two bare digests", a + "\n" + b + "\n", "a.tgz", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "SHA256SUMS")
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := lookupSum(path, tt.file)
+			switch {
+			case tt.want == "" && err == nil:
+				t.Fatalf("got %s, want an error", got)
+			case tt.want == "" && !strings.Contains(err.Error(), "has no checksum for "+tt.file):
+				t.Fatalf("err = %v", err)
+			case tt.want != "" && (err != nil || got != tt.want):
+				t.Fatalf("got %q, %v; want %s", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestChecksumMismatchRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".sha256") {
