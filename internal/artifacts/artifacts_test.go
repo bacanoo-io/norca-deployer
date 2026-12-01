@@ -612,6 +612,41 @@ func TestLocalPathMusl(t *testing.T) {
 	}
 }
 
+// local-path with one file for glibc and musl nodes (a static build) and one
+// checksum_sha256: the digest is that of the one file, so both platforms
+// use it; only two files under one digest are refused (review of
+// fix/review-2026-12-01, item A7).
+func TestLocalPathOneDigestForOneFile(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "norca")
+	fakeELF(t, bin, "")
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := &config.DeploymentPlan{Release: config.ReleaseConfig{
+		Source: config.ReleaseLocalPath, LocalBinaryPath: bin, ChecksumSHA256: hexSum(data),
+	}}
+	res := NewResolver(plan, t.TempDir())
+	for _, libc := range []string{LibcGlibc, LibcMusl} {
+		if f, err := res.NorcaBinary(t.Context(), "linux", "amd64", libc); err != nil || f.Path != bin {
+			t.Fatalf("%s: %+v, %v", libc, f, err)
+		}
+	}
+
+	// Two files under one digest: the second platform is refused.
+	fakeELF(t, filepath.Join(dir, "norca_linux_amd64"), "")
+	fakeELF(t, filepath.Join(dir, "norca_linux_arm64"), "")
+	plan.Release.LocalBinaryPath = filepath.Join(dir, "norca_{os}_{arch}")
+	res = NewResolver(plan, t.TempDir())
+	if _, err := res.NorcaBinary(t.Context(), "linux", "amd64", LibcGlibc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.NorcaBinary(t.Context(), "linux", "arm64", LibcGlibc); err == nil || !strings.Contains(err.Error(), "release.checksums_sha256") {
+		t.Fatalf("two files under one digest: %v", err)
+	}
+}
+
 // join_download source official: the URL of norca-join of the release of
 // norca-platform for the architecture, and its digest from the SHA256SUMS
 // of the release, downloaded once; the binary itself is not downloaded.

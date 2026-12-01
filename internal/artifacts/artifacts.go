@@ -54,10 +54,16 @@ type Resolver struct {
 	// files serializes the work on one cache file that several platforms
 	// share, such as the checksum file of a release (fileLock).
 	files map[string]*sync.Mutex
-	// digestPlatform is, per setting ("release", "cni"), the platform its
-	// one digest (checksum_sha256) was first used for (planDigest).
-	digestPlatform map[string]string
+	// digestUse is, per setting ("release", "cni"), the file and the
+	// platform its one digest (checksum_sha256) was first used for
+	// (planDigest).
+	digestUse map[string]digestUse
 }
+
+// digestUse is the first use of the one digest of a setting: the file it is
+// the digest of (the archive of a platform, or the local file of
+// local-path), and the platform.
+type digestUse struct{ file, platform string }
 
 // SetLog sends the reports of the downloads to w instead of stdout: a
 // command whose stdout is its output (a script) reports them on stderr.
@@ -79,7 +85,7 @@ func NewResolver(plan *config.DeploymentPlan, cacheDir string) *Resolver {
 		results:    map[string]*result{},
 		files:      map[string]*sync.Mutex{},
 
-		digestPlatform: map[string]string{},
+		digestUse: map[string]digestUse{},
 	}
 }
 
@@ -131,23 +137,34 @@ func Platform(goos, arch, libc string) string {
 // the SHA256SUMS of the release is used.
 func (r *Resolver) ReleaseDigest(goos, arch, libc string) (string, error) {
 	rel := r.plan.Release
-	return r.planDigest("release", rel.ChecksumSHA256, rel.ChecksumsSHA256, Platform(goos, arch, libc))
+	platform := Platform(goos, arch, libc)
+	file := platform // the release archive of the platform
+	if rel.Source == config.ReleaseLocalPath {
+		file = r.plan.ResolveLocalPath(expandRelease(rel.LocalBinaryPath, goos, arch, libc))
+	}
+	return r.planDigest("release", rel.ChecksumSHA256, rel.ChecksumsSHA256, platform, file)
 }
 
 // CNIDigest is the digest the plan gives for the CNI plugin archive of a
 // Linux architecture, as ReleaseDigest.
 func (r *Resolver) CNIDigest(arch string) (string, error) {
 	c := r.plan.CNI
-	return r.planDigest("cni", c.ChecksumSHA256, c.ChecksumsSHA256, Platform("linux", arch, LibcGlibc))
+	platform := Platform("linux", arch, LibcGlibc)
+	file := platform
+	if c.Source == config.ReleaseLocalPath {
+		file = r.plan.ResolveLocalPath(expand(c.LocalArchivePath, "linux", arch))
+	}
+	return r.planDigest("cni", c.ChecksumSHA256, c.ChecksumsSHA256, platform, file)
 }
 
 // planDigest is the digest of the setting (release, cni) for a platform: its
-// entry of checksums_sha256, or checksum_sha256, the digest of one archive,
-// as long as the plan needs the archive of one platform only. A second
-// platform is an error that names the map: checking its archive against the
-// digest of another one can only fail, and an install script that does so
-// fails on every machine.
-func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string, platform string) (string, error) {
+// entry of checksums_sha256, or checksum_sha256, the digest of one file, as
+// long as the plan needs one file only: the archive of one platform, or the
+// one local file of local-path that several platforms share (a static
+// build for glibc and musl nodes). A second file is an error that names the
+// map: checking it against the digest of another one can only fail, and an
+// install script that does so fails on every machine.
+func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string, platform, file string) (string, error) {
 	if len(perPlatform) > 0 {
 		// A platform without an entry is checked as without any digest:
 		// with the checksum file of the release.
@@ -158,15 +175,15 @@ func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	first, ok := r.digestPlatform[setting]
+	first, ok := r.digestUse[setting]
 	if !ok {
-		r.digestPlatform[setting] = platform
-		first = platform
+		first = digestUse{file: file, platform: platform}
+		r.digestUse[setting] = first
 	}
-	if first != platform {
+	if first.file != file {
 		return "", fmt.Errorf("%[1]s.checksum_sha256 is the digest of one archive, but this plan needs the archives of %[2]s and %[3]s: "+
 			"give %[1]s.checksums_sha256 with the digest of each (keys %[2]s, %[3]s), or no digest (the checksum file of the release is used)",
-			setting, first, platform)
+			setting, first.platform, platform)
 	}
 	return strings.ToLower(one), nil
 }
