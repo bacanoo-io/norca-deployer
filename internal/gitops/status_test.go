@@ -202,12 +202,13 @@ func TestHeadCommit(t *testing.T) {
 		want string
 		err  string
 	}{
-		"the default branch": {FetchOptions{}, second, ""},
-		"a branch":           {FetchOptions{Branch: branch}, second, ""},
-		"a tag":              {FetchOptions{Tag: "v1"}, first, ""},
-		"a ref":              {FetchOptions{Ref: "v1"}, first, ""},
-		"a pinned commit":    {FetchOptions{Branch: branch, CommitSHA: first}, first, ""},
-		"a missing branch":   {FetchOptions{Branch: "nope"}, "", "branch nope: not in the repository"},
+		// The repository's default branch is not main (TestFetch_NothingNamedFollowsMain).
+		"nothing named":    {FetchOptions{}, "", "has no branch main"},
+		"a branch":         {FetchOptions{Branch: branch}, second, ""},
+		"a tag":            {FetchOptions{Tag: "v1"}, first, ""},
+		"a ref":            {FetchOptions{Ref: "v1"}, first, ""},
+		"a pinned commit":  {FetchOptions{Branch: branch, CommitSHA: first}, first, ""},
+		"a missing branch": {FetchOptions{Branch: "nope"}, "", "branch nope: not in the repository"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts

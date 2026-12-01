@@ -145,7 +145,7 @@ func gitHTTPServer(t *testing.T, dir string) string {
 // looked for is no longer cloned without a word (review G6.1).
 func TestFetch_ArchiveFailureBeforeTheCloneIsReported(t *testing.T) {
 	dir, _, second := localRepo(t)
-	res, err := FetchStackInMemory(context.Background(), &FetchOptions{Provider: "forgejo", URL: gitHTTPServer(t, dir), Subpath: "stacks/a"})
+	res, err := FetchStackInMemory(context.Background(), &FetchOptions{Provider: "forgejo", URL: gitHTTPServer(t, dir), Branch: branchOf(t, dir), Subpath: "stacks/a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestRun_ReportsTheArchiveFailure(t *testing.T) {
 	var events []Event
 	r := &Runner{Client: &fakeNorca{}, Report: func(e Event) { events = append(events, e) }}
 	b := &config.GitOpsBinding{Name: "b", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
-		Forgejo: &config.RepoConfig{URL: gitHTTPServer(t, dir), Subpath: "stacks/a"}}
+		Forgejo: &config.RepoConfig{URL: gitHTTPServer(t, dir), Branch: branchOf(t, dir), Subpath: "stacks/a"}}
 	_, _ = r.Run(t.Context(), b, FetchOptionsFor(b), nil)
 	for _, e := range events {
 		if e.Phase == PhaseFetch && strings.Contains(e.Details, "archive API") && strings.Contains(e.Details, "HTTP 404") {

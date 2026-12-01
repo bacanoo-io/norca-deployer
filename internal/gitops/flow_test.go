@@ -276,7 +276,6 @@ func TestFetch_GoGitFallback(t *testing.T) {
 		"commit":         {FetchOptions{Branch: branch, CommitSHA: first}, "1.0.0", first, branch},
 		"only a commit":  {FetchOptions{CommitSHA: first}, "1.0.0", first, ""},
 		"ref":            {FetchOptions{Ref: "v1"}, "1.0.0", first, "v1"},
-		"nothing named":  {FetchOptions{}, "2.0.0", second, branch},
 		"a zero commit":  {FetchOptions{Branch: branch, CommitSHA: "0000000000000000000000000000000000000000"}, "2.0.0", second, branch},
 		"commit and tag": {FetchOptions{Tag: "v1", CommitSHA: first}, "1.0.0", first, "v1"},
 	} {
@@ -343,6 +342,46 @@ func TestFetch_RefNamesATagOrBranchBeforeAHash(t *testing.T) {
 				t.Fatalf("clone %s, poll %s, want %s", res.commit, head, tc.commit)
 			}
 		})
+	}
+}
+
+// A binding that names no branch, ref or tag follows main on every path:
+// the clone, the poll and the webhook filter (the archive asks for main
+// too), also when the repository's default branch is another; without a
+// main the error says to set branch (review G4).
+func TestFetch_NothingNamedFollowsMain(t *testing.T) {
+	dir, first, _ := localRepo(t)
+	if branchOf(t, dir) == "main" {
+		t.Fatal("the default branch of the test repository must not be main")
+	}
+	url := "file://" + filepath.ToSlash(dir)
+
+	opts := &FetchOptions{URL: url, Subpath: "stacks/a"}
+	if _, err := FetchStackInMemory(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "set branch") {
+		t.Fatalf("clone without main: %v", err)
+	}
+	if _, err := HeadCommit(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "set branch") {
+		t.Fatalf("poll without main: %v", err)
+	}
+
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Storer.SetReference(plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(first))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := FetchStackInMemory(context.Background(), opts)
+	if err != nil || res.CommitSHA != first || res.Ref != "main" {
+		t.Fatalf("clone: %+v %v", res, err)
+	}
+	if head, err := HeadCommit(context.Background(), opts); err != nil || head != first {
+		t.Fatalf("poll: %s %v", head, err)
+	}
+	other, _ := ParseWebhookPayload("forgejo", "push", []byte(`{"ref":"refs/heads/`+branchOf(t, dir)+`","after":"a"}`))
+	main, _ := ParseWebhookPayload("forgejo", "push", []byte(`{"ref":"refs/heads/main","after":"a"}`))
+	if MatchEvent(other, nil, nil, nil, "") || !MatchEvent(main, nil, nil, nil, "") {
+		t.Fatal("the webhook filter follows main")
 	}
 }
 

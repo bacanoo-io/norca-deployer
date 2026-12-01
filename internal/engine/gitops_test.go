@@ -22,6 +22,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
@@ -57,7 +58,8 @@ func signedStackRepo(t *testing.T) (url, publicKey, commit string) {
 	w.Close()
 
 	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
+	// main: a binding that names no branch follows it.
+	repo, err := git.PlainInit(dir, false, git.WithDefaultBranch(plumbing.NewBranchReferenceName("main")))
 	if err != nil {
 		t.Fatal(err)
 	}

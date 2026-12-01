@@ -28,7 +28,7 @@ var ErrNoHead = errors.New("not in the repository")
 
 // HeadCommit returns the commit a run of the options would fetch, without
 // fetching it: the commit they pin, else the tip of their tag or branch,
-// else the head of the repository's default branch, as `git ls-remote`
+// else the tip of main (defaultBranch), as `git ls-remote`
 // lists them (gitops-rigger-design.md 5.3, the poll). An annotated tag is
 // peeled to its commit.
 func HeadCommit(ctx context.Context, opts *FetchOptions) (string, error) {
@@ -110,7 +110,7 @@ func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 			return h, nil
 		}
 
-		return "", fmt.Errorf("branch %s: %w", opts.Branch, ErrNoHead)
+		return "", noBranch(opts.Branch)
 	case opts.Ref != "":
 		for _, name := range refNames(opts.Ref) {
 			// An annotated tag is peeled to its commit.
@@ -129,9 +129,10 @@ func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 		return "", fmt.Errorf("revision %s: %w", opts.Ref, ErrNoHead)
 	}
 
-	if h, ok := resolve("HEAD"); ok {
+	// Nothing named: main, never the remote's HEAD (as the clone).
+	if h, ok := resolve("refs/heads/" + defaultBranch); ok {
 		return h, nil
 	}
 
-	return "", fmt.Errorf("the default branch: %w", ErrNoHead)
+	return "", noBranch("")
 }

@@ -5,6 +5,7 @@ package gitops
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
@@ -32,6 +33,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v6/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v6/storage/memory"
@@ -127,8 +129,19 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 // file): it is cloned without a word.
 var errNoArchiveAPI = errors.New("no archive API for this URL")
 
-// defaultBranch is what an archive is asked for when nothing else is named.
+// defaultBranch is the branch a binding follows when it names no branch,
+// ref or tag: on every path, the archive, the clone, the poll and the
+// webhook filter, whatever the default branch of the repository is.
 const defaultBranch = "main"
+
+// noBranch is the error of a branch the repository does not have; for a
+// binding that names none, it says to name one.
+func noBranch(branch string) error {
+	if branch == "" {
+		return fmt.Errorf("the repository has no branch %s, which a binding without branch, ref or tag follows: set branch: %w", defaultBranch, ErrNoHead)
+	}
+	return fmt.Errorf("branch %s: %w", branch, ErrNoHead)
+}
 
 // resolveRef returns what to fetch: a commit, then a ref, a tag or a branch.
 func resolveRef(opts *FetchOptions) string {
@@ -677,11 +690,12 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 		cloneOpts.SingleBranch = true
 		cloneOpts.Depth = 1
 		cloneOpts.Tags = git.NoTags
-		switch {
-		case opts.Tag != "":
+		if opts.Tag != "" {
 			cloneOpts.ReferenceName = plumbing.NewTagReferenceName(opts.Tag)
-		case opts.Branch != "":
-			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(opts.Branch)
+		} else {
+			// Options that name nothing follow main, as the archive, the
+			// poll and the webhook filter do: never the remote's HEAD.
+			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(cmp.Or(opts.Branch, defaultBranch))
 		}
 	} else {
 		cloneOpts.Tags = git.AllTags
@@ -690,6 +704,12 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	// Clone strictly into RAM.
 	repo, err := git.CloneContext(ctx, memory.NewStorage(), memfs.New(), cloneOpts)
 	if err != nil {
+		// go-git says a single-branch clone of a branch the remote lacks
+		// is of an empty repository.
+		missing := errors.Is(err, plumbing.ErrReferenceNotFound) || errors.Is(err, transport.ErrEmptyRemoteRepository)
+		if revision == "" && opts.Tag == "" && missing {
+			return nil, noBranch(opts.Branch)
+		}
 		return nil, err
 	}
 
