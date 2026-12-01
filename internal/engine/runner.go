@@ -636,6 +636,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	expectPeers := len(masters)
 
 	if bootstrap {
+		if err := r.checkNoServerReplacement(); err != nil {
+			return err
+		}
 		// What was written to an earlier cluster is set aside before the
 		// servers start, so that an apply that stops before the
 		// post-cluster phase leaves none of it to the next one, which finds
@@ -712,6 +715,29 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		}
 	}
 	return nil
+}
+
+// checkNoServerReplacement refuses to start a new cluster while
+// inventory.decommission has servers: no server of the plan runs, so the
+// servers of the plan would bootstrap a second, empty cluster, and the
+// decommission would then uninstall the servers of the cluster that holds the
+// state (for the new cluster they are no Raft peers). A server marked
+// unreachable is gone for good and has nothing left to lose.
+func (r *Runner) checkNoServerReplacement() error {
+	var leaving []string
+	for _, d := range r.decom {
+		if d.Role == config.RoleMaster && !d.Unreachable {
+			leaving = append(leaving, d.Hostname)
+		}
+	}
+	if len(leaving) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no server of the plan runs, and inventory.decommission has the servers %s: the servers of the plan would start a new, empty cluster, "+
+		"and the decommission would then uninstall the servers of the existing one (nothing was started).\n"+
+		"  Replace servers in two applies: add the new servers to masters while the old ones are still there and apply (they join the running cluster), "+
+		"then move the old ones to inventory.decommission and apply again. Old servers that are gone for good get unreachable: true",
+		strings.Join(leaving, ", "))
 }
 
 // restartClients restarts changed clients in batches of max_parallel_clients.

@@ -289,6 +289,39 @@ func TestBootstrapStartsAllServersFirst(t *testing.T) {
 	}
 }
 
+// All servers replaced in one apply: the new servers of the plan, none
+// running, would start a second, empty cluster, and the decommission would
+// then uninstall the servers of the running one ("not a Raft peer" of the new
+// cluster). The start is refused, with the way to replace servers (review of
+// fix/review-2026-12-01, item A2). Old servers that are gone for good
+// (unreachable: true) leave nothing to lose, so a new cluster may start.
+func TestNewClusterIsRefusedWhileServersAreDecommissioned(t *testing.T) {
+	for _, unreachable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreachable %t", unreachable), func(t *testing.T) {
+			r, masters, _, cluster := testRunner(t, 3, 0)
+			for _, name := range []string{"o1", "o2"} {
+				r.decom = append(r.decom, &config.DecommissionNode{
+					NodeConfig: config.NodeConfig{Host: "10.0.9." + name[1:], Hostname: name}, Role: config.RoleMaster, Unreachable: unreachable})
+			}
+			r.decom = append(r.decom, &config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w1"}, Role: config.RoleClient})
+
+			err := r.restartMasters(t.Context(), masters)
+			if unreachable {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "o1, o2") || !strings.Contains(err.Error(), "add the new servers") {
+				t.Fatalf("err = %v, want the replacement refused with the way to do it", err)
+			}
+			if len(cluster.events) != 0 {
+				t.Fatalf("servers were started: %v", cluster.events)
+			}
+		})
+	}
+}
+
 // An apply that starts the servers of a cluster from none running sets the
 // digests of what was written to an earlier cluster aside before it starts
 // them: an apply that then stops before the post-cluster phase leaves the
