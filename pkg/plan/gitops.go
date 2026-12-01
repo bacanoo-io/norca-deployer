@@ -233,6 +233,36 @@ func (b *GitOpsBinding) WithMode(mode string) *GitOpsBinding {
 	return &c
 }
 
+// checkNotGenerated refuses a generated value or NKey (!generate:,
+// !nkey-seed:, !nkey-public:) in a secret of a binding: apply makes them for
+// the values of a binding only, and resolves the secrets as secrets, so such
+// a form would be sent as its own text (an HMAC key anybody can read), and
+// gitops run and the daemon, which never make one, would fail on it every
+// run.
+func checkNotGenerated(b *GitOpsBinding) error {
+	type setting struct{ name, value string }
+	var settings []setting
+	if _, repo := b.RepoBlock(); repo != nil {
+		settings = append(settings, setting{"auth_secret", repo.AuthSecret}, setting{"ssh_private_key", repo.SSHPrivateKey},
+			setting{"known_hosts", repo.KnownHosts}, setting{"ca_cert_pem", repo.CACertPEM})
+	}
+	if b.Webhook != nil {
+		settings = append(settings, setting{"webhook.secret_key", b.Webhook.SecretKey})
+	}
+	if b.Verify != nil {
+		for _, k := range b.Verify.PublicKeys {
+			settings = append(settings, setting{"verify.public_keys", k})
+		}
+	}
+	for _, s := range settings {
+		if f := GeneratedForm(s.value); f != "" {
+			return fmt.Errorf("gitops binding %s: %s: %q: a generated value or NKey is made by apply for the values of a binding only: "+
+				"give this secret with !enc: or !file:", b.Name, s.name, f)
+		}
+	}
+	return nil
+}
+
 // ValidateGitOpsBinding checks a binding that is not part of a plan (the
 // watch block of norca-workbook.hcl) as the plan's bindings are checked.
 func ValidateGitOpsBinding(b *GitOpsBinding) error {
@@ -247,6 +277,9 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops: duplicate binding %q", b.Name)
 	}
 	seen[b.Name] = true
+	if err := checkNotGenerated(b); err != nil {
+		return err
+	}
 
 	blocks := 0
 	for _, set := range []bool{b.Forgejo != nil, b.Gitea != nil, b.GitHub != nil, b.GitLab != nil} {

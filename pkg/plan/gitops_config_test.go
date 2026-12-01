@@ -343,6 +343,47 @@ func TestGitOpsValidation(t *testing.T) {
 	}
 }
 
+// The secrets of a binding are never generated: apply resolves them as
+// secrets only and gitops run and the daemon have no value apply made, so
+// a generated form there is refused when the plan loads, not used as the
+// literal text or failing every run (review of fix/review-2026-12-01, B3
+// and B11).
+func TestGitOpsBindingSecretsAreNotGenerated(t *testing.T) {
+	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      policy:\n        mode: plan-only\n        poll_interval: 'off'\n"
+	repo := func(key, value string) string {
+		return head + "      forgejo:\n        url: https://f/o/r.git\n        " + key + ": \"" + value + "\"\n"
+	}
+	verified := head + "      forgejo:\n        url: https://f/o/r.git\n      verify:\n"
+	for name, tc := range map[string]struct{ plan, want string }{
+		"auth_secret":     {repo("auth_secret", "!generate:tok"), `auth_secret: "!generate:tok": a generated value`},
+		"ssh_private_key": {repo("ssh_private_key", "!nkey-seed:k"), `ssh_private_key: "!nkey-seed:k": a generated value`},
+		"known_hosts":     {repo("known_hosts", "!generate:h"), `known_hosts: "!generate:h": a generated value`},
+		"ca_cert_pem":     {repo("ca_cert_pem", "!nkey-public:c"), `ca_cert_pem: "!nkey-public:c": a generated value`},
+		"secret_key": {verified + "        public_keys: [KEY]\n      webhook:\n        secret_key: \"!generate:hook\"\n",
+			`webhook.secret_key: "!generate:hook": a generated value`},
+		"public_keys": {verified + "        public_keys: [\"!generate:k\"]\n", `verify.public_keys: "!generate:k": a generated value`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadFromFile(writePlan(t, "p.yaml", tc.plan)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	// A notification URL is an http(s) URL unless it is !enc: or !file:,
+	// so a generated form is refused there already, in a plan and in the
+	// watch block of a workbook.
+	notes := "gitops:\n  enabled: true\n  notifications:\n    - name: ops\n      url: \"!generate:hook\"\n"
+	if _, err := LoadFromFile(writePlan(t, "n.yaml", notes)); err == nil || !strings.Contains(err.Error(), "an http or https URL") {
+		t.Fatalf("notification of a plan: %v", err)
+	}
+	_, _, err := ResolveGitOps(t.TempDir(), nil, []GitOpsNotification{{Name: "ops", URL: "!generate:hook"}},
+		func(v string) (string, error) { return v, nil })
+	if err == nil || !strings.Contains(err.Error(), "an http or https URL") {
+		t.Fatalf("notification of a watch block: %v", err)
+	}
+}
+
 // The servers evaluate the code of a stack in their own process, to apply
 // it and to plan it: a binding that applies needs signed commits or tags,
 // and so does one that only plans when a webhook or the poll runs it

@@ -77,6 +77,7 @@ func TestLoadConfig_WatchRefused(t *testing.T) {
 	t.Parallel()
 
 	repo := "forgejo {\n url = \"https://git.example/a/b\"\n}\n"
+	verify := "verify {\n public_keys = [\"KEY\"]\n}\n"
 	for _, tt := range []struct {
 		name, body, want string
 	}{
@@ -91,6 +92,12 @@ func TestLoadConfig_WatchRefused(t *testing.T) {
 		// keeps generated values (review G1).
 		{"a generated value", "watch {\n binding \"a\" {\n" + repo + " values = {\n nested = { password = \"!generate:db\" }\n }\n}\n}\n", `"!generate:db": a generated value`},
 		{"an NKey", "watch {\n binding \"a\" {\n" + repo + " values = {\n bus = \"!nkey-public:bus\"\n }\n}\n}\n", `"!nkey-public:bus": a generated value`},
+		// Nothing makes a generated secret of a binding: it would be the
+		// literal text (review of fix/review-2026-12-01, B3).
+		{"a generated webhook secret", "watch {\n binding \"a\" {\n" + repo + verify + " webhook {\n secret_key = \"!generate:hook\"\n }\n}\n}\n",
+			`webhook.secret_key: "!generate:hook": a generated value`},
+		{"a generated token", "watch {\n binding \"a\" {\n" + verify + " forgejo {\n url = \"https://git.example/a/b\"\n auth_secret = \"!generate:tok\"\n }\n}\n}\n",
+			`auth_secret: "!generate:tok": a generated value`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
