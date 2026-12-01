@@ -133,6 +133,24 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	return sb.String()
 }
 
+// nodeScalingSecretItems are the items of the node scaling Variables that
+// are secrets. The others (the service name, paths, the agent template, the
+// network ranges) are not, and redacting them would rewrite ordinary words
+// of an error answer ("norca-system").
+var nodeScalingSecretItems = []string{"node_ca_key"}
+
+// nodeScalingSecrets returns the secret items of a Variable, trimmed as an
+// answer that quotes them would be, for redact.
+func nodeScalingSecrets(items map[string]string) map[string]string {
+	res := map[string]string{}
+	for _, k := range nodeScalingSecretItems {
+		if v, ok := items[k]; ok {
+			res[k] = strings.TrimSpace(v)
+		}
+	}
+	return res
+}
+
 // errNoNodeCA is the error of a bootstrap Variable whose node CA was not
 // made yet (pki issue-node-ca): the only one that leaves the Variable out
 // with a warning.

@@ -276,3 +276,29 @@ func TestPublishNodeScalingBootstrapErrors(t *testing.T) {
 		t.Fatalf("err = %v, want the unreadable key of the node CA", err)
 	}
 }
+
+// The error answer of a node scaling Variable is shown as it is: its items
+// (service "norca", paths, the template) are no secrets, and redacting them
+// turned "norca-system" into "<redacted>-system". Only the key of the node
+// CA is redacted.
+func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
+	r, first, api := bootstrapRunner(t, nodeScalingPlan)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := IssueNodeCA(r.plan, NodeCAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := os.ReadFile(files[1])
+	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
+		`namespace "norca-system" not found; body: ` + string(key)
+
+	err = r.publishNodeScaling(first, "token")
+	if err == nil || !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
+		t.Fatalf("err = %v, want the answer as it is", err)
+	}
+	if strings.Contains(err.Error(), "PRIVATE KEY") {
+		t.Fatalf("the key of the node CA is in the error: %v", err)
+	}
+}
