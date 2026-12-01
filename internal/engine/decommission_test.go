@@ -139,10 +139,13 @@ func TestRoleChangeIsRefused(t *testing.T) {
 // fakeAPI answers the API calls of the first server and records them.
 // servers are the Raft peers by node name (the voters); the cluster has a
 // leader while a majority of them runs, and a peer removal through the
-// leader needs one. The nodes named in unreachable cannot be connected to
-// and do not run; on those in failUninstall the removal of the files fails.
-// A server whose norca.hcl had leave_on_interrupt when it was restarted
-// leaves Raft when it is stopped, as Norca's Server.Leave does.
+// leader needs one and commits only while a majority of the voters that
+// remain runs (Raft counts a configuration change by the new configuration).
+// The nodes named in unreachable cannot be connected to and do not run; on
+// those in failUninstall the removal of the files fails; those in slowStart
+// do not come back from a restart in time. A server whose norca.hcl had
+// leave_on_interrupt when it was restarted leaves Raft when it is stopped, as
+// Norca's Server.Leave does, when the removal can commit.
 type fakeAPI struct {
 	mu            sync.Mutex
 	events        []string
@@ -152,6 +155,7 @@ type fakeAPI struct {
 	down          map[string]bool // servers whose agent was stopped
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool // nodes without a norca.hcl
+	slowStart     map[string]bool
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -163,6 +167,23 @@ func (a *fakeAPI) quorum() bool {
 		}
 	}
 	return up*2 > len(a.servers)
+}
+
+// commits reports whether the removal of server name from the Raft
+// configuration commits: the cluster has a leader, and a majority of the
+// voters that remain runs (under mu).
+func (a *fakeAPI) commits(name string) bool {
+	up, rest := 0, 0
+	for _, s := range a.servers {
+		if s == name {
+			continue
+		}
+		rest++
+		if !a.down[s] && !a.unreachable[s] {
+			up++
+		}
+	}
+	return a.quorum() && up*2 > rest
 }
 
 // fakeHCL is the norca.hcl of a node that is decommissioned.
@@ -184,13 +205,13 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		switch {
 		case strings.HasPrefix(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
-			a.down[name] = false
+			a.down[name] = a.slowStart[name]
 			a.leaveOnInt[name] = strings.Contains(string(f.Files[fakeHCL]), "leave_on_interrupt = true")
 			return "", nil, true
 		case strings.HasPrefix(cmd, "systemctl stop norca") || strings.Contains(cmd, "systemctl disable --now norca"):
 			if !a.down[name] {
 				a.events = append(a.events, "stop "+name)
-				if a.leaveOnInt[name] && slices.Contains(a.servers, name) && a.quorum() {
+				if a.leaveOnInt[name] && slices.Contains(a.servers, name) && a.commits(name) {
 					a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == name })
 					a.events = append(a.events, "left "+name)
 				}
@@ -250,12 +271,26 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"addr-%s"}`, s, s, s))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
-		case strings.Contains(cmd, "/v1/operator/raft/peer"):
+		case strings.Contains(cmd, "/v1/operator/autopilot/health"):
 			if !a.quorum() {
 				return "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", nil, true
 			}
+			var servers []string
+			status := "200 OK"
+			for _, s := range a.servers {
+				healthy := !a.down[s] && !a.unreachable[s]
+				if !healthy {
+					status = "429 Too Many Requests"
+				}
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Name":"%s.global","Healthy":%t,"Voter":true}`, s, s, healthy))
+			}
+			return "< HTTP/1.1 " + status + "\n{\"Servers\":[" + strings.Join(servers, ",") + "]}", nil, true
+		case strings.Contains(cmd, "/v1/operator/raft/peer"):
 			_, id, _ := strings.Cut(cmd, "id=id-")
 			id, _, _ = strings.Cut(id, "'")
+			if !a.commits(id) {
+				return "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", nil, true
+			}
 			a.events = append(a.events, "remove-peer "+id)
 			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id })
 			return ok(``)
@@ -453,6 +488,90 @@ func TestDecommissionTwoServersInOneApply(t *testing.T) {
 		if _, e := inst.Lookup(name); e != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
+	}
+}
+
+// From 3 servers to 2 while one of the remaining servers is down: restarting
+// the leaving server would leave the cluster without a quorum, and its leave
+// could not commit (the remaining configuration has one of two voters up).
+// The leaving server is not touched, and the error names the server that is
+// down (review of fix/review-2026-12-01, item A3).
+func TestDecommissionServerKeepsTheQuorumOfTheRemainingServers(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, down: map[string]bool{"s2": true}, leaveOnInt: map[string]bool{}}
+	r, first, nodes := decomRunner(t, plan, inst, api)
+
+	err := r.decommission(first, "")
+	if err == nil || !strings.Contains(err.Error(), "quorum") || !strings.Contains(err.Error(), "s2.global") {
+		t.Fatalf("err = %v, want a refusal that names the quorum and s2", err)
+	}
+	if got := strings.Join(api.events, ", "); got != "connect s3" {
+		t.Fatalf("the leaving server was touched: %s", got)
+	}
+	if strings.Contains(string(nodes["s3"].Files[fakeHCL]), "leave_on_interrupt") {
+		t.Fatal("the norca.hcl of the leaving server was changed")
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2,s3" {
+		t.Fatalf("raft peers: %s", got)
+	}
+	if _, e := inst.Lookup("s3"); e == nil {
+		t.Fatal("the server was forgotten")
+	}
+}
+
+// From 2 servers to 1, the leaving server does not come back from its
+// restart within upgrade.health_timeout: stopping it for good would leave the
+// remaining server alone in a configuration of two, without a quorum. It is
+// not stopped, and the error says to bring it back (review of
+// fix/review-2026-12-01, item A3).
+func TestDecommissionServerIsNotStoppedWithoutAQuorumLeft(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	api := &fakeAPI{servers: []string{"s1", "s3"}, slowStart: map[string]bool{"s3": true}}
+	r, first, nodes := decomRunner(t, plan, inst, api)
+
+	err := r.decommission(first, "")
+	if err == nil || !strings.Contains(err.Error(), "quorum") || !strings.Contains(err.Error(), "start") {
+		t.Fatalf("err = %v, want the stop refused with the quorum named", err)
+	}
+	for _, cmd := range nodes["s3"].Commands {
+		if strings.Contains(cmd, "systemctl stop norca") || strings.Contains(cmd, "disable --now norca") {
+			t.Fatalf("the leaving server was stopped: %v", nodes["s3"].Commands)
+		}
+	}
+	if _, e := inst.Lookup("s3"); e == nil {
+		t.Fatal("the server was forgotten")
+	}
+}
+
+// The rules of a server's leave: it may restart and leave when that keeps the
+// quorum, or when every other voter is healthy (only 2 -> 1 then has no
+// leader while it restarts); it may be stopped without leaving only while the
+// healthy others are a majority of the whole configuration.
+func TestLeaveQuorumRules(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		q                      leaveQuorum
+		leave, stopKeepsQuorum bool
+	}{
+		{"2 to 1", leaveQuorum{voter: true, others: 1, healthy: 1}, true, false},
+		{"2 to 1, the other one down", leaveQuorum{voter: true, others: 1}, false, false},
+		{"3 to 2", leaveQuorum{voter: true, others: 2, healthy: 2}, true, true},
+		{"3 to 2, one down", leaveQuorum{voter: true, others: 2, healthy: 1}, false, false},
+		{"4 to 3, one down: the restart would lose the quorum", leaveQuorum{voter: true, others: 3, healthy: 2}, false, false},
+		{"5 to 4, one down", leaveQuorum{voter: true, others: 4, healthy: 3}, true, true},
+		{"the last server", leaveQuorum{voter: true}, false, false},
+		{"a server without a vote", leaveQuorum{others: 1}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.q.leaveAllowed(); got != tc.leave {
+				t.Errorf("leaveAllowed = %t, want %t", got, tc.leave)
+			}
+			if got := tc.q.stopKeepsQuorum(); got != tc.stopKeepsQuorum {
+				t.Errorf("stopKeepsQuorum = %t, want %t", got, tc.stopKeepsQuorum)
+			}
+		})
 	}
 }
 

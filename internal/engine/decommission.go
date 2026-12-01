@@ -169,6 +169,13 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 // the Raft configuration no longer lists it is Norca uninstalled. A server
 // still listed then (it did not leave by itself, or it is marked
 // unreachable) is removed through the leader.
+//
+// The other servers are checked first (waitLeaveQuorum): the restart and the
+// leave must not cost a quorum that a server that is down left. From two
+// servers to one the restart has no leader for its duration, which cannot be
+// avoided. A server that did not leave is stopped only while the healthy
+// others are a majority without it; otherwise it stays, and the error says
+// how to get the leader back.
 func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) error {
 	n, err := r.openDecommissioned(d)
 	if err != nil {
@@ -183,10 +190,20 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	wasPeer := len(peers) > 0
 	if wasPeer && n != nil {
+		q, err := r.waitLeaveQuorum(cli, d, peers)
+		if err != nil {
+			return err
+		}
 		if err := r.leaveRaft(cli, n, d, member); err != nil {
+			if !q.stopKeepsQuorum() {
+				return fmt.Errorf("%s did not leave Raft: %w\n"+
+					"  It was not stopped: without it the remaining servers have no quorum (%s). "+
+					"If its agent is not running, start it again so that the cluster has its leader back; "+
+					"then find out from its log why it did not leave, and apply again", d.Hostname, err, q)
+			}
 			// The leader re-adds a server that still runs: it is stopped
 			// before its peer is removed (which needs the quorum of the
-			// others).
+			// others, which the check above found).
 			fmt.Printf("    [WARN] %s did not leave Raft by itself: %v; stopping it and removing it through the leader\n", d.Hostname, err)
 			if err := n.drivers.Service.Stop(n.conn); err != nil {
 				return fmt.Errorf("%s: %w", d.Host, err)
@@ -214,6 +231,108 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 
 // raftServer is a server of the Raft configuration.
 type raftServer struct{ ID, Node, Address string }
+
+// leaveQuorum is what the leader reports about the voting servers other than
+// the one that leaves: how many there are, how many are healthy, and which
+// are not. voter is false when the leaving server has no vote (a standby or
+// observer), so that its leave does not touch the quorum.
+type leaveQuorum struct {
+	voter            bool
+	others, healthy  int
+	unhealthyServers []string
+}
+
+func (q leaveQuorum) String() string {
+	s := fmt.Sprintf("%d of the %d other voting servers are healthy", q.healthy, q.others)
+	if len(q.unhealthyServers) > 0 {
+		s += "; not healthy: " + strings.Join(q.unhealthyServers, ", ")
+	}
+	return s
+}
+
+// stopKeepsQuorum reports whether the cluster keeps its leader while the
+// leaving server is down and still in the Raft configuration: the healthy
+// others are a majority of the whole configuration. Then its peer can also
+// be removed through the leader.
+func (q leaveQuorum) stopKeepsQuorum() bool {
+	return !q.voter || q.healthy*2 > q.others+1
+}
+
+// leaveAllowed reports whether the leaving server may be restarted and leave
+// Raft. The restart keeps the quorum (stopKeepsQuorum), or every other voter
+// is healthy: then only a configuration of two loses its leader while the
+// leaving server restarts with leave_on_interrupt (Norca does not reload
+// that setting), and the leave commits with the one that remains. A server
+// that is down among the others while the restart would cost the quorum
+// stops the decommission before the leaving server is touched: its leave
+// could not commit, or the restart would leave no leader that is avoidable.
+func (q leaveQuorum) leaveAllowed() bool {
+	if !q.voter {
+		return true
+	}
+	return q.others > 0 && (q.stopKeepsQuorum() || q.healthy == q.others)
+}
+
+// quorumWithout asks the leader (/v1/operator/autopilot/health, through the
+// first server) about the voting servers other than the leaving one, whose
+// Raft entries are leaving.
+func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
+	status, out, err := cli.api("GET", "/v1/operator/autopilot/health", nil)
+	// 429: a server is not healthy; the answer still lists them all.
+	if err != nil || (status != 200 && status != 429) {
+		return leaveQuorum{}, apiError("autopilot health", status, out, err)
+	}
+	var reply struct {
+		Servers []struct {
+			ID, Name       string
+			Healthy, Voter bool
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		return leaveQuorum{}, fmt.Errorf("autopilot health: %w", err)
+	}
+	ids := map[string]bool{}
+	for _, s := range leaving {
+		ids[s.ID] = true
+	}
+	// A leaving server the answer does not list counts as a voter.
+	q := leaveQuorum{voter: true}
+	for _, s := range reply.Servers {
+		switch {
+		case ids[s.ID]:
+			q.voter = s.Voter
+		case !s.Voter:
+		case s.Healthy:
+			q.others++
+			q.healthy++
+		default:
+			q.others++
+			q.unhealthyServers = append(q.unhealthyServers, s.Name)
+		}
+	}
+	return q, nil
+}
+
+// waitLeaveQuorum waits, up to upgrade.health_timeout, until the other
+// servers are healthy enough for the leaving server to leave (leaveAllowed),
+// as the rolling restart waits for the other servers before it restarts one.
+// It returns what it found, for the decision whether the leaving server may
+// be stopped when it does not leave by itself.
+func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, leaving []raftServer) (leaveQuorum, error) {
+	var q leaveQuorum
+	err := r.waitFor("enough healthy servers to keep the quorum without "+d.Hostname, func() (bool, string) {
+		var err error
+		if q, err = quorumWithout(cli, leaving); err != nil {
+			return false, err.Error()
+		}
+		return q.leaveAllowed(), q.String()
+	})
+	if err != nil {
+		return q, fmt.Errorf("%w\n  %s was not touched: restarting it and taking it out of Raft now would leave the remaining servers without a quorum. "+
+			"Bring the servers that are down back first; a server that is gone for good is listed with unreachable: true before it", err, d.Hostname)
+	}
+	return q, nil
+}
 
 // raftPeers returns the entries of the Raft configuration (asked through
 // the first server, which forwards to the leader) that are the server d.
