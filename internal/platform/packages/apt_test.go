@@ -395,3 +395,25 @@ func TestAptHeldPackageWithoutVersion(t *testing.T) {
 		t.Fatal("the package is not held")
 	}
 }
+
+// A package with a version ends at that version, also when the node has a
+// newer one (an upgrade by hand, a rollback of the plan): apt needs
+// --allow-downgrades for that. A local file names its version too.
+func TestInstallCommandAllowsDowngrades(t *testing.T) {
+	tests := []struct {
+		name    string
+		targets []string
+		want    bool
+	}{
+		{"a version", []string{"mycorp-agent=2.4.1-1", "jq"}, true},
+		{"a local file", []string{"/var/lib/norca-deployer/debs/x_1_amd64.deb"}, true},
+		{"names only", []string{"jq", "curl"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := strings.Contains(InstallCommand(tt.targets, 0), " --allow-downgrades "); got != tt.want {
+				t.Fatalf("--allow-downgrades in %q: %t, want %t", InstallCommand(tt.targets, 0), got, tt.want)
+			}
+		})
+	}
+}

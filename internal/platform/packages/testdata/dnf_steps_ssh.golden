@@ -201,6 +201,12 @@ if ! rpm_has 'jq' '' && dnf_held 'jq'; then
   dnf_unlock 'jq'
 fi
 dnf -y -q --setopt=install_weak_deps=False --refresh install 'containerd.io-1.7.27-3.1.el9' 'docker-ce-3:27.3.1-1.el9' 'jq'
+if rpm_has 'containerd.io' '' && ! rpm_has 'containerd.io' '1.7.27-3.1.el9'; then
+  dnf -y -q --setopt=install_weak_deps=False downgrade 'containerd.io-1.7.27-3.1.el9'
+fi
+if rpm_has 'docker-ce' '' && ! rpm_has 'docker-ce' '3:27.3.1-1.el9'; then
+  dnf -y -q --setopt=install_weak_deps=False downgrade 'docker-ce-3:27.3.1-1.el9'
+fi
 === dnf versionlock (secret false, lines false)
 --- check
 # check: dnf versionlock

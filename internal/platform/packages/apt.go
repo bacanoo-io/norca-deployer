@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
@@ -232,10 +233,17 @@ func InstallCommand(targets []string, lockTimeout int) string {
 		// Packages held by an earlier apply are upgraded on purpose when
 		// their pinned version changes.
 		"--allow-change-held-packages",
+	}
+	// A package with a version (name=version, or a local file) ends at that
+	// version, also when the node has a newer one.
+	if slices.ContainsFunc(targets, func(t string) bool { return strings.Contains(t, "=") || strings.HasPrefix(t, "/") }) {
+		args = append(args, "--allow-downgrades")
+	}
+	args = append(args,
 		"-o", fmt.Sprintf("DPkg::Lock::Timeout=%d", lockTimeout),
 		"-o", "Dpkg::Options::=--force-confdef",
 		"-o", "Dpkg::Options::=--force-confold",
-	}
+	)
 	for _, t := range targets {
 		args = append(args, connector.ShellQuote(t))
 	}

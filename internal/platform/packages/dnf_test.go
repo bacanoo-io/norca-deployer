@@ -452,3 +452,39 @@ func TestDnfDroppedRepositoriesWithAnEmptySelection(t *testing.T) {
 		t.Fatalf("script with an empty selection: %v, %v", steps, err)
 	}
 }
+
+// A package with a version ends at that version: dnf install does not go
+// down to a lower one (dnf 4 may, dnf5 does not), so a package still at
+// another version afterwards is downgraded with dnf downgrade, the
+// documented way of both; a local file too.
+func TestDnfDowngradesToThePlanVersion(t *testing.T) {
+	dir := t.TempDir()
+	rpm := filepath.Join(dir, "norca-0.3.0-1.x86_64.rpm")
+	if err := os.WriteFile(rpm, []byte("fake rpm"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hp := testDnfPackages()
+	hp.Dnf.Install = append(hp.Dnf.Install, config.HostPackage{Name: "norca", File: rpm, Version: "0.3.0-1"})
+	steps, err := Dnf{}.Steps(SelectDnf(hp.Dnf, testNode, false), Context{Plan: &config.DeploymentPlan{HostPackages: hp}, Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := stepNamed(t, steps, "dnf packages").Apply
+	remote := RPMDir + "/norca-0.3.0-1.x86_64.rpm"
+	install := strings.Index(apply, "dnf -y -q --setopt=install_weak_deps=False --refresh install")
+	for _, want := range []string{
+		"if rpm_has 'containerd.io' '' && ! rpm_has 'containerd.io' '1.7.27-3.1.el9'; then\n" +
+			"  dnf -y -q --setopt=install_weak_deps=False downgrade 'containerd.io-1.7.27-3.1.el9'\nfi",
+		"if rpm_has 'docker-ce' '' && ! rpm_has 'docker-ce' '3:27.3.1-1.el9'; then\n" +
+			"  dnf -y -q --setopt=install_weak_deps=False downgrade 'docker-ce-3:27.3.1-1.el9'\nfi",
+		"downgrade '" + remote + "'",
+	} {
+		at := strings.Index(apply, want)
+		if at < 0 || at < install {
+			t.Fatalf("no %q after the install in:\n%s", want, apply)
+		}
+	}
+	if strings.Contains(apply, "downgrade 'jq") {
+		t.Fatalf("a package without a version is downgraded:\n%s", apply)
+	}
+}

@@ -110,6 +110,7 @@ host_packages:
 ```
 
 - Installation uses `apt-get install -y --no-install-recommends --allow-change-held-packages` with `--force-confdef --force-confold`, so local configuration files are kept. Afterwards the installed versions are checked against the requested ones.
+- **A package with a `version` (or a local `.deb`) ends at that version**, also when the node has a newer one (an upgrade by hand or by unattended-upgrades, a lower version in the plan): the install then adds `--allow-downgrades`. As with apk, the plan's version wins.
 - `hold: true` holds the package; when the plan no longer asks for the hold, the deployer releases it. A held package without a `version` is installed once and then stays at its version (as with apk); give it a `version` to move it with the plan.
 - `update_cache` (default `true`) runs `apt-get update` first; with `update_cache: false` it runs only when the files of a repository changed, so a new repository is indexed. `lock_timeout` (default 300 s) waits for the dpkg lock.
 - The names and versions follow the rules of Debian.
@@ -172,6 +173,7 @@ host_packages:
 
 - Installation uses `dnf -y install --setopt=install_weak_deps=False` (no weak dependencies, as apt installs no recommended packages), with `--refresh` while `update_cache` is on and a repository is used. Afterwards the installed versions are checked with `rpm -q`.
 - **Versions** are `[epoch:]version-release`. A version without an epoch matches the installed version of any epoch (`27.3.1-1.el9` matches `3:27.3.1-1.el9`).
+- **A package with a `version` (or a local `.rpm`) ends at that version**, also when the node has a newer one: when `dnf install` left it at another version, `dnf downgrade` takes it to the plan's. As with apk and apt, the plan's version wins.
 - **A package without a version is installed once.** `dnf install` does not upgrade an installed package (unlike `apt-get install`), so such a package stays at the version it was installed with; pin a `version` to move it with the plan.
 - **`hold: true`** adds a versionlock entry for the installed version; when the plan no longer asks for the hold, the deployer deletes it. The versionlock command is installed by a step before the holds when a package is held: the `python3-dnf-plugin-versionlock` plugin of dnf 4 (RHEL 9 and 10), nothing on dnf5, which has its own. A held package whose version changes in the plan is released for the install and held again afterwards.
 - **`lock_timeout`** (default 300 s): before every dnf call the deployer waits until no other `dnf`, `yum` or `rpm` process runs, at most this long, and then fails the node. dnf 4 waits for its own lock without an end, and dnf and rpm stop at once on the lock of the rpm database, so this wait is the deployer's.

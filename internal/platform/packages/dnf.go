@@ -92,6 +92,10 @@ func SelectDnf(dnf *config.DnfPackages, node *config.NodeConfig, isMaster bool) 
 	return sel
 }
 
+// DnfDowngradeCommand is the dnf call that takes a package (or the package
+// of a local file) down to the version its target names.
+const DnfDowngradeCommand = "dnf -y -q --setopt=install_weak_deps=False downgrade"
+
 // DnfInstallCommand builds the dnf command line. targets are package specs
 // (name or name-[epoch:]version-release) or absolute paths of local .rpm
 // files; they are validated by the configuration loader and quoted here
@@ -286,9 +290,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 	q := connector.ShellQuote
 
-	// installs are the packages of dnf install: the quoted name and the
-	// shell word of the version to find installed.
-	type install struct{ name, version string }
+	// installs are the packages of dnf install: the quoted name, the shell
+	// word of the version to find installed, and the quoted target of a
+	// package with a version (a file has one), which is downgraded to it.
+	type install struct{ name, version, downgrade string }
 	var targets, has, expect []string
 	var installs []install
 	for i := range sel.Packages {
@@ -301,7 +306,11 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			targets = append(targets, spec)
 			has = append(has, "rpm_has "+q(p.Name)+" "+q(p.Version))
 			expect = append(expect, "dnf_expect "+q(p.Name)+" "+q(p.Version))
-			installs = append(installs, install{q(p.Name), q(p.Version)})
+			in := install{name: q(p.Name), version: q(p.Version)}
+			if p.Version != "" {
+				in.downgrade = q(spec)
+			}
+			installs = append(installs, in)
 			continue
 		}
 		local := c.Plan.RPMFile(p, c.Arch)
@@ -334,7 +343,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		version := `"$(rpm_field ` + q(remote) + ` '%{EPOCHNUM}:%{VERSION}-%{RELEASE}')"`
 		has = append(has, "rpm_has "+q(p.Name)+" "+version)
 		expect = append(expect, "dnf_expect "+q(p.Name)+" "+version)
-		installs = append(installs, install{q(p.Name), version})
+		installs = append(installs, install{name: q(p.Name), version: version, downgrade: q(remote)})
 	}
 
 	if len(targets) > 0 {
@@ -349,6 +358,15 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		}
 		refresh := sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache)
 		apply.WriteString(DnfInstallCommand(targets, refresh))
+		// dnf install does not go down to a lower version (dnf 4 may, dnf5
+		// does not): a package still at another version is newer, and dnf
+		// downgrade, the way of both, takes it to the plan's.
+		for _, in := range installs {
+			if in.downgrade != "" {
+				fmt.Fprintf(&apply, "\nif rpm_has %[1]s '' && ! rpm_has %[1]s %[2]s; then"+"\n  "+DnfDowngradeCommand+" %[3]s"+"\nfi",
+					in.name, in.version, in.downgrade)
+			}
+		}
 		steps = append(steps, step.Step{
 			Name: "dnf packages", Functions: dnfFunctions,
 			// dnf install does not upgrade: install what is missing or not
