@@ -49,9 +49,18 @@ const PendingSuffix = ".new"
 // SyncLocalFile copies a local file to the node unless the remote file has
 // the same digest. On Linux the file is replaced atomically by rename, so a
 // running binary keeps working until the restart. On Windows a changed
-// binary is staged as <path>.new and swapped in by the restart.
+// binary is staged as <path>.new and swapped in by the restart; a staged
+// binary of an earlier run is removed when the node already has the wanted
+// one, so that a later restart does not swap it in.
 func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.FileMode, windows bool) (bool, error) {
 	if RemoteSHA256(conn, remotePath, windows) == sha {
+		if windows {
+			staged := PSQuote(remotePath + PendingSuffix)
+			cmd := "if (Test-Path -LiteralPath " + staged + ") { Remove-Item -Force -LiteralPath " + staged + " }"
+			if out, err := conn.ExecuteCommand(cmd); err != nil {
+				return false, fmt.Errorf("failed to remove the staged %s: %w (output: %s)", remotePath+PendingSuffix, err, out)
+			}
+		}
 		return false, nil
 	}
 	f, err := os.Open(localPath)
