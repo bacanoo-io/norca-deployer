@@ -502,6 +502,43 @@ func TestGitOpsResolvedBindings(t *testing.T) {
 	}
 }
 
+// A one-line secret read by !file: loses the line break that echo and
+// editors write after it; a PEM or known_hosts file stays as it is (review
+// G5.1).
+func TestGitOpsResolvedBindings_FileSecretsEndWithoutALineBreak(t *testing.T) {
+	path := writePlan(t, "p.yaml", `gitops:
+  enabled: true
+  bindings:
+    - name: a
+      forgejo:
+        url: https://f/o/r.git
+        auth_secret: "!file:token"
+        ca_cert_pem: "!file:ca.pem"
+      webhook:
+        secret_key: "!file:hook.secret"
+      policy:
+        mode: plan-only
+`)
+	dir := filepath.Dir(path)
+	for name, content := range map[string]string{"token": "git-token\r\n", "hook.secret": "s3cret\n", "ca.pem": "PEM\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := LoadFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := plan.ResolvedGitOpsBindings(func(v string) (string, error) { return v, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := got[0].EffectiveRepo()
+	if got[0].Webhook.SecretKey != "s3cret" || repo.AuthSecret != "git-token" || repo.CACertPEM != "PEM\n" {
+		t.Fatalf("secret_key %q, auth_secret %q, ca_cert_pem %q", got[0].Webhook.SecretKey, repo.AuthSecret, repo.CACertPEM)
+	}
+}
+
 func TestGitOpsVerifyConfig(t *testing.T) {
 	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      policy:\n        mode: plan-only\n"
 	if _, err := LoadFromFile(writePlan(t, "p.yaml", head+"      verify:\n        public_keys: []\n")); err == nil || !strings.Contains(err.Error(), "public_keys") {

@@ -167,7 +167,8 @@ The repository block has:
 | `project_path` (`gitlab`) | Project, if it differs from the path of the URL. |
 
 `!enc:` values are decrypted with the master key, and a value that can't be is an error. `!file:` reads a file
-relative to the plan, for `ca_cert_pem`, `ssh_private_key`, `known_hosts`, `auth_secret` and `secret_key`.
+relative to the plan, for `ca_cert_pem`, `ssh_private_key`, `known_hosts`, `auth_secret` and `secret_key`. The
+line break at the end of an `auth_secret` or `secret_key` file is not part of the secret.
 
 ## Policy
 

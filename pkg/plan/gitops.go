@@ -466,16 +466,32 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 		}
 		return res, nil
 	}
+	// line is a one-line secret (a token, a webhook secret): the line break
+	// that echo and editors write at the end of a file is not part of it.
+	line := func(name, v string) (string, error) {
+		res, err := value(name, v)
+		if strings.HasPrefix(v, FilePrefix) {
+			res = strings.TrimRight(res, "\r\n")
+		}
+		return res, err
+	}
 
 	for i := range bindings {
 		b := &bindings[i]
 		repo := *b.EffectiveRepo()
-		for _, field := range []*string{&repo.AuthSecret, &repo.SSHPrivateKey, &repo.KnownHosts, &repo.CACertPEM} {
-			v, err := value(b.Name, *field)
+		for _, field := range []struct {
+			v       *string
+			oneLine bool
+		}{{&repo.AuthSecret, true}, {&repo.SSHPrivateKey, false}, {&repo.KnownHosts, false}, {&repo.CACertPEM, false}} {
+			read := value
+			if field.oneLine {
+				read = line
+			}
+			v, err := read(b.Name, *field.v)
 			if err != nil {
 				return nil, err
 			}
-			*field = v
+			*field.v = v
 		}
 		// The copy goes into the block the binding has, whichever provider
 		// it names; a binding without one (of a published stack) gets none.
@@ -495,7 +511,7 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 		}
 		if b.Webhook != nil {
 			w := *b.Webhook
-			v, err := value(b.Name, w.SecretKey)
+			v, err := line(b.Name, w.SecretKey)
 			if err != nil {
 				return nil, err
 			}
