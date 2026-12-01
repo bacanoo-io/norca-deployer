@@ -5,6 +5,9 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -78,12 +81,36 @@ func (c *remoteCLI) apiResponse(method, path string, body []byte) (int, http.Hea
 // cluster that way, and rigger, a client of the HTTP API, needs an address.
 // The token of the deployer goes with every call; requests are sent one at
 // a time, as the CLI of a server takes them.
+//
+// The port is open to every process of this machine, and the calls carry
+// the management token: the proxy answers only a request with its own
+// token, a random one of this run that only the rigger program gets
+// (NORCA_TOKEN, sent as X-Nomad-Token).
 type riggerProxy struct {
-	cli *remoteCLI
-	mu  sync.Mutex
+	cli   *remoteCLI
+	token string
+	mu    sync.Mutex
+}
+
+// authorized reports whether the request carries the token of the proxy.
+func (p *riggerProxy) authorized(req *http.Request) bool {
+	got := req.Header.Get("X-Nomad-Token")
+	if got == "" {
+		var ok bool
+		if got, ok = strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); !ok {
+			return false
+		}
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(p.token)) == 1
 }
 
 func (p *riggerProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !p.authorized(req) {
+		http.Error(w, "Permission denied", http.StatusForbidden)
+
+		return
+	}
+
 	body, err := io.ReadAll(io.LimitReader(req.Body, 64<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -125,20 +152,27 @@ func (p *riggerProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, out)
 }
 
-// startRiggerProxy serves the proxy on a local port until stop.
-func startRiggerProxy(cli *remoteCLI) (addr string, stop func(), err error) {
+// startRiggerProxy serves the proxy on a local port until stop. token is
+// the one a request must carry.
+func startRiggerProxy(cli *remoteCLI) (addr, token string, stop func(), err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", nil, err
+	}
+	token = hex.EncodeToString(raw)
+
 	var lc net.ListenConfig
 
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
-	srv := &http.Server{Handler: &riggerProxy{cli: cli}, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: &riggerProxy{cli: cli, token: token}, ReadHeaderTimeout: 10 * time.Second}
 
 	go func() { _ = srv.Serve(ln) }()
 
-	return "http://" + ln.Addr().String(), func() {
+	return "http://" + ln.Addr().String(), token, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -295,7 +329,7 @@ func (p *riggerProgram) sync(local string) error {
 // HTTP API, and the deployer reaches the cluster through the CLI of a
 // server, so the program gets the API on a local port (riggerProxy).
 func localRigger(cli *remoteCLI, binary, dir string, values []string) (*riggerProgram, error) {
-	addr, stop, err := startRiggerProxy(cli)
+	addr, token, stop, err := startRiggerProxy(cli)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +340,8 @@ func localRigger(cli *remoteCLI, binary, dir string, values []string) (*riggerPr
 
 	// No region is given: the program talks to the region of the stack
 	// (global when the stack names none) and reads none of its environment.
-	env := append(riggerEnv(os.Environ()), "NORCA_ADDR="+addr)
+	// The token is the proxy's, not the management token.
+	env := append(riggerEnv(os.Environ()), "NORCA_ADDR="+addr, "NORCA_TOKEN="+token)
 
 	return &riggerProgram{
 		name: binary + " on this machine", dir: dir, values: values, close: stop,

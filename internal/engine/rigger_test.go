@@ -23,13 +23,15 @@ import (
 func TestRiggerProxy(t *testing.T) {
 	r, first, api := bootstrapRunner(t, bootstrapPlan)
 
-	addr, stop, err := startRiggerProxy(first.cli(r, "token"))
+	addr, token, stop, err := startRiggerProxy(first.cli(r, "token"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
 
-	resp, err := http.Get(addr + "/v1/release/web?namespace=apps")
+	get, _ := http.NewRequest(http.MethodGet, addr+"/v1/release/web?namespace=apps", nil)
+	get.Header.Set("X-Nomad-Token", token)
+	resp, err := http.DefaultClient.Do(get)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +49,7 @@ func TestRiggerProxy(t *testing.T) {
 	api.conflict["/v1/secret/x"] = true
 
 	req, _ := http.NewRequest(http.MethodPut, addr+"/v1/secret/x?cas=0", strings.NewReader(`{"Items":{"a":"b"}}`))
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp2, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -58,9 +61,51 @@ func TestRiggerProxy(t *testing.T) {
 	}
 }
 
+// The local API proxy calls the cluster with the management token, so it
+// answers only the rigger program it was started for: a request without the
+// token of the run is refused and never reaches the cluster (review
+// 2026-11-28 S8.4: any local process had management rights while rigger
+// stack apply ran).
+func TestRiggerProxyNeedsItsToken(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan)
+
+	addr, token, stop, err := startRiggerProxy(first.cli(r, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if token == "" || token == "token" {
+		t.Fatalf("the proxy token is %q", token)
+	}
+
+	for name, header := range map[string][2]string{
+		"no token":                  {"", ""},
+		"another token":             {"X-Nomad-Token", "guess"},
+		"the management token":      {"X-Nomad-Token", "token"},
+		"another bearer token":      {"Authorization", "Bearer guess"},
+		"a token in the wrong form": {"Authorization", "guess"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, addr+"/v1/release/web?namespace=apps", nil)
+		if header[0] != "" {
+			req.Header.Set(header[0], header[1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", name, resp.StatusCode)
+		}
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("refused requests reached the cluster: %v", api.calls)
+	}
+}
+
 // fakeRigger is a rigger program that records how it was run: a line for
-// each run with the address and the region of its environment and its
-// arguments.
+// each run with the address, the token and the region of its environment
+// and its arguments.
 func fakeRigger(t *testing.T) (binary, record string) {
 	t.Helper()
 
@@ -72,7 +117,7 @@ func fakeRigger(t *testing.T) (binary, record string) {
 	record = filepath.Join(dir, "calls")
 	binary = filepath.Join(dir, "rigger")
 
-	script := "#!/bin/sh\necho \"addr=$NORCA_ADDR region=${NORCA_REGION-unset} $*\" >> " + record + "\n"
+	script := "#!/bin/sh\necho \"addr=$NORCA_ADDR token=${NORCA_TOKEN-unset} region=${NORCA_REGION-unset} $*\" >> " + record + "\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -503,6 +548,12 @@ rigger:
 		if !strings.Contains(got, want) {
 			t.Fatalf("rigger was run as %q, want %q in it", got, want)
 		}
+	}
+
+	// The program gets the token of the local proxy: neither the one of the
+	// environment nor the management token.
+	if m := regexp.MustCompile(` token=([^ ]*) `).FindStringSubmatch(got); m == nil || len(m[1]) != 64 {
+		t.Fatalf("rigger was run as %q, want the 64-digit token of the proxy", got)
 	}
 
 	// Nothing of the stack goes to the server.
