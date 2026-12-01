@@ -83,7 +83,7 @@ const (
 // Script phases, in execution order on a node.
 const (
 	PhasePreInstall   = "pre_install"   // after connecting, before tuning and directories
-	PhasePostPackages = "post_packages" // after the Debian packages are installed
+	PhasePostPackages = "post_packages" // after the host packages are installed
 	PhasePostInstall  = "post_install"  // after the Norca service is (re)started
 )
 

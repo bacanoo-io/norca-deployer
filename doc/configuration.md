@@ -60,8 +60,8 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `bus` | | Settings of the system bus of the servers |
 | `federation` | | Multi-region settings |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
-| `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`) |
-| `scripts` | | Bash scripts |
+| `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
+| `scripts` | | Scripts run on the nodes (bash or sh on Linux, PowerShell on Windows) |
 | `client_defaults` | | Client settings merged into every node that runs a client |
 | `node_pools` | | Node pool descriptions |
 | `namespaces` | | Namespaces created after the cluster is up; `norca-system` is always created |
