@@ -304,6 +304,22 @@ func (p *DeploymentPlan) SetDefaults() {
 		if m.ServerSettings.LogLevel == "" {
 			m.ServerSettings.LogLevel = "INFO"
 		}
+		// A master with client_settings runs a client, which gets the
+		// default drivers like a dedicated client.
+		if m.ClientSettings != nil && len(m.ClientSettings.Drivers) == 0 {
+			m.ClientSettings.Drivers = DefaultDrivers()
+		}
+	}
+
+	// A scaled node takes node_scaling.client over client_defaults; with
+	// drivers in neither it gets the default ones.
+	if ns := p.NodeScaling; ns != nil && (p.ClientDefaults == nil || len(p.ClientDefaults.Drivers) == 0) {
+		if ns.Client == nil {
+			ns.Client = &ClientSettings{}
+		}
+		if len(ns.Client.Drivers) == 0 {
+			ns.Client.Drivers = DefaultDrivers()
+		}
 	}
 
 	for i := range p.Inventory.Decommission {
@@ -349,10 +365,14 @@ func (p *DeploymentPlan) SetDefaults() {
 			c.ClientSettings = &ClientSettings{}
 		}
 		if len(c.ClientSettings.Drivers) == 0 {
-			c.ClientSettings.Drivers = []string{"docker", "exec"}
+			c.ClientSettings.Drivers = DefaultDrivers()
 		}
 	}
 }
+
+// DefaultDrivers are the drivers of a client whose settings and
+// client_defaults name none.
+func DefaultDrivers() []string { return []string{"docker", "exec"} }
 
 func (p *DeploymentPlan) fillLinuxPathDefaults(pc *PathConfig) {
 	if pc.BinDir == "" {
