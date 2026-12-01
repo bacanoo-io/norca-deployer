@@ -7,9 +7,17 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // stackRepo serves the archive of a repository with a stack at stacks/a, as
@@ -59,7 +68,14 @@ type cluster struct {
 func newCluster(t *testing.T) (*cluster, string) {
 	t.Helper()
 	c := &cluster{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(c.handler())
+	t.Cleanup(srv.Close)
+	return c, srv.URL
+}
+
+// handler answers a plan with one release to install.
+func (c *cluster) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -74,9 +90,91 @@ func newCluster(t *testing.T) (*cluster, string) {
 		}
 		_, _ = w.Write([]byte(`{"Plan":{"stack":"demo","region":"global","releases":[` +
 			`{"release":{"namespace":"production","name":"cache"},"action":"install","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]},"Warnings":null}`))
-	}))
+	})
+}
+
+// newMutualTLSCluster is a cluster whose API verifies its clients
+// (security.verify_https_client): it returns its address and the files of
+// its CA and of a client certificate it takes.
+func newMutualTLSCluster(t *testing.T) (c *cluster, addr, caFile, certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "operator"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCA, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c = &cluster{}
+	srv := httptest.NewUnstartedServer(c.handler())
+	pool := x509.NewCertPool()
+	pool.AddCert(clientCA)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return c, srv.URL
+
+	dir := t.TempDir()
+	caFile, certFile, keyFile = filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cli.pem"), filepath.Join(dir, "cli-key.pem")
+	for file, block := range map[string]*pem.Block{
+		caFile:   {Type: "CERTIFICATE", Bytes: srv.Certificate().Raw},
+		certFile: {Type: "CERTIFICATE", Bytes: der},
+		keyFile:  {Type: "EC PRIVATE KEY", Bytes: keyDER},
+	} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c, srv.URL, caFile, certFile, keyFile
+}
+
+// gitops run reaches a cluster that verifies its clients with the client
+// certificate of the flags or of NORCA_CLIENT_CERT and NORCA_CLIENT_KEY,
+// as the norca CLI does (review G6.2).
+func TestGitOpsRun_PresentsAClientCertificate(t *testing.T) {
+	c, server, caFile, certFile, keyFile := newMutualTLSCluster(t)
+	repo := stackRepo(t)
+	args := []string{"gitops", "run", "--server", server, "--norca-ca-cert", caFile,
+		"--provider", "forgejo", "--url", repo, "--subpath", "stacks/a", "--namespace", "production", "--mode", "plan-only"}
+
+	if code, _, _ := execute(t, args...); code == exitOK {
+		t.Fatal("the cluster must refuse a run without a client certificate")
+	}
+	code, stdout, stderr := execute(t, append(args, "--norca-client-cert", certFile, "--norca-client-key", keyFile)...)
+	if code != exitOK || !strings.Contains(stdout, "[OK] stack demo planned") {
+		t.Fatalf("flags: code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	t.Setenv("NORCA_CLIENT_CERT", certFile)
+	t.Setenv("NORCA_CLIENT_KEY", keyFile)
+	if code, stdout, stderr := execute(t, args...); code != exitOK || !strings.Contains(stdout, "[OK] stack demo planned") {
+		t.Fatalf("environment: code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.calls) != 2 {
+		t.Fatalf("calls %v", c.calls)
+	}
+
+	// A certificate without its key is an error, not a run without it.
+	t.Setenv("NORCA_CLIENT_KEY", "")
+	if code, _, stderr := execute(t, args...); code == exitOK || !strings.Contains(stderr, "client certificate") {
+		t.Fatalf("code %d stderr %s", code, stderr)
+	}
 }
 
 func TestGitOpsRun_PlansAStackOfTheFlags(t *testing.T) {

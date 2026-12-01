@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,16 +31,20 @@ import (
 // clusterFlags are the flags that reach a Norca cluster. The environment
 // variables are those of the norca CLI.
 type clusterFlags struct {
-	server   string
-	tokenEnv string
-	caCert   string
-	insecure bool
+	server     string
+	tokenEnv   string
+	caCert     string
+	clientCert string
+	clientKey  string
+	insecure   bool
 }
 
 func (f *clusterFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.server, "server", "", "Norca HTTP API URL (default: NORCA_ADDR, then http://127.0.0.1:4646)")
 	cmd.Flags().StringVar(&f.tokenEnv, "norca-token-env", "NORCA_TOKEN", "Environment variable with the Norca ACL token")
 	cmd.Flags().StringVar(&f.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: NORCA_CACERT)")
+	cmd.Flags().StringVar(&f.clientCert, "norca-client-cert", "", "Client certificate file for a Norca API that verifies its clients (default: NORCA_CLIENT_CERT)")
+	cmd.Flags().StringVar(&f.clientKey, "norca-client-key", "", "Key file of the client certificate (default: NORCA_CLIENT_KEY)")
 	cmd.Flags().BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
 }
 
@@ -70,14 +75,44 @@ func (f *clusterFlags) clientOver(cfg *tree.Config) (*gitops.HTTPClient, error) 
 		caPEM = string(data)
 	}
 	c, err := gitops.NewHTTPClient(server, os.Getenv(f.tokenEnv), caPEM, f.insecure)
-	if err != nil || !cfg.HasConnectionLayer() {
-		return c, err
+	if err != nil {
+		return nil, err
+	}
+	if err := f.useClientCertificate(c); err != nil {
+		return nil, err
+	}
+	if !cfg.HasConnectionLayer() {
+		return c, nil
 	}
 	pl, err := cfg.RegionPlacement(nil, server, "", "", secretResolver())
 	if err != nil {
 		return nil, err
 	}
 	return c, c.Over(pl.Path, caPEM, f.insecure, pl.TLSServerName)
+}
+
+// useClientCertificate has the client present the certificate of the flags,
+// else of NORCA_CLIENT_CERT and NORCA_CLIENT_KEY (those of the norca CLI),
+// for a cluster with security.verify_https_client. A certificate without
+// its key is an error, not a client without one.
+func (f *clusterFlags) useClientCertificate(c *gitops.HTTPClient) error {
+	certFile := cmp.Or(f.clientCert, os.Getenv("NORCA_CLIENT_CERT"))
+	keyFile := cmp.Or(f.clientKey, os.Getenv("NORCA_CLIENT_KEY"))
+	switch {
+	case certFile == "" && keyFile == "":
+		return nil
+	case certFile == "" || keyFile == "":
+		return errors.New("a client certificate of the Norca API needs both its certificate and its key (--norca-client-cert and --norca-client-key, or NORCA_CLIENT_CERT and NORCA_CLIENT_KEY)")
+	}
+	certPEM, err := os.ReadFile(certFile) //nolint:gosec // G703: the certificate file is named by the user (flag or NORCA_CLIENT_CERT)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := os.ReadFile(keyFile) //nolint:gosec // G703: the key file is named by the user (flag or NORCA_CLIENT_KEY)
+	if err != nil {
+		return err
+	}
+	return c.UseClientCertificate(certPEM, keyPEM)
 }
 
 // gitPath is the hop to the Git servers of a startup configuration; nil

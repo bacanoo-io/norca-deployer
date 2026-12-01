@@ -31,6 +31,10 @@ type HTTPClient struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+
+	// cert is the client certificate the client presents, for a cluster
+	// that verifies its clients; nil presents none.
+	cert *tls.Certificate
 }
 
 // NewHTTPClient returns a client of a cluster. A request is bound by its
@@ -56,6 +60,9 @@ func NewHTTPClient(baseURL, token, caPEM string, insecure bool) (*HTTPClient, er
 // CAs) against serverName (else the host of the address).
 func (c *HTTPClient) Over(p *netpath.Path, caPEM string, insecure bool, serverName string) error {
 	cfg := &tls.Config{InsecureSkipVerify: insecure, ServerName: serverName, MinVersion: tls.VersionTLS12} //nolint:gosec // G402: --norca-insecure-skip-tls-verify is the user's explicit choice
+	if c.cert != nil {
+		cfg.Certificates = []tls.Certificate{*c.cert}
+	}
 	if caPEM != "" {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
@@ -64,6 +71,31 @@ func (c *HTTPClient) Over(p *netpath.Path, caPEM string, insecure bool, serverNa
 		cfg.RootCAs = pool
 	}
 	c.HTTP.Transport = netpath.Transport(p, cfg)
+	return nil
+}
+
+// UseClientCertificate has the client present a certificate, for a cluster
+// whose API verifies its clients (security.verify_https_client): the PEM of
+// the certificate and of its key. It applies to the transport the client
+// has and to the one Over sets later.
+func (c *HTTPClient) UseClientCertificate(certPEM, keyPEM []byte) error {
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return fmt.Errorf("the client certificate of the cluster: %w", err)
+	}
+	c.cert = &cert
+
+	t, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok || t == nil {
+		t = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		c.HTTP.Transport = t
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if t.TLSClientConfig != nil {
+		cfg = t.TLSClientConfig.Clone()
+	}
+	cfg.Certificates = []tls.Certificate{cert}
+	t.TLSClientConfig = cfg
 	return nil
 }
 

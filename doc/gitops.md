@@ -361,7 +361,10 @@ Without `--url` it runs a binding of the plan (`--binding`, by default the first
   by itself: a push must not take over releases.
 
 The cluster comes from `--server` or `NORCA_ADDR`, its token from `NORCA_TOKEN` (`--norca-token-env`), its CA from
-`--norca-ca-cert` or `NORCA_CACERT`.
+`--norca-ca-cert` or `NORCA_CACERT`. A cluster that verifies its clients (`security.verify_https_client`) takes the
+client certificate of `--norca-client-cert` and `--norca-client-key`, or of `NORCA_CLIENT_CERT` and
+`NORCA_CLIENT_KEY` (`certs/cli.pem` and `certs/cli-key.pem` of the plan directory, for an operator). The same
+flags serve `gitops daemon` and the other `gitops` commands that reach the cluster.
 
 ## gitops daemon
 
