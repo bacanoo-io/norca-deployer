@@ -57,7 +57,9 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	sb.WriteString("region     = {{hcl .Region}}\n")
 	sb.WriteString("datacenter = {{hcl .Datacenter}}\n")
 	sb.WriteString(fmt.Sprintf("data_dir   = %q\n", paths.DataDir))
-	sb.WriteString("log_level  = \"INFO\"\n\n")
+	sb.WriteString("log_level  = \"INFO\"\n")
+	writeLogFile(&sb, plan, paths)
+	sb.WriteString("\n")
 
 	sb.WriteString("ports {\n")
 	sb.WriteString(fmt.Sprintf("  http = %d\n", plan.Network.Ports.HTTP))
@@ -119,6 +121,9 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 		sb.WriteString(fmt.Sprintf("    \"driver.allowlist\" = %q\n", strings.Join(drivers, ",")))
 		sb.WriteString("  }\n")
 	}
+	// The host volumes, as on an inventory client; the install script of
+	// the machine creates their directories.
+	sb.WriteString(paths.GenerateHostVolumeBlocks(cs))
 	writeExtra(&sb, cs.Extra)
 	sb.WriteString("}\n")
 

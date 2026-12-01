@@ -474,9 +474,12 @@ With `official`, `url` and `checksum_sha256` are refused (the release gives both
 The template is the configuration of a client of the plan without what belongs to one node: the
 name, datacenter, pool, class and meta come from the node group, and the agent takes its own
 private address (the address of a machine that does not exist yet is not known). The meta of
-`client_defaults` is not used: a scaled node gets its meta from its node group. Consul is not
-set up on a scaled node (its agent gets no `consul` block; `consul.dns_forwarding` is done by the
-install script of the machine). It needs `security.tls_enabled` and `metadata.region`. Without a
+`client_defaults` is not used: a scaled node gets its meta from its node group. The host volumes
+(`native_app_volumes`, `custom_host_volumes`) and, with `tuning.setup_logrotate`, the log file
+of the agent are those of an inventory client; the install script of the machine creates the
+volume directories. Consul is not set up on a scaled node (its agent gets a `consul` block that
+turns the Consul integration off: no advertising, no joining through Consul; `consul.dns_forwarding`
+is done by the install script of the machine). It needs `security.tls_enabled` and `metadata.region`. Without a
 node CA the bootstrap is not written and `apply` says so:
 
 ```shell

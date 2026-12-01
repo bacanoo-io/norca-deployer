@@ -118,6 +118,36 @@ func TestGenerateNodeTemplate(t *testing.T) {
 	}
 }
 
+// nodeScalingVolumesPlan is nodeScalingPlan with host volumes in
+// client_defaults and the log rotation of the agent.
+func nodeScalingVolumesPlan() string {
+	plan := strings.Replace(nodeScalingPlan, "client_defaults:\n",
+		"client_defaults:\n  native_app_volumes: {enable_defaults: true}\n"+
+			"  custom_host_volumes:\n    - {name: shared, path: /srv/shared, read_only: true, mode: \"0750\", owner: \"1000:1000\"}\n", 1)
+	return strings.Replace(plan, "tuning:\n", "tuning:\n  setup_logrotate: true\n", 1)
+}
+
+// A scaled node has the host volumes and the log settings of an inventory
+// client with the same client settings (review 2026-11-28 S8.5: they were
+// merged into the settings and then dropped).
+func TestGenerateNodeTemplateVolumesAndLog(t *testing.T) {
+	plan := loadPlan(t, nodeScalingVolumesPlan())
+	cfg := renderTemplate(t, GenerateNodeTemplate(plan), nodeData(""))
+	var parsed map[string]any
+	if err := hcl.Decode(&parsed, cfg); err != nil {
+		t.Fatalf("the rendered configuration is not HCL: %v\n%s", err, cfg)
+	}
+	for _, want := range []string{
+		`host_volume "shared"`, `path      = "/srv/shared"`, `read_only = true`,
+		`host_volume "native-apps-bin"`, `host_volume "native-apps-data"`,
+		`log_file   = "`, "log_rotate_bytes", "log_rotate_max_files",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("the configuration has no %s:\n%s", want, cfg)
+		}
+	}
+}
+
 func TestNodeScalingBootstrap(t *testing.T) {
 	plan := loadPlan(t, nodeScalingPlan)
 	if err := NewRunner(plan, nil).initPKI(); err != nil {

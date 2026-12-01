@@ -7,6 +7,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -287,10 +289,22 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 		}
 	}
 
-	// The directories of a client, with the modes of prepareNode, and the
-	// state directory of the script.
-	dirs := append(nodeDirs(node, paths, true), step.Dir{Path: cliStateDir, Mode: 0o700})
-	if data.Dirs, err = render([]step.Step{dirsStep(dirs)}); err != nil {
+	// The directories of a client with the client settings of a scaled node
+	// (the native application volumes among them), with the modes of
+	// prepareNode, the state directory of the script, and the directories
+	// of the custom host volumes, as prepareHostVolumes makes them.
+	cs := nodeScalingSettings(plan)
+	client := &config.NodeConfig{Platform: "linux", Arch: arch, ClientSettings: cs}
+	dirs := append(nodeDirs(client, paths, true), step.Dir{Path: cliStateDir, Mode: 0o700})
+	dirSteps := []step.Step{dirsStep(dirs)}
+	if len(cs.CustomHostVolumes) > 0 {
+		hv, err := hostVolumesStep(cs.CustomHostVolumes)
+		if err != nil {
+			return "", err
+		}
+		dirSteps = append(dirSteps, hv)
+	}
+	if data.Dirs, err = render(dirSteps); err != nil {
 		return "", err
 	}
 
@@ -325,6 +339,31 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 		return "", err
 	}
 	return b.String(), nil
+}
+
+// hostVolumesStep creates the directories of the custom host volumes of a
+// scaled node with their mode (0755 by default) and owner, as
+// prepareHostVolumes does on an inventory client: the agent refuses to start
+// with a missing one.
+func hostVolumesStep(volumes []config.HostVolumeConfig) (step.Step, error) {
+	s := step.Step{Name: "host volumes"}
+	var chown strings.Builder
+	for _, hv := range volumes {
+		mode := os.FileMode(0o755)
+		if hv.Mode != "" {
+			m, err := strconv.ParseUint(hv.Mode, 8, 32)
+			if err != nil {
+				return step.Step{}, fmt.Errorf("host volume %q: invalid mode %q", hv.Name, hv.Mode)
+			}
+			mode = os.FileMode(m)
+		}
+		s.Dirs = append(s.Dirs, step.Dir{Path: hv.Path, Mode: mode})
+		if hv.Owner != "" {
+			chown.WriteString("chown " + connector.ShellQuote(hv.Owner) + " " + connector.ShellQuote(hv.Path) + "\n")
+		}
+	}
+	s.Apply = chown.String()
+	return s, nil
 }
 
 // machineBinaryStep installs the norca binary on a machine: from the package

@@ -74,12 +74,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		logLevel = node.ServerSettings.LogLevel
 	}
 	sb.WriteString(fmt.Sprintf("log_level  = %q\n", logLevel))
-	if plan.Tuning.SetupLogrotate && paths.LogDir != "" {
-		// The agent rotates its own log file; no external logrotate needed.
-		sb.WriteString(fmt.Sprintf("log_file   = %q\n", joinPath(paths, paths.LogDir, "norca.log")))
-		sb.WriteString("log_rotate_bytes     = 104857600\n")
-		sb.WriteString("log_rotate_max_files = 10\n")
-	}
+	writeLogFile(&sb, plan, paths)
 	sb.WriteString("\n")
 
 	// Ports
@@ -248,6 +243,17 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 // what the agent would otherwise try against 127.0.0.1:8500: registering
 // itself and discovering the servers. The servers are always joined by the
 // plan.
+// writeLogFile writes the log file of the agent with tuning.setup_logrotate:
+// the agent rotates its own log file, no external logrotate is needed.
+func writeLogFile(sb *strings.Builder, plan *config.DeploymentPlan, paths *storage.ResolvedPaths) {
+	if !plan.Tuning.SetupLogrotate || paths.LogDir == "" {
+		return
+	}
+	sb.WriteString(fmt.Sprintf("log_file   = %q\n", joinPath(paths, paths.LogDir, "norca.log")))
+	sb.WriteString("log_rotate_bytes     = 104857600\n")
+	sb.WriteString("log_rotate_max_files = 10\n")
+}
+
 func writeConsul(sb *strings.Builder, c *config.ConsulConfig, token string) {
 	sb.WriteString("consul {\n")
 	if c == nil {

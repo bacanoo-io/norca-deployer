@@ -348,6 +348,30 @@ func TestInstallScriptDigestOfEachArchive(t *testing.T) {
 	}
 }
 
+// The install script creates the directories of the host volumes of a scaled
+// node, as apply does for an inventory client: the agent refuses to start
+// with a missing one (review 2026-11-28 S8.5).
+func TestInstallScriptHostVolumes(t *testing.T) {
+	yaml := strings.Replace(machinePlan(officialRelease, ""), "node_scaling:\n  enabled: true\n",
+		"client_defaults:\n  native_app_volumes: {enable_defaults: true}\n"+
+			"  custom_host_volumes:\n    - {name: shared, path: /srv/shared, read_only: true, mode: \"0750\", owner: \"1000:1000\"}\n"+
+			"    - {name: scratch, path: /srv/scratch}\n"+
+			"node_scaling:\n  enabled: true\n", 1)
+	plan := loadPlan(t, yaml)
+	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, plan)
+	script := generate(t, plan, MachineScriptOptions{})
+	for _, want := range []string{
+		"ensure_dir '/srv/shared' 0750", "ensure_dir '/srv/scratch' 0755",
+		"chown '1000:1000' '/srv/shared'",
+		"ensure_dir '" + paths.AppsBinDir + "' 0755", "ensure_dir '" + paths.AppsWorkDir + "' 0770",
+		"ensure_dir '" + paths.AppsDataDir + "' 0750",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script has no %q", want)
+		}
+	}
+}
+
 // join_download.url is one file, for node_scaling.machine.arch: a script for
 // another architecture would install it there (review 2026-11-28 S3).
 func TestInstallScriptJoinURLOfAnotherArch(t *testing.T) {
