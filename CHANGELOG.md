@@ -3,6 +3,20 @@
 All notable changes of norca-deployer. Each release is a tag `v<version>`; the section of a tag is the text of its
 GitHub release.
 
+## Unreleased
+
+### Changed
+
+- A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window
+  brings, on servers that evaluate stacks in a process of their own (Norca with the isolated evaluation of Rigger).
+  Before it sends such a stack, a run asks the servers of the region `GET /v1/rigger/info` (once per run and region,
+  with the token and the namespace of the stack) and sends it only when they report the evaluation mode `process`;
+  older servers (HTTP 404), another mode, or a question that fails refuse the run with the reason, and nothing is
+  sent. `gitops run`, `gitops rollback`, `apply`, the `gitops daemon` (the reason is the binding's last error) and
+  `workbook watch` all ask; a plan run by hand asks nothing.
+- `validate`, and the startup configuration of `workbook watch`, warn of such a binding ("... checked when the binding
+  runs") instead of refusing it, and `gitops run --no-verify` may apply on such servers.
+
 ## v0.1.0
 
 The first release of norca-deployer: the installer and lifecycle tool of Norca clusters, its GitOps controller, and
