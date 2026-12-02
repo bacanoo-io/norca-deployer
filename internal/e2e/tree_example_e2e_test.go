@@ -20,7 +20,8 @@ import (
 // TestExamplePlan has the servers plan the example tree
 // (examples/workbook/cluster-config) with its startup configuration: every file
 // of every kind must be one the servers take. The agent runs without ACLs,
-// so the ACL policy of the example is the one change they may refuse.
+// so the ACL kinds of the example (policy, role, auth method, binding rule)
+// are the changes they may refuse.
 // NORCA_E2E_WORKBOOK=1, NORCA_ADDR.
 func TestExamplePlan(t *testing.T) {
 	if os.Getenv("NORCA_E2E_WORKBOOK") == "" {
@@ -35,7 +36,7 @@ func TestExamplePlan(t *testing.T) {
 
 	cmd := exec.Command(bin, "workbook", "plan", "--format", "json", "-d", filepath.Join(example, "cluster-config"), //nolint:gosec // the binary the test built
 		"--config", filepath.Join(example, "norca-workbook.hcl"), "--server", n.addr)
-	cmd.Env = append(os.Environ(), "APP_DB_PASSWORD=example")
+	cmd.Env = append(os.Environ(), "APP_DB_PASSWORD=example", "APP_OIDC_CLIENT_SECRET=example-client-secret")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil && !strings.Contains(err.Error(), "exit status 2") {
@@ -66,7 +67,7 @@ func TestExamplePlan(t *testing.T) {
 				kinds[c.Kind] = true
 				switch {
 				case c.Error == "":
-				case c.Kind == "acl-policy" && strings.Contains(c.Error, "ACL support disabled"):
+				case strings.HasPrefix(c.Kind, "acl-") && strings.Contains(c.Error, "ACL support disabled"):
 				default:
 					t.Errorf("stack %s: the servers refuse the %s %s: %s", s.Stack, c.Kind, c.Name, c.Error)
 				}
@@ -74,7 +75,14 @@ func TestExamplePlan(t *testing.T) {
 		}
 	}
 	t.Logf("kinds planned: %v", kinds)
-	for _, k := range []string{"namespace", "quota", "admission-policy", "object-kind", "object", "external-service", "variable", "job"} {
+	if strings.Contains(out.String(), "example-client-secret") {
+		t.Errorf("the plan shows the client secret of the auth method:\n%s", out.String())
+	}
+
+	for _, k := range []string{
+		"namespace", "quota", "acl-policy", "acl-role", "acl-auth-method", "acl-binding-rule", "admission-policy",
+		"object-kind", "object", "external-service", "variable", "job",
+	} {
 		if !kinds[k] {
 			t.Errorf("the plan has no %s change:\n%s", k, out.String())
 		}

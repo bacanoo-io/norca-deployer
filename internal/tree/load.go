@@ -21,6 +21,9 @@ const (
 	KindNamespace       = "namespace"
 	KindQuota           = "quota"
 	KindACLPolicy       = "acl-policy"
+	KindACLRole         = "acl-role"
+	KindACLAuthMethod   = "acl-auth-method"
+	KindACLBindingRule  = "acl-binding-rule"
 	KindVariable        = "variable"
 	KindObjectKind      = "object-kind"
 	KindAdmissionPolicy = "admission-policy"
@@ -38,6 +41,9 @@ var extensions = []struct{ ext, kind string }{
 	{".namespace.hcl", KindNamespace},
 	{".quota.hcl", KindQuota},
 	{".acl.hcl", KindACLPolicy},
+	{".role.hcl", KindACLRole},
+	{".auth.hcl", KindACLAuthMethod},
+	{".binding.hcl", KindACLBindingRule},
 	{".var.hcl", KindVariable},
 	{".kind.hcl", KindObjectKind},
 	{".admission.hcl", KindAdmissionPolicy},
@@ -48,7 +54,10 @@ var extensions = []struct{ ext, kind string }{
 // globalKinds are the kinds global/ holds, namespaceKinds those of
 // namespaces/<ns>/ (design §4).
 var (
-	globalKinds    = []string{KindNamespace, KindQuota, KindACLPolicy, KindAdmissionPolicy, KindObjectKind}
+	globalKinds = []string{
+		KindNamespace, KindQuota, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
+		KindAdmissionPolicy, KindObjectKind,
+	}
 	namespaceKinds = []string{KindJob, KindVariable, KindExternalService, KindCustomObject}
 )
 
@@ -56,6 +65,7 @@ var (
 // the directory of another kind.
 var kindDirs = map[string]string{
 	KindJob: "jobs", KindNamespace: "namespaces", KindQuota: "quotas", KindACLPolicy: "acl",
+	KindACLRole: "acl", KindACLAuthMethod: "acl", KindACLBindingRule: "acl",
 	KindVariable: "variables", KindObjectKind: "object-kinds", KindAdmissionPolicy: "admission-policies",
 	KindExternalService: "services", KindCustomObject: "objects",
 }
@@ -63,8 +73,7 @@ var kindDirs = map[string]string{
 // notSupported are the directories of kinds Rigger has no resource kind for
 // yet (design §4.1, Kinds): a file in them is refused, never ignored.
 var notSupported = []string{
-	"global/acl/roles", "global/acl/auth-methods", "global/acl/binding-rules", "global/node-pools",
-	"global/network-policies", "kv",
+	"global/node-pools", "global/network-policies", "kv",
 }
 
 // namespaceNotSupported are such directories inside namespaces/<ns>/.

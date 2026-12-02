@@ -23,6 +23,22 @@ func TestKindSelector(t *testing.T) {
 		t.Fatalf("data, job = %v, %v", set, err)
 	}
 
+	acl, err := KindSelector([]string{"acl"})
+	if err != nil || len(acl) != 4 || !acl[KindACLPolicy] || !acl[KindACLRole] || !acl[KindACLAuthMethod] || !acl[KindACLBindingRule] {
+		t.Fatalf("acl = %v, %v", acl, err)
+	}
+
+	foundation, err := KindSelector([]string{"foundation"})
+	if err != nil || !foundation[KindACLRole] || !foundation[KindACLAuthMethod] || !foundation[KindACLBindingRule] || foundation[KindJob] {
+		t.Fatalf("foundation = %v, %v", foundation, err)
+	}
+
+	for typ, kind := range map[string]string{"acl-role": KindACLRole, "acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule} {
+		if got := resourceKind(typ); got != kind {
+			t.Errorf("resourceKind(%q) = %q, want %q", typ, got, kind)
+		}
+	}
+
 	if _, err := KindSelector([]string{"jobs"}); err == nil || !strings.Contains(err.Error(), `"jobs" is no kind`) {
 		t.Fatalf("a plural is not refused: %v", err)
 	}

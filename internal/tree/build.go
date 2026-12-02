@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 
@@ -54,6 +55,12 @@ type Stack struct {
 	Sensitive []string
 	// release is the release of a generated stack; "" for a written one.
 	release string
+	// stackVars are the sensitive variables of the stack, in order;
+	// moduleVars those of them its implicit module takes too.
+	stackVars, moduleVars []string
+	// warnings are what the build found odd, for the warnings of the
+	// workbook.
+	warnings []string
 }
 
 // secretFile is a secret manifest of namespaces/<ns>/secrets/ (design §8).
@@ -111,6 +118,10 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
+	}
+
+	for _, s := range stacks {
+		t.Warnings = append(t.Warnings, s.warnings...)
 	}
 
 	t.Warnings = append(t.Warnings, unusedValues(runValues, used)...)
@@ -206,29 +217,153 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 		}
 
 		byName[target] = f.Path
-		s.Files[target] = f.Data
+
+		data := f.Data
+		if f.Kind == KindACLAuthMethod {
+			var err error
+			if data, err = s.authMethodSecret(f, r); err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+		}
+
+		s.Files[target] = data
 	}
 
 	s.Files[moduleDir+"/metadata.hcl"] = metadataHCL(release)
-	s.Files["stack.hcl"] = stackHCL(name, release, namespace, region)
+
+	// The values the module takes from the stack: the client secrets of
+	// its auth methods, each a sensitive variable of the stack and of the
+	// module.
+	moduleValues := slices.Clone(s.moduleVars)
+	if len(moduleValues) > 0 {
+		s.Files[moduleDir+"/variables.hcl"] = sensitiveVariablesHCL(moduleValues, true)
+	}
+
+	s.Files["stack.hcl"] = stackHCL(name, release, namespace, region, moduleValues)
 
 	if len(secrets) > 0 {
-		secretsHCL, variablesHCL, err := s.secretBlocks(secrets, r)
+		secretsHCL, err := s.secretBlocks(secrets, r)
 		if err != nil {
 			errs = append(errs, err)
 		} else {
 			s.Files["secrets.hcl"] = secretsHCL
-			if variablesHCL != nil {
-				s.Files["variables.hcl"] = variablesHCL
-			}
 		}
+	}
+
+	if len(s.stackVars) > 0 {
+		s.Files["variables.hcl"] = sensitiveVariablesHCL(s.stackVars, false)
 	}
 
 	return s, errors.Join(errs...)
 }
 
-// stackHCL is the stack.hcl of a generated stack.
-func stackHCL(name, release, namespace, region string) []byte {
+// sensitiveVar makes a sensitive variable of the stack for a value
+// resolved here, so that the value travels only in the values of the
+// request, and returns its name.
+func (s *Stack) sensitiveVar(v string) string {
+	name := fmt.Sprintf("%s%d", secretVarPrefix, len(s.stackVars)+1)
+	s.stackVars = append(s.stackVars, name)
+	s.Values[name] = v
+	s.Sensitive = append(s.Sensitive, v)
+
+	return name
+}
+
+// sensitiveVariablesHCL declares the sensitive variables names, as strings
+// for a module.
+func sensitiveVariablesHCL(names []string, typed bool) []byte {
+	f := hclwrite.NewEmptyFile()
+
+	for i, name := range names {
+		if i > 0 {
+			f.Body().AppendNewline()
+		}
+
+		b := f.Body().AppendNewBlock("variable", []string{name}).Body()
+		if typed {
+			b.SetAttributeTraversal("type", hcl.Traversal{hcl.TraverseRoot{Name: "string"}})
+		}
+
+		b.SetAttributeValue("sensitive", cty.True)
+	}
+
+	return hclwrite.Format(f.Bytes())
+}
+
+// authMethodSecret is an auth method file whose OIDC client secret, when
+// it is a value form (an environment variable, a file, an encrypted
+// value), is resolved here and handed to the module as a sensitive value,
+// never written into the files of the stack (design §8, the client secret
+// is write-only). A secret in plain text stays, with a warning: it is in
+// the workbook already. The servers can't generate a client secret.
+func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
+	file, diags := hclwrite.ParseConfig(f.Data, f.Path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("%s: %s", f.Path, diags.Error())
+	}
+
+	var (
+		cfg  *hclwrite.Body
+		attr *hclwrite.Attribute
+	)
+
+	for _, b := range file.Body().Blocks() {
+		if b.Type() != "auth_method" {
+			continue
+		}
+
+		if c := b.Body().FirstMatchingBlock("config", nil); c != nil {
+			cfg, attr = c.Body(), c.Body().GetAttribute(oidcClientSecret)
+		}
+	}
+
+	if attr == nil {
+		return f.Data, nil
+	}
+
+	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), f.Path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("%s: %s: %s", f.Path, oidcClientSecret, diags.Error())
+	}
+
+	v, diags := expr.Value(nil)
+	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+		// Not a literal text: the evaluation of the module decides.
+		return f.Data, nil
+	}
+
+	raw := v.AsString()
+	if values.IsGenerated(raw) {
+		return nil, fmt.Errorf("%s: %s: the servers can't generate the client secret of an auth method", f.Path, oidcClientSecret)
+	}
+
+	resolved, err := r.Resolve(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", f.Path, oidcClientSecret, err)
+	}
+
+	if resolved == raw {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s: the %s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", f.Path, oidcClientSecret))
+
+		return f.Data, nil
+	}
+
+	name := s.sensitiveVar(resolved)
+	s.moduleVars = append(s.moduleVars, name)
+	cfg.SetAttributeRaw(oidcClientSecret, hclwrite.TokensForTraversal(hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: name}}))
+
+	return file.Bytes(), nil
+}
+
+// oidcClientSecret is the attribute of the client secret in the config
+// block of an auth method file.
+const oidcClientSecret = "oidc_client_secret" //nolint:gosec // G101: the name of an attribute, no credential
+
+// stackHCL is the stack.hcl of a generated stack; moduleValues are the
+// sensitive variables of the stack its module takes under the same names.
+func stackHCL(name, release, namespace, region string, moduleValues []string) []byte {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body()
 
@@ -238,7 +373,22 @@ func stackHCL(name, release, namespace, region string) []byte {
 	rig.SetAttributeValue("region", cty.StringVal(region))
 
 	body.AppendNewline()
-	body.AppendNewBlock("module", []string{release}).Body().SetAttributeValue("source", cty.StringVal("./modules/"+release))
+
+	mod := body.AppendNewBlock("module", []string{release}).Body()
+	mod.SetAttributeValue("source", cty.StringVal("./modules/"+release))
+
+	if len(moduleValues) > 0 {
+		items := make([]hclwrite.ObjectAttrTokens, 0, len(moduleValues))
+		for _, v := range moduleValues {
+			items = append(items, hclwrite.ObjectAttrTokens{
+				Name:  hclwrite.TokensForIdentifier(v),
+				Value: hclwrite.TokensForTraversal(hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: v}}),
+			})
+		}
+
+		mod.AppendNewline()
+		mod.SetAttributeRaw("values", hclwrite.TokensForObject(items))
+	}
 
 	return hclwrite.Format(f.Bytes())
 }
@@ -265,15 +415,12 @@ func metadataHCL(release string) []byte {
 	return hclwrite.Format(f.Bytes())
 }
 
-// secretBlocks are secrets.hcl and variables.hcl of the secrets of a
-// namespace: a secret block per manifest, and a sensitive variable for each
-// item whose value is resolved here, so that the value travels only in the
-// values of the request (design §13.4, row 2).
-func (s *Stack) secretBlocks(secrets []File, r *values.Resolver) (secretsHCL, variablesHCL []byte, err error) {
+// secretBlocks is secrets.hcl of the secrets of a namespace: a secret block
+// per manifest, and a sensitive variable of the stack for each item whose
+// value is resolved here, so that the value travels only in the values of
+// the request (design §13.4, row 2).
+func (s *Stack) secretBlocks(secrets []File, r *values.Resolver) ([]byte, error) {
 	sf := hclwrite.NewEmptyFile()
-	vf := hclwrite.NewEmptyFile()
-
-	n := 0
 
 	var errs []error
 
@@ -320,14 +467,7 @@ func (s *Stack) secretBlocks(secrets []File, r *values.Resolver) (secretsHCL, va
 				continue
 			}
 
-			n++
-			varName := fmt.Sprintf("%s%d", secretVarPrefix, n)
-			vb := vf.Body().AppendNewBlock("variable", []string{varName}).Body()
-			vb.SetAttributeValue("sensitive", cty.True)
-			vf.Body().AppendNewline()
-
-			s.Values[varName] = v
-			s.Sensitive = append(s.Sensitive, v)
+			varName := s.sensitiveVar(v)
 			add(key, hclwrite.TokensForTraversal(hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: varName}}))
 		}
 
@@ -342,13 +482,8 @@ func (s *Stack) secretBlocks(secrets []File, r *values.Resolver) (secretsHCL, va
 	}
 
 	if err := errors.Join(errs...); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	secretsHCL = hclwrite.Format(sf.Bytes())
-	if n > 0 {
-		variablesHCL = hclwrite.Format(vf.Bytes())
-	}
-
-	return secretsHCL, variablesHCL, nil
+	return hclwrite.Format(sf.Bytes()), nil
 }

@@ -12,23 +12,24 @@ import (
 // kindOfResource maps the resource types of the release API to the kind
 // identifiers of a tree (design §8.1); they are the same but for objects.
 var kindOfResource = map[string]string{
-	"quota": KindQuota, "namespace": KindNamespace, "acl-policy": KindACLPolicy, "variable": KindVariable,
+	"quota": KindQuota, "namespace": KindNamespace, "acl-policy": KindACLPolicy, "acl-role": KindACLRole,
+	"acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule, "variable": KindVariable,
 	"object-kind": KindObjectKind, "admission-policy": KindAdmissionPolicy, "external-service": KindExternalService,
 	"object": KindCustomObject, "job": KindJob,
 }
 
 // allKinds are the kind identifiers a tree knows today.
 var allKinds = []string{
-	KindACLPolicy, KindQuota, KindNamespace, KindAdmissionPolicy, KindObjectKind,
+	KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNamespace, KindAdmissionPolicy, KindObjectKind,
 	KindVariable, KindSecret, KindExternalService, KindJob, KindCustomObject,
 }
 
 // kindGroups are the groups of design §8.1, as far as their kinds exist.
 var kindGroups = map[string][]string{
-	"acl":  {KindACLPolicy},
+	"acl":  {KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule},
 	"data": {KindVariable, KindSecret},
 	"foundation": {
-		KindACLPolicy, KindQuota, KindNamespace, KindAdmissionPolicy, KindObjectKind,
+		KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNamespace, KindAdmissionPolicy, KindObjectKind,
 		KindVariable, KindSecret, KindExternalService,
 	},
 	"all": allKinds,

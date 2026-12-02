@@ -78,7 +78,8 @@ func TestLoad_Refused(t *testing.T) {
 		path string
 		want string
 	}{
-		{name: "a kind without a Rigger kind yet", path: "global/acl/roles/dev.hcl", want: "global/acl/roles/ is not supported yet"},
+		{name: "a kind without a Rigger kind yet", path: "global/node-pools/gpu.hcl", want: "global/node-pools/ is not supported yet"},
+		{name: "a role in a namespace", path: "namespaces/apps/acl/dev.role.hcl", want: "a acl-role does not belong in namespaces/"},
 		{name: "Consul KV", path: "kv/app/config", want: "kv/ is not supported yet"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
@@ -176,5 +177,40 @@ func TestLoad_SymbolicLink(t *testing.T) {
 	_, err := Load(os.DirFS(dir))
 	if err == nil || !strings.Contains(err.Error(), "a symbolic link") {
 		t.Fatalf("Load error %v", err)
+	}
+}
+
+// The ACL roles, auth methods and binding rules are kinds of global/, by
+// their extensions, in the directories of design §4.
+func TestLoad_ACLKinds(t *testing.T) {
+	t.Parallel()
+
+	fsys := sampleTree()
+	fsys["global/acl/roles/developer.role.hcl"] = &fstest.MapFile{Data: []byte(`role "developer" {}`)}
+	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: []byte(`auth_method "okta" {}`)}
+	fsys["global/acl/binding-rules/developers.binding.hcl"] = &fstest.MapFile{Data: []byte(`binding_rule "developers" {}`)}
+
+	tr, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(tr.Warnings) != 0 {
+		t.Fatalf("warnings %v", tr.Warnings)
+	}
+
+	got := map[string]string{}
+	for _, f := range tr.Global {
+		got[f.Path] = f.Kind + " " + f.Name
+	}
+
+	for p, want := range map[string]string{
+		"global/acl/roles/developer.role.hcl":             KindACLRole + " developer",
+		"global/acl/auth-methods/okta.auth.hcl":           KindACLAuthMethod + " okta",
+		"global/acl/binding-rules/developers.binding.hcl": KindACLBindingRule + " developers",
+	} {
+		if got[p] != want {
+			t.Errorf("%s = %q, want %q", p, got[p], want)
+		}
 	}
 }

@@ -5,6 +5,15 @@ GitHub release.
 
 ## Unreleased
 
+### Added
+
+- The workbook takes ACL roles (`.role.hcl`), auth methods (`.auth.hcl`) and binding rules (`.binding.hcl`) in
+  `global/acl/roles/`, `global/acl/auth-methods/` and `global/acl/binding-rules/`, which it refused before; they
+  need Norca servers whose Rigger has these kinds. They belong to the kind groups `acl` and `foundation`. The OIDC
+  client secret of an auth method may be a value form (`!env:`, `@file`, `!enc:`): it is resolved by the deployer
+  and sent as a sensitive value, never written into the files of a stack; in plain text it is taken with a
+  warning, and `!generate:` is refused. The example workbook has one of each.
+
 ### Changed
 
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window

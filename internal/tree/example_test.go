@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/values"
@@ -36,7 +37,14 @@ func TestExampleTree(t *testing.T) {
 	}
 
 	r := &values.Resolver{Env: cfg.Values.Env, LookupEnv: func(name string) (string, bool) {
-		return "example-password", name == "APP_DB_PASSWORD"
+		switch name {
+		case "APP_DB_PASSWORD":
+			return "example-password", true
+		case "APP_OIDC_CLIENT_SECRET":
+			return "example-client-secret", true
+		}
+
+		return "", false
 	}}
 
 	stacks, err := Build(tr, region.Name, region.Values, r)
@@ -64,6 +72,18 @@ func TestExampleTree(t *testing.T) {
 
 	if !slices.Contains(stacks[1].Sensitive, "example-password") {
 		t.Fatal("the secret of the example is not resolved")
+	}
+
+	// The client secret of the auth method sso travels as a sensitive value
+	// of workbook-global, in no file of the stack.
+	if !slices.Contains(stacks[0].Sensitive, "example-client-secret") {
+		t.Fatal("the client secret of the example is not resolved")
+	}
+
+	for name, data := range stacks[0].Files {
+		if strings.Contains(string(data), "example-client-secret") {
+			t.Fatalf("%s of workbook-global holds the client secret", name)
+		}
 	}
 
 	if len(tr.Warnings) != 0 {

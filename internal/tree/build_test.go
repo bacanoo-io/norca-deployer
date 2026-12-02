@@ -177,3 +177,127 @@ func keys(m map[string][]byte) []string {
 
 	return out
 }
+
+// authMethodFile is an OIDC auth method whose client secret is secret.
+func authMethodFile(secret string) []byte {
+	return []byte("auth_method \"okta\" {\n  type = \"OIDC\"\n\n  config {\n    oidc_client_id     = \"norca\"\n    oidc_client_secret = \"" +
+		secret + "\"\n  }\n}\n")
+}
+
+// The client secret of an auth method given as a value form is resolved
+// by the deployer and travels as a sensitive value: a variable of the
+// stack, handed to the implicit module, never in a file of the stack.
+func TestBuild_AuthMethodSecret(t *testing.T) {
+	t.Parallel()
+
+	fsys := sampleTree()
+	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: authMethodFile(encryptedPassword)}
+
+	tr, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stacks, err := Build(tr, "eu-1", nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	global := stacks[0]
+	for name, data := range global.Files {
+		if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), encryptedPassword) {
+			t.Fatalf("%s holds the client secret:\n%s", name, data)
+		}
+	}
+
+	auth := string(global.Files["modules/workbook-global/okta.auth.hcl"])
+	if !strings.Contains(auth, "oidc_client_secret = var.workbook_secret_1") || !strings.Contains(auth, `oidc_client_id     = "norca"`) {
+		t.Fatalf("okta.auth.hcl =\n%s", auth)
+	}
+
+	wantModuleVars := "variable \"workbook_secret_1\" {\n  type      = string\n  sensitive = true\n}\n"
+	if got := string(global.Files["modules/workbook-global/variables.hcl"]); got != wantModuleVars {
+		t.Fatalf("variables.hcl of the module =\n%s\nwant\n%s", got, wantModuleVars)
+	}
+
+	if got := string(global.Files["variables.hcl"]); got != "variable \"workbook_secret_1\" {\n  sensitive = true\n}\n" {
+		t.Fatalf("variables.hcl of the stack =\n%s", got)
+	}
+
+	if !strings.Contains(string(global.Files["stack.hcl"]), "values = {\n    workbook_secret_1 = var.workbook_secret_1\n  }") {
+		t.Fatalf("stack.hcl =\n%s", global.Files["stack.hcl"])
+	}
+
+	if global.Values["workbook_secret_1"] != "s3cret" || len(global.Sensitive) != 1 || len(tr.Warnings) != 0 {
+		t.Fatalf("values %v, sensitive %v, warnings %v", global.Values, global.Sensitive, tr.Warnings)
+	}
+
+	for name, data := range global.Files {
+		if strings.HasSuffix(name, ".hcl") {
+			mustParse(t, name, data)
+		}
+	}
+}
+
+// A client secret in plain text stays where it is, with a warning; one the
+// servers would generate is refused; an auth method without one is sent
+// as it is.
+func TestBuild_AuthMethodSecretForms(t *testing.T) {
+	t.Parallel()
+
+	build := func(t *testing.T, data []byte) (*Tree, []*Stack, error) {
+		t.Helper()
+
+		fsys := sampleTree()
+		fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: data}
+
+		tr, err := Load(fsys)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stacks, err := Build(tr, "eu-1", nil, testResolver())
+
+		return tr, stacks, err
+	}
+
+	t.Run("plain text", func(t *testing.T) {
+		t.Parallel()
+
+		tr, stacks, err := build(t, authMethodFile("plain"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(string(stacks[0].Files["modules/workbook-global/okta.auth.hcl"]), `"plain"`) || len(stacks[0].Values) != 0 {
+			t.Fatalf("files %v values %v", keys(stacks[0].Files), stacks[0].Values)
+		}
+
+		if len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "oidc_client_secret is in plain text") {
+			t.Fatalf("warnings %v", tr.Warnings)
+		}
+	})
+
+	t.Run("generated", func(t *testing.T) {
+		t.Parallel()
+
+		if _, _, err := build(t, authMethodFile("!generate:okta")); err == nil || !strings.Contains(err.Error(), "can't generate the client secret") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("no secret", func(t *testing.T) {
+		t.Parallel()
+
+		data := []byte("auth_method \"jwt\" {\n  type = \"JWT\"\n}\n")
+
+		tr, stacks, err := build(t, data)
+		if err != nil || len(tr.Warnings) != 0 {
+			t.Fatalf("err %v warnings %v", err, tr.Warnings)
+		}
+
+		if string(stacks[0].Files["modules/workbook-global/okta.auth.hcl"]) != string(data) || stacks[0].Files["variables.hcl"] != nil {
+			t.Fatalf("files %v", keys(stacks[0].Files))
+		}
+	})
+}

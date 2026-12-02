@@ -1,7 +1,8 @@
 # Platform workbook
 
 `norca-deployer workbook` manages the objects of a running Norca platform from a workbook: a directory of
-files, usually a Git repository: namespaces, quotas, ACL policies, admission policies, object kinds, jobs, Variables, secrets,
+files, usually a Git repository: namespaces, quotas, ACL policies, roles, auth methods and binding rules, admission
+policies, object kinds, jobs, Variables, secrets,
 external services, objects, and Rigger stacks written by hand. The workbook is applied as [Rigger](rigger.md)
 stacks: the deployer turns each part of the workbook into a stack and sends it to the servers, and the release
 engine of the servers applies it, owns what it created, and finds drift. The deployer keeps no state.
@@ -24,6 +25,9 @@ cluster-config/
 │   ├── namespaces/apps.namespace.hcl
 │   ├── quotas/apps.quota.hcl
 │   ├── acl/policies/developer.acl.hcl
+│   ├── acl/roles/developer.role.hcl
+│   ├── acl/auth-methods/sso.auth.hcl
+│   ├── acl/binding-rules/developers.binding.hcl
 │   ├── admission-policies/no-latest.admission.hcl
 │   └── object-kinds/database.kind.hcl
 ├── namespaces/                   # one directory per namespace: the stack workbook-ns-<ns>
@@ -43,18 +47,18 @@ cluster-config/
 ```
 
 - **The extension decides the kind**, the directory only sorts: `.norca.hcl` job, `.namespace.hcl` namespace,
-  `.quota.hcl` quota, `.acl.hcl` ACL policy, `.var.hcl` Variable, `.kind.hcl` object kind, `.admission.hcl`
-  admission policy, `.external.hcl` external service, `.object.hcl` object. `global/` takes namespaces,
-  quotas, ACL policies, admission policies and object kinds; `namespaces/<ns>/` takes jobs, Variables, external
-  services and objects. A file of another kind is refused.
+  `.quota.hcl` quota, `.acl.hcl` ACL policy, `.role.hcl` ACL role, `.auth.hcl` ACL auth method, `.binding.hcl`
+  ACL binding rule, `.var.hcl` Variable, `.kind.hcl` object kind, `.admission.hcl` admission policy,
+  `.external.hcl` external service, `.object.hcl` object. `global/` takes namespaces, quotas, the ACL kinds,
+  admission policies and object kinds; `namespaces/<ns>/` takes jobs, Variables, external services and
+  objects. A file of another kind is refused.
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
 - The paths are checked before any file is read: no symbolic link, no two paths that differ only by case, no
   character or name Windows refuses (`<>:"|?*`, a trailing dot or space, `CON`, `NUL`, ...), at most 240
   characters.
-- Not supported yet, and refused rather than ignored: ACL roles, auth methods and binding rules, node pools,
-  network policies, service intentions, CSI volumes, Consul KV (`kv/`), the `layers` of the manifest and the
+- Not supported yet, and refused rather than ignored: node pools, network policies, service intentions, CSI volumes, Consul KV (`kv/`), the `layers` of the manifest and the
   file `_ignore.hcl`. Each comes when Rigger has a resource kind for it.
 
 ## The manifest
@@ -285,6 +289,30 @@ overwrite = false
 A resolved value travels only in the values of the request, as a sensitive variable of the stack; it is never
 written to the files of the stack, and it is removed from the errors the servers answer. The same forms work in the
 values of written stacks.
+
+The client secret of an OIDC auth method takes the same forms:
+
+```hcl
+# global/acl/auth-methods/sso.auth.hcl
+auth_method "sso" {
+  type = "OIDC"
+
+  config {
+    oidc_discovery_url = "https://sso.example.com"
+    oidc_client_id     = "norca"
+    oidc_client_secret = "!env:APP_OIDC_CLIENT_SECRET"
+  }
+}
+```
+
+The deployer resolves it and hands it to the stack as a sensitive value. The servers apply it and never store it
+in a release; a plan shows `<hidden>`, and an update without it keeps the secret the servers have. A client secret
+in plain text is taken with a warning (it is in the workbook already); `!generate:` is refused, as the servers
+can't make the secret of a provider.
+
+A binding rule has no name in Norca: the release knows it by its auth method, bind type, bind name and selector.
+A change of one of them creates a new rule and then deletes the old one, so a login always finds a rule; a change
+of the description is made in place.
 
 ## Guards and limits
 
