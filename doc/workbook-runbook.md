@@ -138,7 +138,8 @@ purpose (a job that does not become healthy) in a namespace whose generated stac
 
 ## 7. Let the daemon apply
 
-Commits must be signed for `mode = "apply"` (a `verify` block). Then raise `auto_apply` step by step: one
+Commits must be signed for `mode = "apply"` (a `verify` block), unless the servers evaluate stacks in a process of
+their own, which the watcher asks them ([unsigned stacks](gitops.md#unsigned-stacks)). Then raise `auto_apply` step by step: one
 non-sensitive kind first (`job`), then more; `acl` and `quota` stay for a person unless the team decides otherwise.
 A stack that changes a kind outside `auto_apply` is held for `workbook apply`, and the stacks after it too.
 

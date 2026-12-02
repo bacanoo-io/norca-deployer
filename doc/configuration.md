@@ -372,7 +372,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].webhook.events` | `push` | `push`, `release`; `release` needs `filter_tags` |
 | `bindings[].webhook.filter_branches` | the `branch` of the binding, else `main` | Patterns of the branches whose pushes run the binding |
 | `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding; without it no tag does |
-| `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack, which needs `verify`; `plan-only`: they plan it, and the plan is logged; a `plan-only` binding that a webhook or the poll runs needs `verify` too |
+| `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack; `plan-only`: they plan it, and the plan is logged. `apply`, and a `plan-only` binding that a webhook or the poll runs, need `verify` unless the servers evaluate stacks in a process of their own, which the run asks them ([unsigned stacks](gitops.md#unsigned-stacks)); `validate` warns of it |
 | `bindings[].policy.prune` | `false` | Uninstall the releases the stack owns and no longer has |
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |

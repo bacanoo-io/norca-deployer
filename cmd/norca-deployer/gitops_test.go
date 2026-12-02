@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +73,9 @@ type cluster struct {
 	calls  []string
 	tokens []string
 	bodies []map[string]json.RawMessage
+	// info is the answer of GET /v1/rigger/info; empty is HTTP 404, as
+	// servers before the evaluation in a process of their own answer.
+	info string
 }
 
 func newCluster(t *testing.T) (*cluster, string) {
@@ -93,6 +97,10 @@ func (c *cluster) handler() http.Handler {
 		var members map[string]json.RawMessage
 		_ = json.Unmarshal(body, &members)
 		c.bodies = append(c.bodies, members)
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/rigger/info" && c.info != "" {
+			_, _ = w.Write([]byte(c.info))
+			return
+		}
 		if r.Method != http.MethodPut || r.URL.Path != "/v1/rigger/stack/plan" {
 			http.Error(w, "the test cluster only plans", http.StatusNotFound)
 			return
@@ -262,33 +270,48 @@ func tarNames(t *testing.T, archive []byte) []string {
 	}
 }
 
-// The servers evaluate a stack in their own process: gitops run has them
-// apply only a signed commit or tag, as a binding of a plan does.
-func TestGitOpsRun_ApplyNeedsVerifyKeys(t *testing.T) {
-	c, server := newCluster(t)
+// gitops run sends a stack no signature vouches for to apply only to servers
+// that evaluate stacks in a process of their own: older servers (no GET
+// /v1/rigger/info) are asked and sent nothing; a run that only plans, by
+// hand, needs no such servers.
+func TestGitOpsRun_UnsignedApplyAsksTheServers(t *testing.T) {
 	repo := stackRepo(t)
 	key := filepath.Join(t.TempDir(), "release.asc")
 	if err := os.WriteFile(key, []byte("not a key"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	const process = `{"Version":"0.4.0","Evaluation":{"Mode":"process","MaxMemory":1073741824,"MemoryEnforced":true,"MaxTime":300000000000}}`
+	info := "GET /v1/rigger/info?namespace=production"
+	plan := "PUT /v1/rigger/stack/plan?namespace=production"
 
 	for name, tc := range map[string]struct {
-		args []string
-		code int
-		want []string
+		info  string
+		args  []string
+		code  int
+		want  []string
+		calls []string
 	}{
-		"the default mode":        {nil, exitError, []string{"gitops binding command-line", "mode apply needs a verify block", "own process", "--verify-key-file", "--mode plan-only"}},
-		"apply":                   {[]string{"--mode", "apply"}, exitError, []string{"--verify-key-file", "--mode plan-only"}},
-		"apply without the check": {[]string{"--mode", "apply", "--no-verify"}, exitError, []string{"--verify-key-file", "--mode plan-only"}},
-		"an unknown mode":         {[]string{"--mode", "dry-run"}, exitError, []string{`--mode "dry-run" is not apply or plan-only`}},
+		"the default mode, older servers": {"", nil, exitError,
+			[]string{"gitops binding command-line", "HTTP 404", "process of their own", "verify block", "--verify-key-file", "--mode plan-only"}, []string{info}},
+		"apply, older servers":           {"", []string{"--mode", "apply"}, exitError, []string{"HTTP 404", "--verify-key-file"}, []string{info}},
+		"apply without the check, older": {"", []string{"--mode", "apply", "--no-verify"}, exitError, []string{"HTTP 404", "--verify-key-file"}, []string{info}},
+		"another mode":                   {`{"Evaluation":{"Mode":"inline"}}`, nil, exitError, []string{`mode "inline"`, "--verify-key-file"}, []string{info}},
+		// Servers that evaluate in a process of their own get the plan; the
+		// test cluster refuses the apply that follows.
+		"a process of their own": {process, nil, exitError, []string{"apply: HTTP 404"}, []string{info, plan, "PUT /v1/rigger/stack/apply?namespace=production"}},
+		"plan-only by hand":      {"", []string{"--mode", "plan-only"}, exitOK, nil, []string{plan}},
+		"an unknown mode":        {"", []string{"--mode", "dry-run"}, exitError, []string{`--mode "dry-run" is not apply or plan-only`}, nil},
 		// With a key the run goes on to the fetch, where the key is read.
-		"apply with a key file": {[]string{"--verify-key-file", key}, exitError, []string{"public key 1"}},
+		"apply with a key file": {"", []string{"--verify-key-file", key}, exitError, []string{"public key 1"}, nil},
 		// What a release was given is of the stack now.
-		"a release name": {[]string{"--name", "payment"}, exitUsage, []string{"unknown flag: --name"}},
-		"atomic":         {[]string{"--atomic"}, exitUsage, []string{"unknown flag: --atomic"}},
+		"a release name": {"", []string{"--name", "payment"}, exitUsage, []string{"unknown flag: --name"}, nil},
+		"atomic":         {"", []string{"--atomic"}, exitUsage, []string{"unknown flag: --atomic"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			args := append([]string{"gitops", "run", "--server", server, "--provider", "forgejo", "--url", repo, "--subpath", "stacks/a"}, tc.args...)
+			c, server := newCluster(t)
+			c.info = tc.info
+			args := append([]string{"gitops", "run", "--server", server, "--provider", "forgejo", "--url", repo, "--subpath", "stacks/a",
+				"--namespace", "production"}, tc.args...)
 			code, _, stderr := execute(t, args...)
 			if code != tc.code {
 				t.Fatalf("code %d stderr %s", code, stderr)
@@ -298,13 +321,12 @@ func TestGitOpsRun_ApplyNeedsVerifyKeys(t *testing.T) {
 					t.Errorf("stderr lacks %q: %s", want, stderr)
 				}
 			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !slices.Equal(c.calls, tc.calls) {
+				t.Fatalf("calls %v", c.calls)
+			}
 		})
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.calls) != 0 {
-		t.Fatalf("the cluster was asked: %v", c.calls)
 	}
 }
 

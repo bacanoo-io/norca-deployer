@@ -860,29 +860,23 @@ func TestLogLine(t *testing.T) {
 	}
 }
 
-// The servers evaluate a stack in their own process: a run has them apply
-// only what a signed commit or tag vouches for, whatever the plan checked.
-func TestRun_ApplyNeedsVerifyKeys(t *testing.T) {
-	f := &fakeNorca{}
+// A run without verify keys is not refused before the fetch: whether the
+// servers take a stack no signature vouches for is asked before it is sent
+// (isolation_test.go). With keys, and without them, the run goes on to the
+// fetch, which finds no repository here, and the servers are not called.
+func TestRun_WithoutVerifyKeysGoesOnToTheFetch(t *testing.T) {
+	f := &fakeNorca{info: &fakeAnswer{status: http.StatusNotFound}}
 	r := &Runner{Client: f}
 	b := &config.GitOpsBinding{Name: "b", Forgejo: &config.RepoConfig{URL: "file:///nowhere"}}
 
-	_, err := r.Run(t.Context(), b, FetchOptionsFor(b), nil)
-	if !errors.Is(err, ErrApplyNeedsVerify) || !strings.Contains(err.Error(), "gitops binding b") || !strings.Contains(err.Error(), "plan-only") {
-		t.Fatalf("got %v", err)
-	}
-
-	// With keys, and when the binding only plans, the run goes on to the
-	// fetch, which finds no repository here.
 	_, key := newKey(t, "release")
 	withKeys := FetchOptionsFor(b)
 	withKeys.VerifyKeys = []string{key}
-	if _, err := r.Run(t.Context(), b, withKeys, nil); err == nil || errors.Is(err, ErrApplyNeedsVerify) || !strings.Contains(err.Error(), "fetching the stack") {
-		t.Fatalf("got %v", err)
-	}
-	b.Policy = &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}
-	if _, err := r.Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || errors.Is(err, ErrApplyNeedsVerify) || !strings.Contains(err.Error(), "fetching the stack") {
-		t.Fatalf("got %v", err)
+
+	for name, opts := range map[string]*FetchOptions{"without keys": FetchOptionsFor(b), "with keys": withKeys} {
+		if _, err := r.Run(t.Context(), b, opts, nil); err == nil || errors.Is(err, ErrNeedsVerify) || !strings.Contains(err.Error(), "fetching the stack") {
+			t.Fatalf("%s: got %v", name, err)
+		}
 	}
 	if len(f.called()) != 0 {
 		t.Errorf("calls %v", f.called())

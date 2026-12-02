@@ -402,12 +402,6 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	if opts.Path, err = gitPath(applier.Config); err != nil {
 		return err
 	}
-	// The rule of a binding of the plan, for one of the flags too: the
-	// servers apply only what a signed commit or tag vouches for.
-	if !b.PlanOnly() && len(opts.VerifyKeys) == 0 {
-		return fmt.Errorf("gitops binding %s: %w (flags: --verify-key-file, or --mode %s)", b.Name, gitops.ErrApplyNeedsVerify, config.GitOpsModePlanOnly)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -424,7 +418,13 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
+	// Without verify keys the run asks the servers before it sends the
+	// stack to apply: only servers that evaluate stacks in a process of
+	// their own take an unsigned one.
 	res, err := runner.Run(ctx, b, opts, b.Values)
+	if errors.Is(err, gitops.ErrNeedsVerify) {
+		return fmt.Errorf("%w (flags: --verify-key-file, or --mode %s)", err, config.GitOpsModePlanOnly)
+	}
 	if err != nil {
 		return err
 	}
@@ -737,7 +737,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.BoolVar(&run.prune, "prune", false, "Uninstall the releases the stack owns and no longer has")
 	f.StringArrayVar(&run.vars, "var", nil, "Variable of the stack as name=value (can be repeated)")
 	f.StringArrayVar(&run.verifyKeys, "verify-key-file", nil, "Armored PGP public key file: require a commit or tag signed with it (can be repeated)")
-	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (with --mode plan-only)")
+	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (an apply then needs servers that evaluate stacks in a process of their own)")
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
 	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
 	f.BoolVar(&run.adopt, "adopt", false, "Take over the releases another stack or manager owns (this run only; a binding never does)")

@@ -326,26 +326,45 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 		return fmt.Errorf("gitops binding %s: verify needs public_keys", b.Name)
 	}
 
+	// A binding without verify is taken: whether the servers evaluate
+	// stacks in a process of their own is asked when it runs
+	// (GitOpsVerifyWarning).
 	switch b.Mode() {
-	case GitOpsModePlanOnly:
-	case GitOpsModeApply:
-		if !b.Verify.Active() {
-			return fmt.Errorf("gitops binding %s: %s", b.Name, GitOpsApplyNeedsVerify)
-		}
+	case GitOpsModePlanOnly, GitOpsModeApply:
 	default:
 		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 	}
 
-	if err := validatePolicy(b); err != nil {
-		return err
+	return validatePolicy(b)
+}
+
+// GitOpsVerifyWarning warns of the rule a binding without a verify block is
+// held to when it runs (GitOpsVerifyRule): one that applies, or that a
+// webhook or the poll runs to plan, sends its stack unsigned to the
+// servers. "" for a binding the rule does not touch: a signed one, one of a
+// published stack (its registry signs it), and one that plans run by hand.
+func GitOpsVerifyWarning(b *GitOpsBinding) string {
+	switch {
+	case b.IsSource() || b.Verify.Active():
+		return ""
+	case !b.PlanOnly():
+		return fmt.Sprintf("gitops binding %s: mode apply %s", b.Name, GitOpsVerifyRule)
+	case b.Webhook != nil || b.PollInterval() > 0:
+		return fmt.Sprintf("gitops binding %s: a plan-only binding that a webhook or the poll runs %s", b.Name, GitOpsVerifyRule)
 	}
-	// TODO(4.6d-4): lift this and the verify requirement of mode apply
-	// together once Rigger evaluates stacks in a child process on the
-	// servers (Rigger 4.6d-4 on norca main): a plan is an evaluation too.
-	if b.PlanOnly() && !b.Verify.Active() && (b.Webhook != nil || b.PollInterval() > 0) {
-		return fmt.Errorf("gitops binding %s: %s", b.Name, GitOpsUnattendedPlanNeedsVerify)
+	return ""
+}
+
+// gitOpsWarnings warn of the bindings the servers are asked about when
+// they run (GitOpsVerifyWarning).
+func (p *DeploymentPlan) gitOpsWarnings() []string {
+	var res []string
+	for _, b := range p.AllGitOpsBindings() {
+		if w := GitOpsVerifyWarning(&b); w != "" {
+			res = append(res, w)
+		}
 	}
-	return nil
+	return res
 }
 
 // sourceNameRe is the name of a published stack: <namespace>/<name> or

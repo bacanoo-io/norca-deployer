@@ -10,7 +10,9 @@ A binding ties one stack directory of a repository to a namespace and a region. 
 
 1. fetches the directory into memory, through the archive API of the provider or, failing that, with an
    in-memory clone,
-2. checks the [signature](#signed-commits-and-tags) of the commit or tag, when the binding has a `verify` block,
+2. checks the [signature](#signed-commits-and-tags) of the commit or tag, when the binding has a `verify` block;
+   without one, a run that applies or that nobody started by hand first asks the servers whether they evaluate
+   stacks in a process of their own ([below](#unsigned-stacks)),
 3. sends the files of the directory to the servers with `PUT /v1/rigger/stack/plan`. The servers evaluate the
    stack and answer what an apply would do to each release,
 4. stops when the plan has nothing to do (the stack is **in sync**), or when the binding
@@ -36,6 +38,8 @@ A binding ties one stack directory of a repository to a namespace and a region. 
   of Variables, `read-secret` for the stack's secrets and generated values (the
   [permissions of Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/permissions/#what-each-operation-needs)).
   Such a token can't apply.
+- A binding without a `verify` block that applies, or that a webhook or the poll runs, also asks
+  `GET /v1/rigger/info`, which needs object `read` on `rigger.norca.io/Release` in the namespace.
 
 **Where a stack came from** is recorded by the servers: the operation has the repository (without credentials),
 the branch or tag, the commit and, when the signature was checked, who signed; the releases of the stack's own
@@ -191,12 +195,26 @@ policy {
 - `prune = true` uninstalls the releases the stack owns and no longer has. Without it they stay, and the plan
   says so; a stack that differs from the cluster only by such releases is in sync.
 
-**A binding with `mode = "apply"` needs a `verify` block, and so does a `plan-only` binding that a webhook or the
-poll runs.** The servers evaluate the code of a stack in their own process, to plan it as to apply it: a stack
-that exhausts its memory ends the leader, and running every push would put that within reach of everyone who can
-push. So the servers are sent only what a signed commit or tag vouches for. A `plan-only` binding without a webhook
-and with `poll_interval = "off"` runs only by hand (`apply`, `gitops run`) and needs no `verify`. The rule is
-lifted once Norca evaluates stacks in a child process of their own.
+### Unsigned stacks
+
+**A binding with `mode = "apply"`, and a `plan-only` binding that a webhook or the poll runs, need a `verify`
+block unless the servers evaluate stacks in a process of their own.** Servers that evaluate the code of a stack in
+their own process, to plan it as to apply it, end when a stack exhausts their memory or overflows its call stack,
+and running every push would put that within reach of everyone who can push: they are sent only what a signed
+commit or tag vouches for. Norca servers that evaluate the modules and stacks of Rigger in a child process with
+memory and time limits lose only that process, and are sent an unsigned stack too.
+
+- Validation can't know the servers: `validate` takes such a binding and warns of the rule ("... checked when the
+  binding runs"). A run asks the servers of the region `GET /v1/rigger/info`, with the token and the namespace of
+  the stack, before it sends the stack, and sends it only when they report the evaluation mode `process`.
+- Servers without that endpoint (Norca before the evaluation in a process of their own: HTTP 404), another mode, or
+  a question that fails (no answer, no right to read releases in the namespace) refuse the run, with the reason;
+  nothing is sent. The daemon records the reason as the last error of the binding, which fails as any run does.
+- The servers of a region are asked once per run: `apply` asks once for all its bindings, a workbook binding once
+  for all its stacks, the daemon once per run of a binding.
+- A run by hand of a `plan-only` binding (`apply`, `gitops run`, `gitops sync` of the daemon) asks nothing: a
+  person chose the commit. A binding with a `verify` block, and a binding of a published stack (its registry signs
+  it), ask nothing either.
 
 ## Status, retries and pause
 
@@ -335,8 +353,9 @@ binding "platform" {
 - The check runs in the deployer. The servers record who signed as the deployer says and verify nothing of it:
   a token with the right to write releases can send them any stack.
 
-`gitops run` takes `--verify-key-file` (repeatable), and `--no-verify` to skip the check of a binding once,
-which `--mode plan-only` allows.
+`gitops run` takes `--verify-key-file` (repeatable), and `--no-verify` to skip the check of a binding once: the
+run then applies only on servers that evaluate stacks in a process of their own ([unsigned stacks](#unsigned-stacks)),
+and `--mode plan-only` plans on any.
 
 ## On apply
 
@@ -361,7 +380,8 @@ host with `gitlab` or `gitea` in its name is that one, any other `forgejo`.
 `--insecure-skip-tls-verify` and `--api-url` match the settings above.
 
 - `--mode apply` or `--mode plan-only`, and `--prune`, are the [policy](#policy) of the run. A run that applies
-  needs `--verify-key-file`, or the `verify` block of its binding.
+  needs `--verify-key-file`, or the `verify` block of its binding, unless the servers evaluate stacks in a process
+  of their own ([unsigned stacks](#unsigned-stacks)).
 - `--var name=value` gives a variable of the stack as text; the servers convert it to the type of the variable.
 - `--adopt` takes over releases another stack or package manager owns, for this run only. A binding never does it
   by itself: a push must not take over releases.

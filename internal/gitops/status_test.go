@@ -379,8 +379,15 @@ func TestReconciler_AWebhookRunsTheCurrentHead(t *testing.T) {
 func newTarballServer(t *testing.T) string {
 	t.Helper()
 
+	return newTarballServerOf(t, map[string]string{"r/stack.hcl": stackHCL})
+}
+
+// newTarballServerOf is a Git host whose archive API answers these files.
+func newTarballServerOf(t *testing.T, files map[string]string) string {
+	t.Helper()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", map[string]string{"r/stack.hcl": stackHCL}))
+		_, _ = w.Write(tarball(t, "", files))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -388,10 +395,10 @@ func newTarballServer(t *testing.T) string {
 }
 
 // treeApplierFunc is a TreeApplier of a function.
-type treeApplierFunc func(context.Context, *config.GitOpsBinding, *FetchResult, *Origin, APIClient, func(Event)) (*Result, error)
+type treeApplierFunc func(context.Context, *config.GitOpsBinding, *FetchResult, *Origin, APIClient, func(Event), *IsolationCheck) (*Result, error)
 
-func (f treeApplierFunc) ApplyTree(ctx context.Context, b *config.GitOpsBinding, res *FetchResult, o *Origin, c APIClient, r func(Event)) (*Result, error) {
-	return f(ctx, b, res, o, c, r)
+func (f treeApplierFunc) ApplyTree(ctx context.Context, b *config.GitOpsBinding, res *FetchResult, o *Origin, c APIClient, r func(Event), check *IsolationCheck) (*Result, error) {
+	return f(ctx, b, res, o, c, r, check)
 }
 
 // A tree binding fetches the root of a tree (workbook.hcl, not stack.hcl) and
@@ -411,7 +418,7 @@ func TestRunner_TreeBinding(t *testing.T) {
 
 	var got *FetchResult
 
-	applier := treeApplierFunc(func(_ context.Context, _ *config.GitOpsBinding, res *FetchResult, _ *Origin, _ APIClient, _ func(Event)) (*Result, error) {
+	applier := treeApplierFunc(func(_ context.Context, _ *config.GitOpsBinding, res *FetchResult, _ *Origin, _ APIClient, _ func(Event), _ *IsolationCheck) (*Result, error) {
 		got = res
 		return &Result{Outcome: OutcomeInSync}, nil
 	})

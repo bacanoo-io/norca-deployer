@@ -283,24 +283,20 @@ func TestVerify_DaemonRefusesAnUnsignedPush(t *testing.T) {
 	}
 }
 
-// A binding that applies and has no keys never reaches the repository or
-// the cluster, whatever configured it.
+// A binding that applies and has no keys never sends its stack to servers
+// that evaluate stacks in their own process (servers without GET
+// /v1/rigger/info), whatever configured it.
 func TestVerify_DaemonRefusesToApplyWithoutKeys(t *testing.T) {
 	dir, _, _ := localRepo(t)
 	logger := NewRingLogger(50)
-	f := &fakeNorca{}
+	f := &fakeNorca{info: &fakeAnswer{status: http.StatusNotFound, body: "404 page not found"}}
 	rec := NewReconciler(logger, f, time.Millisecond)
 	defer rec.Close()
 	rec.RegisterBinding(config.GitOpsBinding{Name: "b",
 		Forgejo: &config.RepoConfig{URL: "file://" + filepath.ToSlash(dir), Branch: branchOf(t, dir), Subpath: "stacks/a"}})
 
 	err := rec.ReconcileBinding(context.Background(), "b", "webhook", nil)
-	if !errors.Is(err, ErrApplyNeedsVerify) || f.count("") != 0 {
+	if !errors.Is(err, ErrNeedsVerify) || f.count("PUT ") != 0 {
 		t.Fatalf("err %v calls %v", err, f.called())
-	}
-	for _, e := range logger.All() {
-		if e.Phase == "FETCH" {
-			t.Fatalf("the repository was fetched: %+v", e)
-		}
 	}
 }

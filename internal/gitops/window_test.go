@@ -62,7 +62,7 @@ type treeCalls struct {
 }
 
 func (c *treeCalls) applier() TreeApplier {
-	return treeApplierFunc(func(_ context.Context, b *config.GitOpsBinding, res *FetchResult, _ *Origin, _ APIClient, _ func(Event)) (*Result, error) {
+	return treeApplierFunc(func(_ context.Context, b *config.GitOpsBinding, res *FetchResult, _ *Origin, _ APIClient, _ func(Event), _ *IsolationCheck) (*Result, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.planOnly = append(c.planOnly, b.PlanOnly())

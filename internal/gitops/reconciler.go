@@ -477,7 +477,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	r.mu.Lock()
 	treeApplier := r.tree
 	r.mu.Unlock()
-	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Report: func(e Event) {
+	// Only gitops sync is a run by hand; every other trigger runs what was
+	// pushed without a person, so a stack without a signature is sent to
+	// plan it only to servers that evaluate it in a process of their own.
+	unattended := trigger != TriggerManual
+	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Unattended: unattended, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit

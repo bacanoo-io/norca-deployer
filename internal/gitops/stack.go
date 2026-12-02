@@ -262,6 +262,10 @@ type StackRun struct {
 	// apply is made of, not on an older one. A plan with nothing to do is
 	// not checked.
 	Check func(*StackPlan) error
+	// Isolation, when set, asks the servers before the stack is sent: no
+	// signature vouches for its files, so they are sent only to servers
+	// that evaluate stacks in a process of their own (Runner.Run sets it).
+	Isolation *IsolationCheck
 }
 
 // label is what the errors of the run name it by.
@@ -480,6 +484,15 @@ type Runner struct {
 	// Adopt takes over releases another stack or manager owns: gitops run
 	// --adopt, never a policy (a push must not take over releases).
 	Adopt bool
+	// Unattended marks runs nobody started by hand (a webhook, the poll, a
+	// change window): without verify keys such a run sends its stack even
+	// to plan it only to servers that evaluate stacks in a process of their
+	// own, as a run that applies does.
+	Unattended bool
+
+	// isolation asks the servers of each region once for all the runs of
+	// the runner (apply runs every binding of a plan with one).
+	isolation IsolationCheck
 }
 
 // TreeApplier applies a fetched tree: a tree binding's run after the fetch
@@ -487,15 +500,13 @@ type Runner struct {
 // built into stacks by norca-deployer workbook, which this package does not
 // know.
 type TreeApplier interface {
-	ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event)) (*Result, error)
+	// A non-nil isolation is asked before each stack of the tree is sent:
+	// no signature vouches for the tree (StackRun.Isolation).
+	ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event), isolation *IsolationCheck) (*Result, error)
 }
 
 // treeManifest is the file at the root of a tree.
 const treeManifest = "workbook.hcl"
-
-// ErrApplyNeedsVerify refuses a run that would have the servers apply a
-// stack nobody signed.
-var ErrApplyNeedsVerify = errors.New(config.GitOpsApplyNeedsVerify)
 
 // Run is one run of a binding: it fetches the stack directory as opts say,
 // verifies the signature of its commit or tag, and has the servers plan and
@@ -504,11 +515,6 @@ var ErrApplyNeedsVerify = errors.New(config.GitOpsApplyNeedsVerify)
 func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
 	if b.IsSource() {
 		return r.runSource(ctx, b, opts, values)
-	}
-
-	// Asked again here: the options of a run may not be those of the plan.
-	if !b.PlanOnly() && len(opts.VerifyKeys) == 0 {
-		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, ErrApplyNeedsVerify)
 	}
 
 	what := "the stack"
@@ -550,8 +556,17 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		b = b.WithMode(config.GitOpsModePlanOnly)
 	}
 
+	// No signature vouches for the stack (the options of a run decide, not
+	// the verify block of the plan): the servers get it to apply, or to plan
+	// unattended, only when they evaluate stacks in a process of their own;
+	// a plan run by hand needs no such servers.
+	var isolation *IsolationCheck
+	if len(opts.VerifyKeys) == 0 && (!b.PlanOnly() || r.Unattended) {
+		isolation = &r.isolation
+	}
+
 	if b.IsTree() {
-		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report)
+		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 		}
@@ -575,6 +590,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		PlanOnly:  b.PlanOnly(),
 		Commit:    res.CommitSHA,
 		Origin:    OriginOf(opts.URL, res),
+		Isolation: isolation,
 	}
 
 	out, err := r.syncAndTest(ctx, b, run)
@@ -719,7 +735,7 @@ func (r *Runner) report(e Event) {
 // it) it waits and plans again, for deployTimeout at most. Every wait ends
 // with ctx.
 func (r *Runner) Sync(ctx context.Context, run *StackRun) (*Result, error) {
-	s, err := r.newSync(run)
+	s, err := r.newSync(ctx, run)
 	if err != nil {
 		return nil, err
 	}
@@ -731,7 +747,7 @@ func (r *Runner) Sync(ctx context.Context, run *StackRun) (*Result, error) {
 // applying nothing. While another operation of the stack runs it waits, as
 // Sync does. A tree plans every stack this way before it applies one.
 func (r *Runner) Plan(ctx context.Context, run *StackRun) (*StackPlan, []string, error) {
-	s, err := r.newSync(run)
+	s, err := r.newSync(ctx, run)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -756,7 +772,7 @@ func (r *Runner) Plan(ctx context.Context, run *StackRun) (*StackPlan, []string,
 // Status has the servers read the releases a stack owns, their revision
 // and drift, changing nothing.
 func (r *Runner) Status(ctx context.Context, run *StackRun) (*StackStatus, error) {
-	s, err := r.newSync(run)
+	s, err := r.newSync(ctx, run)
 	if err != nil {
 		return nil, err
 	}
@@ -769,9 +785,16 @@ func (r *Runner) Status(ctx context.Context, run *StackRun) (*StackStatus, error
 }
 
 // newSync builds the request body of a run: the files of the stack as an
-// archive, its values and its options.
-func (r *Runner) newSync(run *StackRun) (*stackSync, error) {
+// archive, its values and its options. A run with an isolation check asks
+// the servers first: every request that sends the stack starts here.
+func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error) {
 	s := &stackSync{runner: r, run: run}
+
+	if run.Isolation != nil {
+		if err := run.Isolation.Check(ctx, r.Client, run.Namespace, run.Region); err != nil {
+			return nil, s.errorf("%w", err)
+		}
+	}
 
 	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
 	if run.Source == "" {
@@ -941,7 +964,7 @@ func releaseOutcomes(op *operation) []ReleaseOutcome {
 // servers' StackDestroy. While another operation of the stack runs it
 // waits, as Sync does.
 func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
-	s, err := r.newSync(run)
+	s, err := r.newSync(ctx, run)
 	if err != nil {
 		return nil, err
 	}

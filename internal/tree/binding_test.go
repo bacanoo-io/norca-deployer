@@ -35,6 +35,13 @@ type cluster struct {
 	// an apply is refused once, and the plan is unchanged afterwards (the
 	// other operation applied it).
 	busy map[string]bool
+	// info is the answer of GET /v1/rigger/info; empty is HTTP 404, as
+	// servers before the evaluation in a process of their own answer.
+	info string
+	// asked are the requests of GET /v1/rigger/info, planned the number of
+	// stack plans.
+	asked   []string
+	planned int
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -55,7 +62,16 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		return http.StatusOK, c.members, nil
 	case u.Path == "/v1/releases":
 		return http.StatusOK, "[]", nil
+	case u.Path == "/v1/rigger/info":
+		c.asked = append(c.asked, path)
+		if c.info == "" {
+			return http.StatusNotFound, "404 page not found", nil
+		}
+
+		return http.StatusOK, c.info, nil
 	case u.Path == "/v1/rigger/stack/plan":
+		c.planned++
+
 		return http.StatusOK, c.plans[ns], nil
 	case u.Path == "/v1/rigger/stack/apply" && c.busy[ns]:
 		delete(c.busy, ns)
@@ -122,7 +138,7 @@ func TestBindingApplierWaitedInSync(t *testing.T) {
 
 		var events []string
 
-		res, err := (&BindingApplier{}).ApplyTree(t.Context(), verified, fetchedTree(), origin, c, func(e gitops.Event) { events = append(events, e.Details) })
+		res, err := (&BindingApplier{}).ApplyTree(t.Context(), verified, fetchedTree(), origin, c, func(e gitops.Event) { events = append(events, e.Details) }, nil)
 		if err != nil {
 			t.Fatalf("ApplyTree: %v\n%s", err, strings.Join(events, "\n"))
 		}
@@ -135,6 +151,64 @@ func TestBindingApplierWaitedInSync(t *testing.T) {
 			t.Fatalf("the summary %q", got)
 		}
 	})
+}
+
+// A tree no signature vouches for goes stack by stack to the servers only
+// when they evaluate stacks in a process of their own: the check of the run
+// asks the servers of the region once, before the first stack is sent, with
+// the client of that stack; servers that do not are sent no stack.
+func TestBindingApplierChecksAnUnsignedTree(t *testing.T) {
+	t.Parallel()
+
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+	newCluster := func(info string) *cluster {
+		return &cluster{members: oneServer, info: info, plans: map[string]string{
+			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+			"web":     planOf("workbook-ns-web", "web", "install", ""),
+		}}
+	}
+
+	for name, tc := range map[string]struct {
+		info    string
+		refused string
+	}{
+		"a process of their own": {info: `{"Version":"0.4.0","Evaluation":{"Mode":"process"}}`},
+		"older servers":          {refused: "HTTP 404"},
+		"another mode":           {info: `{"Version":"0.4.0","Evaluation":{"Mode":"inline"}}`, refused: `mode "inline"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCluster(tc.info)
+			res, err := (&BindingApplier{}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, c, func(gitops.Event) {}, &gitops.IsolationCheck{})
+
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			if len(c.asked) != 1 || !strings.Contains(c.asked[0], "region=global") {
+				t.Fatalf("asked %v", c.asked)
+			}
+
+			if tc.refused == "" {
+				if err != nil || res.Outcome != gitops.OutcomeApplied || strings.Join(c.applies, ",") != "apps,web" {
+					t.Fatalf("got %+v, %v, applies %v", res, err, c.applies)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, gitops.ErrNeedsVerify) || !strings.Contains(err.Error(), tc.refused) || c.planned != 0 || c.operated != 0 {
+				t.Fatalf("got %v, %d plans, %d applies", err, c.planned, c.operated)
+			}
+		})
+	}
+
+	// Without a check (a signed tree, a plan by hand) nobody is asked.
+	c := newCluster("")
+	if _, err := (&BindingApplier{}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, c, func(gitops.Event) {}, nil); err != nil || len(c.asked) != 0 {
+		t.Fatalf("got %v, asked %v", err, c.asked)
+	}
 }
 
 func TestBindingApplier(t *testing.T) {
@@ -159,7 +233,7 @@ func TestBindingApplier(t *testing.T) {
 
 	report := func(e gitops.Event) { events = append(events, e.Details) }
 
-	res, err := (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report)
+	res, err := (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report, nil)
 	if err != nil {
 		t.Fatalf("ApplyTree: %v\n%s", err, strings.Join(events, "\n"))
 	}
@@ -175,7 +249,7 @@ func TestBindingApplier(t *testing.T) {
 	// Plan-only: nothing applied, the plan reported.
 	c = newCluster()
 
-	res, err = (&BindingApplier{}).ApplyTree(context.Background(), planOnly, fetchedTree(), origin, c, report)
+	res, err = (&BindingApplier{}).ApplyTree(context.Background(), planOnly, fetchedTree(), origin, c, report, nil)
 	if err != nil || res.Outcome != gitops.OutcomePlanned || c.operated != 0 {
 		t.Fatalf("plan-only: %+v, %v, %d applies", res, err, c.operated)
 	}
@@ -185,7 +259,7 @@ func TestBindingApplier(t *testing.T) {
 	c = newCluster()
 	c.plans["apps"] = planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`)
 
-	_, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report)
+	_, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report, nil)
 	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "nothing is applied") || c.operated != 0 || gitops.IsTransient(err) {
 		t.Fatalf("blocked: %v, %d applies", err, c.operated)
 	}
@@ -196,7 +270,7 @@ func TestBindingApplier(t *testing.T) {
 		`{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"global","norca_vsn":"0.3.0"}},` +
 		`{"Name":"s2","Status":"alive","Tags":{"role":"nomad","region":"global","norca_vsn":"0.4.0"}}]}`
 
-	_, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report)
+	_, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, fetchedTree(), origin, c, report, nil)
 	if !errors.Is(err, gitops.ErrRetryLater) || !gitops.IsTransient(err) || c.operated != 0 {
 		t.Fatalf("mixed: %v", err)
 	}
@@ -206,7 +280,7 @@ func TestBindingApplier(t *testing.T) {
 	broken.Files["namespaces/apps/jobs/x.hcl"] = []byte("job {}")
 	c = newCluster()
 
-	if _, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, broken, origin, c, report); err == nil || !strings.Contains(err.Error(), "the extension names no kind") {
+	if _, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, broken, origin, c, report, nil); err == nil || !strings.Contains(err.Error(), "the extension names no kind") {
 		t.Fatalf("invalid: %v", err)
 	}
 }
@@ -255,7 +329,7 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 
 			c := newCluster()
 
-			res, err := (&BindingApplier{}).ApplyTree(context.Background(), binding(tt.auto), fetchedTree(), origin, c, func(gitops.Event) {})
+			res, err := (&BindingApplier{}).ApplyTree(context.Background(), binding(tt.auto), fetchedTree(), origin, c, func(gitops.Event) {}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -282,7 +356,7 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 		})
 	}
 
-	if _, err := (&BindingApplier{}).ApplyTree(context.Background(), binding([]string{"jobs"}), fetchedTree(), origin, newCluster(), func(gitops.Event) {}); err == nil ||
+	if _, err := (&BindingApplier{}).ApplyTree(context.Background(), binding([]string{"jobs"}), fetchedTree(), origin, newCluster(), func(gitops.Event) {}, nil); err == nil ||
 		!strings.Contains(err.Error(), `policy auto_apply: "jobs" is no kind`) {
 		t.Fatalf("a wrong kind: %v", err)
 	}
@@ -332,7 +406,7 @@ func TestBindingApplier_ScopedTokens(t *testing.T) {
 	}}}}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 
-	if _, err := (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}); err != nil {
+	if _, err := (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -347,7 +421,7 @@ func TestBindingApplier_ScopedTokens(t *testing.T) {
 
 	c.applies = nil
 
-	_, err = (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {})
+	_, err = (&BindingApplier{Config: cfg}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}, nil)
 	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "the scoped token apps gives no token") || len(c.applies) != 0 {
 		t.Fatalf("an empty scoped token: %v, applies %v", err, c.applies)
 	}

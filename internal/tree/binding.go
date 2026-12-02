@@ -106,8 +106,9 @@ func (a *BindingApplier) current() (*Config, *SelfJob) {
 // verification. Stage A holds for the whole tree: an invalid file, a
 // version outside the tree's requires, or a stack a guard blocks applies
 // nothing. Mixed server versions are retried later. A plan-only binding
-// stops after the plans.
-func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event)) (*gitops.Result, error) {
+// stops after the plans. A non-nil isolation asks the servers before the
+// first stack is sent: no signature vouches for the tree.
+func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event), isolation *gitops.IsolationCheck) (*gitops.Result, error) {
 	fsys := fstest.MapFS{}
 	for name, data := range fetched.Files {
 		// The fetch gives valid names; a name that is none ("." hides the
@@ -118,12 +119,15 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
 
-	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report)
+	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report, isolation)
 }
 
 // ApplyFS is ApplyTree of a tree in a file system: a fetched one, or the
-// directory the tree line of a node plan names (commit and origin empty).
-func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event)) (*gitops.Result, error) {
+// directory the tree line of a node plan names (commit and origin empty, and
+// no isolation: the plan's own files).
+func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient,
+	report func(gitops.Event), isolation *gitops.IsolationCheck,
+) (*gitops.Result, error) {
 	say := func(phase, format string, args ...any) {
 		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
 	}
@@ -210,6 +214,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: kinds}, Commit: commit, Origin: origin,
 		TestAfterApply: cfg.Limits.Test == TestAfterApply,
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
+		Isolation:      isolation,
 	}
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop
 

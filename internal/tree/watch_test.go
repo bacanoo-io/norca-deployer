@@ -110,6 +110,46 @@ func TestLoadConfig_WatchRefused(t *testing.T) {
 	}
 }
 
+// A watch binding without a verify block is taken: whether the servers
+// evaluate stacks in a process of their own is known only when it runs.
+// The startup configuration warns of the rule, as validate does for a plan.
+func TestLoadConfig_WatchWarnsOfAnUnsignedBinding(t *testing.T) {
+	t.Parallel()
+
+	repo := "forgejo {\n url = \"https://git.example/a/b\"\n}\n"
+	for name, tc := range map[string]struct {
+		binding string
+		want    string
+	}{
+		"apply":            {repo, "watch: gitops binding a: mode apply needs a verify block"},
+		"a polled plan":    {repo + "policy {\n mode = \"plan-only\"\n}\n", "watch: gitops binding a: a plan-only binding that a webhook or the poll runs"},
+		"a plan by hand":   {repo + "policy {\n mode = \"plan-only\"\n poll_interval = \"off\"\n}\n", ""},
+		"a signed binding": {repo + "verify {\n public_keys = [\"KEY\"]\n}\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, warnings, err := LoadConfig(writeConfig(t, t.TempDir(), "watch {\n binding \"a\" {\n"+tc.binding+"}\n}\n"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := strings.Join(warnings, "\n")
+			if tc.want == "" {
+				if strings.Contains(got, "verify") {
+					t.Fatalf("warned: %s", got)
+				}
+
+				return
+			}
+
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "checked when the binding runs") {
+				t.Fatalf("warnings %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Without a self block, a watcher that runs as a Norca job knows its job
 // from the task environment.
 func TestWatchConfig_SelfFromTheTaskEnvironment(t *testing.T) {
@@ -162,7 +202,7 @@ func TestBindingApplier_Self(t *testing.T) {
 				"web":     planOf("workbook-ns-web", "web", "upgrade", `{"kind":"job","name":"site","action":"update"}`),
 			}}
 
-			res, err := (&BindingApplier{Self: self, PruneJobs: true}).ApplyTree(context.Background(), binding, fetchedTree(), origin, c, func(gitops.Event) {})
+			res, err := (&BindingApplier{Self: self, PruneJobs: true}).ApplyTree(context.Background(), binding, fetchedTree(), origin, c, func(gitops.Event) {}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +262,7 @@ func TestBindingApplier_Graph(t *testing.T) {
 	}}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}}
 	fetched := fetchedTree()
-	if _, err := a.ApplyTree(context.Background(), b, fetched, nil, c, func(gitops.Event) {}); err != nil {
+	if _, err := a.ApplyTree(context.Background(), b, fetched, nil, c, func(gitops.Event) {}, nil); err != nil {
 		t.Fatal(err)
 	}
 

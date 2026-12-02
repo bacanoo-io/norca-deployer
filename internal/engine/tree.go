@@ -63,9 +63,10 @@ func (r *Runner) deployTree(first *target, token string) error {
 		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune}}
 
 	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
+	// The workbook is the plan's own directory: no isolation check.
 	res, err := applier.ApplyFS(r.abortCtx(), b, os.DirFS(root), "", nil, remoteAPI{cli}, func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
-	})
+	}, nil)
 	if err != nil {
 		return fmt.Errorf("workbook %s: %w", ts.Path, err)
 	}

@@ -69,7 +69,7 @@ func TestApplyTree_InvalidNames(t *testing.T) {
 	for _, name := range []string{".", "/etc/x", "a/../b"} {
 		fetched := fetchedTree()
 		fetched.Files[name] = []byte("x")
-		_, err := (&BindingApplier{}).ApplyTree(context.Background(), b, fetched, nil, &cluster{}, func(gitops.Event) {})
+		_, err := (&BindingApplier{}).ApplyTree(context.Background(), b, fetched, nil, &cluster{}, func(gitops.Event) {}, nil)
 		if err == nil || !strings.Contains(err.Error(), "no path below its root") {
 			t.Errorf("%q: %v", name, err)
 		}

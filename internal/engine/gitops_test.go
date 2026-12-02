@@ -24,6 +24,8 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
 const gitopsStackHCL = "rigger {\n  name      = \"platform\"\n  namespace = \"platform\"\n  region    = \"eu\"\n}\n"
@@ -204,6 +206,50 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 	// What is in sync the servers say: the deployer keeps no marker.
 	if _, err := os.Stat(r.store.Path("gitops")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the state has a gitops directory: %v", err)
+	}
+}
+
+// A binding without verify keys that applies sends its stack only to
+// servers that evaluate stacks in a process of their own: apply asks the
+// servers of each region once for all its bindings, before the first stack
+// is sent, and older servers are sent nothing.
+func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
+	url, _, _ := signedStackRepo(t)
+	second := "      - name: platform-copy\n        namespace: platform\n        region: eu\n" +
+		"        forgejo:\n          url: " + url + "\n          subpath: stacks/platform\n"
+	const info = "GET /v1/rigger/info?namespace=platform&region=eu"
+
+	for name, tc := range map[string]struct {
+		answer  string
+		refused string
+	}{
+		"a process of their own": {answer: "< HTTP/1.1 200 OK\n" + `{"Version":"0.4.0","Evaluation":{"Mode":"process"}}`},
+		"older servers":          {answer: "< HTTP/1.1 404 Not Found\n404 page not found", refused: "HTTP 404"},
+		"another mode":           {answer: "< HTTP/1.1 200 OK\n" + `{"Evaluation":{"Mode":"inline"}}`, refused: `mode "inline"`},
+		"no right to ask":        {answer: "< HTTP/1.1 403 Forbidden\nPermission denied", refused: "HTTP 403"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, gitopsPlan(t, url, "", "")+second)
+			api.answers["GET /v1/rigger/info"] = tc.answer
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+
+			err := r.deployGitOps(first, "token")
+
+			if tc.refused == "" {
+				want := []string{info, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu", "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"}
+				if err != nil || !slices.Equal(api.calls, want) {
+					t.Fatalf("got %v, calls %v", err, api.calls)
+				}
+				return
+			}
+
+			if !errors.Is(err, gitops.ErrNeedsVerify) || !strings.Contains(err.Error(), "gitops binding platform") || !strings.Contains(err.Error(), tc.refused) {
+				t.Fatalf("got %v", err)
+			}
+			if !slices.Equal(api.calls, []string{info}) {
+				t.Fatalf("calls %v", api.calls)
+			}
+		})
 	}
 }
 

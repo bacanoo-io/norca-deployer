@@ -70,6 +70,10 @@ watch {
   `!nkey-public:`) are refused in the binding's `values` and its secrets: they are kept in the state directory of a plan, which the
   watch block has none of.
 - `values` and `limits` of the same file hold for the runs, as for `workbook apply`.
+- Without a `verify` block the watcher sends the stacks of a commit, to apply them or to plan what a push or the poll
+  brought, only to servers that evaluate stacks in a process of their own: it asks them before the first stack of a
+  run ([unsigned stacks](gitops.md#unsigned-stacks)), and the startup configuration warns of the rule. A
+  `workbook sync` of a `plan-only` binding is a run by hand and asks nothing.
 - `notification` blocks are those of the GitOps daemon.
 
 ## Running it

@@ -215,6 +215,24 @@ func TestValidateWarns(t *testing.T) {
 	}
 }
 
+// validate takes a GitOps binding without a verify block that applies:
+// whether the servers evaluate stacks in a process of their own is asked
+// when it runs, so validate names the rule as a warning (Rigger 4.6d-4).
+func TestValidateWarnsOfAnUnsignedBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	plan := "inventory:\n  masters:\n    - {host: 10.0.0.1}\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: web\n        forgejo:\n          url: https://git.example/acme/web.git\n"
+	if err := os.WriteFile(path, []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := execute(t, "validate", "-c", path)
+	want := "[WARN] gitops binding web: mode apply needs a verify block with public_keys unless the servers evaluate stacks in a process of their own " +
+		"(GET /v1/rigger/info reports the evaluation mode \"process\"), checked when the binding runs\n"
+	if code != exitOK || !strings.Contains(stdout, "[OK] Configuration is valid!") || stderr != want {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestPlanPrintsToStdout(t *testing.T) {
 	code, stdout, stderr := execute(t, "plan", "-c", exampleSingleNode)
 	if code != exitOK {

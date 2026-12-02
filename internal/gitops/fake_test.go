@@ -96,8 +96,12 @@ type fakeNorca struct {
 	calls    []string
 	requests []fakeRequest
 
-	// refuse answers every call with this status.
+	// refuse answers every call but GET /v1/rigger/info with this status.
 	refuse int
+
+	// info answers GET /v1/rigger/info; nil is the answer of servers that
+	// evaluate stacks in a process of their own.
+	info *fakeAnswer
 
 	// plans and applies are the answers in their order; the last one stays.
 	plans   []fakeAnswer
@@ -124,7 +128,7 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method+" "+path)
-	if f.refuse != 0 {
+	if f.refuse != 0 && !strings.HasPrefix(path, infoPath) {
 		return f.refuse, "refused", nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -137,6 +141,11 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 	}
 	var a fakeAnswer
 	switch {
+	case method == http.MethodGet && u.Path == "/v1/rigger/info":
+		a = infoOf(EvaluationProcess)
+		if f.info != nil {
+			a = *f.info
+		}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
@@ -178,6 +187,15 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		return http.StatusNotFound, "unknown path", nil
 	}
 	return a.status, a.body, a.err
+}
+
+// infoOf is the answer of GET /v1/rigger/info of servers that evaluate
+// stacks in the mode (rigger_info.go of Norca).
+func infoOf(mode string) fakeAnswer {
+	body := `{"Version":"0.4.0","Evaluation":{"Mode":"` + mode + `","MaxMemory":1073741824,"MemoryEnforced":true,` +
+		`"MaxTime":300000000000,"MaxSteps":0},"Fetch":{"TreeMaxBytes":0,"FileMaxBytes":0,"TreeMaxFiles":0,"MirrorMaxBytes":0}}`
+
+	return fakeAnswer{status: http.StatusOK, body: body}
 }
 
 // next takes the next answer of a script; its last one stays.

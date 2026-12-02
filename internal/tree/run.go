@@ -215,6 +215,10 @@ type Runner struct {
 	// Approved, when set, is the saved plan an apply carries out: the plan
 	// each stack's apply is made of must be its plan there (design §7.13).
 	Approved map[string]SavedStack
+	// Isolation, when set, asks the servers before a stack is sent: no
+	// signature vouches for the tree of a binding's run
+	// (gitops.StackRun.Isolation).
+	Isolation *gitops.IsolationCheck
 }
 
 // checkApproved refuses the apply of a stack whose plan is not the one of
@@ -280,6 +284,7 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		PlanOnly:  planOnly,
 		Commit:    r.Commit,
 		Origin:    r.Origin,
+		Isolation: r.Isolation,
 		// The plan the apply is made of passes the same guards, with the
 		// resources of the releases it removes.
 		Check: func(p *gitops.StackPlan) error {

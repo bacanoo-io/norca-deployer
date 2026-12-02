@@ -384,47 +384,72 @@ func TestGitOpsBindingSecretsAreNotGenerated(t *testing.T) {
 	}
 }
 
-// The servers evaluate the code of a stack in their own process, to apply
-// it and to plan it: a binding that applies needs signed commits or tags,
-// and so does one that only plans when a webhook or the poll runs it
-// (review G5.4, until Rigger 4.6d-4); one run only by hand does not.
-func TestGitOpsApplyNeedsVerify(t *testing.T) {
+// A binding without a verify block sends its stack unsigned to the servers:
+// to apply it, and to plan it when a webhook or the poll runs it. Whether
+// the servers evaluate stacks in a process of their own (Rigger 4.6d-4) is
+// known only when the binding runs, so validation takes such a binding and
+// warns of the rule; a plan run only by hand, a signed binding and a
+// published stack are not warned about.
+func TestGitOpsUnverifiedBindingsWarn(t *testing.T) {
 	head := "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      forgejo:\n        url: https://f/o/r.git\n"
 	verify := "      verify:\n        public_keys: [KEY]\n"
 	hook := "      webhook:\n        secret_key: s\n"
+	apply := []string{"gitops binding a: mode apply needs a verify block with public_keys", "unless the servers evaluate stacks in a process of their own",
+		"GET /v1/rigger/info", "checked when the binding runs"}
+	unattended := []string{"gitops binding a: a plan-only binding that a webhook or the poll runs needs a verify block", "process of their own", "checked when the binding runs"}
 	for name, tc := range map[string]struct {
 		rest string
-		ok   bool
+		want []string
 	}{
-		"the default mode without verify":  {"", false},
-		"apply without verify":             {"      policy:\n        mode: apply\n", false},
-		"apply with verify turned off":     {"      policy:\n        mode: apply\n      verify:\n        enabled: false\n        public_keys: [KEY]\n", false},
-		"the default mode with verify":     {verify, true},
-		"apply with verify":                {verify + "      policy:\n        mode: apply\n        prune: true\n", true},
-		"plan-only, polled, no verify":     {"      policy:\n        mode: plan-only\n", false},
-		"plan-only with verify turned off": {"      policy:\n        mode: plan-only\n      verify:\n        enabled: false\n", false},
-		"plan-only, a webhook, no verify":  {hook + "      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", false},
-		"plan-only by hand, no verify":     {"      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", true},
-		"plan-only with verify":            {verify + hook + "      policy:\n        mode: plan-only\n", true},
+		"the default mode without verify":  {"", apply},
+		"apply without verify":             {"      policy:\n        mode: apply\n", apply},
+		"apply with verify turned off":     {"      policy:\n        mode: apply\n      verify:\n        enabled: false\n        public_keys: [KEY]\n", apply},
+		"the default mode with verify":     {verify, nil},
+		"apply with verify":                {verify + "      policy:\n        mode: apply\n        prune: true\n", nil},
+		"plan-only, polled, no verify":     {"      policy:\n        mode: plan-only\n", unattended},
+		"plan-only with verify turned off": {"      policy:\n        mode: plan-only\n      verify:\n        enabled: false\n", unattended},
+		"plan-only, a webhook, no verify":  {hook + "      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", unattended},
+		"plan-only by hand, no verify":     {"      policy:\n        mode: plan-only\n        poll_interval: \"off\"\n", nil},
+		"plan-only with verify":            {verify + hook + "      policy:\n        mode: plan-only\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadFromFile(writePlan(t, "p.yaml", head+tc.rest))
-			if tc.ok {
-				if err != nil {
-					t.Fatal(err)
+			p, err := LoadFromFile(writePlan(t, "p.yaml", head+tc.rest))
+			if err != nil {
+				t.Fatal(err)
+			}
+			warnings := strings.Join(p.Warnings(), "\n")
+			if tc.want == nil {
+				if strings.Contains(warnings, "gitops binding") {
+					t.Fatalf("warned: %s", warnings)
 				}
 				return
 			}
-			// The message says why, and names the mode that needs no keys.
-			if err == nil {
-				t.Fatal("must be refused")
-			}
-			for _, want := range []string{"gitops binding a", "verify", "own process", "plan-only"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("%q is not in: %v", want, err)
+			for _, want := range tc.want {
+				if !strings.Contains(warnings, want) {
+					t.Errorf("%q is not in: %s", want, warnings)
 				}
 			}
 		})
+	}
+
+	// A disabled block runs nothing, and a published stack is signed by its
+	// registry: nothing to warn of.
+	for name, plan := range map[string]string{
+		"disabled":  strings.Replace(head, "enabled: true", "enabled: false", 1),
+		"published": "gitops:\n  enabled: true\n  bindings:\n    - name: a\n      source: acme/data\n",
+	} {
+		p, err := LoadFromFile(writePlan(t, "p.yaml", plan))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if w := p.Warnings(); len(w) != 0 {
+			t.Fatalf("%s: warned: %v", name, w)
+		}
+	}
+
+	// A verify block without keys is still refused.
+	if _, err := LoadFromFile(writePlan(t, "p.yaml", head+"      verify:\n        enabled: true\n")); err == nil || !strings.Contains(err.Error(), "verify needs public_keys") {
+		t.Fatalf("got %v", err)
 	}
 }
 

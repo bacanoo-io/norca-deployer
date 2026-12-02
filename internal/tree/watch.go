@@ -116,6 +116,22 @@ func (w *WatchConfig) check() []error {
 	return errs
 }
 
+// warnings warn of what the run of the binding asks the servers: a binding
+// without verify sends them its tree unsigned (config.GitOpsVerifyWarning).
+// A watch block that check refused, and none, have no warnings.
+func (w *WatchConfig) warnings() []string {
+	if w == nil || len(w.Bindings) != 1 {
+		return nil
+	}
+
+	b := w.Binding()
+	if msg := config.GitOpsVerifyWarning(&b); msg != "" {
+		return []string{"watch: " + msg}
+	}
+
+	return nil
+}
+
 // Binding is the tree binding of the watch block, with its tree block set.
 func (w *WatchConfig) Binding() config.GitOpsBinding {
 	b := w.Bindings[0]

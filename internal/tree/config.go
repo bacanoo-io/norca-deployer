@@ -146,7 +146,7 @@ func LoadConfig(name, treeDir string) (*Config, []string, error) {
 		return nil, nil, fmt.Errorf("%s: %w", name, err)
 	}
 
-	return c, configWarnings(name, treeDir), nil
+	return c, append(configWarnings(name, treeDir), c.Watch.warnings()...), nil
 }
 
 // configWarnings warns about a startup configuration that others may read
