@@ -66,7 +66,7 @@ This directory contains the system design, architecture specifications and user 
   - 2. Where we are (today's pack GitOps and its gaps; what changes with Rigger)
   - 3. What users expect of a GitOps tool (R1 to R18)
   - 4. Who does what (Rigger and the release engine vs the GitOps controller)
-  - 5. The GitOps controller (one loop, bindings with two sources, webhook and poll, operations and retries, drift reaction, operator form with `gitops.norca.io/Binding`, pull requests, notifications, provenance; 5.10 what Rigger has and the controller takes up: registry sync, values files, outputs, cancel, destroy, rollback to a commit, release tests, standalone evaluation, air-gap and CI recipes; 5.11 the pending image-update marker)
+  - 5. The GitOps controller (one loop, bindings with two sources, webhook and poll, operations and retries, drift reaction, operator form with `gitops.norca.io/Binding`, pull requests, notifications, provenance; 5.10 what Rigger has and the controller takes up: registry sync, values files, outputs, cancel, destroy, rollback to a commit, release tests, air-gap and CI recipes; 5.11 the pending image-update marker)
   - 6. Changes needed in Norca and Rigger (`Commit`, the source of an operation, the autoscaler's `count`, evaluation in a child process, mixed versions, an event at the end of an operation, a read-only stack plan, a test command in Rigger)
   - 7. Platform management: a new scope (the tree applied as Rigger stacks, decided 2026-11-28)
   - 8. Order of the work (G0 to G13; state on 2026-11-28: G1 and G7 built)
