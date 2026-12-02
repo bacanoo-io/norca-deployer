@@ -59,10 +59,13 @@ func TestDaemon_TreeAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("webhook %d", resp.StatusCode)
 	}
+	// The run logs its outcome before it ends: wait for the idle state too.
 	waitFor(t, func() bool {
 		var runs []LogEntry
+		var st TreeWatchStatus
 		f.call(t, http.MethodGet, "/v1/workbook/runs", "api", &runs)
-		return len(runs) == 1 && runs[0].Phase == "SUCCESS"
+		f.call(t, http.MethodGet, "/v1/workbook/status", "api", &st)
+		return len(runs) == 1 && runs[0].Phase == "SUCCESS" && st.State == WatchIdle
 	})
 
 	var st TreeWatchStatus
