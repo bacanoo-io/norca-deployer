@@ -229,9 +229,13 @@ func sshGitServer(t *testing.T) (addr string, ecdsaKey, ed25519Key gossh.PublicK
 						return
 					}
 					for req := range requests {
-						_ = req.Reply(false, nil)
+						// The exec is counted before the reply: the client
+						// returns on the reply, and the test looks then.
 						if req.Type == "exec" {
 							execs <- struct{}{}
+						}
+						_ = req.Reply(false, nil)
+						if req.Type == "exec" {
 							_ = ch.Close()
 						}
 					}
