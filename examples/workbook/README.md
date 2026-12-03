@@ -2,8 +2,8 @@
 
 A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/workbook.md)):
 
-- `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, a quota, an admission policy and an
-  object kind, applied as the stack `workbook-global`,
+- `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, an ACL role, an OIDC auth method and
+  a binding rule, a quota, an admission policy and an object kind, applied as the stack `workbook-global`,
 - `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind and an external service,
   applied as the stack `workbook-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module
@@ -12,10 +12,12 @@ A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/work
 - `watch/`: the watcher of the workbook as a Norca job ([doc/workbook-watch.md](../../doc/workbook-watch.md)): its startup
   configuration with the `watch` block, the job, and the ACL policy bound to its workload identity.
 
-Against a development agent (`norca agent -dev`):
+Against a development agent with ACLs (the workbook has ACL kinds, which need ACLs and a management token):
 
 ```sh
-export APP_DB_PASSWORD=example
+norca agent -dev -acl-enabled &
+export NORCA_TOKEN=$(norca acl bootstrap -json | jq -r .SecretID)
+export APP_DB_PASSWORD=example APP_OIDC_CLIENT_SECRET=example-client-secret
 cd examples/workbook
 norca-deployer workbook validate -d cluster-config
 norca-deployer workbook plan -d cluster-config --detailed-exitcode   # 2: changes pending
@@ -25,4 +27,5 @@ norca-deployer workbook status -d cluster-config
 ```
 
 The job uses the Docker driver and an image of a private registry: replace the image, or expect the
-release `workbook-apps` to wait for a deployment that never becomes healthy.
+release `workbook-apps` to wait for a deployment that never becomes healthy. Without ACLs the servers refuse
+the ACL kinds (`ACL support disabled`) and `workbook-global` is rolled back.
