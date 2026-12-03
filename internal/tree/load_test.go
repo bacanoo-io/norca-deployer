@@ -78,14 +78,17 @@ func TestLoad_Refused(t *testing.T) {
 		path string
 		want string
 	}{
-		{name: "a kind without a Rigger kind yet", path: "global/network-policies/deny.hcl", want: "global/network-policies/ is not supported yet"},
+		{name: "a kind without a Rigger kind yet", path: "kv/app/config.txt", want: "kv/ is not supported yet"},
 		{name: "a role in a namespace", path: "namespaces/apps/acl/dev.role.hcl", want: "a acl-role does not belong in namespaces/"},
 		{name: "a node pool in a namespace", path: "namespaces/apps/pools/gpu.pool.hcl", want: "a node-pool does not belong in namespaces/"},
 		{name: "Consul KV", path: "kv/app/config", want: "kv/ is not supported yet"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
-		{name: "a namespaced kind without a Rigger kind", path: "namespaces/apps/intentions/a.hcl", want: "intentions/ is not supported yet"},
-		{name: "an extension of no kind", path: "namespaces/apps/jobs/api.hcl", want: "the extension names no kind"},
+		{name: "a namespaced kind without a Rigger kind", path: "namespaces/apps/volumes/a.hcl", want: "volumes/ is not supported yet"},
+		{name: "an admin network policy in a namespace", path: "namespaces/apps/network-policies/a.admin-network.hcl", want: "a admin-network-policy does not belong in namespaces/"},
+		{name: "a network policy in global/", path: "global/network-policies/a.network.hcl", want: "a network-policy does not belong in global/"},
+		{name: "an intention in global/", path: "global/intentions/a.intention.hcl", want: "a service-intention does not belong in global/"},
+		{name: "an extension of no kind", path: "namespaces/apps/jobs/api.hcl", want: "the extension names no kind (.norca.hcl, .namespace.hcl, .quota.hcl, .pool.hcl, .acl.hcl, .role.hcl"},
 		{name: "a job in global/", path: "global/jobs/api.norca.hcl", want: "a job does not belong in global/"},
 		{name: "a namespace in a namespace", path: "namespaces/apps/ns/x.namespace.hcl", want: "a namespace does not belong in namespaces/"},
 		{name: "an unknown directory", path: "regions/eu-1/scheduler.json", want: "regions/ is not a directory of a workbook"},
@@ -181,8 +184,10 @@ func TestLoad_SymbolicLink(t *testing.T) {
 	}
 }
 
-// The ACL roles, auth methods and binding rules and the node pools are
-// kinds of global/, by their extensions, in the directories of design §4.
+// The ACL roles, auth methods and binding rules, the node pools and the
+// admin network policies are kinds of global/, the network policies and
+// intentions kinds of a namespace, by their extensions, in the directories
+// of design §4.
 func TestLoad_GlobalKinds(t *testing.T) {
 	t.Parallel()
 
@@ -191,6 +196,9 @@ func TestLoad_GlobalKinds(t *testing.T) {
 	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: []byte(`auth_method "okta" {}`)}
 	fsys["global/acl/binding-rules/developers.binding.hcl"] = &fstest.MapFile{Data: []byte(`binding_rule "developers" {}`)}
 	fsys["global/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte(`node_pool "gpu" {}`)}
+	fsys["global/network-policies/baseline.admin-network.hcl"] = &fstest.MapFile{Data: []byte(`admin_network_policy "baseline" {}`)}
+	fsys["namespaces/apps/network-policies/db.network.hcl"] = &fstest.MapFile{Data: []byte(`network_policy "db" {}`)}
+	fsys["namespaces/apps/intentions/web-to-api.intention.hcl"] = &fstest.MapFile{Data: []byte(`intention "web-to-api" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -206,11 +214,20 @@ func TestLoad_GlobalKinds(t *testing.T) {
 		got[f.Path] = f.Kind + " " + f.Name
 	}
 
+	for _, ns := range tr.Namespaces {
+		for _, f := range ns.Files {
+			got[f.Path] = f.Kind + " " + f.Name
+		}
+	}
+
 	for p, want := range map[string]string{
-		"global/acl/roles/developer.role.hcl":             KindACLRole + " developer",
-		"global/acl/auth-methods/okta.auth.hcl":           KindACLAuthMethod + " okta",
-		"global/acl/binding-rules/developers.binding.hcl": KindACLBindingRule + " developers",
-		"global/node-pools/gpu.pool.hcl":                  KindNodePool + " gpu",
+		"namespaces/apps/network-policies/db.network.hcl":     KindNetworkPolicy + " db",
+		"namespaces/apps/intentions/web-to-api.intention.hcl": KindServiceIntention + " web-to-api",
+		"global/acl/roles/developer.role.hcl":                 KindACLRole + " developer",
+		"global/acl/auth-methods/okta.auth.hcl":               KindACLAuthMethod + " okta",
+		"global/acl/binding-rules/developers.binding.hcl":     KindACLBindingRule + " developers",
+		"global/node-pools/gpu.pool.hcl":                      KindNodePool + " gpu",
+		"global/network-policies/baseline.admin-network.hcl":  KindAdminNetworkPolicy + " baseline",
 	} {
 		if got[p] != want {
 			t.Errorf("%s = %q, want %q", p, got[p], want)

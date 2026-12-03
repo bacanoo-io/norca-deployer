@@ -2,7 +2,7 @@
 
 `norca-deployer workbook` manages the objects of a running Norca platform from a workbook: a directory of
 files, usually a Git repository: namespaces, quotas, node pools, ACL policies, roles, auth methods and binding
-rules, admission policies, object kinds, jobs, Variables, secrets,
+rules, network policies, service intentions, admission policies, object kinds, jobs, Variables, secrets,
 external services, objects, and Rigger stacks written by hand. The workbook is applied as [Rigger](rigger.md)
 stacks: the deployer turns each part of the workbook into a stack and sends it to the servers, and the release
 engine of the servers applies it, owns what it created, and finds drift. The deployer keeps no state.
@@ -25,6 +25,7 @@ cluster-config/
 │   ├── namespaces/apps.namespace.hcl
 │   ├── quotas/apps.quota.hcl
 │   ├── node-pools/gpu.pool.hcl
+│   ├── network-policies/no-metadata.admin-network.hcl
 │   ├── acl/policies/developer.acl.hcl
 │   ├── acl/roles/developer.role.hcl
 │   ├── acl/auth-methods/sso.auth.hcl
@@ -37,6 +38,8 @@ cluster-config/
 │       ├── variables/api-config.var.hcl
 │       ├── services/billing.external.hcl
 │       ├── objects/orders-db.object.hcl
+│       ├── network-policies/api-ingress.network.hcl
+│       ├── intentions/web-to-api.intention.hcl
 │       └── secrets/api/db.hcl    # a secret of the stack: items, never in plain text
 ├── stacks/                       # Rigger stacks written by hand
 │   └── data/
@@ -48,11 +51,13 @@ cluster-config/
 ```
 
 - **The extension decides the kind**, the directory only sorts: `.norca.hcl` job, `.namespace.hcl` namespace,
-  `.quota.hcl` quota, `.pool.hcl` node pool, `.acl.hcl` ACL policy, `.role.hcl` ACL role, `.auth.hcl` ACL auth method, `.binding.hcl`
-  ACL binding rule, `.var.hcl` Variable, `.kind.hcl` object kind, `.admission.hcl` admission policy,
-  `.external.hcl` external service, `.object.hcl` object. `global/` takes namespaces, quotas, node pools, the ACL kinds,
-  admission policies and object kinds; `namespaces/<ns>/` takes jobs, Variables, external services and
-  objects. A file of another kind is refused.
+  `.quota.hcl` quota, `.pool.hcl` node pool, `.acl.hcl` ACL policy, `.role.hcl` ACL role, `.auth.hcl` ACL auth
+  method, `.binding.hcl` ACL binding rule, `.admin-network.hcl` admin network policy, `.network.hcl` network
+  policy, `.intention.hcl` service intention, `.var.hcl` Variable, `.kind.hcl` object kind, `.admission.hcl`
+  admission policy, `.external.hcl` external service, `.object.hcl` object. `global/` takes namespaces, quotas,
+  node pools, the ACL kinds, admin network policies, admission policies and object kinds; `namespaces/<ns>/`
+  takes jobs, Variables, external services, objects, network policies and intentions. A file of another kind is
+  refused.
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
@@ -62,8 +67,13 @@ cluster-config/
 - A node pool is in the format of `norca node pool apply`. It is removed from the workbook only after its nodes and
   jobs have left it: the servers refuse to delete a pool in use, and the built-in pools `all` and `default` can't be
   in a workbook.
-- Not supported yet, and refused rather than ignored: network policies, service intentions, CSI volumes, Consul KV (`kv/`), the `layers` of the manifest and the
-  file `_ignore.hcl`. Each comes when Rigger has a resource kind for it.
+- Network policies are in the format of `norca network-policy apply` (`-admin` for the admin ones), stored per
+  region. An intention has no name in Norca: the release knows it by its namespace, source namespace, source and
+  destination, so a change of one of them creates a new intention and then deletes the old one; its action and
+  description change in place.
+- Not supported yet, and refused rather than ignored: CSI volumes (`namespaces/<ns>/volumes/`), Consul KV
+  (`kv/`), the `layers` of the manifest and the file `_ignore.hcl`. Each comes when Rigger has a resource kind for
+  it.
 
 ## The manifest
 

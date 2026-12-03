@@ -17,19 +17,24 @@ import (
 // The kinds of the plain files of a tree, by the extension of their names
 // (design §8): the extension decides the kind, the directory only sorts.
 const (
-	KindJob             = "job"
-	KindNamespace       = "namespace"
-	KindQuota           = "quota"
-	KindNodePool        = "node-pool"
-	KindACLPolicy       = "acl-policy"
-	KindACLRole         = "acl-role"
-	KindACLAuthMethod   = "acl-auth-method"
-	KindACLBindingRule  = "acl-binding-rule"
-	KindVariable        = "variable"
-	KindObjectKind      = "object-kind"
-	KindAdmissionPolicy = "admission-policy"
-	KindExternalService = "external-service"
-	KindCustomObject    = "custom-object"
+	KindJob            = "job"
+	KindNamespace      = "namespace"
+	KindQuota          = "quota"
+	KindNodePool       = "node-pool"
+	KindACLPolicy      = "acl-policy"
+	KindACLRole        = "acl-role"
+	KindACLAuthMethod  = "acl-auth-method"
+	KindACLBindingRule = "acl-binding-rule"
+	// The network policies (of the cluster and of a namespace) and the
+	// service intentions of a namespace.
+	KindAdminNetworkPolicy = "admin-network-policy"
+	KindNetworkPolicy      = "network-policy"
+	KindServiceIntention   = "service-intention"
+	KindVariable           = "variable"
+	KindObjectKind         = "object-kind"
+	KindAdmissionPolicy    = "admission-policy"
+	KindExternalService    = "external-service"
+	KindCustomObject       = "custom-object"
 	// KindSecret is a secret manifest of namespaces/<ns>/secrets/, which
 	// becomes a secret block of the stack of its namespace.
 	KindSecret = "secret"
@@ -46,6 +51,9 @@ var extensions = []struct{ ext, kind string }{
 	{".role.hcl", KindACLRole},
 	{".auth.hcl", KindACLAuthMethod},
 	{".binding.hcl", KindACLBindingRule},
+	{".admin-network.hcl", KindAdminNetworkPolicy},
+	{".network.hcl", KindNetworkPolicy},
+	{".intention.hcl", KindServiceIntention},
 	{".var.hcl", KindVariable},
 	{".kind.hcl", KindObjectKind},
 	{".admission.hcl", KindAdmissionPolicy},
@@ -53,14 +61,24 @@ var extensions = []struct{ ext, kind string }{
 	{".object.hcl", KindCustomObject},
 }
 
+// extensionList lists the extensions of the kinds, for an error.
+func extensionList() string {
+	out := make([]string, 0, len(extensions))
+	for _, e := range extensions {
+		out = append(out, e.ext)
+	}
+
+	return strings.Join(out, ", ")
+}
+
 // globalKinds are the kinds global/ holds, namespaceKinds those of
 // namespaces/<ns>/ (design §4).
 var (
 	globalKinds = []string{
 		KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
-		KindAdmissionPolicy, KindObjectKind,
+		KindAdminNetworkPolicy, KindAdmissionPolicy, KindObjectKind,
 	}
-	namespaceKinds = []string{KindJob, KindVariable, KindExternalService, KindCustomObject}
+	namespaceKinds = []string{KindJob, KindVariable, KindExternalService, KindCustomObject, KindNetworkPolicy, KindServiceIntention}
 )
 
 // kindDirs is the directory of each kind, for the warning about a file in
@@ -68,6 +86,7 @@ var (
 var kindDirs = map[string]string{
 	KindJob: "jobs", KindNamespace: "namespaces", KindQuota: "quotas", KindNodePool: "node-pools", KindACLPolicy: "acl",
 	KindACLRole: "acl", KindACLAuthMethod: "acl", KindACLBindingRule: "acl",
+	KindAdminNetworkPolicy: "network-policies", KindNetworkPolicy: "network-policies", KindServiceIntention: "intentions",
 	KindVariable: "variables", KindObjectKind: "object-kinds", KindAdmissionPolicy: "admission-policies",
 	KindExternalService: "services", KindCustomObject: "objects",
 }
@@ -75,11 +94,11 @@ var kindDirs = map[string]string{
 // notSupported are the directories of kinds Rigger has no resource kind for
 // yet (design §4.1, Kinds): a file in them is refused, never ignored.
 var notSupported = []string{
-	"global/network-policies", "kv",
+	"kv",
 }
 
 // namespaceNotSupported are such directories inside namespaces/<ns>/.
-var namespaceNotSupported = []string{"network-policies", "intentions", "volumes"}
+var namespaceNotSupported = []string{"volumes"}
 
 // reservedFiles are file names of the design that this version does not
 // read yet; a tree that has one is refused rather than half understood.
@@ -256,7 +275,7 @@ func plainFile(fsys fs.FS, p string, allowed []string) (File, error) {
 
 	switch {
 	case kind == "":
-		return File{}, fmt.Errorf("%s: the extension names no kind (.norca.hcl, .namespace.hcl, .quota.hcl, .acl.hcl, .var.hcl, .kind.hcl, .admission.hcl, .external.hcl, .object.hcl)", p)
+		return File{}, fmt.Errorf("%s: the extension names no kind (%s)", p, extensionList())
 	case !slices.Contains(allowed, kind):
 		return File{}, fmt.Errorf("%s: a %s does not belong in %s/", p, kind, strings.SplitN(p, "/", 2)[0])
 	case name == "":

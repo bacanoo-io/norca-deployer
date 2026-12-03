@@ -7,6 +7,13 @@ GitHub release.
 
 ### Added
 
+- The workbook takes network policies (`.network.hcl` in `namespaces/<ns>/network-policies/`), admin network
+  policies (`.admin-network.hcl` in `global/network-policies/`), both in the format of `norca network-policy apply`,
+  and service intentions (`.intention.hcl` in `namespaces/<ns>/intentions/`), which it refused before; they need
+  Norca servers whose Rigger has these kinds. The two policy kinds form the new kind group `network`; all three
+  belong to `foundation`. The example workbook has one of each.
+- The error of a file whose extension names no kind lists every extension the workbook takes (it listed those of
+  the first version only).
 - The workbook takes node pools (`.pool.hcl`, in the format of `norca node pool apply`) in `global/node-pools/`,
   which it refused before; they need Norca servers whose Rigger has the kind `node-pool`. They belong to the kind
   group `foundation`. The example workbook has one.

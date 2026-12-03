@@ -3,6 +3,11 @@ job "api" {
   type        = "service"
   datacenters = ["*"]
 
+  # The selector of the network policy api-ingress.
+  meta {
+    app = "api"
+  }
+
   group "api" {
     count = 1
 

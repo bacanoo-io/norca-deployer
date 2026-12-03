@@ -13,7 +13,8 @@ import (
 // identifiers of a tree (design §8.1); they are the same but for objects.
 var kindOfResource = map[string]string{
 	"quota": KindQuota, "node-pool": KindNodePool, "namespace": KindNamespace, "acl-policy": KindACLPolicy, "acl-role": KindACLRole,
-	"acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule, "variable": KindVariable,
+	"acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule,
+	"admin-network-policy": KindAdminNetworkPolicy, "network-policy": KindNetworkPolicy, "service-intention": KindServiceIntention, "variable": KindVariable,
 	"object-kind": KindObjectKind, "admission-policy": KindAdmissionPolicy, "external-service": KindExternalService,
 	"object": KindCustomObject, "job": KindJob,
 }
@@ -21,15 +22,18 @@ var kindOfResource = map[string]string{
 // allKinds are the kind identifiers a tree knows today.
 var allKinds = []string{
 	KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNodePool, KindNamespace,
+	KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention,
 	KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindExternalService, KindJob, KindCustomObject,
 }
 
 // kindGroups are the groups of design §8.1, as far as their kinds exist.
 var kindGroups = map[string][]string{
-	"acl":  {KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule},
-	"data": {KindVariable, KindSecret},
+	"acl":     {KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule},
+	"network": {KindAdminNetworkPolicy, KindNetworkPolicy},
+	"data":    {KindVariable, KindSecret},
 	"foundation": {
 		KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNodePool, KindNamespace,
+		KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention,
 		KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindExternalService,
 	},
 	"all": allKinds,
@@ -66,7 +70,7 @@ func KindSelector(words []string) (map[string]bool, error) {
 				set[k] = true
 			}
 		default:
-			return nil, fmt.Errorf("%q is no kind (%s) and no group (acl, data, foundation, all)", w, strings.Join(allKinds, ", "))
+			return nil, fmt.Errorf("%q is no kind (%s) and no group (acl, network, data, foundation, all)", w, strings.Join(allKinds, ", "))
 		}
 	}
 

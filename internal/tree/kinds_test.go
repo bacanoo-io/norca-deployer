@@ -34,7 +34,14 @@ func TestKindSelector(t *testing.T) {
 		t.Fatalf("foundation = %v, %v", foundation, err)
 	}
 
-	for typ, kind := range map[string]string{"node-pool": KindNodePool, "acl-role": KindACLRole, "acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule} {
+	network, err := KindSelector([]string{"network"})
+	if err != nil || len(network) != 2 || !network[KindAdminNetworkPolicy] || !network[KindNetworkPolicy] ||
+		!foundation[KindServiceIntention] || !foundation[KindNetworkPolicy] {
+		t.Fatalf("network = %v, %v; foundation = %v", network, err, foundation)
+	}
+
+	for typ, kind := range map[string]string{"node-pool": KindNodePool, "admin-network-policy": KindAdminNetworkPolicy,
+		"network-policy": KindNetworkPolicy, "service-intention": KindServiceIntention, "acl-role": KindACLRole, "acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule} {
 		if got := resourceKind(typ); got != kind {
 			t.Errorf("resourceKind(%q) = %q, want %q", typ, got, kind)
 		}

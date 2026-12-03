@@ -181,7 +181,7 @@ cluster-config/
 │   ├── quotas/                    # apps.quota.hcl (one limit{} per region)
 │   ├── node-pools/                # gpu.pool.hcl
 │   ├── admission-policies/        # baseline.admission.hcl
-│   ├── network-policies/          # (no Rigger kind yet) admin policies
+│   ├── network-policies/          # admin policies: no-metadata.admin-network.hcl
 │   └── object-kinds/              # loadbalancer.kind.hcl, postgres-cluster.kind.hcl
 │
 ├── namespaces/                    # plain objects, by namespace: native Norca files without variables
@@ -193,8 +193,8 @@ cluster-config/
 │   │   ├── secrets/               # api-db.hcl: secret blocks of the generated stack (items: !enc / !generate / @file)
 │   │   ├── services/              # payments.external.hcl (external services)
 │   │   ├── objects/               # <name>.object.hcl custom objects
-│   │   ├── network-policies/      # (no Rigger kind yet)
-│   │   ├── intentions/            # (no Rigger kind yet)
+│   │   ├── network-policies/      # api-ingress.network.hcl
+│   │   ├── intentions/            # web-to-api.intention.hcl
 │   │   └── volumes/               # (no Rigger kind yet)
 │   └── monitoring/ …
 │
@@ -285,7 +285,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 **Tokens.** The servers check release write in the namespace of the request and write each release with the caller's token in the release's own namespace (`norca/rigger_operation.go` `authorizeRiggerStack`, `norca/rigger_host.go`). A token therefore needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every namespace a stack writes to. A written stack that also uses registry modules needs `read` on `rigger.norca.io/Registry`. The scoped tokens of §5.3 map to stacks: the token of `tree-ns-<ns>` is the one scoped to `<ns>`.
 
-**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, Variable, object kind, admission policy, external service, object and job (rigger-design.md section 5; the three ACL kinds and node pools since 2026-12-03, step T5). The directories marked *(no Rigger kind yet)* in §4 are refused by `validate` with "not supported yet". They are network policies, service intentions, CSI volumes and Consul KV. Scheduler and autopilot settings have no directory yet; it is chosen when Rigger registers them. Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
+**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, admin network policy, network policy, service intention, Variable, object kind, admission policy, external service, object and job (rigger-design.md section 5; the three ACL kinds, node pools, network policies and intentions since 2026-12-03, step T5). The directories marked *(no Rigger kind yet)* in §4 are refused by `validate` with "not supported yet". They are CSI volumes and Consul KV. Scheduler and autopilot settings have no directory yet; it is chosen when Rigger registers them. Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
 
 ---
 
@@ -964,8 +964,8 @@ limits {
 | `secret` | `namespaces/<ns>/secrets/<path>.hcl` (deployer manifest) | none: a `secret` block of the generated stack (rigger-design.md 6.3) | supported |
 | `acl-role`, `acl-auth-method`, `acl-binding-rule` | `global/acl/{roles,auth-methods,binding-rules}/<name>.{role,auth,binding}.hcl` | ACL role, auth method, binding rule (2026-12-03). A binding rule is known by its auth method, bind type, bind name and selector; the OIDC client secret of an auth method is write-only (a value form resolved by the deployer, a sensitive value of the release, never in a revision) | supported |
 | `node-pool` | `global/node-pools/<name>.pool.hcl` | node pool, in the format of `norca node pool apply` (2026-12-03); the built-in pools `all` and `default` are refused, a pool in use is not deleted by the servers | supported |
-| `admin-network-policy`, `network-policy` | `global/network-policies/`, `namespaces/<ns>/network-policies/` | to be registered | not yet |
-| `service-intention` | `namespaces/<ns>/intentions/` | to be registered | not yet |
+| `admin-network-policy`, `network-policy` | `global/network-policies/<name>.admin-network.hcl`, `namespaces/<ns>/network-policies/<name>.network.hcl` | admin network policy, network policy, in the format of `norca network-policy apply` (2026-12-03) | supported |
+| `service-intention` | `namespaces/<ns>/intentions/<name>.intention.hcl` | service intention (2026-12-03), known by its namespace, source namespace, source and destination | supported |
 | `volume` (CSI) | `namespaces/<ns>/volumes/` | to be registered | not yet |
 | `kv-entry` | `kv/` (§7.12) | to be registered | not yet |
 | `scheduler-config`, `autopilot-config` | chosen with the kind | to be registered; singletons, possibly in a small module of their own (gitops-rigger-design.md section 7, point 2) | not yet |
