@@ -1,12 +1,14 @@
-# The resources the namespace apps may use in the region.
+# The resources the namespace apps may use in the region, in the file
+# format of norca quota init.
 quota "apps-quota" {
   description = "The resources of the namespace apps"
 
-  limits = [{
+  limit {
     region = "global"
-    region_limit = {
-      cpu       = 4000
-      memory_mb = 4096
+
+    region_limit {
+      cpu    = 4000
+      memory = 4096
     }
-  }]
+  }
 }
