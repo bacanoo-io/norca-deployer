@@ -336,7 +336,7 @@ Every stack is planned before any is applied. Nothing is applied when the run is
   a Variable also `--prune-data`. This holds for the resources of a release that is removed as a whole,
 - the namespace `default` and the ACL policy `anonymous` are never deleted,
 - a stack whose plan changes a kind outside `limits.kinds` or `--kind` (kind identifiers, or the groups
-  `acl`, `data`, `foundation`, `all`; an unknown word is an error),
+  `acl`, `network`, `data`, `foundation`, `all`; an unknown word is an error),
 - more changes than `limits.max_changes` (default 50), unless `--yes-really`,
 - `--prune` when `limits.prune = false`.
 
