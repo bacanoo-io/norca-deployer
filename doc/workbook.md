@@ -75,14 +75,15 @@ cluster-config/
   region. An intention has no name in Norca: the release knows it by its namespace, source namespace, source and
   destination, so a change of one of them creates a new intention and then deletes the old one; its action and
   description change in place.
-- A CSI volume is in the format of `norca volume register` and is **registered, never created**: the storage
-  exists already (`external_id`), and its plugin must be running when the stack is applied, so the plugin job
-  belongs to another stack applied before (`stack_order`) or to the cluster's own setup; a plan of a volume whose
-  plugin is not registered fails. Removing the file deregisters the volume and leaves the data in the storage; it
-  needs `--prune-data`, as a Variable does, and the servers refuse it while allocations use the volume (never
-  forced). The values of its `secrets` block may be value forms (`!env:`, `@file`, `!enc:`), resolved by the
-  deployer and sent as sensitive values like the client secret of an auth method; the servers keep them out of
-  the revisions of the release.
+- A CSI volume is a `volume "<name>"` block that holds what `norca volume register` reads (named by its `id`, or
+  the label). It is **registered, never created**: the storage exists already (`external_id`), and its plugin
+  must be running when the stack is applied, so the plugin job belongs to another stack applied before
+  (`stack_order`) or to the cluster's own setup; a plan of a volume whose plugin is not registered fails.
+  Removing the file deregisters the volume and leaves the data in the storage; it needs `--prune-data`, as a
+  Variable does, and the servers refuse it while allocations use the volume (never forced). The values of its
+  `secrets` block may be value forms (`!env:`, `@file`, `!enc:`), resolved by the deployer and sent as sensitive
+  values like the client secret of an auth method; the servers keep them out of the revisions of the release.
+  Written as an attribute (`secrets = { ... }`), they are taken only in plain text, with a warning.
 - The scheduler and the autopilot configuration (`operator/<name>.scheduler.hcl` with a `scheduler_config`
   block, `operator/<name>.autopilot.hcl` with an `autopilot_config` block, the fields of `norca operator
   scheduler` and `norca operator autopilot`) exist once per region. The workbook owns the fields its file sets;
@@ -466,15 +467,16 @@ result of `validate` as `norca.io/workbook/validate/v1`, of `test` as `norca.io/
 
 ```sh
 norca-deployer workbook init -d cluster-config
-norca-deployer workbook import -d cluster-config            # everything but Variables
+norca-deployer workbook import -d cluster-config            # everything but Variables and the operator configurations
 norca-deployer workbook import -d cluster-config --kind variable   # Variables, on request
+norca-deployer workbook import -d cluster-config --kind scheduler-config,autopilot-config
 norca-deployer workbook plan -d cluster-config
 norca-deployer workbook apply -d cluster-config
 ```
 
 - Namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, admin network policies,
-  network policies, service intentions, admission policies, object kinds, external services and objects are written
-  from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
+  network policies, service intentions, admission policies, object kinds, CSI volumes, external services and objects
+  are written from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
   submitted as JSON, or through the API without its source, is listed and left for you to write).
 - A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
   apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
@@ -482,7 +484,8 @@ norca-deployer workbook apply -d cluster-config
   network policy whose meta or selector has a key that is no name of an attribute, is left out with the reason.
 - The directories are those of the layout above: `global/node-pools/`, `global/acl/roles/`,
   `global/acl/auth-methods/`, `global/acl/binding-rules/`, `global/network-policies/` (admin network policies),
-  `namespaces/<ns>/network-policies/` and `namespaces/<ns>/intentions/`. A name that a resource file can't have
+  `namespaces/<ns>/network-policies/`, `namespaces/<ns>/intentions/`, `namespaces/<ns>/volumes/` and
+  `global/operator/`. A name that a resource file can't have
   (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute. A binding rule and
   an intention have no name in Norca: a binding rule's file is named after its auth method and bind name, an
   intention's after its source and destination (`web-to-db`, `any` for `*`), with `-2`, `-3` when two would have
@@ -492,6 +495,12 @@ norca-deployer workbook apply -d cluster-config
   of the method in upper case, other characters `_`), and the import warns with the name of the variable. Set it
   where the deployer runs and allow it in `values.env` of the startup configuration (`env = ["NORCA_AUTH_*"]`), or
   the apply refuses the value.
+- **Nor are the secrets of a CSI volume**: each key of its `secrets` block reads
+  `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`, with a warning (`env = ["NORCA_VOLUME_*"]`). A volume is written as
+  `volume "<id>" { ... }` with what `norca volume register` reads, its capacity in binary units (`10GiB`).
+- **The scheduler and the autopilot configuration** are written only with `--kind scheduler-config` or
+  `autopilot-config`, with every field (the autopilot options Norca refuses left out), because a file of them makes
+  the workbook own each field it sets. Remove the fields the workbook should leave alone before the first apply.
 - An object kind is written as `global/object-kinds/<kind>-<group>.kind.hcl` with `name = "<Kind>"`; one with
   webhooks is left for you to write (its URLs and certificates). The kinds of Norca and its operators
   (`norca.io`, `*.norca.io`) and their objects are never written. An object is written as

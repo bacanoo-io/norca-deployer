@@ -526,10 +526,14 @@ func newTreeImportCmd() *cobra.Command {
 		Long: `Read the live objects of the region and write them as the plain files of the workbook
 (-d): namespaces, quotas, node pools, ACL policies, roles, auth methods and binding
 rules, admin network policies, network policies, service intentions, admission
-policies, object kinds, external services and objects from the API, jobs from the HCL
-source the servers keep of them. The client secret of an auth method is never written:
-its file reads it from the environment variable NORCA_AUTH_<METHOD>_CLIENT_SECRET.
-Variables only with --kind variable: their items are written in plain text. An object a
+policies, object kinds, CSI volumes, external services and objects from the API, jobs
+from the HCL source the servers keep of them. The client secret of an auth method is
+never written: its file reads it from the environment variable
+NORCA_AUTH_<METHOD>_CLIENT_SECRET; nor are the secrets of a volume, read from
+NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>. Variables only with --kind variable: their items
+are written in plain text. The scheduler and autopilot configuration only with --kind
+scheduler-config or autopilot-config: every field is written, so the workbook then owns
+them all. An object a
 release owns is of its stack and is left out, so are the default namespace, the object
 kinds of Norca and its operators (norca.io, *.norca.io) and their objects, objects a
 controller manages (managed by, owners) and names a resource file can't have; a file

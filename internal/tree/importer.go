@@ -23,10 +23,12 @@ import (
 )
 
 // importKinds are the kinds tree import writes by default; Variables only
-// when asked for (their values would go into the tree in plain text).
+// when asked for (their values would go into the tree in plain text), and
+// the scheduler and autopilot configuration too (a file of them makes the
+// workbook own every field it writes, which an import can't choose).
 var importKinds = []string{KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod,
 	KindACLBindingRule, KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention, KindAdmissionPolicy,
-	KindObjectKind, KindExternalService, KindCustomObject, KindJob}
+	KindObjectKind, KindVolume, KindExternalService, KindCustomObject, KindJob}
 
 // Importer reads the live objects of a region and writes them as the plain
 // files of a tree (design §3, §12 T3-3), so that an existing platform can
@@ -76,6 +78,8 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 		kind string
 		run  func(context.Context, *Imported, map[string]bool) error
 	}{
+		{KindSchedulerConfig, im.schedulerConfig},
+		{KindAutopilotConfig, im.autopilotConfig},
 		{KindNamespace, im.namespaces},
 		{KindQuota, im.quotas},
 		{KindNodePool, im.nodePools},
@@ -89,6 +93,7 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 		{KindAdmissionPolicy, im.admissionPolicies},
 		{KindObjectKind, im.objectKinds},
 		{KindVariable, im.variables},
+		{KindVolume, im.volumes},
 		{KindExternalService, im.externalServices},
 		{KindCustomObject, im.customObjects},
 		{KindJob, im.jobs},

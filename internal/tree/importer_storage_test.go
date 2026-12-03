@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package tree
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// storageAPI is a cluster with two CSI volumes (one of them a release
+// owns), a volume of a namespace that is no directory name, and the
+// scheduler and autopilot configuration of the region.
+func storageAPI() statusAPI {
+	return statusAPI{
+		"/v1/releases": `[{"Status":{"resources":[{"type":"volume","namespace":"shop","name":"owned"}]}}]`,
+		"/v1/volumes":  `[{"ID":"data","Namespace":"shop"},{"ID":"owned","Namespace":"shop"},{"ID":"x","Namespace":"Bad_NS"}]`,
+		"/v1/volume/csi/data": `{"ID":"data","Name":"Shop data","Namespace":"shop","ExternalID":"vol-0abc","PluginID":"ebs",` +
+			`"RequestedCapacityMin":10737418240,"RequestedCapacityMax":0,` +
+			`"RequestedCapabilities":[{"AccessMode":"single-node-writer","AttachmentMode":"file-system"}],` +
+			`"MountOptions":{"FSType":"ext4","MountFlags":["noatime"]},` +
+			`"Secrets":{"token":"top-s3cret"},"Parameters":{"type":"gp3"},"Context":{"zone":"a"},` +
+			`"RequestedTopologies":{"Required":[{"Segments":{"zone":"eu-1a"}}]},"Schedulable":true,"CreateIndex":9}`,
+		"/v1/operator/scheduler/configuration": `{"SchedulerConfig":{"SchedulerAlgorithm":"spread","MemoryOversubscriptionEnabled":true,` +
+			`"RejectJobRegistration":false,"PauseEvalBroker":false,"PreemptionConfig":{"SystemSchedulerEnabled":true,` +
+			`"SysBatchSchedulerEnabled":false,"BatchSchedulerEnabled":false,"ServiceSchedulerEnabled":true},"CreateIndex":5}}`,
+		"/v1/operator/autopilot/configuration": `{"CleanupDeadServers":true,"LastContactThreshold":200000000,"MaxTrailingLogs":250,` +
+			`"MinQuorum":0,"ServerStabilizationTime":"10s","EnableRedundancyZones":false,"TargetVoters":3,` +
+			`"StandbyFailoverAfter":60000000000,"StandbyCooldown":0,"ModifyIndex":4}`,
+	}
+}
+
+// CSI volumes are imported as Rigger reads them, never with the values of
+// their secrets; the scheduler and autopilot configuration only when asked
+// for, with every field.
+func TestImporter_StorageKinds(t *testing.T) {
+	t.Parallel()
+
+	im := &Importer{Client: storageAPI(), Region: "eu-1", Kinds: map[string]bool{
+		KindVolume: true, KindSchedulerConfig: true, KindAutopilotConfig: true,
+	}}
+
+	out, err := im.Import(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, data := range out.Files {
+		if strings.Contains(string(data), "top-s3cret") {
+			t.Fatalf("%s holds the secret of the volume:\n%s", name, data)
+		}
+	}
+
+	vol := squash(string(out.Files["namespaces/shop/volumes/data.volume.hcl"]))
+	for _, want := range []string{
+		`volume "data" {`, `id = "data"`, `name = "Shop data"`, `type = "csi"`, `plugin_id = "ebs"`, `external_id = "vol-0abc"`,
+		`capacity_min = "10GiB"`, `capability { access_mode = "single-node-writer" attachment_mode = "file-system" }`,
+		`mount_options { fs_type = "ext4" mount_flags = ["noatime"] }`, `secrets { token = "!env:NORCA_VOLUME_SHOP_DATA_TOKEN" }`,
+		`parameters = { type = "gp3" }`, `context = { zone = "a" }`,
+		`topology_request { required { topology { segments = { zone = "eu-1a" } } } }`,
+	} {
+		if !strings.Contains(vol, want) {
+			t.Errorf("data.volume.hcl has no %q:\n%s", want, vol)
+		}
+	}
+
+	if strings.Contains(vol, "capacity_max") || strings.Contains(vol, "Schedulable") {
+		t.Errorf("data.volume.hcl holds a field of the servers or a zero:\n%s", vol)
+	}
+
+	if out.Files["namespaces/shop/volumes/owned.volume.hcl"] != nil {
+		t.Error("the volume a release owns is written")
+	}
+
+	sched := squash(string(out.Files["global/operator/default.scheduler.hcl"]))
+	for _, want := range []string{
+		`scheduler_config {`, `scheduler_algorithm = "spread"`, `memory_oversubscription_enabled = true`,
+		`reject_job_registration = false`, `pause_eval_broker = false`,
+		`preemption_config { system_scheduler_enabled = true sysbatch_scheduler_enabled = false batch_scheduler_enabled = false service_scheduler_enabled = true }`,
+	} {
+		if !strings.Contains(sched, want) {
+			t.Errorf("default.scheduler.hcl has no %q:\n%s", want, sched)
+		}
+	}
+
+	auto := squash(string(out.Files["global/operator/default.autopilot.hcl"]))
+	for _, want := range []string{
+		`autopilot_config {`, `cleanup_dead_servers = true`, `last_contact_threshold = "200ms"`, `max_trailing_logs = 250`,
+		`min_quorum = 0`, `server_stabilization_time = "10s"`, `target_voters = 3`, `standby_failover_after = "1m0s"`,
+		`standby_cooldown = "0s"`,
+	} {
+		if !strings.Contains(auto, want) {
+			t.Errorf("default.autopilot.hcl has no %q:\n%s", want, auto)
+		}
+	}
+
+	if strings.Contains(auto, "redundancy") {
+		t.Errorf("default.autopilot.hcl holds an option Norca refuses:\n%s", auto)
+	}
+
+	joined := strings.Join(out.Skipped, "\n")
+	if !strings.Contains(joined, "volume shop/owned: a release owns it") || !strings.Contains(joined, "volume Bad_NS/x") {
+		t.Errorf("skipped %v", out.Skipped)
+	}
+
+	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
+		return strings.Contains(w, "NORCA_VOLUME_SHOP_DATA_TOKEN") && strings.Contains(w, "volume shop/data")
+	}) {
+		t.Errorf("warnings %v", out.Warnings)
+	}
+
+	fsys := fstest.MapFS{"workbook.hcl": {Data: []byte(goodManifest)}}
+	for p, data := range out.Files {
+		fsys[p] = &fstest.MapFile{Data: data}
+	}
+
+	if _, err := Load(fsys); err != nil {
+		t.Fatalf("the imported workbook does not load: %v", err)
+	}
+}
+
+// Volumes are imported by default; the operator configurations only when
+// asked for: a file of them makes the workbook own every field it sets.
+func TestImporter_StorageDefaults(t *testing.T) {
+	t.Parallel()
+
+	if !slices.Contains(importKinds, KindVolume) {
+		t.Error("volumes are not imported by default")
+	}
+
+	if slices.Contains(importKinds, KindSchedulerConfig) || slices.Contains(importKinds, KindAutopilotConfig) {
+		t.Error("an operator configuration is imported by default")
+	}
+
+	out, err := (&Importer{Client: storageAPI(), Region: "eu-1"}).Import(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Files["global/operator/default.scheduler.hcl"] != nil || out.Files["namespaces/shop/volumes/data.volume.hcl"] == nil {
+		t.Fatalf("files %v", keys(out.Files))
+	}
+}
+
+func TestVolumeSecretEnvName(t *testing.T) {
+	t.Parallel()
+
+	if got := volumeSecretEnvName("shop", "pg-data.1", "api-key"); got != "NORCA_VOLUME_SHOP_PG_DATA_1_API_KEY" {
+		t.Errorf("volumeSecretEnvName = %q", got)
+	}
+}
+
+func TestByteSizeText(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[int64]string{10737418240: "10GiB", 1048576: "1MiB", 1536: "1536", 3 << 40: "3TiB"} {
+		if got := byteSizeText(in); got != want {
+			t.Errorf("byteSizeText(%d) = %q, want %q", in, got, want)
+		}
+	}
+}

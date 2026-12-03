@@ -7,8 +7,13 @@ GitHub release.
 
 ### Added
 
-- The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, in the format of `norca volume
-  register`), which it refused before, and the scheduler and autopilot configuration of the region
+- `workbook import` imports CSI volumes by default (their secrets never written: each reads
+  `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`, with a warning) and the scheduler and autopilot configuration with
+  `--kind scheduler-config` or `autopilot-config`, every field written.
+- A plan shows the warnings the servers give a release (a configuration that leaves a release and keeps its
+  values, a quota still in use); they were dropped before.
+- The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, a `volume` block holding what
+  `norca volume register` reads), which it refused before, and the scheduler and autopilot configuration of the region
   (`.scheduler.hcl` and `.autopilot.hcl` in `global/operator/`); they need Norca servers whose Rigger has the
   kinds `volume`, `scheduler-config` and `autopilot-config`. A volume is registered, never created, and its
   delete (a deregistration; the data stays) needs `--prune-data` as a Variable does; the values of its `secrets`
