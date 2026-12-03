@@ -34,7 +34,7 @@ func TestLoad_KV(t *testing.T) {
 	tr, err := Load(kvTree(map[string]string{
 		"kv/_kv.hcl": `
 namespace = "apps"
-path      = "/cfg/kv/"
+path      = "/cfg~1/kv/"
 backend   = "variables"
 
 prefix "app/" {}
@@ -57,7 +57,7 @@ entry "app/flags/dark-mode" {
 	}
 
 	kv := tr.KV
-	if kv == nil || kv.Namespace != "apps" || kv.Path != "cfg/kv" || kv.Backend != "variables" {
+	if kv == nil || kv.Namespace != "apps" || kv.Path != "cfg~1/kv" || kv.Backend != "variables" {
 		t.Fatalf("key space %+v", kv)
 	}
 
@@ -147,6 +147,10 @@ func TestLoad_KVRefused(t *testing.T) {
 		}, want: `the key "a/x y"`},
 		{name: "an unknown key of _kv.hcl", files: map[string]string{"kv/_kv.hcl": "prefixes = []"},
 			want: "kv/_kv.hcl"},
+		{name: "a path with a dot", files: map[string]string{"kv/_kv.hcl": "path = \"cfg.kv\"\nprefix \"a/\" {}"},
+			want: `path "cfg.kv": the path of the kv block of consul_compat`},
+		{name: "a path of 65 characters", files: map[string]string{"kv/_kv.hcl": "path = \"" + strings.Repeat("p", 65) + "\"\nprefix \"a/\" {}"},
+			want: "the path of the kv block of consul_compat"},
 	}
 
 	for _, tt := range tests {

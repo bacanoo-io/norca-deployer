@@ -57,6 +57,12 @@ const (
 // kvKey is the rule of a key (design §7.12).
 var kvKey = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
+// kvPathRule is the rule of the path of a key space: that of the path of
+// the kv block of the clients' consul_compat, which the servers apply to
+// a kv-entry too (Norca structs.releaseKVPath): no dot, ~ allowed, at most
+// 64 characters.
+var kvPathRule = regexp.MustCompile(`^[a-zA-Z0-9-_~/]{1,64}$`)
+
 // kvSecretName is the part of a key's last segment that looks like a
 // secret; such a key in plain text is warned about (design §9).
 var kvSecretName = regexp.MustCompile(`(?i)password|secret|token`)
@@ -180,8 +186,8 @@ func (c *KVConfig) check(files map[string][]byte) (*KV, []string, error) {
 		kv.Backend = kvBackendAuto
 	}
 
-	if !kvKey.MatchString(kv.Path) || slices.Contains(strings.Split(kv.Path, "/"), "..") {
-		fail("%s: path %q: a Variables path of letters, digits and . _ / -", kvControl, c.Path)
+	if !kvPathRule.MatchString(kv.Path) {
+		fail("%s: path %q: the path of the kv block of consul_compat: letters, digits and - _ ~ /, at most 64", kvControl, c.Path)
 	}
 
 	switch kv.Backend {

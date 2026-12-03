@@ -132,7 +132,8 @@ entry "feature/dark-mode" {          # a value without a file
 - **The workbook owns its keys one by one**, as Variables: a key removed from `kv/` is deleted by the next apply with
   `--prune` and `--prune-data`. A key the workbook never applied is never read, written or deleted, also below a
   managed prefix, so an application may keep its own keys next to them.
-- **One key space per workbook**; it must be the one of the clients that read the keys (clients with the same
+- **One key space per workbook**; its `path` follows the rule of the clients' `kv` block (letters, digits and
+  `- _ ~ /`, at most 64 characters), and it must be the one of the clients that read the keys (clients with the same
   `namespace` and `path` share their keys). `auto` resolves as the clients' `auto` does; name the backend when the
   clients name theirs.
 - Limits, checked before anything is sent: a value of at most 512 KiB (64 KiB on `variables`), no `flags` on `bus`.
