@@ -107,9 +107,7 @@ func (im *Importer) kvEntries(ctx context.Context, out *Imported, owned map[stri
 		return nil
 	}
 
-	for p, data := range files {
-		out.Files[p] = data
-	}
+	maps.Copy(out.Files, files)
 
 	out.Files[kvControl] = kvControlHCL(namespace, kvPath, backend, slices.Sorted(maps.Keys(prefixes)), entries)
 
@@ -131,7 +129,7 @@ type kvImported struct {
 // file or directory name of a checkout, none that the tree leaves out (_
 // and . names), and no empty segment (a key that ends with /).
 func kvFileKey(key string) bool {
-	for _, seg := range strings.Split(key, "/") {
+	for seg := range strings.SplitSeq(key, "/") {
 		if seg == "" || ignored(seg) || badName(seg) != "" {
 			return false
 		}

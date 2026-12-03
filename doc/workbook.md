@@ -44,6 +44,9 @@ cluster-config/
 │       ├── intentions/web-to-api.intention.hcl
 │       ├── volumes/data.volume.hcl
 │       └── secrets/api/db.hcl    # a secret of the stack: items, never in plain text
+├── kv/                           # keys of the built-in Consul KV (in workbook-global)
+│   ├── _kv.hcl                   # the key space and the prefixes the workbook manages
+│   └── app/config/db.json        # key app/config/db.json, value = the file content
 ├── stacks/                       # Rigger stacks written by hand
 │   └── data/
 │       ├── stack.hcl
@@ -90,8 +93,56 @@ cluster-config/
   the others keep their values and are not compared. One workbook at most may hold each; removing the file leaves
   the values as they are. The autopilot configuration holds the standby settings (`target_voters`,
   `standby_failover_after`), so a change of it changes how the servers fail over.
-- Not supported yet, and refused rather than ignored: Consul KV (`kv/`), the `layers` of the manifest and the
-  file `_ignore.hcl`. Each comes when Rigger has a resource kind for it.
+- Not supported yet, and refused rather than ignored: the `layers` of the manifest and the file `_ignore.hcl`.
+
+## Consul KV
+
+`kv/` holds keys of the **built-in** Consul KV of Norca: the KV the Consul-compatible API of the clients
+(`consul_compat`) keeps on the servers, in the bucket of the system bus (backend `bus`) or in Variables (backend
+`variables`). An external NATS and a real Consul are not supported. The keys are resources of the release of
+`workbook-global` (kind `kv-entry`, applied right after the Variables, so a job finds its keys); they need Norca
+servers whose Rigger has the kind.
+
+```hcl
+# kv/_kv.hcl
+namespace             = "default"    # the key space: the namespace and the Variables path of the clients'
+path                  = "consul/kv"  # kv block (these are its defaults)
+backend               = "auto"       # auto (bus when the servers run a system bus, else variables) | bus | variables
+trim_trailing_newline = true         # remove one final newline from a file (editors add it)
+
+prefix "app/" {
+  mode = "sync"                      # the workbook's value wins: a change by hand is drift
+}
+
+prefix "feature/" {
+  mode = "create-only"               # created once, then left to the applications: never drift
+}
+
+entry "feature/dark-mode" {          # a value without a file
+  value = "false"
+  flags = 0                          # variables backend only
+}
+```
+
+- **The path below `kv/` is the key, the content of the file the value** (any bytes). A key is letters, digits and
+  `. _ / -`, without a leading `/` or a `..` segment. A key with a segment that starts with `_` or `.`, or that
+  ends with `/`, can't be a file: write it as an `entry` block.
+- **Every key is under a declared `prefix`**; the longest one gives its mode. A key outside every prefix is refused,
+  so a stray file never becomes a key.
+- **The workbook owns its keys one by one**, as Variables: a key removed from `kv/` is deleted by the next apply with
+  `--prune` and `--prune-data`. A key the workbook never applied is never read, written or deleted, also below a
+  managed prefix, so an application may keep its own keys next to them.
+- **One key space per workbook**; it must be the one of the clients that read the keys (clients with the same
+  `namespace` and `path` share their keys). `auto` resolves as the clients' `auto` does; name the backend when the
+  clients name theirs.
+- Limits, checked before anything is sent: a value of at most 512 KiB (64 KiB on `variables`), no `flags` on `bus`.
+  The servers check them again in their plan.
+- **Not a secret store**: a file whose whole content is an encrypted value (`!enc:...`) is decrypted by the deployer
+  and sent as a value of the request, in no file of the stack; but it is stored in the key and in the revisions of
+  the release in clear, readable by whoever may read the key. Secrets belong in `secrets/`. A key whose name looks
+  like a secret (`password`, `secret`, `token`) in plain text is warned about.
+- The rights are the Variables rules of the key's path: `write` and `read` on `<path>/<key>` in the namespace,
+  `destroy` to delete; a plan needs `read`.
 
 ## The manifest
 
@@ -351,7 +402,7 @@ of the description is made in place.
 Every stack is planned before any is applied. Nothing is applied when the run is **blocked**:
 
 - the delete of a resource needs `--prune`; the delete of a job (which purges it) also `--prune-jobs`, and of
-  a Variable or a CSI volume also `--prune-data`. This holds for the resources of a release that is removed as a whole,
+  a Variable, a CSI volume or a Consul KV key also `--prune-data`. This holds for the resources of a release that is removed as a whole,
 - the namespace `default` and the ACL policy `anonymous` are never deleted,
 - a stack whose plan changes a kind outside `limits.kinds` or `--kind` (kind identifiers, or the groups
   `acl`, `network`, `data`, `foundation`, `all`; an unknown word is an error),
@@ -470,6 +521,7 @@ norca-deployer workbook init -d cluster-config
 norca-deployer workbook import -d cluster-config            # everything but Variables and the operator configurations
 norca-deployer workbook import -d cluster-config --kind variable   # Variables, on request
 norca-deployer workbook import -d cluster-config --kind scheduler-config,autopilot-config
+norca-deployer workbook import -d cluster-config --kind kv-entry --kv-namespace default --kv-path consul/kv
 norca-deployer workbook plan -d cluster-config
 norca-deployer workbook apply -d cluster-config
 ```
@@ -509,6 +561,13 @@ norca-deployer workbook apply -d cluster-config
   `alias` are left out with the reason. A name that a resource file can't have (upper case, dots) is left out too.
 - Variables are imported only with `--kind variable`: their items are written in plain text, so move the secret
   ones into `secrets/` of their namespace before the workbook goes into Git.
+- **The keys of the built-in Consul KV** only with `--kind kv-entry`, from the key space `--kv-namespace`,
+  `--kv-path` and `--kv-backend` (defaults `default`, `consul/kv`, `auto`): an application may keep run-time state in
+  its keys, and an imported key becomes the workbook's. Each key is a file below `kv/` (with one more final newline,
+  which the load removes), and `kv/_kv.hcl` gets the key space and a `sync` prefix per first segment; a key that
+  can't be a file, or that has flags, becomes an `entry` block when its value is text without control characters
+  or `${` and `%{`. A key a release owns, a key outside the key rule and a binary value neither form holds are left
+  out with the reason; keys that look like secrets are warned about.
 - An object a release owns is of its stack and is left out, as is the `default` namespace. A file that exists is
   not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
 - **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
@@ -626,4 +685,4 @@ registry also needs `read` on `rigger.norca.io/Registry`.
 ## Not yet
 
 `--keep-going`, the outputs of the stacks after an apply, the kind support table of the version preflight,
-and the kinds listed above as not supported.
+and what is listed above as not supported.

@@ -103,7 +103,7 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
 	fl.BoolVar(&f.guards.Prune, "prune", false, "Allow deletes: a resource a release no longer has, a release the stack no longer has")
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
-	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable or a CSI volume, with --prune")
+	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume or a Consul KV key, with --prune")
 	fl.StringVar(&f.format, "format", "text", "The output: text or json")
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
 	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")

@@ -400,7 +400,7 @@ section and the GitOps bindings, through the first server with the management to
 | `region` | `metadata.region` | The region of the stacks |
 | `mode` | `apply` | `plan-only` plans the stacks and applies nothing |
 | `prune` | `false` | Allow deletes |
-| `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables and CSI volumes, with `prune` |
+| `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, CSI volumes and Consul KV keys, with `prune` |
 
 An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, or the stack of the `rigger`
 section that the workbook has too stops the stage before anything is sent: two tools never own one object.

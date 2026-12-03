@@ -82,7 +82,7 @@ func TestExamplePlan(t *testing.T) {
 	for _, k := range []string{
 		"namespace", "quota", "node-pool", "acl-policy", "acl-role", "acl-auth-method", "acl-binding-rule",
 		"admin-network-policy", "network-policy", "service-intention", "admission-policy",
-		"object-kind", "object", "external-service", "variable", "job", "scheduler-config", "autopilot-config",
+		"object-kind", "object", "external-service", "variable", "job", "scheduler-config", "autopilot-config", "kv-entry",
 	} {
 		if !kinds[k] {
 			t.Errorf("the plan has no %s change:\n%s", k, out.String())

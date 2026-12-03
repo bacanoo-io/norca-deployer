@@ -7,6 +7,13 @@ GitHub release.
 
 ### Added
 
+- The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
+  space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca
+  servers whose Rigger has the kind `kv-entry`. The keys are resources of `workbook-global`, owned one by one; a
+  removed key is deleted with `--prune --prune-data` (kind group `data`). `workbook import --kind kv-entry`
+  (`--kv-namespace`, `--kv-path`, `--kv-backend`) writes an existing key space. An external NATS or a real Consul is
+  not supported.
+
 - `workbook import` imports CSI volumes by default (their secrets never written: each reads
   `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`, with a warning) and the scheduler and autopilot configuration with
   `--kind scheduler-config` or `autopilot-config`, every field written.

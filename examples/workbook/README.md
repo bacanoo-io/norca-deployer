@@ -6,6 +6,8 @@ A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/work
   a binding rule, a quota, a node pool, an admin network policy, an admission policy, an object kind and the
   scheduler and autopilot configuration of the region (in part: the fields the files set), applied as the stack
   `workbook-global`,
+- `cluster-config/kv/`: keys of the built-in Consul KV (a `sync` prefix with a JSON file, a `create-only` prefix
+  with an inline entry), applied with `workbook-global`,
 - `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind, an external service, a
   network policy and an intention, applied as the stack `workbook-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module

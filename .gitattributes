@@ -4,3 +4,6 @@
 
 # Keys are kept byte for byte.
 *.asc -text
+
+# The values of the Consul KV keys of the example workbook, byte for byte.
+examples/workbook/cluster-config/kv/** -text
