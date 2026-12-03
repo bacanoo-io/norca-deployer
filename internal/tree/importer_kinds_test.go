@@ -35,7 +35,10 @@ func TestImporter_Kinds(t *testing.T) {
 		"/v1/objects/hooks.example.com/Hooked": `[]`,
 		"/v1/services/external": `[` +
 			`{"ServiceName":"billing","Namespace":"shop","Address":"10.0.0.5","Port":5432,"Tags":["db"],"Meta":{"Owner":"fin"},` +
-			`"External":{"Kind":"address","LocalID":"billing","DeregisterCriticalAfter":60000000000}},` +
+			`"External":{"Kind":"address","LocalID":"billing","DeregisterCriticalAfter":60000000000,` +
+			`"Checks":[{"Type":"tcp","TCP":"10.0.0.5:5432","Interval":10000000000,"Timeout":2000000000}],` +
+			`"CheckedBy":{"NodePool":"edge","Datacenters":["dc1"]}}},` +
+			`{"ServiceName":"named","Namespace":"shop","Address":"10.0.0.6","External":{"Kind":"address","LocalID":"named-1"}},` +
 			`{"ServiceName":"cname","Namespace":"shop","Address":"db.example.com","External":{"Kind":"alias"}},` +
 			`{"ServiceName":"job-svc","Namespace":"shop","Address":"10.0.0.9"}]`,
 	}
@@ -52,16 +55,27 @@ func TestImporter_Kinds(t *testing.T) {
 			"  schema     = \"{}\"\n  rule {\n    expression = \"self.spec.size > 0\"\n    message    = \"size\"\n  }\n  columns {\n    column \"Size\" {\n      path = \"spec.size\"\n    }\n  }\n" +
 			"  scale {\n    spec_path = \"spec.size\"\n  }\n}\n",
 		"namespaces/shop/objects/w-1.object.hcl": "object \"w-1\" {\n  kind = \"example.com/Widget\"\n  labels = {\n    Team = \"a\"\n  }\n  spec = {\n    Size = 3\n  }\n}\n",
-		"namespaces/shop/services/billing.external.hcl": "external \"billing\" {\n  service = {\n    address                   = \"10.0.0.5\"\n" +
-			"    deregister_critical_after = 60000000000\n    kind                      = \"address\"\n    meta = {\n      Owner = \"fin\"\n    }\n" +
-			"    name = \"billing\"\n    port = 5432\n    tags = [\"db\"]\n  }\n}\n",
 	}
 	for name, data := range want {
 		if got := string(res.Files[name]); got != data {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, data)
 		}
 	}
-	if len(res.Files) != len(want) {
+
+	// An external service is written in the file format of norca service
+	// apply, which the servers decode it with.
+	wantExternal := map[string]string{
+		"namespaces/shop/services/billing.external.hcl": `external "billing" { address = "10.0.0.5" port = 5432 tags = ["db"] meta = { Owner = "fin" } ` +
+			`deregister_critical_after = "1m0s" check { type = "tcp" tcp = "10.0.0.5:5432" interval = "10s" timeout = "2s" } ` +
+			`checked_by { node_pool = "edge" datacenters = ["dc1"] } }`,
+		"namespaces/shop/services/named.external.hcl": `external "named" { id = "named-1" address = "10.0.0.6" }`,
+	}
+	for name, data := range wantExternal {
+		if got := squash(string(res.Files[name])); got != data {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, data)
+		}
+	}
+	if len(res.Files) != len(want)+len(wantExternal) {
 		t.Errorf("files %v", keys(res.Files))
 	}
 

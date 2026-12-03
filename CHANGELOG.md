@@ -36,6 +36,16 @@ GitHub release.
 - `validate`, and the startup configuration of `workbook watch`, warn of such a binding ("... checked when the binding
   runs") instead of refusing it, and `gitops run --no-verify` may apply on such servers.
 
+### Fixed
+
+- `workbook import` writes a quota in the file format of `norca quota init` (`limit { region, region_limit { cpu,
+  memory, memory_max }, variables_limit, allocations }`, `task_defaults`, `task_max`, `enforce`) and an external
+  service in the one of `norca service apply` (`address`, `port`, `tags`, `meta`, `check` and `checked_by` blocks,
+  durations as `"10s"`), which Rigger decodes them with. It wrote the fields of their API types (`limits = [...]`,
+  `service = {...}`), which the servers refused ("invalid key: limits"), so the apply after an import failed. A
+  quota with what that format can't hold (cores, disk, networks or devices in a region limit) is left out with the
+  reason.
+
 ## v0.1.0
 
 The first release of norca-deployer: the installer and lifecycle tool of Norca clusters, its GitOps controller, and

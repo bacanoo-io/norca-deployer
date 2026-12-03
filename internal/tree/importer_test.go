@@ -18,7 +18,9 @@ func TestImporter(t *testing.T) {
 		"/v1/namespaces": `[{"Name":"default","Description":"Default shared namespace"},` +
 			`{"Name":"shop","Description":"the shop","Meta":{"team":"web"},"Quota":"","CreateIndex":5,"ModifyIndex":9,"Hash":"x"},` +
 			`{"Name":"owned"}]`,
-		"/v1/quotas":             `[{"Name":"small","Limits":[{"Region":"global","RegionLimit":{"CPU":1000}}]}]`,
+		"/v1/quotas": `[{"Name":"small","Description":"a small one","Limits":[{"Region":"global","RegionLimit":{"CPU":1000,"MemoryMB":512,"Cores":0,"DiskMB":0},` +
+			`"VariablesLimit":100,"Hash":"x"}],"TaskDefaults":{"CPU":100,"MemoryMB":128},"TaskMax":{"Cores":2,"MemoryMaxMB":1024},"Enforce":"submit"},` +
+			`{"Name":"cores","Limits":[{"Region":"global","RegionLimit":{"Cores":4}}]}]`,
 		"/v1/acl/policies":       `[{"Name":"ops"}]`,
 		"/v1/acl/policy/ops":     `{"Name":"ops","Description":"Operators","Rules":"namespace \"*\" {\n  policy = \"write\"\n}\n","RulesJSON":{"x":1},"CreateIndex":3}`,
 		"/v1/vars":               `[{"Namespace":"shop","Path":"config/api"}]`,
@@ -45,8 +47,12 @@ func TestImporter(t *testing.T) {
 		}
 	}
 
-	if res.Files["global/quotas/small.quota.hcl"] == nil {
-		t.Errorf("no quota: %v", keys(res.Files))
+	// A quota is written in the file format of norca quota init, which
+	// the servers decode it with.
+	wantQuota := `quota "small" { description = "a small one" enforce = "submit" limit { region = "global" variables_limit = 100 ` +
+		`region_limit { cpu = 1000 memory = 512 } } task_defaults { cpu = 100 memory = 128 } task_max { cores = 2 memory_max = 1024 } }`
+	if got := squash(string(res.Files["global/quotas/small.quota.hcl"])); got != wantQuota {
+		t.Errorf("quota:\n%s\nwant\n%s", got, wantQuota)
 	}
 
 	// The default namespace, the objects of releases, a job without HCL
@@ -60,7 +66,8 @@ func TestImporter(t *testing.T) {
 	}
 
 	skipped := strings.Join(res.Skipped, "\n")
-	for _, w := range []string{"namespace owned: a release owns it", "job shop/by-a-release: a release owns it", "job shop/api: the servers keep no HCL source"} {
+	for _, w := range []string{"namespace owned: a release owns it", "job shop/by-a-release: a release owns it", "job shop/api: the servers keep no HCL source",
+		"quota cores: its region limit has cores"} {
 		if !strings.Contains(skipped, w) {
 			t.Errorf("skipped %q, want %q", skipped, w)
 		}
@@ -89,6 +96,12 @@ func TestImporter(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(res.Skipped, "\n"), "the acl-policy objects: the servers answer HTTP 404") {
 		t.Fatalf("a refused kind: %v, %v", res.Skipped, err)
 	}
+}
+
+// squash is s with every run of white space one space: the text of a file
+// without its layout.
+func squash(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func TestSnakeCase(t *testing.T) {

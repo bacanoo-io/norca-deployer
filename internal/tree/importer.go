@@ -188,25 +188,26 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 }
 
 func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]bool) error {
-	var list []map[string]any
+	var list []*apiQuota
 	if err := getJSON(ctx, im.Client, "/v1/quotas?"+im.query(), &list); err != nil {
 		return err
 	}
 
 	for _, q := range list {
-		name, _ := q["Name"].(string)
-		if owned[KindQuota+"//"+name] {
-			out.skip("quota %s: a release owns it", name)
+		if owned[KindQuota+"//"+q.Name] {
+			out.skip("quota %s: a release owns it", q.Name)
 
 			continue
 		}
 
-		data, err := renderObject("quota", name, q)
+		data, err := renderQuota(q)
 		if err != nil {
-			return err
+			out.skip("quota %s: %v: write it by hand", q.Name, err)
+
+			continue
 		}
 
-		out.Files["global/quotas/"+fileName(name)+".quota.hcl"] = data
+		out.Files["global/quotas/"+fileName(q.Name)+".quota.hcl"] = data
 	}
 
 	return nil

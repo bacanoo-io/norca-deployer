@@ -175,9 +175,12 @@ type externalRegistration struct {
 	Tags                                        []string
 	Meta                                        map[string]string
 	External                                    *struct {
-		Kind, LocalID           string
-		CheckedBy               map[string]any
-		Checks                  []map[string]any
+		Kind, LocalID string
+		CheckedBy     *struct {
+			NodePool    string
+			Datacenters []string
+		}
+		Checks                  []apiCheck
 		DeregisterCriticalAfter int64
 	}
 }
@@ -213,33 +216,7 @@ func (im *Importer) externalServices(ctx context.Context, out *Imported, owned m
 			continue
 		}
 
-		service := map[string]any{
-			"Name": name, "Kind": ext.Kind, "Address": reg.Address, "Datacenter": reg.Datacenter,
-			"Tags": reg.Tags, "Meta": reg.Meta, "CheckedBy": ext.CheckedBy,
-		}
-		if reg.Port != 0 {
-			service["Port"] = reg.Port
-		}
-		if ext.LocalID != "" && ext.LocalID != name {
-			service["ID"] = ext.LocalID
-		}
-		if len(ext.Checks) > 0 {
-			checks := make([]any, len(ext.Checks))
-			for i, c := range ext.Checks {
-				checks[i] = c
-			}
-			service["Checks"] = checks
-		}
-		if ext.DeregisterCriticalAfter != 0 {
-			service["DeregisterCriticalAfter"] = ext.DeregisterCriticalAfter
-		}
-		for k, v := range service {
-			if empty(v) || isNilMap(v) {
-				delete(service, k)
-			}
-		}
-
-		data, err := renderObject("external", name, map[string]any{"Service": service})
+		data, err := renderExternal(&reg)
 		if err != nil {
 			return err
 		}
@@ -248,19 +225,6 @@ func (im *Importer) externalServices(ctx context.Context, out *Imported, owned m
 	}
 
 	return nil
-}
-
-// isNilMap reports a typed nil or empty map or slice that empty does not
-// know (it knows the decoded JSON types).
-func isNilMap(v any) bool {
-	switch t := v.(type) {
-	case map[string]string:
-		return len(t) == 0
-	case []string:
-		return len(t) == 0
-	}
-
-	return false
 }
 
 // renderObjectKind writes an object kind in the form Norca reads it in a
