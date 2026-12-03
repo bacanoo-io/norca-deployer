@@ -17,7 +17,7 @@ var kindOfResource = map[string]string{
 	"admin-network-policy": KindAdminNetworkPolicy, "network-policy": KindNetworkPolicy, "service-intention": KindServiceIntention, "variable": KindVariable,
 	"volume": KindVolume, "scheduler-config": KindSchedulerConfig, "autopilot-config": KindAutopilotConfig,
 	"object-kind": KindObjectKind, "admission-policy": KindAdmissionPolicy, "external-service": KindExternalService,
-	"object": KindCustomObject, "job": KindJob,
+	"object": KindCustomObject, "job": KindJob, "kv-entry": KindKVEntry,
 }
 
 // allKinds are the kind identifiers a tree knows today.
@@ -25,19 +25,19 @@ var allKinds = []string{
 	KindSchedulerConfig, KindAutopilotConfig,
 	KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNodePool, KindNamespace,
 	KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention,
-	KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindVolume, KindExternalService, KindJob, KindCustomObject,
+	KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindKVEntry, KindVolume, KindExternalService, KindJob, KindCustomObject,
 }
 
 // kindGroups are the groups of design §8.1, as far as their kinds exist.
 var kindGroups = map[string][]string{
 	"acl":     {KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule},
 	"network": {KindAdminNetworkPolicy, KindNetworkPolicy},
-	"data":    {KindVariable, KindSecret, KindVolume},
+	"data":    {KindVariable, KindSecret, KindKVEntry, KindVolume},
 	"foundation": {
 		KindSchedulerConfig, KindAutopilotConfig,
 		KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule, KindQuota, KindNodePool, KindNamespace,
 		KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention,
-		KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindVolume, KindExternalService,
+		KindAdmissionPolicy, KindObjectKind, KindVariable, KindSecret, KindKVEntry, KindVolume, KindExternalService,
 	},
 	"all": allKinds,
 }

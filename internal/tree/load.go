@@ -102,10 +102,9 @@ var kindDirs = map[string]string{
 }
 
 // notSupported are the directories of kinds Rigger has no resource kind for
-// yet (design §4.1, Kinds): a file in them is refused, never ignored.
-var notSupported = []string{
-	"kv",
-}
+// yet (design §4.1, Kinds): a file in them is refused, never ignored. None
+// since Consul KV entries have a kind.
+var notSupported []string
 
 // namespaceNotSupported are such directories inside namespaces/<ns>/;
 // none since CSI volumes have a kind.
@@ -155,8 +154,14 @@ type Tree struct {
 	// files of each directory of modules/ by their paths below it.
 	Stacks  []*WrittenStack
 	Modules map[string]map[string][]byte
+	// KV is the key space and the keys of kv/ (design §7.12); nil when the
+	// tree has none.
+	KV *KV
 	// Warnings are what the reader found odd but read anyway.
 	Warnings []string
+
+	// kvFiles are the files of kv/ by their keys, until loadKV checks them.
+	kvFiles map[string][]byte
 }
 
 // Load reads a tree: its manifest, the raw list of its paths, which is
@@ -187,6 +192,12 @@ func Load(fsys fs.FS) (*Tree, error) {
 	for _, name := range slices.Sorted(maps.Keys(namespaces)) {
 		t.Namespaces = append(t.Namespaces, namespaces[name])
 	}
+
+	if err := t.loadKV(fsys); err != nil {
+		errs = append(errs, err)
+	}
+
+	t.kvFiles = nil
 
 	return t, errors.Join(errs...)
 }
@@ -219,6 +230,8 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		return nil
 	case "namespaces":
 		return t.addNamespaced(fsys, p, parts, namespaces)
+	case kvDir:
+		return t.addKV(fsys, p)
 	case "stacks", "modules":
 		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
@@ -228,7 +241,7 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		return t.addWritten(p, parts, data)
 	}
 
-	return fmt.Errorf("%s: %s/ is not a directory of a workbook (global/, namespaces/, stacks/, modules/)", p, parts[0])
+	return fmt.Errorf("%s: %s/ is not a directory of a workbook (global/, namespaces/, stacks/, modules/, kv/)", p, parts[0])
 }
 
 // addNamespaced sorts a file of namespaces/<ns>/ into its namespace.

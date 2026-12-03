@@ -78,10 +78,9 @@ func TestLoad_Refused(t *testing.T) {
 		path string
 		want string
 	}{
-		{name: "a kind without a Rigger kind yet", path: "kv/app/config.txt", want: "kv/ is not supported yet"},
 		{name: "a role in a namespace", path: "namespaces/apps/acl/dev.role.hcl", want: "a acl-role does not belong in namespaces/"},
 		{name: "a node pool in a namespace", path: "namespaces/apps/pools/gpu.pool.hcl", want: "a node-pool does not belong in namespaces/"},
-		{name: "Consul KV", path: "kv/app/config", want: "kv/ is not supported yet"},
+		{name: "a Consul KV key without kv/_kv.hcl", path: "kv/app/config", want: "the keys of kv/ need kv/_kv.hcl"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
 		{name: "a volume in global/", path: "global/volumes/a.volume.hcl", want: "a volume does not belong in global/"},

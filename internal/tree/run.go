@@ -33,6 +33,9 @@ const (
 	// resourceVolume is a CSI volume: its delete deregisters it (the data
 	// stays in the storage), still guarded like a Variable.
 	resourceVolume = "volume"
+	// resourceKVEntry is a key of the built-in Consul KV, guarded like a
+	// Variable (design §7.12).
+	resourceKVEntry = "kv-entry"
 )
 
 // protected are the objects a plan of a tree never deletes, whatever the
@@ -54,7 +57,8 @@ type Guards struct {
 	Prune bool
 	// PruneJobs allows the delete of a job, which purges it.
 	PruneJobs bool
-	// PruneData allows the delete of a Variable and of a CSI volume.
+	// PruneData allows the delete of a Variable, a CSI volume and a Consul KV
+	// entry.
 	PruneData bool
 	// Kinds are the kinds a stack may change (limits.kinds and --kind);
 	// nil allows all.
@@ -92,7 +96,7 @@ func (g Guards) Check(p *gitops.StackPlan) error {
 				reasons = append(reasons, "the delete of the "+what+" needs --prune")
 			case c.Kind == resourceJob && !g.PruneJobs:
 				reasons = append(reasons, "the delete of the "+what+" purges the job: it needs --prune-jobs")
-			case (c.Kind == resourceVariable || c.Kind == resourceVolume) && !g.PruneData:
+			case (c.Kind == resourceVariable || c.Kind == resourceVolume || c.Kind == resourceKVEntry) && !g.PruneData:
 				reasons = append(reasons, "the delete of the "+what+" needs --prune-data")
 			}
 		}
