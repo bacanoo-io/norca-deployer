@@ -5,7 +5,7 @@
 node_pool "apps" {
   description = "Clients of the namespace apps"
 
-  meta = {
+  meta {
     team = "apps"
   }
 }
