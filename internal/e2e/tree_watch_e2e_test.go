@@ -201,6 +201,9 @@ const watcherJob = `job "watcher" {
 type norca struct {
 	t    *testing.T
 	addr string
+	// token is sent with every request when it is set (an agent with
+	// ACLs).
+	token string
 }
 
 func (n *norca) do(method, path string, body any) (int, []byte) {
@@ -216,6 +219,9 @@ func (n *norca) do(method, path string, body any) (int, []byte) {
 	req, err := http.NewRequestWithContext(ctx, method, n.addr+path, rd)
 	if err != nil {
 		n.t.Fatal(err)
+	}
+	if n.token != "" {
+		req.Header.Set("X-Nomad-Token", n.token)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -24,8 +24,9 @@ import (
 
 // importKinds are the kinds tree import writes by default; Variables only
 // when asked for (their values would go into the tree in plain text).
-var importKinds = []string{KindNamespace, KindACLPolicy, KindQuota, KindAdmissionPolicy, KindObjectKind,
-	KindExternalService, KindCustomObject, KindJob}
+var importKinds = []string{KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod,
+	KindACLBindingRule, KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention, KindAdmissionPolicy,
+	KindObjectKind, KindExternalService, KindCustomObject, KindJob}
 
 // Importer reads the live objects of a region and writes them as the plain
 // files of a tree (design §3, §12 T3-3), so that an existing platform can
@@ -77,7 +78,14 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 	}{
 		{KindNamespace, im.namespaces},
 		{KindQuota, im.quotas},
+		{KindNodePool, im.nodePools},
 		{KindACLPolicy, im.policies},
+		{KindACLRole, im.roles},
+		{KindACLAuthMethod, im.authMethods},
+		{KindACLBindingRule, im.bindingRules},
+		{KindAdminNetworkPolicy, im.adminNetworkPolicies},
+		{KindNetworkPolicy, im.networkPolicies},
+		{KindServiceIntention, im.intentions},
 		{KindAdmissionPolicy, im.admissionPolicies},
 		{KindObjectKind, im.objectKinds},
 		{KindVariable, im.variables},

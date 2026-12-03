@@ -24,6 +24,15 @@ GitHub release.
   and sent as a sensitive value, never written into the files of a stack; in plain text it is taken with a
   warning, and `!generate:` is refused. The example workbook has one of each.
 
+- `workbook import` imports node pools, ACL roles, auth methods and binding rules, admin network policies,
+  network policies and service intentions by default, in the formats the workbook takes them in (a node pool as
+  `norca node pool apply` reads it, the network policies as `norca network-policy apply` does), each left out when
+  a release owns it; the built-in node pools `all` and `default` are never written. The client secret of an auth
+  method is never written into a file: its file reads it with `!env:NORCA_AUTH_<METHOD>_CLIENT_SECRET`, and the
+  import warns with the name of the variable, which `values.env` of the startup configuration must allow. A binding
+  rule and an intention, which have no name in Norca, get files named after their auth method and bind name, and
+  after their source and destination.
+
 ### Changed
 
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window

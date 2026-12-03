@@ -455,9 +455,26 @@ norca-deployer workbook plan -d cluster-config
 norca-deployer workbook apply -d cluster-config
 ```
 
-- Namespaces, quotas, ACL policies, admission policies, object kinds, external services and objects are written
+- Namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, admin network policies,
+  network policies, service intentions, admission policies, object kinds, external services and objects are written
   from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
   submitted as JSON, or through the API without its source, is listed and left for you to write).
+- A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
+  apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
+  network-policy apply`; a quota with cores, disk, networks or devices in a region limit, and a node pool or a
+  network policy whose meta or selector has a key that is no name of an attribute, is left out with the reason.
+- The directories are those of the layout above: `global/node-pools/`, `global/acl/roles/`,
+  `global/acl/auth-methods/`, `global/acl/binding-rules/`, `global/network-policies/` (admin network policies),
+  `namespaces/<ns>/network-policies/` and `namespaces/<ns>/intentions/`. A name that a resource file can't have
+  (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute. A binding rule and
+  an intention have no name in Norca: a binding rule's file is named after its auth method and bind name, an
+  intention's after its source and destination (`web-to-db`, `any` for `*`), with `-2`, `-3` when two would have
+  one name. The built-in node pools `all` and `default` are never written.
+- **The client secret of an auth method is never written into a file**, although a management token can read it.
+  Its file reads it from the environment: `oidc_client_secret = "!env:NORCA_AUTH_<METHOD>_CLIENT_SECRET"` (the name
+  of the method in upper case, other characters `_`), and the import warns with the name of the variable. Set it
+  where the deployer runs and allow it in `values.env` of the startup configuration (`env = ["NORCA_AUTH_*"]`), or
+  the apply refuses the value.
 - An object kind is written as `global/object-kinds/<kind>-<group>.kind.hcl` with `name = "<Kind>"`; one with
   webhooks is left for you to write (its URLs and certificates). The kinds of Norca and its operators
   (`norca.io`, `*.norca.io`) and their objects are never written. An object is written as
