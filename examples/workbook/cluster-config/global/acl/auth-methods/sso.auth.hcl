@@ -2,7 +2,7 @@
 # workbook: the deployer reads it from the environment variable
 # APP_OIDC_CLIENT_SECRET (values.env of norca-workbook.hcl allows APP_*)
 # and sends it as a sensitive value. The servers apply it and never store
-# it in a release; a plan shows <hidden>.
+# it in a release: it is in no plan, revision or answer.
 auth_method "sso" {
   type           = "OIDC"
   token_locality = "global"
