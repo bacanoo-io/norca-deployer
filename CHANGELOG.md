@@ -7,6 +7,9 @@ GitHub release.
 
 ### Added
 
+- The workbook takes node pools (`.pool.hcl`, in the format of `norca node pool apply`) in `global/node-pools/`,
+  which it refused before; they need Norca servers whose Rigger has the kind `node-pool`. They belong to the kind
+  group `foundation`. The example workbook has one.
 - The workbook takes ACL roles (`.role.hcl`), auth methods (`.auth.hcl`) and binding rules (`.binding.hcl`) in
   `global/acl/roles/`, `global/acl/auth-methods/` and `global/acl/binding-rules/`, which it refused before; they
   need Norca servers whose Rigger has these kinds. They belong to the kind groups `acl` and `foundation`. The OIDC

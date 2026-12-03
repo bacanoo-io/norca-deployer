@@ -3,7 +3,7 @@
 A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/workbook.md)):
 
 - `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, an ACL role, an OIDC auth method and
-  a binding rule, a quota, an admission policy and an object kind, applied as the stack `workbook-global`,
+  a binding rule, a quota, a node pool, an admission policy and an object kind, applied as the stack `workbook-global`,
 - `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind and an external service,
   applied as the stack `workbook-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module

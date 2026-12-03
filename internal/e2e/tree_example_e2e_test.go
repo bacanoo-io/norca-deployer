@@ -80,7 +80,7 @@ func TestExamplePlan(t *testing.T) {
 	}
 
 	for _, k := range []string{
-		"namespace", "quota", "acl-policy", "acl-role", "acl-auth-method", "acl-binding-rule", "admission-policy",
+		"namespace", "quota", "node-pool", "acl-policy", "acl-role", "acl-auth-method", "acl-binding-rule", "admission-policy",
 		"object-kind", "object", "external-service", "variable", "job",
 	} {
 		if !kinds[k] {

@@ -78,8 +78,9 @@ func TestLoad_Refused(t *testing.T) {
 		path string
 		want string
 	}{
-		{name: "a kind without a Rigger kind yet", path: "global/node-pools/gpu.hcl", want: "global/node-pools/ is not supported yet"},
+		{name: "a kind without a Rigger kind yet", path: "global/network-policies/deny.hcl", want: "global/network-policies/ is not supported yet"},
 		{name: "a role in a namespace", path: "namespaces/apps/acl/dev.role.hcl", want: "a acl-role does not belong in namespaces/"},
+		{name: "a node pool in a namespace", path: "namespaces/apps/pools/gpu.pool.hcl", want: "a node-pool does not belong in namespaces/"},
 		{name: "Consul KV", path: "kv/app/config", want: "kv/ is not supported yet"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
@@ -180,15 +181,16 @@ func TestLoad_SymbolicLink(t *testing.T) {
 	}
 }
 
-// The ACL roles, auth methods and binding rules are kinds of global/, by
-// their extensions, in the directories of design §4.
-func TestLoad_ACLKinds(t *testing.T) {
+// The ACL roles, auth methods and binding rules and the node pools are
+// kinds of global/, by their extensions, in the directories of design §4.
+func TestLoad_GlobalKinds(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
 	fsys["global/acl/roles/developer.role.hcl"] = &fstest.MapFile{Data: []byte(`role "developer" {}`)}
 	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: []byte(`auth_method "okta" {}`)}
 	fsys["global/acl/binding-rules/developers.binding.hcl"] = &fstest.MapFile{Data: []byte(`binding_rule "developers" {}`)}
+	fsys["global/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte(`node_pool "gpu" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -208,6 +210,7 @@ func TestLoad_ACLKinds(t *testing.T) {
 		"global/acl/roles/developer.role.hcl":             KindACLRole + " developer",
 		"global/acl/auth-methods/okta.auth.hcl":           KindACLAuthMethod + " okta",
 		"global/acl/binding-rules/developers.binding.hcl": KindACLBindingRule + " developers",
+		"global/node-pools/gpu.pool.hcl":                  KindNodePool + " gpu",
 	} {
 		if got[p] != want {
 			t.Errorf("%s = %q, want %q", p, got[p], want)

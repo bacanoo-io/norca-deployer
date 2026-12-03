@@ -20,6 +20,7 @@ const (
 	KindJob             = "job"
 	KindNamespace       = "namespace"
 	KindQuota           = "quota"
+	KindNodePool        = "node-pool"
 	KindACLPolicy       = "acl-policy"
 	KindACLRole         = "acl-role"
 	KindACLAuthMethod   = "acl-auth-method"
@@ -40,6 +41,7 @@ var extensions = []struct{ ext, kind string }{
 	{".norca.hcl", KindJob},
 	{".namespace.hcl", KindNamespace},
 	{".quota.hcl", KindQuota},
+	{".pool.hcl", KindNodePool},
 	{".acl.hcl", KindACLPolicy},
 	{".role.hcl", KindACLRole},
 	{".auth.hcl", KindACLAuthMethod},
@@ -55,7 +57,7 @@ var extensions = []struct{ ext, kind string }{
 // namespaces/<ns>/ (design §4).
 var (
 	globalKinds = []string{
-		KindNamespace, KindQuota, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
+		KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
 		KindAdmissionPolicy, KindObjectKind,
 	}
 	namespaceKinds = []string{KindJob, KindVariable, KindExternalService, KindCustomObject}
@@ -64,7 +66,7 @@ var (
 // kindDirs is the directory of each kind, for the warning about a file in
 // the directory of another kind.
 var kindDirs = map[string]string{
-	KindJob: "jobs", KindNamespace: "namespaces", KindQuota: "quotas", KindACLPolicy: "acl",
+	KindJob: "jobs", KindNamespace: "namespaces", KindQuota: "quotas", KindNodePool: "node-pools", KindACLPolicy: "acl",
 	KindACLRole: "acl", KindACLAuthMethod: "acl", KindACLBindingRule: "acl",
 	KindVariable: "variables", KindObjectKind: "object-kinds", KindAdmissionPolicy: "admission-policies",
 	KindExternalService: "services", KindCustomObject: "objects",
@@ -73,7 +75,7 @@ var kindDirs = map[string]string{
 // notSupported are the directories of kinds Rigger has no resource kind for
 // yet (design §4.1, Kinds): a file in them is refused, never ignored.
 var notSupported = []string{
-	"global/node-pools", "global/network-policies", "kv",
+	"global/network-policies", "kv",
 }
 
 // namespaceNotSupported are such directories inside namespaces/<ns>/.
