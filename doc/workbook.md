@@ -31,7 +31,9 @@ cluster-config/
 │   ├── acl/auth-methods/sso.auth.hcl
 │   ├── acl/binding-rules/developers.binding.hcl
 │   ├── admission-policies/no-latest.admission.hcl
-│   └── object-kinds/database.kind.hcl
+│   ├── object-kinds/database.kind.hcl
+│   ├── operator/default.scheduler.hcl
+│   └── operator/default.autopilot.hcl
 ├── namespaces/                   # one directory per namespace: the stack workbook-ns-<ns>
 │   └── apps/
 │       ├── jobs/api.norca.hcl
@@ -40,6 +42,7 @@ cluster-config/
 │       ├── objects/orders-db.object.hcl
 │       ├── network-policies/api-ingress.network.hcl
 │       ├── intentions/web-to-api.intention.hcl
+│       ├── volumes/data.volume.hcl
 │       └── secrets/api/db.hcl    # a secret of the stack: items, never in plain text
 ├── stacks/                       # Rigger stacks written by hand
 │   └── data/
@@ -53,11 +56,12 @@ cluster-config/
 - **The extension decides the kind**, the directory only sorts: `.norca.hcl` job, `.namespace.hcl` namespace,
   `.quota.hcl` quota, `.pool.hcl` node pool, `.acl.hcl` ACL policy, `.role.hcl` ACL role, `.auth.hcl` ACL auth
   method, `.binding.hcl` ACL binding rule, `.admin-network.hcl` admin network policy, `.network.hcl` network
-  policy, `.intention.hcl` service intention, `.var.hcl` Variable, `.kind.hcl` object kind, `.admission.hcl`
-  admission policy, `.external.hcl` external service, `.object.hcl` object. `global/` takes namespaces, quotas,
-  node pools, the ACL kinds, admin network policies, admission policies and object kinds; `namespaces/<ns>/`
-  takes jobs, Variables, external services, objects, network policies and intentions. A file of another kind is
-  refused.
+  policy, `.intention.hcl` service intention, `.var.hcl` Variable, `.volume.hcl` CSI volume, `.kind.hcl` object
+  kind, `.admission.hcl` admission policy, `.external.hcl` external service, `.object.hcl` object,
+  `.scheduler.hcl` scheduler configuration, `.autopilot.hcl` autopilot configuration. `global/` takes namespaces,
+  quotas, node pools, the ACL kinds, admin network policies, admission policies, object kinds and the scheduler
+  and autopilot configuration; `namespaces/<ns>/` takes jobs, Variables, CSI volumes, external services, objects,
+  network policies and intentions. A file of another kind is refused.
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
@@ -71,9 +75,22 @@ cluster-config/
   region. An intention has no name in Norca: the release knows it by its namespace, source namespace, source and
   destination, so a change of one of them creates a new intention and then deletes the old one; its action and
   description change in place.
-- Not supported yet, and refused rather than ignored: CSI volumes (`namespaces/<ns>/volumes/`), Consul KV
-  (`kv/`), the `layers` of the manifest and the file `_ignore.hcl`. Each comes when Rigger has a resource kind for
-  it.
+- A CSI volume is in the format of `norca volume register` and is **registered, never created**: the storage
+  exists already (`external_id`), and its plugin must be running when the stack is applied, so the plugin job
+  belongs to another stack applied before (`stack_order`) or to the cluster's own setup; a plan of a volume whose
+  plugin is not registered fails. Removing the file deregisters the volume and leaves the data in the storage; it
+  needs `--prune-data`, as a Variable does, and the servers refuse it while allocations use the volume (never
+  forced). The values of its `secrets` block may be value forms (`!env:`, `@file`, `!enc:`), resolved by the
+  deployer and sent as sensitive values like the client secret of an auth method; the servers keep them out of
+  the revisions of the release.
+- The scheduler and the autopilot configuration (`operator/<name>.scheduler.hcl` with a `scheduler_config`
+  block, `operator/<name>.autopilot.hcl` with an `autopilot_config` block, the fields of `norca operator
+  scheduler` and `norca operator autopilot`) exist once per region. The workbook owns the fields its file sets;
+  the others keep their values and are not compared. One workbook at most may hold each; removing the file leaves
+  the values as they are. The autopilot configuration holds the standby settings (`target_voters`,
+  `standby_failover_after`), so a change of it changes how the servers fail over.
+- Not supported yet, and refused rather than ignored: Consul KV (`kv/`), the `layers` of the manifest and the
+  file `_ignore.hcl`. Each comes when Rigger has a resource kind for it.
 
 ## The manifest
 
@@ -274,7 +291,7 @@ the last probe reached the region; a changed placement makes the record stale. A
   directory removed altogether leaves its release behind: the plan shows it as `remove`, and an apply with
   `--prune` uninstalls it.
 - **A namespace removed** (its file in `global/namespaces/` and its directory below `namespaces/`) goes in one
-  apply with `--prune` (`--prune-jobs` and `--prune-data` for its jobs and Variables): the stack of the
+  apply with `--prune` (`--prune-jobs` and `--prune-data` for its jobs, Variables and CSI volumes): the stack of the
   directory is uninstalled first, before `workbook-global`, which then deletes the namespace. The ended
   operations of the stack go with the namespace (Norca deletes them with it); a running one keeps it.
 - **A written stack directory removed** leaves its releases installed: the servers do not know that the
@@ -333,7 +350,7 @@ of the description is made in place.
 Every stack is planned before any is applied. Nothing is applied when the run is **blocked**:
 
 - the delete of a resource needs `--prune`; the delete of a job (which purges it) also `--prune-jobs`, and of
-  a Variable also `--prune-data`. This holds for the resources of a release that is removed as a whole,
+  a Variable or a CSI volume also `--prune-data`. This holds for the resources of a release that is removed as a whole,
 - the namespace `default` and the ACL policy `anonymous` are never deleted,
 - a stack whose plan changes a kind outside `limits.kinds` or `--kind` (kind identifiers, or the groups
   `acl`, `network`, `data`, `foundation`, `all`; an unknown word is an error),

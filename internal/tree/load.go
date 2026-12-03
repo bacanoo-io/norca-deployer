@@ -31,10 +31,17 @@ const (
 	KindNetworkPolicy      = "network-policy"
 	KindServiceIntention   = "service-intention"
 	KindVariable           = "variable"
-	KindObjectKind         = "object-kind"
-	KindAdmissionPolicy    = "admission-policy"
-	KindExternalService    = "external-service"
-	KindCustomObject       = "custom-object"
+	// KindVolume is a CSI volume of a namespace, registered (never
+	// created) by its release.
+	KindVolume = "volume"
+	// The scheduler and the autopilot configuration of the region: one
+	// each, owned by at most one release.
+	KindSchedulerConfig = "scheduler-config"
+	KindAutopilotConfig = "autopilot-config"
+	KindObjectKind      = "object-kind"
+	KindAdmissionPolicy = "admission-policy"
+	KindExternalService = "external-service"
+	KindCustomObject    = "custom-object"
 	// KindSecret is a secret manifest of namespaces/<ns>/secrets/, which
 	// becomes a secret block of the stack of its namespace.
 	KindSecret = "secret"
@@ -55,6 +62,9 @@ var extensions = []struct{ ext, kind string }{
 	{".network.hcl", KindNetworkPolicy},
 	{".intention.hcl", KindServiceIntention},
 	{".var.hcl", KindVariable},
+	{".volume.hcl", KindVolume},
+	{".scheduler.hcl", KindSchedulerConfig},
+	{".autopilot.hcl", KindAutopilotConfig},
 	{".kind.hcl", KindObjectKind},
 	{".admission.hcl", KindAdmissionPolicy},
 	{".external.hcl", KindExternalService},
@@ -76,9 +86,9 @@ func extensionList() string {
 var (
 	globalKinds = []string{
 		KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
-		KindAdminNetworkPolicy, KindAdmissionPolicy, KindObjectKind,
+		KindAdminNetworkPolicy, KindAdmissionPolicy, KindObjectKind, KindSchedulerConfig, KindAutopilotConfig,
 	}
-	namespaceKinds = []string{KindJob, KindVariable, KindExternalService, KindCustomObject, KindNetworkPolicy, KindServiceIntention}
+	namespaceKinds = []string{KindJob, KindVariable, KindVolume, KindExternalService, KindCustomObject, KindNetworkPolicy, KindServiceIntention}
 )
 
 // kindDirs is the directory of each kind, for the warning about a file in
@@ -87,7 +97,7 @@ var kindDirs = map[string]string{
 	KindJob: "jobs", KindNamespace: "namespaces", KindQuota: "quotas", KindNodePool: "node-pools", KindACLPolicy: "acl",
 	KindACLRole: "acl", KindACLAuthMethod: "acl", KindACLBindingRule: "acl",
 	KindAdminNetworkPolicy: "network-policies", KindNetworkPolicy: "network-policies", KindServiceIntention: "intentions",
-	KindVariable: "variables", KindObjectKind: "object-kinds", KindAdmissionPolicy: "admission-policies",
+	KindVariable: "variables", KindVolume: "volumes", KindSchedulerConfig: "operator", KindAutopilotConfig: "operator", KindObjectKind: "object-kinds", KindAdmissionPolicy: "admission-policies",
 	KindExternalService: "services", KindCustomObject: "objects",
 }
 
@@ -97,8 +107,9 @@ var notSupported = []string{
 	"kv",
 }
 
-// namespaceNotSupported are such directories inside namespaces/<ns>/.
-var namespaceNotSupported = []string{"volumes"}
+// namespaceNotSupported are such directories inside namespaces/<ns>/;
+// none since CSI volumes have a kind.
+var namespaceNotSupported []string
 
 // reservedFiles are file names of the design that this version does not
 // read yet; a tree that has one is refused rather than half understood.

@@ -41,6 +41,9 @@ func TestGuards_Check(t *testing.T) {
 		{name: "a job needs --prune-jobs", guards: Guards{Prune: true}, plan: planWith("upgrade", del("job", "batch")), want: "purges the job: it needs --prune-jobs"},
 		{name: "a job with both", guards: Guards{Prune: true, PruneJobs: true}, plan: planWith("upgrade", del("job", "batch"))},
 		{name: "a Variable needs --prune-data", guards: Guards{Prune: true, PruneJobs: true}, plan: planWith("upgrade", del("variable", "config/x")), want: "needs --prune-data"},
+		{name: "a CSI volume needs --prune-data", guards: Guards{Prune: true, PruneJobs: true}, plan: planWith("upgrade", del("volume", "data")), want: "the delete of the volume data of the release apps/workbook-apps needs --prune-data"},
+		{name: "a CSI volume with --prune-data", guards: Guards{Prune: true, PruneData: true}, plan: planWith("upgrade", del("volume", "data"))},
+		{name: "the scheduler configuration needs --prune only", guards: Guards{Prune: true}, plan: planWith("upgrade", del("scheduler-config", "scheduler"))},
 		{name: "the default namespace never", guards: Guards{Prune: true, PruneJobs: true, PruneData: true}, plan: planWith("upgrade", del("namespace", "default")), want: "never deleted by a workbook"},
 		{name: "a release removed without --prune stays", plan: planWith("remove", del("job", "x"))},
 	}

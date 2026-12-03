@@ -301,3 +301,99 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 		}
 	})
 }
+
+// volumeFile is a CSI volume of apps whose secrets block holds these lines.
+func volumeFile(secrets string) []byte {
+	return []byte("id          = \"data\"\nname        = \"data\"\ntype        = \"csi\"\nplugin_id   = \"ebs\"\nexternal_id = \"vol-1\"\n\nsecrets {\n" +
+		secrets + "}\n")
+}
+
+// The secrets of a CSI volume given as value forms are resolved by the
+// deployer and travel as sensitive values, as the client secret of an auth
+// method does; one in plain text stays, with a warning; one the servers
+// would generate is refused.
+func TestBuild_VolumeSecrets(t *testing.T) {
+	t.Parallel()
+
+	build := func(t *testing.T, data []byte) (*Tree, *Stack, error) {
+		t.Helper()
+
+		fsys := sampleTree()
+		fsys["namespaces/apps/volumes/data.volume.hcl"] = &fstest.MapFile{Data: data}
+
+		tr, err := Load(fsys)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stacks, err := Build(tr, "eu-1", nil, testResolver())
+
+		for _, s := range stacks {
+			if s.Name == "workbook-ns-apps" {
+				return tr, s, err
+			}
+		}
+
+		return tr, nil, err
+	}
+
+	t.Run("value forms", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := build(t, volumeFile("  token = \""+encryptedPassword+"\"\n  user  = \"!env:NORCA_TEST_UNSET_VOLUME_USER\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "secrets.user") {
+			t.Fatalf("an unset variable is not refused: %v", err)
+		}
+
+		tr, apps, err := build(t, volumeFile("  token = \""+encryptedPassword+"\"\n  region = \"eu\"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for name, data := range apps.Files {
+			if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), encryptedPassword) {
+				t.Fatalf("%s holds the secret:\n%s", name, data)
+			}
+
+			if strings.HasSuffix(name, ".hcl") {
+				mustParse(t, name, data)
+			}
+		}
+
+		vol := string(apps.Files["modules/workbook-apps/data.volume.hcl"])
+		if !strings.Contains(vol, "token  = var.workbook_secret_1") || !strings.Contains(vol, `region = "eu"`) || !strings.Contains(vol, `external_id = "vol-1"`) {
+			t.Fatalf("data.volume.hcl =\n%s", vol)
+		}
+
+		if apps.Values["workbook_secret_1"] != "s3cret" || len(apps.Sensitive) != 1 {
+			t.Fatalf("values %v, sensitive %v", apps.Values, apps.Sensitive)
+		}
+
+		if len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "secrets.region is in plain text") {
+			t.Fatalf("warnings %v", tr.Warnings)
+		}
+
+		if !strings.Contains(string(apps.Files["stack.hcl"]), "workbook_secret_1 = var.workbook_secret_1") {
+			t.Fatalf("stack.hcl =\n%s", apps.Files["stack.hcl"])
+		}
+	})
+
+	t.Run("generated", func(t *testing.T) {
+		t.Parallel()
+
+		if _, _, err := build(t, volumeFile("  token = \"!generate:data\"\n")); err == nil || !strings.Contains(err.Error(), "can't generate the secrets.token of a CSI volume") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("no secrets", func(t *testing.T) {
+		t.Parallel()
+
+		data := []byte("id        = \"data\"\ntype      = \"csi\"\nplugin_id = \"ebs\"\n")
+
+		_, apps, err := build(t, data)
+		if err != nil || string(apps.Files["modules/workbook-apps/data.volume.hcl"]) != string(data) {
+			t.Fatalf("err %v files %v", err, keys(apps.Files))
+		}
+	})
+}

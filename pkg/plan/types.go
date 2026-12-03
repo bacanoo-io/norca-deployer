@@ -1380,8 +1380,8 @@ type TreeStage struct {
 	Region string `yaml:"region,omitempty" json:"region,omitempty"`
 	// Mode is apply (default) or plan-only.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
-	// Prune allows deletes; PruneJobs and PruneData those of jobs and
-	// Variables too.
+	// Prune allows deletes; PruneJobs and PruneData those of jobs and of
+	// Variables and CSI volumes too.
 	Prune     bool `yaml:"prune,omitempty" json:"prune,omitempty"`
 	PruneJobs bool `yaml:"prune_jobs,omitempty" json:"prune_jobs,omitempty"`
 	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`

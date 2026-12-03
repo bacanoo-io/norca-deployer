@@ -219,13 +219,20 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 		byName[target] = f.Path
 
 		data := f.Data
-		if f.Kind == KindACLAuthMethod {
-			var err error
-			if data, err = s.authMethodSecret(f, r); err != nil {
-				errs = append(errs, err)
 
-				continue
-			}
+		var err error
+
+		switch f.Kind {
+		case KindACLAuthMethod:
+			data, err = s.authMethodSecret(f, r)
+		case KindVolume:
+			data, err = s.volumeSecrets(f, r)
+		}
+
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
 		}
 
 		s.Files[target] = data
@@ -234,8 +241,8 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 	s.Files[moduleDir+"/metadata.hcl"] = metadataHCL(release)
 
 	// The values the module takes from the stack: the client secrets of
-	// its auth methods, each a sensitive variable of the stack and of the
-	// module.
+	// its auth methods and the secrets of its CSI volumes, each a
+	// sensitive variable of the stack and of the module.
 	moduleValues := slices.Clone(s.moduleVars)
 	if len(moduleValues) > 0 {
 		s.Files[moduleDir+"/variables.hcl"] = sensitiveVariablesHCL(moduleValues, true)
@@ -304,10 +311,7 @@ func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %s", f.Path, diags.Error())
 	}
 
-	var (
-		cfg  *hclwrite.Body
-		attr *hclwrite.Attribute
-	)
+	var cfg *hclwrite.Body
 
 	for _, b := range file.Body().Blocks() {
 		if b.Type() != "auth_method" {
@@ -315,46 +319,105 @@ func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
 		}
 
 		if c := b.Body().FirstMatchingBlock("config", nil); c != nil {
-			cfg, attr = c.Body(), c.Body().GetAttribute(oidcClientSecret)
+			cfg = c.Body()
 		}
 	}
 
-	if attr == nil {
+	if cfg == nil {
 		return f.Data, nil
 	}
 
-	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), f.Path, hcl.InitialPos)
+	changed, err := s.sensitiveAttribute(f.Path, r, cfg, oidcClientSecret, oidcClientSecret, "the client secret of an auth method")
+	if err != nil || !changed {
+		return f.Data, err
+	}
+
+	return file.Bytes(), nil
+}
+
+// volumeSecrets is a CSI volume file whose secrets, each a value form,
+// are resolved here and handed to the module as sensitive values, as the
+// client secret of an auth method (the servers never store them in a
+// revision of the release). Its other attributes are sent as they are.
+func (s *Stack) volumeSecrets(f File, r *values.Resolver) ([]byte, error) {
+	file, diags := hclwrite.ParseConfig(f.Data, f.Path, hcl.InitialPos)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%s: %s: %s", f.Path, oidcClientSecret, diags.Error())
+		return nil, fmt.Errorf("%s: %s", f.Path, diags.Error())
+	}
+
+	var (
+		changed bool
+		errs    []error
+	)
+
+	for _, b := range file.Body().Blocks() {
+		if b.Type() != "secrets" {
+			continue
+		}
+
+		// The attributes in order, so that the variables are numbered
+		// the same on every run.
+		names := slices.Sorted(maps.Keys(b.Body().Attributes()))
+
+		for _, name := range names {
+			c, err := s.sensitiveAttribute(f.Path, r, b.Body(), name, "secrets."+name, "the secrets."+name+" of a CSI volume")
+			changed = changed || c
+
+			errs = append(errs, err)
+		}
+	}
+
+	if err := errors.Join(errs...); err != nil || !changed {
+		return f.Data, err
+	}
+
+	return file.Bytes(), nil
+}
+
+// sensitiveAttribute resolves the attribute name of body, called label in
+// messages, when it is a value form: its value becomes a sensitive
+// variable of the stack and of the module, and the attribute refers to it
+// (changed is then true). A text in plain text stays, with a warning; an
+// expression that is no literal text is left to the module; a generated
+// value is refused, as the servers can't generate what.
+func (s *Stack) sensitiveAttribute(path string, r *values.Resolver, body *hclwrite.Body, name, label, what string) (bool, error) {
+	attr := body.GetAttribute(name)
+	if attr == nil {
+		return false, nil
+	}
+
+	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return false, fmt.Errorf("%s: %s: %s", path, label, diags.Error())
 	}
 
 	v, diags := expr.Value(nil)
 	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
 		// Not a literal text: the evaluation of the module decides.
-		return f.Data, nil
+		return false, nil
 	}
 
 	raw := v.AsString()
 	if values.IsGenerated(raw) {
-		return nil, fmt.Errorf("%s: %s: the servers can't generate the client secret of an auth method", f.Path, oidcClientSecret)
+		return false, fmt.Errorf("%s: %s: the servers can't generate %s", path, label, what)
 	}
 
 	resolved, err := r.Resolve(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s: %w", f.Path, oidcClientSecret, err)
+		return false, fmt.Errorf("%s: %s: %w", path, label, err)
 	}
 
 	if resolved == raw {
-		s.warnings = append(s.warnings, fmt.Sprintf("%s: the %s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", f.Path, oidcClientSecret))
+		s.warnings = append(s.warnings, fmt.Sprintf("%s: the %s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", path, label))
 
-		return f.Data, nil
+		return false, nil
 	}
 
-	name := s.sensitiveVar(resolved)
-	s.moduleVars = append(s.moduleVars, name)
-	cfg.SetAttributeRaw(oidcClientSecret, hclwrite.TokensForTraversal(hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: name}}))
+	varName := s.sensitiveVar(resolved)
+	s.moduleVars = append(s.moduleVars, varName)
+	body.SetAttributeRaw(name, hclwrite.TokensForTraversal(hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: varName}}))
 
-	return file.Bytes(), nil
+	return true, nil
 }
 
 // oidcClientSecret is the attribute of the client secret in the config

@@ -7,6 +7,14 @@ GitHub release.
 
 ### Added
 
+- The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, in the format of `norca volume
+  register`), which it refused before, and the scheduler and autopilot configuration of the region
+  (`.scheduler.hcl` and `.autopilot.hcl` in `global/operator/`); they need Norca servers whose Rigger has the
+  kinds `volume`, `scheduler-config` and `autopilot-config`. A volume is registered, never created, and its
+  delete (a deregistration; the data stays) needs `--prune-data` as a Variable does; the values of its `secrets`
+  block may be value forms, resolved by the deployer and sent as sensitive values. The workbook owns only the
+  fields its scheduler or autopilot file sets; removing the file leaves the values. Volumes belong to the kind
+  group `data`, all three to `foundation`.
 - The workbook takes network policies (`.network.hcl` in `namespaces/<ns>/network-policies/`), admin network
   policies (`.admin-network.hcl` in `global/network-policies/`), both in the format of `norca network-policy apply`,
   and service intentions (`.intention.hcl` in `namespaces/<ns>/intentions/`), which it refused before; they need

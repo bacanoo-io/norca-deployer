@@ -182,7 +182,8 @@ cluster-config/
 │   ├── node-pools/                # gpu.pool.hcl
 │   ├── admission-policies/        # baseline.admission.hcl
 │   ├── network-policies/          # admin policies: no-metadata.admin-network.hcl
-│   └── object-kinds/              # loadbalancer.kind.hcl, postgres-cluster.kind.hcl
+│   ├── object-kinds/              # loadbalancer.kind.hcl, postgres-cluster.kind.hcl
+│   └── operator/                  # default.scheduler.hcl, default.autopilot.hcl (one each per region)
 │
 ├── namespaces/                    # plain objects, by namespace: native Norca files without variables
 │   ├── apps/
@@ -195,7 +196,7 @@ cluster-config/
 │   │   ├── objects/               # <name>.object.hcl custom objects
 │   │   ├── network-policies/      # api-ingress.network.hcl
 │   │   ├── intentions/            # web-to-api.intention.hcl
-│   │   └── volumes/               # (no Rigger kind yet)
+│   │   └── volumes/               # data.volume.hcl (CSI, registered only)
 │   └── monitoring/ …
 │
 ├── kv/                            # (no Rigger kind yet) Consul KV: file path = key, file content = value (§7.12)
@@ -285,7 +286,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 **Tokens.** The servers check release write in the namespace of the request and write each release with the caller's token in the release's own namespace (`norca/rigger_operation.go` `authorizeRiggerStack`, `norca/rigger_host.go`). A token therefore needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every namespace a stack writes to. A written stack that also uses registry modules needs `read` on `rigger.norca.io/Registry`. The scoped tokens of §5.3 map to stacks: the token of `tree-ns-<ns>` is the one scoped to `<ns>`.
 
-**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, admin network policy, network policy, service intention, Variable, object kind, admission policy, external service, object and job (rigger-design.md section 5; the three ACL kinds, node pools, network policies and intentions since 2026-12-03, step T5). The directories marked *(no Rigger kind yet)* in §4 are refused by `validate` with "not supported yet". They are CSI volumes and Consul KV. Scheduler and autopilot settings have no directory yet; it is chosen when Rigger registers them. Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
+**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, admin network policy, network policy, service intention, Variable, CSI volume, object kind, admission policy, external service, object and job and the scheduler and autopilot configuration (rigger-design.md section 5; the three ACL kinds, node pools, network policies, intentions, CSI volumes and the two operator configurations since 2026-12-03, step T5). The directories marked *(no Rigger kind yet)* in §4 are refused by `validate` with "not supported yet": Consul KV, postponed until its own design (which endpoint and token the servers use, per region). Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
 
 ---
 
@@ -966,9 +967,9 @@ limits {
 | `node-pool` | `global/node-pools/<name>.pool.hcl` | node pool, in the format of `norca node pool apply` (2026-12-03); the built-in pools `all` and `default` are refused, a pool in use is not deleted by the servers | supported |
 | `admin-network-policy`, `network-policy` | `global/network-policies/<name>.admin-network.hcl`, `namespaces/<ns>/network-policies/<name>.network.hcl` | admin network policy, network policy, in the format of `norca network-policy apply` (2026-12-03) | supported |
 | `service-intention` | `namespaces/<ns>/intentions/<name>.intention.hcl` | service intention (2026-12-03), known by its namespace, source namespace, source and destination | supported |
-| `volume` (CSI) | `namespaces/<ns>/volumes/` | to be registered | not yet |
+| `volume` (CSI) | `namespaces/<ns>/volumes/<name>.volume.hcl` | CSI volume, in the format of `norca volume register` (2026-12-03): registered only, never created; the delete deregisters it (never forced, the data stays) and needs `--prune-data`; its `secrets` are write-only (value forms resolved by the deployer, sensitive values of the release); the plugin must run before the stack is applied | supported |
 | `kv-entry` | `kv/` (§7.12) | to be registered | not yet |
-| `scheduler-config`, `autopilot-config` | chosen with the kind | to be registered; singletons, possibly in a small module of their own (gitops-rigger-design.md section 7, point 2) | not yet |
+| `scheduler-config`, `autopilot-config` | `global/operator/<name>.scheduler.hcl`, `global/operator/<name>.autopilot.hcl` | scheduler and autopilot configuration of the region (2026-12-03), blocks `scheduler_config` and `autopilot_config` with the fields of the operator API; singletons owned by at most one release of the region; only the fields a file sets are owned, written and compared; removing the file leaves the values | supported |
 
 The extensions of the kinds that are not registered yet are chosen when Rigger registers them; the deployer takes Rigger's. Until then `validate` refuses such files with "not supported yet" (§4.1, *Kinds*).
 
@@ -1032,7 +1033,7 @@ The small manifests the earlier draft proposed for roles and intentions (a role 
 
 Directory names stay plural, as folders usually are; the identifiers are singular. Every row names a Norca object except `kv-entry`, which names an entry in an external KV system; none names a concept of this tool (R0).
 
-**Groups** are shorthand for several identifiers and work **only in selectors** (`limits.kinds`, `--kind`, `watch.auto_apply`, `watch.heal`, and the `auto_apply` and `heal` of a binding), never in output: `acl` (the four `acl-*`), `network` (both network policies), `data` (`variable`, `secret`, `kv-entry`), `foundation` (every identifier except `job` and `custom-object`), `all`.
+**Groups** are shorthand for several identifiers and work **only in selectors** (`limits.kinds`, `--kind`, `watch.auto_apply`, `watch.heal`, and the `auto_apply` and `heal` of a binding), never in output: `acl` (the four `acl-*`), `network` (both network policies), `data` (`variable`, `secret`, `volume`, `kv-entry`), `foundation` (every identifier except `job` and `custom-object`), `all`.
 
 **Strict by default.** An unknown identifier is an **error** at start and in `validate`, with a suggestion ("`namespaces` is not a kind; did you mean `namespace`?"). A plural, a typo or an old spelling is never accepted silently: a silently ignored word in `auto_apply` or `heal` would switch a safety setting off.
 

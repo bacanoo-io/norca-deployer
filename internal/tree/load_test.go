@@ -84,7 +84,9 @@ func TestLoad_Refused(t *testing.T) {
 		{name: "Consul KV", path: "kv/app/config", want: "kv/ is not supported yet"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
-		{name: "a namespaced kind without a Rigger kind", path: "namespaces/apps/volumes/a.hcl", want: "volumes/ is not supported yet"},
+		{name: "a volume in global/", path: "global/volumes/a.volume.hcl", want: "a volume does not belong in global/"},
+		{name: "a scheduler configuration in a namespace", path: "namespaces/apps/operator/a.scheduler.hcl", want: "a scheduler-config does not belong in namespaces/"},
+		{name: "an autopilot configuration in a namespace", path: "namespaces/apps/operator/a.autopilot.hcl", want: "a autopilot-config does not belong in namespaces/"},
 		{name: "an admin network policy in a namespace", path: "namespaces/apps/network-policies/a.admin-network.hcl", want: "a admin-network-policy does not belong in namespaces/"},
 		{name: "a network policy in global/", path: "global/network-policies/a.network.hcl", want: "a network-policy does not belong in global/"},
 		{name: "an intention in global/", path: "global/intentions/a.intention.hcl", want: "a service-intention does not belong in global/"},
@@ -199,6 +201,9 @@ func TestLoad_GlobalKinds(t *testing.T) {
 	fsys["global/network-policies/baseline.admin-network.hcl"] = &fstest.MapFile{Data: []byte(`admin_network_policy "baseline" {}`)}
 	fsys["namespaces/apps/network-policies/db.network.hcl"] = &fstest.MapFile{Data: []byte(`network_policy "db" {}`)}
 	fsys["namespaces/apps/intentions/web-to-api.intention.hcl"] = &fstest.MapFile{Data: []byte(`intention "web-to-api" {}`)}
+	fsys["namespaces/apps/volumes/data.volume.hcl"] = &fstest.MapFile{Data: []byte(`id = "data"`)}
+	fsys["global/operator/default.scheduler.hcl"] = &fstest.MapFile{Data: []byte(`scheduler_config {}`)}
+	fsys["global/operator/default.autopilot.hcl"] = &fstest.MapFile{Data: []byte(`autopilot_config {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -228,6 +233,9 @@ func TestLoad_GlobalKinds(t *testing.T) {
 		"global/acl/binding-rules/developers.binding.hcl":     KindACLBindingRule + " developers",
 		"global/node-pools/gpu.pool.hcl":                      KindNodePool + " gpu",
 		"global/network-policies/baseline.admin-network.hcl":  KindAdminNetworkPolicy + " baseline",
+		"namespaces/apps/volumes/data.volume.hcl":             KindVolume + " data",
+		"global/operator/default.scheduler.hcl":               KindSchedulerConfig + " default",
+		"global/operator/default.autopilot.hcl":               KindAutopilotConfig + " default",
 	} {
 		if got[p] != want {
 			t.Errorf("%s = %q, want %q", p, got[p], want)

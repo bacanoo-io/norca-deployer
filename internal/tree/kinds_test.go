@@ -19,7 +19,7 @@ func TestKindSelector(t *testing.T) {
 	}
 
 	set, err := KindSelector([]string{"data", "job"})
-	if err != nil || !set[KindVariable] || !set[KindSecret] || !set[KindJob] || set[KindNamespace] {
+	if err != nil || !set[KindVariable] || !set[KindSecret] || !set[KindVolume] || !set[KindJob] || set[KindNamespace] {
 		t.Fatalf("data, job = %v, %v", set, err)
 	}
 
@@ -30,7 +30,8 @@ func TestKindSelector(t *testing.T) {
 
 	foundation, err := KindSelector([]string{"foundation"})
 	if err != nil || !foundation[KindACLRole] || !foundation[KindACLAuthMethod] || !foundation[KindACLBindingRule] ||
-		!foundation[KindNodePool] || foundation[KindJob] || acl[KindNodePool] {
+		!foundation[KindNodePool] || !foundation[KindVolume] || !foundation[KindSchedulerConfig] || !foundation[KindAutopilotConfig] ||
+		foundation[KindJob] || acl[KindNodePool] {
 		t.Fatalf("foundation = %v, %v", foundation, err)
 	}
 
@@ -41,7 +42,8 @@ func TestKindSelector(t *testing.T) {
 	}
 
 	for typ, kind := range map[string]string{"node-pool": KindNodePool, "admin-network-policy": KindAdminNetworkPolicy,
-		"network-policy": KindNetworkPolicy, "service-intention": KindServiceIntention, "acl-role": KindACLRole, "acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule} {
+		"network-policy": KindNetworkPolicy, "service-intention": KindServiceIntention, "acl-role": KindACLRole, "acl-auth-method": KindACLAuthMethod, "acl-binding-rule": KindACLBindingRule,
+		"volume": KindVolume, "scheduler-config": KindSchedulerConfig, "autopilot-config": KindAutopilotConfig} {
 		if got := resourceKind(typ); got != kind {
 			t.Errorf("resourceKind(%q) = %q, want %q", typ, got, kind)
 		}
