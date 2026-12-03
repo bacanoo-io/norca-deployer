@@ -83,7 +83,7 @@ Derived from the `norca` CLI (`norca/norca/command`), the example policies and t
 | 24 | **Backup schedule / S3 target** | agent config, `operator backup` | agent HCL | region | **node config → stays in `apply`** (§3) |
 | 25 | **Multiregion deployment** | `deployment run` | in the job (`multiregion`) | spans regions | staged rollout, `on_failure` |
 | 26 | **Keyring, snapshots, Raft ops, gossip keys, seal** | `operator …` | – | region | **operations, not objects – never managed** |
-| 27 | **Consul KV entry** | Consul-compatible `/v1/kv` of a client (`consul_compat`) or a real Consul (the `consul` module) | file per key | region (not replicated; per endpoint) | value = file content; written with CAS (`ModifyIndex`), §7.12 |
+| 27 | **Consul KV entry** | the built-in Consul KV of Norca (`consul_compat`, backend `bus` or `variables`, kept by the servers); an external NATS or a real Consul is not supported | file per key | region (not replicated; per key space) | value = file content; a release kind of the servers, written with check-and-set, §7.12 |
 
 **Edges of the inventory** *(review item G14)*. So a reader can tell what was left out on purpose from what was forgotten, these are explicitly **not managed** by `tree`:
 
@@ -199,7 +199,7 @@ cluster-config/
 │   │   └── volumes/               # data.volume.hcl (CSI, registered only)
 │   └── monitoring/ …
 │
-├── kv/                            # (no Rigger kind yet) Consul KV: file path = key, file content = value (§7.12)
+├── kv/                            # Consul KV (built-in): file path = key, file content = value (§7.12)
 │   ├── _kv.hcl
 │   └── app/config/db.json
 │
@@ -286,7 +286,7 @@ The deployer turns the tree into Rigger stacks in memory and sends each one as f
 
 **Tokens.** The servers check release write in the namespace of the request and write each release with the caller's token in the release's own namespace (`norca/rigger_operation.go` `authorizeRiggerStack`, `norca/rigger_host.go`). A token therefore needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every namespace a stack writes to. A written stack that also uses registry modules needs `read` on `rigger.norca.io/Registry`. The scoped tokens of §5.3 map to stacks: the token of `tree-ns-<ns>` is the one scoped to `<ns>`.
 
-**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, admin network policy, network policy, service intention, Variable, CSI volume, object kind, admission policy, external service, object and job and the scheduler and autopilot configuration (rigger-design.md section 5; the three ACL kinds, node pools, network policies, intentions, CSI volumes and the two operator configurations since 2026-12-03, step T5). The directories marked *(no Rigger kind yet)* in §4 are refused by `validate` with "not supported yet": Consul KV, postponed until its own design (which endpoint and token the servers use, per region). Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
+**Kinds.** A generated stack carries only the kinds Rigger releases hold today: quota, namespace, ACL policy, ACL role, ACL auth method, ACL binding rule, node pool, admin network policy, network policy, service intention, Variable, CSI volume, object kind, admission policy, external service, object and job and the scheduler and autopilot configuration (rigger-design.md section 5; the three ACL kinds, node pools, network policies, intentions, CSI volumes and the two operator configurations since 2026-12-03, step T5). Consul KV (`kv/`) becomes one when Rigger registers `kv-entry` (§7.12, redesigned 2026-12-03); until then `validate` refuses `kv/` with "not supported yet". Each becomes supported when Rigger registers its kind (rigger-design.md section 11; gitops-rigger-design.md step G8b), not by a path of its own in the deployer.
 
 ---
 
@@ -367,12 +367,6 @@ region "eu-1" {
                                              # release read and read on what it compares (13a, G25)
   }
 
-  consul_kv {                                # where `kv/` is written (7.12); omit if no KV is managed
-    type    = "norca-compat"                 # norca-compat | consul
-    address = "http://10.0.0.21:8500"        # a client whose consul_compat.bind is reachable, or a Consul agent/server
-    token   = "!enc:v1:aes-gcm:..."          # Norca ACL token (norca-compat) or Consul ACL token (consul)
-    backend = "variables"                    # for the offline limit checks: variables | bus | consul
-  }
 }
 
 # Optional: take the endpoints from an existing deployer plan instead of
@@ -450,7 +444,7 @@ Rules:
 | `job` | `read-job`, `list-jobs`; `plan` needs **`submit-job`** (see below); `validate` needs `read-job`; the HCL parse (`/v1/jobs/parse`) needs `parse-job` **or** `submit-job` | `submit-job` (register, stop, revert), `scale-job`; `host_volume` `mount-readonly`/`mount-readwrite` for jobs that mount host volumes, `csi-register-plugin` for plugin jobs | policy, per namespace | `Job.Register`, `Plan`, `Validate`, `Deregister`, `Revert` |
 | `variable` | `variables` path capability `read`, `list` | `variables` path capabilities `write`, `destroy` | policy, per namespace and path | `Variables.Apply` |
 | `secret` | namespace capabilities `read-secret`, `list-secrets` (path-scoped) | `write-secret`, `destroy-secret` (path-scoped) | policy, per namespace and path | `Secret.Read`, `Upsert`, `Destroy` |
-| `kv-entry` (Consul-compatible endpoint) | `variables` capabilities `read`, `list` on the KV path | `write`, `destroy` | policy | `ConsulKV.Get`, `Put`, `Delete` |
+| `kv-entry` (built-in Consul KV) | `variables` capability `read` on `<path>/<key>` (`list` for the import) | `write`, `destroy` on `<path>/<key>` | policy, per namespace and path | the release engine; `ConsulKV` endpoint (bus) or Variables (variables) |
 | `volume` (CSI only, see 13.2) | `csi-read-volume`, `csi-list-volume` | `csi-write-volume` (register, create, deregister, delete) | policy, per namespace | `CSIVolume.Register`, `Create`, `Deregister`, `Delete` |
 | `service-intention` | `read-job` | `write-intention` | policy, per namespace | `ServiceIntention` endpoint |
 | `external-service` | `read-job` | `register-external-service`; **and `operator` `write`** when the registration has no node and no TTL check (`node` `write` for a node-bound one) | policy, per namespace (+ operator) | `ServiceExternal` endpoint |
@@ -820,15 +814,15 @@ Running external programs and dispatching follow-up jobs after a run is **not pa
 
 ### 7.12 Consul KV Entries
 
-> **Not a kind yet (2026-11-28).** Consul KV has no Rigger resource kind, so `validate` refuses `kv/` for now (§4.1, *Kinds*). This section stays as the specification of the future kind: layout, prefixes and modes, CAS writes, backend limits. Where it names the run journal, before-images or foundation steps, the release engine takes their place once the kind is registered (gitops-rigger-design.md step G8b).
+> **Redesigned 2026-12-03 (user decisions).** Only the **built-in** Consul KV of Norca is managed: the KV that the Consul-compatible API of the clients (`consul_compat`) keeps on the servers, in the bucket of the system bus (backend `bus`) or in Variables (backend `variables`). An external NATS (backend `nats`) and a real Consul are **not supported**. Because the servers hold the keys, `kv-entry` is a **release kind of the servers** like every other kind: atomic releases, revisions, drift and heal come from the release engine, and no KV endpoint, token or network hop is configured in the deployer. The earlier draft (a `consul_kv` endpoint block, the KV flow of §11b, prefix synchronisation that deletes foreign keys) is withdrawn.
 
-Applications that read the Consul KV (`consul-template`'s `key`/`tree`, Traefik, Spring Cloud) get their configuration from keys. `tree` manages those keys from the tree, in the Consul-compatible KV of the clients (`consul_compat`, keys in Norca Variables or in the system bus bucket) **or** in a real Consul (the `consul` pack). Both speak the same HTTP API (`GET`/`PUT`/`DELETE /v1/kv/<key>`, `recurse`, `cas`, `flags`), so there is one implementation with two endpoint types.
+Applications that read the Consul KV (`consul-template`'s `key`/`tree`, Traefik, Spring Cloud) get their configuration from keys. The workbook manages those keys from `kv/`; a Rigger module can declare keys too (`.kv.hcl`).
 
 #### Tree: a file per key
 
 ```text
 kv/
-├── _kv.hcl                      # which prefixes the tree owns, and how
+├── _kv.hcl                      # the key space, and the prefixes the workbook manages
 ├── app/config/db.json           # key  app/config/db.json   value = the file content
 ├── app/config/limits            # key  app/config/limits
 └── feature/new-ui               # key  feature/new-ui
@@ -836,65 +830,61 @@ kv/
 
 ```hcl
 # kv/_kv.hcl
-trim_trailing_newline = true        # default: remove one final newline from files (editors add it)
+namespace             = "default"    # the key space: the namespace and the Variables path of the
+path                  = "consul/kv"  # kv block of the clients (defaults of consul_compat)
+backend               = "auto"       # auto (bus when the servers run a system bus, else variables) | bus | variables
+trim_trailing_newline = true         # default: remove one final newline from files (editors add it)
 
 prefix "app/" {
-  mode  = "sync"                    # sync: the tree wins | create-only: seed once, never overwrite
-  prune = true                      # delete keys under app/ that are not in the tree (needs --prune-data)
+  mode = "sync"                      # sync (default): the workbook's value wins, drift is reported or healed
 }
 
 prefix "feature/" {
-  mode = "create-only"              # applications may flip these at run time
+  mode = "create-only"               # create a missing key once; never overwrite it, never drift
 }
 
-entry "feature/dark-mode" {         # a small inline value instead of a file
+entry "feature/dark-mode" {          # a small inline value instead of a file
   value = "false"
-  flags = 0
+  flags = 0                          # variables backend only
 }
 ```
 
 Rules:
 
 - **The path under `kv/` is the key, the file content is the value** (binary safe; keys use `[A-Za-z0-9._/-]`, no leading slash, no `..`).
-- **Every key in the tree must lie under a declared `prefix`.** A key outside any prefix is a validation error: ownership is always stated, never an accident of a stray file.
-- **Ownership is by prefix.** Under a `sync` prefix with `prune = true` the tree is the whole truth: other keys there are removed on `--prune-data`. Keys **outside** the declared prefixes are never read, written or deleted. Do not share a managed prefix with an application that writes its own keys; use `create-only` or a separate prefix for those.
-- **Not a secret store.** Secrets belong in `secrets/` (built-in store). If a value must not be readable in Git, a file whose whole content is an `!enc:v1:...` token is decrypted with the master key when written (it then sits in the KV in clear, like any KV value). The plaintext-secret scan of §9 warns for keys that look like `*password*`, `*secret*`, `*token*`.
+- **Every key in the tree must lie under a declared `prefix`.** A key outside any prefix is a validation error: a stray file never becomes a key by accident.
+- **Ownership is per key**, as for a Variable: each key is a resource of the release that applies it. A key removed from the tree is deleted by the next apply, with `--prune-data` (the `data` group). **Keys the workbook never applied are never read, written or deleted**, also under a managed prefix: an application may write its own keys next to the managed ones.
+- **`create-only`** keys are created when missing and then left alone: an application may change them, and their value is never drift. Their removal from the tree deletes them like any other key (with `--prune-data`).
+- **One key space per workbook**: `namespace`, `path` and `backend` of `_kv.hcl`. They must match the `kv` block of the clients that read the keys (clients with the same `namespace` and `path` share one key space). `backend = "auto"` resolves as the clients' `auto` does; a cluster whose clients set `backend = "variables"` while the servers run a bus says so here.
+- **Not a secret store.** Secrets belong in `secrets/` (built-in store). A file whose whole content is an `!enc:v1:...` token is decrypted by the deployer and sent as a sensitive value (it then sits in the KV in clear, readable by whoever may read the key, like any KV value). The plaintext-secret scan of §9 warns for keys that look like `*password*`, `*secret*`, `*token*`.
 
-#### Reconcile
+#### The release kind
 
-1. **Read:** one `GET /v1/kv/<prefix>?recurse` per declared prefix (values and `ModifyIndex`/`Flags` of every key).
-2. **Diff:** by value and flags. `plan` shows key, action and a short diff; values longer than 1 KiB or from `!enc:` show size and digest only.
-3. **Write:** `PUT /v1/kv/<key>?cas=<ModifyIndex>` (`cas=0` to create). A rejected CAS means someone changed the key since the plan (the server answers **HTTP 200 with the body `false`**, so the writer reads the body, never only the status): the key is reported and the run stops for that key unless a re-plan is allowed (`--replan-on-conflict`).
-4. **Delete:** only under `prune = true` prefixes, with `--prune-data`, after all writes of the run succeeded.
+- The tree's keys are resources of the stack `workbook-global` (applied first, so a job of a namespace stack finds its keys). In the kind order of the release engine `kv-entry` comes right after `variable`, before the volumes, objects and jobs.
+- A Rigger module declares a key in a `<name>.kv.hcl` file (block `kv_entry "<key>"` with `namespace`, `path`, `backend`, `value` or `value_base64`, `flags`, `create_only`), so a module can seed the configuration its application reads.
+- **Identity:** namespace, path and key (the reference name is `<path>/<key>` in the namespace); the backend is resolved by the servers and is not part of it.
+- **Writes** go through the servers' own stores with check-and-set: on `bus` the bucket of the system bus (the `ConsulKV` endpoint, values sealed with the keyring), on `variables` the Variable `<path>/<encoded key>` (items `value`, `value_base64`, `flags`, as the clients write them). A key that changed since the plan stops the operation like any changed resource.
+- **Limits checked at plan:** value at most 512 KiB on `bus` and 64 KiB on `variables` (where the store would answer an HTTP 500 above it); `flags` refused on `bus`; the Variables path of a key at most 128 characters on `variables`. On `variables` a key whose Variable a release owns as a `variable` is refused, so two kinds never own the same object.
+- **Rights:** the Variables rules of the key's path, as for the clients' API: `write` (and `read` to compare) on `<path>/<key>` in the namespace; deleting needs `destroy`. A plan needs `read`.
+- **Revisions** hold the values, so a revision's content is shown only to a reader who may read every key in it (as for Variables).
+- **Drift:** a changed or missing key of a `sync` prefix is drift; it is reported, and healed only if `heal` names `kv-entry` (or `data`). The rollback writes the value of the deployed revision.
 
-`create-only` prefixes only create missing keys; an existing key is left as it is and is never reported as drift.
+#### Events
 
-#### Where it runs in the order
+Writes of the `variables` backend publish Variables events. The `bus` backend publishes events of its own on a new **`ConsulKV`** topic of the event stream (`ConsulKVKeySet`, `ConsulKVKeyDeleted`; key, namespace and path, never the value; the Variables `read` rule of the key decides who sees them), for every write: the clients' API, the release engine, a migration and a restore. The system bus notice stays.
 
-KV entries belong before the jobs in the kind order of the release engine (where Rigger places the kind), so a job that reads a key finds it. Keep in mind that a changed key can make a task restart (`consul-template` with `change_mode = "restart"`), so a KV write is a deployment event. The KV tree exists only at the root of the tree (`kv/`); a stack has no KV of its own.
+#### Import
 
-#### Limits and checks (stage A of §7.8)
+The servers get a read-only endpoint, `GET /v1/consul-kv?namespace=&path=&prefix=` (the Variables `list` and `read` rules of the keys), which reads either backend. `workbook import --kind kv-entry` reads the key space named by `--kv-namespace`/`--kv-path` (defaults `default`, `consul/kv`) and writes `kv/<key>` files and a `kv/_kv.hcl` with one `sync` prefix per first segment. Keys a release owns are left out. KV entries are imported only when asked for: an application may keep run-time state in its keys, and an imported key becomes the workbook's.
 
-The limits depend on the backend declared in the region's `consul_kv` block:
+#### Limits
 
 | `backend` | Key | Value | Flags |
 |---|---|---|---|
-| `variables` | Variables path, at most 128 characters (other characters stored as `~XX`) | 64 KB | kept |
-| `bus` | any | 512 KB | **rejected** (HTTP 400) |
-| `consul` | any | 512 KB (Consul default) | kept |
+| `variables` | Variables path, at most 128 characters (other characters stored as `~XX`) | 64 KiB | kept |
+| `bus` | any | 512 KiB | refused |
 
-**`ModifyIndex` is an opaque token.** On the `variables` backend it is the Raft modify index of the Variable; on `bus` it is the per-key revision of the NATS KV (and `CreateIndex` equals it). The tool only ever **compares it for equality for the same key** (the CAS value of the plan) and never orders or compares indexes across keys or backends. A backend change (`/v1/operator/consul-kv/migrate`) invalidates every remembered index, so the next run re-reads before it writes.
-
-On the `variables` backend a value above about 64 KB is answered by the server with an **HTTP 500**, not with a clear 4xx (lab, 13.3), so stage A rejects it itself. An entry that breaks the declared limits, or sets `flags` on `bus`, fails validation **before any write**; the preflight (§7.7) then checks that the real endpoint is reachable and answers `/v1/kv` with the same backend. Sessions, locks (`acquire`/`release`) and transactions are not used (the compat layer answers `501` for them).
-
-#### Access
-
-- `type = "norca-compat"`: the `token` is a **Norca ACL token**; keys live below the Variables path `consul/kv/<key>` and the usual Variables rules apply, so the deployer's policy needs `write` on that path (and `list`/`read` for the recurse). The compat API listens on `127.0.0.1:8500` by default; the deployer must reach a client's non-loopback `bind` (node configuration through `apply`, plus a firewall rule) or run next to a client (§11a, job form). **Clients that share the same `namespace` and `path` of their `kv` block share their keys**, so any of them is the same key space; clients with another `namespace`/`path` are a different one (that is one `consul_kv` endpoint per key space).
-- `type = "consul"`: the `token` is a **Consul ACL token** with `key_prefix "<prefix>" { policy = "write" }`; the `consul` module installs the official Consul (BSL 1.1, accepted by the user at install; the platform tool ships and installs none of it).
-
-#### Rollback and drift
-
-A failed write is restored like any resource of an atomic release (§7.8). The drift watch reads the prefixes with the same `recurse` call (one request per prefix); drift is **reported** by default and healed only if `watch.heal` names `kv-entry`.
+`ModifyIndex` is an opaque token per key (on `bus` the revision of the NATS key, on `variables` the modify index of the Variable); a backend change (`/v1/operator/consul-kv/migrate`) moves the keys, and the next plan reads them where they are.
 
 ### 7.13 Saved Plans and Machine-Readable Output
 
@@ -943,7 +933,7 @@ limits {
 - **`stale` reads for drift.** The drift watch (11a) may use `?stale=true` so any server answers, not only the leader; **plan before apply and every write path read from the leader** (no stale reads), because a stale plan is a wrong plan.
 - **Backoff.** On `429`, `5xx` or a leader election, reads back off exponentially with jitter and the run is marked `degraded` in `status`, not failed; a run never retries writes blindly.
 - **Budget visible.** `status` and the metrics (11a) show requests per run, per kind, the slowest kind and the time spent; a plan that needs more than `limits.plan_time_budget` (default 2 minutes) says so and names the kind, so the first remedy is a narrower `--kind` or a longer drift interval.
-- **KV** (§7.12): one recursive read per declared prefix; a prefix with many keys is the main cost, so a prefix limit is part of the stage A checks.
+- **KV** (§7.12): read by the servers' plan per key; only `workbook import` reads a key space (`GET /v1/consul-kv`, one read per prefix).
 
 ---
 
@@ -968,7 +958,7 @@ limits {
 | `admin-network-policy`, `network-policy` | `global/network-policies/<name>.admin-network.hcl`, `namespaces/<ns>/network-policies/<name>.network.hcl` | admin network policy, network policy, in the format of `norca network-policy apply` (2026-12-03) | supported |
 | `service-intention` | `namespaces/<ns>/intentions/<name>.intention.hcl` | service intention (2026-12-03), known by its namespace, source namespace, source and destination | supported |
 | `volume` (CSI) | `namespaces/<ns>/volumes/<name>.volume.hcl` | CSI volume, a `volume "<name>"` block holding what `norca volume register` reads (2026-12-03): registered only, never created; the delete deregisters it (never forced, the data stays) and needs `--prune-data`; its `secrets` are write-only (value forms resolved by the deployer, sensitive values of the release); the plugin must run before the stack is applied | supported |
-| `kv-entry` | `kv/` (§7.12) | to be registered | not yet |
+| `kv-entry` | `kv/` (§7.12) | built-in Consul KV: a key per file, `kv/_kv.hcl` names the key space and the prefixes (redesigned 2026-12-03) | planned (T5) |
 | `scheduler-config`, `autopilot-config` | `global/operator/<name>.scheduler.hcl`, `global/operator/<name>.autopilot.hcl` | scheduler and autopilot configuration of the region (2026-12-03), blocks `scheduler_config` and `autopilot_config` with the fields of the operator API; singletons owned by at most one release of the region; only the fields a file sets are owned, written and compared; removing the file leaves the values | supported |
 
 The extensions of the kinds that are not registered yet are chosen when Rigger registers them; the deployer takes Rigger's. Until then `validate` refuses such files with "not supported yet" (§4.1, *Kinds*).
@@ -998,7 +988,7 @@ The small manifests the earlier draft proposed for roles and intentions (a role 
 
 **Grammar**
 
-- **R0 – a kind is something outside the tool.** An identifier names an object that exists in the cluster (or in its KV endpoint) and that the tool can write and read back. Concepts of the tool and of Rigger are never kinds: *stack*, *module*, *release*, *plan*, *run*, *layer*.
+- **R0 – a kind is something outside the tool.** An identifier names an object that exists in the cluster (a Consul KV entry included) and that the tool can write and read back. Concepts of the tool and of Rigger are never kinds: *stack*, *module*, *release*, *plan*, *run*, *layer*.
 - **R1 – form.** Lower case ASCII, singular, kebab-case, no dot.
 - **R2 – shape** `[family-]noun[-config]`: a family prefix where Norca groups several objects (`acl-`), the suffix `-config` for a **singleton** (one per region, no name).
 - **R3 – the name is Norca's own, as in its CLI and API** (`node pool` is `node-pool`, `service intention` is `service-intention`). Abbreviations and words that would be ambiguous in a tool that manages "objects" are written out: `var` is `variable`, `object` is `custom-object`, `kv` is `kv-entry`, `autopilot` is `autopilot-config`.
@@ -1024,7 +1014,7 @@ The small manifests the earlier draft proposed for roles and intentions (a role 
 | `network-policy` | namespaced network policy | `network-policy` | `namespaces/<ns>/network-policies` | `network` |
 | `variable` | Variable | `var` | `namespaces/<ns>/variables` | `data` |
 | `secret` | built-in secret | `secret` | `namespaces/<ns>/secrets` | `data` |
-| `kv-entry` | Consul KV entry | `/v1/kv` (Consul-compatible API or Consul) | `kv/` | `data` |
+| `kv-entry` | Consul KV entry | the built-in Consul KV (release engine) | `kv/` | `data` |
 | `volume` | volume | `volume` | `namespaces/<ns>/volumes` | |
 | `service-intention` | service intention | `service intention` | `namespaces/<ns>/intentions` | |
 | `external-service` | external (registered) service of the catalog | `service register` | `namespaces/<ns>/services` | |
@@ -1376,7 +1366,7 @@ CLI clients use the same API: `tree status`, `tree sync`, `tree pause|resume` ta
 
 ## 11b. Placement: Where the Tool Runs and How It Reaches the Cluster
 
-The tool talks to the Norca HTTP API (and the KV endpoint, the Git provider, and receives webhooks). *Where it runs* decides what is reachable, how, and which design of the rest makes sense. There are **three placements**:
+The tool talks to the Norca HTTP API (and the Git provider, and receives webhooks). *Where it runs* decides what is reachable, how, and which design of the rest makes sense. There are **three placements**:
 
 | Placement | Where the tool runs | How it reaches the cluster |
 |---|---|---|
@@ -1442,15 +1432,11 @@ region "eu-1" {
     tls_server_name = "server.eu-1.norca"   # when the address is a load balancer or a tunnel end
   }
 
-  consul_kv {
-    address = "http://10.0.0.21:8500"
-    proxy   = "corp"                    # the KV flow may use another hop (or "none")
-  }
 }
 ```
 
 - **`auto` (default):** inside a Norca task (`NORCA_ALLOC_ID` set) → `node`; the address is loopback and a local agent answers → `local`; anything else → `proxy` (with the profile if one is configured). `validate` rejects a contradiction: `local` with a non-loopback address, or `node` where the local agent is not a client (`/v1/agent/self`).
-- **Per flow:** every outbound flow can name its own hop: the Norca API of a region, the KV endpoint, and the Git provider of a GitOps binding (`proxy = "..."` or `"none"`); the Git server is often outside the proxy that the cluster needs. Without a name the flow inherits the placement of its region.
+- **Per flow:** every outbound flow can name its own hop: the Norca API of a region and the Git provider of a GitOps binding (`proxy = "..."` or `"none"`); the Git server is often outside the proxy that the cluster needs. Without a name the flow inherits the placement of its region.
 - **`use_env = true`** on a profile reads `HTTPS_PROXY`/`NO_PROXY` of the process instead of fixed values; the default is **off**, so a run does not change behaviour with the shell it was started from.
 - **Credentials** (`password`, private keys) follow §9: `!enc:`, `@file` or `!env:`; they are never logged.
 - **Not supported:** NTLM/Kerberos proxy authentication and PAC scripts (Basic only; use an SSH bastion or a reverse proxy instead).
@@ -1460,7 +1446,7 @@ region "eu-1" {
 | Hop | Wire | Consequences to design around |
 |---|---|---|
 | **none (direct)** | TLS to the server/LB | the server certificate names `server.<region>.norca`; by IP or LB name set `tls_server_name` |
-| **`http` (CONNECT)** | TLS stays end-to-end through the tunnel; the proxy sees only `host:port` | many proxies allow `CONNECT` to **443 only**: the API must then be exposed on 443 (a load balancer), and the KV endpoint likewise; long-poll limits of the proxy (`idle_timeout`) apply; no inbound path |
+| **`http` (CONNECT)** | TLS stays end-to-end through the tunnel; the proxy sees only `host:port` | many proxies allow `CONNECT` to **443 only**: the API must then be exposed on 443 (a load balancer); long-poll limits of the proxy (`idle_timeout`) apply; no inbound path |
 | **`socks5`** | TCP tunnel, optional remote DNS | as `http`, but any port; set whether names resolve at the proxy (`remote_dns`) |
 | **`ssh` (bastion)** | an SSH `direct-tcpip` channel to `address` as the bastion sees it | the existing connector and host-key policy are reused; no extra ports; each request multiplexes on one SSH session (keepalive configured); the API address is the one **from the bastion's network**; no inbound path |
 | **reverse proxy / LB in front of the API** (not a hop: a different `address`) | TLS terminated or passed through | passthrough keeps `server.<region>.norca`; termination needs the LB certificate and `tls_server_name`; blocking queries and the event stream need long timeouts and **no response buffering**; the token header must be forwarded; request size limits cap job and KV values |
@@ -1475,7 +1461,6 @@ region "eu-1" {
 | API identity and version | the region is who the startup configuration says (§7.7) | as in §7.7 |
 | **Blocking query** (`?index=...&wait=...` for a few seconds beyond `idle_timeout`) | proxies cut idle responses | the watcher uses `wait` below the observed cut, or plain polling at `drift_interval` |
 | **Event stream** (long-lived chunked response) | buffering proxies swallow it | event-triggered drift (§11a, later) only if it works; otherwise polling |
-| KV endpoint | key space and backend (§7.12) | as in §7.12 |
 | Inbound path | cannot be probed from inside; set `placement.inbound` to `direct` or `none` | `none` forces polling for source changes |
 
 The results are **remembered** in the cache file (`placement.json`: type, hops, the effective values above and the time) and in the log of every run, so `tree status` shows *how* the last run reached its region, and the watcher re-reads them at start instead of guessing. A changed `placement` block or a failing probe invalidates the record and the next run probes again. Probes never write (no test keys, no test objects).
@@ -1565,7 +1550,7 @@ Every question has an answer in the table *13.1* below the list, **accepted as t
 17. *(Obsolete 2026-11-28: there are no units; a file belongs to exactly one stack and a resource to exactly one release, §7.4.)*
 18. **Release ownership (decided 2026-11-28).** The tree owns the releases of its own stacks: the generated `tree-global` and `tree-ns-<ns>` and the written stacks of `stacks/`. It never takes over a release of another stack (the plan's `rigger` section, another binding, a person's `rigger stack apply`); the servers refuse it, and `tree import` does not import it. Objects that no release owns are taken over only with `--adopt`. Registries stay with the operator or the plan (§2, row 22).
 19. **Reaching the Consul-compatible KV** (the placements of §11b decide: `local` and `node` use loopback, `proxy` needs the client's `bind` through the hop). The `consul_compat` listener is on loopback by default and belongs to a client. Decide how `tree` reaches it (a reachable `bind` on the cluster address through `apply`, or the watcher as a job next to a client), and check that `/v1/kv` with `recurse` and `cas` behaves identically on the `variables` and the `bus` backend (including ModifyIndex semantics).
-20. **Backend discovery.** Whether the active KV backend (`auto` resolves at the first request) can be read from the API, so `consul_kv.backend` can be verified by the preflight instead of only declared.
+20. **Backend discovery.** *Withdrawn 2026-12-03:* the servers write the KV themselves and resolve `auto` as the clients do (§7.12).
 21. *(Removed: external programs and actions are not in scope for now.)*
 22. *(Removed with question 21.)*
 23. **CONNECT and ports.** Whether the proxy profiles must support a fixed port allow-list (`CONNECT` to 4646/8500) or whether the documented answer is always "expose the API and the KV on 443 behind a load balancer".
@@ -1597,8 +1582,8 @@ Every question has an answer in the table *13.1* below the list, **accepted as t
 | 16 | Obsolete with the unit graph; Rigger's wait until ready (§7.10) | obsolete | none |
 | 17 | Obsolete: a file belongs to one stack, a resource to one release | obsolete | none |
 | 18 | **The tree owns its own stacks' releases only**; other stacks' releases are never taken over; `--adopt` for objects no release owns | decide (2026-11-28) | T1 |
-| 19 | The KV endpoint is **configured explicitly** in `consul_kv.address` and reached through the same placement and proxy as the API (§11b). A reachable `bind` is the operator's job through `apply`. The spike checks that `recurse` and `cas` behave identically on the `variables` and the `bus` backend; until then only the backend that passed is listed as supported in the kind-support matrix | decide + spike | P3b |
-| 20 | `consul_kv.backend` is **declared**. If the API shows the active backend, the preflight verifies it; if not, it checks the CAS and ModifyIndex behaviour on a key under a managed prefix on first use and stops on a mismatch | spike, fallback designed | P3b |
+| 19 | *Withdrawn 2026-12-03:* the servers write the built-in KV themselves (§7.12); no KV endpoint is configured or reached | withdrawn | – |
+| 20 | *Withdrawn 2026-12-03:* the servers resolve `backend = "auto"` as the clients do; `_kv.hcl` may name `bus` or `variables` explicitly (§7.12) | withdrawn | – |
 | 21 | *Removed: external programs and actions are not in scope for now* | removed | none |
 | 22 | *Removed with question 21* | removed | none |
 | 23 | The proxy **does not enforce a port allow-list itself**; the documented rule is "expose the API and the KV on 443 behind a load balancer, or let the operator's proxy allow 4646 and 8500". `connect test` reports which ports are reachable through the hop | decide | P1b |
