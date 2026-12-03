@@ -350,20 +350,30 @@ func (s *Stack) volumeSecrets(f File, r *values.Resolver) ([]byte, error) {
 		errs    []error
 	)
 
-	for _, b := range file.Body().Blocks() {
-		if b.Type() != "secrets" {
+	for _, vol := range file.Body().Blocks() {
+		if vol.Type() != "volume" {
 			continue
 		}
 
-		// The attributes in order, so that the variables are numbered
-		// the same on every run.
-		names := slices.Sorted(maps.Keys(b.Body().Attributes()))
+		if attr := vol.Body().GetAttribute("secrets"); attr != nil {
+			errs = append(errs, s.secretsAttribute(f.Path, r, attr))
+		}
 
-		for _, name := range names {
-			c, err := s.sensitiveAttribute(f.Path, r, b.Body(), name, "secrets."+name, "the secrets."+name+" of a CSI volume")
-			changed = changed || c
+		for _, b := range vol.Body().Blocks() {
+			if b.Type() != "secrets" {
+				continue
+			}
 
-			errs = append(errs, err)
+			// The attributes in order, so that the variables are
+			// numbered the same on every run.
+			names := slices.Sorted(maps.Keys(b.Body().Attributes()))
+
+			for _, name := range names {
+				c, err := s.sensitiveAttribute(f.Path, r, b.Body(), name, "secrets."+name, "the secrets."+name+" of a CSI volume")
+				changed = changed || c
+
+				errs = append(errs, err)
+			}
 		}
 	}
 
@@ -372,6 +382,47 @@ func (s *Stack) volumeSecrets(f File, r *values.Resolver) ([]byte, error) {
 	}
 
 	return file.Bytes(), nil
+}
+
+// secretsAttribute checks the secrets of a CSI volume written as an object
+// attribute (secrets = { ... }), which is sent as it is: a value form in it
+// would reach the servers as its own text, so it is refused (the block form
+// takes value forms); a text in plain text is taken with a warning.
+func (s *Stack) secretsAttribute(path string, r *values.Resolver, attr *hclwrite.Attribute) error {
+	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return fmt.Errorf("%s: secrets: %s", path, diags.Error())
+	}
+
+	v, diags := expr.Value(nil)
+	if diags.HasErrors() || !v.IsWhollyKnown() || v.IsNull() || !v.Type().IsObjectType() && !v.Type().IsMapType() {
+		// Not a literal object: the evaluation of the module decides.
+		return nil
+	}
+
+	secrets := map[string]cty.Value{}
+	for it := v.ElementIterator(); it.Next(); {
+		k, e := it.Element()
+		secrets[k.AsString()] = e
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		e := secrets[name]
+		if e.IsNull() || e.Type() != cty.String {
+			continue
+		}
+
+		raw := e.AsString()
+
+		resolved, err := r.Resolve(raw)
+		if values.IsGenerated(raw) || err != nil || resolved != raw {
+			return fmt.Errorf("%s: secrets.%s: write the secrets of a CSI volume as a block (secrets { %s = ... }) to give a value form", path, name, name)
+		}
+
+		s.warnings = append(s.warnings, fmt.Sprintf("%s: the secrets.%s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", path, name))
+	}
+
+	return nil
 }
 
 // sensitiveAttribute resolves the attribute name of body, called label in

@@ -304,8 +304,8 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 
 // volumeFile is a CSI volume of apps whose secrets block holds these lines.
 func volumeFile(secrets string) []byte {
-	return []byte("id          = \"data\"\nname        = \"data\"\ntype        = \"csi\"\nplugin_id   = \"ebs\"\nexternal_id = \"vol-1\"\n\nsecrets {\n" +
-		secrets + "}\n")
+	return []byte("volume \"data\" {\n  type        = \"csi\"\n  plugin_id   = \"ebs\"\n  external_id = \"vol-1\"\n\n  secrets {\n" +
+		secrets + "  }\n}\n")
 }
 
 // The secrets of a CSI volume given as value forms are resolved by the
@@ -386,10 +386,25 @@ func TestBuild_VolumeSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("secrets as an attribute", func(t *testing.T) {
+		t.Parallel()
+
+		data := []byte("volume \"data\" {\n  type = \"csi\"\n  secrets = {\n    token = \"" + encryptedPassword + "\"\n  }\n}\n")
+		if _, _, err := build(t, data); err == nil || !strings.Contains(err.Error(), "write the secrets of a CSI volume as a block") {
+			t.Fatalf("err = %v", err)
+		}
+
+		tr, apps, err := build(t, []byte("volume \"data\" {\n  type    = \"csi\"\n  secrets = { token = \"plain\" }\n}\n"))
+		if err != nil || !strings.Contains(string(apps.Files["modules/workbook-apps/data.volume.hcl"]), `"plain"`) ||
+			len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "secrets.token is in plain text") {
+			t.Fatalf("err %v warnings %v", err, tr.Warnings)
+		}
+	})
+
 	t.Run("no secrets", func(t *testing.T) {
 		t.Parallel()
 
-		data := []byte("id        = \"data\"\ntype      = \"csi\"\nplugin_id = \"ebs\"\n")
+		data := []byte("volume \"data\" {\n  type      = \"csi\"\n  plugin_id = \"ebs\"\n}\n")
 
 		_, apps, err := build(t, data)
 		if err != nil || string(apps.Files["modules/workbook-apps/data.volume.hcl"]) != string(data) {
