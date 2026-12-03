@@ -518,7 +518,10 @@ and workbook apply), and the next plan shows it. Without --yes it asks.`,
 // newTreeImportCmd is tree import: the live objects of a region written as
 // the plain files of a tree.
 func newTreeImportCmd() *cobra.Command {
-	var f treeFlags
+	var (
+		f                              treeFlags
+		kvNamespace, kvPath, kvBackend string
+	)
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -533,7 +536,9 @@ NORCA_AUTH_<METHOD>_CLIENT_SECRET; nor are the secrets of a volume, read from
 NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>. Variables only with --kind variable: their items
 are written in plain text. The scheduler and autopilot configuration only with --kind
 scheduler-config or autopilot-config: every field is written, so the workbook then owns
-them all. An object a
+them all. The keys of the built-in Consul KV only with --kind kv-entry, from the key
+space --kv-namespace, --kv-path and --kv-backend (defaults default, consul/kv, auto): a file below kv/
+per key and kv/_kv.hcl with a sync prefix per first segment. An object a
 release owns is of its stack and is left out, so are the default namespace, the object
 kinds of Norca and its operators (norca.io, *.norca.io) and their objects, objects a
 controller manages (managed by, owners) and names a resource file can't have; a file
@@ -561,7 +566,8 @@ workbook plan right after an import should show no change to them.`,
 				return err
 			}
 
-			res, err := (&tree.Importer{Client: client, Region: region.Name, Kinds: kinds}).Import(cmd.Context())
+			res, err := (&tree.Importer{Client: client, Region: region.Name, Kinds: kinds,
+				KVNamespace: kvNamespace, KVPath: kvPath, KVBackend: kvBackend}).Import(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -595,5 +601,8 @@ workbook plan right after an import should show no change to them.`,
 	}
 
 	f.register(cmd, true)
+	cmd.Flags().StringVar(&kvNamespace, "kv-namespace", "default", "The namespace of the Consul KV key space --kind kv-entry imports")
+	cmd.Flags().StringVar(&kvPath, "kv-path", "consul/kv", "The Variables path of the Consul KV key space --kind kv-entry imports")
+	cmd.Flags().StringVar(&kvBackend, "kv-backend", "auto", "The backend of the Consul KV key space --kind kv-entry imports: auto, bus or variables")
 	return cmd
 }

@@ -9,9 +9,16 @@ import (
 	"testing/fstest"
 )
 
+// kvManifest is the manifest of the trees of the KV tests.
+const kvManifest = `workbook {
+  name    = "kv"
+  version = "norca.io/workbook/v1alpha1"
+}
+`
+
 // kvTree is a tree with the files given, below kv/ or not.
 func kvTree(files map[string]string) fstest.MapFS {
-	fsys := fstest.MapFS{"workbook.hcl": {Data: []byte(goodManifest)}}
+	fsys := fstest.MapFS{"workbook.hcl": {Data: []byte(kvManifest)}}
 	for p, data := range files {
 		fsys[p] = &fstest.MapFile{Data: []byte(data)}
 	}

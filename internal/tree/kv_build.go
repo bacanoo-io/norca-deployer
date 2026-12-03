@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package tree
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/bacanoo-io/norca-deployer/internal/values"
+)
+
+// The Consul KV entries of a tree in the implicit module of workbook-global:
+// a <name>.kv.hcl file per key with a kv_entry "<key>" block, the resource
+// kind of Rigger (rigger-design.md 4.5). A resource of Rigger is named by
+// its file, whose name allows no slash or dot, so the name is made of the
+// key and a hash of it.
+
+// kvVarPrefix starts the names of the plain variables that carry the
+// decrypted values of KV entries.
+const kvVarPrefix = "kv_value_"
+
+// kvNameUnsafe are the characters of a key a resource name can't hold.
+var kvNameUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// kvResourceName is the resource name of a key: kv-<the key in lower case
+// letters, digits and dashes, cut>-<8 hex digits of its hash>, at most 63
+// characters, so two keys never share a name.
+func kvResourceName(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	hash := hex.EncodeToString(sum[:4])
+
+	stem := strings.Trim(kvNameUnsafe.ReplaceAllString(strings.ToLower(key), "-"), "-")
+	if limit := 63 - len("kv-") - len("-") - len(hash); len(stem) > limit {
+		stem = strings.TrimRight(stem[:limit], "-")
+	}
+
+	if stem == "" {
+		return "kv-" + hash
+	}
+
+	return "kv-" + stem + "-" + hash
+}
+
+// kvEntries writes the KV entries into the implicit module below
+// moduleDir. An encrypted value is decrypted here and handed to the module
+// as a plain variable, so that it is in no file of the stack.
+func (s *Stack) kvEntries(moduleDir string, kv *KV, r *values.Resolver, byName map[string]string) error {
+	var errs []error
+
+	for _, e := range kv.Entries {
+		target := moduleDir + "/" + kvResourceName(e.Key) + ".kv.hcl"
+		if other, ok := byName[target]; ok {
+			errs = append(errs, fmt.Errorf("%s and %s are both the file %s of the stack %s", other, e.Source, target, s.Name))
+
+			continue
+		}
+
+		byName[target] = e.Source
+
+		f := hclwrite.NewEmptyFile()
+		body := f.Body().AppendNewBlock("kv_entry", []string{e.Key}).Body()
+		body.SetAttributeValue("namespace", cty.StringVal(kv.Namespace))
+		body.SetAttributeValue("path", cty.StringVal(kv.Path))
+		body.SetAttributeValue("backend", cty.StringVal(kv.Backend))
+
+		switch {
+		case e.Encrypted:
+			plain, err := r.Resolve(strings.TrimSpace(string(e.Value)))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", e.Source, err))
+
+				continue
+			}
+
+			body.SetAttributeTraversal("value", hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: s.plainVar(plain)}})
+		case utf8.Valid(e.Value):
+			body.SetAttributeValue("value", cty.StringVal(string(e.Value)))
+		default:
+			body.SetAttributeValue("value_base64", cty.StringVal(base64.StdEncoding.EncodeToString(e.Value)))
+		}
+
+		if e.Flags != 0 {
+			body.SetAttributeValue("flags", cty.NumberUIntVal(e.Flags))
+		}
+
+		if e.CreateOnly {
+			body.SetAttributeValue("create_only", cty.True)
+		}
+
+		s.Files[target] = hclwrite.Format(f.Bytes())
+	}
+
+	return errors.Join(errs...)
+}
+
+// plainVar makes a variable of the stack and of its module for a value
+// resolved here that the servers take as a plain value, and returns its
+// name. The value is redacted from what the deployer shows.
+func (s *Stack) plainVar(v string) string {
+	name := fmt.Sprintf("%s%d", kvVarPrefix, len(s.plainVars)+1)
+	s.plainVars = append(s.plainVars, name)
+	s.Values[name] = v
+	s.Sensitive = append(s.Sensitive, v)
+
+	return name
+}
+
+// plainVariablesHCL declares the plain variables names as strings; after
+// is true when it follows other declarations in the same file.
+func plainVariablesHCL(names []string, after bool) []byte {
+	if len(names) == 0 {
+		return nil
+	}
+
+	f := hclwrite.NewEmptyFile()
+
+	for i, name := range names {
+		if i > 0 || after {
+			f.Body().AppendNewline()
+		}
+
+		b := f.Body().AppendNewBlock("variable", []string{name}).Body()
+		b.SetAttributeTraversal("type", hcl.Traversal{hcl.TraverseRoot{Name: "string"}})
+	}
+
+	return hclwrite.Format(f.Bytes())
+}

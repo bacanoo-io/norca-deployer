@@ -25,7 +25,9 @@ import (
 // importKinds are the kinds tree import writes by default; Variables only
 // when asked for (their values would go into the tree in plain text), and
 // the scheduler and autopilot configuration too (a file of them makes the
-// workbook own every field it writes, which an import can't choose).
+// workbook own every field it writes, which an import can't choose), and
+// the keys of the Consul KV (an application may keep run-time state in
+// them, and an imported key becomes the workbook's).
 var importKinds = []string{KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod,
 	KindACLBindingRule, KindAdminNetworkPolicy, KindNetworkPolicy, KindServiceIntention, KindAdmissionPolicy,
 	KindObjectKind, KindVolume, KindExternalService, KindCustomObject, KindJob}
@@ -38,6 +40,10 @@ type Importer struct {
 	Region string
 	// Kinds are the kinds to import; nil is the default set.
 	Kinds map[string]bool
+	// KVNamespace, KVPath and KVBackend name the key space of the
+	// built-in Consul KV that --kind kv-entry imports (defaults: default,
+	// consul/kv, auto).
+	KVNamespace, KVPath, KVBackend string
 }
 
 // Imported is what an import wrote and what it left out, and why.
@@ -93,6 +99,7 @@ func (im *Importer) Import(ctx context.Context) (*Imported, error) {
 		{KindAdmissionPolicy, im.admissionPolicies},
 		{KindObjectKind, im.objectKinds},
 		{KindVariable, im.variables},
+		{KindKVEntry, im.kvEntries},
 		{KindVolume, im.volumes},
 		{KindExternalService, im.externalServices},
 		{KindCustomObject, im.customObjects},

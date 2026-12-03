@@ -58,6 +58,12 @@ type Stack struct {
 	// stackVars are the sensitive variables of the stack, in order;
 	// moduleVars those of them its implicit module takes too.
 	stackVars, moduleVars []string
+	// plainVars are the variables of the stack and of its implicit module
+	// that carry a value resolved here but are not sensitive to the
+	// servers: the decrypted values of Consul KV entries, which a kv_entry
+	// takes only as plain values (they are stored in the key and in the
+	// revisions). They are still redacted from what the deployer shows.
+	plainVars []string
 	// warnings are what the build found odd, for the warnings of the
 	// workbook.
 	warnings []string
@@ -83,8 +89,8 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 		errs   []error
 	)
 
-	if len(t.Global) > 0 {
-		s, err := buildStack(globalStack, globalStack, t.Manifest.Tree.Namespace, region, t.Global, nil, r)
+	if len(t.Global) > 0 || (t.KV != nil && len(t.KV.Entries) > 0) {
+		s, err := buildStack(globalStack, globalStack, t.Manifest.Tree.Namespace, region, t.Global, nil, r, t.KV)
 		if err != nil {
 			errs = append(errs, err)
 		} else {
@@ -97,7 +103,7 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 			continue
 		}
 
-		s, err := buildStack(namespacePrefix+ns.Name, releasePrefix+ns.Name, ns.Name, region, ns.Files, ns.Secrets, r)
+		s, err := buildStack(namespacePrefix+ns.Name, releasePrefix+ns.Name, ns.Name, region, ns.Files, ns.Secrets, r, nil)
 		if err != nil {
 			errs = append(errs, err)
 		} else {
@@ -190,9 +196,10 @@ func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
 const MaxReleaseResources = 256
 
 // buildStack builds one generated stack: stack.hcl with one module block,
-// the implicit module of the plain files below modules/<release>/, and the
-// secret blocks and their sensitive variables.
-func buildStack(name, release, namespace, region string, files, secrets []File, r *values.Resolver) (*Stack, error) {
+// the implicit module of the plain files below modules/<release>/ (and of
+// the Consul KV entries kv, for workbook-global), and the secret blocks and
+// their sensitive variables.
+func buildStack(name, release, namespace, region string, files, secrets []File, r *values.Resolver, kv *KV) (*Stack, error) {
 	s := &Stack{Name: name, Namespace: namespace, Region: region, Files: map[string][]byte{}, Values: map[string]any{}, release: release}
 	moduleDir := "modules/" + release
 
@@ -202,9 +209,14 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 
 	// The servers refuse a release of more resources (Norca
 	// structs.MaxReleaseResources): say so before anything is sent.
-	if len(files) > MaxReleaseResources {
+	objects := len(files)
+	if kv != nil {
+		objects += len(kv.Entries)
+	}
+
+	if objects > MaxReleaseResources {
 		errs = append(errs, fmt.Errorf("the stack %s has %d objects, and its release %s can hold at most %d: move some of them into a written stack (stacks/)",
-			name, len(files), release, MaxReleaseResources))
+			name, objects, release, MaxReleaseResources))
 	}
 
 	for _, f := range files {
@@ -238,14 +250,22 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 		s.Files[target] = data
 	}
 
+	if kv != nil {
+		if err := s.kvEntries(moduleDir, kv, r, byName); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	s.Files[moduleDir+"/metadata.hcl"] = metadataHCL(release)
 
 	// The values the module takes from the stack: the client secrets of
 	// its auth methods and the secrets of its CSI volumes, each a
-	// sensitive variable of the stack and of the module.
-	moduleValues := slices.Clone(s.moduleVars)
+	// sensitive variable of the stack and of the module, and the decrypted
+	// values of its Consul KV entries (plain variables).
+	moduleValues := slices.Concat(s.moduleVars, s.plainVars)
 	if len(moduleValues) > 0 {
-		s.Files[moduleDir+"/variables.hcl"] = sensitiveVariablesHCL(moduleValues, true)
+		s.Files[moduleDir+"/variables.hcl"] = slices.Concat(sensitiveVariablesHCL(s.moduleVars, true),
+			plainVariablesHCL(s.plainVars, len(s.moduleVars) > 0))
 	}
 
 	s.Files["stack.hcl"] = stackHCL(name, release, namespace, region, moduleValues)
@@ -259,8 +279,9 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 		}
 	}
 
-	if len(s.stackVars) > 0 {
-		s.Files["variables.hcl"] = sensitiveVariablesHCL(s.stackVars, false)
+	if len(s.stackVars) > 0 || len(s.plainVars) > 0 {
+		s.Files["variables.hcl"] = slices.Concat(sensitiveVariablesHCL(s.stackVars, false),
+			plainVariablesHCL(s.plainVars, len(s.stackVars) > 0))
 	}
 
 	return s, errors.Join(errs...)
