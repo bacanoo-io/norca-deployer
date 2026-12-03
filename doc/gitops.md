@@ -254,8 +254,9 @@ operation, the last error and the failures in a row.
   secret of an auth method (`acl-auth-method`) is not rolled back: no revision holds these secrets, so the
   servers would keep the changed secret and record it as the release's, and the drift would vanish unrestored.
   It stays drifted, and the log and a `drifted` notification say why; only an apply that sends the secrets
-  restores them (a workbook binding heals it that way: [Workbook](workbook.md)). A plan-only binding only reports. Fields the autoscaler owns are no drift. The token needs `read`
-  on the releases, and `write` on them to heal.
+  restores them (a workbook binding heals it that way: [Workbook](workbook.md)). A plan-only binding only
+  reports. Fields the autoscaler owns are no drift. The token needs `read` on the releases, and `write` on
+  them to heal.
 
 ```shell
 norca-deployer gitops pause platform --reason "database migration"   # writes the status in the cluster
