@@ -71,6 +71,10 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 			for _, hint := range RenameHints(rp) {
 				fmt.Fprintf(w, "    note: %s\n", hint)
 			}
+
+			for _, warning := range rp.Warnings {
+				fmt.Fprintf(w, "    warning: %s\n", warning)
+			}
 		}
 
 		for _, sp := range p.Plan.Secrets {

@@ -155,6 +155,7 @@ func TestRenderPlan(t *testing.T) {
 		gitops.ResourceChange{Kind: "job", Name: "api", Action: "update", Diff: []string{`Priority: "50" -> "60"`}},
 		gitops.ResourceChange{Kind: "job", Name: "batch", Action: "delete"})
 	blocked.Secrets = []gitops.SecretPlan{{Path: "api/db", Action: "keep"}}
+	blocked.Releases[0].Warnings = []string{"scheduler-config region leaves the release: nothing is written"}
 
 	var buf bytes.Buffer
 
@@ -169,6 +170,7 @@ func TestRenderPlan(t *testing.T) {
 		`Priority: "50" -> "60"`,
 		"- job              batch",
 		"secret api/db  keep",
+		"    warning: scheduler-config region leaves the release: nothing is written",
 		"BLOCKED: blocked: the delete of the job batch",
 		"1 blocked; nothing is applied",
 	} {

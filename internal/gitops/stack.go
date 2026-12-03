@@ -338,6 +338,10 @@ type (
 		// TakesOver says whose the release is when an apply would take it
 		// over.
 		TakesOver string `json:"takes_over"`
+		// Warnings are what the servers' dry run said of the release
+		// (a configuration that leaves it and keeps its values, a quota
+		// still in use, ...).
+		Warnings []string `json:"warnings,omitempty"`
 	}
 
 	// ResourceChange is the change of one resource of a release: create,
