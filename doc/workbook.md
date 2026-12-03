@@ -575,6 +575,17 @@ rigger {
   drifted resource is of a kind it names, each drifted release is rolled back to its deployed revision, which
   writes its resources again (with the daemon's token, not the scoped tokens). Jobs are not healed unless
   named, so an operator's emergency `job scale` or `job stop` is not undone.
+- **Secrets in the drift.** The secrets of a CSI volume and the OIDC client secret of an auth method are in no
+  revision, so a rollback can't restore them (the servers would keep the changed secret and record it, and the
+  drift would vanish). A drifted release whose drift includes a `volume` or an `acl-auth-method` is healed
+  otherwise: the stack that owns it is applied again from the binding's last good commit, which resolves the value
+  forms of its secrets and sends them. Only the stacks of such releases are planned and applied, with the daemon's
+  token, and `auto_apply` does not hold them (the heal policy decided). Their plans must apply exactly the drifted
+  releases again with their deployed content (Norca servers plan a drifted release as an upgrade): a plan that
+  installs, upgrades to other content or removes a release, writes a secret, generates a value or changes the
+  watcher's own job heals nothing, and the guards of a run (`prune` and the deletes it does not allow,
+  `limits.kinds`, `max_changes`) block it as they block a run. The binding's other drifted releases are rolled back as before.
+  After the apply the servers record the drift hash with the workbook's secrets, so the next check is clean.
 - Stage A holds for the whole workbook: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.

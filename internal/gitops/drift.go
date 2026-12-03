@@ -35,6 +35,38 @@ type DriftResource struct {
 	Reason string `json:"reason"`
 }
 
+// writeOnlySecretTypes are the resource types of the release API with
+// write-only secrets: the secrets of a CSI volume and the OIDC client
+// secret of an auth method. A revision never holds them, yet the servers'
+// drift check covers them, so a secret changed by hand is drift. A
+// rollback of such a release sends no secrets: the servers keep the
+// changed ones and record them as the release's, which hides the drift.
+// Only an apply that sends the secrets restores them.
+var writeOnlySecretTypes = []string{"volume", "acl-auth-method"}
+
+// writeOnlyDrift returns the drifted resources of a release whose type has
+// write-only secrets.
+func writeOnlyDrift(d *DriftedRelease) []DriftResource {
+	var out []DriftResource
+	for _, res := range d.Resources {
+		if slices.Contains(writeOnlySecretTypes, res.Type) {
+			out = append(out, res)
+		}
+	}
+	return out
+}
+
+// notHealedText says why a release whose write-only secrets drifted is not
+// rolled back. It names the resources, never a secret.
+func notHealedText(d *DriftedRelease) string {
+	var names []string
+	for _, res := range writeOnlyDrift(d) {
+		names = append(names, res.Type+" "+res.Name)
+	}
+	return fmt.Sprintf("release %s/%s not healed: the secrets of %s changed; a revision holds no secrets, only an apply that sends them restores them",
+		d.Namespace, d.Release, strings.Join(names, ", "))
+}
+
 // HealDecider says whether the drift of a tree binding's stack is healed:
 // the tree applier implements it with the kinds of its policy.heal.
 type HealDecider interface {
@@ -162,7 +194,7 @@ func driftText(drifted []DriftedRelease) string {
 
 // CheckDrift looks at the drift of a binding's releases once, records it in
 // the status, logs it when it changed, and schedules a heal when the
-// policy heals that drift: the last good commit is applied again.
+// policy heals that drift (Reconciler.heal).
 func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 	b, ok := r.binding(name)
 	if !ok {
@@ -238,7 +270,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		return
 	}
 
-	logEntry("DRIFT", "Healing: the drifted releases are set back to their deployed revisions", nil)
+	logEntry("DRIFT", "Healing: the drifted releases are set back to what they deployed", nil)
 	r.saveStatus(ctx, &b, logEntry, func(st *BindingStatus) { st.LastHeal = r.now() })
 
 	opts := r.fetchOptions(&b)

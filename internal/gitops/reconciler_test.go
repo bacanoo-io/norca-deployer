@@ -4,7 +4,14 @@
 package gitops
 
 import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -52,5 +59,280 @@ func TestStackKey(t *testing.T) {
 		if got := stackKey(tc.b) == base; got != tc.same {
 			t.Errorf("%s: the same stack %t, want %t", name, got, tc.same)
 		}
+	}
+}
+
+// secretDriftAPI is a cluster whose stack demo owns three drifted
+// releases: cache (a job), vol (the secrets of a CSI volume) and sso (the
+// client secret of an auth method).
+func secretDriftAPI() *driftAPI {
+	owned := func(name string) string {
+		return `{"Namespace":"production","Name":"` + name + `","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"revision":3}}`
+	}
+
+	return &driftAPI{fakeNorca: &fakeNorca{}, releases: "[" + owned("cache") + "," + owned("vol") + "," + owned("sso") + "]", drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+		"vol":   `{"Drifted":true,"Resources":[{"type":"volume","name":"data","reason":"modified"},{"type":"job","name":"db","reason":"modified"}]}`,
+		"sso":   `{"Drifted":true,"Resources":[{"type":"acl-auth-method","name":"sso-oidc","reason":"modified"}]}`,
+	}}
+}
+
+// healLog is the entries of the heals of a binding's log, one per line.
+func healLog(r *Reconciler, binding string) string {
+	var lines []string
+	for _, e := range r.logger.Tail(100, binding) {
+		if e.Trigger == triggerHeal {
+			lines = append(lines, e.Phase+" "+e.Details+" "+e.Error)
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// fakeHealer is a tree applier that heals every drift and records the
+// heals it is asked for.
+type fakeHealer struct {
+	mu    sync.Mutex
+	heals []fakeHeal
+	err   error
+}
+
+// fakeHeal is a call of HealTree: the commit fetched, its files and the
+// drifted releases.
+type fakeHeal struct {
+	commit   string
+	files    []string
+	releases []string
+}
+
+func (f *fakeHealer) ApplyTree(context.Context, *config.GitOpsBinding, *FetchResult, *Origin, APIClient, func(Event), *IsolationCheck) (*Result, error) {
+	return nil, errors.New("not a run")
+}
+
+func (f *fakeHealer) HealAllowed(*config.GitOpsBinding, []DriftedRelease) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeHealer) HealTree(_ context.Context, _ *config.GitOpsBinding, fetched *FetchResult, _ *Origin, _ APIClient, _ func(Event),
+	_ *IsolationCheck, drifted []DriftedRelease,
+) (*Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	h := fakeHeal{commit: fetched.CommitSHA, files: slices.Sorted(maps.Keys(fetched.Files))}
+	for _, d := range drifted {
+		h.releases = append(h.releases, d.Namespace+"/"+d.Release)
+	}
+	f.heals = append(f.heals, h)
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	return &Result{Outcome: OutcomeApplied, Commit: fetched.CommitSHA, Operation: "op-heal"}, nil
+}
+
+func (f *fakeHealer) calls() []fakeHeal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.heals)
+}
+
+// treeDecider is a tree applier that heals every drift but can't apply a
+// tree again to heal it.
+type treeDecider struct{ treeApplierFunc }
+
+func (treeDecider) HealAllowed(*config.GitOpsBinding, []DriftedRelease) (bool, error) {
+	return true, nil
+}
+
+// A rollback can't restore the write-only secrets of a CSI volume or an
+// auth method (a revision holds none), and would hide their drift: the
+// servers record the changed secrets as the release's. A stack binding
+// leaves such a release drifted and says so, and rolls back the others; a
+// tree binding applies the stacks of such releases again from its last
+// good commit, which resolves and sends the secrets.
+func TestReconciler_HealWriteOnlySecrets(t *testing.T) {
+	good := strings.Repeat("b", 40)
+	treeSrv := newTarballServerOf(t, map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/global/x.namespace.hcl": `namespace "x" {}`})
+	stackSrv := newTarballServer(t)
+
+	stackBinding := config.GitOpsBinding{Name: "stack", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+		Forgejo: &config.RepoConfig{URL: stackSrv + "/o/r.git"}}
+	treeBinding := config.GitOpsBinding{Name: "tree", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Heal: []string{"all"}},
+		Forgejo: &config.RepoConfig{URL: treeSrv + "/o/r.git", Branch: "main", Subpath: "cluster"}}
+	treeStatus := func() *BindingStatus {
+		return &BindingStatus{Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}}, Phase: PhaseInSync, HealPending: true}
+	}
+
+	// heal runs a heal of the binding, whose status is st with the good
+	// commit.
+	heal := func(t *testing.T, r *Reconciler, b config.GitOpsBinding, st *BindingStatus) error {
+		t.Helper()
+
+		store := &MemoryStore{}
+		r.SetStore(store)
+		r.RegisterBinding(b)
+		st.Binding, st.LastGoodCommit = b.Name, good
+		if err := store.Save(t.Context(), &b, st); err != nil {
+			t.Fatal(err)
+		}
+
+		return r.ReconcileBinding(t.Context(), b.Name, triggerHeal, &WebhookEvent{Branch: "main", CommitSHA: good})
+	}
+
+	t.Run("stack binding", func(t *testing.T) {
+		api := secretDriftAPI()
+		r := NewReconciler(nil, api, time.Hour)
+		t.Cleanup(r.Close)
+
+		if err := heal(t, r, stackBinding, &BindingStatus{Stack: "demo"}); err != nil {
+			t.Fatal(err)
+		}
+
+		log := healLog(r, "stack")
+		if got := api.rolledBack(); !slices.Equal(got, []string{"production/cache@3"}) {
+			t.Fatalf("rollbacks %v\n%s", got, log)
+		}
+		for _, want := range []string{
+			"release production/sso not healed: the secrets of acl-auth-method sso-oidc changed; a revision holds no secrets, only an apply that sends them restores them",
+			"release production/vol not healed: the secrets of volume data changed",
+			"SUCCESS the drift is healed: production/cache,",
+		} {
+			if !strings.Contains(log, want) {
+				t.Errorf("the log has no %q:\n%s", want, log)
+			}
+		}
+		if n := api.count(planCall); n != 0 {
+			t.Errorf("%d plans", n)
+		}
+	})
+
+	t.Run("stack binding with secret drift only", func(t *testing.T) {
+		api := secretDriftAPI()
+		delete(api.drift, "cache")
+		r := NewReconciler(nil, api, time.Hour)
+		t.Cleanup(r.Close)
+
+		if err := heal(t, r, stackBinding, &BindingStatus{Stack: "demo", HealPending: true, Phase: PhaseInSync}); err != nil {
+			t.Fatal(err)
+		}
+
+		log := healLog(r, "stack")
+		if got := api.rolledBack(); len(got) != 0 || !strings.Contains(log, "SKIPPED Nothing healed") || !strings.Contains(log, "production/vol not healed") {
+			t.Fatalf("rollbacks %v\n%s", got, log)
+		}
+		if st, _ := r.Status(t.Context(), "stack"); st.HealPending || st.Phase != PhaseInSync {
+			t.Fatalf("status %+v", st)
+		}
+	})
+
+	t.Run("tree binding", func(t *testing.T) {
+		api := secretDriftAPI()
+		healer := &fakeHealer{}
+		r := NewReconciler(nil, api, time.Hour)
+		r.SetTreeApplier(healer)
+		t.Cleanup(r.Close)
+
+		if err := heal(t, r, treeBinding, treeStatus()); err != nil {
+			t.Fatal(err)
+		}
+
+		log := healLog(r, "tree")
+		if got := api.rolledBack(); !slices.Equal(got, []string{"production/cache@3"}) {
+			t.Fatalf("rollbacks %v\n%s", got, log)
+		}
+		calls := healer.calls()
+		if len(calls) != 1 || calls[0].commit != good || !slices.Equal(calls[0].releases, []string{"production/sso", "production/vol"}) ||
+			!slices.Contains(calls[0].files, "workbook.hcl") {
+			t.Fatalf("heals %+v\n%s", calls, log)
+		}
+		for _, want := range []string{
+			"release production/vol applied again from commit " + good[:12] + " with the secrets of the workbook",
+			"SUCCESS the drift is healed: production/cache, production/sso, production/vol",
+		} {
+			if !strings.Contains(log, want) {
+				t.Errorf("the log has no %q:\n%s", want, log)
+			}
+		}
+		if strings.Contains(log, "not healed") {
+			t.Errorf("a release is not healed:\n%s", log)
+		}
+		if st, _ := r.Status(t.Context(), "tree"); st.HealPending || st.Phase != PhaseInSync || st.LastError != "" {
+			t.Fatalf("status %+v", st)
+		}
+	})
+
+	t.Run("tree binding whose heal fails", func(t *testing.T) {
+		api := secretDriftAPI()
+		healer := &fakeHealer{err: errors.New("blocked: a heal applies only the drifted releases again")}
+		r := NewReconciler(nil, api, time.Hour)
+		r.SetTreeApplier(healer)
+		t.Cleanup(r.Close)
+
+		err := heal(t, r, treeBinding, treeStatus())
+		if err == nil || !strings.Contains(err.Error(), "a heal applies only") {
+			t.Fatalf("heal: %v", err)
+		}
+		if st, _ := r.Status(t.Context(), "tree"); !strings.Contains(st.LastError, "a heal applies only") || st.Phase != PhaseInSync {
+			t.Fatalf("status %+v", st)
+		}
+	})
+
+	t.Run("tree applier that can't heal", func(t *testing.T) {
+		api := secretDriftAPI()
+		r := NewReconciler(nil, api, time.Hour)
+		r.SetTreeApplier(treeDecider{})
+		t.Cleanup(r.Close)
+
+		if err := heal(t, r, treeBinding, treeStatus()); err != nil {
+			t.Fatal(err)
+		}
+
+		log := healLog(r, "tree")
+		if got := api.rolledBack(); !slices.Equal(got, []string{"production/cache@3"}) || !strings.Contains(log, "release production/vol not healed") {
+			t.Fatalf("rollbacks %v\n%s", got, log)
+		}
+	})
+}
+
+// The heal of a tree fetches the commit it is given and hands it to the
+// tree healer; a commit with a freeze file heals nothing, and a tree
+// applier that can't heal is refused.
+func TestRunner_HealTree(t *testing.T) {
+	good := strings.Repeat("c", 40)
+	b := &config.GitOpsBinding{Name: "tree", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+	opts := func(srv string) *FetchOptions {
+		b.Forgejo = &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main", Subpath: "cluster"}
+		o := FetchOptionsFor(b)
+		o.CommitSHA = good
+
+		return o
+	}
+	drifted := []DriftedRelease{{Stack: "demo", Namespace: "production", Release: "vol"}}
+
+	srv := newTarballServerOf(t, map[string]string{"r/cluster/workbook.hcl": "workbook {}"})
+	healer := &fakeHealer{}
+	res, err := (&Runner{Client: &fakeNorca{}, Tree: healer}).HealTree(t.Context(), b, opts(srv), drifted)
+	if err != nil || res.Operation != "op-heal" || len(healer.calls()) != 1 || healer.calls()[0].commit != good {
+		t.Fatalf("heal: %+v, %v, %+v", res, err, healer.calls())
+	}
+
+	frozen := newTarballServerOf(t, map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/freeze": "incident 42\n"})
+	if _, err := (&Runner{Client: &fakeNorca{}, Tree: healer}).HealTree(t.Context(), b, opts(frozen), drifted); err == nil ||
+		!strings.Contains(err.Error(), "is frozen (incident 42)") || len(healer.calls()) != 1 {
+		t.Fatalf("frozen: %v", err)
+	}
+
+	if _, err := (&Runner{Client: &fakeNorca{}, Tree: treeDecider{}}).HealTree(t.Context(), b, opts(srv), drifted); err == nil ||
+		!strings.Contains(err.Error(), "only the workbook commands") {
+		t.Fatalf("no healer: %v", err)
+	}
+
+	noCommit := opts(srv)
+	noCommit.CommitSHA = ""
+	if _, err := (&Runner{Client: &fakeNorca{}, Tree: healer}).HealTree(t.Context(), b, noCommit, drifted); err == nil ||
+		!strings.Contains(err.Error(), "names no commit") {
+		t.Fatalf("no commit: %v", err)
 	}
 }

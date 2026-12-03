@@ -67,6 +67,15 @@ GitHub release.
   `service = {...}`), which the servers refused ("invalid key: limits"), so the apply after an import failed. A
   quota with what that format can't hold (cores, disk, networks or devices in a region limit) is left out with the
   reason.
+- The heal of a drift no longer hides a changed secret of a CSI volume or a changed OIDC client secret of an auth
+  method. A revision holds no such secrets, so the rollback of the heal sent none: the servers kept the secret changed
+  by hand, recorded it as the release's, and the drift was gone from the next check although the secret was not
+  restored. A workbook binding now applies the stacks of such releases again from its last good commit, with the
+  daemon's token and the secrets resolved from their value forms, and only when their plans apply exactly the
+  drifted releases again as they were deployed (servers whose Rigger plans a drifted release as an upgrade); the
+  guards of a run (prune, `limits.kinds`, `max_changes`) and the watcher's own job still block it, `auto_apply` does
+  not hold it. A stack binding, whose secrets the deployer does not hold, leaves such a release drifted, logs and
+  notifies why (event `drifted`), and rolls back its other drifted releases as before.
 
 ## v0.1.0
 

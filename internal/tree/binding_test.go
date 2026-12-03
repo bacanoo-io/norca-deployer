@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -42,6 +43,8 @@ type cluster struct {
 	// stack plans.
 	asked   []string
 	planned int
+	// values are the values of the variables each apply sent.
+	values []string
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -79,7 +82,10 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 
 		return http.StatusConflict, "the stack workbook-ns-" + ns + " has a running operation, op-other: cancel it or wait for its end", nil
 	case u.Path == "/v1/rigger/stack/apply":
-		var req struct{ Origin *gitops.Origin }
+		var req struct {
+			Origin     *gitops.Origin
+			ValuesJSON json.RawMessage
+		}
 		_ = json.Unmarshal(body, &req)
 
 		commit := ""
@@ -88,6 +94,7 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		}
 
 		c.applies, c.commits = append(c.applies, ns), append(c.commits, commit)
+		c.values = append(c.values, string(req.ValuesJSON))
 		c.operated++
 
 		return http.StatusOK, `{"namespace":"` + ns + `","name":"op-` + ns + `","status":{"phase":"Running"}}`, nil
@@ -458,4 +465,184 @@ func TestBindingApplier_HealAllowed(t *testing.T) {
 	if ok, _ := a.HealAllowed(&config.GitOpsBinding{Tree: &config.GitOpsTree{}}, drift("acl-policy")); ok {
 		t.Error("a binding without heal heals")
 	}
+}
+
+// healPlanOf is the plan answer of a stack whose release r drifted: the
+// servers plan it as an upgrade of its deployed content, with its drift.
+func healPlanOf(stack, ns, changes string) string {
+	return `{"Plan":{"stack":"` + stack + `","region":"global","releases":[{"release":{"namespace":"` + ns + `","name":"r"},"action":"upgrade","module":{"name":"r"},` +
+		`"changes":[` + changes + `],"drift":[{"kind":"volume","name":"data","detail":"modified"}]}]}}`
+}
+
+// The heal of a release whose write-only secrets drifted applies the
+// stack that owns it again from the fetched commit: the tree is built, so
+// the value forms of the secrets are resolved and sent; only that stack is
+// planned and applied, with the daemon's token, whatever auto_apply holds.
+// A plan that does more than apply the drifted release again, or that a
+// guard blocks, heals nothing.
+func TestBindingApplier_HealTree(t *testing.T) {
+	const secret = "s3cret-of-the-heal"
+
+	t.Setenv("NORCA_TEST_HEAL_TOKEN", secret)
+
+	fetched := fetchedTree()
+	fetched.Files["namespaces/apps/volumes/data.volume.hcl"] = volumeFile("  token = \"!env:NORCA_TEST_HEAL_TOKEN\"\n")
+	drifted := []gitops.DriftedRelease{{Stack: "workbook-ns-apps", Namespace: "apps", Release: "r",
+		Resources: []gitops.DriftResource{{Type: "volume", Name: "data", Reason: "modified"}}}}
+	origin := &gitops.Origin{Commit: fetched.CommitSHA}
+	// auto_apply holds every stack of a run; a heal is no run.
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, AutoApply: []string{}, Heal: []string{"all"}}}
+	cfg := func() *Config {
+		return &Config{Values: ValuesConfig{Env: []string{"NORCA_TEST_HEAL_TOKEN"}}, Regions: []RegionConfig{{Name: "global", ScopedTokens: []ScopedToken{
+			{Name: "apps", TokenEnv: "NORCA_TEST_HEAL_SCOPED", Stacks: []string{"workbook-ns-apps"}},
+		}}}}
+	}
+
+	t.Setenv("NORCA_TEST_HEAL_SCOPED", "apps-token")
+
+	// serve answers the requests of the cluster over HTTP, recording the
+	// tokens of the stack requests.
+	serve := func(t *testing.T, c *cluster) (gitops.APIClient, func() map[string]bool) {
+		t.Helper()
+
+		var mu sync.Mutex
+
+		tokens := map[string]bool{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+
+			if strings.HasPrefix(r.URL.Path, "/v1/rigger/stack/") {
+				mu.Lock()
+				tokens[r.Header.Get("X-Nomad-Token")] = true
+				mu.Unlock()
+			}
+
+			status, answer, _ := c.API(r.Context(), r.Method, r.URL.RequestURI(), body)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := gitops.NewHTTPClient(srv.URL, "daemon-token", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return client, func() map[string]bool {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return maps.Clone(tokens)
+		}
+	}
+
+	t.Run("healed", func(t *testing.T) {
+		c := &cluster{members: oneServer, plans: map[string]string{
+			"default": planOf("workbook-global", "default", "install", ""),
+			"apps":    healPlanOf("workbook-ns-apps", "apps", `{"kind":"volume","name":"data","action":"update"}`),
+			"web":     planOf("workbook-ns-web", "web", "install", ""),
+		}}
+		client, tokens := serve(t, c)
+
+		var events []string
+
+		res, err := (&BindingApplier{Config: cfg()}).HealTree(t.Context(), b, fetched, origin, client, func(e gitops.Event) { events = append(events, e.Details) }, nil, drifted)
+		if err != nil {
+			t.Fatalf("HealTree: %v\n%s", err, strings.Join(events, "\n"))
+		}
+
+		if res.Outcome != gitops.OutcomeApplied || res.Operation != "op-apps" || len(res.Stacks) != 1 || res.Stacks[0].Stack != "workbook-ns-apps" {
+			t.Fatalf("result %+v", res)
+		}
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		// The plan of the heal and the plan its apply is made of, both of
+		// apps: no other stack is planned.
+		if c.planned != 2 || strings.Join(c.applies, ",") != "apps" || c.commits[0] != fetched.CommitSHA {
+			t.Fatalf("%d plans, applies %v, commits %v", c.planned, c.applies, c.commits)
+		}
+
+		if !strings.Contains(c.values[0], secret) {
+			t.Fatalf("the apply did not send the secret: %s", c.values[0])
+		}
+
+		if got := tokens(); !got["daemon-token"] || got["apps-token"] {
+			t.Fatalf("tokens %v", got)
+		}
+
+		if strings.Contains(strings.Join(events, "\n"), secret) {
+			t.Fatalf("an event holds the secret:\n%s", strings.Join(events, "\n"))
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		plan   string
+		limits LimitsConfig
+		want   string
+	}{
+		"content changed": {plan: planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"volume","name":"data","action":"update"}`),
+			want: "the release apps/r at this commit is not what it deployed (the plan would upgrade it)"},
+		"planned unchanged": {plan: planOf("workbook-ns-apps", "apps", "unchanged", ""),
+			want: "the servers plan the drifted release apps/r as unchanged"},
+		"another release": {plan: `{"Plan":{"stack":"workbook-ns-apps","region":"global","releases":[` +
+			`{"release":{"namespace":"apps","name":"r"},"action":"upgrade","module":{"name":"r"},"drift":[{"kind":"volume","name":"data"}]},` +
+			`{"release":{"namespace":"apps","name":"s"},"action":"install","module":{"name":"s"}}]}}`,
+			want: "the plan would install the release apps/s, which did not drift"},
+		"a secret written": {plan: `{"Plan":{"stack":"workbook-ns-apps","region":"global","releases":[` +
+			`{"release":{"namespace":"apps","name":"r"},"action":"upgrade","module":{"name":"r"},"drift":[{"kind":"volume","name":"data"}]}],` +
+			`"secrets":[{"path":"api/db","action":"overwrite"}]}}`,
+			want: "the plan would overwrite the secret api/db"},
+		"a delete without prune": {plan: healPlanOf("workbook-ns-apps", "apps", `{"kind":"job","name":"old","action":"delete"}`),
+			want: "the delete of the job old of the release apps/r needs --prune"},
+		"a kind outside limits.kinds": {plan: healPlanOf("workbook-ns-apps", "apps", `{"kind":"volume","name":"data","action":"update"}`),
+			limits: LimitsConfig{Kinds: []string{"job"}}, want: "changes the volume data, a kind this run may not change"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &cluster{members: oneServer, plans: map[string]string{"apps": tc.plan}}
+			client, _ := serve(t, c)
+			conf := cfg()
+			conf.Limits = tc.limits
+
+			_, err := (&BindingApplier{Config: conf}).HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, drifted)
+			if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "nothing is healed") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			if c.operated != 0 {
+				t.Fatalf("%d applies", c.operated)
+			}
+		})
+	}
+
+	t.Run("the watcher's own job", func(t *testing.T) {
+		c := &cluster{members: oneServer, plans: map[string]string{
+			"apps": healPlanOf("workbook-ns-apps", "apps", `{"kind":"job","name":"api","action":"update"}`),
+		}}
+		client, _ := serve(t, c)
+
+		a := &BindingApplier{Config: cfg(), Self: &SelfJob{Namespace: "apps", Job: "api"}}
+
+		_, err := a.HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, drifted)
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "the watcher's own job apps/api") || c.operated != 0 {
+			t.Fatalf("got %v, %d applies", err, c.operated)
+		}
+	})
+
+	t.Run("a stack the workbook does not have", func(t *testing.T) {
+		gone := []gitops.DriftedRelease{{Stack: "workbook-ns-gone", Namespace: "gone", Release: "r"}}
+
+		_, err := (&BindingApplier{Config: cfg()}).HealTree(t.Context(), b, fetched, origin, &cluster{members: oneServer}, func(gitops.Event) {}, nil, gone)
+		if err == nil || !strings.Contains(err.Error(), "the workbook has no stack workbook-ns-gone") {
+			t.Fatalf("got %v", err)
+		}
+	})
 }

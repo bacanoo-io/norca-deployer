@@ -443,6 +443,9 @@ type driftAPI struct {
 	drift     map[string]string
 	gets      int
 	rollbacks []string
+	// releases, when set, answers GET /v1/releases in place of the two
+	// releases.
+	releases string
 }
 
 func (d *driftAPI) rolledBack() []string {
@@ -454,6 +457,8 @@ func (d *driftAPI) rolledBack() []string {
 func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
 	u, _ := url.Parse(path)
 	switch {
+	case u.Path == "/v1/releases" && d.releases != "":
+		return http.StatusOK, d.releases, nil
 	case u.Path == "/v1/releases":
 		return http.StatusOK, `[` +
 			`{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"revision":3}},` +
@@ -481,8 +486,7 @@ func (d *driftAPI) API(ctx context.Context, method, path string, body []byte) (i
 
 // The drift of the releases of a binding's stack is recorded in the status;
 // with drift = "heal" each drifted release is rolled back to its deployed
-// revision (applying the commit again would change nothing: the servers
-// skip an unchanged release); another stack's releases are not looked at.
+// revision, without a plan; another stack's releases are not looked at.
 func TestReconciler_Drift(t *testing.T) {
 	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
 		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,

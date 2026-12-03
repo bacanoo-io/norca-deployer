@@ -157,7 +157,9 @@ by hand.
 
 `policy.heal` names the kinds whose drift the daemon heals by setting the drifted release back to its deployed
 revision; the drift of
-every release is in the binding status either way. Jobs are not healed unless named.
+every release is in the binding status either way. Jobs are not healed unless named. A changed secret of a CSI
+volume or client secret of an auth method is healed by applying the stack of its release again from the last good
+commit, with the secrets of the workbook ([Workbook](workbook.md), "Secrets in the drift").
 
 ## What goes wrong most often
 

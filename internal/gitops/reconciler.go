@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -547,12 +548,16 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 // heal sets the drifted releases of a binding back to what they deployed
 // (gitops-rigger-design.md 5.5): each is rolled back to its deployed
-// revision, which writes the resources of that revision again. Applying the
-// last good commit again would not: the servers skip a release whose input
-// digest is unchanged, whatever its resources look like now. The drift is
-// read again first; a release whose drift the policy no longer heals, or
-// that no longer drifts, is left alone. phase is the phase of the binding
-// before the heal, which it keeps.
+// revision, which writes the resources of that revision again, without a
+// fetch, a plan or the value forms of a tree. A revision holds no
+// write-only secrets (writeOnlySecretTypes), so a release whose drift
+// includes them is not rolled back: a tree binding applies the stacks of
+// such releases again from its last good commit with their secrets
+// (Runner.HealTree), and a stack binding, whose secrets the deployer does
+// not hold, leaves them drifted and says so. The drift is read again
+// first; a release whose drift the policy no longer heals, or that no
+// longer drifts, is left alone. phase is the phase of the binding before
+// the heal, which it keeps.
 func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase string, start time.Time, log func(phase, details string, err error)) error {
 	metrics, notifier := r.observers()
 	st, err := r.updateStatus(ctx, b, nil)
@@ -601,8 +606,23 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return nil
 	}
 
+	rollback, reapply, unhealed := r.healPaths(b, drifted)
+
+	// A release whose write-only secrets drifted is not rolled back: the
+	// rollback would not restore them and would hide the drift. It stays
+	// drifted and reported.
+	if len(unhealed) > 0 {
+		texts := make([]string, 0, len(unhealed))
+		for i := range unhealed {
+			texts = append(texts, notHealedText(&unhealed[i]))
+		}
+		log("DRIFT", "Not healed: "+strings.Join(texts, "; "), nil)
+		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: st.LastGoodCommit,
+			Summary: strings.Join(texts, "; "), Drifted: unhealed})
+	}
+
 	var healed []string
-	for _, d := range drifted {
+	for _, d := range rollback {
 		if d.Revision == 0 {
 			return fail(fmt.Errorf("the release %s/%s has no deployed revision to restore", d.Namespace, d.Release))
 		}
@@ -614,14 +634,77 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		healed = append(healed, d.Namespace+"/"+d.Release)
 	}
 
+	var operation string
+	if len(reapply) > 0 {
+		res, err := r.healTree(ctx, b, st.LastGoodCommit, reapply, log)
+		if err != nil {
+			return fail(err)
+		}
+		operation = res.Operation
+		for _, d := range reapply {
+			log(PhaseApply, fmt.Sprintf("release %s/%s applied again from commit %s with the secrets of the workbook", d.Namespace, d.Release, shortCommit(st.LastGoodCommit)), nil)
+			healed = append(healed, d.Namespace+"/"+d.Release)
+		}
+	}
+
+	if len(healed) == 0 {
+		log("SKIPPED", "Nothing healed: no drifted release can be set back without its secrets", nil)
+		restore(func(st *BindingStatus) { st.HealPending = false })
+		metrics.ran(b.Name, "skipped", 0)
+		return nil
+	}
+
 	summary := "the drift is healed: " + strings.Join(healed, ", ")
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", summary, time.Since(start).Milliseconds()), nil)
 	// The drift stays recorded: the next check replaces it, and a drift
 	// the heal did not end is not healed again.
 	restore(func(st *BindingStatus) { st.LastError, st.HealPending = "", false })
 	metrics.ran(b.Name, OutcomeApplied, healTook(start))
-	notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Summary: summary, Drifted: drifted})
+	notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Operation: operation,
+		Summary: summary, Drifted: slices.Concat(rollback, reapply)})
 	return nil
+}
+
+// healPaths sorts the drifted releases of a heal: those rolled back to
+// their deployed revision; those of a tree binding whose write-only
+// secrets drifted, which the tree applier applies again from the last
+// good commit with their secrets; and those whose write-only secrets
+// drifted but that nothing here can restore (a stack binding: the
+// deployer does not hold its secrets), which are left drifted.
+func (r *Reconciler) healPaths(b *config.GitOpsBinding, drifted []DriftedRelease) (rollback, reapply, unhealed []DriftedRelease) {
+	r.mu.Lock()
+	_, healer := r.tree.(TreeHealer)
+	r.mu.Unlock()
+
+	for _, d := range drifted {
+		switch {
+		case len(writeOnlyDrift(&d)) == 0:
+			rollback = append(rollback, d)
+		case b.IsTree() && healer:
+			reapply = append(reapply, d)
+		default:
+			unhealed = append(unhealed, d)
+		}
+	}
+	return rollback, reapply, unhealed
+}
+
+// healTree applies the stacks of the drifted releases of a tree binding
+// again from the commit, with the daemon's client: the tree applier sends
+// their write-only secrets, which a rollback can't.
+func (r *Reconciler) healTree(ctx context.Context, b *config.GitOpsBinding, commit string, drifted []DriftedRelease, log func(phase, details string, err error)) (*Result, error) {
+	if commit == "" {
+		return nil, errors.New("the binding has no good commit to apply again")
+	}
+
+	r.mu.Lock()
+	treeApplier := r.tree
+	r.mu.Unlock()
+
+	opts := r.fetchOptions(b)
+	opts.CommitSHA = commit
+	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Unattended: true, Report: func(e Event) { log(e.Phase, e.Details, nil) }}
+	return runner.HealTree(ctx, b, opts, drifted)
 }
 
 // settleImages settles the pending image updates of a binding after a run

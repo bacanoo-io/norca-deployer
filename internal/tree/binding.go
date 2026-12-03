@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing/fstest"
@@ -21,6 +23,12 @@ import (
 
 // defaultBindingRegion is the region of a tree binding that names none.
 const defaultBindingRegion = "global"
+
+// The GitOps controller finds the heal of a tree binding by these.
+var (
+	_ gitops.HealDecider = (*BindingApplier)(nil)
+	_ gitops.TreeHealer  = (*BindingApplier)(nil)
+)
 
 // BindingApplier runs tree bindings for the GitOps controller
 // (platform-management-design.md §11): the fetched tree is built into its
@@ -109,6 +117,16 @@ func (a *BindingApplier) current() (*Config, *SelfJob) {
 // stops after the plans. A non-nil isolation asks the servers before the
 // first stack is sent: no signature vouches for the tree.
 func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event), isolation *gitops.IsolationCheck) (*gitops.Result, error) {
+	fsys, err := fetchedFS(fetched)
+	if err != nil {
+		return nil, err
+	}
+
+	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report, isolation)
+}
+
+// fetchedFS is the file system of a fetched tree.
+func fetchedFS(fetched *gitops.FetchResult) (fstest.MapFS, error) {
 	fsys := fstest.MapFS{}
 	for name, data := range fetched.Files {
 		// The fetch gives valid names; a name that is none ("." hides the
@@ -119,19 +137,27 @@ func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
 
-	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report, isolation)
+	return fsys, nil
 }
 
-// ApplyFS is ApplyTree of a tree in a file system: a fetched one, or the
-// directory the tree line of a node plan names (commit and origin empty, and
-// no isolation: the plan's own files).
-func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient,
-	report func(gitops.Event), isolation *gitops.IsolationCheck,
-) (*gitops.Result, error) {
-	say := func(phase, format string, args ...any) {
-		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
-	}
+// builtTree is the tree of a binding's run built into its stacks, with
+// what the run takes of the startup configuration.
+type builtTree struct {
+	tree   *Tree
+	stacks []*Stack
+	cfg    *Config
+	self   *SelfJob
+	kinds  map[string]bool
+	region string
+}
 
+// build loads the tree of a binding's run and builds its stacks, the value
+// forms resolved as the startup configuration allows; it checks them and
+// the versions of the servers of the region (stage A). keepGraph records
+// the graph of the tree for the binding.
+func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, client gitops.APIClient,
+	say func(phase, format string, args ...any), keepGraph bool,
+) (*builtTree, error) {
 	t, err := Load(fsys)
 	if err != nil {
 		return nil, fmt.Errorf("the workbook: %w", err)
@@ -169,7 +195,9 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
-	a.keepGraph(b.Name, commit, Graph(t, stacks))
+	if keepGraph {
+		a.keepGraph(b.Name, commit, Graph(t, stacks))
+	}
 
 	SetAtomic(stacks, cfg.Limits.OnFailure != OnFailureStop)
 
@@ -198,6 +226,26 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	case rep.Mixed && !b.PlanOnly():
 		return nil, fmt.Errorf("%w: the servers of the region %s run %s: an upgrade runs, the workbook is applied after it", gitops.ErrRetryLater, region, rep.ServerList())
 	}
+
+	return &builtTree{tree: t, stacks: stacks, cfg: cfg, self: self, kinds: kinds, region: region}, nil
+}
+
+// ApplyFS is ApplyTree of a tree in a file system: a fetched one, or the
+// directory the tree line of a node plan names (commit and origin empty, and
+// no isolation: the plan's own files).
+func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient,
+	report func(gitops.Event), isolation *gitops.IsolationCheck,
+) (*gitops.Result, error) {
+	say := func(phase, format string, args ...any) {
+		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
+	}
+
+	bt, err := a.build(ctx, b, fsys, commit, client, say, true)
+	if err != nil {
+		return nil, err
+	}
+
+	t, stacks, cfg, self, kinds, region := bt.tree, bt.stacks, bt.cfg, bt.self, bt.kinds, bt.region
 
 	auto, err := autoApply(b)
 	if err != nil {
@@ -354,6 +402,186 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 	}
 
 	return res, nil
+}
+
+// HealTree heals the drift of releases whose write-only secrets changed (a
+// CSI volume's secrets, the OIDC client secret of an auth method), which a
+// rollback can't restore: a revision holds no secrets (gitops.TreeHealer).
+// The fetched tree (the binding's last good commit) is built as a run
+// builds it, so the value forms of the secrets are resolved again, and
+// only the stacks that own the drifted releases are planned and applied:
+// each with the client given (the daemon's token, not the scoped tokens),
+// whatever policy.auto_apply says (the heal policy decided). A stack's plan
+// must apply exactly the drifted releases again with the content of their
+// deployed revision (the servers plan a drifted release of unchanged
+// content as an upgrade with its drift): a release that would be
+// installed, upgraded to other content, or removed, a secret written, a
+// value generated, or the watcher's own job blocks the heal, and so do the
+// guards of a run (prune, the kinds of limits.kinds, max_changes). Nothing
+// is applied when a stack is blocked. No tests run.
+func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient,
+	report func(gitops.Event), isolation *gitops.IsolationCheck, drifted []gitops.DriftedRelease,
+) (*gitops.Result, error) {
+	commit := fetched.CommitSHA
+	say := func(phase, format string, args ...any) {
+		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
+	}
+
+	fsys, err := fetchedFS(fetched)
+	if err != nil {
+		return nil, err
+	}
+
+	bt, err := a.build(ctx, b, fsys, commit, client, say, false)
+	if err != nil {
+		return nil, err
+	}
+
+	stacks, err := healStacks(bt.stacks, drifted)
+	if err != nil {
+		return nil, err
+	}
+
+	runner := &Runner{
+		Client: client, Report: report, Tree: bt.tree.Manifest.Tree.Name,
+		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: bt.kinds}, Commit: commit, Origin: origin,
+		Isolation: isolation,
+		Only:      healOnly(drifted, b.Prune(), bt.self),
+	}
+
+	plans, err := runner.Plan(ctx, stacks)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &gitops.Result{Stack: bt.tree.Manifest.Tree.Name, Commit: commit, Stacks: []gitops.StackOutcome{}}
+
+	var blocked []string
+
+	for _, p := range plans {
+		say(gitops.PhasePlan, "heal: stack %s: %s", p.Stack.Name, planLine(p))
+		res.Stacks = append(res.Stacks, gitops.StackOutcome{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Outcome: gitops.OutcomeInSync})
+
+		if p.Blocked != nil {
+			blocked = append(blocked, "stack "+p.Stack.Name+": "+p.Blocked.Error())
+		}
+	}
+
+	if err := CheckChanges(plans, bt.cfg.MaxChanges(), false); err != nil {
+		blocked = append(blocked, err.Error())
+	}
+
+	if len(blocked) > 0 {
+		return nil, fmt.Errorf("%w: nothing is healed: %s", ErrBlocked, strings.Join(blocked, "; "))
+	}
+
+	applied, err := runner.Apply(ctx, stacks)
+
+	for _, ar := range applied {
+		for i := range res.Stacks {
+			if res.Stacks[i].Stack == ar.Stack {
+				res.Stacks[i].Outcome, res.Stacks[i].Operation = ar.Outcome, ar.Operation
+			}
+		}
+
+		if ar.Operation != "" {
+			res.Operation = ar.Operation
+		}
+
+		if ar.Outcome == gitops.OutcomeApplied {
+			res.Outcome = gitops.OutcomeApplied
+		}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if res.Outcome == "" {
+		res.Outcome = gitops.OutcomeInSync
+	}
+
+	return res, nil
+}
+
+// healStacks are the stacks of the tree that own the drifted releases, in
+// the order of the tree; a stack the tree no longer has is an error.
+func healStacks(stacks []*Stack, drifted []gitops.DriftedRelease) ([]*Stack, error) {
+	want := map[string]bool{}
+	for _, d := range drifted {
+		want[d.Stack] = true
+	}
+
+	var out []*Stack
+
+	for _, s := range stacks {
+		if want[s.Name] {
+			out = append(out, s)
+			delete(want, s.Name)
+		}
+	}
+
+	if len(want) > 0 {
+		return nil, fmt.Errorf("the workbook has no stack %s, which owns drifted releases", strings.Join(slices.Sorted(maps.Keys(want)), ", "))
+	}
+
+	return out, nil
+}
+
+// healOnly is the check of a heal's plan of a stack: the plan applies the
+// drifted releases again with the content of their deployed revision (an
+// upgrade the servers planned for the drift) and nothing else. A drifted
+// release planned unchanged blocks it too: its drift is gone, or the
+// servers do not apply a drifted release of unchanged content again, and
+// a heal that applies nothing would leave the secrets as they are.
+func healOnly(drifted []gitops.DriftedRelease, prune bool, self *SelfJob) func(*Stack, *gitops.StackPlan) error {
+	want := map[gitops.ReleaseRef]bool{}
+	for _, d := range drifted {
+		want[gitops.ReleaseRef{Namespace: d.Namespace, Name: d.Release}] = true
+	}
+
+	return func(s *Stack, p *gitops.StackPlan) error {
+		var reasons []string
+
+		for _, rp := range p.Releases {
+			name := rp.Release.Namespace + "/" + rp.Release.Name
+
+			switch {
+			case rp.Action == actionUnchanged || rp.Action == actionDisabled:
+				if want[rp.Release] {
+					reasons = append(reasons, "the servers plan the drifted release "+name+
+						" as "+rp.Action+": its drift is gone, or they do not apply a drifted release of unchanged content again")
+				}
+			case rp.Action == actionRemove && !prune:
+				// The servers keep it.
+			case !want[rp.Release]:
+				reasons = append(reasons, "the plan would "+rp.Action+" the release "+name+", which did not drift")
+			case rp.Action != actionUpgrade || len(rp.Drift) == 0:
+				reasons = append(reasons, "the release "+name+" at this commit is not what it deployed (the plan would "+rp.Action+
+					" it): a heal applies only the deployed content again; apply the commit with workbook apply")
+			}
+		}
+
+		for _, sp := range p.Secrets {
+			if sp.Action != secretKeep {
+				reasons = append(reasons, "the plan would "+sp.Action+" the secret "+sp.Path)
+			}
+		}
+
+		if len(p.Generate) > 0 {
+			reasons = append(reasons, "the plan would generate values")
+		}
+
+		if touchesSelf(&Planned{Stack: s, Plan: p}, self) {
+			reasons = append(reasons, "the plan changes the watcher's own job "+self.String()+", which only a workbook apply changes")
+		}
+
+		if len(reasons) == 0 {
+			return nil
+		}
+
+		return fmt.Errorf("%w: a heal applies only the drifted releases again: %s", ErrBlocked, strings.Join(reasons, "; "))
+	}
 }
 
 // planLine is the plan of a stack in one line, for the log.

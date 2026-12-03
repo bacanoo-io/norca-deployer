@@ -342,6 +342,12 @@ type (
 		// (a configuration that leaves it and keeps its values, a quota
 		// still in use, ...).
 		Warnings []string `json:"warnings,omitempty"`
+		// Drift are the drifted resources of an upgrade whose content is
+		// that of the current revision: the servers plan a drifted release
+		// as an upgrade, which applies it again. Empty for a release whose
+		// content changed, and from servers that skip a drifted release
+		// of unchanged content.
+		Drift []Drift `json:"drift,omitempty"`
 	}
 
 	// ResourceChange is the change of one resource of a release: create,
@@ -509,6 +515,19 @@ type TreeApplier interface {
 	ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event), isolation *IsolationCheck) (*Result, error)
 }
 
+// TreeHealer is a TreeApplier that heals the drift of a tree binding's
+// releases whose write-only secrets changed (writeOnlySecretTypes), which
+// a rollback can't restore: a revision holds no secrets. HealTree builds
+// the fetched tree with its value forms, so the secrets are resolved
+// again, and applies the stacks of the drifted releases with the client
+// it is given (the daemon's token), only when their plans apply those
+// releases again as they were deployed; the guards of a run hold. The
+// policy decided the heal: auto_apply does not hold a stack of it.
+type TreeHealer interface {
+	HealTree(ctx context.Context, b *config.GitOpsBinding, fetched *FetchResult, origin *Origin, client APIClient, report func(Event),
+		isolation *IsolationCheck, drifted []DriftedRelease) (*Result, error)
+}
+
 // treeManifest is the file at the root of a tree.
 const treeManifest = "workbook.hcl"
 
@@ -521,29 +540,13 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return r.runSource(ctx, b, opts, values)
 	}
 
-	what := "the stack"
-	if b.IsTree() {
-		if r.Tree == nil {
-			return nil, fmt.Errorf("gitops binding %s: a workbook binding needs the workbook commands of this program", b.Name)
-		}
-		what, opts.RootFile = "the workbook", treeManifest
+	if b.IsTree() && r.Tree == nil {
+		return nil, fmt.Errorf("gitops binding %s: a workbook binding needs the workbook commands of this program", b.Name)
 	}
 
-	source := fmt.Sprintf("%s (%s)", SanitizeURL(opts.URL), resolveRef(opts))
-	if opts.Subpath != "" {
-		source += ", directory " + opts.Subpath
-	}
-	r.report(Event{Phase: PhaseFetch, Details: "fetching " + what + " from " + source + " into memory", Commit: wantedCommit(opts)})
-
-	res, err := FetchStackInMemory(ctx, opts)
+	res, err := r.fetch(ctx, b, opts)
 	if err != nil {
-		return nil, fmt.Errorf("gitops binding %s: fetching %s from %s: %w", b.Name, what, source, err)
-	}
-	if res.ArchiveError != "" {
-		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used (" + res.ArchiveError + "): the repository was cloned", Commit: res.CommitSHA})
-	}
-	if res.Signer != "" {
-		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
+		return nil, err
 	}
 
 	if err := r.syncRegistries(ctx, b); err != nil {
@@ -552,22 +555,13 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 
 	// A freeze file at the root of the tree or the stack: the commit is
 	// only planned until a commit removes it.
-	frozen := ""
-	if data, ok := res.Files[FreezeFile]; ok {
-		frozen = FreezeReason(data)
-		delete(res.Files, FreezeFile)
-		r.report(Event{Phase: PhasePlan, Details: fmt.Sprintf("%s is frozen (%s): %s; it is only planned", what, FreezeFile, frozen), Commit: res.CommitSHA})
+	frozen := takeFreeze(res)
+	if frozen != "" {
+		r.report(Event{Phase: PhasePlan, Details: fmt.Sprintf("%s is frozen (%s): %s; it is only planned", fetchedWhat(b), FreezeFile, frozen), Commit: res.CommitSHA})
 		b = b.WithMode(config.GitOpsModePlanOnly)
 	}
 
-	// No signature vouches for the stack (the options of a run decide, not
-	// the verify block of the plan): the servers get it to apply, or to plan
-	// unattended, only when they evaluate stacks in a process of their own;
-	// a plan run by hand needs no such servers.
-	var isolation *IsolationCheck
-	if len(opts.VerifyKeys) == 0 && (!b.PlanOnly() || r.Unattended) {
-		isolation = &r.isolation
-	}
+	isolation := r.isolationFor(b, opts)
 
 	if b.IsTree() {
 		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
@@ -602,6 +596,94 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		out.Frozen = frozen
 	}
 	return out, err
+}
+
+// fetchedWhat is what a binding fetches, for the events and the errors.
+func fetchedWhat(b *config.GitOpsBinding) string {
+	if b.IsTree() {
+		return "the workbook"
+	}
+	return "the stack"
+}
+
+// fetch fetches the stack directory or the tree of a binding as opts say
+// into memory, verifying the signature of its commit or tag, and reports
+// it.
+func (r *Runner) fetch(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (*FetchResult, error) {
+	what := fetchedWhat(b)
+	if b.IsTree() {
+		opts.RootFile = treeManifest
+	}
+
+	source := fmt.Sprintf("%s (%s)", SanitizeURL(opts.URL), resolveRef(opts))
+	if opts.Subpath != "" {
+		source += ", directory " + opts.Subpath
+	}
+	r.report(Event{Phase: PhaseFetch, Details: "fetching " + what + " from " + source + " into memory", Commit: wantedCommit(opts)})
+
+	res, err := FetchStackInMemory(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: fetching %s from %s: %w", b.Name, what, source, err)
+	}
+	if res.ArchiveError != "" {
+		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used (" + res.ArchiveError + "): the repository was cloned", Commit: res.CommitSHA})
+	}
+	if res.Signer != "" {
+		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
+	}
+	return res, nil
+}
+
+// takeFreeze takes the freeze file out of the fetched files and returns its
+// reason; "" when there is none.
+func takeFreeze(res *FetchResult) string {
+	data, ok := res.Files[FreezeFile]
+	if !ok {
+		return ""
+	}
+	delete(res.Files, FreezeFile)
+	return FreezeReason(data)
+}
+
+// isolationFor is the isolation check of a run: no signature vouches for
+// the stack (the options of a run decide, not the verify block of the
+// plan), so the servers get it to apply, or to plan unattended, only when
+// they evaluate stacks in a process of their own; a plan run by hand needs
+// no such servers.
+func (r *Runner) isolationFor(b *config.GitOpsBinding, opts *FetchOptions) *IsolationCheck {
+	if len(opts.VerifyKeys) == 0 && (!b.PlanOnly() || r.Unattended) {
+		return &r.isolation
+	}
+	return nil
+}
+
+// HealTree heals the drifted releases of a tree binding whose write-only
+// secrets changed (Reconciler.heal): it fetches the commit opts pin (the
+// binding's last good commit), verified as a run's, and has the tree
+// healer apply the stacks of those releases again with the runner's
+// client. A commit with a freeze file heals nothing.
+func (r *Runner) HealTree(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, drifted []DriftedRelease) (*Result, error) {
+	healer, ok := r.Tree.(TreeHealer)
+	if !b.IsTree() || !ok {
+		return nil, fmt.Errorf("gitops binding %s: only the workbook commands of this program apply a workbook again to heal it", b.Name)
+	}
+	if wantedCommit(opts) == "" {
+		return nil, fmt.Errorf("gitops binding %s: the heal names no commit to apply again", b.Name)
+	}
+
+	res, err := r.fetch(ctx, b, opts)
+	if err != nil {
+		return nil, err
+	}
+	if frozen := takeFreeze(res); frozen != "" {
+		return nil, fmt.Errorf("gitops binding %s: the workbook at commit %s is frozen (%s): no drift is healed from it", b.Name, shortCommit(res.CommitSHA), frozen)
+	}
+
+	out, err := healer.HealTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
+	}
+	return out, nil
 }
 
 // FreezeFile is the file at the root of a tree or a stack that freezes it:

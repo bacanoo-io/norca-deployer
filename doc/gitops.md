@@ -250,8 +250,11 @@ operation, the last error and the failures in a row.
   stack owns (`GET /v1/release/<name>/drift`). A drift is recorded in the status (`drifted`, with the resources
   and whether they are missing or modified) and logged when it changes. With `drift = "heal"` a binding that
   applies rolls each drifted release back to its deployed revision, once per new drift, which writes its
-  resources again; applying the commit again would not, as the servers skip a release whose input is
-  unchanged. A plan-only binding only reports. Fields the autoscaler owns are no drift. The token needs `read`
+  resources again. A release whose drift includes the secrets of a CSI volume (`volume`) or the OIDC client
+  secret of an auth method (`acl-auth-method`) is not rolled back: no revision holds these secrets, so the
+  servers would keep the changed secret and record it as the release's, and the drift would vanish unrestored.
+  It stays drifted, and the log and a `drifted` notification say why; only an apply that sends the secrets
+  restores them (a workbook binding heals it that way: [Workbook](workbook.md)). A plan-only binding only reports. Fields the autoscaler owns are no drift. The token needs `read`
   on the releases, and `write` on them to heal.
 
 ```shell

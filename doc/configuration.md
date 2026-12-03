@@ -376,7 +376,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].policy.prune` | `false` | Uninstall the releases the stack owns and no longer has |
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
-| `bindings[].policy.drift` | `report` | `heal`: a binding that applies sets a drifted release back to its deployed revision (a stack binding) |
+| `bindings[].policy.drift` | `report` | `heal`: a binding that applies sets a drifted release back to its deployed revision (a stack binding); a release whose volume or auth-method secrets drifted is left drifted and reported ([GitOps](gitops.md#status-retries-and-pause)) |
 | `bindings[].policy.window` | — | Change window, e.g. `Mon-Fri 07:00-19:00 Europe/Budapest`: outside it a run only plans and a run at its opening applies ([GitOps](gitops.md#status-retries-and-pause)) |
 | `bindings[].policy.test` | `off` | `after-apply` runs the tests of the releases an apply installed or upgraded; a failed test fails the run (stack bindings) |
 | `bindings[].policy.on_test_failure` | `report` | `rollback` also rolls the upgraded releases back to their revision before the run; needs `test: after-apply` |
@@ -384,7 +384,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].policy.drift_interval` | `5m` | How often the drift of the releases is looked at; at least `1m`, `off` never |
 | `bindings[].workbook` | | `workbook {}`: the binding applies a whole workbook; its `subpath` is the root of the workbook. See [Platform workbook](workbook.md#a-workbook-binding-of-the-gitops-daemon) |
 | `bindings[].policy.auto_apply` | every kind | Of a workbook binding: the kinds a stack's plan may change to be applied by the run; `[]` none |
-| `bindings[].policy.heal` | | Of a workbook binding: the kinds whose drift is healed |
+| `bindings[].policy.heal` | | Of a workbook binding: the kinds whose drift is healed; a release whose volume or auth-method secrets drifted is healed by applying its stack again from the last good commit ([Platform workbook](workbook.md#a-workbook-binding-of-the-gitops-daemon)) |
 
 A binding and its `policy` take no other key. See [GitOps](gitops.md).
 

@@ -17,9 +17,12 @@ import (
 
 // The actions of a plan of the servers that the guards look at.
 const (
-	actionDelete  = "delete"
-	actionRemove  = "remove"
-	actionInstall = "install"
+	actionDelete    = "delete"
+	actionRemove    = "remove"
+	actionInstall   = "install"
+	actionUpgrade   = "upgrade"
+	actionUnchanged = "unchanged"
+	actionDisabled  = "disabled"
 )
 
 // The resource kinds of the release API whose deletion needs more than
@@ -149,7 +152,7 @@ func HasChanges(p *Planned) bool {
 
 	for _, rp := range p.Plan.Releases {
 		switch rp.Action {
-		case "unchanged", "disabled":
+		case actionUnchanged, actionDisabled:
 		case actionRemove:
 			if p.Prune {
 				return true
@@ -222,6 +225,20 @@ type Runner struct {
 	// signature vouches for the tree of a binding's run
 	// (gitops.StackRun.Isolation).
 	Isolation *gitops.IsolationCheck
+	// Only, when set, checks each plan after the guards, the plan an
+	// apply is made of too: a heal applies only a plan that applies the
+	// drifted releases again (healOnly).
+	Only func(s *Stack, p *gitops.StackPlan) error
+}
+
+// check is why the plan of a stack may not be applied: the guards, then
+// Only; nil when it may.
+func (r *Runner) check(s *Stack, p *gitops.StackPlan) error {
+	if err := r.Guards.Check(p); err != nil || r.Only == nil {
+		return err
+	}
+
+	return r.Only(s, p)
 }
 
 // checkApproved refuses the apply of a stack whose plan is not the one of
@@ -299,7 +316,7 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 				return err
 			}
 
-			return r.Guards.Check(p)
+			return r.check(s, p)
 		},
 	}
 }
@@ -369,7 +386,7 @@ func (r *Runner) Plan(ctx context.Context, stacks []*Stack) ([]*Planned, error) 
 		}
 
 		redactPlan(plan, s)
-		out = append(out, &Planned{Stack: s, Plan: plan, Warnings: warnings, Blocked: r.Guards.Check(plan), Prune: r.Guards.Prune})
+		out = append(out, &Planned{Stack: s, Plan: plan, Warnings: warnings, Blocked: r.check(s, plan), Prune: r.Guards.Prune})
 	}
 
 	return out, nil
