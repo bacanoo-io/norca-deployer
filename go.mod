@@ -13,6 +13,7 @@ replace (
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/bacanoo-io/norca-pki v0.3.1
+	github.com/bacanoo-io/norca/norca/api v0.0.0-20230103221135-ce00d683f9be
 	github.com/bacanoo-io/norca/norca/controller v0.0.0-00010101000000-000000000000
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
 	github.com/go-git/go-git/v6 v6.0.0-beta.1
@@ -32,7 +33,6 @@ require (
 	github.com/agext/levenshtein v1.2.1 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
-	github.com/bacanoo-io/norca/norca/api v0.0.0-20230103221135-ce00d683f9be // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/go-git/gcfg/v2 v2.0.2 // indirect

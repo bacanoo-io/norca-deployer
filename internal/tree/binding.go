@@ -462,6 +462,14 @@ func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, 
 		Only:      healOnly(drifted, b.Prune(), bt.self),
 	}
 
+	// A heal of the daemon and the watcher goes with their client's token;
+	// with TokenRequired each stack goes with its own token, as in a run.
+	if a.TokenRequired {
+		if runner.ClientFor, err = scopedClients(bt.cfg, bt.region, client, true); err != nil {
+			return nil, err
+		}
+	}
+
 	plans, err := runner.Plan(ctx, stacks)
 	if err != nil {
 		return nil, err

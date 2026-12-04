@@ -645,6 +645,46 @@ func TestBindingApplier_HealTree(t *testing.T) {
 		}
 	})
 
+	// With TokenRequired (norca-gitops) a heal plans and applies a stack
+	// with its scoped token, never with the client's.
+	t.Run("token required: the scoped token", func(t *testing.T) {
+		c := &cluster{members: oneServer, plans: map[string]string{
+			"apps": healPlanOf("workbook-ns-apps", "apps", `{"kind":"volume","name":"data","action":"update"}`),
+		}}
+		client, tokens := serve(t, c)
+
+		res, err := (&BindingApplier{Config: cfg(), TokenRequired: true}).HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, drifted)
+		if err != nil || res.Outcome != gitops.OutcomeApplied {
+			t.Fatalf("HealTree: %+v, %v", res, err)
+		}
+
+		if got := tokens(); !got["apps-token"] || got["daemon-token"] {
+			t.Fatalf("tokens %v, want the scoped token only", got)
+		}
+	})
+
+	// A drifted stack no token names is not healed with the client's.
+	t.Run("token required: no token", func(t *testing.T) {
+		c := &cluster{members: oneServer, plans: map[string]string{
+			"default": healPlanOf("workbook-global", "default", `{"kind":"volume","name":"data","action":"update"}`),
+		}}
+		client, tokens := serve(t, c)
+		global := []gitops.DriftedRelease{{Stack: "workbook-global", Namespace: "default", Release: "r",
+			Resources: []gitops.DriftResource{{Type: "volume", Name: "data", Reason: "modified"}}}}
+
+		_, err := (&BindingApplier{Config: cfg(), TokenRequired: true}).HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, global)
+		if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-global") {
+			t.Fatalf("got %v, want no token for stack workbook-global", err)
+		}
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		if got := tokens(); len(got) != 0 || c.operated != 0 {
+			t.Fatalf("tokens %v, %d applies: want no stack request", got, c.operated)
+		}
+	})
+
 	for name, tc := range map[string]struct {
 		plan   string
 		limits LimitsConfig
