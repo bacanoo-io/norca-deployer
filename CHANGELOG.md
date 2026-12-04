@@ -7,6 +7,15 @@ GitHub release.
 
 ### Added
 
+- `norca-gitops`, the GitOps controller run in the cluster: the operator of the objects of the kind
+  `gitops.norca.io/Binding` (`cmd/norca-gitops`, installed by the Rigger module `norca-gitops`, with `count = 2` for
+  leader election). A Binding is a stack or workbook binding of the daemon as an object that names the secrets of its
+  credentials, tokens, webhook key and `!enc:` key below `gitops/<name>/` or `gitops/shared/` of its namespace; a
+  repository or notification secret is sent only to the URLs of its `allowed_urls`, and the operator's own identity
+  only reads (a Binding without a token is `Degraded`). The status is in the object, a webhook is
+  `/webhook?binding=<namespace>.<name>` and only the leader takes it. `gitops status`, `pause`, `resume` and `sync`
+  take `--object <namespace>/<name>`. `@file` and `!env:` values are refused in it. See
+  [the GitOps operator](doc/gitops-operator.md).
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
   space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca
   servers whose Rigger has the kind `kv-entry`. The keys are resources of `workbook-global`, owned one by one; a
@@ -56,6 +65,7 @@ GitHub release.
 
 ### Changed
 
+- Building from source needs Go 1.27.4 (`go 1.27.4`), for `norca-deployer` as well as `norca-gitops`.
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window
   brings, on servers that evaluate stacks in a process of their own (Norca with the isolated evaluation of Rigger).
   Before it sends such a stack, a run asks the servers of the region `GET /v1/rigger/info` (once per run and region,

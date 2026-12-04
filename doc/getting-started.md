@@ -2,7 +2,7 @@
 
 ## Requirements
 
-**Operator machine:** the `norca-deployer` binary (build it with Go 1.26 or newer) and SSH access to every node.
+**Operator machine:** the `norca-deployer` binary (build it with Go 1.27.4 or newer) and SSH access to every node.
 
 **Linux nodes:** a supported operating system (below) with systemd (OpenRC on Alpine), `sha256sum` and `tar`. SSH as `root`, or as a user with `sudo` or `doas` (`connection.become: true`). The deployer's commands run in `sh`; `bash` is needed only for scripts of the plan with `interpreter: bash` (the default).
 

@@ -21,7 +21,7 @@ A single-binary installer and lifecycle tool for [Norca](https://github.com/baca
 
 ## Build
 
-Requires Go 1.26 or newer.
+Requires Go 1.27.4 or newer.
 
 ```sh
 go build -o bin/norca-deployer ./cmd/norca-deployer
@@ -156,7 +156,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [Machines of the node scaling operator](doc/node-scaling-machines.md)
 - [Bootstrap secrets and ACL policies](doc/secrets-and-policies.md)
 - [Rigger stacks](doc/rigger.md)
-- [GitOps](doc/gitops.md)
+- [GitOps](doc/gitops.md) and [the GitOps operator](doc/gitops-operator.md)
 - [Platform workbook](doc/workbook.md), [the watcher](doc/workbook-watch.md) and [the runbook](doc/workbook-runbook.md)
 - [Several datacenters with NATS](doc/multi-datacenter.md)
 - [Multi-region](doc/multi-region.md)

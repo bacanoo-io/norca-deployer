@@ -1,0 +1,315 @@
+# The GitOps operator
+
+<!-- description: norca-gitops runs the GitOps controller inside the cluster as the operator of the Binding objects: a Binding names a repository, a workbook or a published stack and the secrets of its credentials and tokens. Install, the Binding, secrets and allowed_urls, the webhook, high availability and the CLI. -->
+
+`norca-gitops` is the [GitOps](gitops.md) controller **run in the cluster**. It is a job of Norca, installed by the
+Rigger module `norca-gitops`, and it is the operator of the objects of the kind `gitops.norca.io/Binding`: a
+**Binding** is a binding of the GitOps daemon written as an object of the cluster, with the names of secrets in
+place of its credentials. The operator fetches, verifies, plans, applies, heals, tests, rolls back and notifies as
+`gitops daemon` does, with the same engine and the same [policy](gitops.md#policy); what it adds is that the
+bindings live in the cluster, are changed with `norca object apply`, and keep their status in their own object.
+
+**When to use which:**
+
+| | `gitops daemon` / `workbook watch` | `norca-gitops` |
+| --- | --- | --- |
+| Runs | on a machine you keep, outside the cluster, or as a job you set up | as a job of the cluster, from a module |
+| Bindings | in a plan or a startup configuration file | objects, in the namespace of the team |
+| Credentials | in the file, `!env:`, `@file`, `!enc:` | in the secrets of the namespace, read at every run |
+| Status | the Variable `gitops/<binding>/status` | the object of the Binding (`status`), and its events |
+| High availability | none; one process | `count = 2` or more, one leader |
+| Works when the cluster is down | yes | no: it is part of the cluster |
+| Regions | any, one block per region | the region of the agent it runs on |
+
+Use the daemon or the watcher to **bring a cluster up** and to keep a platform that must be repaired even when the
+cluster is down. Use the operator when the teams of a running cluster should connect their own repositories
+**without a deployer machine**, each with the secrets and tokens of its own namespace. Both can run side by side;
+they must not claim the same release or object.
+
+## Install
+
+The operator is the module `norca/norca-gitops` of the global registry. It registers the object kind, binds an ACL
+policy to its job and runs one instance, or several with leader election. The module needs the namespace
+`norca-system` (the namespace of the operator modules), which it does not create:
+
+```shell
+norca namespace apply -description "Norca operators" norca-system   # once
+norca rigger registry sync global
+norca operator api -namespace norca-system -X PUT /v1/rigger/install <<'EOF'
+{"Release": "norca-gitops", "Registry": "global", "Module": "norca/norca-gitops", "Version": "~> 0.1"}
+EOF
+norca rigger release status norca-gitops -namespace norca-system
+```
+
+- **The binary** `norca-gitops` must be on the nodes (`/usr/local/bin/norca-gitops` by default), built in a checkout
+  of this repository with `go build -o norca-gitops ./cmd/norca-gitops` (Go 1.27.4), or the job runs an image with
+  `driver = "docker"`. The variables of the module name the path, the image and the driver.
+- **High availability:** `count = 2` (up to 5) runs the instances on different nodes with `-leader-election`. They
+  share a lease, the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`), and only the
+  holder of the lease runs the Bindings; a standby takes it over when the leader stops renewing it. The lease is
+  not a resource of the release, so uninstalling leaves it.
+- **One operator serves one region**, the region of the agent it runs on. A Binding's `spec.region` is empty or that
+  region.
+- The flags `-namespace` (`*`, every namespace, by default), `-workbook-namespace` (`norca-system`),
+  `-lease-namespace`, `-workers`, `-resync` and `-listen` are the variables `namespace`, `workbook_namespace`,
+  `lease_namespace`, `workers`, `resync` and `port` of the module. With one `namespace` that is not the workbook
+  namespace, set `workbook_namespace` to it too, or workbook Bindings are not served.
+
+The module's README in the registry lists the variables and the ACL policy it binds. **The operator's own identity
+only reads**: its client refuses every request that is not a GET, and every run, apply and status write goes with
+the token of the Binding (below).
+
+## A Binding
+
+A Binding has **exactly one source**, `repository` or `published`, and is written like any object:
+
+```hcl
+kind      = "gitops.norca.io/Binding"
+name      = "shop"
+namespace = "apps"
+
+spec {
+  repository {
+    url         = "https://git.example.com/apps/shop.git"
+    branch      = "main"
+    subpath     = "stack"
+    auth_secret = "gitops/shop/repo"
+  }
+
+  tokens {
+    default = "gitops/shop/token"
+  }
+
+  values = {
+    replicas = 3
+  }
+  values_secret = "gitops/shop/values"
+
+  webhook {
+    secret = "gitops/shop/webhook"
+    events = ["push"]
+  }
+
+  policy = {
+    mode          = "apply"
+    poll_interval = "5m"
+  }
+
+  notifications = [
+    { name = "chat", url_secret = "gitops/shared/chat", format = "slack" },
+  ]
+}
+```
+
+```shell
+norca object apply shop.binding.hcl
+norca object list gitops.norca.io/Binding -namespace apps
+```
+
+The binding of this example is a **stack binding**: it applies the stack at `stack/` of the repository into the
+namespace of the Binding (`apps`), with the token named in `tokens.default`.
+
+A **workbook Binding** has `workbook {}`: its `subpath` is the root of a [platform workbook](workbook.md), and it
+writes into the namespaces of the workbook's stacks. It is allowed **only in the workbook namespace**
+(`norca-system` by default), since it writes into many namespaces:
+
+```hcl
+kind      = "gitops.norca.io/Binding"
+name      = "platform"
+namespace = "norca-system"
+
+spec {
+  repository {
+    url         = "https://git.example.com/platform/workbook.git"
+    branch      = "main"
+    subpath     = "workbook"
+    auth_secret = "gitops/platform/repo"
+  }
+
+  workbook {}
+
+  tokens {
+    default = "gitops/platform/token"
+    plan    = "gitops/platform/read-token"
+    scoped = [
+      { name = "apps", secret = "gitops/platform/apps-token", stacks = ["workbook-ns-apps"] },
+    ]
+  }
+
+  key_secret = "gitops/platform/key"
+
+  limits = {
+    max_changes = 50
+    prune       = false
+  }
+
+  policy = {
+    mode          = "apply"
+    poll_interval = "2m"
+  }
+}
+```
+
+### The fields of the spec
+
+| Field | Meaning |
+| --- | --- |
+| `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential |
+| `published` | A published stack of a registry instead of a repository: `source`, `version`, `registry`, as [a published stack](gitops.md#a-published-stack) |
+| `workbook` | `{}` makes the Binding a workbook Binding (the workbook namespace only) |
+| `region` | Empty or the region of the operator; another one is refused |
+| `values` | Plain values of the variables of the stack or workbook |
+| `values_secret` | A secret whose every item is a value too (for sensitive ones); an item that is also in `values` is refused |
+| `key_secret` | The secret with the master key of the `!enc:` values |
+| `tokens.default` | The secret with the Norca token every run applies with |
+| `tokens.scoped[]` | A workbook Binding: `name`, `secret` and the `stacks` (names or patterns) the token is used for |
+| `tokens.plan` | A workbook Binding: the token of the plans and reads (a read-only token) |
+| `verify` | `public_keys`: the armored PGP keys; a commit or tag must be signed by one of them |
+| `webhook` | `secret` (the secret with the key of the forge's signatures), `events`, `filter_branches`, `filter_tags` |
+| `policy` | The `policy` block of a binding of the daemon (`mode`, `poll_interval`, `drift`, `max_failures`, `window`, and so on); a key it does not have is refused |
+| `limits` | A workbook Binding: the `limits` block of the workbook's startup configuration (`max_changes`, `prune`, `kinds`, `on_failure`, `rollback_scope`, `test`) |
+| `sync_registries` | The registries the servers sync before the plan, in this order |
+| `notifications[]` | `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events`: outgoing webhooks of the Binding's events |
+| `paused`, `pause_reason` | Stop the runs, and say why: [below](#the-cli) |
+| `sync_request`, `resume_request` | A new value runs the Binding once, or clears its failures: the CLI sets them to the time |
+
+**The schema and the rules of the kind refuse a bad spec when it is written** (a secret outside its prefix, two
+sources); the operator checks it again and shows a spec it cannot run as `Degraded` in the status of the object.
+
+## Secrets and tokens
+
+A Binding never holds a credential. It names **secrets of its own namespace**, and the operator reads each one at
+every run and keeps none, so a rotated or revoked secret counts from the next run on. The paths are only:
+
+- `gitops/<name of the Binding>/...`, the secrets of this Binding, and
+- `gitops/shared/...`, secrets the namespace shares between its Bindings (a chat webhook, say).
+
+Any other path, and a `.` or `..` segment, is refused by the schema and by the operator. The items it reads:
+
+| Secret of the Binding | Items |
+| --- | --- |
+| `tokens.default`, `tokens.plan`, `tokens.scoped[].secret` | `token`: a Norca token |
+| `repository.auth_secret` | `token` (an HTTP token of the repository) **or** `ssh_private_key`, and `allowed_urls` |
+| `notifications[].url_secret` | `url` and `allowed_urls` |
+| `webhook.secret` | `key`: the key of the signatures of the forge's webhook |
+| `key_secret` | `key`: the master key of the `!enc:` values |
+| `values_secret` | every item is the value of a variable of the same name |
+
+```shell
+norca secret put -namespace apps gitops/shop/repo \
+  token=... allowed_urls=https://git.example.com/apps
+norca secret put -namespace apps gitops/shop/token token=...
+norca secret put -namespace apps gitops/shop/webhook key=...
+norca secret put -namespace apps gitops/shared/chat \
+  url=https://chat.example.com/hooks/... allowed_urls=https://chat.example.com/hooks
+```
+
+### allowed_urls
+
+A repository secret and a notification secret have the item **`allowed_urls`**: URL prefixes, one per line. **A
+credential is sent only to a URL that has one of them as its prefix**: the same scheme and host, and a path that is
+equal or below at a segment boundary.
+
+| `allowed_urls` | The URL | Sent? |
+| --- | --- | --- |
+| `https://git.example.com/apps` | `https://git.example.com/apps/shop.git` | yes |
+| `https://git.example.com/apps` | `https://git.example.com/apps-evil/x.git` | no, not at a path boundary |
+| `https://git.example.com/apps` | `http://git.example.com/apps/shop.git` | no, another scheme |
+
+**A secret without `allowed_urls` is not used.** A Binding whose URL is not covered fails with an error that names
+the secret and the URL, and nothing is sent to that host.
+
+### The security rule
+
+**The right to write a Binding in a namespace is the right to use that namespace's GitOps secrets**, each of them
+only towards its `allowed_urls`: whoever writes a Binding can make the operator read `gitops/<name>/...` and
+`gitops/shared/...` of the namespace and send them to the URLs the secret's owner allowed, and to nowhere else.
+Everything follows from that:
+
+- **The operator's own identity never applies and never writes.** It reads the Bindings and the named secrets,
+  and writes the status and events of the objects. A Binding without a token (`tokens.default`, or the scoped
+  token of a stack of a workbook) is `Degraded` with "no token for stack <name>"; it is **never** applied with the
+  operator's identity. What a Binding may change is what its token may.
+- **A secret reference is a path in the Binding's own namespace**, below its own prefix or `gitops/shared/`. A
+  Binding naming `gitops/other/token` is `Degraded` and reads nothing.
+- **A workbook Binding is only in the workbook namespace**, which only operators of the platform write to.
+- **The ACL policy of the operator** grants `read-secret` on `gitops/*` of the served namespaces on the path rule
+  only, never on a whole namespace. Serve one namespace with `namespace = "apps"` when the operator should not see
+  the others.
+- Rotate by writing the secret again; revoke by deleting it, or the token.
+
+## The webhook and the leader
+
+The operator listens on the port `http` of its job, with the service `norca-gitops`. A forge's webhook goes to
+
+```text
+http://<address of the service>/webhook?binding=<namespace>.<name>
+```
+
+for example `?binding=apps.shop`. It is signed with the `key` of the Binding's `webhook.secret`, as the
+[daemon's webhook](gitops.md#gitops-daemon), and runs the Binding on a matching push or release; an unknown
+Binding, one without a webhook and a wrong signature are all answered with the same 401.
+
+- **Only the leader takes a webhook.** The service check is `/healthz/leader`, which only the leader passes, so a
+  route that follows the healthy instances of the service reaches the leader. A push that reaches a standby is
+  answered with 503, and the next poll of the leader (`policy.poll_interval`) catches it up. The standbys fail the
+  check by design.
+- `GET /healthz` says the process is alive, `GET /metrics` serves the series of the operator and of the
+  [daemon's metrics](gitops.md#metrics).
+
+## The CLI
+
+The commands of `gitops` that take a binding name take **`--object <namespace>/<name>`** for a Binding object
+instead, over the HTTP API of the cluster (the cluster flags apply); the token of the CLI needs `write` on the
+object:
+
+```shell
+norca-deployer gitops status --object apps/shop
+norca-deployer gitops pause  --object apps/shop --reason "release freeze"
+norca-deployer gitops resume --object apps/shop
+norca-deployer gitops sync   --object apps/shop
+```
+
+- `status` prints the status of the object as `gitops status` prints that of a binding.
+- `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
+  it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
+- `sync` sets a new `spec.sync_request`, which has the operator run the Binding once.
+- **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
+  the new head.
+
+All of them change the object with a check-and-set; they conflict, and say so, with someone who writes the spec at
+the same moment. Changing `paused` or a request does not restart the Binding.
+
+## Status
+
+The status is in the object, `norca object get gitops.norca.io/Binding shop -namespace apps`: the
+[status of a binding](gitops.md#status-retries-and-pause) (`phase`, `lastAppliedCommit`, `lastRun`,
+`consecutiveFailures`, `lastError`, the drift, the operation), the common fields of the operator SDK (`conditions`,
+`observedGeneration`) and the events of the Binding. `norca object list` shows four columns:
+
+| Column | Meaning |
+| --- | --- |
+| `Phase` | `InSync`, `OutOfSync`, `Applying`, `Failed`, `Degraded` or `Paused` |
+| `Commit` | The commit last applied |
+| `Last run` | When the last run was |
+| `Failures` | The failures in a row |
+
+`Ready` is true in `InSync`, `Progressing` while it applies or a failed run is retried, and `Degraded` when the
+operator stopped retrying: a spec it can't use, no token, a secret that is missing or not allowed. The message of
+the failure is the last error, free of secret values.
+
+## What differs from the watcher
+
+- **`@file` and `!env:` values are refused**: "not available in the operator; use !enc: or values_secret". The
+  operator has neither files nor an environment of the Binding to read. `!enc:` values need `key_secret`, the
+  master key is no file of the machine.
+- **Credentials are secrets** named in the Binding, with `allowed_urls`, not `auth_secret` text or `secret_key` in a
+  file. The webhook key of a Binding is `webhook.secret`.
+- **One operator, one region**: no `region` block, no `placement`, no proxy; the operator is where the cluster
+  is.
+- **Workbook Bindings only in `-workbook-namespace`.** A stack Binding goes into the namespace of its object.
+- **The status is in the object of the Binding**, not in the Variable `gitops/<binding>/status`.
+- **Pause, resume and sync are fields of the spec**, so they are also changed with `norca object apply` or a
+  GitOps workbook that holds the Binding objects.
+- A workbook's own protection against changing itself (`workbook watch`'s `self` block) is not there: the
+  operator is a job like the others, and the workbook Binding that holds its own release is yours to design.

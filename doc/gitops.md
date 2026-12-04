@@ -398,6 +398,9 @@ flags serve `gitops daemon` and the other `gitops` commands that reach the clust
 
 ## gitops daemon
 
+The daemon runs where you run it, outside the cluster. The same engine runs as a job of the cluster, with bindings
+that are objects, in [the GitOps operator](gitops-operator.md).
+
 ```shell
 NORCA_GITOPS_API_TOKEN=... norca-deployer gitops daemon --addr :9095 \
   --tls-cert daemon.pem --tls-key daemon-key.pem

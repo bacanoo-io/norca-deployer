@@ -159,7 +159,9 @@ such a supervisor:
   is a cache in the user's cache directory;
 - it needs the master key (`--secret-key-file`) only when the startup configuration holds `!enc:` values.
 
-A watcher outside the cluster it manages is the **break-glass path**: it still runs when Norca is down.
+A watcher outside the cluster it manages is the **break-glass path**: it still runs when Norca is down. A workbook
+that is kept from inside the cluster, with a high availability of its own, is a workbook Binding of
+[the GitOps operator](gitops-operator.md).
 
 ## As a Norca job
 
