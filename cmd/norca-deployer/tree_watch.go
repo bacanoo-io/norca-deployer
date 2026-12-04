@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -334,6 +335,12 @@ block of the startup configuration (--config, --region) and its placement.`,
 			if object.set() {
 				return object.sync(cmd, conn.objectClient)
 			}
+			// Without --object the running watcher is asked: the cluster is
+			// not reached.
+			if err := refuseFlags(cmd, slices.Concat([]string{"config", "region"}, endpointFlags),
+				"needs --object: without it workbook sync asks the running watcher (--addr)"); err != nil {
+				return err
+			}
 			if _, err := f.call(cmd, http.MethodPost, "/v1/workbook/sync", http.StatusAccepted); err != nil {
 				return err
 			}
@@ -345,6 +352,21 @@ block of the startup configuration (--config, --region) and its placement.`,
 	conn.registerObject(cmd, "The startup configuration whose region block reaches the API, with --object (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
 	object.register(cmd)
 	return cmd
+}
+
+// endpointFlags are the flags of how a workbook command reaches the API
+// (treeFlags.registerEndpoint).
+var endpointFlags = []string{"server", "norca-token-env", "norca-ca-cert", "norca-insecure-skip-tls-verify", "placement", "proxy"}
+
+// refuseFlags is a usage error for the first of the flags names that is set:
+// it would do nothing (why).
+func refuseFlags(cmd *cobra.Command, names []string, why string) error {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			return usageError{fmt.Errorf("--%s %s", name, why)}
+		}
+	}
+	return nil
 }
 
 // newTreePauseCmd is tree pause and tree resume: they stop and start the
@@ -370,6 +392,18 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
 				return object.pause(cmd, conn.objectClient, pause, why)
+			}
+			// Without --object the binding and its region are those of the
+			// watch block; with --addr the running watcher changes its status
+			// and the cluster is not reached.
+			if err := refuseFlags(cmd, []string{"region"}, "needs --object: without it the region is that of the watch block"); err != nil {
+				return err
+			}
+			if f.addr != "" {
+				if err := refuseFlags(cmd, slices.Concat([]string{"config"}, endpointFlags),
+					"has no effect with --addr: the running watcher changes its status"); err != nil {
+					return err
+				}
 			}
 			path := "/v1/workbook/resume"
 			if pause {

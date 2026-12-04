@@ -89,6 +89,8 @@ GitHub release.
 - `workbook pause` and `resume` without `--addr` (the status in the cluster) take the endpoint flags of the other
   workbook commands (`--server`, `--norca-token-env`, `--norca-ca-cert`, `--norca-insecure-skip-tls-verify`,
   `--placement`, `--proxy`), which win over the region block of the startup configuration, as they do there.
+  These flags and `--config` are refused with `--addr`, where the running watcher changes its status and they did
+  nothing; `--region` is refused without `--object`, and `workbook sync` refuses all of them without `--object`.
 
 ### Fixed
 

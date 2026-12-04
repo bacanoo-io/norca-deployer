@@ -320,6 +320,31 @@ func TestWorkbookStatus_ObjectAsJSON(t *testing.T) {
 	}
 }
 
+// The flags of workbook sync, pause and resume that reach the cluster for
+// --object are refused where they would do nothing: without --object (sync
+// asks the running watcher; pause and resume take the region of the watch
+// block), and with --addr (the running watcher changes its status).
+func TestWorkbookCommands_ObjectFlagsWithoutObject(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"workbook", "sync", "--region", "go"}, "--region needs --object"},
+		{[]string{"workbook", "sync", "--config", "region.hcl"}, "--config needs --object"},
+		{[]string{"workbook", "sync", "--server", "http://127.0.0.1:1"}, "--server needs --object"},
+		{[]string{"workbook", "sync", "--proxy", "corp"}, "--proxy needs --object"},
+		{[]string{"workbook", "pause", "--region", "go"}, "--region needs --object"},
+		{[]string{"workbook", "resume", "--region", "go"}, "--region needs --object"},
+		{[]string{"workbook", "pause", "--addr", "127.0.0.1:1", "--server", "http://127.0.0.1:1"}, "--server has no effect with --addr"},
+		{[]string{"workbook", "resume", "--addr", "127.0.0.1:1", "--config", "region.hcl"}, "--config has no effect with --addr"},
+	} {
+		code, _, stderr := execute(t, tc.args...)
+		if code != exitUsage || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v: code %d stderr %s; want a usage error %q", tc.args, code, stderr, tc.want)
+		}
+	}
+}
+
 // connectProxy is an HTTP proxy that tunnels CONNECT requests, as a corporate
 // proxy does; it counts its tunnels.
 type connectProxy struct {
