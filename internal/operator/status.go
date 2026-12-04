@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -40,13 +41,11 @@ type Status struct {
 // (gitops.StatusStore): the operator's runs write it with check-and-set.
 // Every write of the operator goes through Update, one at a time per
 // object, so that the runs (the binding's status) and the reconciles (the
-// common fields, the served requests) keep each other's fields: a
-// check-and-set conflict can then only come from a writer of the spec, and
-// the status the SDK writes again on the newer object is still the merged
-// one.
+// common fields, the served requests) keep each other's fields. A write that
+// loses the check-and-set (to a writer of the spec, or to another instance)
+// is made again from the object as it is now, fenced again: Update runs the
+// check-and-set loop itself, the SDK makes one attempt per write.
 type ObjectStatusStore struct {
-	// Objects reads and writes the Binding objects.
-	Objects *controller.Objects
 	// Keys gives the object of a binding by its name in the reconciler;
 	// false for a binding without one.
 	Keys func(bindingName string) (controller.ObjectKey, bool)
@@ -55,9 +54,55 @@ type ObjectStatusStore struct {
 	// that no longer leads writes nothing.
 	Fence func(ctx context.Context) error
 
+	// objects reads the Binding objects and writes their status, one
+	// attempt per write (singleStatusWrite).
+	objects *controller.Objects
+
 	mu    sync.Mutex
 	locks map[controller.ObjectKey]*objectLock
 }
+
+// newObjectStatusStore returns the status store of the Bindings over the
+// object API, with keys and fence as ObjectStatusStore.Keys and Fence.
+func newObjectStatusStore(objs controller.ObjectsAPI, keys func(string) (controller.ObjectKey, bool), fence func(context.Context) error) (*ObjectStatusStore, error) {
+	objects, err := controller.NewNativeObjects(Kind, singleStatusWrite{objs})
+	if err != nil {
+		return nil, err
+	}
+
+	return &ObjectStatusStore{Keys: keys, Fence: fence, objects: objects}, nil
+}
+
+// errStatusConflict marks a status write that lost the check-and-set.
+var errStatusConflict = errors.New("the status was written by another writer meanwhile")
+
+// singleStatusWrite is the object API with a status write whose
+// check-and-set conflict no longer wraps controller.ErrConflict: the SDK's
+// Objects.UpdateStatus, which would retry a conflict with the status it
+// computed for the old object and without the fence, returns it at once,
+// and ObjectStatusStore.Update retries from the current object.
+type singleStatusWrite struct{ controller.ObjectsAPI }
+
+func (s singleStatusWrite) UpdateObjectStatus(ctx context.Context, kind controller.Kind, namespace, name string, status map[string]any, cas uint64) (*api.CustomObject, error) {
+	out, err := s.ObjectsAPI.UpdateObjectStatus(ctx, kind, namespace, name, status, cas)
+	if errors.Is(err, controller.ErrConflict) {
+		return nil, statusConflict{err.Error()}
+	}
+
+	return out, err
+}
+
+// statusConflict is a lost check-and-set of a status write: errStatusConflict
+// with the text of the API's error, which it does not wrap.
+type statusConflict struct{ text string }
+
+func (e statusConflict) Error() string { return e.text }
+
+func (statusConflict) Is(target error) bool { return target == errStatusConflict }
+
+// maxStatusAttempts bounds the attempts of a status write that loses the
+// check-and-set to another writer.
+const maxStatusAttempts = 5
 
 // objectLock serializes the writes of one object; users counts those that
 // hold or wait for it.
@@ -117,19 +162,45 @@ func (s *ObjectStatusStore) Save(ctx context.Context, b *config.GitOpsBinding, s
 
 // Update changes the status of the Binding key: change gets the status as
 // the object holds it now and changes it, and the result is written with
-// check-and-set. A status that can't be read is given as empty: it would
-// block every later write otherwise. A Binding that is gone, or was created
-// anew meanwhile, is not written, and that is no error.
+// check-and-set. A write that loses the check-and-set reads the object again
+// and calls change again, up to maxStatusAttempts times; the fence is asked
+// before every attempt. A status that can't be read is given as empty: it
+// would block every later write otherwise. A Binding that is gone, or was
+// created anew meanwhile, is not written, and that is no error.
 func (s *ObjectStatusStore) Update(ctx context.Context, key controller.ObjectKey, change func(*Status)) error {
 	unlock := s.lock(key)
 	defer unlock()
 
-	obj, err := s.Objects.Get(ctx, key)
+	// first is the object the first attempt read: a later attempt writes
+	// only to it, never to a Binding created anew with its name.
+	var first *controller.Object
+
+	for range maxStatusAttempts {
+		done, err := s.attempt(ctx, key, &first, change)
+		if done || err != nil {
+			return err
+		}
+	}
+
+	return fmt.Errorf("writing the status of the Binding %s: %d attempts lost the check-and-set to other writers: %w",
+		key, maxStatusAttempts, controller.ErrConflict)
+}
+
+// attempt is one attempt of Update: done is false when the write lost the
+// check-and-set. first is the object of the first attempt, which the first
+// attempt sets.
+func (s *ObjectStatusStore) attempt(ctx context.Context, key controller.ObjectKey, first **controller.Object, change func(*Status)) (bool, error) {
+	obj, err := s.objects.Get(ctx, key)
 	switch {
 	case errors.Is(err, controller.ErrNotFound):
-		return nil
+		return true, nil
 	case err != nil:
-		return fmt.Errorf("reading the Binding %s: %w", key, err)
+		return true, fmt.Errorf("reading the Binding %s: %w", key, err)
+	case *first == nil:
+		*first = obj
+	case !sameIncarnation(*first, obj):
+		// Deleted and created anew meanwhile: the status is not this one's.
+		return true, nil
 	}
 
 	var cur Status
@@ -141,16 +212,30 @@ func (s *ObjectStatusStore) Update(ctx context.Context, key controller.ObjectKey
 
 	if s.Fence != nil {
 		if err := s.Fence(ctx); err != nil {
-			return err
+			return true, err
 		}
 	}
 
-	_, err = s.Objects.UpdateStatus(ctx, obj, &cur)
-	if err != nil && !errors.Is(err, controller.ErrNotFound) {
-		return err
+	_, err = s.objects.UpdateStatus(ctx, obj, &cur)
+	switch {
+	case err == nil, errors.Is(err, controller.ErrNotFound):
+		return true, nil
+	case errors.Is(err, errStatusConflict):
+		return false, nil
 	}
 
-	return nil
+	return true, err
+}
+
+// sameIncarnation reports whether cur is a later version of obj and not an
+// object created anew with its name (as the SDK's UpdateStatus checks its
+// retries): the same ID, or without IDs the same CreateIndex.
+func sameIncarnation(obj, cur *controller.Object) bool {
+	if obj.ID != "" && cur.ID != "" {
+		return obj.ID == cur.ID
+	}
+
+	return obj.CreateIndex == 0 || obj.CreateIndex == cur.CreateIndex
 }
 
 // lock takes the write lock of the object key; the function it returns
@@ -192,7 +277,7 @@ func (s *ObjectStatusStore) object(ctx context.Context, name string) (*controlle
 		return nil, nil
 	}
 
-	obj, err := s.Objects.Get(ctx, key)
+	obj, err := s.objects.Get(ctx, key)
 	switch {
 	case errors.Is(err, controller.ErrNotFound):
 		return nil, nil

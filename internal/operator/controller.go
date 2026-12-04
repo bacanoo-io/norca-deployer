@@ -217,7 +217,9 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		return nil
 	}
 
-	c.status = &ObjectStatusStore{Objects: c.ctrl.Objects(), Keys: c.key, Fence: c.leading}
+	if c.status, err = newObjectStatusStore(cfg.Backend, c.key, c.leading); err != nil {
+		return nil, err
+	}
 
 	return c, nil
 }
