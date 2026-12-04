@@ -35,10 +35,12 @@ func BindingRegion(b *config.GitOpsBinding) string {
 	return b.Region
 }
 
-// The GitOps controller finds the heal of a tree binding by these.
+// The GitOps controller finds the heal of a tree binding and the clients of
+// its stacks by these.
 var (
-	_ gitops.HealDecider = (*BindingApplier)(nil)
-	_ gitops.TreeHealer  = (*BindingApplier)(nil)
+	_ gitops.HealDecider  = (*BindingApplier)(nil)
+	_ gitops.TreeHealer   = (*BindingApplier)(nil)
+	_ gitops.StackClients = (*BindingApplier)(nil)
 )
 
 // BindingApplier runs tree bindings for the GitOps controller
@@ -784,6 +786,78 @@ func scopedClients(cfg *Config, region string, base gitops.APIClient, required b
 
 		return &scoped, nil
 	}, nil
+}
+
+// StackTokens reports whether the stacks go with tokens of their own
+// (gitops.StackClients): with TokenRequired.
+func (a *BindingApplier) StackTokens() bool { return a.TokenRequired }
+
+// StackClient is the client of a stack of the tree binding b outside a run
+// (gitops.StackClients): the rollback of a heal, the cancel of its
+// operations, the reads that settle the image updates. With TokenRequired it
+// is the client of a run of the stack (its scoped token, else the region's
+// token), and an error when the stack has no token, which then goes with no
+// other; without, the daemon's and the watcher's, it is base.
+func (a *BindingApplier) StackClient(b *config.GitOpsBinding, base gitops.APIClient, stack string) (gitops.APIClient, error) {
+	if !a.TokenRequired {
+		return base, nil
+	}
+
+	cfg, _ := a.current()
+	if cfg == nil {
+		cfg = &Config{}
+	}
+
+	clientFor, err := scopedClients(cfg, BindingRegion(b), base, true)
+	if err != nil {
+		return nil, err
+	}
+
+	return clientFor(stack, false)
+}
+
+// BindingClient is the client of what is the binding's and no stack's (the
+// marker of its image updates, gitops.StackClients): with TokenRequired the
+// region's token of the configuration (tokens.default of norca-gitops), and
+// an error when there is none; without, base.
+func (a *BindingApplier) BindingClient(b *config.GitOpsBinding, base gitops.APIClient) (gitops.APIClient, error) {
+	if !a.TokenRequired {
+		return base, nil
+	}
+
+	cfg, _ := a.current()
+	if cfg == nil || len(cfg.Regions) == 0 {
+		return nil, fmt.Errorf("%w: no token for the binding %s: the configuration has no region block with tokens", ErrBlocked, b.Name)
+	}
+
+	reg, err := cfg.Region(BindingRegion(b))
+	if err != nil {
+		return nil, err
+	}
+
+	source := reg.TokenSource()
+	if source.IsZero() {
+		return nil, fmt.Errorf("%w: no token for the binding %s: the region %s has no token", ErrBlocked, b.Name, reg.Name)
+	}
+
+	hc, ok := base.(*gitops.HTTPClient)
+	if !ok {
+		return nil, fmt.Errorf("%w: the token of the binding %s needs an HTTP client of the API, not %T", ErrBlocked, b.Name, base)
+	}
+
+	token, err := source.resolve(cfg)
+	if err == nil && token == "" {
+		err = errors.New("it is empty")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("%w: the token of the region %s gives no token for the binding %s (%w)", ErrBlocked, reg.Name, b.Name, err)
+	}
+
+	own := *hc
+	own.Token = token
+
+	return &own, nil
 }
 
 // resolve reads a token: an environment variable, a file next to the

@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -364,9 +365,25 @@ func (st *BindingStatus) stackRefs(b *config.GitOpsBinding) [][2]string {
 // binding (5.10, gitops cancel); the servers stop it before its next
 // release. It returns the operations it cancelled.
 func CancelOperations(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus) ([]string, error) {
-	var out []string
+	return cancelOperations(ctx, func(string) (APIClient, error) { return client, nil }, b, st)
+}
+
+// cancelOperations is CancelOperations with the client of each stack from
+// clientFor. A stack it gives no client for is left alone, never cancelled
+// with another client; its error is returned with the others at the end.
+func cancelOperations(ctx context.Context, clientFor func(stack string) (APIClient, error), b *config.GitOpsBinding, st *BindingStatus) ([]string, error) {
+	var (
+		out     []string
+		skipped []error
+	)
 
 	for _, ref := range st.stackRefs(b) {
+		client, err := clientFor(ref[1])
+		if err != nil {
+			skipped = append(skipped, fmt.Errorf("the operations of the stack %s are not cancelled: %w", ref[1], err))
+			continue
+		}
+
 		q := url.Values{"namespace": {ref[0]}}
 		if b.Region != "" {
 			q.Set("region", b.Region)
@@ -382,7 +399,7 @@ func CancelOperations(ctx context.Context, client APIClient, b *config.GitOpsBin
 			}
 		}
 		if err := getAPI(ctx, client, "/v1/objects/rigger.norca.io/Operation?"+q.Encode(), &objects); err != nil {
-			return out, fmt.Errorf("the operations of the stack %s: %w", ref[1], err)
+			return out, errors.Join(append(skipped, fmt.Errorf("the operations of the stack %s: %w", ref[1], err))...)
 		}
 
 		for _, o := range objects {
@@ -395,18 +412,18 @@ func CancelOperations(ctx context.Context, client APIClient, b *config.GitOpsBin
 			cancel()
 
 			if err != nil {
-				return out, fmt.Errorf("cancelling %s: %w", o.Name, err)
+				return out, errors.Join(append(skipped, fmt.Errorf("cancelling %s: %w", o.Name, err))...)
 			}
 
 			if status != http.StatusOK {
-				return out, fmt.Errorf("cancelling %s: %w", o.Name, &apiError{Status: status, Body: body})
+				return out, errors.Join(append(skipped, fmt.Errorf("cancelling %s: %w", o.Name, &apiError{Status: status, Body: body}))...)
 			}
 
 			out = append(out, o.Name)
 		}
 	}
 
-	return out, nil
+	return out, errors.Join(skipped...)
 }
 
 // OwnedRelease is a release a binding's stack owns: its revision and phase.
@@ -420,6 +437,11 @@ type OwnedRelease struct {
 
 // OwnedReleases lists the releases the stacks of a binding own.
 func OwnedReleases(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus) ([]OwnedRelease, error) {
+	return ownedReleases(ctx, client, b, st.stackRefs(b))
+}
+
+// ownedReleases lists the releases the stacks refs (namespace, name) own.
+func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBinding, refs [][2]string) ([]OwnedRelease, error) {
 	q := url.Values{"namespace": {"*"}}
 	if b.Region != "" {
 		q.Set("region", b.Region)
@@ -443,8 +465,6 @@ func OwnedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 	if err := getAPI(ctx, client, "/v1/releases?"+q.Encode(), &releases); err != nil {
 		return nil, fmt.Errorf("the releases: %w", err)
 	}
-
-	refs := st.stackRefs(b)
 
 	var out []OwnedRelease
 

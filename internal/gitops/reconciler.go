@@ -329,11 +329,17 @@ func (r *Reconciler) cancelOnShutdown() {
 		st, err := r.updateStatus(ctx, b, nil)
 		if err == nil {
 			// The operations of the binding's stacks are cancelled with the
-			// client of its run, never the reconciler's own identity.
+			// client of its run (of each stack, when its tree applier gives
+			// them their own tokens), never the reconciler's own identity.
 			env := r.prepare(ctx, *b)
 			if err = env.err; err == nil {
+				clientFor := env.stackClients(&env.binding)
+				if clientFor == nil {
+					clientFor = func(string) (APIClient, error) { return env.client, nil }
+				}
+
 				var names []string
-				names, err = CancelOperations(ctx, env.client, &env.binding, st)
+				names, err = cancelOperations(ctx, clientFor, &env.binding, st)
 				for _, n := range names {
 					r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "CANCEL", Details: "The operation " + n + " is cancelled: the daemon stops", Operation: n})
 				}
@@ -713,12 +719,26 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 		}
 	}
 
+	// Each release is rolled back with the client of its stack (the stack's
+	// own token in norca-gitops); a stack that has none blocks the heal
+	// before anything is rolled back or applied.
+	clients := make([]APIClient, len(rollback))
+	for i, d := range slices.Concat(rollback, reapply) {
+		c, err := env.stackClient(b, d.Stack)
+		if err != nil {
+			return fail(err)
+		}
+		if i < len(rollback) {
+			clients[i] = c
+		}
+	}
+
 	var healed []string
-	for _, d := range rollback {
+	for i, d := range rollback {
 		if d.Revision == 0 {
 			return fail(fmt.Errorf("the release %s/%s has no deployed revision to restore", d.Namespace, d.Release))
 		}
-		rev, err := RollbackRelease(ctx, env.client, ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
+		rev, err := RollbackRelease(ctx, clients[i], ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
 		if err != nil {
 			return fail(err)
 		}
@@ -800,6 +820,9 @@ func (r *Reconciler) healTree(ctx context.Context, env *runEnv, b *config.GitOps
 // cleared and what failed. A binding that only plans settles nothing. The
 // markers are read and written with the client of the run: with a preparer
 // (norca-gitops), the binding's token, never the reconciler's own identity.
+// When the tree applier gives the stacks tokens of their own (StackClients),
+// what a stack runs is read with its client, a stack without one is left
+// out, and the marker goes with the binding's own client.
 func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.GitOpsBinding, commit string, runErr error, log func(phase, details string, err error)) {
 	if b.PlanOnly() {
 		return
@@ -810,7 +833,12 @@ func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.Gi
 		log("WARN", "The pending image updates were not looked at: the status was not read", err)
 		return
 	}
-	cleared, failed, err := settleImageUpdates(ctx, env.client, b, st, runErr)
+	marker, err := env.bindingClient(b)
+	if err != nil {
+		log("WARN", "The pending image updates were not settled", err)
+		return
+	}
+	cleared, failed, err := settleImageUpdates(ctx, marker, env.stackClients(b), b, st, runErr)
 	if err != nil {
 		log("WARN", "The pending image updates were not settled", err)
 	}

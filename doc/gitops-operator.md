@@ -259,9 +259,12 @@ Everything follows from that:
   names it and there is no `tokens.default`) blocks the run: nothing is applied, and the Binding is `Failed` with
   "no token for stack <name>", not retried. Neither is **ever** applied with the operator's identity. What a
   Binding may change is what its token may.
-- **In a workbook Binding the scoped tokens plan and apply the stacks they name**; `tokens.default` does the rest:
-  a heal that sets a release back to its deployed revision, the cancel of running operations and the markers of
-  the image updates go with `tokens.default`, never with a scoped token.
+- **In a workbook Binding each stack goes with its own token**: the scoped token that names it, else
+  `tokens.default`. That holds for everything done to the stack, not only its plans and applies: a heal that sets a
+  release back to its deployed revision, the cancel of its running operations and the reads of what it runs when
+  the image updates are settled. A stack that no token covers is left alone ("no token for stack <name>": a heal
+  that would touch it heals nothing). The marker of the image updates is the Binding's, not a stack's: it goes with
+  `tokens.default`, and without one the image updates are not settled (a warning in the log).
 - **A repository on the operator's node** (`file://`, a local path) is refused unless the operator runs with
   `-allow-file-urls`, which lets every author of a Binding read the Git repositories of that node.
 - **A secret reference is a path in the Binding's own namespace**, below its own prefix or `gitops/shared/`. A
@@ -348,7 +351,8 @@ run: the Binding is `Failed` until `max_failures` makes it `Degraded`. A workboo
 - **Workbook Bindings only in `-workbook-namespace`.** A stack Binding goes into the namespace of its object.
 - **The status is in the object of the Binding**, not in the Variable `gitops/<binding>/status`. The marker of
   the pending image updates of a Binding is the Variable `gitops/<namespace>.<name>/image-updates`, read and written
-  with the Binding's token (`tokens.default`), so that token needs `read` and `write` on it.
+  with the Binding's token (`tokens.default`), so that token needs `read` and `write` on it; the releases, jobs and
+  deployments of a stack are read with the stack's token.
 - **Pause, resume and sync are fields of the spec**, so they are also changed with `norca object apply` or a
   GitOps workbook that holds the Binding objects.
 - **`policy.cancel_on_shutdown` has no effect with leader election** (`count` above 1, or `leader_election`): when

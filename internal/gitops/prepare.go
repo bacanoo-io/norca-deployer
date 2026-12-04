@@ -24,6 +24,67 @@ type RunSetup struct {
 	Notifications []config.GitOpsNotification
 }
 
+// StackClients is a tree applier whose stacks go each with a token of its
+// own (tree.BindingApplier with TokenRequired, norca-gitops). What a run does
+// outside the tree applier for a stack (the rollback of a heal, the cancel of
+// its operations, the reads that settle the image updates) goes with the
+// client it gives for that stack, never with the client of the run.
+type StackClients interface {
+	// StackTokens reports whether the stacks go with tokens of their own;
+	// false: every stack goes with the client of the run, and the methods
+	// below are not asked.
+	StackTokens() bool
+	// StackClient is the client of the stack of b, made from base; an error
+	// ("no token for stack <s>") when no token is the stack's: the stack is
+	// then left alone.
+	StackClient(b *config.GitOpsBinding, base APIClient, stack string) (APIClient, error)
+	// BindingClient is the client of what is the binding's and no stack's
+	// (the marker of its image updates); an error when the binding has no
+	// token of its own.
+	BindingClient(b *config.GitOpsBinding, base APIClient) (APIClient, error)
+}
+
+// ownTokens is the tree applier of the run's binding b when its stacks go
+// with tokens of their own (StackClients); nil when they go with the run's
+// client.
+func (env *runEnv) ownTokens(b *config.GitOpsBinding) StackClients {
+	if sc, ok := env.tree.(StackClients); ok && b.IsTree() && sc.StackTokens() {
+		return sc
+	}
+
+	return nil
+}
+
+// stackClient is the client of a stack of the run's binding b: the one its
+// tree applier gives (StackClients), else the run's.
+func (env *runEnv) stackClient(b *config.GitOpsBinding, stack string) (APIClient, error) {
+	if sc := env.ownTokens(b); sc != nil {
+		return sc.StackClient(b, env.client, stack)
+	}
+
+	return env.client, nil
+}
+
+// bindingClient is the client of what is the run's binding's and no stack's:
+// the one its tree applier gives (StackClients), else the run's.
+func (env *runEnv) bindingClient(b *config.GitOpsBinding) (APIClient, error) {
+	if sc := env.ownTokens(b); sc != nil {
+		return sc.BindingClient(b, env.client)
+	}
+
+	return env.client, nil
+}
+
+// stackClients is the choice of the client of each stack of b
+// (runEnv.stackClient); nil when every stack goes with the run's client.
+func (env *runEnv) stackClients(b *config.GitOpsBinding) func(stack string) (APIClient, error) {
+	if env.ownTokens(b) == nil {
+		return nil
+	}
+
+	return func(stack string) (APIClient, error) { return env.stackClient(b, stack) }
+}
+
 // RunPreparer reads the secrets of a binding for one run. The daemon and the
 // workbook watcher set none: their bindings are resolved at load.
 type RunPreparer func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error)

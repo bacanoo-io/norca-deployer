@@ -6,10 +6,13 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,6 +297,244 @@ func TestReconciler_HealWriteOnlySecrets(t *testing.T) {
 			t.Fatalf("rollbacks %v\n%s", got, log)
 		}
 	})
+}
+
+// stackTokens is a tree applier whose stacks have clients of their own, as
+// tree.BindingApplier with TokenRequired gives them (norca-gitops): a stack it
+// has no client for is refused, never sent with the client of the run.
+type stackTokens struct {
+	treeDecider
+	stacks  map[string]APIClient
+	binding APIClient
+}
+
+func (stackTokens) StackTokens() bool { return true }
+
+func (s stackTokens) StackClient(_ *config.GitOpsBinding, _ APIClient, stack string) (APIClient, error) {
+	if c, ok := s.stacks[stack]; ok {
+		return c, nil
+	}
+
+	return nil, fmt.Errorf("blocked: no token for stack %s", stack)
+}
+
+func (s stackTokens) BindingClient(*config.GitOpsBinding, APIClient) (APIClient, error) {
+	if s.binding == nil {
+		return nil, errors.New("blocked: no token for the binding")
+	}
+
+	return s.binding, nil
+}
+
+// recorder records the requests it passes on.
+type recorder struct {
+	APIClient
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *recorder) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, method+" "+path)
+	r.mu.Unlock()
+
+	return r.APIClient.API(ctx, method, path, body)
+}
+
+func (r *recorder) called() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Clone(r.calls)
+}
+
+// twoStackDriftAPI is a cluster whose stacks demo and other own a drifted
+// release each: cache and db, both a job modified by hand.
+func twoStackDriftAPI() *driftAPI {
+	owned := func(name, stack string) string {
+		return `{"Namespace":"production","Name":"` + name + `","Spec":{"owner":{"kind":"stack","namespace":"production","name":"` + stack + `"}},"Status":{"revision":3}}`
+	}
+
+	return &driftAPI{fakeNorca: &fakeNorca{}, releases: "[" + owned("cache", "demo") + "," + owned("db", "other") + "]", drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+		"db":    `{"Drifted":true,"Resources":[{"type":"job","name":"db","reason":"modified"}]}`,
+	}}
+}
+
+// A tree binding whose stacks have tokens of their own rolls each drifted
+// release back with the client of its stack, never the run's; a stack
+// without a token blocks the heal before anything is rolled back.
+func TestReconciler_HealRollsBackWithTheStacksToken(t *testing.T) {
+	good := strings.Repeat("d", 40)
+	b := config.GitOpsBinding{Name: "tree", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Heal: []string{"all"}},
+		Forgejo: &config.RepoConfig{URL: "file:///nowhere", Branch: "main"}}
+
+	heal := func(t *testing.T, tokens stackTokens) (*driftAPI, error) {
+		t.Helper()
+
+		api := twoStackDriftAPI()
+		r := NewReconciler(nil, api, time.Hour)
+		t.Cleanup(r.Close)
+		r.SetTreeApplier(tokens)
+
+		store := &MemoryStore{}
+		r.SetStore(store)
+		r.RegisterBinding(b)
+		st := &BindingStatus{Binding: b.Name, Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}, {Stack: "other", Namespace: "production"}},
+			Phase: PhaseInSync, HealPending: true, LastGoodCommit: good}
+		if err := store.Save(t.Context(), &b, st); err != nil {
+			t.Fatal(err)
+		}
+
+		return api, r.ReconcileBinding(t.Context(), b.Name, triggerHeal, &WebhookEvent{Branch: "main", CommitSHA: good})
+	}
+
+	t.Run("every stack has a token", func(t *testing.T) {
+		demo, other := twoStackDriftAPI(), twoStackDriftAPI()
+		api, err := heal(t, stackTokens{stacks: map[string]APIClient{"demo": demo, "other": other}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := demo.rolledBack(); !slices.Equal(got, []string{"production/cache@3"}) {
+			t.Errorf("the client of demo rolled back %v", got)
+		}
+		if got := other.rolledBack(); !slices.Equal(got, []string{"production/db@3"}) {
+			t.Errorf("the client of other rolled back %v", got)
+		}
+		if got := api.rolledBack(); len(got) != 0 {
+			t.Errorf("the client of the run rolled back %v", got)
+		}
+	})
+
+	t.Run("a stack without a token", func(t *testing.T) {
+		demo := twoStackDriftAPI()
+		api, err := heal(t, stackTokens{stacks: map[string]APIClient{"demo": demo}})
+		if err == nil || !strings.Contains(err.Error(), "no token for stack other") {
+			t.Fatalf("heal: %v", err)
+		}
+
+		if got := slices.Concat(demo.rolledBack(), api.rolledBack()); len(got) != 0 {
+			t.Errorf("rolled back %v although the heal is blocked", got)
+		}
+	})
+}
+
+// operationsAPI answers the list of the operations of a namespace with one
+// running operation of the stack demo, and their cancel.
+type operationsAPI struct{}
+
+func (operationsAPI) API(_ context.Context, method, path string, _ []byte) (int, string, error) {
+	switch {
+	case method == http.MethodGet && strings.HasPrefix(path, "/v1/objects/rigger.norca.io/Operation?"):
+		return http.StatusOK, `[{"Name":"demo-1","Spec":{"stack":"demo"},"Status":{"phase":"Running"}},` +
+			`{"Name":"other-1","Spec":{"stack":"other"},"Status":{"phase":"Running"}}]`, nil
+	case method == http.MethodPut && strings.HasSuffix(strings.Split(path, "?")[0], "/cancel"):
+		return http.StatusOK, "{}", nil
+	}
+
+	return http.StatusNotFound, "unknown path", nil
+}
+
+// A run that cancel_on_shutdown stops is cancelled stack by stack with the
+// client of each stack; a stack without a token is left, never cancelled with
+// the client of the run.
+func TestCancelOnShutdown_UsesTheStacksClient(t *testing.T) {
+	rec, _, b, _ := signedFixture(t, time.Millisecond)
+	b.Tree = &config.GitOpsTree{}
+	b.Policy = &config.GitOpsPolicy{CancelOnShutdown: true}
+	rec.RegisterBinding(b)
+	store := &MemoryStore{}
+	rec.SetStore(store)
+	if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "b", Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}, {Stack: "other", Namespace: "production"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	base, demo := &recorder{APIClient: operationsAPI{}}, &recorder{APIClient: operationsAPI{}}
+	var n atomic.Int32
+	started := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		if n.Add(1) == 1 {
+			// The run under way.
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &RunSetup{Binding: b, Client: base, Tree: stackTokens{stacks: map[string]APIClient{"demo": demo}}}, nil
+	})
+
+	rec.Schedule("b", &WebhookEvent{})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run did not start")
+	}
+	rec.Close()
+
+	if got := base.called(); len(got) != 0 {
+		t.Fatalf("the client of the run was used: %v", got)
+	}
+	if got := demo.called(); !slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "PUT /v1/rigger/operation/demo-1/cancel") }) ||
+		slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "other-1") }) {
+		t.Fatalf("the client of demo sent %v", got)
+	}
+
+	var log []string
+	for _, e := range rec.logger.Tail(100, "b") {
+		log = append(log, e.Phase+" "+e.Details+" "+e.Error)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "no token for stack other") {
+		t.Fatalf("the stack without a token is not reported:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// The image updates of a tree binding whose stacks have tokens of their own
+// are settled with the client of each stack (the releases, jobs and
+// deployments it reads) and the binding's own client (the marker), never the
+// client of the run; a stack without a token is left out and reported.
+func TestSettleImages_UsesTheStacksClient(t *testing.T) {
+	imageHealthWait = 300 * time.Millisecond
+	t.Cleanup(func() { imageHealthWait = 5 * time.Minute })
+
+	b := &config.GitOpsBinding{Name: "shop", Namespace: "production", Tree: &config.GitOpsTree{}}
+	st := &BindingStatus{Binding: "shop", Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}, {Stack: "other", Namespace: "production"}}}
+	applying := ImageUpdate{Image: "acme/api", From: "1.4.2", To: "1.4.3", State: ImageApplying}
+
+	marker := &recorder{APIClient: &imageNorca{variable: pending(applying)}}
+	demo := &recorder{APIClient: &imageNorca{image: "registry.example/acme/api:1.4.3", deployment: "successful"}}
+	base := &recorder{APIClient: &imageNorca{}}
+
+	r := NewReconciler(nil, base, time.Hour)
+	t.Cleanup(r.Close)
+	store := &MemoryStore{}
+	r.SetStore(store)
+	r.RegisterBinding(*b)
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+
+	var log []string
+	env := &runEnv{binding: *b, client: base, tree: stackTokens{stacks: map[string]APIClient{"demo": demo}, binding: marker}}
+	r.settleImages(t.Context(), env, b, "c1", nil, func(phase, details string, err error) {
+		line := phase + " " + details
+		if err != nil {
+			line += ": " + err.Error()
+		}
+		log = append(log, line)
+	})
+
+	if got := base.called(); len(got) != 0 {
+		t.Fatalf("the client of the run was used: %v", got)
+	}
+	if got := marker.APIClient.(*imageNorca); !got.deleted {
+		t.Fatalf("the marker was not cleared with the binding's client; log:\n%s", strings.Join(log, "\n"))
+	}
+	if got := demo.called(); !slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "GET /v1/job/web/deployment") }) {
+		t.Fatalf("the deployment was not read with the client of demo: %v", got)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "no token for stack other") {
+		t.Fatalf("the stack without a token is not reported:\n%s", strings.Join(log, "\n"))
+	}
 }
 
 // The heal of a tree fetches the commit it is given and hands it to the

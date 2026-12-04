@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -485,6 +486,86 @@ func TestBindingApplier_TokenRequired(t *testing.T) {
 
 	if tokens["base-token"] {
 		t.Errorf("a stack was planned with the base client's token: %v", tokens)
+	}
+}
+
+// The client of a stack outside a run (a heal's rollback, the cancel of its
+// operations, the image updates): with TokenRequired the stack's own token
+// as in a run, the scoped one else the region's, and an error when it has
+// none; without TokenRequired (the daemon, the watcher) the base client. The
+// binding's own client (the image-update marker) is the region's token.
+func TestBindingApplier_StackClient(t *testing.T) {
+	t.Parallel()
+
+	base, err := gitops.NewHTTPClient("http://127.0.0.1:1", "base-token", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := &config.GitOpsBinding{Name: "platform", Region: "eu-1", Tree: &config.GitOpsTree{}}
+	scoped := []ScopedToken{{Name: "apps", Token: "apps-token", Stacks: []string{"workbook-ns-apps"}}}
+	withDefault := &Config{Regions: []RegionConfig{{Name: "eu-1", Token: "default-token", ScopedTokens: scoped}}}
+	withoutDefault := &Config{Regions: []RegionConfig{{Name: "eu-1", ScopedTokens: scoped}}}
+
+	token := func(c gitops.APIClient) string {
+		hc, ok := c.(*gitops.HTTPClient)
+		if !ok {
+			return fmt.Sprintf("%T", c)
+		}
+
+		return hc.Token
+	}
+
+	for _, tc := range []struct {
+		name    string
+		applier *BindingApplier
+		stack   string
+		want    string // the token; "" with wantErr
+		wantErr string
+		binding string // the token of BindingClient
+		bindErr string
+	}{
+		{name: "daemon: the base client", applier: &BindingApplier{Config: withDefault}, stack: "workbook-ns-apps", want: "base-token", binding: "base-token"},
+		{name: "a scoped token", applier: &BindingApplier{Config: withDefault, TokenRequired: true}, stack: "workbook-ns-apps", want: "apps-token", binding: "default-token"},
+		{name: "the region's token", applier: &BindingApplier{Config: withDefault, TokenRequired: true}, stack: "workbook-ns-web", want: "default-token", binding: "default-token"},
+		{name: "a scoped token without a default", applier: &BindingApplier{Config: withoutDefault, TokenRequired: true}, stack: "workbook-ns-apps", want: "apps-token",
+			bindErr: "no token for the binding platform"},
+		{name: "no token", applier: &BindingApplier{Config: withoutDefault, TokenRequired: true}, stack: "workbook-ns-web", wantErr: "no token for stack workbook-ns-web",
+			bindErr: "no token for the binding platform"},
+		{name: "no configuration", applier: &BindingApplier{TokenRequired: true}, stack: "workbook-ns-web", wantErr: "no token for any stack",
+			bindErr: "no token for the binding platform"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if tc.applier.StackTokens() != tc.applier.TokenRequired {
+				t.Errorf("StackTokens = %t with TokenRequired %t", tc.applier.StackTokens(), tc.applier.TokenRequired)
+			}
+
+			c, err := tc.applier.StackClient(b, base, tc.stack)
+			switch {
+			case tc.wantErr != "":
+				if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), tc.wantErr) || c != nil {
+					t.Errorf("StackClient = %v, %v; want the error %q", c, err, tc.wantErr)
+				}
+			case err != nil || token(c) != tc.want:
+				t.Errorf("StackClient = %s, %v; want %s", token(c), err, tc.want)
+			}
+
+			c, err = tc.applier.BindingClient(b, base)
+			switch {
+			case tc.bindErr != "":
+				if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), tc.bindErr) || c != nil {
+					t.Errorf("BindingClient = %v, %v; want the error %q", c, err, tc.bindErr)
+				}
+			case err != nil || token(c) != tc.binding:
+				t.Errorf("BindingClient = %s, %v; want %s", token(c), err, tc.binding)
+			}
+		})
+	}
+
+	if token(base) != "base-token" {
+		t.Fatalf("the base client was changed: %s", token(base))
 	}
 }
 

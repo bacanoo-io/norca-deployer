@@ -112,7 +112,7 @@ func TestSettleImageUpdates(t *testing.T) {
 		{"another image of the same name does not count", api("other/api:1.4.3", "successful", applying), nil, 0, 0, []string{ImageApplying}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cleared, failed, err := settleImageUpdates(t.Context(), tc.norca, b, st, tc.runErr)
+			cleared, failed, err := settleImageUpdates(t.Context(), tc.norca, nil, b, st, tc.runErr)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestSettleImageUpdates(t *testing.T) {
 
 	// No applying entry: nothing is read beyond the Variable.
 	n := api("acme/api:1.4.3", "", proposed)
-	if c, f, err := settleImageUpdates(t.Context(), n, b, st, nil); err != nil || c != nil || f != nil {
+	if c, f, err := settleImageUpdates(t.Context(), n, nil, b, st, nil); err != nil || c != nil || f != nil {
 		t.Fatalf("only proposed: %v %v %v", c, f, err)
 	}
 }

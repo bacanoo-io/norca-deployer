@@ -121,17 +121,69 @@ func SaveImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsBin
 	return nil
 }
 
-// runningImage is an image a task of a job of the binding runs.
+// runningImage is an image a task of a job of the binding runs, with the
+// client of its stack.
 type runningImage struct {
 	Job        string
 	Namespace  string
 	Repository string
 	Tag        string
+	client     APIClient
 }
 
-// jobImages are the images the jobs of the releases of a binding run.
-func jobImages(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus) ([]runningImage, error) {
-	owned, err := OwnedReleases(ctx, client, b, st)
+// stackGroup is stacks of a binding (namespace, name) read with one client.
+type stackGroup struct {
+	client APIClient
+	refs   [][2]string
+}
+
+// stackGroups are the stacks of a binding with the client each is read with:
+// all with client when stackClient is nil, else each with its own. A stack
+// stackClient gives no client for is left out; skipped says which and why.
+func stackGroups(client APIClient, stackClient func(stack string) (APIClient, error), b *config.GitOpsBinding, st *BindingStatus) (groups []stackGroup, skipped error) {
+	if stackClient == nil {
+		return []stackGroup{{client: client, refs: st.stackRefs(b)}}, nil
+	}
+
+	var errs []error
+
+	for _, ref := range st.stackRefs(b) {
+		c, err := stackClient(ref[1])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the images of the stack %s are not looked at: %w", ref[1], err))
+			continue
+		}
+
+		groups = append(groups, stackGroup{client: c, refs: [][2]string{ref}})
+	}
+
+	return groups, errors.Join(errs...)
+}
+
+// jobImages are the images the jobs of the releases of a binding run, each
+// stack read with its client (stackGroups); skipped names the stacks left
+// out.
+func jobImages(ctx context.Context, client APIClient, stackClient func(stack string) (APIClient, error), b *config.GitOpsBinding, st *BindingStatus) (out []runningImage, skipped, err error) {
+	groups, skipped := stackGroups(client, stackClient, b, st)
+
+	for _, g := range groups {
+		images, err := groupImages(ctx, g, b)
+		if err != nil {
+			return nil, skipped, err
+		}
+
+		out = append(out, images...)
+	}
+
+	return out, skipped, nil
+}
+
+// groupImages are the images the jobs of the releases of a group of stacks
+// run, read with the group's client.
+func groupImages(ctx context.Context, g stackGroup, b *config.GitOpsBinding) ([]runningImage, error) {
+	client := g.client
+
+	owned, err := ownedReleases(ctx, client, b, g.refs)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +227,7 @@ func jobImages(ctx context.Context, client APIClient, b *config.GitOpsBinding, s
 						continue
 					}
 					repo, tag := splitImage(image)
-					out = append(out, runningImage{Job: res.Name, Namespace: rel.Namespace, Repository: repo, Tag: tag})
+					out = append(out, runningImage{Job: res.Name, Namespace: rel.Namespace, Repository: repo, Tag: tag, client: client})
 				}
 			}
 		}
@@ -240,8 +292,11 @@ func deploymentHealth(ctx context.Context, client APIClient, b *config.GitOpsBin
 // runs at its new tag in a healthy deployment is cleared; one whose
 // deployment failed is marked failed; one whose image does not run yet
 // stays. After a failed run every applying entry is marked failed. It
-// returns the entries it cleared and those it marked failed.
-func settleImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsBinding, st *BindingStatus, runErr error) (cleared, failed []ImageUpdate, err error) {
+// returns the entries it cleared and those it marked failed. The marker is
+// read and written with client; what the stacks run is read with
+// stackClient's client of each stack (nil: client), and a stack it gives
+// none for is left out, its entries kept, and named in the error.
+func settleImageUpdates(ctx context.Context, client APIClient, stackClient func(stack string) (APIClient, error), b *config.GitOpsBinding, st *BindingStatus, runErr error) (cleared, failed []ImageUpdate, err error) {
 	entries, err := LoadImageUpdates(ctx, client, b)
 	if err != nil || !slices.ContainsFunc(entries, func(u ImageUpdate) bool { return u.State == ImageApplying }) {
 		return nil, nil, err
@@ -252,10 +307,13 @@ func settleImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsB
 		failed = append(failed, *u)
 	}
 
-	var images []runningImage
+	var (
+		images  []runningImage
+		skipped error
+	)
 	if runErr == nil {
-		if images, err = jobImages(ctx, client, b, st); err != nil {
-			return nil, nil, err
+		if images, skipped, err = jobImages(ctx, client, stackClient, b, st); err != nil {
+			return nil, nil, errors.Join(skipped, err)
 		}
 	}
 
@@ -276,9 +334,9 @@ func settleImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsB
 			kept = append(kept, u) // the merged commit is not applied yet
 			continue
 		}
-		if herr := deploymentHealth(ctx, client, b, images[i].Job, images[i].Namespace); herr != nil {
+		if herr := deploymentHealth(ctx, images[i].client, b, images[i].Job, images[i].Namespace); herr != nil {
 			if errors.Is(herr, context.Canceled) {
-				return nil, nil, herr
+				return nil, nil, errors.Join(skipped, herr)
 			}
 			fail(&u, herr.Error())
 			kept = append(kept, u)
@@ -288,7 +346,7 @@ func settleImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsB
 	}
 
 	if len(cleared) == 0 && len(failed) == 0 {
-		return nil, nil, nil
+		return nil, nil, skipped
 	}
-	return cleared, failed, SaveImageUpdates(ctx, client, b, kept)
+	return cleared, failed, errors.Join(skipped, SaveImageUpdates(ctx, client, b, kept))
 }
