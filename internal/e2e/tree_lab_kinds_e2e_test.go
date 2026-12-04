@@ -29,6 +29,10 @@
 // test); NORCA_E2E_SKIP_CSI=1 leaves the volume out, with a line in the log,
 // for a cluster without the plugin (a development agent). NORCA_E2E_DEPLOYER
 // is a built norca-deployer; without it the test builds one.
+// NORCA_E2E_EXAMPLE is the directory examples/workbook/cluster-config of the
+// deployer, for a compiled test that runs outside internal/e2e (the lab
+// runs it from its bin directory); without it the path is relative to the
+// package.
 //
 // The workbook is the example (examples/workbook/cluster-config) with its job
 // on raw_exec, the region of the run in place of global, and a CSI volume of
@@ -53,6 +57,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -756,7 +761,7 @@ func TestLabKinds(t *testing.T) {
 		t.Log("NORCA_E2E_SKIP_CSI is set: the CSI volume is left out of the workbook")
 	}
 
-	example := filepath.Join("..", "..", "examples", "workbook", "cluster-config")
+	example := cmp.Or(os.Getenv("NORCA_E2E_EXAMPLE"), filepath.Join("..", "..", "examples", "workbook", "cluster-config"))
 	root := kindsTree(t, example, region, volume)
 
 	config := filepath.Join(t.TempDir(), "norca-workbook.hcl")
