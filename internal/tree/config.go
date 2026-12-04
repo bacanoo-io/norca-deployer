@@ -204,30 +204,43 @@ func (c *Config) check() error {
 		}
 	}
 
-	if t := c.Limits.Test; t != "" && t != TestOff && t != TestAfterApply {
-		errs = append(errs, fmt.Errorf("limits.test %q: off or after-apply", t))
-	}
-
-	if v := c.Limits.OnFailure; v != "" && v != OnFailureRollback && v != OnFailureStop {
-		errs = append(errs, fmt.Errorf("limits.on_failure %q: rollback or stop", v))
-	}
-
-	if v := c.Limits.RollbackScope; v != "" && v != RollbackScopeRelease && v != RollbackScopeRun {
-		errs = append(errs, fmt.Errorf("limits.rollback_scope %q: release or run", v))
-	}
-
-	if c.Limits.MaxChanges < 0 {
-		errs = append(errs, errors.New("limits.max_changes can't be negative"))
-	}
-
-	if _, err := KindSelector(c.Limits.Kinds); err != nil {
-		errs = append(errs, fmt.Errorf("limits.kinds: %w", err))
-	}
-
+	errs = append(errs, c.Limits.check()...)
 	errs = append(errs, c.checkPlacement()...)
 	errs = append(errs, c.Watch.check()...)
 
 	return errors.Join(errs...)
+}
+
+// Check checks limits given outside a startup configuration (the spec of a
+// Binding object of norca-gitops) as the configuration's own are checked.
+func (l *LimitsConfig) Check() error {
+	return errors.Join(l.check()...)
+}
+
+func (l *LimitsConfig) check() []error {
+	var errs []error
+
+	if t := l.Test; t != "" && t != TestOff && t != TestAfterApply {
+		errs = append(errs, fmt.Errorf("limits.test %q: off or after-apply", t))
+	}
+
+	if v := l.OnFailure; v != "" && v != OnFailureRollback && v != OnFailureStop {
+		errs = append(errs, fmt.Errorf("limits.on_failure %q: rollback or stop", v))
+	}
+
+	if v := l.RollbackScope; v != "" && v != RollbackScopeRelease && v != RollbackScopeRun {
+		errs = append(errs, fmt.Errorf("limits.rollback_scope %q: release or run", v))
+	}
+
+	if l.MaxChanges < 0 {
+		errs = append(errs, errors.New("limits.max_changes can't be negative"))
+	}
+
+	if _, err := KindSelector(l.Kinds); err != nil {
+		errs = append(errs, fmt.Errorf("limits.kinds: %w", err))
+	}
+
+	return errs
 }
 
 // Region returns the region block of name; with name empty, the only one.
