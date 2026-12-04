@@ -43,7 +43,8 @@ norca rigger release status norca-gitops -namespace norca-system
 
 - **The binary** `norca-gitops` must be on the nodes (`/usr/local/bin/norca-gitops` by default), built in a checkout
   of this repository with `go build -o norca-gitops ./cmd/norca-gitops` (Go 1.27.4), or the job runs an image with
-  `driver = "docker"`. The variables of the module name the path, the image and the driver.
+  `driver = "docker"`. The variables of the module are `binary` (the path on the nodes), `image` (the container
+  image, with the binary as its entrypoint) and `driver` (`exec`, `raw_exec`, `docker`).
 - **High availability:** `count = 2` (up to 5) runs the instances on different nodes with `-leader-election`. They
   share a lease, the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`), and only the
   holder of the lease runs the Bindings; a standby takes it over when the leader stops renewing it. The lease is
@@ -197,7 +198,7 @@ Any other path, and a `.` or `..` segment, is refused by the schema and by the o
 
 ```shell
 norca secret put -namespace apps gitops/shop/repo \
-  token=... allowed_urls=https://git.example.com/apps
+  token=... allowed_urls=$'https://git.example.com/apps\nhttps://git.example.com/api/v1/repos/apps'
 norca secret put -namespace apps gitops/shop/token token=...
 norca secret put -namespace apps gitops/shop/webhook key=...
 norca secret put -namespace apps gitops/shared/chat \
@@ -217,7 +218,23 @@ equal or below at a segment boundary.
 | `https://git.example.com/apps` | `http://git.example.com/apps/shop.git` | no, another scheme |
 
 **A secret without `allowed_urls` is not used.** A Binding whose URL is not covered fails with an error that names
-the secret and the URL, and nothing is sent to that host.
+the secret, and nothing is sent to that host. The error of a repository names the URL it refused too (with
+credentials removed); the error of a notification names the host only.
+
+**For an HTTP token the forge API URL must be covered too**, not only the repository URL: the operator sends the
+token to the API of the forge to read the head and fetch the archive. For Forgejo and Gitea that is
+`<base>/api/v1/repos/<owner>/<repo>` (`https://git.example.com/api/v1/repos/apps/shop`), for github.com
+`https://api.github.com/...`, and the `api_url` of a GitHub Enterprise or GitLab Binding. So the secret of the
+example above needs two prefixes, which is why the command writes two lines:
+
+```text
+https://git.example.com/apps
+https://git.example.com/api/v1/repos/apps
+```
+
+An error `repository.auth_secret <path>: the API of the forge: ...` means the second one is missing. A repository
+read with an **SSH key** (`ssh_private_key`, no `token`) uses no API: its secret needs only the prefix of the
+repository URL, for example `ssh://git@git.example.com/apps`.
 
 ### The security rule
 
@@ -273,7 +290,8 @@ norca-deployer gitops sync   --object apps/shop
 - `status` prints the status of the object as `gitops status` prints that of a binding.
 - `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
   it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
-- `sync` sets a new `spec.sync_request`, which has the operator run the Binding once.
+- `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
+  run** on it: `resume` first.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
   the new head.
 
