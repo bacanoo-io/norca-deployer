@@ -68,6 +68,14 @@ GitHub release.
 
 ### Fixed
 
+- `workbook plan` shows the changes the servers did not compare, with the reason (`not checked: the token may not
+  read acl-policy`); they were shown as bare updates before.
+- `--namespace` and `--stack` of `workbook plan` and `apply` reach the stack of a namespace directory that is gone,
+  whose release an apply with `--prune` removes; they were a usage error before.
+- `workbook import` leaves out the namespace `norca-system`, which `norca-deployer apply` creates, and
+  `--deploy-plan` reports a namespace the node plan creates and the workbook has.
+- A syntax error of a workbook file names the file of the workbook, not the file of the generated module.
+- `workbook import` writes the rules of an ACL policy as a heredoc when one keeps them byte for byte.
 - `workbook import` writes a quota in the file format of `norca quota init` (`limit { region, region_limit { cpu,
   memory, memory_max }, variables_limit, allocations }`, `task_defaults`, `task_max`, `enforce`) and an external
   service in the one of `norca service apply` (`address`, `port`, `tags`, `meta`, `check` and `checked_by` blocks,

@@ -10,7 +10,8 @@ tool are where people get hurt.
 `norca-deployer apply` installs the nodes and bootstraps the ACLs ([Getting started](getting-started.md)). Keep
 the management token out of Git.
 
-**Check:** `norca status` shows a healthy cluster, and `norca-deployer workbook status --versions` shows every server
+**Check:** `norca server members` shows every server `alive` with one leader and `norca node status` every client
+`ready` (`norca status` lists only the jobs), and `norca-deployer workbook status --versions` shows every server
 of the region on the same `major.minor`.
 
 ## 1. Tokens
@@ -18,8 +19,77 @@ of the region on the same `major.minor`.
 A run of a workbook needs, per stack, a token that may write the releases of the stack's namespaces
 (object `write` on `rigger.norca.io/Release`, `read` on `rigger.norca.io/Operation`) and every object its releases
 hold. `workbook-global` writes namespaces and ACL policies, which needs a management token. A plan or a status needs
-`read` on the releases; the version preflight `agent:read` and `node:read`. See
+`read` on the releases; the version preflight `agent:read` and `node:read`. Two rights are easy to miss: every
+plan reads the generated values of its stack, a secret of the stack's namespace (`read-secret`), and the
+`policy` of a namespace rule gives no right on Variables, which need a `variables` block of their own. See
 [Tokens on the servers](workbook.md#tokens-on-the-servers).
+
+The policies of a team's token and of the read token, for example:
+
+```hcl
+# NORCA_TOKEN_APPS: the stack workbook-ns-apps
+namespace "apps" {
+  policy       = "write"           # jobs
+  capabilities = ["read-secret"]   # the generated values of the stack
+
+  variables {
+    path "*" {
+      capabilities = ["read", "write", "list", "destroy"]
+    }
+  }
+
+  object "rigger.norca.io/Release" {
+    capabilities = ["read", "write"]
+  }
+
+  object "rigger.norca.io/Operation" {
+    capabilities = ["read"]
+  }
+}
+
+agent {
+  policy = "read"
+}
+
+node {
+  policy = "read"
+}
+```
+
+```hcl
+# NORCA_TOKEN_READ: the plans of every stack
+namespace "*" {
+  policy       = "read"
+  capabilities = ["read-secret"]
+
+  variables {
+    path "*" {
+      capabilities = ["read", "list"]
+    }
+  }
+
+  object "rigger.norca.io/Release" {
+    capabilities = ["read"]
+  }
+
+  object "rigger.norca.io/Operation" {
+    capabilities = ["read"]
+  }
+}
+
+agent {
+  policy = "read"
+}
+
+node {
+  policy = "read"
+}
+```
+
+A token without one of these rights is refused with the right it lacks (`Generated values not read; namespace
+apps: Permission denied`, `the token may not write variable ...`). Once `workbook-global` owns these policies (after
+an import), change them in the workbook: the next apply writes a policy back to its file, a change made by hand
+included.
 
 Put the tokens in the startup configuration, one per stack where a team owns a namespace:
 
@@ -56,15 +126,17 @@ norca-deployer workbook plan -d cluster-config
 
 `workbook import` writes namespaces, quotas, ACL policies and jobs (from the HCL source the servers keep); Variables
 only with `--kind variable`. The first apply takes the imported objects over as they are: a release takes an
-object no release owns.
+object no release owns. `norca-system`, which `norca-deployer apply` creates for the operator modules, is left out.
 
-When a node plan still has `security.acl.policies` or `secrets.bootstrap`, give it with `--deploy-plan`: an
-object both claim is an error. Move the objects one by one.
+When a node plan still has `security.acl.policies`, `secrets.bootstrap` or `namespaces`, give it with
+`--deploy-plan`: an object both claim is an error. Move the objects one by one.
 
 **Check:** `workbook validate` is clean; `workbook plan` right after the import shows **no change** to the imported
 objects, except the owner marks a job gets in its meta and the owner reference an object of a custom kind gets
 (an update without a difference). Any other difference is a finding of the release engine:
-never change the cluster to hide it.
+never change the cluster to hide it. Make this check with a token that may read everything the plan compares,
+the management token for `workbook-global`: a change the token may not read (or write) is shown with
+`not checked: the token may not read acl-policy`, which is no finding, only what the token could not see.
 
 ## 3. Pull requests
 
@@ -135,7 +207,12 @@ without `--prune`.
 purpose (a job that does not become healthy) in a namespace whose generated stack is applied atomic (the default,
 `limits.on_failure = "rollback"`) and see the release restored; `workbook rollback --stack S` re-applies a revision.
 
-**Check:** a failed release is restored; `workbook status` shows each release `deployed` and in sync.
+After such a rollback the objects are those of the last good revision, but `workbook status` shows the failed one
+(`revision 2, failed, in sync`) until a commit applies cleanly: fix the commit (or revert it) and apply it.
+`workbook rollback` then has nothing to do: the release holds no earlier revision than the one it was restored to.
+
+**Check:** a failed release is restored (its objects are those of the last good revision); after the fixed commit is
+applied, `workbook status` shows each release `deployed` and in sync.
 
 ## 7. Let the daemon apply
 
@@ -150,7 +227,8 @@ A stack that changes a kind outside `auto_apply` is held for `workbook apply`, a
 ## 8. Prune
 
 Only after the plans are trusted: `--prune` (or `policy.prune`), then `--prune-jobs` and `--prune-data` last and
-by hand.
+by hand. A namespace directory that is removed entirely leaves its release behind: a plan or an apply with
+`--prune` removes it, also with `--namespace <ns>` alone.
 
 **Check:** the plan lists exactly the deletes the team expects.
 

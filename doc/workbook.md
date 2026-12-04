@@ -495,7 +495,8 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | `workbook sync`, `workbook pause [--reason R]`, `workbook resume` | a run of the running watcher now; stop and start its applies |
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the workbook
-is kept. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
+is kept. In `plan` and `apply` they may also name the stack of a namespace directory that is gone: its release is
+planned for removal (applied with `--prune`). `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
 `--placement` and `--proxy` choose how the region is reached for one run.
 
 **Exit codes**
@@ -573,7 +574,9 @@ norca-deployer workbook apply -d cluster-config
   or `${` and `%{`. A key a release owns, a key outside the key rule and a binary value neither form holds are left
   out with the reason; keys that look like secrets are warned about.
 - An object a release owns is of its stack and is left out, as is the `default` namespace itself (it is built in);
-  the jobs and Variables in it are written under `namespaces/default/` like those of any namespace. A file that
+  the jobs and Variables in it are written under `namespaces/default/` like those of any namespace. The namespace
+  `norca-system` is left out with the reason: `norca-deployer apply` creates it for the operator modules. The rules
+  of an ACL policy are written as a heredoc (`rules = <<-EOT`) when one keeps them byte for byte. A file that
   exists is not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
 - **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
   right after an import shows no change to the imported objects except the owner marks. A job gets the owner marks
@@ -657,9 +660,10 @@ rigger {
 
 ## Next to a node plan
 
-The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, the stack of `rigger`) and a
-workbook must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`, `plan` and `apply`
-makes such an object an error: an ACL policy, a secret or Variable path, or a stack name both have. The stacks of the
+The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, `namespaces`, the stack of
+`rigger`) and a workbook must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`,
+`plan` and `apply` makes such an object an error: an ACL policy, a secret or Variable path, a namespace (also
+`norca-system`, which `apply` always creates for the operator modules) or a stack name both have. The stacks of the
 plan's GitOps bindings are in their repositories and are not checked.
 
 A node plan can also apply the workbook as its last stage, after the `rigger` section, with its management token:
@@ -686,7 +690,15 @@ The servers check the request of each stack in its namespace and write each rele
 A token needs object `write` on `rigger.norca.io/Release` and `read` on `rigger.norca.io/Operation` in every
 namespace its stacks write to; `workbook-global` writes namespaces and ACL policies, which needs a management
 token. A plan or a status needs `read` on `rigger.norca.io/Release`. A written stack with modules of a
-registry also needs `read` on `rigger.norca.io/Registry`.
+registry also needs `read` on `rigger.norca.io/Registry`. Every plan and apply reads the generated values of its
+stack, a secret of the stack's namespace (`read-secret`), and Variables need a `variables` block in the policy:
+the `policy` of a namespace rule gives no right on them. The [runbook](workbook-runbook.md#1-tokens) has example
+policies.
+
+A plan compares only what its token may read. A change it could not compare is shown as an update with the
+reason under it (`not checked: the token may not read acl-policy`, `the token may not write job`): it says
+nothing about the object, only that the token could not see it, and an apply with a token that may write it either
+makes the change or is refused for it.
 
 ## Not yet
 
