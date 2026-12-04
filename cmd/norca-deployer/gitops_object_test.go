@@ -282,6 +282,43 @@ func TestWorkbookCommands_ObjectReachTheBindingObject(t *testing.T) {
 	requireRFC3339(t, c.lastSpec(t)["sync_request"])
 }
 
+// workbook status --object --format json prints the status of the object as
+// JSON: the keys of the status of a binding, the binding's name (also when
+// the operator has written no status yet) and the object.
+func TestWorkbookStatus_ObjectAsJSON(t *testing.T) {
+	c, server := newObjectCluster(t, map[string]any{"workbook": map[string]any{}},
+		map[string]any{"phase": "Degraded", "lastAppliedCommit": "abcdef0123456789", "consecutiveFailures": 2,
+			"stacks": []any{map[string]any{"stack": "workbook-ns-apps", "namespace": "apps", "outcome": "held", "reason": "kind"}}})
+	c.obj["Namespace"], c.obj["Name"] = "norca-system", "wb"
+
+	code, stdout, stderr := execute(t, "workbook", "status", "--object", "norca-system/wb", "--server", server, "--format", "json")
+	if code != exitOK {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("the output is no JSON object: %v\n%s", err, stdout)
+	}
+
+	want := map[string]any{"object": "norca-system/wb", "binding": "norca-system.wb", "phase": "Degraded",
+		"lastAppliedCommit": "abcdef0123456789", "consecutiveFailures": float64(2)}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+
+	stacks, _ := got["stacks"].([]any)
+	if len(stacks) != 1 {
+		t.Fatalf("stacks %v", got["stacks"])
+	}
+
+	if s, _ := stacks[0].(map[string]any); s["stack"] != "workbook-ns-apps" || s["outcome"] != "held" {
+		t.Errorf("stack %v", stacks[0])
+	}
+}
+
 // connectProxy is an HTTP proxy that tunnels CONNECT requests, as a corporate
 // proxy does; it counts its tunnels.
 type connectProxy struct {

@@ -17,7 +17,8 @@ GitHub release.
   status is in the object, a webhook is `/webhook?binding=<namespace>.<name>` and only the leader takes it.
   `gitops status`, `pause`, `resume` and `sync` take `--object <namespace>/<name>` (with their cluster flags), and so
   do `workbook status`, `pause`, `resume` and `sync`, which reach the API through the region block of the startup
-  configuration, its placement and proxy included, so they work through a bastion. `@file` and `!env:` values are
+  configuration, its placement and proxy included, so they work through a bastion; `workbook status --object
+  --format json` prints the object's status as JSON. `@file` and `!env:` values are
   refused in it. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`). See
   [the GitOps operator](doc/gitops-operator.md).
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key

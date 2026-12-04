@@ -773,7 +773,7 @@ func newGitOpsCmd() *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if statusObject.set() {
-				return statusObject.status(cmd, statusCluster.client)
+				return statusObject.status(cmd, statusCluster.client, "text")
 			}
 			out := cmd.OutOrStdout()
 			plan, err := config.LoadFromFile(configFile)

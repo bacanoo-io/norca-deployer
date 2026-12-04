@@ -685,7 +685,7 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
 			}
 			if object.set() {
-				return object.status(cmd, f.objectClient)
+				return object.status(cmd, f.objectClient, f.format)
 			}
 			if watch.addr != "" {
 				return watchStatus(cmd, &watch, f.format)

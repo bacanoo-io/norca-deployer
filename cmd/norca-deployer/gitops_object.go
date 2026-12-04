@@ -170,9 +170,17 @@ func (f *objectFlag) api(newClient clusterClient) (objectRef, objectAPI, error) 
 // the time of the request, so it differs from the one before it.
 func requestTime() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+// objectStatusJSON is the status of a Binding object as --format json prints
+// it: the keys of the status of a binding (gitops.BindingStatus) and the
+// object.
+type objectStatusJSON struct {
+	Object string `json:"object"`
+	gitops.BindingStatus
+}
+
 // status prints the status of a Binding object as gitops status
-// prints that of a binding.
-func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient) error {
+// prints that of a binding, or as JSON (format json).
+func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient, format string) error {
 	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
@@ -192,6 +200,16 @@ func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient) error {
 		}
 	}
 	out := cmd.OutOrStdout()
+	if format == "json" {
+		if st.Binding == "" {
+			// The operator has written no status yet: the name it gives the
+			// binding.
+			st.Binding = ref.namespace + "." + ref.name
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(objectStatusJSON{Object: ref.String(), BindingStatus: st})
+	}
 	fmt.Fprintf(out, "Binding:   %s (object)\n", ref)
 	writeStatusRows(out, &st)
 	if paused, _ := obj.spec["paused"].(bool); paused && !st.Paused {
