@@ -10,7 +10,8 @@
 #
 # go.mod takes the Norca API and the controller SDK from the checkout next to
 # this repository (replace => ../norca/norca/...): the commit of norca is
-# resolved once in the prepare job and reused by every build.
+# resolved once in the prepare job, reused by every build and named in the
+# release notes.
 #
 # Actions are pinned by commit:
 #   actions/checkout v7.0.1, actions/setup-go v7.0.0,
@@ -196,6 +197,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          NORCA_COMMIT: ${{ needs.prepare.outputs.norca-commit }}
+          NORCA_URL: ${{ github.server_url }}/bacanoo-io/norca/tree/${{ needs.prepare.outputs.norca-commit }}
         run: |
           (cd dist && sha256sum ./* | sed 's| \./| |' > "norca-deployer_${VERSION#v}_SHA256SUMS")
           # The notes are the section of the tag, up to the next one.
@@ -204,6 +207,12 @@ jobs:
             on && /^## v/ { exit }
             on { print }
           ' CHANGELOG.md > notes.md
+          # The Norca API client and controller SDK in the binaries: the
+          # commit of norca the prepare job resolved for every build.
+          {
+            echo
+            echo "Built with bacanoo-io/norca ${NORCA_COMMIT} (${NORCA_URL})."
+          } >> notes.md
           prerelease=""
           [[ "$VERSION" == *-* ]] && prerelease="--prerelease"
           gh release create "$VERSION" --draft $prerelease --verify-tag \
