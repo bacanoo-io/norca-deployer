@@ -206,8 +206,8 @@ func (p *DeploymentPlan) EnsuredNamespaces() []EnsuredNamespace {
 	}
 	if !listed {
 		res = append(res, EnsuredNamespace{
-			NamespaceConfig: NamespaceConfig{Name: SystemNamespace, Description: SystemNamespaceDescription},
-			Implicit:        true,
+			Name: SystemNamespace, Description: SystemNamespaceDescription,
+			Implicit: true,
 		})
 	}
 	for _, ns := range p.Namespaces {

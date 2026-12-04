@@ -301,9 +301,9 @@ func TestNewClusterIsRefusedWhileServersAreDecommissioned(t *testing.T) {
 			r, masters, _, cluster := testRunner(t, 3, 0)
 			for _, name := range []string{"o1", "o2"} {
 				r.decom = append(r.decom, &config.DecommissionNode{
-					NodeConfig: config.NodeConfig{Host: "10.0.9." + name[1:], Hostname: name}, Role: config.RoleMaster, Unreachable: unreachable})
+					Host: "10.0.9." + name[1:], Hostname: name, Role: config.RoleMaster, Unreachable: unreachable})
 			}
-			r.decom = append(r.decom, &config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w1"}, Role: config.RoleClient})
+			r.decom = append(r.decom, &config.DecommissionNode{Hostname: "w1", Role: config.RoleClient})
 
 			err := r.restartMasters(t.Context(), masters)
 			if unreachable {

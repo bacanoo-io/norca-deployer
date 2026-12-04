@@ -12,16 +12,30 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# go.mod takes the Norca API and the controller SDK from the checkout next to
+# this repository (replace => ../norca/norca/...): every job checks out both
+# side by side.
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: norca-deployer
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: norca-deployer
+
+      - uses: actions/checkout@v7
+        with:
+          repository: bacanoo-io/norca
+          path: norca
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: norca-deployer/go.mod
+          cache-dependency-path: norca-deployer/go.sum
 
       - name: Verify dependencies
         run: |
@@ -52,24 +66,50 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: norca-deployer
+
+      - uses: actions/checkout@v7
+        with:
+          repository: bacanoo-io/norca
+          path: norca
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: norca-deployer/go.mod
+          cache-dependency-path: norca-deployer/go.sum
 
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+          working-directory: norca-deployer
 
   vulncheck:
     name: Vulnerability check
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: norca-deployer
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: norca-deployer
+
+      - uses: actions/checkout@v7
+        with:
+          repository: bacanoo-io/norca
+          path: norca
 
       # The Go directive of go.mod names the patched toolchain: the standard
       # library of an older patch release carries the vulnerabilities.
-      - uses: golang/govulncheck-action@v1
+      - uses: actions/setup-go@v7.1.0
         with:
-          go-version-file: go.mod
-          go-package: ./...
+          go-version-file: norca-deployer/go.mod
+          cache-dependency-path: norca-deployer/go.sum
+
+      # govulncheck-action checks the repository out at the root of the
+      # workspace itself, which does not fit the two checkouts side by side.
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          "$(go env GOPATH)/bin/govulncheck" ./...

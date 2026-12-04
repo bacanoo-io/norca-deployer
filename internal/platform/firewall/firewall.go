@@ -359,8 +359,8 @@ func parseSS(out string) []int {
 			continue
 		}
 		local := f[3]
-		if i := strings.LastIndex(local, ":"); i >= 0 {
-			if p, err := strconv.Atoi(local[i+1:]); err == nil {
+		if _, after, ok := strings.CutLast(local, ":"); ok {
+			if p, err := strconv.Atoi(after); err == nil {
 				ports = append(ports, p)
 			}
 		}

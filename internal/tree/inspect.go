@@ -48,10 +48,9 @@ func (r *Runner) Runs(ctx context.Context, stacks []*Stack) ([]Run, error) {
 			}
 
 			seen[s.Namespace+"/"+o.Name] = true
-			out = append(out, Run{Stack: s.Name, OperationSummary: OperationSummary{
+			out = append(out, Run{Stack: s.Name,
 				Name: o.Name, Action: o.Spec.Action, Phase: o.Status.Phase,
-				StartedAt: o.Status.StartedAt, FinishedAt: o.Status.FinishedAt, Error: o.Status.Error,
-			}})
+				StartedAt: o.Status.StartedAt, FinishedAt: o.Status.FinishedAt, Error: o.Status.Error})
 		}
 	}
 

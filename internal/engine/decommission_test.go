@@ -57,7 +57,7 @@ func TestNodeDeletedFromThePlanStopsApply(t *testing.T) {
 
 func TestDecommissionByNameUsesTheInstalledNode(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}, PurgeData: true})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: true})
 	decom, _, err := resolveDecommission(plan, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -77,8 +77,8 @@ func TestDecommissionByHostWithAConnection(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
 	inst.Nodes["w2"].Node.Platform = "linux"
 	inst.Nodes["w2"].Node.PathOverrides = &config.PathConfig{DataDir: "/srv/norca"}
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{
-		Host: "10.9.0.2", Connection: config.ConnectionConfig{SSHUser: "ops"}}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{
+		Host: "10.9.0.2", Connection: config.ConnectionConfig{SSHUser: "ops"}})
 	decom, _, err := resolveDecommission(plan, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestDecommissionOfARenamedNodeIsRefused(t *testing.T) {
 		t.Fatalf("guard = %v, want the rename explained", err)
 	}
 
-	plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Hostname: "w2"}}}
+	plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "w2"}}
 	_, _, err = resolveDecommission(plan, inst)
 	if err == nil || !strings.Contains(err.Error(), "10.9.0.2") || !strings.Contains(err.Error(), "w2-new") {
 		t.Fatalf("resolve = %v, want the entry refused", err)
@@ -153,7 +153,7 @@ func TestUnreachableEntryOfAReusedAddress(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
 	plan := planWith([]string{"s1"}, nil)
 	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.9.0.2", Hostname: "w5"}}
-	plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Hostname: "w2"}, Unreachable: true}}
+	plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "w2", Unreachable: true}}
 
 	decom, _, err := resolveDecommission(plan, inst)
 	if err != nil {
@@ -169,7 +169,7 @@ func TestUnreachableEntryOfAReusedAddress(t *testing.T) {
 
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	decom, done, err := resolveDecommission(plan, inst)
 	if err != nil || len(decom) != 0 || len(done) != 1 || done[0] != "w2" {
 		t.Fatalf("decom=%v done=%v err=%v", decom, done, err)
@@ -178,8 +178,8 @@ func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 
 func TestUnknownDecommissionNeedsRole(t *testing.T) {
 	inst := installedWith(nil)
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{
-		Host: "10.0.0.9", Hostname: "old", Connection: config.ConnectionConfig{SSHUser: "root"}}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{
+		Host: "10.0.0.9", Hostname: "old", Connection: config.ConnectionConfig{SSHUser: "root"}})
 	if _, _, err := resolveDecommission(plan, inst); err == nil || !strings.Contains(err.Error(), "set role") {
 		t.Fatalf("expected a role error, got %v", err)
 	}
@@ -403,7 +403,7 @@ func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installe
 
 func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}, PurgeData: true})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: true})
 	api := &fakeAPI{}
 	r, first, nodes := decomRunner(t, plan, inst, api)
 
@@ -431,7 +431,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 // what still runs in the cgroups of the tasks.
 func TestUninstallKillsWhatTheAgentLeaves(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	r, first, nodes := decomRunner(t, plan, inst, &fakeAPI{})
 
 	if err := r.decommission(first, ""); err != nil {
@@ -463,7 +463,7 @@ func TestUninstallKillsWhatTheAgentLeaves(t *testing.T) {
 // server first would leave it alone in a configuration of two.
 func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s3"}}
 	r, first, nodes := decomRunner(t, plan, inst, api)
 
@@ -490,7 +490,7 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 // quorum.
 func TestDecommissionServerWithoutAGracefulLeave(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
-	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noHCL: map[string]bool{"s3": true}}
 	r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -507,8 +507,8 @@ func TestDecommissionServerWithoutAGracefulLeave(t *testing.T) {
 func TestDecommissionThreeServersToOne(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
 	plan := planWith([]string{"s1"}, nil,
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s2"}},
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+		config.DecommissionNode{Hostname: "s2"},
+		config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}}
 	r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -530,8 +530,8 @@ func TestDecommissionThreeServersToOne(t *testing.T) {
 func TestDecommissionTwoServersInOneApply(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "s4": "master", "s5": "master"})
 	plan := planWith([]string{"s1", "s2", "s3"}, nil,
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s5"}},
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s4"}})
+		config.DecommissionNode{Hostname: "s5"},
+		config.DecommissionNode{Hostname: "s4"})
 	api := &fakeAPI{servers: []string{"s1", "s2", "s3", "s4", "s5"}}
 	r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -555,7 +555,7 @@ func TestDecommissionTwoServersInOneApply(t *testing.T) {
 // down (review of fix/review-2026-12-01, item A3).
 func TestDecommissionServerKeepsTheQuorumOfTheRemainingServers(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
-	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, down: map[string]bool{"s2": true}, leaveOnInt: map[string]bool{}}
 	r, first, nodes := decomRunner(t, plan, inst, api)
 
@@ -584,7 +584,7 @@ func TestDecommissionServerKeepsTheQuorumOfTheRemainingServers(t *testing.T) {
 // fix/review-2026-12-01, item A3).
 func TestDecommissionServerIsNotStoppedWithoutAQuorumLeft(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s3"}, slowStart: map[string]bool{"s3": true}}
 	r, first, nodes := decomRunner(t, plan, inst, api)
 
@@ -636,7 +636,7 @@ func TestLeaveQuorumRules(t *testing.T) {
 // purged and stays in the installed list, so the next apply tries again.
 func TestFailedUninstallKeepsTheNode(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	api := &fakeAPI{failUninstall: map[string]bool{"w2": true}}
 	r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -663,7 +663,7 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 				leaving, masters = "s3", []string{"s1", "w2"}
 				inst.Nodes["w2"].Role = "master"
 			}
-			plan := planWith(masters, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: leaving}})
+			plan := planWith(masters, nil, config.DecommissionNode{Hostname: leaving})
 			api := &fakeAPI{servers: []string{"s1", "s3", "w2"}, unreachable: map[string]bool{leaving: true}}
 			r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -688,8 +688,8 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 func TestUnreachableKeySkipsTheUninstall(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "w2": "client"})
 	plan := planWith([]string{"s1", "s2"}, nil,
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}, Unreachable: true},
-		config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "s3"}, Unreachable: true})
+		config.DecommissionNode{Hostname: "w2", Unreachable: true},
+		config.DecommissionNode{Hostname: "s3", Unreachable: true})
 	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, unreachable: map[string]bool{"w2": true, "s3": true}}
 	r, first, _ := decomRunner(t, plan, inst, api)
 
@@ -709,7 +709,7 @@ func TestUnreachableKeySkipsTheUninstall(t *testing.T) {
 
 func TestDecommissionNeedsTokenWithACLs(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
-	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "w2"}})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	plan.Security.ACL = &config.ACLConfig{Enabled: true, ManagementTokenOutput: "token"}
 	r, first, _ := decomRunner(t, plan, inst, &fakeAPI{})
 	if err := r.decommission(first, ""); err == nil || !strings.Contains(err.Error(), "management token") {
