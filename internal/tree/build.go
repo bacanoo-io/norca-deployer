@@ -73,6 +73,19 @@ type Stack struct {
 	// warnings are what the build found odd, for the warnings of the
 	// workbook.
 	warnings []string
+	// sources are the paths in the workbook of the files of a generated
+	// stack's module, by their paths in the stack, for the errors.
+	sources map[string]string
+}
+
+// SourceOf is the path a file of the stack has in the workbook, else its
+// path in the stack below the stack's name.
+func (s *Stack) SourceOf(name string) string {
+	if p, ok := s.sources[name]; ok {
+		return p
+	}
+
+	return s.Name + "/" + name
 }
 
 // secretFile is a secret manifest of namespaces/<ns>/secrets/ (design §8).
@@ -210,6 +223,7 @@ func buildStack(name, release, namespace, region string, files, secrets []File, 
 	moduleDir := "modules/" + release
 
 	byName := map[string]string{}
+	s.sources = byName
 
 	var errs []error
 

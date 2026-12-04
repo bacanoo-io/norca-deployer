@@ -32,7 +32,9 @@ func CheckSyntax(stacks []*Stack) error {
 				continue
 			}
 
-			if _, diags := hclsyntax.ParseConfig(s.Files[name], s.Name+"/"+name, hcl.InitialPos); diags.HasErrors() {
+			// The error names the file of the workbook, not the one of
+			// the generated module.
+			if _, diags := hclsyntax.ParseConfig(s.Files[name], s.SourceOf(name), hcl.InitialPos); diags.HasErrors() {
 				errs = append(errs, fmt.Errorf("stack %s: %w", s.Name, diags))
 			}
 		}
