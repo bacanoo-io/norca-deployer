@@ -71,7 +71,7 @@ type controllerConfig struct {
 	// local path: a repository on the operator's host (-allow-file-urls).
 	AllowFileURLs bool
 	Workers       int
-	Resync                               time.Duration
+	Resync        time.Duration
 	// LeaderElection, when set, runs the reconciles and the gitops loop on
 	// the leader only.
 	LeaderElection *controller.LeaderElectionConfig
