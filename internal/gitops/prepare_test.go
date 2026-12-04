@@ -150,6 +150,30 @@ func TestPreparer_ErrorFailsRun(t *testing.T) {
 	}
 }
 
+// A preparer error marked Degraded (norca-gitops: a stack binding without a
+// token) makes the binding Degraded at the first failure, with the text of
+// the error and no retry: neither a retry nor a new commit ends it, only a
+// change of the binding.
+func TestPreparer_DegradedError(t *testing.T) {
+	rec, repo, _, branch := signedFixture(t, time.Hour)
+	rec.SetPreparer(func(context.Context, config.GitOpsBinding) (*RunSetup, error) {
+		return nil, Degraded(errors.New("no token for stack x"))
+	})
+	ctx := t.Context()
+
+	err := rec.ReconcileBinding(ctx, "b", TriggerManual, &WebhookEvent{Branch: branch, CommitSHA: repo.signed})
+	if !errors.Is(err, ErrDegraded) {
+		t.Fatalf("the run ended with %v, want ErrDegraded", err)
+	}
+	st, serr := rec.Status(ctx, "b")
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if st.Phase != PhaseDegraded || st.LastError != "no token for stack x" || st.Retryable || !st.NextRetry.IsZero() || st.ConsecutiveFailures != 1 {
+		t.Fatalf("status %+v", st)
+	}
+}
+
 func TestUnregisterBinding_CancelsPending(t *testing.T) {
 	debounce := 30 * time.Millisecond
 	rec, _, _, _ := signedFixture(t, debounce)

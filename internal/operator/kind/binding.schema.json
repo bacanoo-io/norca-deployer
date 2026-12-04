@@ -150,7 +150,10 @@
         "consecutiveFailures": {"type": "integer"},
         "nextRetry":           {"type": "string"},
         "paused":              {"type": "boolean"},
-        "pauseReason":         {"type": "string"}
+        "pauseReason":         {"type": "string"},
+        "specHash":            {"type": "string", "description": "The hash of the spec the binding runs with, without paused, pause_reason and the requests"},
+        "syncRequestServed":   {"type": "string", "description": "The value of sync_request the operator acted on"},
+        "resumeRequestServed": {"type": "string", "description": "The value of resume_request the operator acted on"}
       }
     }
   }

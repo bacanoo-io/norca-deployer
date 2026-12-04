@@ -99,9 +99,9 @@ func (p *Preparer) Prepare(ctx context.Context, b config.GitOpsBinding) (*gitops
 	r := &runSecrets{reader: p.Secrets, key: key}
 
 	// The token first: a binding without one runs nothing, and reads no other
-	// secret.
+	// secret. It is Degraded until its spec names a token.
 	if spec.Workbook == nil && (spec.Tokens == nil || spec.Tokens.Default == "") {
-		return nil, fmt.Errorf("no token for stack %s: tokens.default names none, and the operator's own identity never applies", key)
+		return nil, gitops.Degraded(fmt.Errorf("no token for stack %s: tokens.default names none, and the operator's own identity never applies", key))
 	}
 
 	var defaultToken string

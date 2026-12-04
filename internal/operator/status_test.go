@@ -4,7 +4,9 @@
 package operator
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -152,6 +154,61 @@ func TestObjectStatusStore_KeepsCommonStatus(t *testing.T) {
 
 	if s := storedStatus(t, backend); s.ObservedGeneration != obj.Generation || s.Phase != gitops.PhaseOutOfSync {
 		t.Errorf("status = %+v, want generation %d and OutOfSync", s, obj.Generation)
+	}
+}
+
+// The writes of the reconcile (Update) and of the runs (Save) keep each
+// other's fields: the served requests stay when a run saves, the binding's
+// status stays when the reconcile writes.
+func TestObjectStatusStore_UpdateKeepsTheOtherFields(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+	key := controller.ObjectKey{Namespace: "norca-system", Name: "platform"}
+
+	if err := store.Save(t.Context(), b, &gitops.BindingStatus{Binding: b.Name, Phase: gitops.PhaseInSync, LastAppliedCommit: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := store.Update(t.Context(), key, func(st *Status) {
+		st.SyncRequestServed, st.SpecHash = "s1", "h1"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s := storedStatus(t, backend); s.LastAppliedCommit != "c1" || s.Phase != gitops.PhaseInSync || s.SyncRequestServed != "s1" {
+		t.Fatalf("status after the update %+v", s)
+	}
+
+	if err := store.Save(t.Context(), b, &gitops.BindingStatus{Binding: b.Name, Phase: gitops.PhaseApplying}); err != nil {
+		t.Fatal(err)
+	}
+
+	if s := storedStatus(t, backend); s.SyncRequestServed != "s1" || s.SpecHash != "h1" || s.Phase != gitops.PhaseApplying {
+		t.Fatalf("status after the save %+v", s)
+	}
+}
+
+// A fence that refuses (the operator no longer leads) stops every write.
+func TestObjectStatusStore_Fence(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+	refused := errors.New("not the leader")
+	store.Fence = func(context.Context) error { return refused }
+
+	if err := store.Save(t.Context(), b, &gitops.BindingStatus{Binding: b.Name, Phase: gitops.PhaseFailed}); !errors.Is(err, refused) {
+		t.Fatalf("Save = %v, want the fence's error", err)
+	}
+
+	err := store.Update(t.Context(), controller.ObjectKey{Namespace: "norca-system", Name: "platform"}, func(st *Status) { st.SpecHash = "h" })
+	if !errors.Is(err, refused) {
+		t.Fatalf("Update = %v, want the fence's error", err)
+	}
+
+	if n := backend.Calls("UpdateObjectStatus"); n != 0 {
+		t.Fatalf("%d status writes", n)
 	}
 }
 

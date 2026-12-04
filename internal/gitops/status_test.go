@@ -44,11 +44,34 @@ func TestIsTransient(t *testing.T) {
 		{errors.New("signature verification failed: no key"), false},
 		{errors.New("operation demo-1: failed (release cache: rejected)"), false},
 		{errors.New("operation demo-1: interrupted, as the 2 before it"), true},
+		{Degraded(errors.New("no token for stack x: connection refused")), false},
 		{nil, false},
 	} {
 		if got := IsTransient(tc.err); got != tc.want {
 			t.Errorf("IsTransient(%v) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// A failure marked Degraded makes the binding Degraded at once, keeps the
+// text of its error and is not retried; errors.Is finds ErrDegraded through
+// a wrap.
+func TestBindingStatus_FailedDegraded(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Binding: "b"}
+
+	err := fmt.Errorf("prepare: %w", Degraded(errors.New("no token for stack team-a/web")))
+	if !errors.Is(err, ErrDegraded) || err.Error() != "prepare: no token for stack team-a/web" {
+		t.Fatalf("the marked error %q, Is ErrDegraded %v", err, errors.Is(err, ErrDegraded))
+	}
+
+	st.Failed("", err, 3, now)
+	if st.Phase != PhaseDegraded || st.Retryable || !st.NextRetry.IsZero() || st.ConsecutiveFailures != 1 || st.LastError != err.Error() {
+		t.Fatalf("after a Degraded failure %+v", st)
+	}
+
+	if Degraded(nil) != nil {
+		t.Fatal("Degraded(nil) is not nil")
 	}
 }
 

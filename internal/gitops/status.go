@@ -260,10 +260,33 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	}
 
 	st.Phase = PhaseFailed
-	if maxFailures > 0 && st.ConsecutiveFailures >= maxFailures {
+	if (maxFailures > 0 && st.ConsecutiveFailures >= maxFailures) || errors.Is(err, ErrDegraded) {
 		st.Phase = PhaseDegraded
 	}
 }
+
+// ErrDegraded marks the failure of a run that neither a retry nor a new
+// commit ends, only a change of the binding: the binding is Degraded at the
+// first such failure (norca-gitops: a stack binding without a token).
+// Degraded marks an error with it.
+var ErrDegraded = errors.New("the binding can't run until it is changed")
+
+// Degraded marks err as a failure that makes the binding Degraded at once
+// (ErrDegraded); its text stays that of err. Degraded(nil) is nil.
+func Degraded(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return degradedError{err}
+}
+
+// degradedError is an error marked with ErrDegraded.
+type degradedError struct{ error }
+
+func (e degradedError) Unwrap() error { return e.error }
+
+func (degradedError) Is(target error) bool { return target == ErrDegraded }
 
 // IsTransient reports whether a failed run may pass by itself, so the same
 // commit is tried again after a backoff: the servers answered 5xx or 429,
@@ -274,6 +297,9 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 func IsTransient(err error) bool {
 	switch {
 	case err == nil:
+		return false
+	case errors.Is(err, ErrDegraded):
+		// Only a change of the binding ends it, whatever its text says.
 		return false
 	case errors.Is(err, ErrTestFailed):
 		// A test that failed fails again on the same commit, whatever its

@@ -5,6 +5,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -287,8 +288,8 @@ func TestPrepare_NoToken(t *testing.T) {
 	p, b, _ := prepareFixture(t, "team-a", "web", doc, stackSecrets())
 
 	setup, err := p.Prepare(t.Context(), b)
-	if err == nil || !strings.Contains(err.Error(), "no token for stack team-a/web") || setup != nil {
-		t.Fatalf("Prepare = %+v, %v; want no token for stack team-a/web", setup, err)
+	if !errors.Is(err, gitops.ErrDegraded) || !strings.Contains(err.Error(), "no token for stack team-a/web") || setup != nil {
+		t.Fatalf("Prepare = %+v, %v; want no token for stack team-a/web, Degraded", setup, err)
 	}
 
 	// A token secret without its item is no token either.
