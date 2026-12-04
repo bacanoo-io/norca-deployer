@@ -45,7 +45,8 @@ const (
 	// that does not lead (it reconciles nothing).
 	notLeaderWait = time.Minute
 	// loopWait is when a Binding is reconciled again whose term has no
-	// gitops loop yet: the loop starts at the same time as the reconciles.
+	// gitops loop yet: the loop starts at the same time as the reconciles,
+	// and they wait until it set the pauses of the Bindings it found.
 	loopWait = 250 * time.Millisecond
 	// notifyWait bounds the wait for the notifications under way when a
 	// term ends.
@@ -84,6 +85,10 @@ type controllerConfig struct {
 	// Leading, when set, is the fence of the side effects in place of the
 	// controller's Leading (tests take the lease away with it).
 	Leading func(ctx context.Context) error
+	// BeforePauses, when set, is called by a term after it registered the
+	// Bindings it found and before it sets their pauses (tests change a
+	// Binding there).
+	BeforePauses func(ctx context.Context)
 }
 
 // bindingController is the controller of the Binding objects
@@ -101,6 +106,8 @@ type bindingController struct {
 	debounce          time.Duration
 	// leading is the fence of every side effect: the controller's Leading.
 	leading func(ctx context.Context) error
+	// beforePauses is controllerConfig.BeforePauses.
+	beforePauses func(ctx context.Context)
 
 	// client is the operator's own identity: the gitops loop reads with it,
 	// every run applies with the client its preparer makes.
@@ -117,9 +124,11 @@ type bindingController struct {
 	web webhookState
 
 	mu sync.Mutex
-	// rec is the gitops loop of the term; nil while there is none.
+	// rec is the gitops loop of the term; nil while there is none, and while
+	// a term starts until the pauses of the Bindings it found are set.
 	rec *gitops.Reconciler
-	// specs are the registered bindings of rec, by their name.
+	// specs are the registered bindings of the term's loop, by their name;
+	// a starting term fills them before it publishes rec.
 	specs map[string]registration
 }
 
@@ -162,8 +171,9 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		sdkMetrics: cfg.Metrics,
 		// The notifier of the runs: each run's notifications go to the
 		// targets its preparer read, and a term waits for them.
-		notifier: gitops.NewNotifier(nil, ring, metrics),
-		specs:    map[string]registration{},
+		notifier:     gitops.NewNotifier(nil, ring, metrics),
+		specs:        map[string]registration{},
+		beforePauses: cfg.BeforePauses,
 	}
 	// Every change a run sends (plans, applies, heals, the image-update
 	// markers, with the scoped clients of a workbook too) is fenced by the
@@ -479,7 +489,9 @@ func (s *loopSource) Run(ctx context.Context, sc *controller.SourceContext) {
 // reconciler with the valid Bindings of the cache, each paused as its spec
 // says, their polls and drift checks, and a poll of every binding at once,
 // as the instance that led before may have stopped polling a while ago. The
-// runs under way when the term ends are cancelled and waited for.
+// reconciles of the term wait until the pauses are set: a spec changed
+// meanwhile is acted on after them, and the cached one never overrides it.
+// The runs under way when the term ends are cancelled and waited for.
 func (c *bindingController) runLoop(ctx context.Context, objects []*controller.Object) {
 	rec := gitops.NewReconciler(c.ring, c.client, c.debounce)
 	rec.SetStore(c.status)
@@ -507,29 +519,48 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 			continue
 		}
 
+		// The status of the binding is written by its object: the specs are
+		// there before the pauses are set.
 		c.specs[b.Name] = registration{key: obj.Key, spec: spec}
 		rec.RegisterBinding(b)
 		registered[b.Name] = spec
 	}
 
-	c.rec = rec
 	c.mu.Unlock()
 
 	defer c.stopLoop(rec)
 
+	if c.beforePauses != nil {
+		c.beforePauses(ctx)
+	}
+
 	// The pause of each spec is set before the first poll: a Binding paused
-	// while no instance led does not run. One whose pause can't be set
-	// waits for its reconcile, which sets it before it registers it again.
+	// while no instance led does not run. rec is not published yet, so no
+	// reconcile acts on it meanwhile (they wait, loopWait). One whose pause
+	// can't be set leaves the term: its reconcile registers it again and
+	// sets its pause before it runs. Nothing of it runs yet, no loop, no
+	// run, so it leaves at once.
 	for name, spec := range registered {
 		if err := c.setPause(ctx, rec, name, spec); err != nil {
-			c.logger.Warn("the pause of a binding was not set: it waits for its reconcile", "binding", name, "error", err)
-
-			if c.unregister(ctx, rec, name) != nil {
-				// Only the end of the term fails it.
+			if ctx.Err() != nil {
+				// The term ended.
 				return
 			}
+
+			c.logger.Warn("the pause of a binding was not set: it waits for its reconcile", "binding", name, "error", err)
+
+			<-rec.UnregisterBinding(name)
+
+			c.mu.Lock()
+			delete(c.specs, name)
+			c.mu.Unlock()
 		}
 	}
+
+	// The reconciles of the term act on the specs as they are now.
+	c.mu.Lock()
+	c.rec = rec
+	c.mu.Unlock()
 
 	rec.StartPolling()
 	c.logger.Info("the gitops loop runs", "bindings", len(registered))

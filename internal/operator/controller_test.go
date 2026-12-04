@@ -970,6 +970,112 @@ func TestNewLeader_KeepsThePause(t *testing.T) {
 	}
 }
 
+// pauseLog is a backend that records the pause of every status written.
+type pauseLog struct {
+	*fake.Backend
+
+	mu     sync.Mutex
+	paused []bool
+}
+
+func (p *pauseLog) UpdateObjectStatus(ctx context.Context, kind controller.Kind, namespace, name string, status map[string]any, cas uint64) (*api.CustomObject, error) {
+	out, err := p.Backend.UpdateObjectStatus(ctx, kind, namespace, name, status, cas)
+	if err == nil {
+		paused, _ := status["paused"].(bool)
+
+		p.mu.Lock()
+		p.paused = append(p.paused, paused)
+		p.mu.Unlock()
+	}
+
+	return out, err
+}
+
+// undone reports whether a status without the pause was written after one
+// with it, and the pauses of the statuses written.
+func (p *pauseLog) undone() (bool, []bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	i := slices.Index(p.paused, true)
+
+	return i >= 0 && slices.Contains(p.paused[i:], false), slices.Clone(p.paused)
+}
+
+// A Binding paused right as a term starts, after the term found its
+// unpaused spec: the term's reconciles wait until the term set the pauses
+// it found, so the stale spec undoes no pause, and nothing is applied while
+// the binding is paused.
+func TestNewLeader_PauseAtTermStart(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	first := repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	a := newHarness(t, backend, "team-a", teamSecrets())
+	stopA := a.start()
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	waitStatus(t, backend, "team-a", "web", "the first commit applied", func(s Status) bool { return s.LastAppliedCommit == first })
+	stopA()
+
+	key := controller.ObjectKey{Namespace: "team-a", Name: "web"}
+	log := &pauseLog{Backend: backend}
+
+	var (
+		b       *harness
+		requeue atomic.Int64
+	)
+
+	b = newHarness(t, backend, "team-a", teamSecrets(), func(cfg *controllerConfig) {
+		cfg.Backend = log
+		cfg.BeforePauses = func(ctx context.Context) {
+			// The pause is written after the term found the Binding, and a
+			// reconcile of it comes at once.
+			putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true, "pause_reason": "freeze"`))
+
+			wait, err := b.c.Reconcile(ctx, key)
+			if err != nil {
+				t.Errorf("the reconcile at the term start: %v", err)
+			}
+
+			requeue.Store(int64(wait))
+		}
+	})
+
+	started := time.Now()
+	b.start()
+
+	waitStatus(t, backend, "team-a", "web", "the pause and the poll of the term", func(s Status) bool {
+		return s.Paused && s.PauseReason == "freeze" && s.LastPoll.After(started)
+	})
+
+	if got := time.Duration(requeue.Load()); got != loopWait {
+		t.Errorf("the reconcile before the pauses were set came back after %s, want %s", got, loopWait)
+	}
+
+	// A commit while paused, and a poll of it: plans only.
+	repo.commit(stackFiles("team-a", "2.0.0"))
+
+	polled := time.Now()
+	b.c.loop().PollAll(t.Context())
+	waitStatus(t, backend, "team-a", "web", "the poll of the new commit", func(s Status) bool { return s.LastPoll.After(polled) })
+	time.Sleep(300 * time.Millisecond) // a run would start meanwhile
+
+	if undone, written := log.undone(); undone {
+		t.Errorf("the pause was undone: the statuses written were paused %v", written)
+	}
+
+	if got := b.cluster.asked("/v1/rigger/stack/apply"); len(got) != 0 {
+		t.Errorf("the paused binding applied: %+v", got)
+	}
+
+	if st, _ := statusOf(t, backend, "team-a", "web"); !st.Paused || st.LastAppliedCommit != first {
+		t.Errorf("the status after the poll: paused %t, applied %s", st.Paused, st.LastAppliedCommit)
+	}
+}
+
 // Unpausing keeps the failures: only resume_request clears them (design
 // 6b, point 2).
 func TestReconcile_UnpauseKeepsFailures(t *testing.T) {
