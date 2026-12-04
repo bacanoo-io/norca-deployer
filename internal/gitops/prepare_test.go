@@ -787,3 +787,105 @@ func TestClose_CancelledRunIsNoFailure(t *testing.T) {
 		t.Fatalf("the cancelled run notified: %v", got)
 	}
 }
+
+// A heal that Close stops leaves the phase Applying it wrote at its start
+// (a stopped heal writes nothing more). The next process takes it for an
+// interrupted run: its poll at the same head, the good commit, runs the
+// binding again, and the phase is no longer Applying.
+func TestPollOnce_RerunsAnInterruptedRun(t *testing.T) {
+	rec, repo, b, _ := signedFixture(t, time.Millisecond)
+	// The head of the branch is the good commit; the servers evaluate stacks
+	// in a process of their own, so it runs without a signature.
+	b.Verify = nil
+	rec.RegisterBinding(b)
+	store := &MemoryStore{}
+	rec.SetStore(store)
+	if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "b", Phase: PhaseInSync,
+		LastSeenCommit: repo.other, LastGoodCommit: repo.other, LastAppliedCommit: repo.other}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	rec.ScheduleTrigger("b", triggerHeal, &WebhookEvent{CommitSHA: repo.other})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the heal did not start")
+	}
+	rec.Close()
+
+	st, err := store.Load(t.Context(), &b)
+	if err != nil || st.Phase != PhaseApplying {
+		t.Fatalf("after the stopped heal: %+v, %v; want the phase Applying of its start", st, err)
+	}
+
+	// The next process, with the same status.
+	next := NewReconciler(NewRingLogger(50), &fakeNorca{}, time.Millisecond)
+	t.Cleanup(next.Close)
+	next.SetStore(store)
+	next.RegisterBinding(b)
+	polled := time.Now()
+	next.PollOnce(t.Context(), "b")
+
+	eventually(t, "the interrupted run run again", func() bool {
+		st, err := store.Load(t.Context(), &b)
+		return err == nil && st.LastRun.After(polled) && !next.Running("b")
+	})
+	if st, _ := store.Load(t.Context(), &b); st.Phase != PhaseInSync || st.LastGoodCommit != repo.other || st.LastError != "" {
+		t.Fatalf("after the rerun: %+v", st)
+	}
+}
+
+// runsOf counts the runs the log of a reconciler has of the binding.
+func runsOf(r *Reconciler, binding string) int {
+	n := 0
+	for _, e := range r.logger.Tail(1000, binding) {
+		if e.Phase == "TRIGGER" && strings.HasPrefix(e.Details, "Reconciliation triggered") {
+			n++
+		}
+	}
+	return n
+}
+
+// A poll does not take the phase Applying of a run this process is running
+// for an interrupted one.
+func TestPollOnce_LeavesARunningRun(t *testing.T) {
+	rec, repo, b, _ := signedFixture(t, time.Millisecond)
+	b.Verify = nil
+	rec.RegisterBinding(b)
+	store := &MemoryStore{}
+	rec.SetStore(store)
+	if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "b", Phase: PhaseInSync,
+		LastSeenCommit: repo.other, LastGoodCommit: repo.other}); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	release := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		return &RunSetup{Binding: b}, nil
+	})
+	rec.ScheduleTrigger("b", TriggerManual, &WebhookEvent{})
+	eventually(t, "the run", func() bool { return calls.Load() == 1 })
+	if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "b", Phase: PhaseApplying,
+		LastSeenCommit: repo.other, LastGoodCommit: repo.other}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.PollOnce(t.Context(), "b")
+	close(release)
+	eventually(t, "the end of the run", func() bool { return !rec.Running("b") })
+	time.Sleep(100 * time.Millisecond) // a second run would start meanwhile
+
+	if n := runsOf(rec, "b"); n != 1 {
+		t.Fatalf("%d runs, want 1: the poll took the running run for an interrupted one", n)
+	}
+}

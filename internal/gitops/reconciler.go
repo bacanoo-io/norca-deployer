@@ -240,6 +240,14 @@ func (r *Reconciler) Running(name string) bool {
 	return ok && d.running
 }
 
+// active reports whether a run of the binding is in progress or scheduled.
+func (r *Reconciler) active(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.debouncers[name]
+	return ok && (d.running || d.waiting)
+}
+
 // SetPaused pauses (with why) or resumes a binding in its status: the
 // next run sees it.
 func (r *Reconciler) SetPaused(ctx context.Context, name string, pause bool, why string) (*BindingStatus, error) {
@@ -550,7 +558,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			binding = *binding.WithMode(config.GitOpsModePlanOnly)
 		}
 	}
-	phase := st.Phase
+	// The phase a heal keeps: never the Applying a stopped run left.
+	phase := st.restingPhase()
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Phase = PhaseApplying
 		if c := getEventCommit(event); c != "" {
@@ -959,6 +968,12 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		}
 		st.LastPollError = ""
 		run = st.NeedsRun(head, b.MaxFailures(), r.now())
+		if !run && st.Phase == PhaseApplying && !r.active(name) {
+			// No run of this process is behind the Applying: a run or heal
+			// was stopped (a shutdown, a lost lease) and wrote nothing
+			// more. It runs again, the good commit too, as it may.
+			run, _ = st.ShouldRun(head, b.MaxFailures(), r.now())
+		}
 		// Watched also while paused or Degraded.
 		st.LastSeenCommit = head
 	})

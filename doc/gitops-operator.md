@@ -50,9 +50,10 @@ norca rigger release status norca-gitops -namespace norca-system
 - **High availability:** `count = 2` (up to 5) runs the instances on different nodes with `-leader-election`. They
   share a lease, the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`), and only the
   holder of the lease runs the Bindings; a standby takes it over when the leader stops renewing it. A run the old
-  leader could not finish is no failure: it writes no status and sends no `failed` or `degraded` notification, and
-  the new leader polls every Binding at once and runs it. The lease is not a resource of the release, so
-  uninstalling leaves it.
+  leader could not finish is no failure: it writes no status and sends no `failed` or `degraded` notification. Its
+  Binding stays `Applying` until the new leader, which polls every Binding at once, takes that for an interrupted
+  run and runs the Binding again, also at the commit it already applied. The lease is not a resource of the
+  release, so uninstalling leaves it.
 - **One operator serves one region**, the region of the agent it runs on. A Binding's `spec.region` is empty or that
   region.
 - The flags `-namespace` (`*`, every namespace, by default), `-workbook-namespace` (`norca-system`),

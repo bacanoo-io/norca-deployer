@@ -174,6 +174,21 @@ func (st *BindingStatus) endPause(commit string) {
 	}
 }
 
+// restingPhase is the phase of the binding apart from a run under way: its
+// phase, but in place of an Applying, which a run or heal that was stopped
+// leaves (it writes nothing more), InSync when the last commit seen is the
+// good one and OutOfSync otherwise. A heal keeps it.
+func (st *BindingStatus) restingPhase() string {
+	switch {
+	case st.Phase != PhaseApplying:
+		return st.Phase
+	case st.LastSeenCommit != "" && st.LastSeenCommit == st.LastGoodCommit:
+		return PhaseInSync
+	}
+
+	return PhaseOutOfSync
+}
+
 // NeedsRun says whether a poll that found head should start a run: not
 // for the good commit while the last run was good. After a failed run of
 // another commit the good one runs again (a branch reset to it), as the

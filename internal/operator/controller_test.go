@@ -924,7 +924,7 @@ func TestFence_RefusesApplies(t *testing.T) {
 		t.Parallel()
 
 		repo := newTestRepo(t)
-		repo.commit(stackFiles("team-a", "1.0.0"))
+		head := repo.commit(stackFiles("team-a", "1.0.0"))
 
 		var refuse atomic.Bool
 
@@ -944,8 +944,9 @@ func TestFence_RefusesApplies(t *testing.T) {
 			t.Fatalf("applies after the lease was gone: %+v", got)
 		}
 
-		if st, _ := statusOf(t, backend, "team-a", "web"); st.Phase != gitops.PhaseApplying {
-			t.Fatalf("the refused run wrote its status: %+v", st)
+		st, _ := statusOf(t, backend, "team-a", "web")
+		if st.Phase == gitops.PhaseFailed || st.Phase == gitops.PhaseDegraded || st.ConsecutiveFailures != 0 || st.LastError != "" {
+			t.Fatalf("the refused run wrote a failure: %+v", st)
 		}
 
 		if got := chat.received(); len(got) != 0 {
@@ -955,6 +956,14 @@ func TestFence_RefusesApplies(t *testing.T) {
 		if failedRun(h.c, "team-a.web") {
 			t.Errorf("the refused run is logged as failed: %+v", h.c.ring.Tail(0, "team-a.web"))
 		}
+
+		// The lease is back: the poll of the leader runs the binding again.
+		h.cluster.set(func(c *testCluster) { c.onPlan = nil })
+		refuse.Store(false)
+		h.c.loop().PollAll(t.Context())
+		waitStatus(t, backend, "team-a", "web", "the binding run again after the lease came back", func(s Status) bool {
+			return s.Phase == gitops.PhaseInSync && s.LastAppliedCommit == head
+		})
 	})
 
 	t.Run("workbook", func(t *testing.T) {

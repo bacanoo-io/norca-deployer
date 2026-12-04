@@ -420,6 +420,45 @@ func TestReconciler_HealRollsBackWithTheStacksToken(t *testing.T) {
 	})
 }
 
+// A heal keeps the phase the binding had before it, but never Applying, which
+// a stopped run or heal left behind: in sync at the good commit, else out of
+// sync.
+func TestReconciler_HealNeverRestoresApplying(t *testing.T) {
+	good, newer := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	b := config.GitOpsBinding{Name: "tree", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Heal: []string{"all"}},
+		Forgejo: &config.RepoConfig{URL: "file:///nowhere", Branch: "main"}}
+
+	for name, tc := range map[string]struct{ seen, want string }{
+		"at the good commit":  {good, PhaseInSync},
+		"a newer commit seen": {newer, PhaseOutOfSync},
+	} {
+		t.Run(name, func(t *testing.T) {
+			demo, other := twoStackDriftAPI(), twoStackDriftAPI()
+			r := NewReconciler(nil, twoStackDriftAPI(), time.Hour)
+			t.Cleanup(r.Close)
+			r.SetTreeApplier(stackTokens{stacks: map[string]APIClient{"demo": demo, "other": other}})
+
+			store := &MemoryStore{}
+			r.SetStore(store)
+			r.RegisterBinding(b)
+			st := &BindingStatus{Binding: b.Name, Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}, {Stack: "other", Namespace: "production"}},
+				Phase: PhaseApplying, HealPending: true, LastGoodCommit: good, LastSeenCommit: tc.seen}
+			if err := store.Save(t.Context(), &b, st); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := r.ReconcileBinding(t.Context(), b.Name, triggerHeal, &WebhookEvent{Branch: "main", CommitSHA: good}); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := store.Load(t.Context(), &b)
+			if err != nil || got.Phase != tc.want {
+				t.Fatalf("the phase after the heal: %+v, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // operationsAPI answers the list of the operations of a namespace with one
 // running operation of the stack demo, and their cancel.
 type operationsAPI struct{}

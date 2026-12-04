@@ -81,8 +81,11 @@ GitHub release.
 - `validate`, and the startup configuration of `workbook watch`, warn of such a binding ("... checked when the binding
   runs") instead of refusing it, and `gitops run --no-verify` may apply on such servers.
 - A run or heal that `gitops daemon` or `workbook watch` cancels because it stops is no failure of the binding any
-  more: it writes no status (the phase stays `Applying` until the next run) and sends no `failed` or `degraded`
-  notification; it was recorded as a failed run before. The next start runs the binding.
+  more: it writes no status and sends no `failed` or `degraded` notification; it was recorded as a failed run
+  before. Its phase stays `Applying`, which no run of the process behind it explains: the first poll after the
+  restart takes it for an interrupted run and runs the binding again, also at the commit it already applied (a
+  binding that only listens to webhooks waits for the next push or `gitops sync`). A heal never keeps such an
+  `Applying` as the phase it restores.
 - `workbook pause` and `resume` without `--addr` (the status in the cluster) take the endpoint flags of the other
   workbook commands (`--server`, `--norca-token-env`, `--norca-ca-cert`, `--norca-insecure-skip-tls-verify`,
   `--placement`, `--proxy`), which win over the region block of the startup configuration, as they do there.
