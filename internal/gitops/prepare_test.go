@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,11 +103,13 @@ func TestPreparer_UsedForRunAndPoll(t *testing.T) {
 	if len(stacks.called()) == 0 {
 		t.Fatal("the run sent no request to the client of the setup")
 	}
-	// Only the image-update Variables stay with the client of the reconciler.
-	for _, call := range rec.apiClient().(*fakeNorca).called() {
-		if !strings.Contains(call, "/v1/var/") {
-			t.Fatalf("the run sent %q to the client of the reconciler", call)
-		}
+	// The image-update markers too go with the client of the setup: the
+	// client of the reconciler gets nothing of the run.
+	if calls := rec.apiClient().(*fakeNorca).called(); len(calls) != 0 {
+		t.Fatalf("the run sent %q to the client of the reconciler", calls)
+	}
+	if !slices.ContainsFunc(stacks.called(), func(c string) bool { return strings.Contains(c, "/v1/var/") }) {
+		t.Fatalf("the image updates were not read with the client of the setup: %q", stacks.called())
 	}
 	st, err := rec.Status(ctx, "b")
 	if err != nil || st.LastGoodCommit != repo.signed {

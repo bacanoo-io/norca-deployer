@@ -30,6 +30,10 @@ func TestRun_RefusesSettings(t *testing.T) {
 		{name: "empty workbook namespace", args: []string{"-workbook-namespace", ""}, want: "-workbook-namespace"},
 		{name: "log level", args: []string{"-log-level", "loud"}, want: "log level"},
 		{name: "argument", args: []string{"extra"}, want: "no arguments"},
+		// The region is the local agent's: no flag points the operator at
+		// another one (design 6b, point 4). -workers 0 keeps a Run that
+		// took the flag from starting.
+		{name: "region", args: []string{"-region", "eu-1", "-workers", "0"}, want: "-region"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

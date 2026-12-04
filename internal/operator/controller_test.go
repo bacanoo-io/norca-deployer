@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +127,12 @@ type testCluster struct {
 	region   string
 	// logAsked gets a value when the log of an operation is asked for.
 	logAsked chan struct{}
+	// onPlan, when set, is called at each plan, before it is answered.
+	onPlan func()
+	// opPhase is the phase the operations end with; "" is Succeeded.
+	opPhase string
+	// vars are the Variables the agent answers, by their path.
+	vars map[string]string
 }
 
 func newTestCluster(t *testing.T, region string) *testCluster {
@@ -151,16 +159,28 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.requests = append(c.requests, clusterRequest{Method: r.Method, Path: r.URL.Path, Namespace: ns, Region: q.Get("region"), Token: r.Header.Get("X-Nomad-Token")})
 	plan, ok := c.plans[ns]
-	refuse, hold, region := c.refuse, c.hold, c.region
+	refuse, hold, region, onPlan, opPhase := c.refuse, c.hold, c.region, c.onPlan, c.opPhase
+	variable, isVar := c.vars[strings.TrimPrefix(r.URL.Path, "/v1/var/")]
 	c.mu.Unlock()
 
 	if !ok {
 		plan = planAnswer("web", ns, region, "install", "")
 	}
 
+	if opPhase == "" {
+		opPhase = "Succeeded"
+	}
+
 	p := r.URL.Path
 
 	switch {
+	case strings.HasPrefix(p, "/v1/var/") && r.Method == http.MethodGet && isVar:
+		_, _ = io.WriteString(w, variable)
+	case strings.HasPrefix(p, "/v1/var/") && r.Method != http.MethodGet:
+		_, _ = io.WriteString(w, "{}")
+	case p == "/v1/rigger/stack/plan" && onPlan != nil:
+		onPlan()
+		_, _ = io.WriteString(w, plan)
 	case p == "/v1/rigger/info":
 		_, _ = io.WriteString(w, `{"Version":"0.4.0","Evaluation":{"Mode":"`+gitops.EvaluationProcess+`"}}`)
 	case p == "/v1/agent/self":
@@ -189,10 +209,10 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		_, _ = io.WriteString(w, `{"Phase":"Succeeded","Finished":true,"Lines":[]}`)
+		_, _ = io.WriteString(w, `{"Phase":"`+opPhase+`","Finished":true,"Lines":[]}`)
 	case strings.HasPrefix(p, "/v1/object/rigger.norca.io/Operation/"):
 		name := strings.TrimPrefix(p, "/v1/object/rigger.norca.io/Operation/")
-		_, _ = io.WriteString(w, `{"Name":"`+name+`","Status":{"phase":"Succeeded","outcomes":[]}}`)
+		_, _ = io.WriteString(w, `{"Name":"`+name+`","Status":{"phase":"`+opPhase+`","error":"the operation failed","outcomes":[]}}`)
 	default:
 		http.NotFound(w, r)
 	}
@@ -213,6 +233,13 @@ func (c *testCluster) setRefuse(status int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refuse = status
+}
+
+// set changes the fake under its lock.
+func (c *testCluster) set(change func(c *testCluster)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change(c)
 }
 
 func (c *testCluster) setPlan(namespace, plan string) {
@@ -695,27 +722,49 @@ func TestDeleteDuringRun(t *testing.T) {
 // A workbook binding never applies the operator's own job: the stack that
 // changes it is held, and so is every stack after it. The empty region of
 // the spec is the operator's.
-func TestSelfGuard(t *testing.T) {
-	t.Parallel()
-
-	repo := newTestRepo(t)
-	repo.commit(map[string]string{
+// workbookFiles is a workbook with the jobs gitops (namespace apps) and site
+// (namespace web).
+func workbookFiles() map[string]string {
+	return map[string]string{
 		"workbook.hcl": "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n\n" +
 			"requires {\n  norca = \">= 0.3.0\"\n}\n\nstack_order = [\"workbook-ns-apps\"]\n",
 		"namespaces/apps/jobs/gitops.norca.hcl": `job "gitops" {}`,
 		"namespaces/web/jobs/site.norca.hcl":    `job "site" {}`,
-	})
+	}
+}
+
+// workbookDoc is the spec of the workbook binding norca-system/platform over
+// the repository.
+func workbookDoc(r *testRepo) string {
+	return `{"repository": {"provider": "forgejo", "url": "` + r.url() + `", "branch": "` + r.branch() + `"},
+	  "workbook": {}, "tokens": {"default": "gitops/platform/token"}, "policy": {"poll_interval": "1h", "drift_interval": "off"}}`
+}
+
+func platformSecrets() map[string]map[string]string {
+	return map[string]map[string]string{"gitops/platform/token": {"token": "platform-token"}}
+}
+
+// workbookPlans has the fake plan the stacks of workbookFiles: the global
+// one unchanged, the others with a change of their job.
+func workbookPlans(c *testCluster) {
+	c.setPlan("default", planAnswer("workbook-global", "default", "eu-1", "unchanged", ""))
+	c.setPlan("apps", planAnswer("workbook-ns-apps", "apps", "eu-1", "upgrade", `{"kind":"job","name":"gitops","action":"update"}`))
+	c.setPlan("web", planAnswer("workbook-ns-web", "web", "eu-1", "upgrade", `{"kind":"job","name":"site","action":"update"}`))
+}
+
+func TestSelfGuard(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	repo.commit(workbookFiles())
 
 	backend := fake.New()
-	h := newHarness(t, backend, "norca-system", map[string]map[string]string{"gitops/platform/token": {"token": "platform-token"}},
+	h := newHarness(t, backend, "norca-system", platformSecrets(),
 		func(cfg *controllerConfig) { cfg.Self = tree.SelfJob{Namespace: "apps", Job: "gitops"} })
-	h.cluster.setPlan("default", planAnswer("workbook-global", "default", "eu-1", "unchanged", ""))
-	h.cluster.setPlan("apps", planAnswer("workbook-ns-apps", "apps", "eu-1", "upgrade", `{"kind":"job","name":"gitops","action":"update"}`))
-	h.cluster.setPlan("web", planAnswer("workbook-ns-web", "web", "eu-1", "upgrade", `{"kind":"job","name":"site","action":"update"}`))
+	workbookPlans(h.cluster)
 	h.start()
 
-	putBinding(t, backend, "norca-system", "platform", `{"repository": {"provider": "forgejo", "url": "`+repo.url()+`", "branch": "`+repo.branch()+`"},
-	  "workbook": {}, "tokens": {"default": "gitops/platform/token"}, "policy": {"poll_interval": "1h", "drift_interval": "off"}}`)
+	putBinding(t, backend, "norca-system", "platform", workbookDoc(repo))
 
 	st := waitStatus(t, backend, "norca-system", "platform", "the run of the workbook", func(s Status) bool { return len(s.Stacks) > 0 })
 
@@ -747,5 +796,212 @@ func TestSelfGuard(t *testing.T) {
 		if p.Region != "eu-1" || p.Token != "platform-token" {
 			t.Errorf("the plan of %s went to region %q with the token %q", p.Namespace, p.Region, p.Token)
 		}
+	}
+}
+
+// refusing is a Leading that refuses once refuse is set: the instance lost
+// its lease.
+func refusing(refuse *atomic.Bool) func(*controllerConfig) {
+	return func(cfg *controllerConfig) {
+		cfg.Leading = func(context.Context) error {
+			if refuse.Load() {
+				return fmt.Errorf("%w: the lease is gone", controller.ErrNotLeader)
+			}
+
+			return nil
+		}
+	}
+}
+
+// failedRun reports whether the ring log has a failed run of the binding.
+func failedRun(c *bindingController, binding string) bool {
+	return slices.ContainsFunc(c.ring.Tail(0, binding), func(e gitops.LogEntry) bool { return e.Phase == "FAILED" })
+}
+
+// An instance that loses its lease after the plan sends no apply: every
+// request of a run that is not a read is fenced by Leading, the scoped
+// clients of a workbook too, and the failed run writes nothing.
+func TestFence_RefusesApplies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stack", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newTestRepo(t)
+		repo.commit(stackFiles("team-a", "1.0.0"))
+
+		var refuse atomic.Bool
+
+		backend := fake.New()
+		h := newHarness(t, backend, "team-a", teamSecrets(), refusing(&refuse))
+		h.cluster.set(func(c *testCluster) { c.onPlan = func() { refuse.Store(true) } })
+		h.start()
+
+		putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+		waitFor(t, "the failed run", func() bool { return failedRun(h.c, "team-a.web") })
+
+		if got := h.cluster.asked("/v1/rigger/stack/apply"); len(got) != 0 {
+			t.Fatalf("applies after the lease was gone: %+v", got)
+		}
+
+		if st, _ := statusOf(t, backend, "team-a", "web"); st.Phase != gitops.PhaseApplying {
+			t.Fatalf("the failed run wrote its status: %+v", st)
+		}
+	})
+
+	t.Run("workbook", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newTestRepo(t)
+		repo.commit(workbookFiles())
+
+		var refuse atomic.Bool
+
+		backend := fake.New()
+		h := newHarness(t, backend, "norca-system", platformSecrets(), refusing(&refuse))
+		workbookPlans(h.cluster)
+		h.cluster.set(func(c *testCluster) { c.onPlan = func() { refuse.Store(true) } })
+		h.start()
+
+		putBinding(t, backend, "norca-system", "platform", workbookDoc(repo))
+		waitFor(t, "the failed run", func() bool { return failedRun(h.c, "norca-system.platform") })
+
+		if got := h.cluster.asked("/v1/rigger/stack/apply"); len(got) != 0 {
+			t.Fatalf("applies after the lease was gone: %+v", got)
+		}
+
+		if got := h.cluster.asked("/v1/rigger/stack/plan"); len(got) != 1 {
+			t.Fatalf("%d plans, want only the one before the lease was gone", len(got))
+		}
+	})
+}
+
+// The operator's own identity only reads: a request that is not a GET is
+// refused before it is sent.
+func TestOperatorClient_ReadOnly(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, fake.New(), "team-a", nil)
+
+	for _, method := range []string{http.MethodPut, http.MethodPost, http.MethodDelete} {
+		if _, _, err := h.c.client.API(t.Context(), method, "/v1/var/gitops/team-a.web/image-updates", nil); !errors.Is(err, errReadOnly) {
+			t.Errorf("%s = %v, want errReadOnly", method, err)
+		}
+	}
+
+	if got := h.cluster.asked("/"); len(got) != 0 {
+		t.Fatalf("requests sent: %+v", got)
+	}
+
+	status, _, err := h.c.client.API(t.Context(), http.MethodGet, "/v1/releases", nil)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET = %d, %v", status, err)
+	}
+
+	if got := h.cluster.asked("/v1/releases"); len(got) != 1 || got[0].Token != operatorToken {
+		t.Fatalf("the read %+v", got)
+	}
+}
+
+// The image updates of a run are settled with the binding's token: a failed
+// operation marks its applying image update failed, and the marker is
+// written with that token, never the operator's.
+func TestImageUpdates_SettledWithTheBindingsToken(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.cluster.set(func(c *testCluster) {
+		c.opPhase = "Failed"
+		c.vars = map[string]string{"gitops/team-a.web/image-updates": `{"Items":{"entries":"[{\"image\":\"api\",\"from\":\"1.0\",\"to\":\"1.1\",\"state\":\"applying\"}]"}}`}
+	})
+	h.start()
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	waitFor(t, "the marker written", func() bool {
+		return slices.ContainsFunc(h.cluster.asked("/v1/var/"), func(r clusterRequest) bool { return r.Method == http.MethodPut })
+	})
+
+	for _, r := range h.cluster.asked("/") {
+		if r.Method != http.MethodGet && r.Token != "team-token" {
+			t.Errorf("%s %s went with the token %q, want the binding's", r.Method, r.Path, r.Token)
+		}
+	}
+}
+
+// A Binding paused while no instance led does not run when an instance
+// takes over: the pause of the spec is set before the first poll.
+func TestNewLeader_KeepsThePause(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	first := repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	a := newHarness(t, backend, "team-a", teamSecrets())
+	stopA := a.start()
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	waitStatus(t, backend, "team-a", "web", "the first commit applied", func(s Status) bool { return s.LastAppliedCommit == first })
+	stopA()
+
+	// While nobody leads: a new commit, and the Binding paused.
+	repo.commit(stackFiles("team-a", "2.0.0"))
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true, "pause_reason": "freeze"`))
+
+	started := time.Now()
+	b := newHarness(t, backend, "team-a", teamSecrets())
+	b.start()
+
+	waitStatus(t, backend, "team-a", "web", "the poll of the new instance", func(s Status) bool {
+		return s.Paused && s.LastPoll.After(started)
+	})
+	time.Sleep(300 * time.Millisecond) // a run would start meanwhile
+
+	if got := b.cluster.asked("/v1/rigger/stack/"); len(got) != 0 {
+		t.Fatalf("the paused binding ran: %+v", got)
+	}
+
+	if st, _ := statusOf(t, backend, "team-a", "web"); st.LastAppliedCommit != first {
+		t.Fatalf("the paused binding applied %s", st.LastAppliedCommit)
+	}
+}
+
+// Unpausing keeps the failures: only resume_request clears them (design
+// 6b, point 2).
+func TestReconcile_UnpauseKeepsFailures(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.cluster.setRefuse(http.StatusBadRequest)
+	h.start()
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	waitStatus(t, backend, "team-a", "web", "the binding Degraded", func(s Status) bool {
+		return s.Phase == gitops.PhaseDegraded && s.ConsecutiveFailures == 1
+	})
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true`))
+	waitStatus(t, backend, "team-a", "web", "the binding paused", func(s Status) bool { return s.Paused })
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": false`))
+	st := waitStatus(t, backend, "team-a", "web", "the binding unpaused", func(s Status) bool { return !s.Paused })
+
+	if st.Phase != gitops.PhaseDegraded || st.ConsecutiveFailures != 1 || st.LastError == "" {
+		t.Fatalf("the unpause cleared the failures: %+v", st)
+	}
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"resume_request": "r1"`))
+	st = waitStatus(t, backend, "team-a", "web", "the failures cleared", func(s Status) bool { return s.ResumeRequestServed == "r1" })
+
+	if st.ConsecutiveFailures != 0 || st.Phase == gitops.PhaseDegraded {
+		t.Fatalf("status after the resume %+v", st)
 	}
 }

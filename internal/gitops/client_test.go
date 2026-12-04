@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -154,5 +156,34 @@ func TestAgentEndpoint_Addresses(t *testing.T) {
 		if _, _, err := AgentEndpoint(addr); err == nil {
 			t.Errorf("%q: want an error", addr)
 		}
+	}
+}
+
+// A fence that refuses stops every request but a GET before it is sent;
+// a copy of the client (a scoped token) keeps the fence.
+func TestHTTPClient_Fence(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+	}))
+	t.Cleanup(srv.Close)
+
+	refused := errors.New("not the leader")
+	c := &HTTPClient{BaseURL: srv.URL, HTTP: srv.Client(), Fence: func(context.Context) error { return refused }}
+	scoped := *c
+	scoped.Token = "scoped"
+
+	for _, client := range []*HTTPClient{c, &scoped} {
+		for _, method := range []string{http.MethodPut, http.MethodPost, http.MethodDelete} {
+			if _, _, err := client.API(t.Context(), method, "/v1/rigger/stack/apply", nil); !errors.Is(err, refused) {
+				t.Fatalf("%s = %v, want the fence's error", method, err)
+			}
+		}
+		if status, _, err := client.API(t.Context(), http.MethodGet, "/v1/releases", nil); err != nil || status != http.StatusOK {
+			t.Fatalf("GET = %d, %v", status, err)
+		}
+	}
+	if len(methods) != 2 || methods[0] != http.MethodGet || methods[1] != http.MethodGet {
+		t.Fatalf("sent %v, want the two GETs only", methods)
 	}
 }

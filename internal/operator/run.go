@@ -36,17 +36,14 @@ type Settings struct {
 	Listen            string
 	MetricsAddr       string
 	LogLevel          string
-	// Region is the region of the operator; empty: the local agent's.
-	Region         string
-	Workers        int
-	Resync         time.Duration
-	LeaderElection bool
+	Workers           int
+	Resync            time.Duration
+	LeaderElection    bool
 }
 
 func (s *Settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.Namespace, "namespace", "*", `namespace of the Binding objects ("*": every namespace the token can read)`)
 	fs.StringVar(&s.WorkbookNamespace, "workbook-namespace", systemNamespace, "the only namespace whose Bindings may be workbook bindings (a workbook binding writes into many namespaces)")
-	fs.StringVar(&s.Region, "region", "", "region of the operator, the only region its Bindings apply to (empty: the region of the local agent)")
 	fs.IntVar(&s.Workers, "workers", 2, "Bindings reconciled at once")
 	fs.DurationVar(&s.Resync, "resync", 10*time.Minute, "time between two full looks at every Binding")
 	fs.BoolVar(&s.LeaderElection, "leader-election", false, "run several instances, one of them active")
@@ -116,11 +113,11 @@ func Run(ctx context.Context, args []string, version string) error {
 		return fmt.Errorf("Norca API: %w", err)
 	}
 
-	region := s.Region
-	if region == "" {
-		if region, err = client.Agent().Region(); err != nil {
-			return fmt.Errorf("the region of the local agent (or give -region): %w", err)
-		}
+	// One operator per region: its own, the local agent's (design 6b, point
+	// 4). No flag can point it at another.
+	region, err := client.Agent().Region()
+	if err != nil {
+		return fmt.Errorf("the region of the local agent: %w", err)
 	}
 
 	metrics := controller.NewTextMetrics()

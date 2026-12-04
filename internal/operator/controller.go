@@ -36,6 +36,10 @@ const loopSourceName = "gitops-loop"
 // Binding whose spec is invalid.
 const reasonInvalidSpec = "InvalidSpec"
 
+// errReadOnly refuses a request of the operator's own identity that is not
+// a read: no change is ever made with it (design 5.2).
+var errReadOnly = errors.New("the operator's own identity only reads")
+
 const (
 	// notLeaderWait is when a Binding is reconciled again by an instance
 	// that does not lead (it reconciles nothing).
@@ -56,7 +60,7 @@ type controllerConfig struct {
 	Secrets SecretReader
 	// AgentAddr is the API of the local agent (gitops.AgentEndpoint), where
 	// the tokens of the runs go. AgentToken is the operator's own token: it
-	// only reads (drift checks, image updates), it never applies.
+	// only reads (the drift checks); its client refuses anything else.
 	AgentAddr, AgentToken string
 	// Region is the region of the operator; Namespace the namespace of the
 	// Bindings it serves ("*": every one); WorkbookNamespace the only one
@@ -77,6 +81,9 @@ type controllerConfig struct {
 	Debounce time.Duration
 	Logger   *slog.Logger
 	Metrics  controller.Metrics
+	// Leading, when set, is the fence of the side effects in place of the
+	// controller's Leading (tests take the lease away with it).
+	Leading func(ctx context.Context) error
 }
 
 // bindingController is the controller of the Binding objects
@@ -92,6 +99,8 @@ type bindingController struct {
 	region            string
 	workbookNamespace string
 	debounce          time.Duration
+	// leading is the fence of every side effect: the controller's Leading.
+	leading func(ctx context.Context) error
 
 	// client is the operator's own identity: the gitops loop reads with it,
 	// every run applies with the client its preparer makes.
@@ -139,15 +148,22 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		region:            cfg.Region,
 		workbookNamespace: cfg.WorkbookNamespace,
 		debounce:          cfg.Debounce,
-		client:            &gitops.HTTPClient{BaseURL: base, Token: cfg.AgentToken, HTTP: hc},
-		ring:              ring,
-		metrics:           metrics,
+		// The operator's own identity reads (drift checks); anything else is
+		// refused before it is sent.
+		client: &gitops.HTTPClient{BaseURL: base, Token: cfg.AgentToken, HTTP: hc,
+			Fence: func(context.Context) error { return errReadOnly }},
+		ring:    ring,
+		metrics: metrics,
 		// The notifier of the runs: each run's notifications go to the
 		// targets its preparer read, and a term waits for them.
 		notifier: gitops.NewNotifier(nil, ring, metrics),
 		specs:    map[string]registration{},
 	}
-	c.preparer = &Preparer{Secrets: cfg.Secrets, AgentAddr: cfg.AgentAddr, HTTP: hc, Specs: c.spec, Self: cfg.Self, Deployer: cfg.Version}
+	// Every change a run sends (plans, applies, heals, the image-update
+	// markers, with the scoped clients of a workbook too) is fenced by the
+	// leadership right before it goes.
+	c.preparer = &Preparer{Secrets: cfg.Secrets, AgentAddr: cfg.AgentAddr, HTTP: hc, Specs: c.spec, Self: cfg.Self, Deployer: cfg.Version,
+		Fence: func(ctx context.Context) error { return c.leading(ctx) }}
 
 	c.ctrl, err = controller.New(cfg.Backend, c, controller.Options{
 		Name:           controllerName,
@@ -165,7 +181,12 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		return nil, err
 	}
 
-	c.status = &ObjectStatusStore{Objects: c.ctrl.Objects(), Keys: c.key, Fence: c.ctrl.Leading}
+	c.leading = c.ctrl.Leading
+	if cfg.Leading != nil {
+		c.leading = cfg.Leading
+	}
+
+	c.status = &ObjectStatusStore{Objects: c.ctrl.Objects(), Keys: c.key, Fence: c.leading}
 
 	return c, nil
 }
@@ -201,7 +222,7 @@ func (c *bindingController) Reconcile(ctx context.Context, key controller.Object
 	}
 
 	if !obj.HasFinalizer(Finalizer) {
-		if err := c.ctrl.Leading(ctx); err != nil {
+		if err := c.leading(ctx); err != nil {
 			return 0, err
 		}
 
@@ -272,15 +293,8 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		}
 	}
 
-	st, err := rec.Status(ctx, name)
-	if err != nil {
+	if err := c.setPause(ctx, rec, name, spec); err != nil {
 		return err
-	}
-
-	if st.Paused != spec.Paused || (spec.Paused && st.PauseReason != spec.PauseReason) {
-		if _, err := rec.SetPaused(ctx, name, spec.Paused, spec.PauseReason); err != nil {
-			return err
-		}
 	}
 
 	hash := specHash(spec)
@@ -303,6 +317,25 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	})
 }
 
+// setPause sets the pause of a registered binding as its spec says: paused
+// with the spec's reason, or unpaused with its failures kept (only a
+// resume_request clears them, design 6b point 2).
+func (c *bindingController) setPause(ctx context.Context, rec *gitops.Reconciler, name string, spec *BindingSpec) error {
+	st, err := rec.Status(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case spec.Paused && (!st.Paused || st.PauseReason != spec.PauseReason):
+		_, err = rec.SetPaused(ctx, name, true, spec.PauseReason)
+	case !spec.Paused && st.Paused:
+		_, err = rec.Unpause(ctx, name)
+	}
+
+	return err
+}
+
 // invalid unregisters the binding of a Binding whose spec is invalid and
 // makes the Binding Degraded with the error, which an event reports once.
 func (c *bindingController) invalid(ctx context.Context, rec *gitops.Reconciler, obj *controller.Object, cause error) error {
@@ -311,7 +344,7 @@ func (c *bindingController) invalid(ctx context.Context, rec *gitops.Reconciler,
 		return err
 	}
 
-	if err := c.ctrl.Leading(ctx); err != nil {
+	if err := c.leading(ctx); err != nil {
 		return err
 	}
 
@@ -343,7 +376,7 @@ func (c *bindingController) finishDeletion(ctx context.Context, rec *gitops.Reco
 	}
 
 	// The wait for the run can be long: the instance may no longer lead.
-	if err := c.ctrl.Leading(ctx); err != nil {
+	if err := c.leading(ctx); err != nil {
 		return err
 	}
 
@@ -419,7 +452,7 @@ func (c *bindingController) key(name string) (controller.ObjectKey, bool) {
 // prepare is the preparer of the runs, polls and heals: an instance that no
 // longer leads starts none of them.
 func (c *bindingController) prepare(ctx context.Context, b config.GitOpsBinding) (*gitops.RunSetup, error) {
-	if err := c.ctrl.Leading(ctx); err != nil {
+	if err := c.leading(ctx); err != nil {
 		return nil, err
 	}
 
@@ -437,16 +470,18 @@ func (s *loopSource) Run(ctx context.Context, sc *controller.SourceContext) {
 }
 
 // runLoop runs the gitops loop of a term of leadership until ctx ends: a
-// reconciler with the valid Bindings of the cache, their polls and drift
-// checks, and a poll of every binding at once, as the instance that led
-// before may have stopped polling a while ago. The runs under way when the
-// term ends are cancelled and waited for.
+// reconciler with the valid Bindings of the cache, each paused as its spec
+// says, their polls and drift checks, and a poll of every binding at once,
+// as the instance that led before may have stopped polling a while ago. The
+// runs under way when the term ends are cancelled and waited for.
 func (c *bindingController) runLoop(ctx context.Context, objects []*controller.Object) {
 	rec := gitops.NewReconciler(c.ring, c.client, c.debounce)
 	rec.SetStore(c.status)
 	rec.SetPreparer(c.prepare)
 	rec.SetMetrics(c.metrics)
 	rec.SetNotifier(c.notifier)
+
+	registered := map[string]*BindingSpec{}
 
 	c.mu.Lock()
 
@@ -465,15 +500,30 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 
 		c.specs[b.Name] = registration{key: obj.Key, spec: spec}
 		rec.RegisterBinding(b)
+		registered[b.Name] = spec
+	}
+
+	c.rec = rec
+	c.mu.Unlock()
+
+	defer c.stopLoop(rec)
+
+	// The pause of each spec is set before the first poll: a Binding paused
+	// while no instance led does not run. One whose pause can't be set
+	// waits for its reconcile, which sets it before it registers it again.
+	for name, spec := range registered {
+		if err := c.setPause(ctx, rec, name, spec); err != nil {
+			c.logger.Warn("the pause of a binding was not set: it waits for its reconcile", "binding", name, "error", err)
+
+			if c.unregister(ctx, rec, name) != nil {
+				// Only the end of the term fails it.
+				return
+			}
+		}
 	}
 
 	rec.StartPolling()
-	c.rec = rec
-	n := len(c.specs)
-	c.mu.Unlock()
-
-	c.logger.Info("the gitops loop runs", "bindings", n)
-	defer c.stopLoop(rec)
+	c.logger.Info("the gitops loop runs", "bindings", len(registered))
 
 	rec.PollAll(ctx)
 	<-ctx.Done()

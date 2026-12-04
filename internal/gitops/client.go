@@ -34,6 +34,11 @@ type HTTPClient struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+	// Fence, when set, is asked right before every request that is not a
+	// GET, which is sent only when it returns nil: norca-gitops fences the
+	// plans, applies and other changes of a run with its leadership. A copy
+	// of the client (a scoped token) keeps it.
+	Fence func(ctx context.Context) error
 
 	// cert is the client certificate the client presents, for a cluster
 	// that verifies its clients; nil presents none.
@@ -145,6 +150,11 @@ func (c *HTTPClient) UseClientCertificate(certPEM, keyPEM []byte) error {
 
 // API sends a request to the cluster.
 func (c *HTTPClient) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if c.Fence != nil && method != http.MethodGet {
+		if err := c.Fence(ctx); err != nil {
+			return 0, "", err
+		}
+	}
 	// The address is the cluster the operator names (a flag, the plan).
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(body)) //nolint:gosec // G704: the operator's own address
 	if err != nil {

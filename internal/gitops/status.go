@@ -161,6 +161,11 @@ func (st *BindingStatus) Resume() {
 	}
 }
 
+// Unpause ends a pause and keeps the failures, unlike Resume.
+func (st *BindingStatus) Unpause() {
+	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
+}
+
 // endPause ends a pause until a new commit when a run of another commit
 // ran.
 func (st *BindingStatus) endPause(commit string) {

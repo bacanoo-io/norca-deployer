@@ -53,6 +53,24 @@ func TestIsTransient(t *testing.T) {
 	}
 }
 
+// Unpause ends the pause and keeps the failures; Resume clears both.
+func TestBindingStatus_UnpauseKeepsFailures(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Binding: "b"}
+	st.Failed("c1", errors.New("the stack is invalid"), 1, now)
+	st.Pause("freeze")
+
+	st.Unpause()
+	if st.Paused || st.PauseReason != "" || st.Phase != PhaseDegraded || st.ConsecutiveFailures != 1 || st.LastFailedCommit != "c1" {
+		t.Fatalf("after Unpause %+v", st)
+	}
+
+	st.Resume()
+	if st.Phase == PhaseDegraded || st.ConsecutiveFailures != 0 || st.LastFailedCommit != "" {
+		t.Fatalf("after Resume %+v", st)
+	}
+}
+
 // A failure marked Degraded makes the binding Degraded at once, keeps the
 // text of its error and is not retried; errors.Is finds ErrDegraded through
 // a wrap.

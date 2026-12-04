@@ -254,6 +254,17 @@ func (r *Reconciler) SetPaused(ctx context.Context, name string, pause bool, why
 	})
 }
 
+// Unpause ends the pause of a binding in its status and keeps its failures:
+// a Degraded binding stays Degraded (SetPaused(false), gitops resume, clears
+// them too).
+func (r *Reconciler) Unpause(ctx context.Context, name string) (*BindingStatus, error) {
+	b, ok := r.binding(name)
+	if !ok {
+		return nil, fmt.Errorf("binding %q not found", name)
+	}
+	return r.updateStatus(ctx, &b, (*BindingStatus).Unpause)
+}
+
 // RegisterBinding adds a binding whose secrets are resolved to the reconciler.
 // After StartPolling the binding gets its poll and drift loops at once, and a
 // binding registered again gets new loops when its intervals changed.
@@ -769,7 +780,9 @@ func (r *Reconciler) healTree(ctx context.Context, env *runEnv, b *config.GitOps
 
 // settleImages settles the pending image updates of a binding after a run
 // that applied (runErr nil) or failed (5.11): it logs and notifies what it
-// cleared and what failed. A binding that only plans settles nothing.
+// cleared and what failed. A binding that only plans settles nothing. The
+// markers are read and written with the client of the run: with a preparer
+// (norca-gitops), the binding's token, never the reconciler's own identity.
 func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.GitOpsBinding, commit string, runErr error, log func(phase, details string, err error)) {
 	if b.PlanOnly() {
 		return
@@ -780,7 +793,7 @@ func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.Gi
 		log("WARN", "The pending image updates were not looked at: the status was not read", err)
 		return
 	}
-	cleared, failed, err := settleImageUpdates(ctx, r.apiClient(), b, st, runErr)
+	cleared, failed, err := settleImageUpdates(ctx, env.client, b, st, runErr)
 	if err != nil {
 		log("WARN", "The pending image updates were not settled", err)
 	}

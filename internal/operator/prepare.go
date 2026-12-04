@@ -73,6 +73,10 @@ type Preparer struct {
 	// Deployer is the version of this program, for the version preflight of
 	// a workbook.
 	Deployer string
+	// Fence, when set, is the fence of the client of each run
+	// (gitops.HTTPClient.Fence): every request of the run that is not a GET
+	// goes only while it returns nil.
+	Fence func(ctx context.Context) error
 
 	// The agent's API, made once from AgentAddr: its client keeps its
 	// connections across runs.
@@ -131,7 +135,7 @@ func (p *Preparer) Prepare(ctx context.Context, b config.GitOpsBinding) (*gitops
 
 	setup := &gitops.RunSetup{
 		Binding:       b,
-		Client:        &gitops.HTTPClient{BaseURL: base, Token: defaultToken, HTTP: hc},
+		Client:        &gitops.HTTPClient{BaseURL: base, Token: defaultToken, HTTP: hc, Fence: p.Fence},
 		Notifications: notifications,
 	}
 
