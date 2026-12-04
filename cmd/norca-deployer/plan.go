@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -242,7 +243,22 @@ func printFirewall(out io.Writer, plan *config.DeploymentPlan) {
 	fmt.Fprintf(out, "  RPC, Serf:     %s\n", from(fw.ClusterCIDRs))
 	if plan.Tuning.OpenEphemeralPorts {
 		fmt.Fprintf(out, "  Allocations:   %s\n", from(eph))
+		if len(eph) > 0 {
+			fmt.Fprintf(out, "  Bridge mode:   %s\n", bridgeModeFilter(fw.DefaultDeny))
+		}
 	}
+}
+
+// bridgeModeFilter says where the sources of the allocation ports limit
+// bridge mode too: the forward rules of ufw and firewalld do not, as the
+// client's CNI chain accepts every source first; the nftables table of the
+// deployer does.
+func bridgeModeFilter(defaultDeny bool) string {
+	if defaultDeny {
+		return "the same sources, by the nftables table " + firewall.NFTTable + " on nodes with nft (not filtered without nft)"
+	}
+	return "the same sources, by the nftables table " + firewall.NFTTable + " on nodes with nft whose ufw or firewalld " +
+		"denies incoming traffic; not filtered elsewhere (set default_deny)"
 }
 
 func sortedKeys(m map[string]string) []string {

@@ -94,6 +94,72 @@ func TestRenderNFTablesWithoutDefaultDeny(t *testing.T) {
 	}
 }
 
+// The bridge filter of the ufw and firewalld backends: the table inet norca
+// with the forward chain only, which drops new connections into the bridge
+// from other sources than those of bridge mode, with or without
+// default_deny (the backend that loads it denies incoming traffic).
+func TestRenderNFTablesBridgeFilter(t *testing.T) {
+	want := `# Managed by norca-deployer. Do not edit: the deployer writes the table
+# inet norca whole on every apply, and loads this file at boot.
+# The filter of bridge mode only: ufw or firewalld filter the input side.
+table inet norca
+delete table inet norca
+table inet norca {
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		oifname "nomad" ct state established,related accept
+		oifname "nomad" iifname "nomad" accept
+		oifname "nomad" ip saddr 10.77.0.0/16 accept comment "norca:fwd:10.77.0.0/16"
+		oifname "nomad" ip6 saddr fd00:77::/64 accept comment "norca:fwd:fd00:77::/64"
+		oifname "nomad" ct state new drop
+	}
+}
+`
+	for _, deny := range []bool{true, false} {
+		s := nftSpec()
+		s.DefaultDeny = deny
+		got, err := RenderNFTablesBridgeFilter(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("default_deny %t:\n%s\nwant:\n%s", deny, got, want)
+		}
+	}
+
+	// The sources of ephemeral_cidrs, on a bridge of another name.
+	s := nftSpec()
+	s.Bridge, s.EphemeralCIDRs = "br-alloc", []string{"192.0.2.0/24"}
+	got, err := RenderNFTablesBridgeFilter(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{`oifname "br-alloc" ip saddr 192.0.2.0/24 accept`, `oifname "br-alloc" ct state new drop`} {
+		if !strings.Contains(got, w) {
+			t.Errorf("no %q in:\n%s", w, got)
+		}
+	}
+	if strings.Contains(got, "10.77.0.0/16") {
+		t.Errorf("a cluster CIDR in the filter of ephemeral_cidrs:\n%s", got)
+	}
+}
+
+// The words of the bridge filter are checked as those of the whole table.
+func TestRenderNFTablesBridgeFilterRefusesOtherWords(t *testing.T) {
+	for name, mutate := range map[string]func(s *Spec){
+		"source": func(s *Spec) { s.EphemeralCIDRs = []string{`10.0.0.0/8 accept; }`} },
+		"bridge": func(s *Spec) { s.Bridge = `nomad" accept` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := nftSpec()
+			mutate(&s)
+			if _, err := RenderNFTablesBridgeFilter(s); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
 // A value of the plan that is no word of a rule is refused, not written.
 func TestRenderNFTablesRefusesOtherWords(t *testing.T) {
 	tests := []struct {
@@ -126,6 +192,8 @@ type nftNode struct {
 	openrc         bool
 	nftFails       bool
 	removeAnswered string
+	// ufwVerbose is the output of ufw status verbose.
+	ufwVerbose string
 }
 
 func (n nftNode) fake() *connector.FakeConnector {
@@ -166,6 +234,8 @@ func (n nftNode) fake() *connector.FakeConnector {
 			return "", nil, true
 		case strings.HasPrefix(cmd, "if command -v nft >/dev/null 2>&1 && nft list table"):
 			return n.removeAnswered, nil, true
+		case cmd == "ufw status verbose":
+			return n.ufwVerbose, nil, true
 		}
 		return "", nil, true
 	}
@@ -328,6 +398,226 @@ func TestNFTablesRemovedByAnotherBackend(t *testing.T) {
 	}
 }
 
+// bridgeSpec is a client with default_deny whose allocations take the
+// cluster CIDR.
+func bridgeSpec() Spec {
+	return Spec{Ports: ports, Client: true, OpenEphemeral: true, DefaultDeny: true, ClusterCIDRs: []string{"10.77.0.0/16"}}
+}
+
+const (
+	ufwDenies = "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\n"
+	ufwAllows = "Status: active\nLogging: on (low)\nDefault: allow (incoming), allow (outgoing), deny (routed)\n"
+)
+
+// removed counts the runs of RemoveNFTablesCommand.
+func removed(c *connector.FakeConnector) int {
+	return len(c.CommandsWithPrefix("if command -v nft >/dev/null 2>&1 && nft list table inet norca"))
+}
+
+// With ufw or firewalld denying incoming traffic, a node with nft loads the
+// bridge filter: the forward chain of the table inet norca, no input chain,
+// loaded with nft -f and at boot by the unit. The client's CNI chain accepts
+// every source into the bridge before the forward rules of ufw and firewalld
+// are looked at; the drop of this table is final.
+func TestBridgeFilterWithUFWAndFirewalld(t *testing.T) {
+	tests := []struct {
+		name    string
+		node    nftNode
+		deny    bool
+		backend string
+	}{
+		{name: "ufw with default_deny", node: nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}, deny: true, backend: "ufw"},
+		{name: "ufw denying incoming without default_deny", node: nftNode{tools: []string{"ufw", "nft"}, ufwActive: true, ufwVerbose: ufwDenies}, backend: "ufw"},
+		{name: "firewalld", node: nftNode{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true}, backend: "firewalld"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.node.fake()
+			s := bridgeSpec()
+			s.DefaultDeny = tt.deny
+			res, err := Configure(c, s)
+			if err != nil || res.Backend != tt.backend {
+				t.Fatalf("%v %v", res, err)
+			}
+			want, err := RenderNFTablesBridgeFilter(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(c.Files[NFTRulesetPath])
+			if got != want {
+				t.Fatalf("ruleset:\n%s\nwant:\n%s", got, want)
+			}
+			if strings.Contains(got, "chain input") || !strings.Contains(got, `oifname "nomad" ip saddr 10.77.0.0/16 accept`) ||
+				!strings.Contains(got, `oifname "nomad" ct state new drop`) {
+				t.Fatalf("ruleset:\n%s", got)
+			}
+			cmds := strings.Join(c.Commands, "\n")
+			for _, w := range []string{"nft -f " + NFTRulesetPath, "systemctl is-enabled --quiet norca-nftables.service || systemctl enable --quiet norca-nftables.service"} {
+				if !strings.Contains(cmds, w) {
+					t.Errorf("no %q in:\n%s", w, cmds)
+				}
+			}
+			if !strings.Contains(string(c.Files[NFTUnitPath]), "ExecStart=/usr/sbin/nft -f "+NFTRulesetPath) {
+				t.Errorf("unit:\n%s", c.Files[NFTUnitPath])
+			}
+			if removed(c) != 0 {
+				t.Errorf("the table was removed after it was loaded:\n%s", cmds)
+			}
+			if w := strings.Join(res.Warnings, "\n"); strings.Contains(w, "bridge mode") || strings.Contains(w, "inet norca") {
+				t.Errorf("warnings: %q", res.Warnings)
+			}
+		})
+	}
+}
+
+// No bridge filter where it is not wanted: any source may reach bridge mode
+// (no ephemeral_cidrs and no cluster_cidrs), the node runs no client, the
+// allocation ports are not opened, or ufw allows incoming traffic anyway.
+// The table of an earlier apply is removed as before.
+func TestBridgeFilterNotWanted(t *testing.T) {
+	ufw := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}
+	firewalld := nftNode{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true}
+	allowing := ufw
+	allowing.ufwVerbose = ufwAllows
+	tests := []struct {
+		name   string
+		node   nftNode
+		mutate func(s *Spec)
+	}{
+		{name: "ufw, any source", node: ufw, mutate: func(s *Spec) { s.ClusterCIDRs = nil }},
+		{name: "firewalld, any source", node: firewalld, mutate: func(s *Spec) { s.ClusterCIDRs = nil }},
+		{name: "ufw, no client", node: ufw, mutate: func(s *Spec) { s.Client, s.Server = false, true }},
+		{name: "firewalld, allocation ports not opened", node: firewalld, mutate: func(s *Spec) { s.OpenEphemeral = false }},
+		{name: "ufw allowing incoming without default_deny", node: allowing, mutate: func(s *Spec) { s.DefaultDeny = false }},
+		{name: "ufw without status without default_deny", node: ufw, mutate: func(s *Spec) { s.DefaultDeny = false }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.node.fake()
+			s := bridgeSpec()
+			tt.mutate(&s)
+			res, err := Configure(c, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Files[NFTRulesetPath]; ok || len(c.CommandsWithPrefix("nft -f")) != 0 {
+				t.Fatalf("a table was loaded:\n%s", c.Files[NFTRulesetPath])
+			}
+			if removed(c) != 1 {
+				t.Fatalf("the table of an earlier apply was not removed:\n%s", strings.Join(c.Commands, "\n"))
+			}
+			if w := strings.Join(res.Warnings, "\n"); strings.Contains(w, "bridge mode") {
+				t.Errorf("warnings: %q", res.Warnings)
+			}
+		})
+	}
+}
+
+// Without nft no table can filter bridge mode: a warning names the gap and
+// the remedy, and the node does not fail.
+func TestBridgeFilterWithoutNFT(t *testing.T) {
+	for _, node := range []nftNode{
+		{tools: []string{"ufw"}, ufwActive: true},
+		{tools: []string{"ufw"}},
+		{tools: []string{"firewall-cmd"}, firewalldOn: true},
+	} {
+		c := node.fake()
+		res, err := Configure(c, bridgeSpec())
+		if err != nil {
+			t.Fatalf("%v: %v", node, err)
+		}
+		if _, ok := c.Files[NFTRulesetPath]; ok {
+			t.Fatalf("%v: a ruleset without nft", node)
+		}
+		w := strings.Join(res.Warnings, "\n")
+		for _, want := range []string{"no nft", "ephemeral_cidrs does not limit allocations in bridge mode", "install nftables with host_packages"} {
+			if !strings.Contains(w, want) {
+				t.Errorf("%s: no %q in the warnings %q", res.Backend, want, res.Warnings)
+			}
+		}
+	}
+}
+
+// A bridge filter nft refuses is a warning with the remedy, also with
+// default_deny (ufw and firewalld filter the input side); the table of an
+// earlier apply is removed, as its input chain would filter what the
+// backend lets in.
+func TestBridgeFilterLoadFails(t *testing.T) {
+	c := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true, nftFails: true}.fake()
+	res, err := Configure(c, bridgeSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := strings.Join(res.Warnings, "\n")
+	for _, want := range []string{"Error: syntax error", "ephemeral_cidrs does not limit allocations in bridge mode", "install nftables with host_packages"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("no %q in the warnings %q", want, res.Warnings)
+		}
+	}
+	if removed(c) != 1 {
+		t.Fatalf("the table was not removed:\n%s", strings.Join(c.Commands, "\n"))
+	}
+	if strings.Contains(strings.Join(c.Commands, "\n"), "systemctl enable") {
+		t.Fatal("the boot unit of a table that does not load was enabled")
+	}
+}
+
+// The switches between the backends: the whole table of the nftables
+// backend becomes the bridge filter when ufw filters the node (written over
+// in one transaction, not removed), and the bridge filter is removed when
+// it is no longer wanted.
+func TestBridgeFilterTransitions(t *testing.T) {
+	t.Run("nftables to ufw", func(t *testing.T) {
+		c := nftNode{tools: []string{"ufw", "nft"}}.fake()
+		s := bridgeSpec()
+		if res, err := Configure(c, s); err != nil || res.Backend != "nftables" {
+			t.Fatalf("%v %v", res, err)
+		}
+		if !strings.Contains(string(c.Files[NFTRulesetPath]), "chain input") {
+			t.Fatalf("ruleset of the nftables backend:\n%s", c.Files[NFTRulesetPath])
+		}
+		next := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}.fake()
+		next.Files = c.Files
+		if res, err := Configure(next, s); err != nil || res.Backend != "ufw" {
+			t.Fatalf("%v %v", res, err)
+		}
+		want, _ := RenderNFTablesBridgeFilter(s)
+		if got := string(next.Files[NFTRulesetPath]); got != want || removed(next) != 0 {
+			t.Fatalf("ruleset:\n%s\ncommands:\n%s", got, strings.Join(next.Commands, "\n"))
+		}
+		if !strings.HasPrefix(want, "# Managed by norca-deployer.") || !strings.Contains(want, "delete table inet norca\n") {
+			t.Fatalf("the bridge filter does not replace the table whole:\n%s", want)
+		}
+	})
+	for _, node := range []nftNode{
+		{tools: []string{"ufw", "nft"}, ufwActive: true},
+		{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true},
+	} {
+		for name, mutate := range map[string]func(s *Spec){
+			"allocation ports closed": func(s *Spec) { s.OpenEphemeral = false },
+			"any source":              func(s *Spec) { s.ClusterCIDRs = nil },
+		} {
+			c := node.fake()
+			s := bridgeSpec()
+			if _, err := Configure(c, s); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Files[NFTRulesetPath]; !ok {
+				t.Fatalf("%s: no bridge filter", name)
+			}
+			c.Commands = nil
+			mutate(&s)
+			res, err := Configure(c, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed(c) != 1 || len(c.CommandsWithPrefix("nft -f")) != 0 {
+				t.Fatalf("%s, %s: the bridge filter stays:\n%s", res.Backend, name, strings.Join(c.Commands, "\n"))
+			}
+		}
+	}
+}
+
 // The firewalld backend against a running firewalld (RHEL uses it as
 // before): NORCA_TEST_FIREWALLD=1 as root where firewalld runs (a test
 // container that started dbus and firewalld). The rules are in the
@@ -359,10 +649,17 @@ func TestFirewalldOnThisSystem(t *testing.T) {
 	if strings.Count(out, `port port="4647"`) != 1 {
 		t.Errorf("a rule twice:\n%s", out)
 	}
-	if out, err := conn.ExecuteCommand("nft list table " + NFTTable); err == nil {
-		t.Errorf("the nftables table exists next to firewalld:\n%s", out)
+	// With nft the bridge filter is there, without an input chain (firewalld
+	// filters the input side); without nft there is no table.
+	table, err := conn.ExecuteCommand("nft list table " + NFTTable)
+	if _, hasNFT := exec.LookPath("nft"); hasNFT == nil {
+		if err != nil || strings.Contains(table, "chain input") || !strings.Contains(table, `oifname "nomad" ct state new drop`) {
+			t.Errorf("the bridge filter next to firewalld (%v):\n%s", err, table)
+		}
+	} else if err == nil {
+		t.Errorf("the nftables table exists next to firewalld:\n%s", table)
 	}
-	t.Logf("firewalld:\n%s", out)
+	t.Logf("firewalld:\n%s\n%s", out, table)
 }
 
 // The ruleset loads into a real nftables and loads again the same:
@@ -407,7 +704,18 @@ func TestNFTablesOnThisSystem(t *testing.T) {
 		}
 		t.Logf("default_deny %t:\n%s", deny, first)
 	}
+	// The bridge filter of ufw and firewalld replaces the whole table: the
+	// input chain is gone, the forward chain drops other sources.
 	res := &Result{Backend: "ufw"}
+	configureBridgeFilter(conn, nftSpec(), res, true)
+	filter := list(t)
+	if strings.Contains(strings.Join(res.Warnings, "\n"), "bridge mode") || strings.Contains(filter, "chain input") ||
+		!strings.Contains(filter, `oifname "nomad" ip saddr 10.77.0.0/16 accept`) || !strings.Contains(filter, `oifname "nomad" ct state new drop`) {
+		t.Fatalf("bridge filter, warnings %q:\n%s", res.Warnings, filter)
+	}
+	t.Logf("bridge filter:\n%s", filter)
+
+	res = &Result{Backend: "ufw"}
 	removeNFTables(conn, res)
 	if out, err := conn.ExecuteCommand("nft list table " + NFTTable); err == nil || len(res.Warnings) != 1 {
 		t.Fatalf("the table is still there: %s, warnings %q", out, res.Warnings)

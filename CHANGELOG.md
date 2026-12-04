@@ -94,6 +94,13 @@ GitHub release.
 
 ### Fixed
 
+- Security: `firewall.ephemeral_cidrs` limits allocations in bridge mode with ufw and firewalld too. Their forward
+  rules never did: the client's CNI chain accepts every source into the bridge first, so a mapped port answered every
+  network of the node, also with `default_deny`. Where ufw denies incoming traffic, and with firewalld, a node with
+  `nft` now gets the deployer's table `inet norca` with only its forward filter (new connections into the bridge from
+  other sources are dropped); without `nft` the apply warns (install `nftables` with `host_packages`). `plan` prints
+  where bridge mode is filtered, and the warning about `DEFAULT_FORWARD_POLICY` no longer says that `DROP` limits
+  bridge mode.
 - `workbook plan` shows the changes the servers did not compare, with the reason (`not checked: the token may not
   read acl-policy`); they were shown as bare updates before.
 - `--namespace` and `--stack` of `workbook plan` and `apply` reach the stack of a namespace directory that is gone,

@@ -472,6 +472,29 @@ ufw route allow in on cni0 comment 'norca:cni-egress'`)
 	})
 }
 
+// DEFAULT_FORWARD_POLICY=ACCEPT is named, but not as the way to limit bridge
+// mode: the client's CNI chain accepts forwarded traffic to the bridge before
+// any ufw chain, whatever the policy.
+func TestUFWForwardPolicyWarning(t *testing.T) {
+	c := ufwFake(true, "")
+	base := c.Handler
+	c.Handler = func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "grep -s '^DEFAULT_FORWARD_POLICY=' /etc/default/ufw") {
+			return `DEFAULT_FORWARD_POLICY="ACCEPT"`, nil, true
+		}
+		return base(cmd)
+	}
+	res, err := Configure(c, Spec{Ports: ports, Server: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(w, "DEFAULT_FORWARD_POLICY is ACCEPT") || !strings.Contains(w, "set it back to DROP") ||
+		strings.Contains(w, "to apply ephemeral_cidrs to bridge mode") {
+		t.Fatalf("warnings %q", res.Warnings)
+	}
+}
+
 func TestDefaultDenyNeedsUFWOrFirewalld(t *testing.T) {
 	c := connector.NewFakeConnector()
 	c.Failures["command -v"] = errors.New("not found")

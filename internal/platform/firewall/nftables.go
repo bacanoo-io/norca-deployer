@@ -4,6 +4,7 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -27,6 +28,9 @@ import (
 // default_deny they come from the sources of the bridge mode rules only.
 // A packet must pass every table of a hook, so the policy drop of this
 // table filters traffic that other tables accept.
+//
+// With ufw or firewalld the same table, file and boot unit or service hold
+// the bridge filter (RenderNFTablesBridgeFilter): the forward chain alone.
 const (
 	// NFTTable is the table of the deployer.
 	NFTTable = "inet norca"
@@ -55,12 +59,32 @@ var (
 // written whole. The words of the rules are checked, so that a value of
 // the plan cannot change the ruleset.
 func RenderNFTables(s Spec) (string, error) {
+	return renderNFTables(s, false)
+}
+
+// RenderNFTablesBridgeFilter renders the bridge filter of the ufw and
+// firewalld backends: the table inet norca, written whole, with the forward
+// chain of RenderNFTables only. It drops new connections into the bridge of
+// the client from other sources than those of the bridge mode rules, with
+// or without default_deny: it is loaded only where the backend denies
+// incoming traffic. ufw and firewalld filter the input side, so the table
+// has no input chain. The client's CNI chain accepts every source into the
+// bridge before the forward rules of ufw and firewalld are looked at, and a
+// drop of one table is final whatever another one accepts.
+func RenderNFTablesBridgeFilter(s Spec) (string, error) {
+	return renderNFTables(s, true)
+}
+
+func renderNFTables(s Spec, bridgeOnly bool) (string, error) {
 	bridge := s.bridge()
 	if !nftIfaceRe.MatchString(bridge) {
 		return "", fmt.Errorf("the bridge %q is no interface name", bridge)
 	}
 	var input, forward []string
 	for _, r := range s.Rules() {
+		if bridgeOnly && !r.Forward {
+			continue
+		}
 		match := ""
 		if r.Source != "" {
 			if !nftSourceRe.MatchString(r.Source) {
@@ -83,21 +107,37 @@ func RenderNFTables(s Spec) (string, error) {
 		input = append(input, match+r.Proto+" dport "+strings.Replace(r.Port, ":", "-", 1)+" accept"+comment)
 	}
 
-	policy := "accept"
 	var b strings.Builder
 	b.WriteString("# Managed by norca-deployer. Do not edit: the deployer writes the table\n")
 	b.WriteString("# " + NFTTable + " whole on every apply, and loads this file at boot.\n")
+	if bridgeOnly {
+		b.WriteString("# The filter of bridge mode only: ufw or firewalld filter the input side.\n")
+	}
 	// Declaring the table first makes the delete work when it does not
 	// exist yet: the file is one transaction either way.
 	b.WriteString("table " + NFTTable + "\n")
 	b.WriteString("delete table " + NFTTable + "\n")
 	b.WriteString("table " + NFTTable + " {\n")
-	b.WriteString("\tchain input {\n")
-	if s.DefaultDeny {
+	if !bridgeOnly {
+		writeInputChain(&b, input, s.DefaultDeny)
+	}
+	if s.Client {
+		writeForwardChain(&b, bridge, forward, s.DefaultDeny || bridgeOnly)
+	}
+	b.WriteString("}\n")
+	return b.String(), nil
+}
+
+// writeInputChain writes the input chain: with deny its policy is drop and
+// it lets in what a host needs before the rules.
+func writeInputChain(b *strings.Builder, rules []string, deny bool) {
+	policy := "accept"
+	if deny {
 		policy = "drop"
 	}
+	b.WriteString("\tchain input {\n")
 	b.WriteString("\t\ttype filter hook input priority filter; policy " + policy + ";\n")
-	if s.DefaultDeny {
+	if deny {
 		for _, l := range []string{
 			`iifname "lo" accept`,
 			"ct state established,related accept",
@@ -109,27 +149,30 @@ func RenderNFTables(s Spec) (string, error) {
 			b.WriteString("\t\t" + l + "\n")
 		}
 	}
-	for _, l := range input {
+	for _, l := range rules {
 		b.WriteString("\t\t" + l + "\n")
 	}
 	b.WriteString("\t}\n")
-	if s.Client {
-		b.WriteString("\tchain forward {\n")
-		b.WriteString("\t\ttype filter hook forward priority filter; policy accept;\n")
-		if s.DefaultDeny {
-			b.WriteString("\t\t" + `oifname "` + bridge + `" ct state established,related accept` + "\n")
-			b.WriteString("\t\t" + `oifname "` + bridge + `" iifname "` + bridge + `" accept` + "\n")
-		}
-		for _, l := range forward {
-			b.WriteString("\t\t" + l + "\n")
-		}
-		if s.DefaultDeny {
-			b.WriteString("\t\t" + `oifname "` + bridge + `" ct state new drop` + "\n")
-		}
-		b.WriteString("\t}\n")
+}
+
+// writeForwardChain writes the forward chain of the bridge: its policy stays
+// accept (Docker and other bridges are left alone); with filter, new
+// connections into the bridge from other sources than those of the rules
+// are dropped, while replies and traffic between allocations pass.
+func writeForwardChain(b *strings.Builder, bridge string, rules []string, filter bool) {
+	b.WriteString("\tchain forward {\n")
+	b.WriteString("\t\ttype filter hook forward priority filter; policy accept;\n")
+	if filter {
+		b.WriteString("\t\t" + `oifname "` + bridge + `" ct state established,related accept` + "\n")
+		b.WriteString("\t\t" + `oifname "` + bridge + `" iifname "` + bridge + `" accept` + "\n")
 	}
-	b.WriteString("}\n")
-	return b.String(), nil
+	for _, l := range rules {
+		b.WriteString("\t\t" + l + "\n")
+	}
+	if filter {
+		b.WriteString("\t\t" + `oifname "` + bridge + `" ct state new drop` + "\n")
+	}
+	b.WriteString("\t}\n")
 }
 
 // nftUnitFile is the boot unit of the ruleset. It runs early, before the
@@ -188,26 +231,48 @@ func configureNFTables(conn connector.Connector, s Spec, nft string) (*Result, e
 	if err != nil {
 		return nil, err
 	}
+	if err := installNFTables(conn, res, ruleset, nft); err != nil {
+		if _, refused := errors.AsType[*nftLoadError](err); !refused {
+			return nil, err
+		}
+		if s.DefaultDeny {
+			return nil, fmt.Errorf("default_deny: %w", err)
+		}
+		res.Warnings = append(res.Warnings, err.Error())
+		return res, nil
+	}
+	if !s.DefaultDeny {
+		res.Warnings = append(res.Warnings, "the input policy of the nftables table "+NFTTable+" is accept, so its rules restrict nothing; "+
+			"set tuning.firewall.default_deny to filter traffic")
+	}
+	return res, nil
+}
+
+// nftLoadError is a ruleset nft refused to load.
+type nftLoadError struct{ msg string }
+
+func (e *nftLoadError) Error() string { return e.msg }
+
+// installNFTables writes the ruleset to NFTRulesetPath, loads it, and makes
+// the boot unit (systemd) or the boot service (OpenRC) load it again. A
+// ruleset nft refuses is an *nftLoadError, and nothing is set up for the
+// boot; another error is a file that could not be written.
+func installNFTables(conn connector.Connector, res *Result, ruleset, nft string) error {
 	if err := conn.MkdirAll(nftDir, 0o755); err != nil {
-		return nil, fmt.Errorf("failed to create %s: %w", nftDir, err)
+		return fmt.Errorf("failed to create %s: %w", nftDir, err)
 	}
 	if _, err := connector.SyncFile(conn, NFTRulesetPath, []byte(ruleset), 0o644); err != nil {
-		return nil, err
+		return err
 	}
 	// The table is loaded on every apply: it may have been flushed (a
 	// restart of nftables.service) since the file was written.
 	if out, err := conn.ExecuteCommand("nft -f " + NFTRulesetPath); err != nil {
-		msg := fmt.Sprintf("nft -f %s failed: %s", NFTRulesetPath, strings.TrimSpace(out))
-		if s.DefaultDeny {
-			return nil, fmt.Errorf("default_deny: %s", msg)
-		}
-		res.Warnings = append(res.Warnings, msg)
-		return res, nil
+		return &nftLoadError{msg: fmt.Sprintf("nft -f %s failed: %s", NFTRulesetPath, strings.TrimSpace(out))}
 	}
 	if _, err := conn.ExecuteCommand("[ -d /run/systemd/system ] && command -v systemctl >/dev/null"); err == nil {
 		changed, err := connector.SyncFile(conn, NFTUnitPath, []byte(nftUnitFile(nft)), 0o644)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if changed {
 			res.run(conn, "systemctl daemon-reload")
@@ -215,17 +280,66 @@ func configureNFTables(conn connector.Connector, s Spec, nft string) (*Result, e
 		res.run(conn, "systemctl is-enabled --quiet "+nftUnit+" || systemctl enable --quiet "+nftUnit)
 	} else if _, err := conn.ExecuteCommand("[ -d /run/openrc ] && command -v rc-update >/dev/null"); err == nil {
 		if _, err := connector.SyncFile(conn, NFTInitScriptPath, []byte(NFTInitScript(nft)), 0o755); err != nil {
-			return nil, err
+			return err
 		}
 		res.run(conn, "[ -e /etc/runlevels/boot/"+nftService+" ] || rc-update add "+nftService+" boot >/dev/null")
 	} else {
 		res.Warnings = append(res.Warnings, "neither systemd nor OpenRC runs: "+NFTRulesetPath+" is not loaded at boot by the deployer")
 	}
-	if !s.DefaultDeny {
-		res.Warnings = append(res.Warnings, "the input policy of the nftables table "+NFTTable+" is accept, so its rules restrict nothing; "+
-			"set tuning.firewall.default_deny to filter traffic")
+	return nil
+}
+
+// bridgeFilterRemedy ends the warnings of a node whose bridge mode is not
+// filtered.
+const bridgeFilterRemedy = "install nftables with host_packages"
+
+// configureBridgeFilter loads the bridge filter (RenderNFTablesBridgeFilter)
+// for ufw and firewalld, whose own forward rules the client's CNI chain
+// overrides: when the backend denies incoming traffic and the bridge mode
+// rules name sources. Otherwise, as before, it removes the table of an
+// earlier nftables apply, whose input chain would filter what the backend
+// lets in; the bridge filter, when it is wanted, replaces that table whole.
+//
+// A node without nft, or one whose nft refuses the table, is not filtered:
+// a warning names the gap and the remedy, and the node does not fail, as
+// ufw or firewalld filter the input side anyway.
+func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies bool) {
+	if !denies || len(s.bridgeSources()) == 0 {
+		removeNFTables(conn, res)
+		return
 	}
-	return res, nil
+	gap := fmt.Sprintf("ephemeral_cidrs does not limit allocations in bridge mode: every source reaches their mapped ports "+
+		"(the client's CNI chain accepts them on the bridge %s before %s filters)", s.bridge(), res.Backend)
+	nft, ok := lookPath(conn, "nft")
+	if !ok {
+		res.Warnings = append(res.Warnings, "no nft on the node: "+gap+"; "+bridgeFilterRemedy)
+		removeNFTables(conn, res)
+		return
+	}
+	ruleset, err := RenderNFTablesBridgeFilter(s)
+	if err == nil {
+		err = installNFTables(conn, res, ruleset, nft)
+	}
+	if err != nil {
+		res.Warnings = append(res.Warnings, "the bridge filter (nftables table "+NFTTable+") was not loaded: "+err.Error()+"; "+gap+"; "+bridgeFilterRemedy)
+		removeNFTables(conn, res)
+	}
+}
+
+// bridgeSources returns the sources of the bridge mode rules; none when the
+// spec opens no allocation ports of a client or any source may reach them.
+func (s Spec) bridgeSources() []string {
+	var srcs []string
+	for _, r := range s.Rules() {
+		if !r.Forward {
+			continue
+		}
+		if r.Source == "" {
+			return nil
+		}
+		srcs = append(srcs, r.Source)
+	}
+	return srcs
 }
 
 // RemoveNFTablesCommand removes the table, the ruleset and the boot unit or

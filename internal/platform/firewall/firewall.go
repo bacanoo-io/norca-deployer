@@ -237,16 +237,23 @@ func Configure(conn connector.Connector, s Spec) (*Result, error) {
 
 // configure chooses the backend: an active ufw, a running firewalld,
 // nftables (nft), with default_deny an installed ufw that it enables, else
-// iptables, else none. The table of the nftables backend is removed when
-// another backend filters the node.
+// iptables, else none. With another backend than nftables the deployer's
+// table becomes the bridge filter where that backend denies incoming traffic
+// (ufw, firewalld), and is removed elsewhere (configureBridgeFilter).
 func configure(conn connector.Connector, s Spec) (*Result, error) {
 	var res *Result
 	var err error
+	// denies says whether the backend denies incoming traffic: the bridge
+	// filter is wanted only then, as everything else is open anyway (the
+	// policy of plain iptables stays accept).
+	denies := false
 	switch {
 	case active(conn, "ufw status", "Status: active"):
 		res, err = configureUFW(conn, s, false)
+		denies = s.DefaultDeny || ufwDeniesIncoming(conn)
 	case active(conn, "firewall-cmd --state", "running"):
 		res, err = configureFirewalld(conn, s)
+		denies = true
 	default:
 		if nft, ok := lookPath(conn, "nft"); ok {
 			return configureNFTables(conn, s, nft)
@@ -254,6 +261,7 @@ func configure(conn connector.Connector, s Spec) (*Result, error) {
 		switch {
 		case s.DefaultDeny && installed(conn, "ufw"):
 			res, err = configureUFW(conn, s, true)
+			denies = true
 		case s.DefaultDeny:
 			return nil, fmt.Errorf("default_deny needs nftables (nft), ufw or a running firewalld (install nftables with host_packages)")
 		case installed(conn, "iptables"):
@@ -265,8 +273,15 @@ func configure(conn connector.Connector, s Spec) (*Result, error) {
 	if err != nil {
 		return res, err
 	}
-	removeNFTables(conn, res)
+	configureBridgeFilter(conn, s, res, denies)
 	return res, nil
+}
+
+// ufwDeniesIncoming says whether the default incoming policy of ufw is deny
+// or reject (ufw status verbose: "Default: deny (incoming), ...").
+func ufwDeniesIncoming(conn connector.Connector) bool {
+	out, err := conn.ExecuteCommand("ufw status verbose")
+	return err == nil && (strings.Contains(out, "deny (incoming)") || strings.Contains(out, "reject (incoming)"))
 }
 
 func active(conn connector.Connector, cmd, marker string) bool {
@@ -586,7 +601,8 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 
 	if policy, _ := conn.ExecuteCommand(`grep -s '^DEFAULT_FORWARD_POLICY=' /etc/default/ufw`); strings.Contains(policy, "ACCEPT") {
 		res.Warnings = append(res.Warnings, "DEFAULT_FORWARD_POLICY is ACCEPT in /etc/default/ufw (set by an earlier deployer version?): "+
-			"forwarded traffic to allocations is not filtered; set it to DROP to apply ephemeral_cidrs to bridge mode")
+			"ufw does not filter forwarded traffic, so its route rules restrict nothing; set it back to DROP. "+
+			"ephemeral_cidrs limits allocations in bridge mode through the nftables table "+NFTTable+", not through this policy")
 	}
 
 	if enable || s.DefaultDeny {
