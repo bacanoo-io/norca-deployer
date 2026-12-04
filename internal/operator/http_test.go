@@ -324,6 +324,49 @@ func TestWebhook_BodyTooLarge(t *testing.T) {
 	}
 }
 
+// The answers about the body do not tell a stranger which bindings exist: an
+// oversized body gets the same status for a known and an unknown binding.
+func TestWebhook_BodyTooLarge_SameForUnknownBinding(t *testing.T) {
+	t.Parallel()
+
+	f := newWebhookFixture(t)
+	body := bytes.Repeat([]byte{' '}, gitops.MaxWebhookBytes+1)
+
+	for _, binding := range []string{"team-a.web", "team-a.nope", ""} {
+		if status, out := post(t, f.hook(binding), body, testWebhookKey); status != http.StatusRequestEntityTooLarge {
+			t.Errorf("binding %q: status %d (%s), want 413", binding, status, out)
+		}
+	}
+}
+
+// With every slot of the bodies taken the answer is 503, for a known and an
+// unknown binding alike.
+func TestWebhook_Busy(t *testing.T) {
+	t.Parallel()
+
+	f := newWebhookFixture(t)
+
+	for range gitops.WebhookReaders {
+		if !f.c.web.slot() {
+			t.Fatal("a slot is taken before the test took them")
+		}
+	}
+
+	body := pushBody(f.repo.url(), f.repo.branch(), "abc")
+
+	for _, binding := range []string{"team-a.web", "team-a.nope"} {
+		if status, out := post(t, f.hook(binding), body, testWebhookKey); status != http.StatusServiceUnavailable {
+			t.Errorf("binding %q: status %d (%s), want 503", binding, status, out)
+		}
+	}
+
+	f.c.web.release()
+
+	if status, out := post(t, f.hook("team-a.web"), pushBody("https://git.example.com/o/r.git", "main", "abc"), testWebhookKey); status != http.StatusOK {
+		t.Errorf("after a slot is free: status %d (%s), want 200", status, out)
+	}
+}
+
 func TestWebhook_OnlyPost(t *testing.T) {
 	t.Parallel()
 

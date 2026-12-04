@@ -180,14 +180,9 @@ func (c *bindingController) handleWebhook(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	name := r.URL.Query().Get("binding")
-
-	key, err := c.webhookKey(r.Context(), name)
-	if err != nil {
-		c.refuseWebhook(w, r, err)
-		return
-	}
-
+	// The body is read before the binding is looked at, as the daemon does:
+	// the answers about the body are the same for every name, so a stranger
+	// can't tell which bindings exist or have a key.
 	if !c.web.slot() {
 		http.Error(w, "Busy: too many webhook requests at once", http.StatusServiceUnavailable)
 		return
@@ -208,6 +203,14 @@ func (c *bindingController) handleWebhook(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	name := r.URL.Query().Get("binding")
+
+	key, err := c.webhookKey(r.Context(), name)
+	if err != nil {
+		c.refuseWebhook(w, r, err)
+		return
+	}
+
 	provider, err := gitops.VerifyWebhookSignature(r, payload, key)
 	if err != nil {
 		c.refuseWebhook(w, r, err)
@@ -218,8 +221,15 @@ func (c *bindingController) handleWebhook(w http.ResponseWriter, r *http.Request
 	// the body was read.
 	spec, objKey, ok := c.spec(name)
 
+	// Leadership lost meanwhile (the loop ended): the leader catches the push
+	// up by its poll.
 	rec := c.loop()
-	if !ok || rec == nil || spec.Webhook == nil {
+	if rec == nil || !c.ctrl.IsLeader() {
+		http.Error(w, "Not the leader", http.StatusServiceUnavailable)
+		return
+	}
+
+	if !ok || spec.Webhook == nil {
 		c.refuseWebhook(w, r, fmt.Errorf("binding %q is not registered", name))
 		return
 	}
