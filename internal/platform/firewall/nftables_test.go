@@ -293,7 +293,10 @@ func TestNFTablesApply(t *testing.T) {
 		t.Fatalf("ruleset:\n%s", got)
 	}
 	unit := string(c.Files[NFTUnitPath])
-	if !strings.Contains(unit, "ExecStart=/usr/sbin/nft -f "+NFTRulesetPath) || !strings.Contains(unit, "WantedBy=sysinit.target") {
+	// After the firewalls whose start may replace the ruleset: the table is
+	// loaded last (After= orders only, it pulls none of them in).
+	if !strings.Contains(unit, "ExecStart=/usr/sbin/nft -f "+NFTRulesetPath) || !strings.Contains(unit, "WantedBy=sysinit.target") ||
+		!strings.Contains(unit, "\nAfter=nftables.service firewalld.service ufw.service\n") || !strings.Contains(unit, "\nWants=network-pre.target\n") {
 		t.Fatalf("unit:\n%s", unit)
 	}
 	cmds := strings.Join(c.Commands, "\n")
@@ -358,7 +361,7 @@ func TestNFTablesOpenRC(t *testing.T) {
 		t.Fatalf("%v %v", res, err)
 	}
 	script := string(c.Files[NFTInitScriptPath])
-	for _, w := range []string{"#!/sbin/openrc-run\n", "after nftables iptables ip6tables\n", "before net\n",
+	for _, w := range []string{"#!/sbin/openrc-run\n", "after nftables iptables ip6tables firewalld ufw\n", "before net\n",
 		"/usr/sbin/nft -f " + NFTRulesetPath + "\n"} {
 		if !strings.Contains(script, w) {
 			t.Errorf("no %q in the service:\n%s", w, script)

@@ -100,7 +100,7 @@ GitHub release.
   `nft` now gets the deployer's table `inet norca` with only its forward filter (new connections into the bridge from
   other sources are dropped); without `nft` the apply warns (install `nftables` with `host_packages`). `plan` prints
   where bridge mode is filtered, and the warning about `DEFAULT_FORWARD_POLICY` no longer says that `DROP` limits
-  bridge mode.
+  bridge mode. The boot unit and the OpenRC service of the table start after firewalld and ufw.
 - `workbook plan` shows the changes the servers did not compare, with the reason (`not checked: the token may not
   read acl-policy`); they were shown as bare updates before.
 - `--namespace` and `--stack` of `workbook plan` and `apply` reach the stack of a namespace directory that is gone,

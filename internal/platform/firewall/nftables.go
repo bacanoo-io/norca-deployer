@@ -177,14 +177,16 @@ func writeForwardChain(b *strings.Builder, bridge string, rules []string, filter
 
 // nftUnitFile is the boot unit of the ruleset. It runs early, before the
 // network, and after nftables.service, whose ruleset may start with flush
-// ruleset.
+// ruleset, and after the firewalls next to which the bridge filter is
+// loaded (firewalld, ufw), so that it comes last. After= only orders: it
+// pulls none of them in, and a unit that is not installed is ignored.
 func nftUnitFile(nft string) string {
 	return `# Managed by norca-deployer. Do not edit.
 [Unit]
 Description=Norca firewall rules (nftables table ` + NFTTable + `)
 Wants=network-pre.target
 Before=network-pre.target shutdown.target
-After=nftables.service
+After=nftables.service firewalld.service ufw.service
 Conflicts=shutdown.target
 DefaultDependencies=no
 
@@ -200,7 +202,9 @@ WantedBy=sysinit.target
 
 // NFTInitScript is the OpenRC service that loads the ruleset at boot:
 // before the network, and after the nftables service, whose ruleset starts
-// with flush ruleset. The deployer does not enable the nftables service of
+// with flush ruleset, and after the firewalld and ufw services (after only
+// orders; a service that is not installed is ignored). The deployer does
+// not enable the nftables service of
 // Alpine: its default ruleset drops what it does not list, SSH included.
 func NFTInitScript(nft string) string {
 	return `#!/sbin/openrc-run
@@ -209,7 +213,7 @@ description="Norca firewall rules (nftables table ` + NFTTable + `)"
 
 depend() {
 	need localmount
-	after nftables iptables ip6tables
+	after nftables iptables ip6tables firewalld ufw
 	before net
 }
 
