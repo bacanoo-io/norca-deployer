@@ -630,6 +630,7 @@ func newTreeStatusCmd() *cobra.Command {
 		f        treeFlags
 		versions bool
 		watch    watchClientFlags
+		object   objectFlag
 	)
 
 	cmd := &cobra.Command{
@@ -643,6 +644,10 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if f.format != "text" && f.format != "json" {
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
+			}
+			if object.set() {
+				cluster := clusterFlags{server: f.server, tokenEnv: firstOf(f.tokenEnv, "NORCA_TOKEN"), caCert: f.caCert, insecure: f.insecure}
+				return object.status(cmd, &cluster)
 			}
 			if watch.addr != "" {
 				return watchStatus(cmd, &watch, f.format)
@@ -711,6 +716,7 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 
 	f.register(cmd, true)
 	watch.register(cmd, false)
+	object.register(cmd)
 	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the workbook")
 	return cmd
 }

@@ -765,12 +765,16 @@ func newGitOpsCmd() *cobra.Command {
 	var (
 		statusCluster clusterFlags
 		withReleases  bool
+		statusObject  objectFlag
 	)
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "Display status of configured GitOps bindings",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if statusObject.set() {
+				return statusObject.status(cmd, &statusCluster)
+			}
 			out := cmd.OutOrStdout()
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {
@@ -817,6 +821,7 @@ func newGitOpsCmd() *cobra.Command {
 		},
 	}
 	statusCluster.register(statusCmd)
+	statusObject.register(statusCmd)
 	statusCmd.Flags().BoolVar(&withReleases, "releases", false, "Also list the releases the stacks of each binding own, with their revisions")
 
 	// 4. norca-deployer gitops logs
@@ -850,6 +855,12 @@ func writeBindingStatus(cmd *cobra.Command, out io.Writer, store gitops.StatusSt
 		fmt.Fprintf(out, "  Status:  not read: %v\n", err)
 		return
 	}
+	writeStatusRows(out, st)
+}
+
+// writeStatusRows writes the rows of a binding status: the part of gitops
+// status that is the same for a binding of the plan and a Binding object.
+func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 	phase := st.Phase
 	if phase == "" {
 		phase = "no run yet"
@@ -898,6 +909,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	var (
 		cluster clusterFlags
 		why     string
+		object  objectFlag
 	)
 	use, short := "resume <binding>", "Let a paused or Degraded binding run again"
 	if pause {
@@ -906,8 +918,11 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args:  usageArgs(cobra.ExactArgs(1)),
+		Args:  argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if object.set() {
+				return object.pause(cmd, &cluster, pause, why)
+			}
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {
 				return err
@@ -949,6 +964,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 		},
 	}
 	cluster.register(cmd)
+	object.register(cmd)
 	if pause {
 		cmd.Flags().StringVar(&why, "reason", "", "Why the binding is paused, for the status")
 	}
@@ -957,15 +973,23 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 
 // newGitOpsSyncCmd is gitops sync: a run of a binding now, by the daemon.
 func newGitOpsSyncCmd() *cobra.Command {
-	var addr, apiTokenEnv string
+	var (
+		addr, apiTokenEnv string
+		cluster           clusterFlags
+		object            objectFlag
+	)
 	cmd := &cobra.Command{
 		Use:   "sync <binding>",
 		Short: "Have the running daemon run a binding now",
 		Long: `Have the running GitOps daemon run a binding now, as a push would. It runs a
 Degraded binding and a failed commit before its retry; a paused binding does
-not run (gitops resume first).`,
-		Args: usageArgs(cobra.ExactArgs(1)),
+not run (gitops resume first). With --object the Binding object gets a new
+sync_request, which the operator norca-gitops serves.`,
+		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if object.set() {
+				return object.sync(cmd, &cluster)
+			}
 			base := addr
 			if strings.HasPrefix(base, ":") {
 				base = "127.0.0.1" + base
@@ -995,6 +1019,8 @@ not run (gitops resume first).`,
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
 	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
+	cluster.register(cmd)
+	object.register(cmd)
 	return cmd
 }
 
@@ -1138,6 +1164,7 @@ func newGitOpsRollbackCmd() *cobra.Command {
 		cluster    clusterFlags
 		commit     string
 		treeConfig string
+		object     objectFlag
 	)
 	cmd := &cobra.Command{
 		Use:   "rollback <binding>",
@@ -1146,9 +1173,19 @@ func newGitOpsRollbackCmd() *cobra.Command {
 later commit failed, else the one applied before the last. It is verified as a run
 is, and the binding is paused until a new commit arrives, so that the next poll does
 not apply the head again; gitops resume ends the pause at once. A rollback of one
-release is rigger release rollback, or workbook rollback for a workbook.`,
-		Args: usageArgs(cobra.ExactArgs(1)),
+release is rigger release rollback, or workbook rollback for a workbook.
+A Binding object of the operator is rolled back by a revert commit: --object
+is refused.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if object.set() {
+				return nil // refused by RunE, with its reason
+			}
+			return usageArgs(cobra.ExactArgs(1))(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if object.set() {
+				return errObjectRollback
+			}
 			b, err := resolvedBinding(args[0])
 			if err != nil {
 				return err
@@ -1202,6 +1239,7 @@ release is rigger release rollback, or workbook rollback for a workbook.`,
 		},
 	}
 	cluster.register(cmd)
+	object.register(cmd)
 	cmd.Flags().StringVar(&commit, "commit", "", "The commit to apply (default: the last good one)")
 	cmd.Flags().StringVar(&treeConfig, "workbook-config", "", treeConfigUsage)
 	return cmd

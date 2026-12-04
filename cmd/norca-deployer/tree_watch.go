@@ -315,15 +315,23 @@ func (f *watchClientFlags) call(cmd *cobra.Command, method, path string, want in
 
 // newTreeSyncCmd is tree sync: a run of the watcher now.
 func newTreeSyncCmd() *cobra.Command {
-	var f watchClientFlags
+	var (
+		f       watchClientFlags
+		cluster clusterFlags
+		object  objectFlag
+	)
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Have the running workbook watch run now",
 		Long: `Have the running workbook watch run now, as a push would. It runs a Degraded
 binding and a failed commit before its retry; a paused watcher does not run
-(workbook resume first).`,
+(workbook resume first). With --object the Binding object of a workbook (in
+norca-system) gets a new sync_request, which the operator norca-gitops serves.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if object.set() {
+				return object.sync(cmd, &cluster)
+			}
 			if _, err := f.call(cmd, http.MethodPost, "/v1/workbook/sync", http.StatusAccepted); err != nil {
 				return err
 			}
@@ -332,6 +340,8 @@ binding and a failed commit before its retry; a paused watcher does not run
 		},
 	}
 	f.register(cmd, true)
+	cluster.register(cmd)
+	object.register(cmd)
 	return cmd
 }
 
@@ -344,6 +354,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		f      watchClientFlags
 		config string
 		why    string
+
+		cluster clusterFlags
+		object  objectFlag
 	)
 	use, short := "resume", "Let a paused or Degraded workbook watch apply again"
 	if pause {
@@ -354,6 +367,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		Short: short,
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if object.set() {
+				return object.pause(cmd, &cluster, pause, why)
+			}
 			path := "/v1/workbook/resume"
 			if pause {
 				path = "/v1/workbook/pause?" + url.Values{"reason": {why}}.Encode()
@@ -379,6 +395,8 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		},
 	}
 	f.register(cmd, false)
+	cluster.register(cmd)
+	object.register(cmd)
 	cmd.Flags().StringVar(&config, "config", "", "The startup configuration with the watch block, for the status in the cluster")
 	if pause {
 		cmd.Flags().StringVar(&why, "reason", "", "Why the watcher is paused, for the status")
