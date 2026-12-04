@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 )
 
 const testConfig = `region "eu-1" {
@@ -226,5 +228,25 @@ func TestLoadConfig_Warnings(t *testing.T) {
 
 	if runtime.GOOS != "windows" && !strings.Contains(joined, "can be read by others") {
 		t.Errorf("warnings %v", warnings)
+	}
+}
+
+// A configuration built in a program (norca-gitops) gives its own resolver
+// of the value forms in place of the one the values block makes.
+func TestConfig_ValueResolver(t *testing.T) {
+	t.Parallel()
+
+	own := &values.Resolver{Env: []string{"X"}}
+	c := &Config{Values: ValuesConfig{Env: []string{"Y"}}, ValueResolver: own}
+
+	r, done, err := c.Resolver(ValueOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done()
+
+	if r != own {
+		t.Errorf("Resolver = %+v, want the configuration's own", r)
 	}
 }

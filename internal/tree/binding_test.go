@@ -434,6 +434,74 @@ func TestBindingApplier_ScopedTokens(t *testing.T) {
 	}
 }
 
+// With TokenRequired (norca-gitops) a stack that neither a scoped token nor
+// the region's token names is blocked: it is never applied with the token of
+// the base client.
+func TestBindingApplier_TokenRequired(t *testing.T) {
+	t.Parallel()
+
+	c := &cluster{members: oneServer, plans: map[string]string{
+		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
+	}}
+
+	tokens := map[string]bool{}
+
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		if strings.HasPrefix(r.URL.Path, "/v1/rigger/stack/") {
+			mu.Lock()
+			tokens[r.Header.Get("X-Nomad-Token")] = true
+			mu.Unlock()
+		}
+
+		status, answer, _ := c.API(r.Context(), r.Method, r.URL.RequestURI(), body)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := gitops.NewHTTPClient(srv.URL, "base-token", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &Config{Regions: []RegionConfig{{Name: "global", ScopedTokens: []ScopedToken{
+		{Name: "apps", Token: "apps-token", Stacks: []string{"workbook-ns-apps"}},
+	}}}}
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+
+	_, err = (&BindingApplier{Config: cfg, TokenRequired: true}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}, nil)
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-global") || len(c.applies) != 0 {
+		t.Fatalf("a stack without a token: %v, applies %v", err, c.applies)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if tokens["base-token"] {
+		t.Errorf("a stack was planned with the base client's token: %v", tokens)
+	}
+}
+
+// BindingRegion is the region the stacks of a workbook binding are built
+// for: the binding's, else global.
+func TestBindingRegion(t *testing.T) {
+	t.Parallel()
+
+	if got := BindingRegion(&config.GitOpsBinding{Region: "eu-1"}); got != "eu-1" {
+		t.Errorf("BindingRegion = %q, want eu-1", got)
+	}
+
+	if got := BindingRegion(&config.GitOpsBinding{}); got != "global" {
+		t.Errorf("BindingRegion = %q, want global", got)
+	}
+}
+
 func TestBindingApplier_HealAllowed(t *testing.T) {
 	t.Parallel()
 

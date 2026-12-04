@@ -131,6 +131,59 @@ func TestBuildArchiveURL_ForgeUnderAPathPrefix(t *testing.T) {
 	}
 }
 
+// ArchiveRoot is the URL below which the archive requests of a binding go
+// with its token: the API of its forge as the fetch derives it, the default
+// api.github.com of a github.com repository included; a URL without an
+// archive API has none.
+func TestArchiveRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := func(u string) config.RepoConfig { return config.RepoConfig{URL: u, Branch: "main"} }
+	block := func(u string) *config.RepoConfig {
+		r := repo(u)
+		return &r
+	}
+
+	for name, tc := range map[string]struct {
+		b    *config.GitOpsBinding
+		want string
+		ok   bool
+	}{
+		"github.com": {&config.GitOpsBinding{GitHub: &config.GitHubConfig{RepoConfig: repo("https://github.com/acme/web.git")}},
+			"https://api.github.com/repos/acme/web", true},
+		"github api_url": {&config.GitOpsBinding{GitHub: &config.GitHubConfig{RepoConfig: repo("https://ghe.corp/acme/web.git"), APIURL: "https://api.corp/"}},
+			"https://api.corp/repos/acme/web", true},
+		"github enterprise": {&config.GitOpsBinding{GitHub: &config.GitHubConfig{RepoConfig: repo("https://ghe.corp/acme/web.git")}},
+			"https://ghe.corp/api/v3/repos/acme/web", true},
+		"forgejo":        {&config.GitOpsBinding{Forgejo: block("https://git.example.com/acme/platform.git")}, "https://git.example.com/api/v1/repos/acme/platform", true},
+		"forgejo prefix": {&config.GitOpsBinding{Forgejo: block("https://example.com/forgejo/acme/platform.git")}, "https://example.com/forgejo/api/v1/repos/acme/platform", true},
+		"gitlab": {&config.GitOpsBinding{GitLab: &config.GitLabConfig{RepoConfig: repo("https://gitlab.example/x.git"), ProjectPath: "fin/billing"}},
+			"https://gitlab.example/api/v4/projects/fin%2Fbilling", true},
+		"provider over block": {&config.GitOpsBinding{Provider: "gitea", Forgejo: block("https://g.example/a/b.git")}, "https://g.example/api/v1/repos/a/b", true},
+		"ssh":                 {&config.GitOpsBinding{Forgejo: block("ssh://git@git.example.com/acme/platform.git")}, "", false},
+		"file":                {&config.GitOpsBinding{Forgejo: block("file:///srv/git/platform.git")}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok, err := ArchiveRoot(tc.b)
+			if err != nil || got != tc.want || ok != tc.ok {
+				t.Fatalf("ArchiveRoot = %q, %v, %v; want %q, %v", got, ok, err, tc.want, tc.ok)
+			}
+
+			if !ok {
+				return
+			}
+
+			// Every archive request of the fetch lies below the root.
+			archive, _, err := buildArchiveURLAndHeaders(tc.b.EffectiveProvider(), FetchOptionsFor(tc.b), "0123abc")
+			if err != nil || !strings.HasPrefix(archive, got+"/") {
+				t.Errorf("archive URL %q (%v) is not below %q", archive, err, got)
+			}
+		})
+	}
+}
+
 // gitHTTPServer serves the repository of dir over smart HTTP at /o/r.git,
 // and answers 404 to everything else, as a host without the archive API
 // of the provider does.

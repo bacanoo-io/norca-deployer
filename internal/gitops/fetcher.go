@@ -87,10 +87,7 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 	defer cancel()
 
 	ref := resolveRef(opts)
-	provider := strings.ToLower(opts.Provider)
-	if provider == "" {
-		provider = detectProvider(opts.URL)
-	}
+	provider := fetchProvider(opts)
 
 	// 1. Direct HTTP tarball archive streaming, without packfile overhead.
 	// An archive has no signatures: a verified stack is always cloned.
@@ -128,6 +125,42 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 // errNoArchiveAPI is a repository URL that no archive API serves (SSH, a
 // file): it is cloned without a word.
 var errNoArchiveAPI = errors.New("no archive API for this URL")
+
+// fetchProvider is the provider whose API a fetch asks: the one of the
+// options, else the one the host of the URL suggests.
+func fetchProvider(opts *FetchOptions) string {
+	if p := strings.ToLower(opts.Provider); p != "" {
+		return p
+	}
+
+	return detectProvider(opts.URL)
+}
+
+// hasArchiveAPI reports whether an archive API may serve the repository at
+// rawURL: an http or https one.
+func hasArchiveAPI(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// ArchiveRoot returns the URL below which the fetch of a binding asks the
+// archive API of its forge for the stack, sending the token of the
+// repository (buildArchiveURLAndHeaders); ok is false for a repository URL
+// no archive API serves. norca-gitops checks it against the allowed_urls of
+// the repository's secret before the token is used.
+func ArchiveRoot(b *config.GitOpsBinding) (root string, ok bool, err error) {
+	opts := FetchOptionsFor(b)
+	if !hasArchiveAPI(opts.URL) {
+		return "", false, nil
+	}
+
+	root, err = archiveRoot(fetchProvider(opts), opts)
+	if err != nil {
+		return "", false, err
+	}
+
+	return root, true, nil
+}
 
 // defaultBranch is the branch a binding follows when it names no branch,
 // ref or tag: on every path, the archive, the clone, the poll and the
@@ -317,8 +350,7 @@ func stripCredentialsOnRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions, ref, subpath string) (map[string][]byte, string, error) {
-	u, err := url.Parse(opts.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if !hasArchiveAPI(opts.URL) {
 		return nil, "", errNoArchiveAPI
 	}
 	archiveURL, headers, err := buildArchiveURLAndHeaders(provider, opts, ref)
@@ -346,9 +378,62 @@ func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions
 	return extractTarGzStream(resp.Body, subpath)
 }
 
-func buildArchiveURLAndHeaders(provider string, opts *FetchOptions, ref string) (string, map[string]string, error) {
-	headers := make(map[string]string)
+// archiveRoot returns the URL of the repository in the archive API of its
+// forge: every archive request of a fetch lies below it.
+func archiveRoot(provider string, opts *FetchOptions) (string, error) {
 	u, err := url.Parse(opts.URL)
+	if err != nil {
+		return "", err
+	}
+
+	trimmedPath := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+	baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+
+	switch provider {
+	case "forgejo", "gitea":
+		// Forgejo & Gitea: /api/v1/repos/{owner}/{repo}. A repository is
+		// owner/repo, the last two segments of the path; what comes before
+		// them is the prefix the forge is served under, and its API is under
+		// it too.
+		prefix, ownerRepo := "", trimmedPath
+		if segments := strings.Split(trimmedPath, "/"); len(segments) > 2 {
+			prefix = "/" + strings.Join(segments[:len(segments)-2], "/")
+			ownerRepo = strings.Join(segments[len(segments)-2:], "/")
+		}
+		return fmt.Sprintf("%s%s/api/v1/repos/%s", baseURL, prefix, ownerRepo), nil
+
+	case "github":
+		// GitHub: api.github.com/repos/{owner}/{repo}. A GitHub Enterprise
+		// Server has its API on its own host: the token of a repository must
+		// never go to any other.
+		apiBase := opts.APIURL
+		if apiBase == "" {
+			if u.Hostname() == "github.com" {
+				apiBase = "https://api.github.com"
+			} else {
+				apiBase = baseURL + "/api/v3"
+			}
+		}
+		return fmt.Sprintf("%s/repos/%s", strings.TrimSuffix(apiBase, "/"), trimmedPath), nil
+
+	case "gitlab":
+		// GitLab: /api/v4/projects/{encoded_project_path}.
+		project := strings.Trim(opts.ProjectPath, "/")
+		if project == "" {
+			project = trimmedPath
+		}
+		apiBase := opts.APIURL
+		if apiBase == "" {
+			apiBase = baseURL + "/api/v4"
+		}
+		return fmt.Sprintf("%s/projects/%s", strings.TrimSuffix(apiBase, "/"), url.PathEscape(project)), nil
+	}
+
+	return "", fmt.Errorf("unsupported archive provider: %s", provider)
+}
+
+func buildArchiveURLAndHeaders(provider string, opts *FetchOptions, ref string) (string, map[string]string, error) {
+	root, err := archiveRoot(provider, opts)
 	if err != nil {
 		return "", nil, err
 	}
@@ -362,64 +447,30 @@ func buildArchiveURLAndHeaders(provider string, opts *FetchOptions, ref string) 
 		}
 	}
 
-	host := u.Host
-	trimmedPath := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
-	baseURL := fmt.Sprintf("%s://%s", u.Scheme, host)
+	headers := make(map[string]string)
 
 	switch provider {
 	case "forgejo", "gitea":
-		// Forgejo & Gitea: /api/v1/repos/{owner}/{repo}/archive/{ref}.tar.gz.
-		// A repository is owner/repo, the last two segments of the path;
-		// what comes before them is the prefix the forge is served under,
-		// and its API is under it too.
-		prefix, ownerRepo := "", trimmedPath
-		if segments := strings.Split(trimmedPath, "/"); len(segments) > 2 {
-			prefix = "/" + strings.Join(segments[:len(segments)-2], "/")
-			ownerRepo = strings.Join(segments[len(segments)-2:], "/")
-		}
-		archiveURL := fmt.Sprintf("%s%s/api/v1/repos/%s/archive/%s.tar.gz", baseURL, prefix, ownerRepo, url.PathEscape(ref))
+		// Forgejo & Gitea: {root}/archive/{ref}.tar.gz.
 		if token != "" {
 			headers["Authorization"] = "token " + token
 		}
-		return archiveURL, headers, nil
+		return fmt.Sprintf("%s/archive/%s.tar.gz", root, url.PathEscape(ref)), headers, nil
 
 	case "github":
-		// GitHub: api.github.com/repos/{owner}/{repo}/tarball/{ref}. A GitHub
-		// Enterprise Server has its API on its own host: the token of a
-		// repository must never go to any other.
-		apiBase := opts.APIURL
-		if apiBase == "" {
-			if u.Hostname() == "github.com" {
-				apiBase = "https://api.github.com"
-			} else {
-				apiBase = baseURL + "/api/v3"
-			}
-		}
-		archiveURL := fmt.Sprintf("%s/repos/%s/tarball/%s", strings.TrimSuffix(apiBase, "/"), trimmedPath, url.PathEscape(ref))
+		// GitHub: {root}/tarball/{ref}.
 		headers["Accept"] = "application/vnd.github+json"
 		if token != "" {
 			headers["Authorization"] = "Bearer " + token
 		}
-		return archiveURL, headers, nil
-
-	case "gitlab":
-		// GitLab: /api/v4/projects/{encoded_project_path}/repository/archive.tar.gz?sha={ref}
-		project := strings.Trim(opts.ProjectPath, "/")
-		if project == "" {
-			project = trimmedPath
-		}
-		apiBase := opts.APIURL
-		if apiBase == "" {
-			apiBase = baseURL + "/api/v4"
-		}
-		archiveURL := fmt.Sprintf("%s/projects/%s/repository/archive.tar.gz?sha=%s", strings.TrimSuffix(apiBase, "/"), url.PathEscape(project), url.QueryEscape(ref))
-		if token != "" {
-			headers["PRIVATE-TOKEN"] = token
-		}
-		return archiveURL, headers, nil
+		return fmt.Sprintf("%s/tarball/%s", root, url.PathEscape(ref)), headers, nil
 	}
 
-	return "", nil, fmt.Errorf("unsupported archive provider: %s", provider)
+	// GitLab (archiveRoot knows no other): {root}/repository/archive.tar.gz?sha={ref}.
+	if token != "" {
+		headers["PRIVATE-TOKEN"] = token
+	}
+	return fmt.Sprintf("%s/repository/archive.tar.gz?sha=%s", root, url.QueryEscape(ref)), headers, nil
 }
 
 // stackSpace counts what a stack directory takes in memory.

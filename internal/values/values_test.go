@@ -146,6 +146,36 @@ func TestResolver_ResolveTree(t *testing.T) {
 	}
 }
 
+// Unavailable refuses the file and environment forms whatever Files and Env
+// allow, and its error names neither the value nor the variable or file:
+// a value of a secret can have such a form.
+func TestResolver_Unavailable(t *testing.T) {
+	t.Parallel()
+
+	why := errors.New("not available in the operator; use !enc: or values_secret")
+	r := &Resolver{Env: []string{"*"}, LookupEnv: func(string) (string, bool) { return "leak", true }, Unavailable: why}
+
+	for _, v := range []string{"@secret-file-name", "!env:SECRET_NAME"} {
+		got, err := r.Resolve(v)
+		if !errors.Is(err, why) || got != "" {
+			t.Fatalf("Resolve(%q) = %q, %v; want the refusal", v, got, err)
+		}
+
+		if strings.Contains(err.Error(), strings.TrimPrefix(strings.TrimPrefix(v, "@"), "!env:")) {
+			t.Errorf("the refusal names the value: %v", err)
+		}
+	}
+
+	// The other forms are untouched.
+	if got, err := r.Resolve("plain"); err != nil || got != "plain" {
+		t.Fatalf("a plain value: %q, %v", got, err)
+	}
+
+	if got, err := r.Resolve("!generate:g"); err != nil || got != "!generate:g" {
+		t.Fatalf("a generated value: %q, %v", got, err)
+	}
+}
+
 func TestIsGenerated(t *testing.T) {
 	t.Parallel()
 

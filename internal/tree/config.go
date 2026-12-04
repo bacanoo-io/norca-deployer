@@ -43,6 +43,12 @@ type Config struct {
 	// Watch is the watcher of tree watch (design §11a).
 	Watch *WatchConfig `yaml:"watch"`
 
+	// ValueResolver, when set, resolves the value forms in place of the
+	// resolver the values block makes: a configuration built in a program
+	// (norca-gitops, whose key comes from a secret and which has no files
+	// or environment to give) sets it. A file never sets it.
+	ValueResolver *values.Resolver `yaml:"-"`
+
 	// dir is the directory of the file: relative paths are below it.
 	dir string
 }
@@ -349,9 +355,13 @@ type ValueOverrides struct {
 }
 
 // Resolver is the resolver of the value forms of the configuration's values
-// block, the overrides winning. The returned function releases the values
-// directory.
+// block, the overrides winning, or ValueResolver when it is set. The returned
+// function releases the values directory.
 func (c *Config) Resolver(o ValueOverrides) (*values.Resolver, func(), error) {
+	if c.ValueResolver != nil {
+		return c.ValueResolver, func() {}, nil
+	}
+
 	r := &values.Resolver{Env: c.Values.Env}
 	if len(o.Env) > 0 {
 		r.Env = o.Env

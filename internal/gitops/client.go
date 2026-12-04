@@ -11,8 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 )
@@ -53,6 +56,47 @@ func NewHTTPClient(baseURL, token, caPEM string, insecure bool) (*HTTPClient, er
 		c.HTTP.Transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg}
 	}
 	return c, nil
+}
+
+// agentDialTimeout bounds the dial of the local agent's socket.
+const agentDialTimeout = 10 * time.Second
+
+// AgentEndpoint returns the base URL and the HTTP client of the API of the
+// local agent at addr: an http(s) URL, or a unix socket
+// (unix:///path/to/api.sock, the task API socket of a job with its workload
+// identity), as the controller SDK takes NORCA_ADDR. The path after unix://
+// is taken as it is, a Windows drive path too. The client uses no proxy: a
+// token sent to the local agent never passes through one. Share the client
+// between requests: it keeps its connections.
+func AgentEndpoint(addr string) (string, *http.Client, error) {
+	transport := &http.Transport{}
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = t.Clone()
+	}
+
+	transport.Proxy = nil
+
+	if socket, ok := strings.CutPrefix(addr, "unix://"); ok {
+		if socket == "" {
+			return "", nil, errors.New("the agent address unix:// names no socket")
+		}
+
+		dialer := &net.Dialer{Timeout: agentDialTimeout}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}
+
+		// The host of the URL only fills the request line: the socket is
+		// dialed whatever it says.
+		return "http://127.0.0.1", &http.Client{Transport: transport}, nil
+	}
+
+	u, err := url.Parse(addr)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", nil, fmt.Errorf("the agent address %q is neither an http(s) URL nor a unix:// socket", SanitizeURL(addr))
+	}
+
+	return strings.TrimRight(addr, "/"), &http.Client{Transport: transport}, nil
 }
 
 // Over sends the requests of the client through a path of the connection

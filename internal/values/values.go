@@ -74,6 +74,12 @@ type Resolver struct {
 
 	// LookupEnv reads an environment variable; nil is os.LookupEnv.
 	LookupEnv func(string) (string, bool)
+
+	// Unavailable, when set, refuses the file and environment forms with
+	// it, whatever Files and Env allow: a process that has neither to give
+	// (norca-gitops) says what to use instead. The refusal names the form,
+	// never the file, the variable or the value, which can be a secret's.
+	Unavailable error
 }
 
 // Resolve resolves one value. A generated value ("!generate:name") is
@@ -87,6 +93,10 @@ func (r *Resolver) Resolve(v string) (string, error) {
 	switch {
 	case strings.HasPrefix(strings.TrimSpace(v), crypto.EncryptedPrefix):
 		return r.decrypt(strings.TrimSpace(v))
+	case r.Unavailable != nil && strings.HasPrefix(v, EnvPrefix):
+		return "", fmt.Errorf("an environment value (%sNAME): %w", EnvPrefix, r.Unavailable)
+	case r.Unavailable != nil && strings.HasPrefix(v, FilePrefix):
+		return "", fmt.Errorf("a file value (%spath): %w", FilePrefix, r.Unavailable)
 	case strings.HasPrefix(v, EnvPrefix):
 		return r.env(strings.TrimPrefix(v, EnvPrefix))
 	case strings.HasPrefix(v, FilePrefix):

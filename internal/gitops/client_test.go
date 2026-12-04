@@ -12,8 +12,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -94,5 +96,63 @@ func TestHTTPClient_PresentsAClientCertificate(t *testing.T) {
 
 	if err := c.UseClientCertificate(certPEM, []byte("not a key")); err == nil {
 		t.Fatal("a key that does not parse must be an error")
+	}
+}
+
+// The task API socket of a job (unix://<secrets>/api.sock) is an agent
+// address too: a client over it sends its own token there.
+func TestAgentEndpoint_UnixSocket(t *testing.T) {
+	t.Parallel()
+
+	socket := filepath.Join(t.TempDir(), "api.sock")
+
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokens := make(chan string, 1)
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens <- r.Header.Get("X-Nomad-Token")
+		_, _ = w.Write([]byte(r.URL.Path))
+	})}
+
+	go func() { _ = srv.Serve(l) }()
+
+	t.Cleanup(func() { _ = srv.Close() })
+
+	base, hc, err := AgentEndpoint("unix://" + socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &HTTPClient{BaseURL: base, Token: "binding-token", HTTP: hc}
+
+	code, body, err := c.API(t.Context(), http.MethodGet, "/v1/agent/self", nil)
+	if err != nil || code != http.StatusOK || body != "/v1/agent/self" {
+		t.Fatalf("over the socket: %d %q %v", code, body, err)
+	}
+
+	if got := <-tokens; got != "binding-token" {
+		t.Errorf("token %q, want the client's", got)
+	}
+}
+
+func TestAgentEndpoint_Addresses(t *testing.T) {
+	t.Parallel()
+
+	base, hc, err := AgentEndpoint("http://127.0.0.1:4646/")
+	if err != nil || base != "http://127.0.0.1:4646" || hc == nil {
+		t.Fatalf("an http address: %q %v %v", base, hc, err)
+	}
+
+	if tr, ok := hc.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Errorf("the client of the local agent must use no proxy: %#v", hc.Transport)
+	}
+
+	for _, addr := range []string{"", "unix://", "127.0.0.1:4646", "ftp://agent"} {
+		if _, _, err := AgentEndpoint(addr); err == nil {
+			t.Errorf("%q: want an error", addr)
+		}
 	}
 }

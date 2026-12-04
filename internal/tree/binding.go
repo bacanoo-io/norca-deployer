@@ -24,6 +24,17 @@ import (
 // defaultBindingRegion is the region of a tree binding that names none.
 const defaultBindingRegion = "global"
 
+// BindingRegion is the region the stacks of a tree binding are built for:
+// the binding's, else global. A startup configuration built for a binding
+// (norca-gitops) names its region block so.
+func BindingRegion(b *config.GitOpsBinding) string {
+	if b.Region == "" {
+		return defaultBindingRegion
+	}
+
+	return b.Region
+}
+
 // The GitOps controller finds the heal of a tree binding by these.
 var (
 	_ gitops.HealDecider = (*BindingApplier)(nil)
@@ -51,6 +62,11 @@ type BindingApplier struct {
 	// changes it is held for a tree apply, and its drift is never healed
 	// (design §11a, self-management).
 	Self *SelfJob
+	// TokenRequired blocks a stack that neither a scoped token nor the
+	// region's token of Config names: it is never planned or applied with
+	// the token of the client the run was given. norca-gitops sets it, whose
+	// own identity never applies (gitops-operator-design.md 5.2).
+	TokenRequired bool
 
 	// mu guards Config and Self, which a reload replaces (SetConfig), and
 	// graphs.
@@ -163,10 +179,7 @@ func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, fsy
 		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
-	region := b.Region
-	if region == "" {
-		region = defaultBindingRegion
-	}
+	region := BindingRegion(b)
 
 	cfg, self := a.current()
 	if cfg == nil {
@@ -252,7 +265,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		return nil, err
 	}
 
-	clientFor, err := scopedClients(cfg, region, client)
+	clientFor, err := scopedClients(cfg, region, client, a.TokenRequired)
 	if err != nil {
 		return nil, err
 	}
@@ -708,10 +721,15 @@ func outside(p *Planned, auto map[string]bool) string {
 
 // scopedClients gives each stack the token of the tree configuration's
 // region block (design §5.3): its scoped token, else the region's token,
-// else the daemon's own. A token that is named and gives nothing blocks the
-// stack: it is never applied with another token.
-func scopedClients(cfg *Config, region string, base gitops.APIClient) (func(stack string, plan bool) (gitops.APIClient, error), error) {
+// else the daemon's own; with required, a stack none of them names is
+// blocked. A token that is named and gives nothing blocks the stack: it is
+// never applied with another token.
+func scopedClients(cfg *Config, region string, base gitops.APIClient, required bool) (func(stack string, plan bool) (gitops.APIClient, error), error) {
 	if len(cfg.Regions) == 0 {
+		if required {
+			return nil, fmt.Errorf("%w: no token for any stack: the configuration has no region block with tokens", ErrBlocked)
+		}
+
 		return nil, nil
 	}
 
@@ -722,12 +740,20 @@ func scopedClients(cfg *Config, region string, base gitops.APIClient) (func(stac
 
 	hc, ok := base.(*gitops.HTTPClient)
 	if !ok {
+		if required {
+			return nil, fmt.Errorf("%w: the tokens of the stacks need an HTTP client of the API, not %T", ErrBlocked, base)
+		}
+
 		return nil, nil
 	}
 
 	return func(stack string, plan bool) (gitops.APIClient, error) {
 		source, name := reg.TokenFor(stack, plan)
 		if source.IsZero() {
+			if required {
+				return nil, fmt.Errorf("%w: no token for stack %s: no scoped token names it and the region %s has no token", ErrBlocked, stack, reg.Name)
+			}
+
 			return base, nil
 		}
 

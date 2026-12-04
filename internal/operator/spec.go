@@ -225,6 +225,14 @@ func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace s
 		return err
 	}
 
+	// The daemon checks that a webhook has a key; the mapped binding never
+	// holds one (GitOpsBinding), so the reference stands in for it here.
+	if b.Webhook != nil {
+		w := *b.Webhook
+		w.SecretKey = s.Webhook.Secret
+		b.Webhook = &w
+	}
+
 	return config.ValidateGitOpsBinding(&b)
 }
 
@@ -356,10 +364,13 @@ func (s *BindingSpec) checkNotifications() error {
 
 // GitOpsBinding maps the spec of the Binding namespace/name onto a binding of
 // the reconciler, named BindingName(namespace, name). A stack binding goes
-// into namespace; a workbook binding has none. The secret fields keep their
-// references (the repository's auth_secret, the webhook's secret_key): the
-// per-run preparer reads the secrets. The spec is not changed, and the
-// binding shares no map or slice with it.
+// into namespace; a workbook binding has none. The repository's auth_secret
+// keeps its reference: the per-run preparer reads the secret. The webhook has
+// no key at all: the daemon's webhook reads Webhook.SecretKey as the key of
+// the signatures, and a reference there would be a key anyone who can read
+// the Binding knows; the webhook of the operator reads the secret the spec
+// names per request. The spec is not changed, and the binding shares no map
+// or slice with it.
 func (s *BindingSpec) GitOpsBinding(namespace, name string) (config.GitOpsBinding, error) {
 	b := config.GitOpsBinding{
 		Name:           BindingName(namespace, name),
@@ -394,7 +405,6 @@ func (s *BindingSpec) GitOpsBinding(namespace, name string) (config.GitOpsBindin
 
 	if w := s.Webhook; w != nil {
 		b.Webhook = &config.WebhookConfig{
-			SecretKey:      w.Secret,
 			Events:         slices.Clone(w.Events),
 			FilterBranches: slices.Clone(w.FilterBranches),
 			FilterTags:     slices.Clone(w.FilterTags),

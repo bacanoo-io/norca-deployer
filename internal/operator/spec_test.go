@@ -128,8 +128,8 @@ func TestSpec_MapsToGitOpsBinding(t *testing.T) {
 	if len(b.Policy.AutoApply) != 1 || b.Policy.AutoApply[0] != "job" || len(b.Policy.Heal) != 1 || b.Policy.Heal[0] != "variable" {
 		t.Errorf("auto_apply %v, heal %v", b.Policy.AutoApply, b.Policy.Heal)
 	}
-	if b.Webhook == nil || b.Webhook.SecretKey != "gitops/platform/webhook" || len(b.Webhook.FilterBranches) != 1 {
-		t.Errorf("webhook = %+v, want the reference and filter main", b.Webhook)
+	if b.Webhook == nil || len(b.Webhook.FilterBranches) != 1 {
+		t.Errorf("webhook = %+v, want filter main", b.Webhook)
 	}
 	if b.Verify == nil || len(b.Verify.PublicKeys) != 1 {
 		t.Errorf("verify = %+v", b.Verify)
@@ -143,6 +143,32 @@ func TestSpec_MapsToGitOpsBinding(t *testing.T) {
 
 	if err := s.Validate("norca-system", "platform", "eu-1", "norca-system"); err != nil {
 		t.Fatalf("Validate of the design example: %v", err)
+	}
+}
+
+// The binding registered with the reconciler never carries the webhook's
+// secret reference where the daemon reads the key of the signatures
+// (Webhook.SecretKey): a signature made with the reference as the key would
+// verify. The reference stays in the spec, read per request (Task 6).
+func TestSpec_WebhookKeyNotInBinding(t *testing.T) {
+	s := decodeSpec(t, designExample)
+
+	b, err := s.GitOpsBinding("norca-system", "platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if b.Webhook == nil || b.Webhook.SecretKey != "" {
+		t.Fatalf("webhook = %+v, want one without a key", b.Webhook)
+	}
+
+	if s.Webhook.Secret != "gitops/platform/webhook" {
+		t.Errorf("the spec lost the reference: %+v", s.Webhook)
+	}
+
+	// The binding with a webhook still validates as the daemon's do.
+	if err := s.Validate("norca-system", "platform", "eu-1", "norca-system"); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 }
 

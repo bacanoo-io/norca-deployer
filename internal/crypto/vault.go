@@ -100,6 +100,13 @@ func ReadKeyFile(path string) ([]byte, error) {
 	return parseKeyString(string(data))
 }
 
+// ParseKey parses a master key given as text, as a key file holds it (64 hex
+// digits, the base64 of 32 bytes, or 32 characters): norca-gitops reads it
+// from an item of a secret. The error never shows the key.
+func ParseKey(s string) ([]byte, error) {
+	return parseKeyString(s)
+}
+
 // errHalfLengthHexKey refuses a key of 32 hex digits. Earlier versions took
 // such a key (from `openssl rand -hex 16`) as its 32 characters, so what was
 // encrypted with it is decrypted with the base64 of those characters, the
