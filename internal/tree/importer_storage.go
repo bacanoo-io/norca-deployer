@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -31,21 +30,23 @@ type apiVolume struct {
 		FSType     string
 		MountFlags []string
 	}
-	Secrets, Parameters, Context map[string]string
-	RequestedTopologies          *struct {
+	Parameters, Context map[string]string
+	RequestedTopologies *struct {
 		Required, Preferred []struct{ Segments map[string]string }
 	}
 }
 
-// volumeSecretEnvName is the environment variable the file of a volume
-// reads a secret from: NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>.
-func volumeSecretEnvName(namespace, id, key string) string {
-	parts := make([]string, 0, 3)
-	for _, s := range []string{namespace, id, key} {
-		parts = append(parts, strings.Trim(envUnsafe.ReplaceAllString(strings.ToUpper(s), "_"), "_"))
-	}
+// volumeSecretEnvPrefix is how the environment variables the import
+// suggests for the secrets of a volume begin (NORCA_VOLUME_<NAMESPACE>_<ID>_,
+// the key follows).
+func volumeSecretEnvPrefix(namespace, id string) string {
+	return "NORCA_VOLUME_" + envPart(namespace) + "_" + envPart(id) + "_"
+}
 
-	return "NORCA_VOLUME_" + strings.Join(parts, "_")
+// envPart is s in upper case with every character an environment variable
+// name can't hold made "_", without "_" at its ends.
+func envPart(s string) string {
+	return strings.Trim(envUnsafe.ReplaceAllString(strings.ToUpper(s), "_"), "_")
 }
 
 // byteSizeText writes a number of bytes as a size norca volume register
@@ -111,8 +112,11 @@ func (im *Importer) volumes(ctx context.Context, out *Imported, owned map[string
 	return nil
 }
 
-// renderVolume writes a volume; its secrets are never written, each is
-// read from an environment variable the import names in a warning.
+// renderVolume writes a volume without secrets: the servers never return
+// them (GET /v1/volume/csi/:id has none), so the import cannot know
+// whether the volume has any. A warning says how to add them; until then
+// the servers keep the ones the volume has, since a release that sends a
+// volume without secrets leaves them as they are.
 func (im *Importer) renderVolume(out *Imported, label string, v *apiVolume) []byte {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body().AppendNewBlock("volume", []string{label}).Body()
@@ -148,21 +152,10 @@ func (im *Importer) renderVolume(out *Imported, label string, v *apiVolume) []by
 		}
 	}
 
-	if len(v.Secrets) > 0 {
-		sb := body.AppendNewBlock("secrets", nil).Body()
-
-		var envs []string
-
-		for _, k := range slices.Sorted(maps.Keys(v.Secrets)) {
-			env := volumeSecretEnvName(v.Namespace, v.ID, k)
-			sb.SetAttributeValue(k, cty.StringVal("!env:"+env))
-			envs = append(envs, env)
-		}
-
-		out.Warnings = append(out.Warnings, fmt.Sprintf("the secrets of the volume %s/%s are not written: its file reads them from the "+
-			"environment variables %s; set them where the deployer runs, and allow them in values.env of the startup "+
-			"configuration (norca-workbook.hcl)", v.Namespace, v.ID, strings.Join(envs, ", ")))
-	}
+	out.Warnings = append(out.Warnings, fmt.Sprintf("the volume %s/%s is written without secrets: the servers never return the "+
+		"secrets of a volume, and they keep the ones it has. If it has secrets the workbook should own, add a secrets block "+
+		"whose values read environment variables (<key> = \"!env:%s<KEY>\"), set them where the deployer runs and allow them "+
+		"in values.env of the startup configuration (norca-workbook.hcl)", v.Namespace, v.ID, volumeSecretEnvPrefix(v.Namespace, v.ID)))
 
 	if len(v.Parameters) > 0 {
 		body.SetAttributeValue("parameters", stringMap(v.Parameters))

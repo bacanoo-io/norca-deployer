@@ -530,7 +530,8 @@ norca-deployer workbook apply -d cluster-config
 - Namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, admin network policies,
   network policies, service intentions, admission policies, object kinds, CSI volumes, external services and objects
   are written from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
-  submitted as JSON, or through the API without its source, is listed and left for you to write).
+  submitted as JSON, through the API without its source, or installed by a release of Rigger, which keeps no source, is
+  listed and left for you to write).
 - A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
   apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
   network-policy apply`; a quota with cores, disk, networks or devices in a region limit, and a node pool or a
@@ -548,8 +549,10 @@ norca-deployer workbook apply -d cluster-config
   of the method in upper case, other characters `_`), and the import warns with the name of the variable. Set it
   where the deployer runs and allow it in `values.env` of the startup configuration (`env = ["NORCA_AUTH_*"]`), or
   the apply refuses the value.
-- **Nor are the secrets of a CSI volume**: each key of its `secrets` block reads
-  `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`, with a warning (`env = ["NORCA_VOLUME_*"]`). A volume is written as
+- **Nor are the secrets of a CSI volume**: the servers never return them, so a volume is written without a
+  `secrets` block, with a warning; the servers keep the secrets it has, since a release that sends a volume without
+  secrets leaves them as they are. For the workbook to own them, add the block with each value read from the
+  environment, e.g. `token = "!env:NORCA_VOLUME_<NAMESPACE>_<ID>_TOKEN"` (`env = ["NORCA_VOLUME_*"]`). A volume is written as
   `volume "<id>" { ... }` with what `norca volume register` reads, its capacity in binary units (`10GiB`).
 - **The scheduler and the autopilot configuration** are written only with `--kind scheduler-config` or
   `autopilot-config`, with every field (the autopilot options Norca refuses left out), because a file of them makes
@@ -569,12 +572,14 @@ norca-deployer workbook apply -d cluster-config
   can't be a file, or that has flags, becomes an `entry` block when its value is text without control characters
   or `${` and `%{`. A key a release owns, a key outside the key rule and a binary value neither form holds are left
   out with the reason; keys that look like secrets are warned about.
-- An object a release owns is of its stack and is left out, as is the `default` namespace. A file that exists is
-  not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
+- An object a release owns is of its stack and is left out, as is the `default` namespace itself (it is built in);
+  the jobs and Variables in it are written under `namespaces/default/` like those of any namespace. A file that
+  exists is not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
 - **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
-  right after an import shows no change to the imported objects. A job gets the owner marks of its release
-  (`norca.owner`, `pack.release`) in its meta, which the plan shows; that is the only change. An object of another
-  release is never taken over: the servers refuse it.
+  right after an import shows no change to the imported objects except the owner marks. A job gets the owner marks
+  of its release (`norca.owner`, `pack.release`) in its meta, which the plan shows; an object of a custom kind gets
+  its release as an owner reference (`rigger.norca.io/Release`), which the plan shows as an update without a
+  difference. Those are the only changes. An object of another release is never taken over: the servers refuse it.
 
 ## A workbook binding of the GitOps daemon
 

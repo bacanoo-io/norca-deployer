@@ -14,8 +14,9 @@ GitHub release.
   (`--kv-namespace`, `--kv-path`, `--kv-backend`) writes an existing key space. An external NATS or a real Consul is
   not supported.
 
-- `workbook import` imports CSI volumes by default (their secrets never written: each reads
-  `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`, with a warning) and the scheduler and autopilot configuration with
+- `workbook import` imports CSI volumes by default (without secrets, which the servers never return: a warning
+  says how to add a `secrets` block that reads `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`; until then the servers
+  keep the secrets the volume has) and the scheduler and autopilot configuration with
   `--kind scheduler-config` or `autopilot-config`, every field written.
 - A plan shows the warnings the servers give a release (a configuration that leaves a release and keeps its
   values, a quota still in use); they were dropped before.

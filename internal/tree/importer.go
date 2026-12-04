@@ -332,7 +332,7 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 
 		path := "/v1/job/" + url.PathEscape(j.ID) + "/submission?" + im.query("namespace", j.Namespace, "version", strconv.FormatUint(j.Version, 10))
 		if err := getJSON(ctx, im.Client, path, &sub); err != nil || sub.Source == "" || sub.Format != "hcl2" {
-			out.skip("job %s/%s: the servers keep no HCL source of it (submitted as JSON or through the API): write its file by hand", j.Namespace, j.ID)
+			out.skip("job %s/%s: the servers keep no HCL source of it (submitted as JSON or through the API, or installed by a release of Rigger, which keeps none): write its file by hand", j.Namespace, j.ID)
 
 			continue
 		}

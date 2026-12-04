@@ -13,7 +13,9 @@ import (
 
 // storageAPI is a cluster with two CSI volumes (one of them a release
 // owns), a volume of a namespace that is no directory name, and the
-// scheduler and autopilot configuration of the region.
+// scheduler and autopilot configuration of the region. Norca never returns
+// the secrets of a volume; the volume data has some all the same, so that
+// the test sees that the import writes none even if a server did.
 func storageAPI() statusAPI {
 	return statusAPI{
 		"/v1/releases": `[{"Status":{"resources":[{"type":"volume","namespace":"shop","name":"owned"}]}}]`,
@@ -58,7 +60,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 	for _, want := range []string{
 		`volume "data" {`, `id = "data"`, `name = "Shop data"`, `type = "csi"`, `plugin_id = "ebs"`, `external_id = "vol-0abc"`,
 		`capacity_min = "10GiB"`, `capability { access_mode = "single-node-writer" attachment_mode = "file-system" }`,
-		`mount_options { fs_type = "ext4" mount_flags = ["noatime"] }`, `secrets { token = "!env:NORCA_VOLUME_SHOP_DATA_TOKEN" }`,
+		`mount_options { fs_type = "ext4" mount_flags = ["noatime"] }`,
 		`parameters = { type = "gp3" }`, `context = { zone = "a" }`,
 		`topology_request { required { topology { segments = { zone = "eu-1a" } } } }`,
 	} {
@@ -67,7 +69,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(vol, "capacity_max") || strings.Contains(vol, "Schedulable") {
+	if strings.Contains(vol, "capacity_max") || strings.Contains(vol, "Schedulable") || strings.Contains(vol, "secrets") {
 		t.Errorf("data.volume.hcl holds a field of the servers or a zero:\n%s", vol)
 	}
 
@@ -107,7 +109,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 	}
 
 	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
-		return strings.Contains(w, "NORCA_VOLUME_SHOP_DATA_TOKEN") && strings.Contains(w, "volume shop/data")
+		return strings.Contains(w, "volume shop/data is written without secrets") && strings.Contains(w, `"!env:NORCA_VOLUME_SHOP_DATA_<KEY>"`)
 	}) {
 		t.Errorf("warnings %v", out.Warnings)
 	}
@@ -145,11 +147,11 @@ func TestImporter_StorageDefaults(t *testing.T) {
 	}
 }
 
-func TestVolumeSecretEnvName(t *testing.T) {
+func TestVolumeSecretEnvPrefix(t *testing.T) {
 	t.Parallel()
 
-	if got := volumeSecretEnvName("shop", "pg-data.1", "api-key"); got != "NORCA_VOLUME_SHOP_PG_DATA_1_API_KEY" {
-		t.Errorf("volumeSecretEnvName = %q", got)
+	if got := volumeSecretEnvPrefix("shop", "pg-data.1"); got != "NORCA_VOLUME_SHOP_PG_DATA_1_" {
+		t.Errorf("volumeSecretEnvPrefix = %q", got)
 	}
 }
 

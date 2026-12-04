@@ -62,7 +62,8 @@ When a node plan still has `security.acl.policies` or `secrets.bootstrap`, give 
 object both claim is an error. Move the objects one by one.
 
 **Check:** `workbook validate` is clean; `workbook plan` right after the import shows **no change** to the imported
-objects, except the owner marks a job gets in its meta. Any other difference is a finding of the release engine:
+objects, except the owner marks a job gets in its meta and the owner reference an object of a custom kind gets
+(an update without a difference). Any other difference is a finding of the release engine:
 never change the cluster to hide it.
 
 ## 3. Pull requests
