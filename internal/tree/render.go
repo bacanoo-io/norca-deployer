@@ -63,6 +63,10 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 					fmt.Fprintf(w, "        refused: %s\n", c.Error)
 				}
 
+				if c.NotChecked != "" {
+					fmt.Fprintf(w, "        not checked: %s\n", c.NotChecked)
+				}
+
 				for _, d := range c.Diff {
 					fmt.Fprintf(w, "        %s\n", d)
 				}

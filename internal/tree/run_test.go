@@ -153,7 +153,8 @@ func TestRenderPlan(t *testing.T) {
 
 	blocked := planWith("upgrade",
 		gitops.ResourceChange{Kind: "job", Name: "api", Action: "update", Diff: []string{`Priority: "50" -> "60"`}},
-		gitops.ResourceChange{Kind: "job", Name: "batch", Action: "delete"})
+		gitops.ResourceChange{Kind: "job", Name: "batch", Action: "delete"},
+		gitops.ResourceChange{Kind: "acl-policy", Name: "ops", Action: "update", NotChecked: "the token may not read acl-policy"})
 	blocked.Secrets = []gitops.SecretPlan{{Path: "api/db", Action: "keep"}}
 	blocked.Releases[0].Warnings = []string{"scheduler-config region leaves the release: nothing is written"}
 
@@ -169,6 +170,8 @@ func TestRenderPlan(t *testing.T) {
 		"~ job              api",
 		`Priority: "50" -> "60"`,
 		"- job              batch",
+		"~ acl-policy       ops",
+		"        not checked: the token may not read acl-policy",
 		"secret api/db  keep",
 		"    warning: scheduler-config region leaves the release: nothing is written",
 		"BLOCKED: blocked: the delete of the job batch",

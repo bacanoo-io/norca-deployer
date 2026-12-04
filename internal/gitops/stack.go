@@ -360,6 +360,10 @@ type (
 		// lines of a job's diff. Servers before Rigger's G27 send neither.
 		Error string   `json:"error,omitempty"`
 		Diff  []string `json:"diff,omitempty"`
+		// NotChecked says why the servers did not compare the resource:
+		// the token of the plan may not read (or write) it. The change is
+		// then no finding of the plan, only what the token could not see.
+		NotChecked string `json:"not_checked,omitempty"`
 	}
 
 	// SecretPlan is what an apply would do to a secret of the stack:
