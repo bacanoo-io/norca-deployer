@@ -12,9 +12,11 @@ GitHub release.
   leader election). A Binding is a stack or workbook binding of the daemon as an object that names the secrets of its
   credentials, tokens, webhook key and `!enc:` key below `gitops/<name>/` or `gitops/shared/` of its namespace; a
   repository or notification secret is sent only to the URLs of its `allowed_urls`, and the operator's own identity
-  only reads (a Binding without a token is `Degraded`). The status is in the object, a webhook is
-  `/webhook?binding=<namespace>.<name>` and only the leader takes it. `gitops status`, `pause`, `resume` and `sync`
-  take `--object <namespace>/<name>`. `@file` and `!env:` values are refused in it. See
+  never applies: it writes only the status, events and finalizers of the objects (a stack Binding without a token
+  is `Degraded`). A repository on the operator's node (`file://`, a local path) only with `-allow-file-urls`. The
+  status is in the object, a webhook is `/webhook?binding=<namespace>.<name>` and only the leader takes it.
+  `gitops status`, `pause`, `resume` and `sync` take `--object <namespace>/<name>`. `@file` and `!env:` values are
+  refused in it. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`). See
   [the GitOps operator](doc/gitops-operator.md).
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
   space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca
