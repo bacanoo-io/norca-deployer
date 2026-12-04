@@ -591,8 +591,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		if trigger == triggerHeal {
 			note.Event, note.Summary = config.NotifyHealed, "the drift is healed: "+res.String()
 		}
-		notifier.Notify(note)
-		r.settleImages(ctx, env, &binding, res.Commit, nil, log)
+		if !unregistered(ctx) {
+			notifier.Notify(note)
+			r.settleImages(ctx, env, &binding, res.Commit, nil, log)
+		}
 	}
 	return nil
 }
@@ -677,8 +679,10 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 			texts = append(texts, notHealedText(&unhealed[i]))
 		}
 		log("DRIFT", "Not healed: "+strings.Join(texts, "; "), nil)
-		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: st.LastGoodCommit,
-			Summary: strings.Join(texts, "; "), Drifted: unhealed})
+		if !unregistered(ctx) {
+			notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: st.LastGoodCommit,
+				Summary: strings.Join(texts, "; "), Drifted: unhealed})
+		}
 	}
 
 	var healed []string
@@ -720,8 +724,10 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 	// the heal did not end is not healed again.
 	restore(func(st *BindingStatus) { st.LastError, st.HealPending = "", false })
 	metrics.ran(b.Name, OutcomeApplied, healTook(start))
-	notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Operation: operation,
-		Summary: summary, Drifted: slices.Concat(rollback, reapply)})
+	if !unregistered(ctx) {
+		notifier.Notify(Notification{Event: config.NotifyHealed, Binding: b.Name, Commit: st.LastGoodCommit, Operation: operation,
+			Summary: summary, Drifted: slices.Concat(rollback, reapply)})
+	}
 	return nil
 }
 

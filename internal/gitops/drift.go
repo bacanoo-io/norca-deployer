@@ -236,6 +236,9 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 			st.HealPending = false
 		}
 	})
+	if unregistered(ctx) {
+		return
+	}
 	if err != nil {
 		logEntry("WARN", "The binding status was not written", err)
 	}
@@ -253,6 +256,9 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 	// What the binding's secrets give (its tree applier, its notification
 	// targets) is read now: the reads above are of the cluster.
 	env := r.prepare(ctx, b)
+	if unregistered(ctx) {
+		return
+	}
 	if env.err != nil {
 		logEntry("WARN", "The binding was not prepared", env.err)
 		return

@@ -91,9 +91,15 @@ func (r *Reconciler) prepare(ctx context.Context, b config.GitOpsBinding) *runEn
 // notification, the binding is gone.
 var errUnregistered = errors.New("the binding is unregistered")
 
-// unregistered reports whether ctx was cancelled by UnregisterBinding.
+// errReplaced is the cause of the cancellation of loops that other loops
+// of the same binding replace: they too write and say nothing more.
+var errReplaced = errors.New("the loops of the binding are replaced")
+
+// unregistered reports whether ctx was cancelled by UnregisterBinding, or
+// (for loops) by a registration that replaces them.
 func unregistered(ctx context.Context) bool {
-	return errors.Is(context.Cause(ctx), errUnregistered)
+	cause := context.Cause(ctx)
+	return errors.Is(cause, errUnregistered) || errors.Is(cause, errReplaced)
 }
 
 // loopSet is the poll and drift loops of a binding, with the intervals they
@@ -101,7 +107,9 @@ func unregistered(ctx context.Context) bool {
 type loopSet struct {
 	cancel      context.CancelCauseFunc
 	poll, drift time.Duration
-	wg          sync.WaitGroup
+	// wg counts the loops of this set and of the sets it replaced:
+	// UnregisterBinding waits for all of them.
+	wg *sync.WaitGroup
 }
 
 // startLoops starts the poll and drift loops of a binding after
@@ -116,16 +124,16 @@ func (r *Reconciler) startLoops(name string, b *config.GitOpsBinding) {
 	if had && old.poll == poll && old.drift == drift {
 		return
 	}
+	wg := &sync.WaitGroup{}
 	if had {
-		old.cancel(nil)
-		delete(r.loops, name)
-	}
-	if poll <= 0 && drift <= 0 {
-		return
+		old.cancel(errReplaced)
+		wg = old.wg
 	}
 
+	// The set stays when it has no loop: it keeps the wait of the sets it
+	// replaced.
 	ctx, cancel := context.WithCancelCause(r.ctx)
-	ls := &loopSet{cancel: cancel, poll: poll, drift: drift}
+	ls := &loopSet{cancel: cancel, poll: poll, drift: drift, wg: wg}
 	r.loops[name] = ls
 	if poll > 0 {
 		ls.wg.Add(1)

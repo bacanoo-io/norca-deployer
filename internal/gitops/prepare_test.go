@@ -357,7 +357,7 @@ func TestRegisterBinding_AfterStartPolling(t *testing.T) {
 	}
 }
 
-// waitFor waits until cond holds.
+// eventually waits until cond holds.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -426,6 +426,39 @@ func TestCheckDrift_UsesThePreparer(t *testing.T) {
 		}
 	})
 
+	t.Run("unregistered while the binding is prepared", func(t *testing.T) {
+		rc := &receiver{}
+		srv := httptest.NewServer(rc)
+		t.Cleanup(srv.Close)
+
+		ctx, cancel := context.WithCancelCause(t.Context())
+		entered := make(chan struct{})
+		rec, _ := newFixture(t, func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+			close(entered)
+			<-ctx.Done()
+			return &RunSetup{Binding: b, Tree: treeDecider{}, Notifications: []config.GitOpsNotification{{Name: "run", URL: srv.URL}}}, nil
+		})
+		shared := newNotifier(nil, nil, nil)
+		rec.SetNotifier(shared)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			rec.CheckDrift(ctx, "tree")
+		}()
+		<-entered
+		cancel(errUnregistered)
+		<-done
+		shared.Wait(t.Context())
+
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("notified after the unregistration: %v", got)
+		}
+		if log := logOf(rec); strings.Contains(log, "Drifted") || strings.Contains(log, "Healing") {
+			t.Fatalf("log after the unregistration:\n%s", log)
+		}
+	})
+
 	t.Run("preparer error", func(t *testing.T) {
 		rc := &receiver{}
 		srv := httptest.NewServer(rc)
@@ -488,5 +521,86 @@ func TestCancelOnShutdown_UsesThePreparedClient(t *testing.T) {
 	}
 	if own := rec.apiClient().(*fakeNorca).called(); len(own) != 0 {
 		t.Fatalf("the client of the reconciler was used: %v", own)
+	}
+}
+
+// cancelsOnCall cancels the run of a binding the way UnregisterBinding does
+// at its first request, and goes on without the cancellation.
+type cancelsOnCall struct {
+	APIClient
+	once   sync.Once
+	cancel context.CancelCauseFunc
+}
+
+func (c *cancelsOnCall) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	c.once.Do(func() { c.cancel(errUnregistered) })
+	return c.APIClient.API(context.WithoutCancel(ctx), method, path, body)
+}
+
+// A run that ends well after its binding was unregistered says nothing: no
+// applied event.
+func TestReconcileBinding_UnregisteredRunDoesNotNotify(t *testing.T) {
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	rec, repo, _, branch := signedFixture(t, time.Hour)
+	shared := newNotifier([]config.GitOpsNotification{{Name: "all", URL: srv.URL}}, nil, nil)
+	rec.SetNotifier(shared)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	rec.SetClient(&cancelsOnCall{APIClient: &fakeNorca{}, cancel: cancel})
+
+	err := rec.ReconcileBinding(ctx, "b", TriggerManual, &WebhookEvent{Branch: branch, CommitSHA: repo.signed})
+	shared.Wait(t.Context())
+
+	var log []string
+	for _, e := range rec.logger.Tail(100, "b") {
+		log = append(log, e.Phase+" "+e.Details+" "+e.Error)
+	}
+	if err != nil || !strings.Contains(strings.Join(log, "\n"), "SUCCESS") {
+		t.Fatalf("the run did not end well: %v\n%s", err, strings.Join(log, "\n"))
+	}
+	if got := rc.received(); len(got) != 0 {
+		t.Fatalf("notified: %v", got)
+	}
+}
+
+// Loops replaced by another interval are waited for by UnregisterBinding,
+// and they write no status when they are cancelled.
+func TestRegisterBinding_ReplacedLoopsAreWaitedFor(t *testing.T) {
+	rec, _, b, _ := signedFixture(t, time.Hour)
+	<-rec.UnregisterBinding("b")
+	store := &countingStore{StatusStore: &MemoryStore{}}
+	rec.SetStore(store)
+	var entered, left atomic.Int32
+	rec.SetPreparer(func(ctx context.Context, _ config.GitOpsBinding) (*RunSetup, error) {
+		entered.Add(1)
+		<-ctx.Done()
+		// A poll that is slow to wind down.
+		time.Sleep(100 * time.Millisecond)
+		left.Add(1)
+		return nil, ctx.Err()
+	})
+	rec.StartPolling()
+
+	late := b
+	late.Name = "late"
+	late.Policy = &config.GitOpsPolicy{PollInterval: "20ms", DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(late)
+	eventually(t, "the first poll", func() bool { return entered.Load() >= 1 })
+
+	late.Policy = &config.GitOpsPolicy{PollInterval: "30ms", DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(late)
+	select {
+	case <-rec.UnregisterBinding("late"):
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not end")
+	}
+
+	if e, l := entered.Load(), left.Load(); e != l {
+		t.Fatalf("the wait ended with %d of %d polls still running", e-l, e)
+	}
+	if n := store.saves.Load(); n != 0 {
+		t.Fatalf("the cancelled loops wrote %d statuses", n)
 	}
 }
