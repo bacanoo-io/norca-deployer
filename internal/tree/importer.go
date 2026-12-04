@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
@@ -261,7 +262,16 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 		// RulesJSON is made from Rules when a policy is read.
 		delete(p, "RulesJSON")
 
-		data, err := renderObject("policy", stub.Name, p)
+		// The rules as a heredoc, which a review reads line by line,
+		// when one keeps them byte for byte.
+		var raw map[string]hclwrite.Tokens
+		if rules, _ := p["Rules"].(string); rules != "" {
+			if toks, ok := heredocTokens(rules); ok {
+				raw = map[string]hclwrite.Tokens{"Rules": toks}
+			}
+		}
+
+		data, err := renderObjectWith("policy", stub.Name, p, raw)
 		if err != nil {
 			return err
 		}
@@ -365,15 +375,63 @@ var leftOut = map[string]bool{
 	"CreateTime": true, "ModifyTime": true, "JobModifyIndex": true,
 }
 
+// heredocTokens are text as an indented heredoc (<<-EOT) of an attribute
+// of a top-level block: every line indented by four spaces, which the
+// heredoc strips again; a blank line stays empty, since HCL keeps the
+// spaces of a line that has nothing else. ok is false for a text a heredoc
+// would not give back byte for byte: one without a final newline, with a
+// carriage return or a template sequence, or with a line that ends it.
+func heredocTokens(text string) (hclwrite.Tokens, bool) {
+	if !strings.HasSuffix(text, "\n") || strings.Contains(text, "\r") || strings.Contains(text, "${") || strings.Contains(text, "%{") {
+		return nil, false
+	}
+
+	var b strings.Builder
+
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		if line == "" {
+			continue
+		}
+
+		if strings.TrimSpace(line) == "EOT" {
+			return nil, false
+		}
+
+		if line != "\n" {
+			b.WriteString("    ")
+		}
+
+		b.WriteString(line)
+	}
+
+	return hclwrite.Tokens{
+		{Type: hclsyntax.TokenOHeredoc, Bytes: []byte("<<-EOT\n")},
+		{Type: hclsyntax.TokenStringLit, Bytes: []byte(b.String())},
+		{Type: hclsyntax.TokenCHeredoc, Bytes: []byte("  EOT")},
+	}, true
+}
+
 // renderObject writes an API object as a block of the tree: its non-empty
 // fields as attributes, named in snake_case as Rigger maps them onto the
 // fields of the API types.
 func renderObject(block, name string, obj map[string]any) ([]byte, error) {
+	return renderObjectWith(block, name, obj, nil)
+}
+
+// renderObjectWith is renderObject with the fields of raw written as
+// those tokens, in their place among the others.
+func renderObjectWith(block, name string, obj map[string]any, raw map[string]hclwrite.Tokens) ([]byte, error) {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body().AppendNewBlock(block, []string{name}).Body()
 
 	for _, k := range slices.Sorted(maps.Keys(obj)) {
 		if leftOut[k] || empty(obj[k]) {
+			continue
+		}
+
+		if toks, ok := raw[k]; ok {
+			body.SetAttributeRaw(snakeCase(k), toks)
+
 			continue
 		}
 

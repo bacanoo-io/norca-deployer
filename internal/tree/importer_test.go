@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclwrite"
 )
 
 func TestImporter(t *testing.T) {
@@ -37,7 +41,7 @@ func TestImporter(t *testing.T) {
 
 	want := map[string]string{
 		"global/namespaces/shop.namespace.hcl": "namespace \"shop\" {\n  description = \"the shop\"\n  meta = {\n    team = \"web\"\n  }\n}\n",
-		"global/acl/policies/ops.acl.hcl":      "policy \"ops\" {\n  description = \"Operators\"\n  rules       = \"namespace \\\"*\\\" {\\n  policy = \\\"write\\\"\\n}\\n\"\n}\n",
+		"global/acl/policies/ops.acl.hcl":      "policy \"ops\" {\n  description = \"Operators\"\n  rules       = <<-EOT\n    namespace \"*\" {\n      policy = \"write\"\n    }\n  EOT\n}\n",
 		"namespaces/shop/jobs/web.norca.hcl":   "job \"web\" {}\n",
 	}
 
@@ -113,4 +117,46 @@ func TestSnakeCase(t *testing.T) {
 			t.Errorf("snakeCase(%s) = %s, want %s", in, got, want)
 		}
 	}
+}
+
+// The rules of an ACL policy are written as a heredoc that gives them back
+// byte for byte, blank and indented lines included; rules a heredoc would
+// change stay a quoted string.
+func TestHeredocTokens(t *testing.T) {
+	t.Parallel()
+
+	rules := "namespace \"shop\" {\n  policy = \"write\"\n\n  variables {\n    path \"*\" {\n      capabilities = [\"read\"]\n    }\n  }\n}\n\nagent {\n  policy = \"read\"\n}\n"
+
+	data, err := renderObjectWith("policy", "p", map[string]any{"Name": "p", "Rules": rules}, map[string]hclwrite.Tokens{"Rules": mustHeredoc(t, rules)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file, diags := hclsyntax.ParseConfig(data, "p.acl.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatalf("%v\n%s", diags, data)
+	}
+
+	attr := file.Body.(*hclsyntax.Body).Blocks[0].Body.Attributes["rules"]
+	v, diags := attr.Expr.Value(nil)
+	if diags.HasErrors() || v.AsString() != rules {
+		t.Fatalf("the heredoc gives back %q, want %q\n%s", v.AsString(), rules, data)
+	}
+
+	for _, text := range []string{"no final newline", "a ${template}\n", "a %{ if }\n", "crlf\r\n", "x\nEOT\n"} {
+		if _, ok := heredocTokens(text); ok {
+			t.Errorf("heredocTokens(%q) is a heredoc", text)
+		}
+	}
+}
+
+func mustHeredoc(t *testing.T, text string) hclwrite.Tokens {
+	t.Helper()
+
+	toks, ok := heredocTokens(text)
+	if !ok {
+		t.Fatalf("heredocTokens(%q) is no heredoc", text)
+	}
+
+	return toks
 }
