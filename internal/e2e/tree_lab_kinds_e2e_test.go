@@ -81,11 +81,11 @@ const (
 
 // kindsJob is the job of the example on raw_exec: the lab has no registry
 // of the example's image. Its meta is the selector of the network policy.
-// The network policies of the example are required (their default), and a
+// The network policies of apps are required (their default), and a
 // required policy can't be enforced in the network mode host, the default
-// of a group: the scheduler leaves no node for it. The admin policy
-// no-metadata selects every namespace, so the job runs in the mode none (a
-// network namespace with loopback only, which needs no CNI plugin).
+// of a group: the scheduler leaves no node for it. The example runs its job
+// in bridge mode; this one runs in the mode none (a network namespace with
+// loopback only), which needs no port and no CNI plugin.
 const kindsJob = `# The job of the example on raw_exec (TestLabKinds).
 job "api" {
   type        = "service"
@@ -983,11 +983,17 @@ limits {
 		if !strings.Contains(log.String(), "NORCA_AUTH_SSO_CLIENT_SECRET") {
 			t.Error("finding: the import does not name the variable NORCA_AUTH_SSO_CLIENT_SECRET of the client secret of sso")
 		}
-		// doc/workbook.md: each key of the secrets of a volume reads
-		// !env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>, with a warning.
-		if volume && !strings.Contains(log.String(), "NORCA_VOLUME_APPS_KINDS_DATA_TOKEN") {
-			t.Error("finding: the import does not name the variable NORCA_VOLUME_APPS_KINDS_DATA_TOKEN of the secret token " +
-				"of the volume (GET /v1/volume/csi/:id answers Secrets null)")
+		// doc/workbook.md: the servers never return the secrets of a
+		// volume; it is written without them, with a warning that names
+		// the variables a secrets block would read.
+		if volume && !strings.Contains(log.String(), "NORCA_VOLUME_APPS_KINDS_DATA_<KEY>") {
+			t.Error("finding: the import does not warn that the volume is written without its secrets " +
+				"(no NORCA_VOLUME_APPS_KINDS_DATA_<KEY> in its output)")
+		}
+		// doc/workbook.md: a job a release of Rigger installed has no HCL
+		// source on the servers; the import lists it and leaves it.
+		if !strings.Contains(log.String(), "job apps/api: the servers keep no HCL source of it") {
+			t.Error("finding: the import does not list the job apps/api, which a Rigger release installed, as left without source")
 		}
 
 		patterns := []string{
@@ -998,7 +1004,7 @@ limits {
 			"global/network-policies/no-metadata.admin-network.hcl", "global/admission-policies/apps-baseline.admission.hcl",
 			"global/object-kinds/database-example-com.kind.hcl",
 			"global/operator/default.scheduler.hcl", "global/operator/default.autopilot.hcl",
-			"namespaces/apps/jobs/api.norca.hcl", "namespaces/apps/variables/*.var.hcl",
+			"namespaces/apps/variables/*.var.hcl",
 			"namespaces/apps/objects/orders-db.object.hcl", "namespaces/apps/services/billing.external.hcl",
 			"namespaces/apps/network-policies/api-ingress.network.hcl", "namespaces/apps/intentions/*.intention.hcl",
 			"namespaces/web/variables/*.var.hcl",
