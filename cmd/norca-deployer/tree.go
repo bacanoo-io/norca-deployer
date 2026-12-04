@@ -97,12 +97,7 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 		return
 	}
 
-	fl.StringVar(&f.server, "server", "", "Norca HTTP API URL (default: the region's address, NORCA_ADDR, then http://127.0.0.1:4646)")
-	fl.StringVar(&f.tokenEnv, "norca-token-env", "", "Environment variable with the Norca ACL token (default: the region's token, then NORCA_TOKEN)")
-	fl.StringVar(&f.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: the region's, then NORCA_CACERT)")
-	fl.BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
-	fl.StringVar(&f.placement, "placement", "", "Where this process runs: auto, local, proxy or node (default: the placement of the startup configuration)")
-	fl.StringVar(&f.proxy, "proxy", "", "A proxy block of the startup configuration the API is reached through, or none (default: the placement's)")
+	f.registerEndpoint(cmd)
 	fl.StringSliceVar(&f.kinds, "kind", nil, "Only stacks whose plans change these kinds (kind identifiers and groups); others are blocked")
 	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
 	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
@@ -112,6 +107,50 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.StringVar(&f.format, "format", "text", "The output: text or json")
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
 	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// registerEndpoint registers the flags of how the API of the region is
+// reached; they win over the region block of the startup configuration.
+func (f *treeFlags) registerEndpoint(cmd *cobra.Command) {
+	fl := cmd.Flags()
+	fl.StringVar(&f.server, "server", "", "Norca HTTP API URL (default: the region's address, NORCA_ADDR, then http://127.0.0.1:4646)")
+	fl.StringVar(&f.tokenEnv, "norca-token-env", "", "Environment variable with the Norca ACL token (default: the region's token, then NORCA_TOKEN)")
+	fl.StringVar(&f.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: the region's, then NORCA_CACERT)")
+	fl.BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
+	fl.StringVar(&f.placement, "placement", "", "Where this process runs: auto, local, proxy or node (default: the placement of the startup configuration)")
+	fl.StringVar(&f.proxy, "proxy", "", "A proxy block of the startup configuration the API is reached through, or none (default: the placement's)")
+}
+
+// registerObject registers the flags of a workbook command that reaches a
+// Binding object only (workbook sync, pause and resume): the startup
+// configuration, its region and the endpoint flags. config is the --config
+// of the command.
+func (f *treeFlags) registerObject(cmd *cobra.Command, configUsage string) {
+	fl := cmd.Flags()
+	fl.StringVar(&f.config, "config", "", configUsage)
+	fl.StringVar(&f.region, "region", "", "The region whose block of the startup configuration reaches the API, with --object (default: its only region)")
+	f.registerEndpoint(cmd)
+}
+
+// objectClient is the client of the cluster for --object: the region block
+// of the startup configuration as the other workbook commands reach it (its
+// address, token and CA, its placement and proxy, a bastion too), the flags
+// winning; without a region block, the flags and NORCA_ADDR, NORCA_TOKEN and
+// NORCA_CACERT.
+func (f *treeFlags) objectClient() (*gitops.HTTPClient, error) {
+	cfg, _, err := tree.LoadConfig(f.config, "")
+	if err != nil {
+		return nil, err
+	}
+
+	region := &tree.RegionConfig{Name: f.region}
+	if len(cfg.Regions) > 0 {
+		if region, err = cfg.Region(f.region); err != nil {
+			return nil, err
+		}
+	}
+
+	return f.client(&treeSetup{cfg: cfg, region: region}, region.TokenSource())
 }
 
 // policy is the failure policy of the run: the flags, else the limits.
@@ -646,8 +685,7 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
 			}
 			if object.set() {
-				cluster := clusterFlags{server: f.server, tokenEnv: firstOf(f.tokenEnv, "NORCA_TOKEN"), caCert: f.caCert, insecure: f.insecure}
-				return object.status(cmd, &cluster)
+				return object.status(cmd, f.objectClient)
 			}
 			if watch.addr != "" {
 				return watchStatus(cmd, &watch, f.format)

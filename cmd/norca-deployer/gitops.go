@@ -773,7 +773,7 @@ func newGitOpsCmd() *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if statusObject.set() {
-				return statusObject.status(cmd, &statusCluster)
+				return statusObject.status(cmd, statusCluster.client)
 			}
 			out := cmd.OutOrStdout()
 			plan, err := config.LoadFromFile(configFile)
@@ -921,7 +921,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 		Args:  argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if object.set() {
-				return object.pause(cmd, &cluster, pause, why)
+				return object.pause(cmd, cluster.client, pause, why)
 			}
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {
@@ -988,7 +988,7 @@ sync_request, which the operator norca-gitops serves.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if object.set() {
-				return object.sync(cmd, &cluster)
+				return object.sync(cmd, cluster.client)
 			}
 			base := addr
 			if strings.HasPrefix(base, ":") {

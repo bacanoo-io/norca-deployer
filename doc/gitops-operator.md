@@ -296,16 +296,27 @@ Binding, one without a webhook and a wrong signature are all answered with the s
 
 ## The CLI
 
-The commands of `gitops` that take a binding name take **`--object <namespace>/<name>`** for a Binding object
-instead, over the HTTP API of the cluster (the cluster flags apply); the token of the CLI needs `write` on the
-object. `--object` connects to the API directly, **never through a bastion or a proxy** of the configuration: run
-it where the API is reachable.
+The commands of `gitops` that take a binding name, and `workbook status`, `pause`, `resume` and `sync`, take
+**`--object <namespace>/<name>`** for a Binding object instead, over the HTTP API of the cluster; the token of the
+CLI needs `write` on the object.
+
+- **`gitops ... --object`** reaches the API with the cluster flags (`--server`, `--norca-token-env`, the CA and the
+  client certificate, or `NORCA_ADDR`, `NORCA_TOKEN`, ...), directly: run it where the API is reachable.
+- **`workbook ... --object`** reaches the API as the other workbook commands do: through the region block of the
+  [startup configuration](workbook.md#the-startup-configuration) (`--config`, `--region`), with its address, token
+  and CA, and its **placement and proxy**, so it works from a laptop through the bastion of the configuration. The
+  flags `--server`, `--norca-token-env`, `--norca-ca-cert`, `--placement` and `--proxy` win over the region block;
+  without one, the flags and `NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_CACERT` are used.
 
 ```shell
 norca-deployer gitops status --object apps/shop
 norca-deployer gitops pause  --object apps/shop --reason "release freeze"
 norca-deployer gitops resume --object apps/shop
 norca-deployer gitops sync   --object apps/shop
+
+# a workbook Binding, from a laptop through the bastion of the startup configuration
+norca-deployer workbook pause  --object norca-system/platform --config norca-workbook.hcl --reason "release freeze"
+norca-deployer workbook resume --object norca-system/platform --config norca-workbook.hcl
 ```
 
 - `status` prints the status of the object as `gitops status` prints that of a binding.

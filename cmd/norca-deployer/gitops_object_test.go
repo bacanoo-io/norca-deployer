@@ -4,12 +4,18 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,6 +30,7 @@ type objectCluster struct {
 	conflicts int // writes to refuse with 409 regardless of the cas
 	puts      []map[string]any
 	queries   []string
+	tokens    []string // the X-Nomad-Token of each request
 	missing   bool
 }
 
@@ -46,6 +53,7 @@ func (c *objectCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.queries = append(c.queries, r.Method+" "+r.URL.RequestURI())
+	c.tokens = append(c.tokens, r.Header.Get("X-Nomad-Token"))
 	switch r.Method {
 	case http.MethodGet:
 		if c.missing {
@@ -272,4 +280,136 @@ func TestWorkbookCommands_ObjectReachTheBindingObject(t *testing.T) {
 		t.Fatalf("sync: code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 	requireRFC3339(t, c.lastSpec(t)["sync_request"])
+}
+
+// connectProxy is an HTTP proxy that tunnels CONNECT requests, as a corporate
+// proxy does; it counts its tunnels.
+type connectProxy struct {
+	tunnels atomic.Int32
+}
+
+func startConnectProxy(t *testing.T) (*connectProxy, string) {
+	t.Helper()
+
+	p := &connectProxy{}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.serve(conn)
+		}
+	}()
+
+	return p, "http://" + ln.Addr().String()
+}
+
+func (p *connectProxy) serve(conn net.Conn) {
+	defer conn.Close()
+
+	br := bufio.NewReader(conn)
+	req, err := http.ReadRequest(br)
+	if err != nil || req.Method != http.MethodConnect {
+		_, _ = io.WriteString(conn, "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+		return
+	}
+
+	upstream, err := net.Dial("tcp", req.Host)
+	if err != nil {
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		return
+	}
+	defer upstream.Close()
+
+	p.tunnels.Add(1)
+	_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(upstream, br)
+		close(done)
+	}()
+	_, _ = io.Copy(conn, upstream)
+	_ = conn.Close()
+	<-done
+}
+
+// The workbook commands with --object reach the cluster as the other
+// workbook commands do: the region block of the startup configuration (its
+// address, its token, its placement through a proxy), not the cluster flags
+// of the gitops commands. A laptop reaches the API through the bastion so.
+func TestWorkbookCommands_ObjectThroughTheRegionsPlacement(t *testing.T) {
+	c, server := newObjectCluster(t, map[string]any{"workbook": map[string]any{}},
+		map[string]any{"binding": "norca-system.wb", "phase": "InSync", "lastAppliedCommit": "abcdef0123456789"})
+	c.obj["Namespace"], c.obj["Name"] = "norca-system", "wb"
+	proxy, proxyURL := startConnectProxy(t)
+
+	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
+	t.Setenv("NORCA_TOKEN", "wrong-token")
+	t.Setenv("WB_OBJECT_TOKEN", "region-token")
+
+	cfg := filepath.Join(t.TempDir(), "region.hcl")
+	body := `proxy "corp" {
+  type = "http"
+  url  = "` + proxyURL + `"
+}
+
+region "eu-1" {
+  address   = "` + server + `"
+  token_env = "WB_OBJECT_TOKEN"
+
+  # The fake API listens on 127.0.0.1, which auto would take for the agent
+  # of this machine: the proxy is named.
+  placement {
+    type  = "proxy"
+    proxy = "corp"
+  }
+}
+`
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"workbook", "status", "--object", "norca-system/wb", "--config", cfg},
+		{"workbook", "pause", "--object", "norca-system/wb", "--config", cfg, "--reason", "freeze"},
+		{"workbook", "resume", "--object", "norca-system/wb", "--config", cfg},
+		{"workbook", "sync", "--object", "norca-system/wb", "--config", cfg},
+	} {
+		before := proxy.tunnels.Load()
+
+		code, stdout, stderr := execute(t, args...)
+		if code != exitOK {
+			t.Fatalf("%v: code %d stdout %s stderr %s", args[1], code, stdout, stderr)
+		}
+
+		if proxy.tunnels.Load() == before {
+			t.Errorf("%v did not go through the proxy of the region's placement", args[1])
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if len(c.tokens) == 0 {
+		t.Fatal("the object API got no request")
+	}
+
+	for i, token := range c.tokens {
+		if token != "region-token" {
+			t.Errorf("%s went with the token %q, want the region's", c.queries[i], token)
+		}
+	}
+
+	if spec, _ := c.obj["Spec"].(map[string]any); spec["sync_request"] == nil {
+		t.Errorf("the spec after the commands: %v", spec)
+	}
 }

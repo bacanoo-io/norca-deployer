@@ -22,7 +22,10 @@ import (
 // The commands of the GitOps controller reach a Binding object of the
 // operator norca-gitops (gitops.norca.io/Binding) with --object
 // <namespace>/<name>: over the HTTP API of the cluster, as the CLI does for
-// everything else; it does not carry the operator.
+// everything else; it does not carry the operator. The gitops commands reach
+// the cluster with their cluster flags, the workbook commands as the other
+// workbook commands do (the region block of the startup configuration, its
+// placement and proxy included).
 const (
 	bindingGroup = "gitops.norca.io"
 	bindingKind  = "Binding"
@@ -141,18 +144,22 @@ type objectFlag struct {
 }
 
 func (f *objectFlag) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.value, "object", "", "A Binding object of the operator norca-gitops as <namespace>/<name>, instead of a binding of the plan or a watcher (cluster flags apply)")
+	cmd.Flags().StringVar(&f.value, "object", "", "A Binding object of the operator norca-gitops as <namespace>/<name>, instead of a binding of the plan or a watcher")
 }
+
+// clusterClient makes the client of the cluster a command reaches the
+// Binding objects with.
+type clusterClient func() (*gitops.HTTPClient, error)
 
 func (f *objectFlag) set() bool { return f.value != "" }
 
-// api is the object API over the cluster flags.
-func (f *objectFlag) api(cluster *clusterFlags) (objectRef, objectAPI, error) {
+// api is the object API over the client of the command.
+func (f *objectFlag) api(newClient clusterClient) (objectRef, objectAPI, error) {
 	ref, err := parseObjectRef(f.value)
 	if err != nil {
 		return ref, objectAPI{}, err
 	}
-	client, err := cluster.client()
+	client, err := newClient()
 	if err != nil {
 		return ref, objectAPI{}, err
 	}
@@ -165,8 +172,8 @@ func requestTime() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // status prints the status of a Binding object as gitops status
 // prints that of a binding.
-func (f *objectFlag) status(cmd *cobra.Command, cluster *clusterFlags) error {
-	ref, api, err := f.api(cluster)
+func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient) error {
+	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
 	}
@@ -196,8 +203,8 @@ func (f *objectFlag) status(cmd *cobra.Command, cluster *clusterFlags) error {
 }
 
 // pause sets spec.paused and spec.pause_reason, or ends the pause.
-func (f *objectFlag) pause(cmd *cobra.Command, cluster *clusterFlags, pause bool, why string) error {
-	ref, api, err := f.api(cluster)
+func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bool, why string) error {
+	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
 	}
@@ -228,8 +235,8 @@ func (f *objectFlag) pause(cmd *cobra.Command, cluster *clusterFlags, pause bool
 }
 
 // sync sets a new spec.sync_request, which has the operator run the binding.
-func (f *objectFlag) sync(cmd *cobra.Command, cluster *clusterFlags) error {
-	ref, api, err := f.api(cluster)
+func (f *objectFlag) sync(cmd *cobra.Command, newClient clusterClient) error {
+	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
 	}

@@ -316,9 +316,9 @@ func (f *watchClientFlags) call(cmd *cobra.Command, method, path string, want in
 // newTreeSyncCmd is tree sync: a run of the watcher now.
 func newTreeSyncCmd() *cobra.Command {
 	var (
-		f       watchClientFlags
-		cluster clusterFlags
-		object  objectFlag
+		f      watchClientFlags
+		conn   treeFlags
+		object objectFlag
 	)
 	cmd := &cobra.Command{
 		Use:   "sync",
@@ -326,11 +326,13 @@ func newTreeSyncCmd() *cobra.Command {
 		Long: `Have the running workbook watch run now, as a push would. It runs a Degraded
 binding and a failed commit before its retry; a paused watcher does not run
 (workbook resume first). With --object the Binding object of a workbook (in
-norca-system) gets a new sync_request, which the operator norca-gitops serves.`,
+norca-system) gets a new sync_request, which the operator norca-gitops serves;
+the API is reached as the other workbook commands reach it, through the region
+block of the startup configuration (--config, --region) and its placement.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
-				return object.sync(cmd, &cluster)
+				return object.sync(cmd, conn.objectClient)
 			}
 			if _, err := f.call(cmd, http.MethodPost, "/v1/workbook/sync", http.StatusAccepted); err != nil {
 				return err
@@ -340,7 +342,7 @@ norca-system) gets a new sync_request, which the operator norca-gitops serves.`,
 		},
 	}
 	f.register(cmd, true)
-	cluster.register(cmd)
+	conn.registerObject(cmd, "The startup configuration whose region block reaches the API, with --object (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
 	object.register(cmd)
 	return cmd
 }
@@ -351,12 +353,11 @@ norca-system) gets a new sync_request, which the operator norca-gitops serves.`,
 // the cluster is changed directly, for a watcher that is down.
 func newTreePauseCmd(pause bool) *cobra.Command {
 	var (
-		f      watchClientFlags
-		config string
-		why    string
+		f   watchClientFlags
+		why string
 
-		cluster clusterFlags
-		object  objectFlag
+		conn   treeFlags
+		object objectFlag
 	)
 	use, short := "resume", "Let a paused or Degraded workbook watch apply again"
 	if pause {
@@ -368,7 +369,7 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
-				return object.pause(cmd, &cluster, pause, why)
+				return object.pause(cmd, conn.objectClient, pause, why)
 			}
 			path := "/v1/workbook/resume"
 			if pause {
@@ -383,7 +384,7 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				if err := json.Unmarshal(body, &st); err != nil {
 					return fmt.Errorf("the answer of the watcher: %w", err)
 				}
-			} else if err := pauseInCluster(cmd, config, pause, why, &st); err != nil {
+			} else if err := pauseInCluster(cmd, &conn, pause, why, &st); err != nil {
 				return err
 			}
 			if pause {
@@ -395,9 +396,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		},
 	}
 	f.register(cmd, false)
-	cluster.register(cmd)
+	conn.registerObject(cmd, "The startup configuration: its watch block names the binding whose status in the cluster is changed; "+
+		"its region block reaches the API (with --object too)")
 	object.register(cmd)
-	cmd.Flags().StringVar(&config, "config", "", "The startup configuration with the watch block, for the status in the cluster")
 	if pause {
 		cmd.Flags().StringVar(&why, "reason", "", "Why the watcher is paused, for the status")
 	}
@@ -405,9 +406,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 }
 
 // pauseInCluster pauses or resumes the binding of the watch block in its
-// status in the cluster.
-func pauseInCluster(cmd *cobra.Command, configPath string, pause bool, why string, st *gitops.BindingStatus) error {
-	tf := treeFlags{config: configPath}
+// status in the cluster, reached through the region of the binding (the
+// endpoint flags of tf winning).
+func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, st *gitops.BindingStatus) error {
 	cfg, _, err := tree.LoadConfig(tf.config, "")
 	if err != nil {
 		return err
