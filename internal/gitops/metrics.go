@@ -90,9 +90,9 @@ func (m *Metrics) polled(binding, result string) {
 	m.count(func() map[labels]float64 { return m.polls }, binding, result)
 }
 
-// webhook records a webhook delivery: accepted, ignored (no binding wants
+// Webhook records a webhook delivery: accepted, ignored (no binding wants
 // the event), unauthorized or invalid.
-func (m *Metrics) webhook(provider, result string) {
+func (m *Metrics) Webhook(provider, result string) {
 	if provider == "" {
 		provider = "unknown"
 	}

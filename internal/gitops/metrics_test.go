@@ -19,7 +19,7 @@ func TestMetrics_Write(t *testing.T) {
 	m.ran("shop", OutcomeApplied, 40*time.Second)
 	m.ran("shop", "skipped", 0)
 	m.polled("shop", "ok")
-	m.webhook("", "unauthorized")
+	m.Webhook("", "unauthorized")
 	m.observe(`we"ird`, &BindingStatus{Phase: PhaseDegraded, ConsecutiveFailures: 3, Paused: true,
 		LastApplied: time.Unix(1764331200, 0), Drifted: []DriftedRelease{{}, {}}})
 

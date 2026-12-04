@@ -157,7 +157,8 @@ type VerifySpec struct {
 
 // WebhookSpec is the webhook of the forge that runs the binding.
 type WebhookSpec struct {
-	// Secret names the secret with the key of the signatures.
+	// Secret names the secret whose item KeyItem ("key") is the key of the
+	// signatures; the webhook handler reads it per request.
 	Secret         string   `json:"secret"`
 	Events         []string `json:"events,omitempty"`
 	FilterBranches []string `json:"filter_branches,omitempty"`

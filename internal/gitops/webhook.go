@@ -268,6 +268,18 @@ func bindingMatches(event *WebhookEvent, b *config.GitOpsBinding) bool {
 	return MatchEvent(event, w.Events, nil, nil, event.Branch)
 }
 
+// WebhookRunsBinding tells whether an event runs a binding: it names the
+// binding's repository (an event that names none runs nothing: one secret
+// may sign the events of several repositories, a group webhook) and passes
+// the binding's filters (bindingMatches).
+func WebhookRunsBinding(event *WebhookEvent, b *config.GitOpsBinding) bool {
+	if event.RepoURL == "" || repoPath(event.RepoURL) != repoPath(b.EffectiveRepo().URL) {
+		return false
+	}
+
+	return bindingMatches(event, b)
+}
+
 // matchAny matches with path patterns: * stops at a /, on every platform.
 func matchAny(patterns []string, name string) bool {
 	for _, pattern := range patterns {
@@ -278,9 +290,9 @@ func matchAny(patterns []string, name string) bool {
 	return false
 }
 
-// claimedProvider is the provider whose signature header a request has,
+// ClaimedProvider is the provider whose signature header a request has,
 // before it is verified: only for counting deliveries.
-func claimedProvider(r *http.Request) string {
+func ClaimedProvider(r *http.Request) string {
 	for _, h := range []struct{ header, provider string }{
 		{"X-Forgejo-Signature", "forgejo"}, {"X-Gitea-Signature", "gitea"},
 		{"X-Hub-Signature-256", "github"}, {"X-Gitlab-Token", "gitlab"},

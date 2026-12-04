@@ -48,8 +48,8 @@ func (s *Settings) register(fs *flag.FlagSet) {
 	fs.DurationVar(&s.Resync, "resync", 10*time.Minute, "time between two full looks at every Binding")
 	fs.BoolVar(&s.LeaderElection, "leader-election", false, "run several instances, one of them active")
 	fs.StringVar(&s.LeaseNamespace, "lease-namespace", systemNamespace, "namespace of the leader election lease")
-	fs.StringVar(&s.Listen, "listen", "", "address of the webhook and health endpoints (empty: off)")
-	fs.StringVar(&s.MetricsAddr, "metrics-addr", "", "address of the Prometheus metrics endpoint (empty: off)")
+	fs.StringVar(&s.Listen, "listen", "", "address of the endpoints /webhook, /healthz, /healthz/leader and /metrics (empty: off)")
+	fs.StringVar(&s.MetricsAddr, "metrics-addr", "", "address of an endpoint with /metrics only, the series /metrics of -listen has (empty: off)")
 	fs.StringVar(&s.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
 }
 
@@ -121,9 +121,6 @@ func Run(ctx context.Context, args []string, version string) error {
 	}
 
 	metrics := controller.NewTextMetrics()
-	if s.MetricsAddr != "" {
-		serveMetrics(ctx, s.MetricsAddr, metrics, logger)
-	}
 
 	var election *controller.LeaderElectionConfig
 	if s.LeaderElection {
@@ -157,10 +154,35 @@ func Run(ctx context.Context, args []string, version string) error {
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	var wg sync.WaitGroup
-	defer wg.Wait()
+
+	// The servers and the log forwarder end with ctx; cancel first, so they
+	// end when the controller fails too.
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	if s.Listen != "" {
+		ln, err := listen(ctx, s.Listen, "webhook and health")
+		if err != nil {
+			return err
+		}
+
+		serve(ctx, &wg, ln, newMux(c), logger, "webhook and health")
+	}
+
+	if s.MetricsAddr != "" {
+		ln, err := listen(ctx, s.MetricsAddr, "metrics")
+		if err != nil {
+			return err
+		}
+
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", c.metricsHandler())
+		serve(ctx, &wg, ln, mux, logger, "metrics")
+	}
 
 	wg.Go(func() { forwardLog(ctx, c.ring, logger, logEvery) })
 
@@ -168,24 +190,6 @@ func Run(ctx context.Context, args []string, version string) error {
 		"workbook_namespace", s.WorkbookNamespace, "job", cfg.Self.Job)
 
 	return c.ctrl.Run(ctx)
-}
-
-// serveMetrics serves the metrics of the controller at addr until ctx ends.
-func serveMetrics(ctx context.Context, addr string, metrics http.Handler, logger *slog.Logger) {
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", metrics)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("the metrics endpoint failed", "error", err)
-		}
-	}()
-
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-	}()
 }
 
 // forwardLog writes the entries of the log of the runs to the log of the

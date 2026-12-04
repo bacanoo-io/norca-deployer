@@ -892,7 +892,7 @@ func TestDaemon_NoTokenRefusesWebPages(t *testing.T) {
 func TestDaemon_WebhookReadersAreBounded(t *testing.T) {
 	d := NewDaemon(DaemonConfig{Client: &fakeNorca{}, Bindings: []config.GitOpsBinding{{Name: "b"}}})
 	defer d.reconciler.Close()
-	for range webhookReaders {
+	for range WebhookReaders {
 		d.readers <- struct{}{}
 	}
 	rec := httptest.NewRecorder()

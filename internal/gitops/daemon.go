@@ -21,17 +21,17 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// maxWebhookBytes is the largest payload of the providers.
-const maxWebhookBytes = 25 << 20
+// MaxWebhookBytes is the largest payload of the providers.
+const MaxWebhookBytes = 25 << 20
 
 // refusedLogEvery is how often a refused webhook request is logged at
 // most: anyone can send them, and the log is shared with the runs.
 const refusedLogEvery = time.Minute
 
-// webhookReaders bounds the webhook bodies read at once: a body is read
+// WebhookReaders bounds the webhook bodies read at once: a body is read
 // before its signature can be checked, so the requests of a stranger must
 // not hold the memory of many of them.
-const webhookReaders = 8
+const WebhookReaders = 8
 
 // DaemonConfig holds parameters for running the GitOps background daemon.
 type DaemonConfig struct {
@@ -124,7 +124,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		apiToken:    cfg.APIToken,
 		tlsCertFile: cfg.TLSCertFile,
 		tlsKeyFile:  cfg.TLSKeyFile,
-		readers:     make(chan struct{}, webhookReaders),
+		readers:     make(chan struct{}, WebhookReaders),
 	}
 
 	mux := http.NewServeMux()
@@ -218,12 +218,12 @@ func notLocal(r *http.Request) string {
 	return ""
 }
 
-// providerMatches tells whether a signature fits the provider of a binding.
+// ProviderMatches tells whether a signature fits the provider of a binding.
 // Forgejo and Gitea share their API and payloads, and Forgejo sends the
 // Gitea headers next to its own: a request with both is classed forgejo.
 // So either signature fits a binding of either; GitHub and GitLab only
 // their own.
-func providerMatches(binding, signature string) bool {
+func ProviderMatches(binding, signature string) bool {
 	giteaLike := func(p string) bool { return p == "forgejo" || p == "gitea" }
 	return binding == signature || (giteaLike(binding) && giteaLike(signature))
 }
@@ -240,7 +240,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Busy: too many webhook requests at once", http.StatusServiceUnavailable)
 		return
 	}
-	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBytes))
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxWebhookBytes))
 	<-d.readers
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -271,7 +271,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			lastErr = err
 			continue
 		}
-		if !providerMatches(b.EffectiveProvider(), p) {
+		if !ProviderMatches(b.EffectiveProvider(), p) {
 			lastErr = fmt.Errorf("a %s signature for the %s binding %s", p, b.EffectiveProvider(), b.Name)
 			continue
 		}
@@ -288,7 +288,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			lastErr = errors.New("no binding has a webhook")
 		}
 		d.logRefused(r, lastErr)
-		d.metrics.webhook(claimedProvider(r), "unauthorized")
+		d.metrics.Webhook(ClaimedProvider(r), "unauthorized")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -296,7 +296,7 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// 2. Parse event
 	event, err := ParseWebhookPayload(provider, WebhookEventType(provider, r), payload)
 	if err != nil {
-		d.metrics.webhook(provider, "invalid")
+		d.metrics.Webhook(provider, "invalid")
 		http.Error(w, "Bad request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -315,20 +315,16 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range signed {
 		b := &signed[i]
-		repo := b.EffectiveRepo()
-		if event.RepoURL == "" || repoPath(event.RepoURL) != repoPath(repo.URL) {
-			continue
-		}
-		if bindingMatches(event, b) {
+		if WebhookRunsBinding(event, b) {
 			matched++
 			d.reconciler.Schedule(b.Name, event)
 		}
 	}
 
 	if matched > 0 {
-		d.metrics.webhook(provider, "accepted")
+		d.metrics.Webhook(provider, "accepted")
 	} else {
-		d.metrics.webhook(provider, "ignored")
+		d.metrics.Webhook(provider, "ignored")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"accepted","matched_bindings":%d,"provider":%q}`, matched, provider)))

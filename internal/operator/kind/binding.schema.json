@@ -80,7 +80,7 @@
           "required": ["secret"],
           "additionalProperties": false,
           "properties": {
-            "secret":          {"type": "string", "pattern": "^gitops/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$", "description": "The secret with the key of the signatures"},
+            "secret":          {"type": "string", "pattern": "^gitops/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$", "description": "The secret whose item key is the key of the signatures"},
             "events":          {"type": "array", "items": {"type": "string", "enum": ["push", "release"]}},
             "filter_branches": {"type": "array", "items": {"type": "string"}},
             "filter_tags":     {"type": "array", "items": {"type": "string"}}

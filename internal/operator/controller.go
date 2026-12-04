@@ -110,6 +110,11 @@ type bindingController struct {
 	ring     *gitops.RingLogger
 	metrics  *gitops.Metrics
 	notifier *gitops.Notifier
+	// sdkMetrics are the series of the controller SDK, served at /metrics
+	// next to the gitops ones.
+	sdkMetrics controller.Metrics
+	// web is what the webhook handler keeps between requests.
+	web webhookState
 
 	mu sync.Mutex
 	// rec is the gitops loop of the term; nil while there is none.
@@ -152,8 +157,9 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		// refused before it is sent.
 		client: &gitops.HTTPClient{BaseURL: base, Token: cfg.AgentToken, HTTP: hc,
 			Fence: func(context.Context) error { return errReadOnly }},
-		ring:    ring,
-		metrics: metrics,
+		ring:       ring,
+		metrics:    metrics,
+		sdkMetrics: cfg.Metrics,
 		// The notifier of the runs: each run's notifications go to the
 		// targets its preparer read, and a term waits for them.
 		notifier: gitops.NewNotifier(nil, ring, metrics),
