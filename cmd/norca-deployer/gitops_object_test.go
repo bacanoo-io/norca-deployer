@@ -284,9 +284,10 @@ func TestWorkbookCommands_ObjectReachTheBindingObject(t *testing.T) {
 
 // workbook status --object --format json prints the status of the object as
 // JSON: the keys of the status of a binding, the binding's name (also when
-// the operator has written no status yet) and the object.
+// the operator has written no status yet), the object, and the pause of the
+// spec, which the text shows too.
 func TestWorkbookStatus_ObjectAsJSON(t *testing.T) {
-	c, server := newObjectCluster(t, map[string]any{"workbook": map[string]any{}},
+	c, server := newObjectCluster(t, map[string]any{"workbook": map[string]any{}, "paused": true, "pause_reason": "freeze"},
 		map[string]any{"phase": "Degraded", "lastAppliedCommit": "abcdef0123456789", "consecutiveFailures": 2,
 			"stacks": []any{map[string]any{"stack": "workbook-ns-apps", "namespace": "apps", "outcome": "held", "reason": "kind"}}})
 	c.obj["Namespace"], c.obj["Name"] = "norca-system", "wb"
@@ -302,7 +303,7 @@ func TestWorkbookStatus_ObjectAsJSON(t *testing.T) {
 	}
 
 	want := map[string]any{"object": "norca-system/wb", "binding": "norca-system.wb", "phase": "Degraded",
-		"lastAppliedCommit": "abcdef0123456789", "consecutiveFailures": float64(2)}
+		"lastAppliedCommit": "abcdef0123456789", "consecutiveFailures": float64(2), "spec_paused": true, "spec_pause_reason": "freeze"}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s = %v, want %v", k, got[k], v)

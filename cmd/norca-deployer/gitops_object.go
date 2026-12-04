@@ -171,10 +171,13 @@ func (f *objectFlag) api(newClient clusterClient) (objectRef, objectAPI, error) 
 func requestTime() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // objectStatusJSON is the status of a Binding object as --format json prints
-// it: the keys of the status of a binding (gitops.BindingStatus) and the
-// object.
+// it: the keys of the status of a binding (gitops.BindingStatus), the
+// object, and the pause of its spec, which the operator may not have seen
+// yet (the text shows it as "Spec: paused").
 type objectStatusJSON struct {
-	Object string `json:"object"`
+	Object          string `json:"object"`
+	SpecPaused      bool   `json:"spec_paused"`
+	SpecPauseReason string `json:"spec_pause_reason,omitempty"`
 	gitops.BindingStatus
 }
 
@@ -200,6 +203,8 @@ func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient, format 
 		}
 	}
 	out := cmd.OutOrStdout()
+	paused, _ := obj.spec["paused"].(bool)
+	reason, _ := obj.spec["pause_reason"].(string)
 	if format == "json" {
 		if st.Binding == "" {
 			// The operator has written no status yet: the name it gives the
@@ -208,13 +213,12 @@ func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient, format 
 		}
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(objectStatusJSON{Object: ref.String(), BindingStatus: st})
+		return enc.Encode(objectStatusJSON{Object: ref.String(), SpecPaused: paused, SpecPauseReason: reason, BindingStatus: st})
 	}
 	fmt.Fprintf(out, "Binding:   %s (object)\n", ref)
 	writeStatusRows(out, &st)
-	if paused, _ := obj.spec["paused"].(bool); paused && !st.Paused {
+	if paused && !st.Paused {
 		// The operator has not seen the pause yet.
-		reason, _ := obj.spec["pause_reason"].(string)
 		fmt.Fprintf(out, "  Spec:    paused%s\n", reasonSuffix(reason))
 	}
 	return nil

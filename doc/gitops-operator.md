@@ -322,8 +322,9 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
 
 - `status` prints the status of the object as `gitops status` prints that of a binding. `workbook status --object
   ... --format json` prints it as one JSON object: the keys of the [status](#status) (`phase`, `lastAppliedCommit`,
-  `consecutiveFailures`, `stacks`, ...), `binding` (`<namespace>.<name>`, the name the operator gives it) and
-  `object` (`<namespace>/<name>`).
+  `consecutiveFailures`, `stacks`, ...), `binding` (`<namespace>.<name>`, the name the operator gives it),
+  `object` (`<namespace>/<name>`), and `spec_paused` and `spec_pause_reason`, the pause of the spec, which the
+  operator may not have seen yet (the status says `paused` once it has).
 - `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
   it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
 - `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
