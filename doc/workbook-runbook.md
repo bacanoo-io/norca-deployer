@@ -20,14 +20,16 @@ A run of a workbook needs, per stack, a token that may write the releases of the
 (object `write` on `rigger.norca.io/Release`, `read` on `rigger.norca.io/Operation`) and every object its releases
 hold. `workbook-global` writes namespaces and ACL policies, which needs a management token. A plan or a status needs
 `read` on the releases; the version preflight `agent:read` and `node:read`. Two rights are easy to miss: every
-plan reads the generated values of its stack, a secret of the stack's namespace (`read-secret`), and the
-`policy` of a namespace rule gives no right on Variables, which need a `variables` block of their own. See
-[Tokens on the servers](workbook.md#tokens-on-the-servers).
+plan and apply of a workbook stack reads the generated values of the stack, a secret of the stack's namespace
+(`read-secret`), and the `policy` of a namespace rule gives no right on Variables, which need a `variables` block
+of their own. See [Tokens on the servers](workbook.md#tokens-on-the-servers).
 
-The policies of a team's token and of the read token, for example:
+The policies of a team's token and of the read token, for example. The team's token covers a namespace
+directory with jobs and Variables; one that also holds secrets needs `write-secret`, and custom objects,
+external services, network policies or intentions need the rights of those kinds (the permissions of Rigger).
 
 ```hcl
-# NORCA_TOKEN_APPS: the stack workbook-ns-apps
+# NORCA_TOKEN_APPS: the stack workbook-ns-apps (jobs and Variables)
 namespace "apps" {
   policy       = "write"           # jobs
   capabilities = ["read-secret"]   # the generated values of the stack
