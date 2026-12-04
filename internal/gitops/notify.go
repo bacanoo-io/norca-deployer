@@ -51,7 +51,19 @@ type Notifier struct {
 	// backoff is the wait before the n-th retry; tests shorten it.
 	backoff func(n int) time.Duration
 
-	wg sync.WaitGroup
+	// wg is shared with the notifiers derived by forTargets.
+	wg *sync.WaitGroup
+}
+
+// forTargets returns a notifier of other targets that shares the client,
+// logger, metrics and the Wait of n: the notifier of one run, which leaves
+// the targets of n, and the runs of other bindings, alone. A nil n gets a
+// plain notifier of the targets, with logger and metrics.
+func (n *Notifier) forTargets(targets []config.GitOpsNotification, logger *RingLogger, metrics *Metrics) *Notifier {
+	if n == nil {
+		return NewNotifier(targets, logger, metrics)
+	}
+	return &Notifier{targets: targets, client: n.client, logger: n.logger, metrics: n.metrics, backoff: n.backoff, wg: n.wg}
 }
 
 // NewNotifier returns a notifier of targets, whose URLs are resolved. A
@@ -62,6 +74,7 @@ func NewNotifier(targets []config.GitOpsNotification, logger *RingLogger, metric
 		client:  &http.Client{Timeout: notifyTimeout},
 		logger:  logger,
 		metrics: metrics,
+		wg:      &sync.WaitGroup{},
 		backoff: func(n int) time.Duration { return time.Duration(n*n) * time.Second },
 	}
 }

@@ -299,14 +299,20 @@ func (r *Reconciler) reportDrift(b *config.GitOpsBinding, st *BindingStatus, dri
 
 // healAllowed says whether the policy of a binding heals a drift.
 func (r *Reconciler) healAllowed(b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error) {
+	r.mu.Lock()
+	tree := r.tree
+	r.mu.Unlock()
+
+	return healAllowedBy(tree, b, drifted)
+}
+
+// healAllowedBy is healAllowed with the tree applier a run uses.
+func healAllowedBy(tree TreeApplier, b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error) {
 	if !b.IsTree() {
 		return b.Heals(), nil
 	}
 
-	r.mu.Lock()
-	decider, ok := r.tree.(HealDecider)
-	r.mu.Unlock()
-
+	decider, ok := tree.(HealDecider)
 	if !ok {
 		return false, nil
 	}
@@ -316,15 +322,15 @@ func (r *Reconciler) healAllowed(b *config.GitOpsBinding, drifted []DriftedRelea
 
 // driftLoop checks the drift of a binding until the reconciler closes,
 // the first time after a random part of the interval.
-func (r *Reconciler) driftLoop(name string, every time.Duration) {
+func (r *Reconciler) driftLoop(ctx context.Context, name string, every time.Duration) {
 	wait := time.Duration(rand.Int64N(int64(every))) //nolint:gosec // G404: the jitter of a timer, no secret
 	for {
 		select {
-		case <-r.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(wait):
 		}
-		r.CheckDrift(r.ctx, name)
+		r.CheckDrift(ctx, name)
 		wait = every
 	}
 }

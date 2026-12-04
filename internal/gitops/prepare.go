@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// RunSetup is what a run uses when a binding's secrets are read per run.
+type RunSetup struct {
+	Binding config.GitOpsBinding // secrets resolved (auth, webhook key, verify keys, values)
+	Client  APIClient            // the client of the binding's stacks; nil: the reconciler's
+	Tree    TreeApplier          // nil: the reconciler's
+	// Notifications are the targets of this binding's events, URLs resolved
+	// (the operator's url_secret, checked against allowed_urls); nil: the
+	// reconciler's Notifier targets. The run's events go to these only.
+	Notifications []config.GitOpsNotification
+}
+
+// RunPreparer reads the secrets of a binding for one run. The daemon and the
+// workbook watcher set none: their bindings are resolved at load.
+type RunPreparer func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error)
+
+var errNoSetup = errors.New("the preparer returned no setup")
+
+// SetPreparer sets the preparer of the runs, polls and heals. Call it before
+// the first run.
+func (r *Reconciler) SetPreparer(p RunPreparer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.preparer = p
+}
+
+// runEnv is what one run of a binding works with: the binding as the run
+// sees it, the client of its stacks, its tree applier and the notifier of its
+// events. err is the error of the preparer; the run fails with it.
+type runEnv struct {
+	binding  config.GitOpsBinding
+	client   APIClient
+	tree     TreeApplier
+	notifier *Notifier
+	err      error
+}
+
+// prepare builds the environment of a run of b: the reconciler's own, or what
+// the preparer returns, with the reconciler's for what it leaves nil.
+func (r *Reconciler) prepare(ctx context.Context, b config.GitOpsBinding) *runEnv {
+	r.mu.Lock()
+	preparer, client, tree, notifier, metrics := r.preparer, r.client, r.tree, r.notifier, r.metrics
+	r.mu.Unlock()
+
+	env := &runEnv{binding: b, client: client, tree: tree, notifier: notifier}
+	if preparer == nil {
+		return env
+	}
+
+	setup, err := preparer(ctx, b)
+	switch {
+	case err != nil:
+		env.err = err
+		return env
+	case setup == nil:
+		env.err = errNoSetup
+		return env
+	}
+
+	env.binding = setup.Binding
+	if setup.Client != nil {
+		env.client = setup.Client
+	}
+	if setup.Tree != nil {
+		env.tree = setup.Tree
+	}
+	if setup.Notifications != nil {
+		// A notifier of its own: the shared one keeps its targets, and the runs
+		// of other bindings go on at the same time.
+		env.notifier = notifier.forTargets(slices.Clone(setup.Notifications), r.logger, metrics)
+	}
+	return env
+}
+
+// UnregisterBinding removes a binding: its pending event, change window
+// timer, poll and drift checks stop, and a running run is cancelled. A name
+// that is not registered is ignored. The status the binding left stays in its
+// store.
+func (r *Reconciler) UnregisterBinding(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.bindings, name)
+	if d, ok := r.debouncers[name]; ok {
+		if d.timer != nil {
+			d.timer.Stop()
+		}
+		d.waiting, d.pending = false, nil
+		if d.cancel != nil {
+			d.cancel()
+		}
+		delete(r.debouncers, name)
+	}
+	if t, ok := r.windowTimers[name]; ok {
+		t.Stop()
+		delete(r.windowTimers, name)
+	}
+	if cancel, ok := r.loops[name]; ok {
+		cancel()
+		delete(r.loops, name)
+	}
+}
+
+// PollAll looks at the head of every registered binding once (PollOnce), one
+// after the other; the runs it finds are scheduled.
+func (r *Reconciler) PollAll(ctx context.Context) {
+	r.mu.Lock()
+	names := make([]string, 0, len(r.bindings))
+	for name := range r.bindings {
+		names = append(names, name)
+	}
+	r.mu.Unlock()
+
+	slices.Sort(names)
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		r.PollOnce(ctx, name)
+	}
+}

@@ -54,6 +54,10 @@ type Reconciler struct {
 	// afterFunc is time.AfterFunc, which tests replace.
 	windowTimers map[string]*time.Timer
 	afterFunc    func(time.Duration, func()) *time.Timer
+	// preparer reads the secrets of a binding per run; nil: the bindings
+	// are resolved. loops cancel the poll and drift loops of a binding.
+	preparer RunPreparer
+	loops    map[string]context.CancelFunc
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -68,6 +72,7 @@ type debouncer struct {
 	trigger string // what the pending event came from
 	waiting bool   // the timer is set
 	running bool
+	cancel  context.CancelFunc // cancels the run under way
 }
 
 // NewReconciler creates a new GitOps reconciler. A debounce of 0 uses
@@ -93,6 +98,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		head:         HeadCommit,
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
+		loops:        make(map[string]context.CancelFunc),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -351,16 +357,20 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 	}
 	event, trigger := d.pending, d.trigger
 	d.pending, d.running = nil, true
+	// UnregisterBinding cancels this run alone.
+	runCtx, cancel := context.WithCancel(r.ctx)
+	d.cancel = cancel
 	r.wg.Add(1)
 	r.mu.Unlock()
 
 	go func() {
 		defer r.wg.Done()
+		defer cancel()
 		// The outcome is in the log and the status.
-		_ = r.ReconcileBinding(r.ctx, name, trigger, event)
+		_ = r.ReconcileBinding(runCtx, name, trigger, event)
 
 		r.mu.Lock()
-		d.running = false
+		d.running, d.cancel = false, nil
 		again := d.pending != nil && !d.waiting && !r.closed
 		r.mu.Unlock()
 		if again {
@@ -402,10 +412,15 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}
 	log("TRIGGER", fmt.Sprintf("Reconciliation triggered via %s", trigger), nil)
 
+	// The secrets of the binding, the client of its stacks and the notifier
+	// of its events, as this run has them.
+	env := r.prepare(ctx, binding)
+	binding = env.binding
+
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,
 	// so a replayed or redelivered old push deploys nothing old.
-	if trigger == triggerWebhook && event != nil && !binding.IsSource() {
+	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
 		var err error
 		if event, err = r.currentHead(ctx, &binding, event); err != nil {
 			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
@@ -420,7 +435,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		log("WARN", "The binding status was not read; the run goes on", err)
 		st = &BindingStatus{Binding: binding.Name}
 	}
-	metrics, notifier := r.observers()
+	metrics, _ := r.observers()
+	notifier := env.notifier
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
 		if trigger != TriggerManual || st.Paused {
 			log("SKIPPED", why, nil)
@@ -428,6 +444,40 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return nil
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
+	}
+
+	// fail records a failed run: the status, the metrics and the events.
+	fail := func(err error) error {
+		log("FAILED", "The run failed", err)
+		var degraded bool
+		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+			was := st.Phase
+			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
+			if entry.Operation != "" {
+				st.LastOperation = entry.Operation
+			}
+			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
+		})
+		metrics.ran(binding.Name, "failed", time.Since(start))
+		note := Notification{Event: config.NotifyFailed, Binding: binding.Name, Commit: entry.CommitSHA, Operation: entry.Operation,
+			Summary: "the run failed", Error: safeError(err)}
+		notifier.Notify(note)
+		if degraded {
+			note.Event = config.NotifyDegraded
+			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", binding.MaxFailures())
+			notifier.Notify(note)
+		}
+		if entry.Operation != "" || errors.Is(err, ErrTestFailed) {
+			// A failed operation or test fails the pending image updates;
+			// a run that did not reach the servers' operation does not.
+			r.settleImages(ctx, env, &binding, entry.CommitSHA, err, log)
+		}
+		return err
+	}
+
+	// A heal reports a failed preparer itself.
+	if env.err != nil && trigger != triggerHeal {
+		return fail(env.err)
 	}
 
 	// Outside the change window a run only plans, and a run applies when
@@ -465,7 +515,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	defer lock.Unlock()
 
 	if trigger == triggerHeal {
-		return r.heal(ctx, &binding, phase, start, log)
+		return r.heal(ctx, env, &binding, phase, start, log)
 	}
 
 	opts := r.fetchOptions(&binding)
@@ -475,14 +525,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		opts.CommitSHA = event.CommitSHA
 	}
 
-	r.mu.Lock()
-	treeApplier := r.tree
-	r.mu.Unlock()
 	// Only gitops sync is a run by hand; every other trigger runs what was
 	// pushed without a person, so a stack without a signature is sent to
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
-	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Unattended: unattended, Report: func(e Event) {
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
@@ -497,31 +544,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}}
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
-		log("FAILED", "The run failed", err)
-		var degraded bool
-		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
-			was := st.Phase
-			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
-			if entry.Operation != "" {
-				st.LastOperation = entry.Operation
-			}
-			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
-		})
-		metrics.ran(binding.Name, "failed", time.Since(start))
-		note := Notification{Event: config.NotifyFailed, Binding: binding.Name, Commit: entry.CommitSHA, Operation: entry.Operation,
-			Summary: "the run failed", Error: safeError(err)}
-		notifier.Notify(note)
-		if degraded {
-			note.Event = config.NotifyDegraded
-			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", binding.MaxFailures())
-			notifier.Notify(note)
-		}
-		if entry.Operation != "" || errors.Is(err, ErrTestFailed) {
-			// A failed operation or test fails the pending image updates;
-			// a run that did not reach the servers' operation does not.
-			r.settleImages(ctx, &binding, entry.CommitSHA, err, log)
-		}
-		return err
+		return fail(err)
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
@@ -541,7 +564,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			note.Event, note.Summary = config.NotifyHealed, "the drift is healed: "+res.String()
 		}
 		notifier.Notify(note)
-		r.settleImages(ctx, &binding, res.Commit, nil, log)
+		r.settleImages(ctx, env, &binding, res.Commit, nil, log)
 	}
 	return nil
 }
@@ -558,8 +581,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 // first; a release whose drift the policy no longer heals, or that no
 // longer drifts, is left alone. phase is the phase of the binding before
 // the heal, which it keeps.
-func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase string, start time.Time, log func(phase, details string, err error)) error {
-	metrics, notifier := r.observers()
+func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBinding, phase string, start time.Time, log func(phase, details string, err error)) error {
+	metrics, _ := r.observers()
+	notifier := env.notifier
 	st, err := r.updateStatus(ctx, b, nil)
 	if err != nil {
 		st = &BindingStatus{Binding: b.Name}
@@ -583,6 +607,10 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return err
 	}
 
+	if env.err != nil {
+		return fail(env.err)
+	}
+
 	if why := healHeld(b, st, r.now()); why != "" {
 		log("SKIPPED", "Not healed now: "+why+"; the next drift check heals it", nil)
 		restore(func(st *BindingStatus) { st.HealPending = true })
@@ -595,7 +623,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return fail(err)
 	}
 
-	ok, err := r.healAllowed(b, drifted)
+	ok, err := healAllowedBy(env.tree, b, drifted)
 	switch {
 	case err != nil:
 		return fail(err)
@@ -606,7 +634,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		return nil
 	}
 
-	rollback, reapply, unhealed := r.healPaths(b, drifted)
+	rollback, reapply, unhealed := healPaths(env.tree, b, drifted)
 
 	// A release whose write-only secrets drifted is not rolled back: the
 	// rollback would not restore them and would hide the drift. It stays
@@ -626,7 +654,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 		if d.Revision == 0 {
 			return fail(fmt.Errorf("the release %s/%s has no deployed revision to restore", d.Namespace, d.Release))
 		}
-		rev, err := RollbackRelease(ctx, r.apiClient(), ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
+		rev, err := RollbackRelease(ctx, env.client, ReleaseRef{Namespace: d.Namespace, Name: d.Release}, b.Region, d.Revision)
 		if err != nil {
 			return fail(err)
 		}
@@ -636,7 +664,7 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 
 	var operation string
 	if len(reapply) > 0 {
-		res, err := r.healTree(ctx, b, st.LastGoodCommit, reapply, log)
+		res, err := r.healTree(ctx, env, b, st.LastGoodCommit, reapply, log)
 		if err != nil {
 			return fail(err)
 		}
@@ -671,10 +699,8 @@ func (r *Reconciler) heal(ctx context.Context, b *config.GitOpsBinding, phase st
 // good commit with their secrets; and those whose write-only secrets
 // drifted but that nothing here can restore (a stack binding: the
 // deployer does not hold its secrets), which are left drifted.
-func (r *Reconciler) healPaths(b *config.GitOpsBinding, drifted []DriftedRelease) (rollback, reapply, unhealed []DriftedRelease) {
-	r.mu.Lock()
-	_, healer := r.tree.(TreeHealer)
-	r.mu.Unlock()
+func healPaths(tree TreeApplier, b *config.GitOpsBinding, drifted []DriftedRelease) (rollback, reapply, unhealed []DriftedRelease) {
+	_, healer := tree.(TreeHealer)
 
 	for _, d := range drifted {
 		switch {
@@ -692,25 +718,21 @@ func (r *Reconciler) healPaths(b *config.GitOpsBinding, drifted []DriftedRelease
 // healTree applies the stacks of the drifted releases of a tree binding
 // again from the commit, with the daemon's client: the tree applier sends
 // their write-only secrets, which a rollback can't.
-func (r *Reconciler) healTree(ctx context.Context, b *config.GitOpsBinding, commit string, drifted []DriftedRelease, log func(phase, details string, err error)) (*Result, error) {
+func (r *Reconciler) healTree(ctx context.Context, env *runEnv, b *config.GitOpsBinding, commit string, drifted []DriftedRelease, log func(phase, details string, err error)) (*Result, error) {
 	if commit == "" {
 		return nil, errors.New("the binding has no good commit to apply again")
 	}
 
-	r.mu.Lock()
-	treeApplier := r.tree
-	r.mu.Unlock()
-
 	opts := r.fetchOptions(b)
 	opts.CommitSHA = commit
-	runner := Runner{Client: r.apiClient(), Tree: treeApplier, Unattended: true, Report: func(e Event) { log(e.Phase, e.Details, nil) }}
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: true, Report: func(e Event) { log(e.Phase, e.Details, nil) }}
 	return runner.HealTree(ctx, b, opts, drifted)
 }
 
 // settleImages settles the pending image updates of a binding after a run
 // that applied (runErr nil) or failed (5.11): it logs and notifies what it
 // cleared and what failed. A binding that only plans settles nothing.
-func (r *Reconciler) settleImages(ctx context.Context, b *config.GitOpsBinding, commit string, runErr error, log func(phase, details string, err error)) {
+func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.GitOpsBinding, commit string, runErr error, log func(phase, details string, err error)) {
 	if b.PlanOnly() {
 		return
 	}
@@ -724,7 +746,7 @@ func (r *Reconciler) settleImages(ctx context.Context, b *config.GitOpsBinding, 
 	if err != nil {
 		log("WARN", "The pending image updates were not settled", err)
 	}
-	_, notifier := r.observers()
+	notifier := env.notifier
 	for _, u := range cleared {
 		log("IMAGE", "The image update "+u.String()+" runs and is healthy: its marker is cleared", nil)
 		notifier.Notify(Notification{Event: config.NotifyImageUpdated, Binding: b.Name, Commit: commit,
@@ -768,12 +790,19 @@ func (r *Reconciler) StartPolling() {
 	}
 	r.wg.Go(func() { r.armStoredWindows(r.ctx, names) })
 	for name, b := range r.bindings {
+		// The loops of a binding end with the reconciler or with
+		// UnregisterBinding.
+		loopCtx, cancel := context.WithCancel(r.ctx)
+		if old, ok := r.loops[name]; ok {
+			old()
+		}
+		r.loops[name] = cancel
 		if every := b.PollInterval(); every > 0 && !r.noPoll {
-			r.wg.Go(func() { r.pollLoop(name, every) })
+			r.wg.Go(func() { r.pollLoop(loopCtx, name, every) })
 		}
 		// The drift of a plan-only binding is reported too.
 		if every := b.DriftInterval(); every > 0 {
-			r.wg.Go(func() { r.driftLoop(name, every) })
+			r.wg.Go(func() { r.driftLoop(loopCtx, name, every) })
 		}
 	}
 }
@@ -781,15 +810,15 @@ func (r *Reconciler) StartPolling() {
 // pollLoop polls a binding until the reconciler closes, the first time
 // after a random part of the interval, so that many bindings do not ask at
 // once, then every interval with a jitter of a tenth.
-func (r *Reconciler) pollLoop(name string, every time.Duration) {
+func (r *Reconciler) pollLoop(ctx context.Context, name string, every time.Duration) {
 	wait := time.Duration(rand.Int64N(int64(every))) //nolint:gosec // G404: the jitter of a poll, no secret
 	for {
 		select {
-		case <-r.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(wait):
 		}
-		r.PollOnce(r.ctx, name)
+		r.PollOnce(ctx, name)
 		wait = every + time.Duration(rand.Int64N(int64(every)/10+1)) //nolint:gosec // G404: the jitter of a poll, no secret
 	}
 }
@@ -801,12 +830,16 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	if !ok {
 		return
 	}
-	opts := r.fetchOptions(&b)
+	// The secrets and the client of the binding, read for this poll.
+	env := r.prepare(ctx, b)
 	var head string
-	var err error
-	if b.IsSource() {
-		head, err = r.sourceHead(ctx, &b)
-	} else {
+	err := env.err
+	opts := r.fetchOptions(&env.binding)
+	switch {
+	case err != nil:
+	case b.IsSource():
+		head, err = r.sourceHead(ctx, env.client, &env.binding)
+	default:
 		head, err = r.head(ctx, opts)
 	}
 

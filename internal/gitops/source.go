@@ -69,14 +69,14 @@ func ResolveSource(ctx context.Context, client APIClient, b *config.GitOpsBindin
 // sourceHead is what a poll of a binding of a published stack sees: the
 // version its constraint resolves to, after a sync of its registry when
 // sync_registries names it (the servers sync no registry by themselves).
-func (r *Reconciler) sourceHead(ctx context.Context, b *config.GitOpsBinding) (string, error) {
+func (r *Reconciler) sourceHead(ctx context.Context, client APIClient, b *config.GitOpsBinding) (string, error) {
 	if slices.Contains(b.SyncRegistries, b.RegistryName()) {
-		if err := syncRegistry(ctx, r.apiClient(), b.RegistryName(), b.Region); err != nil {
+		if err := syncRegistry(ctx, client, b.RegistryName(), b.Region); err != nil {
 			return "", err
 		}
 	}
 
-	v, err := ResolveSource(ctx, r.apiClient(), b, "")
+	v, err := ResolveSource(ctx, client, b, "")
 	if err != nil {
 		return "", err
 	}
