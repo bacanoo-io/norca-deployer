@@ -217,7 +217,12 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
 	if err != nil {
-		logEntry("WARN", "The drift was not read", err)
+		if !unregistered(ctx) {
+			logEntry("WARN", "The drift was not read", err)
+		}
+		return
+	}
+	if unregistered(ctx) {
 		return
 	}
 
@@ -245,11 +250,20 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		return
 	}
 
+	// What the binding's secrets give (its tree applier, its notification
+	// targets) is read now: the reads above are of the cluster.
+	env := r.prepare(ctx, b)
+	if env.err != nil {
+		logEntry("WARN", "The binding was not prepared", env.err)
+		return
+	}
+	b = env.binding
+
 	if changed {
-		r.reportDrift(&b, st, drifted, now, logEntry)
+		r.reportDrift(&b, env.notifier, st, drifted, now, logEntry)
 	}
 
-	heal, err := r.healAllowed(&b, drifted)
+	heal, err := healAllowedBy(env.tree, &b, drifted)
 	switch {
 	case err != nil:
 		logEntry("WARN", "The heal policy was not read", err)
@@ -285,28 +299,18 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 }
 
 // reportDrift logs and notifies a drift that changed.
-func (r *Reconciler) reportDrift(b *config.GitOpsBinding, st *BindingStatus, drifted []DriftedRelease, text string, logEntry func(phase, details string, err error)) {
+func (r *Reconciler) reportDrift(b *config.GitOpsBinding, notifier *Notifier, st *BindingStatus, drifted []DriftedRelease, text string, logEntry func(phase, details string, err error)) {
 	logEntry("DRIFT", "Drifted: "+text, nil)
-	if _, notifier := r.observers(); notifier != nil {
-		var commit string
-		if st != nil {
-			commit = st.LastGoodCommit
-		}
-		notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: commit,
-			Summary: fmt.Sprintf("releases drifted: %d", len(drifted)), Drifted: drifted})
+	var commit string
+	if st != nil {
+		commit = st.LastGoodCommit
 	}
+	notifier.Notify(Notification{Event: config.NotifyDrifted, Binding: b.Name, Commit: commit,
+		Summary: fmt.Sprintf("releases drifted: %d", len(drifted)), Drifted: drifted})
 }
 
-// healAllowed says whether the policy of a binding heals a drift.
-func (r *Reconciler) healAllowed(b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error) {
-	r.mu.Lock()
-	tree := r.tree
-	r.mu.Unlock()
-
-	return healAllowedBy(tree, b, drifted)
-}
-
-// healAllowedBy is healAllowed with the tree applier a run uses.
+// healAllowedBy says whether the policy of a binding heals a drift; a tree
+// binding asks the tree applier of its run.
 func healAllowedBy(tree TreeApplier, b *config.GitOpsBinding, drifted []DriftedRelease) (bool, error) {
 	if !b.IsTree() {
 		return b.Heals(), nil

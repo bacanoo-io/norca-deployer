@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -84,33 +86,108 @@ func (r *Reconciler) prepare(ctx context.Context, b config.GitOpsBinding) *runEn
 	return env
 }
 
-// UnregisterBinding removes a binding: its pending event, change window
-// timer, poll and drift checks stop, and a running run is cancelled. A name
-// that is not registered is ignored. The status the binding left stays in its
-// store.
-func (r *Reconciler) UnregisterBinding(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// errUnregistered is the cause of the cancellation of the work of a binding
+// that is unregistered: such work writes no status and sends no
+// notification, the binding is gone.
+var errUnregistered = errors.New("the binding is unregistered")
 
+// unregistered reports whether ctx was cancelled by UnregisterBinding.
+func unregistered(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errUnregistered)
+}
+
+// loopSet is the poll and drift loops of a binding, with the intervals they
+// run at.
+type loopSet struct {
+	cancel      context.CancelCauseFunc
+	poll, drift time.Duration
+	wg          sync.WaitGroup
+}
+
+// startLoops starts the poll and drift loops of a binding after
+// StartPolling, in place of those it had when their intervals changed; r.mu
+// is held.
+func (r *Reconciler) startLoops(name string, b *config.GitOpsBinding) {
+	poll, drift := b.PollInterval(), b.DriftInterval()
+	if r.noPoll {
+		poll = 0
+	}
+	old, had := r.loops[name]
+	if had && old.poll == poll && old.drift == drift {
+		return
+	}
+	if had {
+		old.cancel(nil)
+		delete(r.loops, name)
+	}
+	if poll <= 0 && drift <= 0 {
+		return
+	}
+
+	ctx, cancel := context.WithCancelCause(r.ctx)
+	ls := &loopSet{cancel: cancel, poll: poll, drift: drift}
+	r.loops[name] = ls
+	if poll > 0 {
+		ls.wg.Add(1)
+		r.wg.Go(func() {
+			defer ls.wg.Done()
+			r.pollLoop(ctx, name, poll)
+		})
+	}
+	// The drift of a plan-only binding is reported too.
+	if drift > 0 {
+		ls.wg.Add(1)
+		r.wg.Go(func() {
+			defer ls.wg.Done()
+			r.driftLoop(ctx, name, drift)
+		})
+	}
+}
+
+// UnregisterBinding removes a binding: its pending event, change window
+// timer, poll and drift loops stop, and a running run is cancelled. A name
+// that is not registered is ignored. The status the binding left stays in its
+// store. The work that is cancelled writes no status and sends no
+// notification. The channel it returns is closed when the run and the loops
+// of the binding have ended: a caller that removes what the binding holds
+// (its finalizer) or registers the name again waits for it.
+func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
+	r.mu.Lock()
 	delete(r.bindings, name)
+	var run <-chan struct{}
 	if d, ok := r.debouncers[name]; ok {
 		if d.timer != nil {
 			d.timer.Stop()
 		}
 		d.waiting, d.pending = false, nil
 		if d.cancel != nil {
-			d.cancel()
+			d.cancel(errUnregistered)
 		}
+		run = d.done
 		delete(r.debouncers, name)
 	}
 	if t, ok := r.windowTimers[name]; ok {
 		t.Stop()
 		delete(r.windowTimers, name)
 	}
-	if cancel, ok := r.loops[name]; ok {
-		cancel()
+	loops, hadLoops := r.loops[name]
+	if hadLoops {
+		loops.cancel(errUnregistered)
 		delete(r.loops, name)
 	}
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if hadLoops {
+			loops.wg.Wait()
+		}
+		if run != nil {
+			<-run
+		}
+	}()
+	return done
 }
 
 // PollAll looks at the head of every registered binding once (PollOnce), one

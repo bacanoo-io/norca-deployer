@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,5 +224,269 @@ func TestPollAll(t *testing.T) {
 		if err != nil || st.LastPoll.IsZero() || st.LastPollError != "" {
 			t.Fatalf("status of %s: %+v, %v", name, st, err)
 		}
+	}
+}
+
+// countingStore counts the writes of statuses.
+type countingStore struct {
+	StatusStore
+	saves atomic.Int32
+}
+
+func (c *countingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	c.saves.Add(1)
+	return c.StatusStore.Save(ctx, b, st)
+}
+
+// The wait of UnregisterBinding ends after the cancelled run has ended, and
+// that run writes no status and sends no notification: the binding is gone.
+func TestUnregisterBinding_WaitsForTheCancelledRun(t *testing.T) {
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	rec, _, _, _ := signedFixture(t, time.Millisecond)
+	store := &countingStore{StatusStore: &MemoryStore{}}
+	rec.SetStore(store)
+	notifier := newNotifier([]config.GitOpsNotification{{Name: "all", URL: srv.URL}}, nil, nil)
+	rec.SetNotifier(notifier)
+
+	var finished atomic.Bool
+	started := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		close(started)
+		<-ctx.Done()
+		// A run that is slow to wind down.
+		time.Sleep(100 * time.Millisecond)
+		finished.Store(true)
+		return nil, ctx.Err()
+	})
+
+	rec.Schedule("b", &WebhookEvent{})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run did not start")
+	}
+
+	done := rec.UnregisterBinding("b")
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not end")
+	}
+	if !finished.Load() {
+		t.Fatal("the wait ended before the cancelled run")
+	}
+	notifier.Wait(t.Context())
+	if n := store.saves.Load(); n != 0 {
+		t.Fatalf("the cancelled run wrote %d statuses", n)
+	}
+	if got := rc.received(); len(got) != 0 {
+		t.Fatalf("the cancelled run notified: %v", got)
+	}
+	// Nothing runs: the wait of a binding that is gone ends at once.
+	select {
+	case <-rec.UnregisterBinding("b"):
+	case <-time.After(time.Second):
+		t.Fatal("the wait of an unknown binding did not end")
+	}
+}
+
+// pollCounts counts the calls of a preparer by binding.
+type pollCounts struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (p *pollCounts) prepare(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n == nil {
+		p.n = map[string]int{}
+	}
+	p.n[b.Name]++
+	return &RunSetup{Binding: b}, nil
+}
+
+func (p *pollCounts) of(name string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n[name]
+}
+
+// A binding registered after StartPolling is polled; a new registration
+// with another interval replaces its loops; UnregisterBinding stops them and
+// its wait ends after they did.
+func TestRegisterBinding_AfterStartPolling(t *testing.T) {
+	rec, _, b, _ := signedFixture(t, time.Hour)
+	counts := &pollCounts{}
+	rec.SetPreparer(counts.prepare)
+	rec.StartPolling()
+
+	late := b
+	late.Name = "late"
+	late.Policy = &config.GitOpsPolicy{PollInterval: "20ms", DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(late)
+
+	eventually(t, "two polls of the late binding", func() bool { return counts.of("late") >= 2 })
+
+	// Another interval replaces the loop: no poll any more.
+	late.Policy = &config.GitOpsPolicy{PollInterval: config.GitOpsPollOff, DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(late)
+	time.Sleep(100 * time.Millisecond)
+	settled := counts.of("late")
+	time.Sleep(100 * time.Millisecond)
+	if got := counts.of("late"); got != settled {
+		t.Fatalf("the replaced loop polled %d more times", got-settled)
+	}
+
+	late.Policy = &config.GitOpsPolicy{PollInterval: "20ms", DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(late)
+	eventually(t, "polls after the interval is back", func() bool { return counts.of("late") > settled })
+
+	select {
+	case <-rec.UnregisterBinding("late"):
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not end")
+	}
+	stopped := counts.of("late")
+	time.Sleep(100 * time.Millisecond)
+	if got := counts.of("late"); got != stopped {
+		t.Fatalf("the loop polled %d more times after the wait", got-stopped)
+	}
+}
+
+// waitFor waits until cond holds.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// The drift check of a binding reads its tree applier and its notification
+// targets from the preparer, not from the reconciler (which has none).
+func TestCheckDrift_UsesThePreparer(t *testing.T) {
+	good := strings.Repeat("a", 40)
+	newFixture := func(t *testing.T, preparer RunPreparer) (*Reconciler, *driftAPI) {
+		api := &driftAPI{fakeNorca: &fakeNorca{}, releases: "[" +
+			`{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"revision":3}}]`,
+			drift: map[string]string{"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`}}
+		rec := NewReconciler(NewRingLogger(50), api, time.Hour)
+		t.Cleanup(rec.Close)
+		store := &MemoryStore{}
+		rec.SetStore(store)
+		b := config.GitOpsBinding{Name: "tree", Namespace: "production", Tree: &config.GitOpsTree{},
+			Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Heal: []string{"all"}},
+			Forgejo: &config.RepoConfig{URL: "file:///nowhere", Branch: "main"}}
+		rec.RegisterBinding(b)
+		if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "tree", Stacks: []StackOutcome{{Stack: "demo", Namespace: "production"}},
+			LastGoodCommit: good, Phase: PhaseInSync}); err != nil {
+			t.Fatal(err)
+		}
+		rec.SetPreparer(preparer)
+		return rec, api
+	}
+	logOf := func(rec *Reconciler) string {
+		var lines []string
+		for _, e := range rec.logger.Tail(100, "tree") {
+			lines = append(lines, e.Phase+" "+e.Details+" "+e.Error)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	t.Run("tree and notifications of the setup", func(t *testing.T) {
+		own, perRun := &receiver{}, &receiver{}
+		ownSrv, runSrv := httptest.NewServer(own), httptest.NewServer(perRun)
+		t.Cleanup(ownSrv.Close)
+		t.Cleanup(runSrv.Close)
+
+		rec, _ := newFixture(t, func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+			return &RunSetup{Binding: b, Tree: treeDecider{}, Notifications: []config.GitOpsNotification{{Name: "run", URL: runSrv.URL}}}, nil
+		})
+		shared := newNotifier([]config.GitOpsNotification{{Name: "own", URL: ownSrv.URL}}, nil, nil)
+		rec.SetNotifier(shared)
+
+		rec.CheckDrift(t.Context(), "tree")
+		shared.Wait(t.Context())
+
+		if log := logOf(rec); !strings.Contains(log, "DRIFT Healing") {
+			t.Fatalf("no heal was scheduled:\n%s", log)
+		}
+		if got := perRun.received(); len(got) != 1 || !strings.Contains(got[0], `"event":"drifted"`) {
+			t.Fatalf("the target of the run got %v", got)
+		}
+		if got := own.received(); len(got) != 0 {
+			t.Fatalf("the notifier of the reconciler got %v", got)
+		}
+	})
+
+	t.Run("preparer error", func(t *testing.T) {
+		rc := &receiver{}
+		srv := httptest.NewServer(rc)
+		t.Cleanup(srv.Close)
+
+		rec, _ := newFixture(t, func(context.Context, config.GitOpsBinding) (*RunSetup, error) {
+			return nil, errors.New("no token for stack demo")
+		})
+		shared := newNotifier([]config.GitOpsNotification{{Name: "own", URL: srv.URL}}, nil, nil)
+		rec.SetNotifier(shared)
+
+		rec.CheckDrift(t.Context(), "tree")
+		shared.Wait(t.Context())
+
+		log := logOf(rec)
+		if !strings.Contains(log, "WARN") || !strings.Contains(log, "no token for stack demo") || strings.Contains(log, "Healing") {
+			t.Fatalf("log:\n%s", log)
+		}
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("notified: %v", got)
+		}
+	})
+}
+
+// A run that cancel_on_shutdown stops at the shutdown is cancelled with the
+// client the preparer returns, not with the client of the reconciler.
+func TestCancelOnShutdown_UsesThePreparedClient(t *testing.T) {
+	rec, _, b, _ := signedFixture(t, time.Millisecond)
+	b.Policy = &config.GitOpsPolicy{CancelOnShutdown: true}
+	rec.RegisterBinding(b)
+	store := &MemoryStore{}
+	rec.SetStore(store)
+	if err := store.Save(t.Context(), &b, &BindingStatus{Binding: "b", Stack: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared := &fakeNorca{}
+	var n atomic.Int32
+	started := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		if n.Add(1) == 1 {
+			// The run under way.
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &RunSetup{Binding: b, Client: prepared}, nil
+	})
+
+	rec.Schedule("b", &WebhookEvent{})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run did not start")
+	}
+	rec.Close()
+
+	if len(prepared.called()) == 0 {
+		t.Fatal("the prepared client was not asked for the operations to cancel")
+	}
+	if own := rec.apiClient().(*fakeNorca).called(); len(own) != 0 {
+		t.Fatalf("the client of the reconciler was used: %v", own)
 	}
 }

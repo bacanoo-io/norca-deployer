@@ -57,7 +57,9 @@ type Reconciler struct {
 	// preparer reads the secrets of a binding per run; nil: the bindings
 	// are resolved. loops cancel the poll and drift loops of a binding.
 	preparer RunPreparer
-	loops    map[string]context.CancelFunc
+	loops    map[string]*loopSet
+	// polling is set by StartPolling: bindings registered later get loops too.
+	polling bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -72,7 +74,8 @@ type debouncer struct {
 	trigger string // what the pending event came from
 	waiting bool   // the timer is set
 	running bool
-	cancel  context.CancelFunc // cancels the run under way
+	cancel  context.CancelCauseFunc // cancels the run under way
+	done    chan struct{}           // closed when the last run ended
 }
 
 // NewReconciler creates a new GitOps reconciler. A debounce of 0 uses
@@ -98,7 +101,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		head:         HeadCommit,
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
-		loops:        make(map[string]context.CancelFunc),
+		loops:        make(map[string]*loopSet),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -186,6 +189,9 @@ func (r *Reconciler) binding(name string) (config.GitOpsBinding, bool) {
 // updateStatus reads the status of a binding, lets change change it, and
 // writes it, holding the binding's status lock.
 func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	if change != nil && unregistered(ctx) {
+		return nil, context.Cause(ctx)
+	}
 	r.mu.Lock()
 	lock, ok := r.statusLocks[b.Name]
 	if !ok {
@@ -249,10 +255,20 @@ func (r *Reconciler) SetPaused(ctx context.Context, name string, pause bool, why
 }
 
 // RegisterBinding adds a binding whose secrets are resolved to the reconciler.
+// After StartPolling the binding gets its poll and drift loops at once, and a
+// binding registered again gets new loops when its intervals changed.
 func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	_, known := r.bindings[b.Name]
 	r.bindings[b.Name] = b
+	if !r.polling || r.closed {
+		return
+	}
+	r.startLoops(b.Name, &b)
+	if !known {
+		r.wg.Go(func() { r.armStoredWindows(r.ctx, []string{b.Name}) })
+	}
 }
 
 // Close stops the pending events, cancels the running reconciliations and
@@ -295,10 +311,15 @@ func (r *Reconciler) cancelOnShutdown() {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		st, err := r.updateStatus(ctx, b, nil)
 		if err == nil {
-			var names []string
-			names, err = CancelOperations(ctx, r.apiClient(), b, st)
-			for _, n := range names {
-				r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "CANCEL", Details: "The operation " + n + " is cancelled: the daemon stops", Operation: n})
+			// The operations of the binding's stacks are cancelled with the
+			// client of its run, never the reconciler's own identity.
+			env := r.prepare(ctx, *b)
+			if err = env.err; err == nil {
+				var names []string
+				names, err = CancelOperations(ctx, env.client, &env.binding, st)
+				for _, n := range names {
+					r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "CANCEL", Details: "The operation " + n + " is cancelled: the daemon stops", Operation: n})
+				}
 			}
 		}
 		if err != nil {
@@ -358,14 +379,16 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 	event, trigger := d.pending, d.trigger
 	d.pending, d.running = nil, true
 	// UnregisterBinding cancels this run alone.
-	runCtx, cancel := context.WithCancel(r.ctx)
-	d.cancel = cancel
+	runCtx, cancel := context.WithCancelCause(r.ctx)
+	done := make(chan struct{})
+	d.cancel, d.done = cancel, done
 	r.wg.Add(1)
 	r.mu.Unlock()
 
 	go func() {
 		defer r.wg.Done()
-		defer cancel()
+		defer close(done)
+		defer cancel(nil)
 		// The outcome is in the log and the status.
 		_ = r.ReconcileBinding(runCtx, name, trigger, event)
 
@@ -448,6 +471,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	// fail records a failed run: the status, the metrics and the events.
 	fail := func(err error) error {
+		if unregistered(ctx) {
+			// The binding is gone: no status, no metric, no notification.
+			log("CANCELLED", "The binding is unregistered: the run is cancelled", nil)
+			return err
+		}
 		log("FAILED", "The run failed", err)
 		var degraded bool
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
@@ -599,6 +627,10 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 	}
 
 	fail := func(err error) error {
+		if unregistered(ctx) {
+			log("CANCELLED", "The binding is unregistered: the heal is cancelled", nil)
+			return err
+		}
 		log("FAILED", "The heal failed", err)
 		restore(func(st *BindingStatus) { st.LastError = safeError(err) })
 		metrics.ran(b.Name, "failed", healTook(start))
@@ -763,6 +795,10 @@ func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.Gi
 // is logged, it does not fail the run. The context of a run that was
 // cancelled still lets the status be written.
 func (r *Reconciler) saveStatus(ctx context.Context, b *config.GitOpsBinding, log func(phase, details string, err error), change func(*BindingStatus)) {
+	if unregistered(ctx) {
+		// The binding is gone: nothing is written for it.
+		return
+	}
 	ctx = context.WithoutCancel(ctx)
 	if _, err := r.updateStatus(ctx, b, change); err != nil {
 		log("WARN", "The binding status was not written", err)
@@ -788,22 +824,12 @@ func (r *Reconciler) StartPolling() {
 	for name := range r.bindings {
 		names = append(names, name)
 	}
+	r.polling = true
 	r.wg.Go(func() { r.armStoredWindows(r.ctx, names) })
 	for name, b := range r.bindings {
 		// The loops of a binding end with the reconciler or with
 		// UnregisterBinding.
-		loopCtx, cancel := context.WithCancel(r.ctx)
-		if old, ok := r.loops[name]; ok {
-			old()
-		}
-		r.loops[name] = cancel
-		if every := b.PollInterval(); every > 0 && !r.noPoll {
-			r.wg.Go(func() { r.pollLoop(loopCtx, name, every) })
-		}
-		// The drift of a plan-only binding is reported too.
-		if every := b.DriftInterval(); every > 0 {
-			r.wg.Go(func() { r.driftLoop(loopCtx, name, every) })
-		}
+		r.startLoops(name, &b)
 	}
 }
 
@@ -841,6 +867,10 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		head, err = r.sourceHead(ctx, env.client, &env.binding)
 	default:
 		head, err = r.head(ctx, opts)
+	}
+
+	if unregistered(ctx) {
+		return
 	}
 
 	var run bool
