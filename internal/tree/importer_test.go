@@ -17,7 +17,7 @@ func TestImporter(t *testing.T) {
 		"/v1/releases": `[{"Status":{"resources":[{"type":"namespace","name":"owned"},{"type":"job","namespace":"shop","name":"by-a-release"}]}}]`,
 		"/v1/namespaces": `[{"Name":"default","Description":"Default shared namespace"},` +
 			`{"Name":"shop","Description":"the shop","Meta":{"team":"web"},"Quota":"","CreateIndex":5,"ModifyIndex":9,"Hash":"x"},` +
-			`{"Name":"owned"}]`,
+			`{"Name":"owned"},{"Name":"norca-system","Description":"Norca operators"}]`,
 		"/v1/quotas": `[{"Name":"small","Description":"a small one","Limits":[{"Region":"global","RegionLimit":{"CPU":1000,"MemoryMB":512,"Cores":0,"DiskMB":0},` +
 			`"VariablesLimit":100,"Hash":"x"}],"TaskDefaults":{"CPU":100,"MemoryMB":128},"TaskMax":{"Cores":2,"MemoryMaxMB":1024},"Enforce":"submit"},` +
 			`{"Name":"cores","Limits":[{"Region":"global","RegionLimit":{"Cores":4}}]}]`,
@@ -58,7 +58,8 @@ func TestImporter(t *testing.T) {
 	// The default namespace, the objects of releases, a job without HCL
 	// source and the launches of a periodic job are left out; Variables
 	// are not imported unless asked for.
-	for _, name := range []string{"global/namespaces/default.namespace.hcl", "global/namespaces/owned.namespace.hcl", "namespaces/shop/jobs/by-a-release.norca.hcl",
+	for _, name := range []string{"global/namespaces/default.namespace.hcl", "global/namespaces/owned.namespace.hcl",
+		"global/namespaces/norca-system.namespace.hcl", "namespaces/shop/jobs/by-a-release.norca.hcl",
 		"namespaces/shop/jobs/api.norca.hcl", "namespaces/shop/variables/config-api.var.hcl"} {
 		if res.Files[name] != nil {
 			t.Errorf("%s was written", name)
@@ -67,7 +68,7 @@ func TestImporter(t *testing.T) {
 
 	skipped := strings.Join(res.Skipped, "\n")
 	for _, w := range []string{"namespace owned: a release owns it", "job shop/by-a-release: a release owns it", "job shop/api: the servers keep no HCL source",
-		"quota cores: its region limit has cores"} {
+		"quota cores: its region limit has cores", "namespace norca-system: norca-deployer apply creates it"} {
 		if !strings.Contains(skipped, w) {
 			t.Errorf("skipped %q, want %q", skipped, w)
 		}

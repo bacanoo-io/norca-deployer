@@ -19,6 +19,7 @@ func TestPlanConflicts(t *testing.T) {
 
 	fsys := withWrittenStack(sampleTree())
 	fsys["global/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops-file\" {\n  name = \"ops\"\n}\n")}
+	fsys["global/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -44,7 +45,8 @@ func TestPlanConflicts(t *testing.T) {
 		"secrets:\n  bootstrap:\n    - path: api/db\n      namespace: apps\n      items:\n        user: api\n" +
 		"    - type: variable\n      path: api-config\n      namespace: apps\n      items:\n        a: b\n" +
 		"    - path: elsewhere\n      items:\n        a: b\n" +
-		"rigger:\n  stack_dir: stack\n"
+		"rigger:\n  stack_dir: stack\n" +
+		"namespaces:\n  - name: team-x\n"
 	path := filepath.Join(dir, "cluster-deploy.yaml")
 
 	if err := os.WriteFile(path, []byte(plan), 0o600); err != nil {
@@ -66,13 +68,14 @@ func TestPlanConflicts(t *testing.T) {
 		"the secret apps/api/db is in secrets.bootstrap of the plan and in namespaces/apps/secrets/api/db.hcl",
 		"the Variable apps/api-config is in secrets.bootstrap of the plan and in namespaces/apps/variables/api-config.var.hcl",
 		"the stack data is the stack of the plan's rigger section and a stack of the workbook",
+		"the namespace norca-system is created by apply of the plan and in global/namespaces/norca-system.namespace.hcl",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in\n%v", want, err)
 		}
 	}
 
-	if strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "elsewhere") {
+	if strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "elsewhere") || strings.Contains(err.Error(), "team-x") {
 		t.Errorf("an object only one side has: %v", err)
 	}
 }

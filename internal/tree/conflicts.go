@@ -53,6 +53,16 @@ func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
 		}
 	}
 
+	// A namespace the plan lists is apply's (its description and meta);
+	// norca-system, which apply creates for the operator modules, is
+	// never a workbook's: removing its file with --prune would delete it.
+	namespaces := treeNamespaces(t)
+	for _, ns := range p.EnsuredNamespaces() {
+		if file, ok := namespaces[ns.Name]; ok {
+			errs = append(errs, fmt.Errorf("the namespace %s is created by apply of the plan and in %s of the workbook: keep it in one of them", ns.Name, file))
+		}
+	}
+
 	if name, err := planStack(p); err != nil {
 		errs = append(errs, err)
 	} else if name != "" && slices.ContainsFunc(stacks, func(s *Stack) bool { return s.Name == name }) {
@@ -120,6 +130,23 @@ func blockOf(f File, attr string) (label, value string) {
 	}
 
 	return label, literal(b.Body.Attributes[attr])
+}
+
+// treeNamespaces are the names of the namespaces of the tree, by the file
+// that has each: the name attribute, else the label of the block.
+func treeNamespaces(t *Tree) map[string]string {
+	out := map[string]string{}
+
+	for _, f := range t.Global {
+		if f.Kind != KindNamespace {
+			continue
+		}
+
+		label, name := blockOf(f, "name")
+		out[strings.TrimSpace(firstNonEmpty(name, label, f.Name))] = f.Path
+	}
+
+	return out
 }
 
 // treePolicies are the names of the ACL policies of the tree, by the file

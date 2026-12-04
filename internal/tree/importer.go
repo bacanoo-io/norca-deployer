@@ -20,6 +20,7 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // importKinds are the kinds tree import writes by default; Variables only
@@ -189,6 +190,12 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 
 		switch {
 		case skippedNames["namespace/"+name]:
+			continue
+		case name == config.SystemNamespace:
+			// norca-deployer apply creates it for the operator modules,
+			// which expect it: a workbook that owns it could delete it.
+			out.skip("namespace %s: norca-deployer apply creates it for the operator modules", name)
+
 			continue
 		case owned[KindNamespace+"//"+name]:
 			out.skip("namespace %s: a release owns it", name)
