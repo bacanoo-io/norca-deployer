@@ -160,3 +160,23 @@ func TestWithOrphans(t *testing.T) {
 		t.Fatalf("order %v", names)
 	}
 }
+
+// OrphansOf keeps the orphans of the named stacks and names the stacks no
+// orphan has.
+func TestOrphansOf(t *testing.T) {
+	t.Parallel()
+
+	orphans := []Orphan{
+		{Namespace: "old", Release: "workbook-old", Owner: "default/workbook-ns-old"},
+		{Namespace: "web", Release: "workbook-web", Owner: "default/workbook-ns-web"},
+	}
+
+	kept, missing := OrphansOf(orphans, []string{"workbook-ns-web", "workbook-ns-gone"})
+	if len(kept) != 1 || kept[0].Release != "workbook-web" || len(missing) != 1 || missing[0] != "workbook-ns-gone" {
+		t.Fatalf("OrphansOf = %v, %v", kept, missing)
+	}
+
+	if !IsGeneratedStack("workbook-global") || !IsGeneratedStack("workbook-ns-web") || IsGeneratedStack("data") {
+		t.Error("IsGeneratedStack")
+	}
+}

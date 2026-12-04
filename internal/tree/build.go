@@ -33,6 +33,12 @@ const (
 // directory.
 func NamespaceStack(namespace string) string { return namespacePrefix + namespace }
 
+// IsGeneratedStack reports whether name is the name of a generated stack:
+// workbook-global or the stack of a namespace directory.
+func IsGeneratedStack(name string) bool {
+	return name == globalStack || strings.HasPrefix(name, namespacePrefix)
+}
+
 // secretVarPrefix starts the names of the stack variables that carry the
 // resolved values of secret items; they are sensitive and travel only in
 // the values of the request, never in the files of the stack.

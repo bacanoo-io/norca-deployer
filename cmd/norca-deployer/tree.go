@@ -66,6 +66,11 @@ type treeFlags struct {
 	// onlyStacks and onlyNamespaces narrow a run to whole stacks.
 	onlyStacks     []string
 	onlyNamespaces []string
+	// goneOK lets narrow take a generated stack the tree no longer has
+	// (a namespace directory removed): a plan looks for its releases
+	// among the orphans. goneStacks are those names.
+	goneOK     bool
+	goneStacks []string
 	// onFailure and rollbackScope win over limits.on_failure and
 	// limits.rollback_scope.
 	onFailure     string
@@ -212,7 +217,8 @@ func (f *treeFlags) narrowed() bool {
 }
 
 // narrow keeps the stacks --stack and --namespace name, in their order; a
-// name that is no stack of the tree is a usage error.
+// name that is no stack of the tree is a usage error, except, with goneOK,
+// a generated stack, kept in goneStacks for the plan to find its orphans.
 func (f *treeFlags) narrow(stacks []*tree.Stack) ([]*tree.Stack, error) {
 	if !f.narrowed() {
 		return stacks, nil
@@ -234,8 +240,20 @@ func (f *treeFlags) narrow(stacks []*tree.Stack) ([]*tree.Stack, error) {
 		}
 	}
 
-	if len(want) > 0 {
-		missing := slices.Sorted(maps.Keys(want))
+	f.goneStacks = nil
+
+	var missing []string
+
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if f.goneOK && tree.IsGeneratedStack(name) {
+			f.goneStacks = append(f.goneStacks, name)
+			continue
+		}
+
+		missing = append(missing, name)
+	}
+
+	if len(missing) > 0 {
 		return nil, usageError{fmt.Errorf("no stack of the workbook: %s", strings.Join(missing, ", "))}
 	}
 
@@ -906,6 +924,10 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 		return nil, nil, nil, usageError{fmt.Errorf("--format %q: text or json", f.format)}
 	}
 
+	// A plan finds the releases of a namespace directory that is gone, so
+	// --namespace and --stack may name its stack (removed with --prune).
+	f.goneOK = true
+
 	s, err := f.setup(false)
 	if err != nil {
 		return nil, nil, nil, err
@@ -939,12 +961,26 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 	// stacks are planned empty, so that the plan shows their removal, and
 	// first, so that their namespaces are empty when workbook-global deletes
 	// them.
-	if !f.narrowed() {
+	switch {
+	case !f.narrowed():
 		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
 		if err != nil {
 			fmt.Fprintf(stderr, "[WARN] the releases of removed namespace directories were not looked for: %v\n", err)
 		}
 		s.stacks = tree.WithOrphans(s.stacks, orphans, s.region.Name)
+	case len(f.goneStacks) > 0:
+		// A generated stack named by --stack or --namespace whose
+		// directory is gone: its releases, if any, are removed.
+		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("the releases of %s: %w", strings.Join(f.goneStacks, ", "), err)
+		}
+		kept, missing := tree.OrphansOf(orphans, f.goneStacks)
+		if len(missing) > 0 {
+			return nil, nil, nil, usageError{fmt.Errorf("no stack of the workbook: %s (no directory, and no release of it on the servers)",
+				strings.Join(missing, ", "))}
+		}
+		s.stacks = tree.WithOrphans(s.stacks, kept, s.region.Name)
 	}
 
 	plans, err := runner.Plan(cmd.Context(), s.stacks)

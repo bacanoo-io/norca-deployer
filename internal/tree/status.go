@@ -178,6 +178,36 @@ func WithOrphans(stacks []*Stack, orphans []Orphan, region string) []*Stack {
 	return append(OrphanStacks(orphans, region), stacks...)
 }
 
+// OrphansOf keeps the orphans whose stack is one of names (a --stack or
+// --namespace that names a directory which is gone); missing are the names
+// no orphan has, sorted.
+func OrphansOf(orphans []Orphan, names []string) (kept []Orphan, missing []string) {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+
+	found := map[string]bool{}
+
+	for _, o := range orphans {
+		_, stack, _ := strings.Cut(o.Owner, "/")
+		if want[stack] {
+			kept = append(kept, o)
+			found[stack] = true
+		}
+	}
+
+	for n := range want {
+		if !found[n] {
+			missing = append(missing, n)
+		}
+	}
+
+	slices.Sort(missing)
+
+	return kept, missing
+}
+
 // OrphanStacks are the generated stacks of orphan releases, sent with no
 // module: their plan removes the releases, which an apply does only with
 // --prune (design §4.1, a namespace directory removed).

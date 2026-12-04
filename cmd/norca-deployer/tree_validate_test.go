@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +109,24 @@ func TestTreeFlags_Narrow(t *testing.T) {
 	f.onlyStacks = []string{"nope"}
 	if _, err := f.narrow(stacks); err == nil || !isUsageError(err) || !strings.Contains(err.Error(), "no stack of the workbook: nope") {
 		t.Fatalf("an unknown stack: %v", err)
+	}
+
+	// A namespace directory that is gone: an error, unless the command
+	// plans (goneOK), which looks for the releases of its stack.
+	f = &treeFlags{onlyNamespaces: []string{"apps", "old"}}
+	if _, err := f.narrow(stacks); err == nil || !strings.Contains(err.Error(), "no stack of the workbook: workbook-ns-old") {
+		t.Fatalf("a gone namespace without goneOK: %v", err)
+	}
+
+	f.goneOK = true
+	got, err = f.narrow(stacks)
+	if err != nil || len(got) != 1 || got[0].Name != "workbook-ns-apps" || !slices.Equal(f.goneStacks, []string{"workbook-ns-old"}) {
+		t.Fatalf("narrow with goneOK = %v, %v, gone %v", got, err, f.goneStacks)
+	}
+
+	f.onlyStacks = []string{"nope"}
+	if _, err := f.narrow(stacks); err == nil || !strings.Contains(err.Error(), "no stack of the workbook: nope") {
+		t.Fatalf("a written stack is never gone: %v", err)
 	}
 }
 
