@@ -18,8 +18,7 @@ amd64 and arm64).
 | [github.com/Microsoft/go-winio](#go-github-com-microsoft-go-winio-v0-6-2) | v0.6.2 | MIT |
 | [github.com/ProtonMail/go-crypto](#go-github-com-protonmail-go-crypto-v1-5-2) | v1.5.2 | BSD-3-Clause |
 | [github.com/agext/levenshtein](#go-github-com-agext-levenshtein-v1-2-1) | v1.2.1 | Apache-2.0 |
-| [github.com/apparentlymart/go-textseg/v13](#go-github-com-apparentlymart-go-textseg-v13-v13-0-0) | v13.0.0 | Apache-2.0 |
-| [github.com/apparentlymart/go-textseg/v15](#go-github-com-apparentlymart-go-textseg-v15-v15-0-0) | v15.0.0 | Apache-2.0 |
+| [github.com/apparentlymart/go-textseg/v17](#go-github-com-apparentlymart-go-textseg-v17-v17-0-1) | v17.0.1 | MIT |
 | [github.com/bacanoo-io/norca-pki](#go-github-com-bacanoo-io-norca-pki-v0-3-1) | v0.3.1 | Apache-2.0 |
 | [github.com/cloudflare/circl](#go-github-com-cloudflare-circl-v1-6-3) | v1.6.3 | BSD-3-Clause |
 | [github.com/emirpasic/gods](#go-github-com-emirpasic-gods-v1-18-1) | v1.18.1 | BSD-2-Clause |
@@ -28,23 +27,23 @@ amd64 and arm64).
 | [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
 | [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-6-0) | v0.6.0 | BSD-3-Clause |
 | [github.com/hashicorp/hcl](#go-github-com-hashicorp-hcl-v1-0-0) | v1.0.0 | MPL-2.0 |
-| [github.com/hashicorp/hcl/v2](#go-github-com-hashicorp-hcl-v2-v2-20-2-0-20240517235513-55d9c02d147d) | v2.20.2-0.20240517235513-55d9c02d147d | MPL-2.0 |
+| [github.com/hashicorp/hcl/v2](#go-github-com-hashicorp-hcl-v2-v2-25-0) | v2.25.0 | MPL-2.0 |
 | [github.com/inconshreveable/mousetrap](#go-github-com-inconshreveable-mousetrap-v1-1-0) | v1.1.0 | Apache-2.0 |
 | [github.com/kevinburke/ssh_config](#go-github-com-kevinburke-ssh-config-v1-6-0) | v1.6.0 | MIT |
 | [github.com/kr/fs](#go-github-com-kr-fs-v0-1-0) | v0.1.0 | BSD-3-Clause |
-| [github.com/mitchellh/go-wordwrap](#go-github-com-mitchellh-go-wordwrap-v0-0-0-20150314170334-ad45545899c7) | v0.0.0-20150314170334-ad45545899c7 | MIT |
-| [github.com/nats-io/nkeys](#go-github-com-nats-io-nkeys-v0-4-16) | v0.4.16 | Apache-2.0 |
+| [github.com/mitchellh/go-wordwrap](#go-github-com-mitchellh-go-wordwrap-v1-0-1) | v1.0.1 | MIT |
+| [github.com/nats-io/nkeys](#go-github-com-nats-io-nkeys-v0-4-17) | v0.4.17 | Apache-2.0 |
 | [github.com/pjbgf/sha1cd](#go-github-com-pjbgf-sha1cd-v0-7-0) | v0.7.0 | Apache-2.0 |
-| [github.com/pkg/sftp](#go-github-com-pkg-sftp-v1-13-12) | v1.13.12 | BSD-2-Clause |
+| [github.com/pkg/sftp](#go-github-com-pkg-sftp-v1-13-13) | v1.13.13 | BSD-2-Clause |
 | [github.com/sergi/go-diff](#go-github-com-sergi-go-diff-v1-4-0) | v1.4.0 | MIT |
 | [github.com/spf13/cobra](#go-github-com-spf13-cobra-v1-10-2) | v1.10.2 | Apache-2.0 |
 | [github.com/spf13/pflag](#go-github-com-spf13-pflag-v1-0-9) | v1.0.9 | BSD-3-Clause |
-| [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-13-0) | v1.13.0 | MIT |
-| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-58-0) | v0.58.0 | BSD-3-Clause |
-| [golang.org/x/net](#go-golang-org-x-net-v0-62-0) | v0.62.0 | BSD-3-Clause |
-| [golang.org/x/sync](#go-golang-org-x-sync-v0-24-0) | v0.24.0 | BSD-3-Clause |
-| [golang.org/x/sys](#go-golang-org-x-sys-v0-49-0) | v0.49.0 | BSD-3-Clause |
-| [golang.org/x/text](#go-golang-org-x-text-v0-43-0) | v0.43.0 | BSD-3-Clause |
+| [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-20-0) | v1.20.0 | MIT |
+| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-59-0) | v0.59.0 | BSD-3-Clause |
+| [golang.org/x/net](#go-golang-org-x-net-v0-63-0) | v0.63.0 | BSD-3-Clause |
+| [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause |
+| [golang.org/x/sys](#go-golang-org-x-sys-v0-50-0) | v0.50.0 | BSD-3-Clause |
+| [golang.org/x/text](#go-golang-org-x-text-v0-44-0) | v0.44.0 | BSD-3-Clause |
 | [gopkg.in/yaml.v3](#go-gopkg-in-yaml-v3-v3-0-1) | v3.0.1 | Apache-2.0 |
 
 ## License texts
@@ -342,113 +341,9 @@ This product includes software developed at ALRUX Inc.
 (http://www.alrux.com/).
 ```
 
-<a id="go-github-com-apparentlymart-go-textseg-v13-v13-0-0"></a>
+<a id="go-github-com-apparentlymart-go-textseg-v17-v17-0-1"></a>
 
-### github.com/apparentlymart/go-textseg/v13 v13.0.0
-
-#### LICENSE
-
-```text
-Copyright (c) 2017 Martin Atkins
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
----------
-
-Unicode table generation programs are under a separate copyright and license:
-
-Copyright (c) 2014 Couchbase, Inc.
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
-except in compliance with the License. You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software distributed under the
-License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
-either express or implied. See the License for the specific language governing permissions
-and limitations under the License.
-
----------
-
-Grapheme break data is provided as part of the Unicode character database,
-copright 2016 Unicode, Inc, which is provided with the following license:
-
-Unicode Data Files include all data files under the directories
-http://www.unicode.org/Public/, http://www.unicode.org/reports/,
-http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
-http://www.unicode.org/utility/trac/browser/.
-
-Unicode Data Files do not include PDF online code charts under the
-directory http://www.unicode.org/Public/.
-
-Software includes any source code published in the Unicode Standard
-or under the directories
-http://www.unicode.org/Public/, http://www.unicode.org/reports/,
-http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
-http://www.unicode.org/utility/trac/browser/.
-
-NOTICE TO USER: Carefully read the following legal agreement.
-BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
-DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
-YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT.
-IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
-THE DATA FILES OR SOFTWARE.
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 1991-2017 Unicode, Inc. All rights reserved.
-Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Unicode data files and any associated documentation
-(the "Data Files") or Unicode software and any associated documentation
-(the "Software") to deal in the Data Files or Software
-without restriction, including without limitation the rights to use,
-copy, modify, merge, publish, distribute, and/or sell copies of
-the Data Files or Software, and to permit persons to whom the Data Files
-or Software are furnished to do so, provided that either
-(a) this copyright and permission notice appear with all copies
-of the Data Files or Software, or
-(b) this copyright and permission notice appear in associated
-Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT OF THIRD PARTY RIGHTS.
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
-NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
-DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
-DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THE DATA FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder
-shall not be used in advertising or otherwise to promote the sale,
-use or other dealings in these Data Files or Software without prior
-written authorization of the copyright holder.
-```
-
-<a id="go-github-com-apparentlymart-go-textseg-v15-v15-0-0"></a>
-
-### github.com/apparentlymart/go-textseg/v15 v15.0.0
+### github.com/apparentlymart/go-textseg/v17 v17.0.1
 
 #### LICENSE
 
@@ -472,82 +367,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----------
-
-Unicode table generation programs are under a separate copyright and license:
-
-Copyright (c) 2014 Couchbase, Inc.
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
-except in compliance with the License. You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software distributed under the
-License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
-either express or implied. See the License for the specific language governing permissions
-and limitations under the License.
-
----------
-
-Grapheme break data is provided as part of the Unicode character database,
-copright 2016 Unicode, Inc, which is provided with the following license:
-
-Unicode Data Files include all data files under the directories
-http://www.unicode.org/Public/, http://www.unicode.org/reports/,
-http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
-http://www.unicode.org/utility/trac/browser/.
-
-Unicode Data Files do not include PDF online code charts under the
-directory http://www.unicode.org/Public/.
-
-Software includes any source code published in the Unicode Standard
-or under the directories
-http://www.unicode.org/Public/, http://www.unicode.org/reports/,
-http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
-http://www.unicode.org/utility/trac/browser/.
-
-NOTICE TO USER: Carefully read the following legal agreement.
-BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
-DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
-YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT.
-IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
-THE DATA FILES OR SOFTWARE.
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 1991-2017 Unicode, Inc. All rights reserved.
-Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Unicode data files and any associated documentation
-(the "Data Files") or Unicode software and any associated documentation
-(the "Software") to deal in the Data Files or Software
-without restriction, including without limitation the rights to use,
-copy, modify, merge, publish, distribute, and/or sell copies of
-the Data Files or Software, and to permit persons to whom the Data Files
-or Software are furnished to do so, provided that either
-(a) this copyright and permission notice appear with all copies
-of the Data Files or Software, or
-(b) this copyright and permission notice appear in associated
-Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT OF THIRD PARTY RIGHTS.
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
-NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
-DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
-DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THE DATA FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder
-shall not be used in advertising or otherwise to promote the sale,
-use or other dealings in these Data Files or Software without prior
-written authorization of the copyright holder.
 ```
 
 <a id="go-github-com-bacanoo-io-norca-pki-v0-3-1"></a>
@@ -1740,14 +1559,14 @@ Exhibit B - “Incompatible With Secondary Licenses” Notice
       the Mozilla Public License, v. 2.0.
 ```
 
-<a id="go-github-com-hashicorp-hcl-v2-v2-20-2-0-20240517235513-55d9c02d147d"></a>
+<a id="go-github-com-hashicorp-hcl-v2-v2-25-0"></a>
 
-### github.com/hashicorp/hcl/v2 v2.20.2-0.20240517235513-55d9c02d147d
+### github.com/hashicorp/hcl/v2 v2.25.0
 
 #### LICENSE
 
 ```text
-Copyright (c) 2014 HashiCorp, Inc.
+Copyright IBM Corp. 2014, 2026
 
 Mozilla Public License, version 2.0
 
@@ -2408,9 +2227,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-mitchellh-go-wordwrap-v0-0-0-20150314170334-ad45545899c7"></a>
+<a id="go-github-com-mitchellh-go-wordwrap-v1-0-1"></a>
 
-### github.com/mitchellh/go-wordwrap v0.0.0-20150314170334-ad45545899c7
+### github.com/mitchellh/go-wordwrap v1.0.1
 
 #### LICENSE.md
 
@@ -2438,9 +2257,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-<a id="go-github-com-nats-io-nkeys-v0-4-16"></a>
+<a id="go-github-com-nats-io-nkeys-v0-4-17"></a>
 
-### github.com/nats-io/nkeys v0.4.16
+### github.com/nats-io/nkeys v0.4.17
 
 #### LICENSE
 
@@ -2858,9 +2677,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-pkg-sftp-v1-13-12"></a>
+<a id="go-github-com-pkg-sftp-v1-13-13"></a>
 
-### github.com/pkg/sftp v1.13.12
+### github.com/pkg/sftp v1.13.13
 
 #### LICENSE
 
@@ -3124,16 +2943,16 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-zclconf-go-cty-v1-13-0"></a>
+<a id="go-github-com-zclconf-go-cty-v1-20-0"></a>
 
-### github.com/zclconf/go-cty v1.13.0
+### github.com/zclconf/go-cty v1.20.0
 
 #### LICENSE
 
 ```text
 MIT License
 
-Copyright (c) 2017-2018 Martin Atkins
+Copyright (c) 2017-2026 Martin Atkins and various other contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -3154,45 +2973,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="go-golang-org-x-crypto-v0-58-0"></a>
+<a id="go-golang-org-x-crypto-v0-59-0"></a>
 
-### golang.org/x/crypto v0.58.0
-
-#### LICENSE
-
-```text
-Copyright 2009 The Go Authors.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google LLC nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-<a id="go-golang-org-x-net-v0-62-0"></a>
-
-### golang.org/x/net v0.62.0
+### golang.org/x/crypto v0.59.0
 
 #### LICENSE
 
@@ -3226,45 +3009,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-sync-v0-24-0"></a>
+<a id="go-golang-org-x-net-v0-63-0"></a>
 
-### golang.org/x/sync v0.24.0
-
-#### LICENSE
-
-```text
-Copyright 2009 The Go Authors.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google LLC nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-<a id="go-golang-org-x-sys-v0-49-0"></a>
-
-### golang.org/x/sys v0.49.0
+### golang.org/x/net v0.63.0
 
 #### LICENSE
 
@@ -3298,9 +3045,81 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-text-v0-43-0"></a>
+<a id="go-golang-org-x-sync-v0-25-0"></a>
 
-### golang.org/x/text v0.43.0
+### golang.org/x/sync v0.25.0
+
+#### LICENSE
+
+```text
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+<a id="go-golang-org-x-sys-v0-50-0"></a>
+
+### golang.org/x/sys v0.50.0
+
+#### LICENSE
+
+```text
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+<a id="go-golang-org-x-text-v0-44-0"></a>
+
+### golang.org/x/text v0.44.0
 
 #### LICENSE
 
