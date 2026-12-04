@@ -55,6 +55,13 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # norca-deployer never carries the Norca API client or the controller
+      # SDK: only norca-gitops (internal/operator) imports them.
+      - name: norca-deployer imports no Norca package
+        run: |
+          deps="$(go list -deps ./cmd/norca-deployer)"
+          test "$(grep -c bacanoo-io/norca/norca <<<"$deps")" = 0 || { grep bacanoo-io/norca/norca <<<"$deps"; exit 1; }
+
       - name: Test
         run: go test -race -shuffle=on -count=1 ./...
 
