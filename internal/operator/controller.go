@@ -67,7 +67,10 @@ type controllerConfig struct {
 	// Bindings it serves ("*": every one); WorkbookNamespace the only one
 	// whose Bindings may be workbook bindings.
 	Region, Namespace, WorkbookNamespace string
-	Workers                              int
+	// AllowFileURLs lets a Binding's repository be a file:// URL or a
+	// local path: a repository on the operator's host (-allow-file-urls).
+	AllowFileURLs bool
+	Workers       int
 	Resync                               time.Duration
 	// LeaderElection, when set, runs the reconciles and the gitops loop on
 	// the leader only.
@@ -103,6 +106,7 @@ type bindingController struct {
 	logger            *slog.Logger
 	region            string
 	workbookNamespace string
+	allowFileURLs     bool
 	debounce          time.Duration
 	// leading is the fence of every side effect: the controller's Leading.
 	leading func(ctx context.Context) error
@@ -161,6 +165,7 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		logger:            logger,
 		region:            cfg.Region,
 		workbookNamespace: cfg.WorkbookNamespace,
+		allowFileURLs:     cfg.AllowFileURLs,
 		debounce:          cfg.Debounce,
 		// The operator's own identity reads (drift checks); anything else is
 		// refused before it is sent.
@@ -268,7 +273,8 @@ func (c *bindingController) Reconcile(ctx context.Context, key controller.Object
 }
 
 // binding reads the spec of a Binding, the operator's region in place of an
-// empty one, checks it, and maps it onto the binding of the reconciler.
+// empty one, checks it (a repository on the operator's host only with
+// -allow-file-urls), and maps it onto the binding of the reconciler.
 func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, config.GitOpsBinding, error) {
 	var spec BindingSpec
 	if err := obj.DecodeSpec(&spec); err != nil {
@@ -282,6 +288,10 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 
 	if err := spec.Validate(obj.Key.Namespace, obj.Key.Name, c.region, c.workbookNamespace); err != nil {
 		return nil, config.GitOpsBinding{}, err
+	}
+
+	if spec.Repository != nil && spec.Repository.Local() && !c.allowFileURLs {
+		return nil, config.GitOpsBinding{}, errLocalRepository
 	}
 
 	b, err := spec.GitOpsBinding(obj.Key.Namespace, obj.Key.Name)

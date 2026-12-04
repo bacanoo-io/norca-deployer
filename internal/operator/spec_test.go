@@ -457,3 +457,29 @@ func TestSpec_ValidateDoesNotChangeTheSpec(t *testing.T) {
 		t.Fatalf("Validate changed the spec:\n%s\n%s", before, after)
 	}
 }
+
+func TestRepositorySpec_Local(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		url   string
+		local bool
+	}{
+		{"file:///srv/git/platform.git", true},
+		{"FILE:///srv/git/platform.git", true},
+		{"/srv/git/platform.git", true},
+		{"./platform.git", true},
+		{"https://git.example.com/acme/platform.git", false},
+		{"ssh://git@git.example.com/acme/platform.git", false},
+		{"git@git.example.com:acme/platform.git", false},
+		{"git://git.example.com/acme/platform.git", false},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			t.Parallel()
+
+			if got := (&RepositorySpec{URL: tc.url}).Local(); got != tc.local {
+				t.Fatalf("Local() = %t, want %t", got, tc.local)
+			}
+		})
+	}
+}

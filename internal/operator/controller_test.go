@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -299,7 +300,9 @@ func newHarness(t *testing.T, backend *fake.Backend, namespace string, secrets m
 	cfg := controllerConfig{
 		Backend: backend, Secrets: fs, AgentAddr: cluster.url, AgentToken: operatorToken,
 		Region: "eu-1", Namespace: "*", WorkbookNamespace: "norca-system",
-		Workers: 2, Resync: time.Hour, Debounce: 10 * time.Millisecond, Version: "0.1.0",
+		// The repositories of the tests are file:// ones.
+		AllowFileURLs: true,
+		Workers:       2, Resync: time.Hour, Debounce: 10 * time.Millisecond, Version: "0.1.0",
 		Logger: testLogger(t),
 	}
 
@@ -517,6 +520,45 @@ func TestReconcile_InvalidSpec(t *testing.T) {
 
 	if st.IsTrue(controller.ConditionDegraded) || st.LastError != "" {
 		t.Fatalf("status of the corrected binding %+v", st)
+	}
+}
+
+// Without -allow-file-urls, a Binding whose repository is on the operator's
+// host (a file:// URL or a local path) is Degraded and reads nothing: no
+// secret, no repository, no request to the servers.
+func TestReconcile_FileURLRefused(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	repo.commit(stackFiles("team-a", "1.0.0"))
+
+	for _, tc := range []struct{ name, url string }{
+		{"file URL", repo.url()},
+		{"upper-case scheme", "FILE://" + strings.TrimPrefix(repo.url(), "file://")},
+		{"local path", repo.dir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			backend := fake.New()
+			h := newHarness(t, backend, "team-a", teamSecrets(), func(cfg *controllerConfig) { cfg.AllowFileURLs = false })
+			h.start()
+
+			doc := strings.Replace(stackDoc(repo, ""), `"url": "`+repo.url()+`"`, `"url": `+strconv.Quote(tc.url), 1)
+			putBinding(t, backend, "team-a", "web", doc)
+
+			st := waitStatus(t, backend, "team-a", "web", "the binding Degraded", func(s Status) bool {
+				return s.Phase == gitops.PhaseDegraded
+			})
+
+			if !strings.Contains(st.LastError, "-allow-file-urls") || !st.IsTrue(controller.ConditionDegraded) {
+				t.Fatalf("status %+v", st)
+			}
+
+			if got := h.cluster.asked("/"); len(got) != 0 || len(h.secrets.readPaths()) != 0 || !st.LastPoll.IsZero() {
+				t.Fatalf("a refused Binding worked: %+v, secrets %v, last poll %s", got, h.secrets.readPaths(), st.LastPoll)
+			}
+		})
 	}
 }
 

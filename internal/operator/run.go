@@ -64,6 +64,7 @@ type Settings struct {
 	Workers           int
 	Resync            time.Duration
 	LeaderElection    bool
+	AllowFileURLs     bool
 }
 
 func (s *Settings) register(fs *flag.FlagSet) {
@@ -76,6 +77,7 @@ func (s *Settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.Listen, "listen", "", "address of the endpoints /webhook, /healthz, /healthz/leader and /metrics (empty: off)")
 	fs.StringVar(&s.MetricsAddr, "metrics-addr", "", "address of an endpoint with /metrics only, the series /metrics of -listen has (empty: off)")
 	fs.StringVar(&s.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
+	fs.BoolVar(&s.AllowFileURLs, "allow-file-urls", false, "take Bindings whose repository is a file:// URL or a local path: a repository on the operator's host, which every Binding author may then read (off: such a Binding is Degraded)")
 }
 
 func (s *Settings) validate() error {
@@ -160,6 +162,7 @@ func Run(ctx context.Context, args []string, version string) error {
 		Region:            region,
 		Namespace:         s.Namespace,
 		WorkbookNamespace: s.WorkbookNamespace,
+		AllowFileURLs:     s.AllowFileURLs,
 		Workers:           s.Workers,
 		Resync:            s.Resync,
 		LeaderElection:    election,
@@ -212,7 +215,7 @@ func Run(ctx context.Context, args []string, version string) error {
 	wg.Go(func() { forwardLog(ctx, c.ring, logger, logEvery) })
 
 	logger.Info("norca-gitops started", "version", version, "namespace", s.Namespace, "region", region,
-		"workbook_namespace", s.WorkbookNamespace, "job", cfg.Self.Job)
+		"workbook_namespace", s.WorkbookNamespace, "job", cfg.Self.Job, "allow_file_urls", s.AllowFileURLs)
 
 	return c.ctrl.Run(ctx)
 }

@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/controller"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 	"gopkg.in/yaml.v3"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -118,6 +119,19 @@ type RepositorySpec struct {
 	// KnownHosts and CACertPEM are public data, given as they are.
 	KnownHosts string `json:"known_hosts,omitempty"`
 	CACertPEM  string `json:"ca_cert_pem,omitempty"`
+}
+
+// errLocalRepository refuses a repository on the operator's host: the
+// author of a Binding would read the Git repositories of the host's
+// filesystem (all of it under raw_exec).
+var errLocalRepository = errors.New("the repository is on the operator's host (a file:// URL or a local path): norca-gitops reads such repositories only with -allow-file-urls")
+
+// Local reports whether the repository is on the host that fetches it: a
+// file:// URL or a local path, which the Git client opens from the
+// filesystem. A URL the Git client can't parse is fetched by no one.
+func (r *RepositorySpec) Local() bool {
+	u, err := transport.ParseURL(r.URL)
+	return err == nil && strings.EqualFold(u.Scheme, "file")
 }
 
 // PublishedSpec is a published stack of a registry as the source.
