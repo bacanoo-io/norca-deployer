@@ -28,6 +28,31 @@ const systemNamespace = "norca-system"
 // logEvery is how often the log of the runs is written to the program's.
 const logEvery = time.Second
 
+// regionEnv is the variable of the task environment with the region of the
+// job (taskenv.Region in Norca).
+const regionEnv = "NORCA_REGION"
+
+// localRegion is the region the operator serves: the one of the task
+// environment, else the one the local agent reports (a run outside a job, with
+// a token the agent resolves). A workload identity is no ACL secret, so as a
+// job the agent endpoint cannot be asked.
+func localRegion(fromEnv string, fromAgent func() (string, error)) (string, error) {
+	if fromEnv != "" {
+		return fromEnv, nil
+	}
+
+	region, err := fromAgent()
+	if err != nil {
+		return "", fmt.Errorf("the region of the local agent (%s is not set): %w", regionEnv, err)
+	}
+
+	if region == "" {
+		return "", fmt.Errorf("the region of the local agent is unknown: %s is not set and the agent reports none", regionEnv)
+	}
+
+	return region, nil
+}
+
 // Settings are the flags of norca-gitops (design 5.3).
 type Settings struct {
 	Namespace         string
@@ -115,9 +140,9 @@ func Run(ctx context.Context, args []string, version string) error {
 
 	// One operator per region: its own, the local agent's (design 6b, point
 	// 4). No flag can point it at another.
-	region, err := client.Agent().Region()
+	region, err := localRegion(os.Getenv(regionEnv), client.Agent().Region)
 	if err != nil {
-		return fmt.Errorf("the region of the local agent: %w", err)
+		return err
 	}
 
 	metrics := controller.NewTextMetrics()
