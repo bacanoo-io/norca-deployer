@@ -345,6 +345,14 @@ func (h *harness) start() func() {
 	return stop
 }
 
+// settled waits until the run of the binding under way has ended and its
+// notifications are delivered.
+func (h *harness) settled(binding string) {
+	h.t.Helper()
+	waitFor(h.t, "the end of the run", func() bool { return !h.c.loop().Running(binding) })
+	h.c.notifier.Wait(h.t.Context())
+}
+
 // running waits until the gitops loop of the controller runs.
 func (h *harness) running() {
 	h.t.Helper()
@@ -855,14 +863,60 @@ func refusing(refuse *atomic.Bool) func(*controllerConfig) {
 	}
 }
 
+// endedRun reports whether the ring log has a run of the binding that ended
+// without success: failed, or stopped (CANCELLED).
+func endedRun(c *bindingController, binding string) bool {
+	return slices.ContainsFunc(c.ring.Tail(0, binding), func(e gitops.LogEntry) bool { return e.Phase == "FAILED" || e.Phase == "CANCELLED" })
+}
+
 // failedRun reports whether the ring log has a failed run of the binding.
 func failedRun(c *bindingController, binding string) bool {
 	return slices.ContainsFunc(c.ring.Tail(0, binding), func(e gitops.LogEntry) bool { return e.Phase == "FAILED" })
 }
 
+// chatReceiver is the target of the notifications of a Binding: it counts
+// the events it gets.
+type chatReceiver struct {
+	mu     sync.Mutex
+	bodies []string
+}
+
+func (r *chatReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, _ := io.ReadAll(req.Body)
+
+	r.mu.Lock()
+	r.bodies = append(r.bodies, string(body))
+	r.mu.Unlock()
+
+	w.WriteHeader(http.StatusOK)
+}
+
+func (r *chatReceiver) received() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Clone(r.bodies)
+}
+
+// withChat adds the notification chat of every event to the secrets of the
+// Binding name, sent to a receiver it returns, with the member of the spec
+// that names it.
+func withChat(t *testing.T, name string, secrets map[string]map[string]string) (*chatReceiver, string) {
+	t.Helper()
+
+	rc := &chatReceiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	secrets["gitops/"+name+"/chat"] = map[string]string{URLItem: srv.URL + "/hook", AllowedURLsItem: srv.URL + "/"}
+
+	return rc, `"notifications": [{"name": "chat", "url_secret": "gitops/` + name + `/chat", "events": ["failed", "degraded", "applied"]}]`
+}
+
 // An instance that loses its lease after the plan sends no apply: every
 // request of a run that is not a read is fenced by Leading, the scoped
-// clients of a workbook too, and the failed run writes nothing.
+// clients of a workbook too, and the refused run is no failure: it writes
+// nothing and notifies nothing (the new leader runs the binding).
 func TestFence_RefusesApplies(t *testing.T) {
 	t.Parallel()
 
@@ -874,20 +928,32 @@ func TestFence_RefusesApplies(t *testing.T) {
 
 		var refuse atomic.Bool
 
+		secrets := teamSecrets()
+		chat, notifications := withChat(t, "web", secrets)
+
 		backend := fake.New()
-		h := newHarness(t, backend, "team-a", teamSecrets(), refusing(&refuse))
+		h := newHarness(t, backend, "team-a", secrets, refusing(&refuse))
 		h.cluster.set(func(c *testCluster) { c.onPlan = func() { refuse.Store(true) } })
 		h.start()
 
-		putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
-		waitFor(t, "the failed run", func() bool { return failedRun(h.c, "team-a.web") })
+		putBinding(t, backend, "team-a", "web", stackDoc(repo, notifications))
+		waitFor(t, "the refused run", func() bool { return endedRun(h.c, "team-a.web") })
+		h.settled("team-a.web")
 
 		if got := h.cluster.asked("/v1/rigger/stack/apply"); len(got) != 0 {
 			t.Fatalf("applies after the lease was gone: %+v", got)
 		}
 
 		if st, _ := statusOf(t, backend, "team-a", "web"); st.Phase != gitops.PhaseApplying {
-			t.Fatalf("the failed run wrote its status: %+v", st)
+			t.Fatalf("the refused run wrote its status: %+v", st)
+		}
+
+		if got := chat.received(); len(got) != 0 {
+			t.Errorf("the refused run notified: %v", got)
+		}
+
+		if failedRun(h.c, "team-a.web") {
+			t.Errorf("the refused run is logged as failed: %+v", h.c.ring.Tail(0, "team-a.web"))
 		}
 	})
 
@@ -899,14 +965,19 @@ func TestFence_RefusesApplies(t *testing.T) {
 
 		var refuse atomic.Bool
 
+		secrets := platformSecrets()
+		chat, notifications := withChat(t, "platform", secrets)
+
 		backend := fake.New()
-		h := newHarness(t, backend, "norca-system", platformSecrets(), refusing(&refuse))
+		h := newHarness(t, backend, "norca-system", secrets, refusing(&refuse))
 		workbookPlans(h.cluster)
 		h.cluster.set(func(c *testCluster) { c.onPlan = func() { refuse.Store(true) } })
 		h.start()
 
-		putBinding(t, backend, "norca-system", "platform", workbookDoc(repo))
-		waitFor(t, "the failed run", func() bool { return failedRun(h.c, "norca-system.platform") })
+		doc := strings.TrimSuffix(strings.TrimSpace(workbookDoc(repo)), "}") + ", " + notifications + "}"
+		putBinding(t, backend, "norca-system", "platform", doc)
+		waitFor(t, "the refused run", func() bool { return endedRun(h.c, "norca-system.platform") })
+		h.settled("norca-system.platform")
 
 		if got := h.cluster.asked("/v1/rigger/stack/apply"); len(got) != 0 {
 			t.Fatalf("applies after the lease was gone: %+v", got)
@@ -915,7 +986,33 @@ func TestFence_RefusesApplies(t *testing.T) {
 		if got := h.cluster.asked("/v1/rigger/stack/plan"); len(got) != 1 {
 			t.Fatalf("%d plans, want only the one before the lease was gone", len(got))
 		}
+
+		if got := chat.received(); len(got) != 0 {
+			t.Fatalf("the refused run notified: %v", got)
+		}
 	})
+}
+
+// The fence of the operator marks its refusal with gitops.ErrNotLeader, so
+// that the reconciler takes a refused run for no failure.
+func TestFence_WrapsErrNotLeader(t *testing.T) {
+	t.Parallel()
+
+	refuse := atomic.Bool{}
+	refuse.Store(true)
+
+	h := newHarness(t, fake.New(), "team-a", nil, refusing(&refuse))
+
+	err := h.c.leading(t.Context())
+	if !errors.Is(err, gitops.ErrNotLeader) || !errors.Is(err, controller.ErrNotLeader) || err.Error() != "not the leader: the lease is gone" {
+		t.Fatalf("the fence refused with %q (%v)", err, err)
+	}
+
+	refuse.Store(false)
+
+	if err := h.c.leading(t.Context()); err != nil {
+		t.Fatalf("the fence of the leader: %v", err)
+	}
 }
 
 // The operator's own identity only reads: a request that is not a GET is

@@ -77,6 +77,9 @@ GitHub release.
   `workbook watch` all ask; a plan run by hand asks nothing.
 - `validate`, and the startup configuration of `workbook watch`, warn of such a binding ("... checked when the binding
   runs") instead of refusing it, and `gitops run --no-verify` may apply on such servers.
+- A run or heal that `gitops daemon` or `workbook watch` cancels because it stops is no failure of the binding any
+  more: it writes no status (the phase stays `Applying` until the next run) and sends no `failed` or `degraded`
+  notification; it was recorded as a failed run before. The next start runs the binding.
 
 ### Fixed
 

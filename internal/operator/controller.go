@@ -202,9 +202,19 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		return nil, err
 	}
 
-	c.leading = c.ctrl.Leading
+	lead := c.ctrl.Leading
 	if cfg.Leading != nil {
-		c.leading = cfg.Leading
+		lead = cfg.Leading
+	}
+
+	// A refusal of the fence is marked gitops.ErrNotLeader: the run it
+	// stops is no failure of the binding (no status, no notification).
+	c.leading = func(ctx context.Context) error {
+		if err := lead(ctx); err != nil {
+			return notLeading{err}
+		}
+
+		return nil
 	}
 
 	c.status = &ObjectStatusStore{Objects: c.ctrl.Objects(), Keys: c.key, Fence: c.leading}
@@ -597,6 +607,15 @@ func (c *bindingController) stopLoop(rec *gitops.Reconciler) {
 
 	c.logger.Info("the gitops loop stopped")
 }
+
+// notLeading is a refusal of the fence, marked with gitops.ErrNotLeader; its
+// text stays that of the fence, and the error it wraps (the SDK's
+// controller.ErrNotLeader) is still found.
+type notLeading struct{ error }
+
+func (e notLeading) Unwrap() error { return e.error }
+
+func (notLeading) Is(target error) bool { return target == gitops.ErrNotLeader }
 
 // specHash is the hash of the spec without paused, pause_reason and the
 // requests, which the operator acts on by themselves.

@@ -64,7 +64,7 @@ type Reconciler struct {
 	loopsOnRegister bool
 
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
 }
 
@@ -89,7 +89,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 	if debounce <= 0 {
 		debounce = DefaultDebounce
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Reconciler{
 		logger:       logger,
 		client:       client,
@@ -287,7 +287,9 @@ func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 }
 
 // Close stops the pending events, cancels the running reconciliations and
-// waits for them. It can be called more than once.
+// waits for them. The runs it cancels write no status and send no
+// notification: a shutdown is no failure of a binding. It can be called more
+// than once.
 func (r *Reconciler) Close() {
 	r.cancelOnShutdown()
 
@@ -303,7 +305,7 @@ func (r *Reconciler) Close() {
 		t.Stop()
 	}
 	r.mu.Unlock()
-	r.cancel()
+	r.cancel(errClosed)
 	r.wg.Wait()
 }
 
@@ -486,9 +488,15 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	// fail records a failed run: the status, the metrics and the events.
 	fail := func(err error) error {
-		if unregistered(ctx) {
+		switch {
+		case unregistered(ctx):
 			// The binding is gone: no status, no metric, no notification.
 			log("CANCELLED", "The binding is unregistered: the run is cancelled", nil)
+			return err
+		case stopped(ctx, err):
+			// No failure of the binding: the instance no longer leads, or the
+			// reconciler closed. The next leader or start runs it.
+			log("CANCELLED", "The run is stopped: the instance no longer leads or stops", err)
 			return err
 		}
 		log("FAILED", "The run failed", err)
@@ -644,8 +652,13 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 	}
 
 	fail := func(err error) error {
-		if unregistered(ctx) {
+		switch {
+		case unregistered(ctx):
 			log("CANCELLED", "The binding is unregistered: the heal is cancelled", nil)
+			return err
+		case stopped(ctx, err):
+			// No failure of the heal: the next drift check of the leader heals.
+			log("CANCELLED", "The heal is stopped: the instance no longer leads or stops", err)
 			return err
 		}
 		log("FAILED", "The heal failed", err)

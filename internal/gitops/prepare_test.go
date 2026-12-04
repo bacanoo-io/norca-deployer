@@ -6,6 +6,8 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -650,5 +652,138 @@ func TestRegisterBinding_ReplacedLoopsAreWaitedFor(t *testing.T) {
 	}
 	if n := store.saves.Load(); n != 0 {
 		t.Fatalf("the cancelled loops wrote %d statuses", n)
+	}
+}
+
+// errLeaseGone is the error of the fence of an instance that lost its lease, as
+// norca-gitops returns it.
+var errLeaseGone = fmt.Errorf("%w: the lease is gone", ErrNotLeader)
+
+// fencedClient refuses every request that is not a GET with the error of a
+// lost lease, as the fence of norca-gitops does after a failover.
+type fencedClient struct{ APIClient }
+
+func (c fencedClient) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if method != http.MethodGet {
+		return 0, "", errLeaseGone
+	}
+
+	return c.APIClient.API(ctx, method, path, body)
+}
+
+// notifiedFixture is signedFixture with a store that counts its writes and a
+// notifier of every event.
+func notifiedFixture(t *testing.T, debounce time.Duration) (*Reconciler, *signedRepo, string, *countingStore, *Notifier, *receiver) {
+	t.Helper()
+
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	rec, repo, _, branch := signedFixture(t, debounce)
+	store := &countingStore{StatusStore: &MemoryStore{}}
+	rec.SetStore(store)
+	notifier := newNotifier([]config.GitOpsNotification{{Name: "all", URL: srv.URL}}, nil, nil)
+	rec.SetNotifier(notifier)
+
+	return rec, repo, branch, store, notifier, rc
+}
+
+// A run refused by the fence of an instance that no longer leads (the
+// preparer's, or the client's on the first change) writes no failed status
+// and sends no failed or degraded notification: the run is not a failure of
+// the binding, the new leader runs it.
+func TestReconcileBinding_NotLeaderIsNoFailure(t *testing.T) {
+	t.Run("preparer", func(t *testing.T) {
+		rec, repo, branch, store, notifier, rc := notifiedFixture(t, time.Hour)
+		rec.SetPreparer(func(context.Context, config.GitOpsBinding) (*RunSetup, error) { return nil, errLeaseGone })
+
+		err := rec.ReconcileBinding(t.Context(), "b", TriggerManual, &WebhookEvent{Branch: branch, CommitSHA: repo.signed})
+		notifier.Wait(t.Context())
+
+		if !errors.Is(err, ErrNotLeader) {
+			t.Fatalf("the run ended with %v, want ErrNotLeader", err)
+		}
+		if n := store.saves.Load(); n != 0 {
+			t.Fatalf("the refused run wrote %d statuses", n)
+		}
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("the refused run notified: %v", got)
+		}
+	})
+
+	t.Run("client", func(t *testing.T) {
+		rec, repo, branch, store, notifier, rc := notifiedFixture(t, time.Hour)
+		rec.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+			return &RunSetup{Binding: b, Client: fencedClient{&fakeNorca{}}}, nil
+		})
+
+		err := rec.ReconcileBinding(t.Context(), "b", TriggerManual, &WebhookEvent{Branch: branch, CommitSHA: repo.signed})
+		notifier.Wait(t.Context())
+
+		if !errors.Is(err, ErrNotLeader) {
+			t.Fatalf("the run ended with %v, want ErrNotLeader", err)
+		}
+		st, serr := rec.Status(t.Context(), "b")
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		if st.Phase == PhaseFailed || st.Phase == PhaseDegraded || st.ConsecutiveFailures != 0 || st.LastError != "" {
+			t.Fatalf("the refused run recorded a failure: %+v (%d writes)", st, store.saves.Load())
+		}
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("the refused run notified: %v", got)
+		}
+	})
+
+	t.Run("heal", func(t *testing.T) {
+		rec, repo, branch, store, notifier, rc := notifiedFixture(t, time.Hour)
+		rec.SetPreparer(func(context.Context, config.GitOpsBinding) (*RunSetup, error) { return nil, errLeaseGone })
+
+		err := rec.ReconcileBinding(t.Context(), "b", triggerHeal, &WebhookEvent{Branch: branch, CommitSHA: repo.signed})
+		notifier.Wait(t.Context())
+
+		if !errors.Is(err, ErrNotLeader) {
+			t.Fatalf("the heal ended with %v, want ErrNotLeader", err)
+		}
+		st, serr := rec.Status(t.Context(), "b")
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		if st.LastError != "" {
+			t.Fatalf("the refused heal recorded a failure: %+v (%d writes)", st, store.saves.Load())
+		}
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("the refused heal notified: %v", got)
+		}
+	})
+}
+
+// A run that Close cancels (the shutdown of the daemon or the watcher, the
+// end of a term of norca-gitops) writes no failed status and sends no
+// notification: the shutdown is no failure of the binding.
+func TestClose_CancelledRunIsNoFailure(t *testing.T) {
+	rec, _, _, store, notifier, rc := notifiedFixture(t, time.Millisecond)
+	started := make(chan struct{})
+	rec.SetPreparer(func(ctx context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	rec.Schedule("b", &WebhookEvent{})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run did not start")
+	}
+	rec.Close()
+	notifier.Wait(t.Context())
+
+	if n := store.saves.Load(); n != 0 {
+		t.Fatalf("the cancelled run wrote %d statuses", n)
+	}
+	if got := rc.received(); len(got) != 0 {
+		t.Fatalf("the cancelled run notified: %v", got)
 	}
 }

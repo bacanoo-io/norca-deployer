@@ -91,6 +91,25 @@ func (r *Reconciler) prepare(ctx context.Context, b config.GitOpsBinding) *runEn
 // notification, the binding is gone.
 var errUnregistered = errors.New("the binding is unregistered")
 
+// ErrNotLeader is wrapped by the error of the fence of an instance that no
+// longer leads (norca-gitops: its preparer, its clients and its status
+// store refuse with it after a failover). A run or heal refused with it is
+// no failure of the binding: it writes no status and sends no notification,
+// and the new leader runs the binding.
+var ErrNotLeader = errors.New("the instance no longer leads")
+
+// errClosed is the cause of the cancellation of the work under way when the
+// reconciler closes (the daemon or the watcher stops, a term of norca-gitops
+// ends): that work writes no status and sends no notification either.
+var errClosed = errors.New("the reconciler is closed")
+
+// stopped reports whether a run or heal that ended with err was stopped
+// rather than failed: refused by the fence of an instance that no longer
+// leads, or cancelled because the reconciler closed.
+func stopped(ctx context.Context, err error) bool {
+	return errors.Is(err, ErrNotLeader) || errors.Is(context.Cause(ctx), errClosed)
+}
+
 // errReplaced is the cause of the cancellation of loops that other loops
 // of the same binding replace: they too write and say nothing more.
 var errReplaced = errors.New("the loops of the binding are replaced")
