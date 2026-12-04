@@ -58,8 +58,10 @@ type Reconciler struct {
 	// are resolved. loops cancel the poll and drift loops of a binding.
 	preparer RunPreparer
 	loops    map[string]*loopSet
-	// polling is set by StartPolling: bindings registered later get loops too.
-	polling bool
+	// polling is set by StartPolling; with loopsOnRegister, bindings
+	// registered later get loops too (SetLoopsOnRegister).
+	polling         bool
+	loopsOnRegister bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -265,15 +267,17 @@ func (r *Reconciler) Unpause(ctx context.Context, name string) (*BindingStatus, 
 	return r.updateStatus(ctx, &b, (*BindingStatus).Unpause)
 }
 
-// RegisterBinding adds a binding whose secrets are resolved to the reconciler.
-// After StartPolling the binding gets its poll and drift loops at once, and a
-// binding registered again gets new loops when its intervals changed.
+// RegisterBinding adds a binding whose secrets are resolved to the
+// reconciler, or replaces a registered one. Its poll and drift loops start
+// with StartPolling; after it, only SetLoopsOnRegister starts the loops of a
+// new binding and replaces those of a binding registered again with other
+// intervals.
 func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	_, known := r.bindings[b.Name]
 	r.bindings[b.Name] = b
-	if !r.polling || r.closed {
+	if !r.loopsOnRegister || !r.polling || r.closed {
 		return
 	}
 	r.startLoops(b.Name, &b)
@@ -822,6 +826,19 @@ func (r *Reconciler) saveStatus(ctx context.Context, b *config.GitOpsBinding, lo
 	if _, err := r.updateStatus(ctx, b, change); err != nil {
 		log("WARN", "The binding status was not written", err)
 	}
+}
+
+// SetLoopsOnRegister has RegisterBinding after StartPolling start the poll
+// and drift loops of a new binding and replace those of a binding registered
+// again with other intervals (norca-gitops, whose Bindings come and change
+// while it runs). Off, the default, the loops are those StartPolling
+// started: the daemon and the workbook watcher register their bindings again
+// on a reload, whose intervals only a restart changes. Call it before
+// StartPolling.
+func (r *Reconciler) SetLoopsOnRegister(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.loopsOnRegister = on
 }
 
 // SetNoPoll turns the polls off; the drift checks still run.

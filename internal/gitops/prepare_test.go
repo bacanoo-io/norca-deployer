@@ -342,13 +342,14 @@ func (p *pollCounts) of(name string) int {
 	return p.n[name]
 }
 
-// A binding registered after StartPolling is polled; a new registration
-// with another interval replaces its loops; UnregisterBinding stops them and
-// its wait ends after they did.
+// With SetLoopsOnRegister, a binding registered after StartPolling is
+// polled; a new registration with another interval replaces its loops;
+// UnregisterBinding stops them and its wait ends after they did.
 func TestRegisterBinding_AfterStartPolling(t *testing.T) {
 	rec, _, b, _ := signedFixture(t, time.Hour)
 	counts := &pollCounts{}
 	rec.SetPreparer(counts.prepare)
+	rec.SetLoopsOnRegister(true)
 	rec.StartPolling()
 
 	late := b
@@ -382,6 +383,25 @@ func TestRegisterBinding_AfterStartPolling(t *testing.T) {
 	if got := counts.of("late"); got != stopped {
 		t.Fatalf("the loop polled %d more times after the wait", got-stopped)
 	}
+}
+
+// Without SetLoopsOnRegister (the daemon and the workbook watcher), a
+// binding registered again after StartPolling with other intervals keeps
+// the loops it runs: only a restart changes the intervals, as a reload says.
+func TestRegisterBinding_KeepsTheLoopsByDefault(t *testing.T) {
+	rec, _, b, _ := signedFixture(t, time.Hour)
+	counts := &pollCounts{}
+	rec.SetPreparer(counts.prepare)
+	b.Policy = &config.GitOpsPolicy{PollInterval: "20ms", DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(b)
+	rec.StartPolling()
+	eventually(t, "two polls", func() bool { return counts.of("b") >= 2 })
+
+	// A reload with the polls off: the loop of 20ms runs on.
+	b.Policy = &config.GitOpsPolicy{PollInterval: config.GitOpsPollOff, DriftInterval: config.GitOpsPollOff}
+	rec.RegisterBinding(b)
+	registered := counts.of("b")
+	eventually(t, "polls after the registration", func() bool { return counts.of("b") >= registered+2 })
 }
 
 // eventually waits until cond holds.
@@ -608,6 +628,7 @@ func TestRegisterBinding_ReplacedLoopsAreWaitedFor(t *testing.T) {
 		left.Add(1)
 		return nil, ctx.Err()
 	})
+	rec.SetLoopsOnRegister(true)
 	rec.StartPolling()
 
 	late := b

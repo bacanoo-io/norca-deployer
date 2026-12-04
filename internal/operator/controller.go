@@ -486,6 +486,9 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 	rec.SetPreparer(c.prepare)
 	rec.SetMetrics(c.metrics)
 	rec.SetNotifier(c.notifier)
+	// A Binding created or changed during the term gets its loops, at its
+	// intervals, when its reconcile registers it.
+	rec.SetLoopsOnRegister(true)
 
 	registered := map[string]*BindingSpec{}
 

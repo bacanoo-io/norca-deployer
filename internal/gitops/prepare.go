@@ -112,9 +112,9 @@ type loopSet struct {
 	wg *sync.WaitGroup
 }
 
-// startLoops starts the poll and drift loops of a binding after
-// StartPolling, in place of those it had when their intervals changed; r.mu
-// is held.
+// startLoops starts the poll and drift loops of a binding at StartPolling,
+// or after it (SetLoopsOnRegister) in place of those it had when their
+// intervals changed; r.mu is held.
 func (r *Reconciler) startLoops(name string, b *config.GitOpsBinding) {
 	poll, drift := b.PollInterval(), b.DriftInterval()
 	if r.noPoll {
