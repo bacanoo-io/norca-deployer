@@ -5,6 +5,7 @@ package firewall
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -408,9 +409,23 @@ func bridgeSpec() Spec {
 }
 
 const (
-	ufwDenies = "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\n"
-	ufwAllows = "Status: active\nLogging: on (low)\nDefault: allow (incoming), allow (outgoing), deny (routed)\n"
+	ufwDenies  = "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\n"
+	ufwAllows  = "Status: active\nLogging: on (low)\nDefault: allow (incoming), allow (outgoing), deny (routed)\n"
+	ufwRejects = "Status: active\nLogging: on (low)\nDefault: reject (incoming), allow (outgoing), disabled (routed)\n"
 )
+
+// writeFails is a node on which writing one file fails.
+type writeFails struct {
+	*connector.FakeConnector
+	path string
+}
+
+func (w writeFails) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	if dest == w.path {
+		return errors.New("disk full")
+	}
+	return w.FakeConnector.CopyFile(src, dest, mode)
+}
 
 // removed counts the runs of RemoveNFTablesCommand.
 func removed(c *connector.FakeConnector) int {
@@ -431,6 +446,7 @@ func TestBridgeFilterWithUFWAndFirewalld(t *testing.T) {
 	}{
 		{name: "ufw with default_deny", node: nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}, deny: true, backend: "ufw"},
 		{name: "ufw denying incoming without default_deny", node: nftNode{tools: []string{"ufw", "nft"}, ufwActive: true, ufwVerbose: ufwDenies}, backend: "ufw"},
+		{name: "ufw rejecting incoming without default_deny", node: nftNode{tools: []string{"ufw", "nft"}, ufwActive: true, ufwVerbose: ufwRejects}, backend: "ufw"},
 		{name: "firewalld", node: nftNode{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true}, backend: "firewalld"},
 	}
 	for _, tt := range tests {
@@ -552,16 +568,41 @@ func TestBridgeFilterLoadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := strings.Join(res.Warnings, "\n")
-	for _, want := range []string{"Error: syntax error", "ephemeral_cidrs does not limit allocations in bridge mode", "install nftables with host_packages"} {
+	for _, want := range []string{"nft -f " + NFTRulesetPath + " failed: Error: syntax error", "ephemeral_cidrs does not limit allocations in bridge mode"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("no %q in the warnings %q", want, res.Warnings)
 		}
+	}
+	// nft is there: installing it is no remedy.
+	if strings.Contains(w, "install nftables") {
+		t.Errorf("the warnings name installing nftables although nft is there: %q", res.Warnings)
 	}
 	if removed(c) != 1 {
 		t.Fatalf("the table was not removed:\n%s", strings.Join(c.Commands, "\n"))
 	}
 	if strings.Contains(strings.Join(c.Commands, "\n"), "systemctl enable") {
 		t.Fatal("the boot unit of a table that does not load was enabled")
+	}
+}
+
+// A bridge filter that is loaded but whose boot unit cannot be written stays
+// loaded: a warning says that it is not loaded at boot; the table is not
+// removed.
+func TestBridgeFilterBootSetupFails(t *testing.T) {
+	fake := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}.fake()
+	res, err := Configure(writeFails{fake, NFTUnitPath}, bridgeSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fake.Files[NFTRulesetPath]; !ok || len(fake.CommandsWithPrefix("nft -f "+NFTRulesetPath)) != 1 {
+		t.Fatalf("the bridge filter was not loaded:\n%s", strings.Join(fake.Commands, "\n"))
+	}
+	if removed(fake) != 0 {
+		t.Fatalf("a loaded bridge filter was removed:\n%s", strings.Join(fake.Commands, "\n"))
+	}
+	w := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(w, "is loaded, but not loaded at boot") || !strings.Contains(w, "disk full") {
+		t.Fatalf("warnings %q", res.Warnings)
 	}
 }
 

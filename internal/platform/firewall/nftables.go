@@ -257,10 +257,18 @@ type nftLoadError struct{ msg string }
 
 func (e *nftLoadError) Error() string { return e.msg }
 
+// nftBootError is a loaded ruleset whose boot unit or service could not be
+// set up: the table works until the next reboot.
+type nftBootError struct{ err error }
+
+func (e *nftBootError) Error() string { return e.err.Error() }
+func (e *nftBootError) Unwrap() error { return e.err }
+
 // installNFTables writes the ruleset to NFTRulesetPath, loads it, and makes
 // the boot unit (systemd) or the boot service (OpenRC) load it again. A
 // ruleset nft refuses is an *nftLoadError, and nothing is set up for the
-// boot; another error is a file that could not be written.
+// boot; a loaded ruleset whose boot unit or service could not be written is
+// an *nftBootError; another error is a file written before the load.
 func installNFTables(conn connector.Connector, res *Result, ruleset, nft string) error {
 	if err := conn.MkdirAll(nftDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create %s: %w", nftDir, err)
@@ -276,7 +284,7 @@ func installNFTables(conn connector.Connector, res *Result, ruleset, nft string)
 	if _, err := conn.ExecuteCommand("[ -d /run/systemd/system ] && command -v systemctl >/dev/null"); err == nil {
 		changed, err := connector.SyncFile(conn, NFTUnitPath, []byte(nftUnitFile(nft)), 0o644)
 		if err != nil {
-			return err
+			return &nftBootError{err}
 		}
 		if changed {
 			res.run(conn, "systemctl daemon-reload")
@@ -284,7 +292,7 @@ func installNFTables(conn connector.Connector, res *Result, ruleset, nft string)
 		res.run(conn, "systemctl is-enabled --quiet "+nftUnit+" || systemctl enable --quiet "+nftUnit)
 	} else if _, err := conn.ExecuteCommand("[ -d /run/openrc ] && command -v rc-update >/dev/null"); err == nil {
 		if _, err := connector.SyncFile(conn, NFTInitScriptPath, []byte(NFTInitScript(nft)), 0o755); err != nil {
-			return err
+			return &nftBootError{err}
 		}
 		res.run(conn, "[ -e /etc/runlevels/boot/"+nftService+" ] || rc-update add "+nftService+" boot >/dev/null")
 	} else {
@@ -305,8 +313,9 @@ const bridgeFilterRemedy = "install nftables with host_packages"
 // lets in; the bridge filter, when it is wanted, replaces that table whole.
 //
 // A node without nft, or one whose nft refuses the table, is not filtered:
-// a warning names the gap and the remedy, and the node does not fail, as
-// ufw or firewalld filter the input side anyway.
+// a warning names the gap (and, without nft, the remedy), and the node does
+// not fail, as ufw or firewalld filter the input side anyway. A table that
+// is loaded but not set up for the boot stays loaded, with a warning.
 func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies bool) {
 	if !denies || len(s.bridgeSources()) == 0 {
 		removeNFTables(conn, res)
@@ -324,8 +333,13 @@ func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies
 	if err == nil {
 		err = installNFTables(conn, res, ruleset, nft)
 	}
+	if _, boot := errors.AsType[*nftBootError](err); boot {
+		res.Warnings = append(res.Warnings, "the bridge filter (nftables table "+NFTTable+") is loaded, but not loaded at boot: "+err.Error()+
+			"; after a reboot "+gap+", until the next apply")
+		return
+	}
 	if err != nil {
-		res.Warnings = append(res.Warnings, "the bridge filter (nftables table "+NFTTable+") was not loaded: "+err.Error()+"; "+gap+"; "+bridgeFilterRemedy)
+		res.Warnings = append(res.Warnings, "the bridge filter (nftables table "+NFTTable+") was not loaded: "+err.Error()+"; "+gap)
 		removeNFTables(conn, res)
 	}
 }
