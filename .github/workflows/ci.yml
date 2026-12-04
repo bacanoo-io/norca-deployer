@@ -46,6 +46,9 @@ jobs:
       - name: Third-party notices are current
         run: go run ./tools/notices -check THIRD_PARTY_NOTICES.md
 
+      - name: Third-party notices of norca-gitops are current
+        run: go run ./tools/notices -pkg ./cmd/norca-gitops -platforms linux/amd64,linux/arm64 -check THIRD_PARTY_NOTICES-norca-gitops.md
+
       - name: Format
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 

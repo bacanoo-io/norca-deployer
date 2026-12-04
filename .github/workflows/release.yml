@@ -4,6 +4,9 @@
 # README.md and CHANGELOG.md, writes the
 # SHA-256 checksums, and creates a draft GitHub release whose notes are the
 # section of the tag in CHANGELOG.md. A maintainer publishes the draft.
+# norca-gitops (the in-cluster operator) is built for linux amd64 and arm64
+# only, with its own THIRD_PARTY_NOTICES (THIRD_PARTY_NOTICES-norca-gitops.md);
+# its archives join the same checksums and the same draft.
 #
 # go.mod takes the Norca API and the controller SDK from the checkout next to
 # this repository (replace => ../norca/norca/...): the commit of norca is
@@ -54,6 +57,9 @@ jobs:
       - name: The third-party notices are current
         working-directory: norca-deployer
         run: go run ./tools/notices -check THIRD_PARTY_NOTICES.md
+      - name: The third-party notices of norca-gitops are current
+        working-directory: norca-deployer
+        run: go run ./tools/notices -pkg ./cmd/norca-gitops -platforms linux/amd64,linux/arm64 -check THIRD_PARTY_NOTICES-norca-gitops.md
       - name: The tag, the licence and the release notes
         id: version
         working-directory: norca-deployer
@@ -130,9 +136,52 @@ jobs:
           path: norca-deployer/dist/*
           if-no-files-found: error
 
+  build-gitops:
+    name: Build norca-gitops ${{ matrix.goarch }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: norca-deployer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bacanoo-io/norca
+          ref: ${{ needs.prepare.outputs.norca-commit }}
+          path: norca
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: norca-deployer/go.mod
+          cache: false
+      - name: Build and package
+        working-directory: norca-deployer
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          name="norca-gitops_${VERSION#v}_linux_${GOARCH}"
+          mkdir -p "dist/$name"
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "dist/$name/norca-gitops" ./cmd/norca-gitops
+          cp LICENSE NOTICE "dist/$name/"
+          cp THIRD_PARTY_NOTICES-norca-gitops.md "dist/$name/THIRD_PARTY_NOTICES.md"
+          cd dist
+          tar -czf "$name.tar.gz" "$name"
+          rm -rf "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-norca-gitops-${{ matrix.goarch }}
+          path: norca-deployer/dist/*
+          if-no-files-found: error
+
   release:
     name: Draft the GitHub release
-    needs: [prepare, build]
+    needs: [prepare, build, build-gitops]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
