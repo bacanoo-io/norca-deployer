@@ -30,6 +30,10 @@ norca-deployer workbook plan -d cluster-config --detailed-exitcode   # 0: in syn
 norca-deployer workbook status -d cluster-config
 ```
 
-The job uses the Docker driver and an image of a private registry: replace the image, or expect the
-release `workbook-apps` to wait for a deployment that never becomes healthy. Without ACLs the servers refuse
-the ACL kinds (`ACL support disabled`) and `workbook-global` is rolled back.
+The job uses the Docker driver, an image of a private registry and bridge networking: replace the image, and
+give the agent the CNI plugins of bridge mode, or expect the release `workbook-apps` to wait for a deployment that
+never becomes healthy. The job needs bridge mode because the network policies of `apps` select it: a policy is
+enforced only on allocations with a network namespace of their own, and with the default enforcement `required`
+the scheduler places no selected task group in host mode. For the same reason the admin policy `no-metadata`
+selects `apps` only; with `namespaces = ["*"]` no host-mode job of the cluster could be placed. Without ACLs the
+servers refuse the ACL kinds (`ACL support disabled`) and `workbook-global` is rolled back.
