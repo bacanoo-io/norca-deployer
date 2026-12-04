@@ -44,8 +44,9 @@ norca rigger release status norca-gitops -namespace norca-system
 - **The binary** `norca-gitops` must be on the nodes (`/usr/local/bin/norca-gitops` by default), built in a checkout
   of this repository with `go build -o norca-gitops ./cmd/norca-gitops` (Go 1.27.4), or the job runs an image with
   `driver = "docker"`. **The build needs [bacanoo-io/norca](https://github.com/bacanoo-io/norca) checked out beside
-  this repository** (`../norca`): `go.mod` takes the Norca API client and the controller SDK from there. The variables of the module are `binary` (the path on the nodes), `image` (the container
-  image, with the binary as its entrypoint) and `driver` (`exec`, `raw_exec`, `docker`).
+  this repository** (`../norca`): `go.mod` takes the Norca API client and the controller SDK from there. The
+  variables of the module are `binary` (the path on the nodes), `image` (the container image, with the binary as
+  its entrypoint) and `driver` (`exec`, `raw_exec`, `docker`).
 - **High availability:** `count = 2` (up to 5) runs the instances on different nodes with `-leader-election`. They
   share a lease, the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`), and only the
   holder of the lease runs the Bindings; a standby takes it over when the leader stops renewing it. The lease is
@@ -352,7 +353,7 @@ run: the Binding is `Failed` until `max_failures` makes it `Degraded`. A workboo
   the gitops loop of the leader stops, its term is already over, and an instance that does not lead changes
   nothing, so the operation of the servers runs on. One instance without leader election cancels it as the daemon
   does.
-- **The operator never applies, heals or prunes its own job**, like [the watcher](workbook-watch.md#the-watchers-own-job):
-  a stack of a workbook Binding whose plan changes it is held for a `workbook apply` by a person, and a drift of
-  it is reported, never healed. The job is the one of the task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`);
-  there is no `self` block.
+- **The operator never applies, heals or prunes its own job**, like
+  [the watcher](workbook-watch.md#the-watchers-own-job): a stack of a workbook Binding whose plan changes it is
+  held for a `workbook apply` by a person, and a drift of it is reported, never healed. The job is the one of the
+  task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`); there is no `self` block.
