@@ -85,6 +85,21 @@ This directory contains the system design, architecture specifications and user 
   - 8. Phases F0 to F4
   - 9. Open questions
   - 10. Files
+- [Norca Deployer – libvirt on the Hosts (the `libvirt` block)](libvirt-host-design.md) (design proposal, 2026-12-05; hosts prepared for Norca's built-in VM driver)
+  - 1. Intent and why (the built-in VM driver, RBD through libvirt and QEMU without a Ceph library; dependency on `libvirt_dlopen`)
+  - 2. Goals and non-goals
+  - 3. The plan (`libvirt` with `roles`/`hosts`, `daemon`, `rbd`, `development`, `enable_crb`, `migration`; precedence of `host_packages`)
+  - 4. What each family needs, verified in containers 2026-12-05 (packages per option and repository, daemons and units, Ubuntu universe, RHEL CRB, Alpine community, TLS paths; Fedora, CentOS Stream, Windows, arm64)
+  - 5. What `validate` does
+  - 6. What `apply` does (preflight, order within `prepareNode`, CRB, the libvirt step, `libvirt-guests` off, version warning)
+  - 7. Live migration (peer to peer over `qemu+tls://`, a separate libvirt CA, host certificates, files and config keys, firewall 16514 and 49152-49215 between VM hosts, migration address, why not SSH)
+  - 8. Removal (listener, certificates, keys and rules removed; packages and daemon kept)
+  - 9. Security (SELinux, AppArmor, Ceph credentials stay out)
+  - 10. Idempotency and drift
+  - 11. Testing (unit, container, lab case; the lab VMs have no `/dev/kvm`)
+  - 12. Open questions (13, each with a proposal)
+  - 13. Documentation (`doc/libvirt.md` outline)
+  - 14. Files
 - [Draft issue: replication scope of admission policies, network policies and object kinds (not filed)](issue-norca-replication-scope.md)
 - [Draft issue: read-only capabilities for `plan` tokens, ACL read and plan-job (not filed)](issue-norca-readonly-plan.md)
 - [Draft issue: machine-readable features list, replication scope and resolved KV backend (not filed)](issue-norca-features-endpoint.md)
