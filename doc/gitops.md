@@ -242,14 +242,19 @@ good, the last operation, the last error and the failures in a row.
   (`Approval:` in `gitops status`, `awaitingApproval` in the JSON). A release that can't be read after its apply
   is read once more, then taken as waiting (without a deployment ID) until the next look reads it: its commit is
   never the good one on a guess. The poll and the drift check look at the releases again: when their deployments
-  succeeded the binding is `InSync` and the commit its good one. A rejection, or a deployment that a newer
-  version of the job cancelled before its approval (`Ready` `False` / `Superseded`), leaves it `OutOfSync`
-  (`Rejected:`): its commit is not run again by itself, since a run would submit the same version for approval
-  again; a new commit or `gitops sync` submits it. A deployment that fails after
-  the approval fails the run, as a failed apply does. No drift is healed while the deployments wait, after a
-  rejection, or while the binding is `Failed` after such a failure (a heal would submit the version again), and the
-  tests of `policy.test` skip a release that waits. A binding with neither a poll nor a drift
-  check (`poll_interval` and `drift_interval` off) looks again only at its next run.
+  succeeded the binding is `InSync` and the commit its good one. A rejection, or a deployment that a newer version
+  of the job cancelled before its approval (`Ready` `False` / `Superseded`), leaves it `OutOfSync` (`Rejected:`):
+  its commit is not run again by itself, since a run would submit the same version for approval again; a new
+  commit or `gitops sync` submits it. A deployment that fails after the approval fails the run, as a failed apply
+  does. No drift is healed while the deployments wait, after a rejection, or while the binding is `Failed` after
+  such a failure (a heal would submit the version again), and the tests of `policy.test` skip a release that
+  waits. A binding with neither a poll nor a drift check (`poll_interval` and `drift_interval` off) looks again
+  only at its next run.
+- **Approval in a workbook.** A workbook binding applies the stacks after a stack whose release waits for approval,
+  as the servers apply the releases after it within a stack. The later stacks see the outputs of the submitted
+  version even while it waits, and a rejection does not roll them back: they stay as applied, on the outputs of a
+  version that never ran. A stack that must not go ahead of an approval goes into a later commit, pushed once the
+  deployment is approved.
 - **Change window.** With `policy.window` a binding applies only inside the window: a run outside it only plans,
   the status says when the window opens (`Window:` in `gitops status`), and a run when it opens applies the head
   of the branch. `gitops sync` applies outside the window too: a person asked for it. Drift is not healed outside
