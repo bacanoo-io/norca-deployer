@@ -75,7 +75,7 @@ const (
 	reasonAwaitingApproval = "AwaitingApproval"
 	reasonRejected         = "Rejected"
 	// reasonSuperseded: the deployment was cancelled by a newer version of
-	// the job before anyone approved it.
+	// the job, approved or not.
 	reasonSuperseded = "Superseded"
 )
 
@@ -90,10 +90,13 @@ const (
 	// does not wait at a gate (Ready Unknown for another reason, such as
 	// NotWaited, or no Ready condition).
 	gateReady
-	// gateRejected: the deployment was never approved (Ready False): an
-	// operator rejected it (reason Rejected), and the job is back on its
-	// previous version, or a newer version cancelled it (Superseded).
+	// gateRejected: an operator rejected the deployment (Ready False,
+	// reason Rejected); the job is back on its previous version.
 	gateRejected
+	// gateSuperseded: a newer version of the job replaced the deployment,
+	// approved or not (Ready False, reason Superseded). It is handled as a
+	// rejection: the commit is not applied again by itself.
+	gateSuperseded
 	// gateFailed: the deployment failed after the approval (Ready False for
 	// another reason, DeploymentFailed).
 	gateFailed
@@ -150,8 +153,10 @@ func (rr *releaseReadiness) state() (gateState, string) {
 	switch {
 	case rr.awaitingApproval():
 		return gateWaiting, ""
-	case status == readyFalse && (reason == reasonRejected || reason == reasonSuperseded):
+	case status == readyFalse && reason == reasonRejected:
 		return gateRejected, text
+	case status == readyFalse && reason == reasonSuperseded:
+		return gateSuperseded, text
 	case status == readyFalse:
 		return gateFailed, text
 	}

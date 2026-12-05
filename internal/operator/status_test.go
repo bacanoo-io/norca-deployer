@@ -150,15 +150,26 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 		t.Errorf("Load of AwaitingApproval = %+v, %v", got, err)
 	}
 
-	// A rejection leaves it OutOfSync, and Ready says why.
-	want.Phase, want.AwaitingApproval, want.ApprovalCommit, want.RejectedCommit = gitops.PhaseOutOfSync, nil, "", "c3"
+	// A rejection leaves it OutOfSync, and Ready says why; so does a
+	// deployment a newer version replaced.
+	want.Phase, want.AwaitingApproval, want.ApprovalCommit, want.RejectedCommit, want.RejectedReason = gitops.PhaseOutOfSync, nil, "", "c3", "Rejected"
 	if err := store.Save(t.Context(), b, want); err != nil {
 		t.Fatal(err)
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil || ready.Status != controller.ConditionFalse ||
-		ready.Message != "a deployment of the commit c3 was not approved; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was rejected; a new commit or a sync submits it again" {
 		t.Errorf("Ready after a rejection = %+v", ready)
+	}
+
+	want.RejectedReason = "Superseded"
+	if err := store.Save(t.Context(), b, want); err != nil {
+		t.Fatal(err)
+	}
+
+	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil ||
+		ready.Message != "a deployment of the commit c3 was replaced by a newer version; a new commit or a sync submits it again" {
+		t.Errorf("Ready after a supersede = %+v", ready)
 	}
 }
 

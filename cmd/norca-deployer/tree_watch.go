@@ -519,7 +519,8 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 		fmt.Fprintf(out, "Awaiting approval: %s (commit %s)\n", st.AwaitingApproval[i].String(), shortSHA(st.ApprovalCommit))
 	}
 	if st.RejectedCommit != "" {
-		fmt.Fprintf(out, "Rejected: a deployment of the commit %s; a new commit or workbook sync applies it again\n", shortSHA(st.RejectedCommit))
+		fmt.Fprintf(out, "Not applied: a deployment of the commit %s was %s; a new commit or workbook sync applies it again\n",
+			shortSHA(st.RejectedCommit), st.RejectedText())
 	}
 	for _, so := range st.Stacks {
 		line := fmt.Sprintf("  %-28s %s", so.Stack, so.Outcome)

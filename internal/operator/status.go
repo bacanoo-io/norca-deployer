@@ -309,7 +309,7 @@ func (s *Status) setConditions(now time.Time) {
 	case gitops.PhaseOutOfSync:
 		ready.Message = "the last run left changes to apply"
 		if s.RejectedCommit != "" {
-			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was not approved; a new commit or a sync submits it again"
+			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was " + s.RejectedText() + "; a new commit or a sync submits it again"
 		}
 	case gitops.PhaseAwaitingApproval:
 		waiting := make([]string, 0, len(s.AwaitingApproval))

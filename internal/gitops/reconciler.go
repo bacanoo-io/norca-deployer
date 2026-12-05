@@ -1108,7 +1108,7 @@ func healTook(start time.Time) time.Duration {
 }
 
 // healHeld says why a drift of the binding is not healed now: deployments
-// that wait for approval, one that was not approved or failed after its
+// that wait for approval, one that was rejected, replaced or failed after its
 // approval, the freeze file of its commit, or a change window that is
 // closed; "" when it may.
 func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string {
@@ -1120,7 +1120,7 @@ func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string 
 	case st.RejectedCommit != "":
 		// Their job is back on its previous version, which the servers
 		// report as drift: a heal would submit the rejected version again.
-		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was not approved; a new commit or gitops sync applies it again"
+		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was " + st.RejectedText() + "; a new commit or gitops sync applies it again"
 	case st.FailedApprovalCommit != "" && st.FailedApprovalCommit == st.LastFailedCommit:
 		// The deployed revision of the release is the version that failed,
 		// which never became stable: a heal would submit it for approval

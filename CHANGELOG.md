@@ -26,7 +26,7 @@ GitHub release.
   failure and is not retried; the binding waits, its commit applied but not yet the good one (a release that can't
   be read after the apply is read once more, then taken as waiting). The poll and the drift check look at the
   release again: `InSync` (and the commit the good one, an `applied` notification) when the deployments succeeded;
-  `OutOfSync` when one was rejected or superseded by a newer version before its approval, with the commit not run
+  `OutOfSync` when one was rejected or replaced by a newer version (approved or not), with the commit not run
   again by itself (a new commit or `gitops sync` submits it again); a deployment that fails after the approval
   fails the run. `gitops status`, the JSON of the status, `workbook watch` (state `awaiting-approval`) and the
   conditions of a Binding object name the releases and the deployments that wait. No drift is healed while they

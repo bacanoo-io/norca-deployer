@@ -176,10 +176,18 @@ func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
 
 	_, server = newObjectCluster(t,
 		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
-		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef"})
+		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Rejected"})
 	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
 		"Rejected: 0123456789ab: not applied again until a new commit or gitops sync") {
 		t.Fatalf("rejected:\n%s", stdout)
+	}
+
+	_, server = newObjectCluster(t,
+		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
+		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Superseded"})
+	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
+		"Replaced: 0123456789ab: replaced by a newer version; not applied again until a new commit or gitops sync") {
+		t.Fatalf("superseded:\n%s", stdout)
 	}
 }
 

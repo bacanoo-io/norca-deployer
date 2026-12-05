@@ -18,9 +18,8 @@ const triggerApproval = "approval"
 
 // CheckApproval looks once at the releases of a binding whose deployments
 // wait for approval, as the poll and the drift check do: InSync when they
-// all succeeded, OutOfSync without a retry when one was rejected (or
-// superseded by a newer version before its approval), Failed
-// when one failed after the approval. A binding with none, or whose run is
+// all succeeded, OutOfSync without a retry when one was rejected or
+// replaced by a newer version, Failed when one failed after the approval. A binding with none, or whose run is
 // under way or scheduled (the run looks itself), is left alone.
 func (r *Reconciler) CheckApproval(ctx context.Context, name string) {
 	b, ok := r.binding(name)
@@ -50,15 +49,45 @@ func (r *Reconciler) CheckApproval(ctx context.Context, name string) {
 
 // approvalLook is what one approval check found of the releases that wait:
 // those that still wait, and the names of those that succeeded (or are
-// gone), were rejected or failed.
+// gone), were rejected, were replaced by a newer version or failed.
 type approvalLook struct {
-	waiting                []GatedRelease
-	done, rejected, failed []string
+	waiting                            []GatedRelease
+	done, rejected, superseded, failed []string
 }
 
 // changed reports whether the check found a release that no longer waits.
 func (l *approvalLook) changed(before int) bool {
-	return len(l.waiting) != before || len(l.rejected) > 0 || len(l.failed) > 0
+	return len(l.waiting) != before || l.notApplied() || len(l.failed) > 0
+}
+
+// notApplied reports whether a deployment was rejected or replaced: the
+// commit is not applied again by itself.
+func (l *approvalLook) notApplied() bool {
+	return len(l.rejected) > 0 || len(l.superseded) > 0
+}
+
+// notAppliedReason is the Ready reason the status records: Rejected when
+// one was rejected, else Superseded.
+func (l *approvalLook) notAppliedReason() string {
+	if len(l.rejected) > 0 {
+		return reasonRejected
+	}
+
+	return reasonSuperseded
+}
+
+// notAppliedText says which deployments were rejected and which a newer
+// version replaced.
+func (l *approvalLook) notAppliedText() string {
+	var parts []string
+	if len(l.rejected) > 0 {
+		parts = append(parts, "the deployment of "+strings.Join(l.rejected, ", ")+" was not approved")
+	}
+	if len(l.superseded) > 0 {
+		parts = append(parts, "the deployment of "+strings.Join(l.superseded, ", ")+" was replaced by a newer version")
+	}
+
+	return strings.Join(parts, "; ")
 }
 
 // lookAtGates reads the Ready condition of each release of st that waits
@@ -92,6 +121,8 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 			look.done = append(look.done, name)
 		case gateRejected:
 			look.rejected = append(look.rejected, name+" ("+why+")")
+		case gateSuperseded:
+			look.superseded = append(look.superseded, name+" ("+why+")")
 		case gateFailed:
 			look.failed = append(look.failed, name+" ("+why+")")
 		default:
@@ -106,8 +137,8 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 // releases that wait (CheckApproval; a run looks before it starts, with the
 // trigger of the run). It changes the status only when a release no longer
 // waits, and notifies the change: applied when all succeeded, rejected
-// (also for a deployment a newer version superseded before its approval),
-// or failed (and degraded) as a failed run does. The pending image updates are
+// (also for a deployment a newer version replaced; the text says which), or
+// failed (and degraded) as a failed run does. The pending image updates are
 // settled then, not while the deployments wait.
 func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *BindingStatus, trigger string) {
 	b := &env.binding
@@ -139,8 +170,8 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	)
 
 	switch {
-	case len(look.rejected) > 0:
-		decided = fmt.Errorf("the deployment of %s was not approved", strings.Join(look.rejected, ", "))
+	case look.notApplied():
+		decided = errors.New(look.notAppliedText())
 	case len(look.failed) > 0:
 		decided = fmt.Errorf("the deployment of %s failed after the approval", strings.Join(look.failed, ", "))
 	}
@@ -154,8 +185,8 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 		}
 
 		switch {
-		case len(look.rejected) > 0:
-			cur.Rejected()
+		case look.notApplied():
+			cur.Rejected(look.notAppliedReason())
 		case len(look.failed) > 0:
 			if cur.Phase == PhaseAwaitingApproval {
 				// A failed apply: not retried until a new commit.
@@ -178,8 +209,8 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 
 	notifier := env.notifier
 	switch {
-	case len(look.rejected) > 0:
-		log("APPROVAL", "Rejected: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
+	case look.notApplied():
+		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
 		notifier.Notify(Notification{Event: config.NotifyRejected, Binding: b.Name, Commit: commit,
 			Summary: decided.Error() + ": a new commit or gitops sync submits it again"})
 		r.settleImages(ctx, env, b, commit, decided, log)

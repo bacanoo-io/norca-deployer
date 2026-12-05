@@ -179,9 +179,10 @@ func TestReconciler_AnUnreadReleaseWaitsUntilItIsRead(t *testing.T) {
 	g.noRunScheduled(t)
 }
 
-// A deployment cancelled by a newer version before its approval (Ready
-// False / Superseded) is handled as a rejection: OutOfSync, not run again
-// by itself, no heal.
+// A deployment that a newer version of the job replaced (Ready False /
+// Superseded, approved or not) is handled as a rejection: OutOfSync, not run
+// again by itself, no heal; the texts say that it was replaced, not that it
+// was not approved (re-review N4).
 func TestReconciler_ASupersededDeploymentIsNotRetried(t *testing.T) {
 	g := newGateFixture(t)
 	g.run(t, triggerPoll)
@@ -189,17 +190,21 @@ func TestReconciler_ASupersededDeploymentIsNotRetried(t *testing.T) {
 	g.f.setRelease("cache", releaseAnswer("False", "Superseded", "cancelled by a newer version"))
 	g.r.PollOnce(t.Context(), g.b.Name)
 	st := g.status(t)
-	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.LastGoodCommit != "" || st.LastFailedCommit != "" {
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.RejectedReason != reasonSuperseded || st.LastGoodCommit != "" || st.LastFailedCommit != "" {
 		t.Fatalf("after the supersede: %+v", st)
 	}
-	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Superseded: cancelled by a newer version) was not approved") {
+	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Superseded: cancelled by a newer version) "+
+		"was replaced by a newer version: a new commit or gitops sync submits it again" {
 		t.Fatalf("notifications %q", got)
 	}
 	g.noRunScheduled(t)
 	g.run(t, triggerWebhook)
 	g.noRunScheduled(t)
-	if why := healHeld(&g.b, st, time.Now()); why == "" {
-		t.Fatal("the heal is not held")
+	if why := healHeld(&g.b, st, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+		t.Fatalf("heal held: %q", why)
+	}
+	if _, why := st.ShouldRun(sha, 3, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+		t.Fatalf("run refused: %q", why)
 	}
 }
 
@@ -278,14 +283,14 @@ func TestBindingStatus_AwaitingApproval(t *testing.T) {
 	}
 
 	st = waiting()
-	st.Rejected()
-	if st.Phase != PhaseOutOfSync || st.RejectedCommit != gated || st.LastGoodCommit != good || st.AwaitingApproval != nil {
+	st.Rejected(reasonRejected)
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != gated || st.RejectedReason != reasonRejected || st.LastGoodCommit != good || st.AwaitingApproval != nil {
 		t.Fatalf("rejected: %+v", st)
 	}
 	if st.NeedsRun(gated, 3, now) {
 		t.Fatal("a poll submits the rejected commit again")
 	}
-	if ok, why := st.ShouldRun(gated, 3, now); ok || !strings.Contains(why, "was not approved") {
+	if ok, why := st.ShouldRun(gated, 3, now); ok || !strings.Contains(why, "was rejected") {
 		t.Fatalf("a run of the rejected commit: %v, %q", ok, why)
 	}
 	if ok, _ := st.ShouldRun(newer, 3, now); !ok {
@@ -293,7 +298,7 @@ func TestBindingStatus_AwaitingApproval(t *testing.T) {
 	}
 	// gitops sync submits it again.
 	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: gated, Gated: []GatedRelease{waitingCache}}, now)
-	if st.RejectedCommit != "" || st.Phase != PhaseAwaitingApproval {
+	if st.RejectedCommit != "" || st.RejectedReason != "" || st.Phase != PhaseAwaitingApproval {
 		t.Fatalf("submitted again: %+v", st)
 	}
 
@@ -304,8 +309,8 @@ func TestBindingStatus_AwaitingApproval(t *testing.T) {
 		t.Fatalf("heal while waiting: %q", why)
 	}
 	st = waiting()
-	st.Rejected()
-	if why := healHeld(b, st, now); !strings.Contains(why, "was not approved") {
+	st.Rejected(reasonRejected)
+	if why := healHeld(b, st, now); !strings.Contains(why, "was rejected") {
 		t.Fatalf("heal after a rejection: %q", why)
 	}
 
@@ -459,10 +464,11 @@ func TestReconciler_ARejectedDeploymentIsNotRetried(t *testing.T) {
 	g.f.setRelease("cache", rejected)
 	g.r.CheckApproval(t.Context(), g.b.Name)
 	st := g.status(t)
-	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.LastGoodCommit != "" || st.AwaitingApproval != nil || st.LastFailedCommit != "" {
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.RejectedReason != reasonRejected || st.LastGoodCommit != "" || st.AwaitingApproval != nil || st.LastFailedCommit != "" {
 		t.Fatalf("after the rejection: %+v", st)
 	}
-	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Rejected: Deployment rejected) was not approved") {
+	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Rejected: Deployment rejected) was not approved: "+
+		"a new commit or gitops sync submits it again" {
 		t.Fatalf("notifications %q", got)
 	}
 
