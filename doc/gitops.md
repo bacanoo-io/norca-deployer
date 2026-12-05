@@ -245,8 +245,9 @@ good, the last operation, the last error and the failures in a row.
   succeeded the binding is `InSync` and the commit its good one. A
   rejection leaves it `OutOfSync` (`Rejected:`): its commit is not run again by itself, since a run would submit
   the same version for approval again; a new commit or `gitops sync` submits it. A deployment that fails after
-  the approval fails the run, as a failed apply does. No drift is healed while the deployments wait or after a
-  rejection, and the tests of `policy.test` skip a release that waits. A binding with neither a poll nor a drift
+  the approval fails the run, as a failed apply does. No drift is healed while the deployments wait, after a
+  rejection, or while the binding is `Failed` after such a failure (a heal would submit the version again), and the
+  tests of `policy.test` skip a release that waits. A binding with neither a poll nor a drift
   check (`poll_interval` and `drift_interval` off) looks again only at its next run.
 - **Change window.** With `policy.window` a binding applies only inside the window: a run outside it only plans,
   the status says when the window opens (`Window:` in `gitops status`), and a run when it opens applies the head

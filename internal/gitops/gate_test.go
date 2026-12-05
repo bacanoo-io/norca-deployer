@@ -476,11 +476,18 @@ func TestReconciler_ADeploymentThatFailsAfterTheApprovalFails(t *testing.T) {
 
 	g.r.PollOnce(t.Context(), g.b.Name)
 	g.noRunScheduled(t)
+
+	// M16: the release's deployed revision is the version that failed; a
+	// heal would submit it for approval again.
+	if why := healHeld(&g.b, g.status(t), time.Now()); !strings.Contains(why, "failed after the approval") {
+		t.Fatalf("heal held: %q", why)
+	}
 }
 
-// A drift check while the deployments wait, or after a rejection, heals
-// nothing: the heal waits as it waits for a change window. A binding in
-// sync is healed.
+// A drift check while the deployments wait, after a rejection, or after a
+// deployment that failed after its approval (M16) heals nothing: the heal
+// waits as it waits for a change window. A binding in sync is healed, and
+// so is one whose later commit failed.
 func TestReconciler_NoHealWhileADeploymentWaitsOrWasRejected(t *testing.T) {
 	good := strings.Repeat("a", 40)
 	for name, tc := range map[string]struct {
@@ -489,7 +496,11 @@ func TestReconciler_NoHealWhileADeploymentWaitsOrWasRejected(t *testing.T) {
 	}{
 		"awaiting approval": {st: BindingStatus{Phase: PhaseAwaitingApproval, LastGoodCommit: good, ApprovalCommit: sha, AwaitingApproval: []GatedRelease{waitingCache}}},
 		"rejected":          {st: BindingStatus{Phase: PhaseOutOfSync, LastGoodCommit: good, RejectedCommit: sha}},
-		"in sync":           {st: BindingStatus{Phase: PhaseInSync, LastGoodCommit: good}, heal: true},
+		"failed after the approval": {st: BindingStatus{Phase: PhaseFailed, LastGoodCommit: good, LastFailedCommit: sha,
+			ConsecutiveFailures: 1, FailedApprovalCommit: sha}},
+		"failed, another commit since": {st: BindingStatus{Phase: PhaseFailed, LastGoodCommit: good, LastFailedCommit: strings.Repeat("c", 40),
+			ConsecutiveFailures: 1, FailedApprovalCommit: sha}, heal: true},
+		"in sync": {st: BindingStatus{Phase: PhaseInSync, LastGoodCommit: good}, heal: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{

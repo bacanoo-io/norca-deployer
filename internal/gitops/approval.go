@@ -158,6 +158,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 			if cur.Phase == PhaseAwaitingApproval {
 				// A failed apply: not retried until a new commit.
 				cur.Failed(commit, decided, b.MaxFailures(), r.now())
+				cur.FailedApprovalCommit = commit
 				degraded = cur.Phase == PhaseDegraded
 			}
 			cur.AwaitingApproval, cur.ApprovalCommit = nil, ""

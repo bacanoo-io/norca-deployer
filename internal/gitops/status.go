@@ -97,6 +97,10 @@ type BindingStatus struct {
 	// not run again by itself, as that would submit it for approval again; a
 	// new commit or gitops sync does.
 	RejectedCommit string `json:"rejectedCommit,omitempty"`
+	// FailedApprovalCommit is a commit whose deployment failed after its
+	// approval: while it is the last failed commit no drift is healed, as
+	// the heal would submit the failed version for approval again.
+	FailedApprovalCommit string `json:"failedApprovalCommit,omitempty"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
@@ -243,7 +247,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
-	st.RejectedCommit = ""
+	st.RejectedCommit, st.FailedApprovalCommit = "", ""
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
 	if res.Commit != "" {
