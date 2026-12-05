@@ -177,6 +177,8 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 		"PUT /v1/rigger/stack/apply?namespace=platform&region=eu",
 		"GET /v1/rigger/operation/" + gitopsOperation + "/log?namespace=platform&region=eu&wait=10s",
 		"GET /v1/object/rigger.norca.io/Operation/" + gitopsOperation + "?namespace=platform&region=eu",
+		// Whether the deployment of the installed release waits for approval.
+		"GET /v1/release/cache?namespace=platform&region=eu",
 	}
 	if !slices.Equal(api.calls, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(api.calls, "\n"), strings.Join(want, "\n"))

@@ -129,7 +129,7 @@
               "name":       {"type": "string", "minLength": 1},
               "url_secret": {"type": "string", "pattern": "^gitops/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$", "description": "The secret with the url item and its allowed_urls"},
               "format":     {"type": "string", "enum": ["json", "slack", "mattermost"]},
-              "events":     {"type": "array", "items": {"type": "string", "enum": ["applied", "failed", "degraded", "drifted", "healed", "image-updated", "image-failed"]}}
+              "events":     {"type": "array", "items": {"type": "string", "enum": ["applied", "failed", "degraded", "drifted", "healed", "image-updated", "image-failed", "awaiting-approval", "rejected"]}}
             }
           }
         },

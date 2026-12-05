@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// triggerApproval names the log entries of the approval check that a poll
+// or a drift check makes.
+const triggerApproval = "approval"
+
+// CheckApproval looks once at the releases of a binding whose deployments
+// wait for approval, as the poll and the drift check do: InSync when they
+// all succeeded, OutOfSync without a retry when one was rejected, Failed
+// when one failed after the approval. A binding with none, or whose run is
+// under way or scheduled (the run looks itself), is left alone.
+func (r *Reconciler) CheckApproval(ctx context.Context, name string) {
+	b, ok := r.binding(name)
+	if !ok {
+		return
+	}
+
+	st, err := r.updateStatus(ctx, &b, nil)
+	if err != nil || len(st.AwaitingApproval) == 0 || r.active(name) {
+		return
+	}
+
+	env := r.prepare(ctx, b)
+	if unregistered(ctx) {
+		return
+	}
+
+	if env.err != nil {
+		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerApproval, Phase: "WARN",
+			Details: "The deployments that wait for approval were not looked at: the binding was not prepared", Error: env.err.Error()})
+
+		return
+	}
+
+	r.checkApproval(ctx, env, st, triggerApproval)
+}
+
+// approvalLook is what one approval check found of the releases that wait:
+// those that still wait, and the names of those that succeeded (or are
+// gone), were rejected or failed.
+type approvalLook struct {
+	waiting                []GatedRelease
+	done, rejected, failed []string
+}
+
+// changed reports whether the check found a release that no longer waits.
+func (l *approvalLook) changed(before int) bool {
+	return len(l.waiting) != before || len(l.rejected) > 0 || len(l.failed) > 0
+}
+
+// lookAtGates reads the Ready condition of each release of st that waits
+// for approval, each with the client of its stack. An error stops the look:
+// nothing is decided on a part of them.
+func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approvalLook, error) {
+	b := &env.binding
+	look := &approvalLook{}
+
+	for _, g := range st.AwaitingApproval {
+		name := g.Namespace + "/" + g.Release
+
+		client, err := env.stackClient(b, g.Stack)
+		if err != nil {
+			return nil, err
+		}
+
+		rr, err := readReadiness(ctx, client, ReleaseRef{Namespace: g.Namespace, Name: g.Release}, b.Region)
+		switch {
+		case errors.Is(err, errReleaseGone):
+			// Uninstalled meanwhile: nothing of it waits.
+			look.done = append(look.done, name+" (uninstalled)")
+
+			continue
+		case err != nil:
+			return nil, err
+		}
+
+		switch state, why := rr.state(); state {
+		case gateReady:
+			look.done = append(look.done, name)
+		case gateRejected:
+			look.rejected = append(look.rejected, name+" ("+why+")")
+		case gateFailed:
+			look.failed = append(look.failed, name+" ("+why+")")
+		default:
+			look.waiting = append(look.waiting, g)
+		}
+	}
+
+	return look, nil
+}
+
+// checkApproval is the approval check of a binding whose status st has
+// releases that wait (CheckApproval; a run looks before it starts, with the
+// trigger of the run). It changes the status only when a release no longer
+// waits, and notifies the change: applied when all succeeded, rejected, or
+// failed (and degraded) as a failed run does. The pending image updates are
+// settled then, not while the deployments wait.
+func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *BindingStatus, trigger string) {
+	b := &env.binding
+	commit := st.ApprovalCommit
+	log := func(phase, details string, err error) {
+		e := LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: trigger, Phase: phase, Details: details, CommitSHA: commit}
+		if err != nil {
+			e.Error = err.Error()
+		}
+		r.logger.Log(e)
+	}
+
+	look, err := lookAtGates(ctx, env, st)
+	switch {
+	case unregistered(ctx):
+		return
+	case err != nil:
+		log("WARN", "The deployments that wait for approval were not looked at", err)
+
+		return
+	case !look.changed(len(st.AwaitingApproval)):
+		return
+	}
+
+	var (
+		decided           error
+		applied, degraded bool
+		stale             bool
+	)
+
+	switch {
+	case len(look.rejected) > 0:
+		decided = fmt.Errorf("the deployment of %s was rejected", strings.Join(look.rejected, ", "))
+	case len(look.failed) > 0:
+		decided = fmt.Errorf("the deployment of %s failed after the approval", strings.Join(look.failed, ", "))
+	}
+
+	r.saveStatus(ctx, b, log, func(cur *BindingStatus) {
+		if cur.ApprovalCommit != commit || len(cur.AwaitingApproval) == 0 {
+			// A run changed them meanwhile: it decided.
+			stale = true
+
+			return
+		}
+
+		switch {
+		case len(look.rejected) > 0:
+			cur.Rejected()
+		case len(look.failed) > 0:
+			if cur.Phase == PhaseAwaitingApproval {
+				// A failed apply: not retried until a new commit.
+				cur.Failed(commit, decided, b.MaxFailures(), r.now())
+				degraded = cur.Phase == PhaseDegraded
+			}
+			cur.AwaitingApproval, cur.ApprovalCommit = nil, ""
+		case len(look.waiting) == 0:
+			applied = cur.Phase == PhaseAwaitingApproval
+			cur.Approved()
+		default:
+			cur.AwaitingApproval = look.waiting
+		}
+	})
+
+	if stale || unregistered(ctx) {
+		return
+	}
+
+	notifier := env.notifier
+	switch {
+	case len(look.rejected) > 0:
+		log("APPROVAL", "Rejected: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
+		notifier.Notify(Notification{Event: config.NotifyRejected, Binding: b.Name, Commit: commit,
+			Summary: decided.Error() + ": a new commit or gitops sync submits it again"})
+		r.settleImages(ctx, env, b, commit, decided, log)
+	case decided != nil:
+		log("FAILED", "The approved deployments failed", decided)
+		note := Notification{Event: config.NotifyFailed, Binding: b.Name, Commit: commit, Summary: "the approved deployment failed", Error: decided.Error()}
+		notifier.Notify(note)
+		if degraded {
+			note.Event = config.NotifyDegraded
+			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", b.MaxFailures())
+			notifier.Notify(note)
+		}
+		r.settleImages(ctx, env, b, commit, decided, log)
+	case len(look.waiting) == 0:
+		summary := "the approved deployments succeeded: " + strings.Join(look.done, ", ")
+		log("APPROVAL", summary, nil)
+		if applied {
+			notifier.Notify(Notification{Event: config.NotifyApplied, Binding: b.Name, Commit: commit, Summary: summary})
+		}
+		r.settleImages(ctx, env, b, commit, nil, log)
+	default:
+		log("APPROVAL", "Done: "+strings.Join(look.done, ", ")+"; still waiting for approval: "+gatedText(look.waiting), nil)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,9 @@ type cluster struct {
 	planned int
 	// values are the values of the variables each apply sent.
 	values []string
+	// gated are the namespaces whose operation upgrades the release r, whose
+	// deployment then waits for approval.
+	gated map[string]bool
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -103,8 +107,14 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		return http.StatusOK, `{"Phase":"Succeeded","Finished":true,"Lines":[]}`, nil
 	case strings.HasPrefix(u.Path, "/v1/object/rigger.norca.io/Operation/"):
 		name := strings.TrimPrefix(u.Path, "/v1/object/rigger.norca.io/Operation/")
+		outcomes := "[]"
+		if opNS := strings.TrimPrefix(name, "op-"); c.gated[opNS] {
+			outcomes = `[{"namespace":"` + opNS + `","release":"r","action":"upgrade","revision":2.0}]`
+		}
 
-		return http.StatusOK, `{"Name":"` + name + `","Status":{"phase":"Succeeded","outcomes":[]}}`, nil
+		return http.StatusOK, `{"Name":"` + name + `","Status":{"phase":"Succeeded","outcomes":` + outcomes + `}}`, nil
+	case u.Path == "/v1/release/r" && c.gated[ns]:
+		return http.StatusOK, `{"Status":{"revision":2,"conditions":[{"type":"Ready","status":"Unknown","reason":"AwaitingApproval"}]}}`, nil
 	}
 
 	return http.StatusNotFound, "not in the fake: " + path, nil
@@ -159,6 +169,41 @@ func TestBindingApplierWaitedInSync(t *testing.T) {
 			t.Fatalf("the summary %q", got)
 		}
 	})
+}
+
+// A stack whose release waits for approval after its apply holds nothing
+// back: the stacks after it are applied, as the servers apply the releases
+// after it in a stack, and the run names the release that waits.
+func TestBindingApplier_AGatedStack(t *testing.T) {
+	t.Parallel()
+
+	verified := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+	origin := &gitops.Origin{Repository: "https://git.example/acme/platform", Commit: strings.Repeat("a", 40)}
+	c := &cluster{members: oneServer, gated: map[string]bool{"apps": true}, plans: map[string]string{
+		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
+		"web":     planOf("workbook-ns-web", "web", "install", ""),
+	}}
+
+	var events []string
+
+	res, err := (&BindingApplier{}).ApplyTree(t.Context(), verified, fetchedTree(), origin, c, func(e gitops.Event) { events = append(events, e.Details) }, nil)
+	if err != nil {
+		t.Fatalf("ApplyTree: %v\n%s", err, strings.Join(events, "\n"))
+	}
+
+	if res.Outcome != gitops.OutcomeApplied || strings.Join(c.applies, ",") != "apps,web" {
+		t.Fatalf("result %+v, applies %v", res, c.applies)
+	}
+
+	want := []gitops.GatedRelease{{Stack: "workbook-ns-apps", Namespace: "apps", Release: "r", Revision: 2}}
+	if !reflect.DeepEqual(res.Gated, want) {
+		t.Fatalf("gated %+v", res.Gated)
+	}
+
+	if !strings.Contains(res.String(), "waiting for approval: apps/r") {
+		t.Fatalf("the summary %q", res.String())
+	}
 }
 
 // A tree no signature vouches for goes stack by stack to the servers only

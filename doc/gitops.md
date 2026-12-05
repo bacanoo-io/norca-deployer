@@ -221,8 +221,8 @@ memory and time limits lose only that process, and are sent an unsigned stack to
 The daemon keeps the status of each binding in the cluster, in the Variable `gitops/<binding>/status` of the
 binding's namespace, so that a restarted daemon (or one on another machine) goes on where the last stopped. Its
 token needs `read` and `write` on that Variable path. The status holds the phase (`InSync`, `OutOfSync` after a
-plan-only run with changes, `Applying`, `Failed`, `Degraded`), the last commit seen, applied and good, the last
-operation, the last error and the failures in a row.
+plan-only run with changes, `Applying`, `Failed`, `Degraded`, `AwaitingApproval`), the last commit seen, applied and
+good, the last operation, the last error and the failures in a row.
 
 - **Poll.** Next to the webhook the daemon asks the Git host for the head of the binding's branch or tag every
   `poll_interval` (with a jitter), the way `git ls-remote` does, with the credentials of the binding. A head that
@@ -234,6 +234,18 @@ operation, the last error and the failures in a row.
 - **Degraded.** After `max_failures` failed runs of a commit in a row the binding is `Degraded`: it keeps being
   watched and stops retrying that commit. A new commit runs, and so does `gitops sync`.
 - **Pause.** `gitops pause` stops the runs of a binding, pushes and polls included; it is still watched.
+- **Approval.** A job with `gate { approval = true }` does not roll out a submitted version until an operator
+  approves its deployment (`norca deployment run <id>`) or rejects it (`norca deployment fail <id>`). An apply that
+  ends at such a gate is no failure: the servers record the release as deployed, with the `Ready` condition
+  `Unknown` and the reason `AwaitingApproval`, and the binding is `AwaitingApproval`. The commit is applied, not yet
+  the good one, and no poll runs it again. The status names the releases and the deployments that wait
+  (`Approval:` in `gitops status`, `awaitingApproval` in the JSON). The poll and the drift check look at the
+  releases again: when their deployments succeeded the binding is `InSync` and the commit its good one. A
+  rejection leaves it `OutOfSync` (`Rejected:`): its commit is not run again by itself, since a run would submit
+  the same version for approval again; a new commit or `gitops sync` submits it. A deployment that fails after
+  the approval fails the run, as a failed apply does. No drift is healed while the deployments wait or after a
+  rejection, and the tests of `policy.test` skip a release that waits. A binding with neither a poll nor a drift
+  check (`poll_interval` and `drift_interval` off) looks again only at its next run.
 - **Change window.** With `policy.window` a binding applies only inside the window: a run outside it only plans,
   the status says when the window opens (`Window:` in `gitops status`), and a run when it opens applies the head
   of the branch. `gitops sync` applies outside the window too: a person asked for it. Drift is not healed outside
@@ -455,7 +467,9 @@ the log; the metric `norca_deployer_gitops_webhook_deliveries_total{result="unau
 The daemon posts an outgoing webhook when a binding is `applied`, a run `failed`, a binding turns `degraded` (it
 failed `max_failures` times and waits for a new commit or `gitops sync`), its releases `drifted` (when the drift
 changes, not at every check), a drift is `healed`, or a [pending image update](#pending-image-updates) is
-applied (`image-updated`) or failed (`image-failed`).
+applied (`image-updated`) or failed (`image-failed`). An apply whose deployments wait for an operator's approval
+is `awaiting-approval` (no failure); when they succeed the binding is `applied`, a rejection is `rejected`, and a
+deployment that fails after the approval is `failed`.
 
 ```hcl
 rigger {

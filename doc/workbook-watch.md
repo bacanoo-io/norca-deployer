@@ -125,7 +125,7 @@ watcher runs as a Norca job.
 | --- | --- |
 | `POST /v1/workbook/webhook` | a push (the HMAC providers of the GitOps daemon); `/v1/gitops/webhook` works too |
 | `GET /healthz` | liveness, for a service check or a systemd watchdog; no token |
-| `GET /v1/workbook/status` | `idle`, `running`, `paused`, `degraded`, `frozen` (the commit has a `freeze` file) or `waiting` (for the change window), the binding status: commits, the outcome of each stack, held stacks and why, drift |
+| `GET /v1/workbook/status` | `idle`, `running`, `paused`, `degraded`, `frozen` (the commit has a `freeze` file), `waiting` (for the change window) or `awaiting-approval` (the deployments of the last apply wait for an operator's [approval](gitops.md#status-retries-and-pause)), the binding status: commits, the outcome of each stack, held stacks and why, the releases that wait for approval, drift |
 | `GET /v1/workbook/runs?tail=N` | the outcomes of the last runs |
 | `GET /v1/workbook/logs?tail=N` | the log of the last runs |
 | `GET /v1/workbook/drift` | the drifted releases of the last drift check |

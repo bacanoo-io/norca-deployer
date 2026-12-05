@@ -397,6 +397,11 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, f
 		if ar.Operation != "" {
 			res.Operation = ar.Operation
 		}
+
+		// The releases whose deployments wait for approval: the stacks
+		// after them are applied, as the servers apply the releases after
+		// one in a stack.
+		res.Gated = append(res.Gated, ar.Gated...)
 	}
 
 	if err != nil {

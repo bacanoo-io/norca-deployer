@@ -127,6 +127,39 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	if s = storedStatus(t, backend); !s.IsTrue(controller.ConditionProgressing) || s.IsTrue(controller.ConditionReady) || s.IsTrue(controller.ConditionDegraded) {
 		t.Errorf("conditions of Applying = %+v", s.Conditions)
 	}
+
+	// AwaitingApproval waits for an operator: not ready, not progressing,
+	// not degraded; Ready names the deployments that wait.
+	want.Phase, want.LastError, want.ConsecutiveFailures = gitops.PhaseAwaitingApproval, "", 0
+	want.ApprovalCommit = "c3"
+	want.AwaitingApproval = []gitops.GatedRelease{{Stack: "workbook-ns-apps", Namespace: "apps", Release: "web", Revision: 4,
+		Deployments: []gitops.WaitingDeployment{{Job: "web", ID: "0b5e9f3c"}}}}
+	if err := store.Save(t.Context(), b, want); err != nil {
+		t.Fatal(err)
+	}
+
+	s = storedStatus(t, backend)
+	ready := s.Condition(controller.ConditionReady)
+	if ready == nil || ready.Status != controller.ConditionFalse || ready.Reason != gitops.PhaseAwaitingApproval ||
+		ready.Message != "the deployments wait for approval: apps/web (deployment 0b5e9f3c of the job web)" ||
+		s.IsTrue(controller.ConditionProgressing) || s.IsTrue(controller.ConditionDegraded) {
+		t.Errorf("conditions of AwaitingApproval = %+v", s.Conditions)
+	}
+
+	if got, err := store.Load(t.Context(), b); err != nil || !reflect.DeepEqual(got.AwaitingApproval, want.AwaitingApproval) || got.ApprovalCommit != "c3" {
+		t.Errorf("Load of AwaitingApproval = %+v, %v", got, err)
+	}
+
+	// A rejection leaves it OutOfSync, and Ready says why.
+	want.Phase, want.AwaitingApproval, want.ApprovalCommit, want.RejectedCommit = gitops.PhaseOutOfSync, nil, "", "c3"
+	if err := store.Save(t.Context(), b, want); err != nil {
+		t.Fatal(err)
+	}
+
+	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil || ready.Status != controller.ConditionFalse ||
+		ready.Message != "a deployment of the commit c3 was rejected; a new commit or a sync submits it again" {
+		t.Errorf("Ready after a rejection = %+v", ready)
+	}
 }
 
 // The common fields another writer set (the observed generation of the

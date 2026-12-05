@@ -195,6 +195,9 @@ func TestSync_ApplyFollowsTheOperationToItsEnd(t *testing.T) {
 		"GET /v1/rigger/operation/" + op + "/log?namespace=production&region=eu&wait=10s",
 		"GET /v1/rigger/operation/" + op + "/log?after=2&namespace=production&region=eu&wait=10s",
 		"GET /v1/object/rigger.norca.io/Operation/" + op + "?namespace=production&region=eu",
+		// Whether the deployment of the installed release waits for
+		// approval; the unchanged one is not asked.
+		"GET /v1/release/cache?namespace=production&region=eu",
 	}
 	if calls := f.called(); !slices.Equal(calls, want) {
 		t.Errorf("calls\n%s\nwant\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))

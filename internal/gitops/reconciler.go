@@ -489,6 +489,15 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		log("WARN", "The binding status was not read; the run goes on", err)
 		st = &BindingStatus{Binding: binding.Name}
 	}
+	// Deployments that waited for approval may be decided by now: a
+	// rejected commit is not run again by itself, and the releases that
+	// still wait are added to those this run applies.
+	if len(st.AwaitingApproval) > 0 && env.err == nil && trigger != triggerHeal {
+		r.checkApproval(ctx, env, st, trigger)
+		if cur, err := r.updateStatus(ctx, &binding, nil); err == nil {
+			st = cur
+		}
+	}
 	metrics, _ := r.observers()
 	notifier := env.notifier
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
@@ -612,6 +621,13 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	if err != nil {
 		return fail(err)
 	}
+	// The releases this run left waiting for approval; a release of an
+	// earlier apply whose deployment still waits keeps the binding waiting
+	// too, also when this run had nothing to do.
+	gated := len(res.Gated)
+	if res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync {
+		res.Gated = mergeGated(res.Gated, st.AwaitingApproval)
+	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
@@ -624,7 +640,16 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		r.armWindow(binding.Name, windowWait)
 	}
 	metrics.ran(binding.Name, res.Outcome, time.Since(start))
-	if res.Outcome == OutcomeApplied {
+	switch {
+	case res.Outcome == OutcomeApplied && len(res.Gated) > 0:
+		// Not applied yet: the deployments wait for an operator. The image
+		// updates are settled when they are decided.
+		log("APPROVAL", "The apply waits for approval: "+gatedText(res.Gated), nil)
+		if gated > 0 && !unregistered(ctx) {
+			notifier.Notify(Notification{Event: config.NotifyAwaitingApproval, Binding: binding.Name, Commit: res.Commit, Operation: res.Operation,
+				Summary: "the apply waits for approval: " + gatedText(res.Gated)})
+		}
+	case res.Outcome == OutcomeApplied:
 		note := Notification{Event: config.NotifyApplied, Binding: binding.Name, Commit: res.Commit, Operation: res.Operation, Summary: res.String()}
 		if trigger == triggerHeal {
 			note.Event, note.Summary = config.NotifyHealed, "the drift is healed: "+res.String()
@@ -959,8 +984,15 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		return
 	}
 
-	var run bool
+	var (
+		run   bool
+		gated *BindingStatus
+	)
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		if len(st.AwaitingApproval) > 0 {
+			cp := *st
+			gated = &cp
+		}
 		st.LastPoll = r.now()
 		if err != nil {
 			st.LastPollError = safeError(err)
@@ -977,6 +1009,11 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		// Watched also while paused or Degraded.
 		st.LastSeenCommit = head
 	})
+	// The poll looks at the deployments that wait for approval too: the
+	// binding is InSync when they succeed.
+	if gated != nil && env.err == nil && !r.active(name) {
+		r.checkApproval(ctx, env, gated, triggerApproval)
+	}
 	metrics, _ := r.observers()
 	switch {
 	case err != nil:
@@ -1070,10 +1107,19 @@ func healTook(start time.Time) time.Duration {
 	return max(time.Since(start), time.Nanosecond)
 }
 
-// healHeld says why a drift of the binding is not healed now: the freeze
-// file of its commit, or a change window that is closed; "" when it may.
+// healHeld says why a drift of the binding is not healed now: deployments
+// that wait for approval or one that was rejected, the freeze file of its
+// commit, or a change window that is closed; "" when it may.
 func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string {
 	switch {
+	case st.Phase == PhaseAwaitingApproval:
+		// The releases that wait are deployed as they should be: a rollback
+		// would submit their versions again.
+		return "the deployments of the commit " + shortCommit(st.ApprovalCommit) + " wait for approval"
+	case st.RejectedCommit != "":
+		// Their job is back on its previous version, which the servers
+		// report as drift: a heal would submit the rejected version again.
+		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was rejected; a new commit or gitops sync applies it again"
 	case st.Frozen != "":
 		return "the commit is frozen (" + st.Frozen + ")"
 	case !b.ChangeWindow().Open(now):

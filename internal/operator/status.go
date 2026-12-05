@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -291,7 +292,10 @@ func (s *ObjectStatusStore) object(ctx context.Context, name string) (*controlle
 // setConditions sets the standard conditions from the phase of the binding:
 // Ready when it is in sync, Progressing while it applies (or a failed run is
 // retried), Degraded when it stopped retrying. The message of a failure is
-// the binding's last error, which the reconciler keeps free of secrets.
+// the binding's last error, which the reconciler keeps free of secrets. A
+// binding whose deployments wait for approval is not Ready (the reason
+// AwaitingApproval, the message names the releases and deployments) and not
+// Progressing: it waits for an operator.
 func (s *Status) setConditions(now time.Time) {
 	ready := controller.Condition{Type: controller.ConditionReady, Status: controller.ConditionFalse, Reason: s.Phase}
 	progressing := controller.Condition{Type: controller.ConditionProgressing, Status: controller.ConditionFalse, Reason: s.Phase}
@@ -304,6 +308,15 @@ func (s *Status) setConditions(now time.Time) {
 		progressing.Status = controller.ConditionTrue
 	case gitops.PhaseOutOfSync:
 		ready.Message = "the last run left changes to apply"
+		if s.RejectedCommit != "" {
+			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was rejected; a new commit or a sync submits it again"
+		}
+	case gitops.PhaseAwaitingApproval:
+		waiting := make([]string, 0, len(s.AwaitingApproval))
+		for i := range s.AwaitingApproval {
+			waiting = append(waiting, s.AwaitingApproval[i].String())
+		}
+		ready.Message = "the deployments wait for approval: " + strings.Join(waiting, ", ")
 	case gitops.PhaseFailed:
 		ready.Message = s.LastError
 		if s.Retryable {

@@ -216,6 +216,17 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		return
 	}
 
+	// The drift check looks at the deployments that wait for approval too,
+	// before it decides on a heal.
+	if len(st.AwaitingApproval) > 0 && !r.active(name) {
+		if env := r.prepare(ctx, b); env.err == nil && !unregistered(ctx) {
+			r.checkApproval(ctx, env, st, triggerApproval)
+			if cur, err := r.updateStatus(ctx, &b, nil); err == nil {
+				st = cur
+			}
+		}
+	}
+
 	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
 	if err != nil {
 		if !unregistered(ctx) {

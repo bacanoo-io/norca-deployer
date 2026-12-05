@@ -21,6 +21,16 @@ GitHub release.
   --format json` prints the object's status as JSON. `@file` and `!env:` values are
   refused in it. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`). See
   [the GitOps operator](doc/gitops-operator.md).
+- The GitOps binding phase `AwaitingApproval`, for a job with an approval gate (`gate { approval = true }`): an
+  apply whose release the servers record as deployed with `Ready` `Unknown` and the reason `AwaitingApproval` is no
+  failure and is not retried; the binding waits, its commit applied but not yet the good one. The poll and the
+  drift check look at the release again: `InSync` (and the commit the good one, an `applied` notification) when the
+  deployments succeeded; `OutOfSync` when one was rejected, with the commit not run again by itself (a new commit or
+  `gitops sync` submits it again); a deployment that fails after the approval fails the run. `gitops status`, the
+  JSON of the status, `workbook watch` (state `awaiting-approval`) and the conditions of a Binding object name the
+  releases and the deployments that wait. No drift is healed while they wait or after a rejection, `policy.test`
+  skips a release that waits, and the pending image updates are settled when the deployments are decided. New
+  notification events `awaiting-approval` and `rejected`.
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
   space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca
   servers whose Rigger has the kind `kv-entry`. The keys are resources of `workbook-global`, owned one by one; a

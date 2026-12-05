@@ -123,6 +123,9 @@ type Result struct {
 	// Frozen is the reason of the freeze file of the commit: the run only
 	// planned.
 	Frozen string `json:"frozen,omitempty"`
+	// Gated are the releases the run applied whose deployments wait for
+	// approval: the binding is AwaitingApproval until they are decided.
+	Gated []GatedRelease `json:"gated,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
@@ -166,10 +169,14 @@ func (r *Result) String() string {
 	case OutcomePlanned:
 		return fmt.Sprintf("%s%s planned, nothing applied", what, at)
 	}
-	if r.Stacks != nil {
-		return fmt.Sprintf("%s%s applied, the last operation %s", what, at, r.Operation)
+	waits := ""
+	if len(r.Gated) > 0 {
+		waits = "; waiting for approval: " + gatedText(r.Gated)
 	}
-	return fmt.Sprintf("%s%s applied by the operation %s", what, at, r.Operation)
+	if r.Stacks != nil {
+		return fmt.Sprintf("%s%s applied, the last operation %s%s", what, at, r.Operation, waits)
+	}
+	return fmt.Sprintf("%s%s applied by the operation %s%s", what, at, r.Operation, waits)
 }
 
 // Origin is where the files of a stack came from, as the servers record it
@@ -752,6 +759,13 @@ func (r *Runner) testApplied(ctx context.Context, b *config.GitOpsBinding, res *
 			continue
 		}
 
+		if res.Waits(o.Release) {
+			// The new version does not run before the approval.
+			r.report(Event{Phase: PhaseApply, Details: "the release " + o.Release.Namespace + "/" + o.Release.Name + " is not tested: its deployment waits for approval"})
+
+			continue
+		}
+
 		tr, err := TestRelease(ctx, r.Client, o.Release, b.Region)
 		if err != nil {
 			failure = err
@@ -1021,6 +1035,9 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			res := s.result(OutcomeApplied)
 			res.Releases = releaseOutcomes(end)
 			res.Outputs = s.reportOutputs(plan.Plan.Outputs)
+			// A job whose new version waits for approval ends the operation of
+			// its release at the gate (deployed, Ready Unknown).
+			res.Gated = s.gates(ctx, res.Releases)
 			return res, nil
 		case opInterrupted:
 			// The releases already done come back unchanged.

@@ -892,12 +892,25 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		}
 		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
 	}
+	writeApprovalRows(out, st)
 	for _, d := range st.Drifted {
 		var res []string
 		for _, r := range d.Resources {
 			res = append(res, r.Type+" "+r.Name+" "+r.Reason)
 		}
 		fmt.Fprintf(out, "    %-9s %s/%s: %s\n", "Drifted:", d.Namespace, d.Release, strings.Join(res, ", "))
+	}
+}
+
+// writeApprovalRows writes the releases whose deployments wait for approval,
+// with the commit they hold, and a commit a deployment of which was
+// rejected.
+func writeApprovalRows(out io.Writer, st *gitops.BindingStatus) {
+	for i := range st.AwaitingApproval {
+		fmt.Fprintf(out, "    %-9s %s waits (commit %s)\n", "Approval:", st.AwaitingApproval[i].String(), short(st.ApprovalCommit))
+	}
+	if st.RejectedCommit != "" {
+		fmt.Fprintf(out, "    %-9s %s: not applied again until a new commit or gitops sync\n", "Rejected:", short(st.RejectedCommit))
 	}
 }
 

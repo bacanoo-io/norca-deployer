@@ -20,12 +20,16 @@ const (
 	// waits for the change window.
 	WatchFrozen  = "frozen"
 	WatchWaiting = "waiting"
+	// WatchAwaitingApproval: the deployments of the last apply wait for an
+	// operator's approval.
+	WatchAwaitingApproval = "awaiting-approval"
 )
 
 // TreeWatchStatus is the answer of GET /v1/workbook/status.
 type TreeWatchStatus struct {
 	Binding string `json:"binding"`
-	// State is idle, running, paused, degraded, frozen or waiting.
+	// State is idle, running, paused, degraded, frozen, waiting or
+	// awaiting-approval.
 	State  string         `json:"state"`
 	Source string         `json:"source"`
 	Mode   string         `json:"mode"`
@@ -109,6 +113,8 @@ func watchState(st *BindingStatus, running bool) string {
 		return WatchPaused
 	case st.Phase == PhaseDegraded:
 		return WatchDegraded
+	case st.Phase == PhaseAwaitingApproval:
+		return WatchAwaitingApproval
 	case st.Frozen != "":
 		return WatchFrozen
 	case !st.WindowWait.IsZero():

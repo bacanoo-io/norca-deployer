@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// releaseAnswer is the release cache as GET /v1/release/<name> answers it,
+// with its Ready condition, its job web and the job of a hook.
+func releaseAnswer(status, reason, message string) fakeAnswer {
+	body, err := json.Marshal(map[string]any{
+		"Namespace": "production", "Name": "cache",
+		"Status": map[string]any{
+			"phase": "deployed", "revision": 1,
+			"resources": []map[string]any{
+				{"type": "job", "name": "web"},
+				{"type": "job", "name": "web-smoke", "hook": "post-install"},
+			},
+			"conditions": []map[string]any{
+				{"type": "Ready", "status": status, "reason": reason, "message": message},
+				{"type": "Drifted", "status": "False", "reason": "InSync"},
+			},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	return fakeAnswer{status: http.StatusOK, body: string(body)}
+}
+
+// deploymentAnswer is the latest deployment of a job.
+func deploymentAnswer(id, status string) fakeAnswer {
+	return fakeAnswer{status: http.StatusOK, body: `{"ID":"` + id + `","Status":"` + status + `"}`}
+}
+
+// The answers of a release at the gate, as the servers give them.
+var (
+	awaiting    = releaseAnswer("Unknown", reasonAwaitingApproval, "the deployment waits for approval")
+	deployed    = releaseAnswer("True", "Deployed", "")
+	rejected    = releaseAnswer("False", reasonRejected, "Deployment rejected")
+	failedAfter = releaseAnswer("False", "DeploymentFailed", "Failed due to unhealthy allocations")
+)
+
+// waitingCache is the gated release of the fake cluster's operation.
+var waitingCache = GatedRelease{Stack: "demo", Namespace: "production", Release: "cache", Revision: 1,
+	Deployments: []WaitingDeployment{{Job: "web", ID: "d-1"}}}
+
+// An apply whose release ends at the approval gate succeeds and names the
+// release and the deployment that waits; a hook's job is not asked. A
+// release that is ready, unknown, not waited for, or not readable is not
+// gated.
+func TestSync_AnApplyEndsAtTheApprovalGate(t *testing.T) {
+	f := &fakeNorca{}
+	f.setRelease("cache", awaiting)
+	f.setDeployment("web", deploymentAnswer("d-1", "pending"))
+	f.setDeployment("web-smoke", deploymentAnswer("d-hook", "pending"))
+
+	res, events, err := syncStack(t.Context(), f, stackRun())
+	if err != nil || res.Outcome != OutcomeApplied {
+		t.Fatalf("result %+v, %v", res, err)
+	}
+	if !reflect.DeepEqual(res.Gated, []GatedRelease{waitingCache}) {
+		t.Fatalf("gated %+v", res.Gated)
+	}
+	if !res.Waits(ReleaseRef{Namespace: "production", Name: "cache"}) || res.Waits(ReleaseRef{Namespace: "production", Name: "db"}) {
+		t.Fatal("Waits names the wrong releases")
+	}
+	if !hasLine(details(events, PhaseApply), "production/cache (deployment d-1 of the job web) waits for approval") {
+		t.Fatalf("events %v", details(events, PhaseApply))
+	}
+	if n := f.count("GET /v1/job/web-smoke/"); n != 0 {
+		t.Fatalf("the job of a hook was asked %d times", n)
+	}
+	if got := res.String(); !strings.Contains(got, "waiting for approval: production/cache (deployment d-1 of the job web)") {
+		t.Fatalf("result text %q", got)
+	}
+
+	for name, answer := range map[string]*fakeAnswer{
+		"deployed":    &deployed,
+		"not waited":  new(releaseAnswer("Unknown", "NotWaited", "the operation did not wait for the deployments")),
+		"not found":   nil,
+		"not read":    {status: http.StatusInternalServerError, body: "no leader"},
+		"no decision": new(releaseAnswer("", "", "")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeNorca{}
+			if answer != nil {
+				f.setRelease("cache", *answer)
+			}
+			res, events, err := syncStack(t.Context(), f, stackRun())
+			if err != nil || res.Outcome != OutcomeApplied || len(res.Gated) != 0 {
+				t.Fatalf("result %+v, %v", res, err)
+			}
+			if warned := hasLine(details(events, PhaseApply), "warning: whether the deployment"); warned != (name == "not read") {
+				t.Fatalf("warning %v: %v", warned, details(events, PhaseApply))
+			}
+		})
+	}
+}
+
+// The test of a release whose deployment waits for approval is not run:
+// its new version does not run yet. The other releases are tested.
+func TestRunner_AGatedReleaseIsNotTested(t *testing.T) {
+	api := &testingNorca{fakeNorca: &fakeNorca{}}
+	api.setRelease("web", awaiting)
+	b := &config.GitOpsBinding{Name: "b", Namespace: "production",
+		Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Test: config.GitOpsTestAfterApply}}
+	var events []Event
+	runner := &Runner{Client: api, Report: func(e Event) { events = append(events, e) }}
+
+	res, err := runner.syncAndTest(t.Context(), b, stackRun())
+	if err != nil || len(res.Gated) != 1 || res.Gated[0].Release != "web" {
+		t.Fatalf("result %+v, %v", res, err)
+	}
+	if got := strings.Join(api.tested, ","); got != "cache" {
+		t.Fatalf("tested %q", got)
+	}
+	if !hasLine(details(events, PhaseApply), "production/web is not tested: its deployment waits for approval") {
+		t.Fatalf("events %v", details(events, PhaseApply))
+	}
+}
+
+// The status of a run that ended at the gate: AwaitingApproval, applied but
+// not good, not failed, and no poll runs the commit again. Approved it is
+// InSync at that commit; rejected it is OutOfSync and its commit runs again
+// only by a new commit or by hand.
+func TestBindingStatus_AwaitingApproval(t *testing.T) {
+	now := time.Now()
+	good, gated, newer := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	waiting := func() *BindingStatus {
+		st := &BindingStatus{Phase: PhaseInSync, LastSeenCommit: good, LastAppliedCommit: good, LastGoodCommit: good}
+		st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: gated, Stack: "demo", Gated: []GatedRelease{waitingCache}}, now)
+		return st
+	}
+
+	st := waiting()
+	if st.Phase != PhaseAwaitingApproval || st.LastGoodCommit != good || st.LastAppliedCommit != gated || st.PreviousAppliedCommit != good ||
+		st.ApprovalCommit != gated || !reflect.DeepEqual(st.AwaitingApproval, []GatedRelease{waitingCache}) ||
+		st.LastFailedCommit != "" || st.ConsecutiveFailures != 0 || st.Retryable {
+		t.Fatalf("status %+v", st)
+	}
+	if st.NeedsRun(gated, 3, now) {
+		t.Fatal("a poll runs the commit that waits for approval")
+	}
+	if !st.NeedsRun(newer, 3, now) {
+		t.Fatal("a new commit does not run while the deployments wait")
+	}
+	if ok, why := st.ShouldRun(gated, 3, now); !ok {
+		t.Fatalf("a run of the commit is refused: %s", why)
+	}
+	st.Phase = PhaseApplying
+	if got := st.restingPhase(); got != PhaseAwaitingApproval {
+		t.Fatalf("resting phase %s", got)
+	}
+
+	// A run that had nothing to do, with the deployments still waiting,
+	// keeps the binding waiting; a run that only planned keeps the releases
+	// for the approval check.
+	st = waiting()
+	st.Succeeded(&Result{Outcome: OutcomeInSync, Commit: gated, Gated: st.AwaitingApproval}, now)
+	if st.Phase != PhaseAwaitingApproval || st.LastGoodCommit != good {
+		t.Fatalf("in sync while waiting: %+v", st)
+	}
+	st.Succeeded(&Result{Outcome: OutcomePlanned, Commit: newer}, now)
+	if st.Phase != PhaseOutOfSync || len(st.AwaitingApproval) != 1 || st.ApprovalCommit != gated {
+		t.Fatalf("planned while waiting: %+v", st)
+	}
+
+	st = waiting()
+	st.Approved()
+	if st.Phase != PhaseInSync || st.LastGoodCommit != gated || st.AwaitingApproval != nil || st.ApprovalCommit != "" || st.NeedsRun(gated, 3, now) {
+		t.Fatalf("approved: %+v", st)
+	}
+
+	st = waiting()
+	st.Rejected()
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != gated || st.LastGoodCommit != good || st.AwaitingApproval != nil {
+		t.Fatalf("rejected: %+v", st)
+	}
+	if st.NeedsRun(gated, 3, now) {
+		t.Fatal("a poll submits the rejected commit again")
+	}
+	if ok, why := st.ShouldRun(gated, 3, now); ok || !strings.Contains(why, "was rejected") {
+		t.Fatalf("a run of the rejected commit: %v, %q", ok, why)
+	}
+	if ok, _ := st.ShouldRun(newer, 3, now); !ok {
+		t.Fatal("a new commit does not run after a rejection")
+	}
+	// gitops sync submits it again.
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: gated, Gated: []GatedRelease{waitingCache}}, now)
+	if st.RejectedCommit != "" || st.Phase != PhaseAwaitingApproval {
+		t.Fatalf("submitted again: %+v", st)
+	}
+
+	// A heal waits too: the releases that wait are as they should be, and
+	// the job of a rejected one is on its previous version on purpose.
+	b := &config.GitOpsBinding{Name: "b"}
+	if why := healHeld(b, waiting(), now); !strings.Contains(why, "wait for approval") {
+		t.Fatalf("heal while waiting: %q", why)
+	}
+	st = waiting()
+	st.Rejected()
+	if why := healHeld(b, st, now); !strings.Contains(why, "was rejected") {
+		t.Fatalf("heal after a rejection: %q", why)
+	}
+
+	if got := watchState(waiting(), false); got != WatchAwaitingApproval {
+		t.Fatalf("watch state %s", got)
+	}
+}
+
+// gateFixture is a reconciler of a stack binding that applies against the
+// fake cluster, whose release cache waits for approval, and a receiver of
+// its notifications.
+type gateFixture struct {
+	r     *Reconciler
+	f     *fakeNorca
+	store *MemoryStore
+	b     config.GitOpsBinding
+	rc    *receiver
+}
+
+func newGateFixture(t *testing.T) *gateFixture {
+	t.Helper()
+
+	f := &fakeNorca{}
+	f.setRelease("cache", awaiting)
+	f.setDeployment("web", deploymentAnswer("d-1", "pending"))
+
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	// The debounce keeps a scheduled run from starting: active says
+	// whether a poll scheduled one.
+	r := NewReconciler(nil, f, time.Hour)
+	t.Cleanup(r.Close)
+	store := &MemoryStore{}
+	r.SetStore(store)
+	r.SetNotifier(newNotifier([]config.GitOpsNotification{{Name: "chat", URL: srv.URL}}, nil, nil))
+	r.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
+
+	b := *unsignedBinding(t, config.GitOpsModeApply)
+	b.Policy.Drift = config.GitOpsDriftHeal
+	r.RegisterBinding(b)
+
+	return &gateFixture{r: r, f: f, store: store, b: b, rc: rc}
+}
+
+// run runs the binding at the commit sha.
+func (g *gateFixture) run(t *testing.T, trigger string) {
+	t.Helper()
+
+	if err := g.r.ReconcileBinding(t.Context(), g.b.Name, trigger, &WebhookEvent{Branch: "main", CommitSHA: sha}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *gateFixture) status(t *testing.T) *BindingStatus {
+	t.Helper()
+
+	st, err := g.store.Load(t.Context(), &g.b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return st
+}
+
+// events are the events of the notifications sent so far.
+func (g *gateFixture) events(t *testing.T) []string {
+	t.Helper()
+
+	g.r.notifier.Wait(t.Context())
+	var out []string
+	for _, body := range g.rc.received() {
+		var note Notification
+		if err := json.Unmarshal([]byte(body), &note); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, note.Event+": "+note.Summary)
+	}
+
+	return out
+}
+
+// noRunScheduled fails when a poll scheduled a run of the binding.
+func (g *gateFixture) noRunScheduled(t *testing.T) {
+	t.Helper()
+
+	if g.r.active(g.b.Name) {
+		t.Fatal("a run was scheduled")
+	}
+	if n := g.f.count(planCall); n != 1 {
+		t.Fatalf("%d plans", n)
+	}
+}
+
+// A run whose apply ends at the gate leaves the binding AwaitingApproval:
+// no failure, no retry, an awaiting-approval notification and no applied
+// one. The poll keeps looking at the release and runs nothing; when the
+// deployment succeeded the binding is InSync at the commit, which is its
+// last good one, and the applied notification follows.
+func TestReconciler_AwaitingApprovalUntilTheDeploymentSucceeds(t *testing.T) {
+	g := newGateFixture(t)
+	g.run(t, triggerPoll)
+
+	st := g.status(t)
+	if st.Phase != PhaseAwaitingApproval || st.LastGoodCommit != "" || st.LastAppliedCommit != sha || st.ApprovalCommit != sha ||
+		!reflect.DeepEqual(st.AwaitingApproval, []GatedRelease{waitingCache}) || st.LastFailedCommit != "" || st.ConsecutiveFailures != 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if got := g.events(t); len(got) != 1 || !strings.HasPrefix(got[0], "awaiting-approval: the apply waits for approval: production/cache (deployment d-1") {
+		t.Fatalf("notifications %q", got)
+	}
+
+	g.r.PollOnce(t.Context(), g.b.Name)
+	g.noRunScheduled(t)
+	if st := g.status(t); st.Phase != PhaseAwaitingApproval || len(st.AwaitingApproval) != 1 {
+		t.Fatalf("after a poll: %+v", st)
+	}
+
+	// A sync while the deployment waits plans the release in sync: the
+	// binding still waits.
+	g.f.mu.Lock()
+	g.f.plans = []fakeAnswer{planOf("", fakeRelease{name: "cache", action: "unchanged"})}
+	g.f.mu.Unlock()
+	g.run(t, TriggerManual)
+	if st := g.status(t); st.Phase != PhaseAwaitingApproval || st.LastGoodCommit != "" {
+		t.Fatalf("after a sync in sync: %+v", st)
+	}
+
+	g.f.setRelease("cache", deployed)
+	g.r.PollOnce(t.Context(), g.b.Name)
+	st = g.status(t)
+	if st.Phase != PhaseInSync || st.LastGoodCommit != sha || st.AwaitingApproval != nil || st.ApprovalCommit != "" {
+		t.Fatalf("after the approval: %+v", st)
+	}
+	if got := g.events(t); len(got) != 2 || got[1] != "applied: the approved deployments succeeded: production/cache" {
+		t.Fatalf("notifications %q", got)
+	}
+	if g.r.active(g.b.Name) {
+		t.Fatal("a run was scheduled after the approval")
+	}
+}
+
+// A rejected deployment leaves the binding OutOfSync, and its commit is not
+// run again: not by a poll, not by a webhook, not by a heal. gitops sync
+// submits it again.
+func TestReconciler_ARejectedDeploymentIsNotRetried(t *testing.T) {
+	g := newGateFixture(t)
+	g.run(t, triggerPoll)
+
+	g.f.setRelease("cache", rejected)
+	g.r.CheckApproval(t.Context(), g.b.Name)
+	st := g.status(t)
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.LastGoodCommit != "" || st.AwaitingApproval != nil || st.LastFailedCommit != "" {
+		t.Fatalf("after the rejection: %+v", st)
+	}
+	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Rejected: Deployment rejected) was rejected") {
+		t.Fatalf("notifications %q", got)
+	}
+
+	g.r.PollOnce(t.Context(), g.b.Name)
+	g.noRunScheduled(t)
+	g.run(t, triggerWebhook)
+	g.noRunScheduled(t)
+
+	g.f.setRelease("cache", awaiting)
+	g.run(t, TriggerManual)
+	if n := g.f.count(planCall); n != 2 {
+		t.Fatalf("gitops sync made %d plans", n-1)
+	}
+	if st := g.status(t); st.Phase != PhaseAwaitingApproval || st.RejectedCommit != "" {
+		t.Fatalf("submitted again: %+v", st)
+	}
+}
+
+// A deployment that fails after the approval is a failed apply: Failed, not
+// retried until a new commit, and notified as a failure.
+func TestReconciler_ADeploymentThatFailsAfterTheApprovalFails(t *testing.T) {
+	g := newGateFixture(t)
+	g.run(t, triggerPoll)
+
+	g.f.setRelease("cache", failedAfter)
+	g.r.PollOnce(t.Context(), g.b.Name)
+	st := g.status(t)
+	if st.Phase != PhaseFailed || st.LastFailedCommit != sha || st.Retryable || st.ConsecutiveFailures != 1 || st.AwaitingApproval != nil ||
+		!strings.Contains(st.LastError, "production/cache (DeploymentFailed: Failed due to unhealthy allocations) failed after the approval") {
+		t.Fatalf("status %+v", st)
+	}
+	if got := g.events(t); len(got) != 2 || got[1] != "failed: the approved deployment failed" {
+		t.Fatalf("notifications %q", got)
+	}
+
+	g.r.PollOnce(t.Context(), g.b.Name)
+	g.noRunScheduled(t)
+}
+
+// A drift check while the deployments wait, or after a rejection, heals
+// nothing: the heal waits as it waits for a change window. A binding in
+// sync is healed.
+func TestReconciler_NoHealWhileADeploymentWaitsOrWasRejected(t *testing.T) {
+	good := strings.Repeat("a", 40)
+	for name, tc := range map[string]struct {
+		st   BindingStatus
+		heal bool
+	}{
+		"awaiting approval": {st: BindingStatus{Phase: PhaseAwaitingApproval, LastGoodCommit: good, ApprovalCommit: sha, AwaitingApproval: []GatedRelease{waitingCache}}},
+		"rejected":          {st: BindingStatus{Phase: PhaseOutOfSync, LastGoodCommit: good, RejectedCommit: sha}},
+		"in sync":           {st: BindingStatus{Phase: PhaseInSync, LastGoodCommit: good}, heal: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+				"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"web","reason":"modified"}]}`,
+			}}
+			api.setRelease("cache", awaiting)
+			r := NewReconciler(nil, api, time.Hour)
+			t.Cleanup(r.Close)
+			store := &MemoryStore{}
+			r.SetStore(store)
+			b := config.GitOpsBinding{Name: "heal", Namespace: "production",
+				Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+				Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git"}}
+			r.RegisterBinding(b)
+			st := tc.st
+			st.Binding, st.Stack = b.Name, "demo"
+			if err := store.Save(t.Context(), &b, &st); err != nil {
+				t.Fatal(err)
+			}
+
+			r.CheckDrift(t.Context(), b.Name)
+			if r.active(b.Name) != tc.heal || len(api.rolledBack()) != 0 {
+				t.Fatalf("heal scheduled %v, rollbacks %v", r.active(b.Name), api.rolledBack())
+			}
+			got, _ := store.Load(t.Context(), &b)
+			if len(got.Drifted) != 1 || got.HealPending == tc.heal || got.Phase != tc.st.Phase {
+				t.Fatalf("status %+v", got)
+			}
+		})
+	}
+}

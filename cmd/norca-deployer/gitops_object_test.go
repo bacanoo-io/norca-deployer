@@ -132,6 +132,57 @@ func TestGitOpsStatus_ObjectPrintsTheStatusAsGitOpsStatusDoes(t *testing.T) {
 	}
 }
 
+// A Binding whose deployments wait for approval shows the phase and the
+// deployment that waits, in the text of gitops status and in the JSON of
+// workbook status --format json; a rejected commit says that it is not
+// applied again by itself.
+func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
+	waiting := []any{map[string]any{"stack": "shop", "namespace": "apps", "release": "web", "revision": 4,
+		"deployments": []any{map[string]any{"job": "web", "id": "0b5e9f3c-1d2e"}}}}
+	_, server := newObjectCluster(t,
+		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
+		map[string]any{"binding": "apps.shop", "phase": "AwaitingApproval", "lastAppliedCommit": "0123456789abcdef",
+			"approvalCommit": "0123456789abcdef", "awaitingApproval": waiting})
+
+	code, stdout, stderr := execute(t, "gitops", "status", "--object", "apps/shop", "--server", server)
+	if code != exitOK {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	for _, want := range []string{"Status:  AwaitingApproval", "Approval: apps/web (deployment 0b5e9f3c-1d2e of the job web) waits (commit 0123456789ab)"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+
+	code, stdout, stderr = execute(t, "workbook", "status", "--object", "apps/shop", "--server", server, "--format", "json")
+	if code != exitOK {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	var got struct {
+		Phase            string
+		ApprovalCommit   string `json:"approvalCommit"`
+		AwaitingApproval []struct {
+			Release     string
+			Deployments []struct{ Job, ID string }
+		} `json:"awaitingApproval"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("the output is no JSON object: %v\n%s", err, stdout)
+	}
+	if got.Phase != "AwaitingApproval" || got.ApprovalCommit != "0123456789abcdef" || len(got.AwaitingApproval) != 1 ||
+		got.AwaitingApproval[0].Release != "web" || len(got.AwaitingApproval[0].Deployments) != 1 || got.AwaitingApproval[0].Deployments[0].ID != "0b5e9f3c-1d2e" {
+		t.Fatalf("JSON %+v\n%s", got, stdout)
+	}
+
+	_, server = newObjectCluster(t,
+		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
+		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef"})
+	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
+		"Rejected: 0123456789ab: not applied again until a new commit or gitops sync") {
+		t.Fatalf("rejected:\n%s", stdout)
+	}
+}
+
 func TestGitOpsPause_ObjectSetsPausedAndTheReason(t *testing.T) {
 	c, server := newObjectCluster(t, map[string]any{"repository": map[string]any{"url": "u"}, "sync_request": "old"}, nil)
 

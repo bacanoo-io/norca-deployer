@@ -21,6 +21,13 @@ func (r *Runner) testOutcomes(ctx context.Context, client gitops.APIClient, s *S
 			continue
 		}
 
+		if res.Waits(o.Release) {
+			// The new version does not run before the approval.
+			r.report(gitops.PhaseApply, "the release %s/%s is not tested: its deployment waits for approval", o.Release.Namespace, o.Release.Name)
+
+			continue
+		}
+
 		tr, err := gitops.TestRelease(ctx, client, o.Release, s.Region)
 		if err != nil {
 			return fmt.Errorf("stack %s: %w", s.Name, err)

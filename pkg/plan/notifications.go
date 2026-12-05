@@ -58,11 +58,17 @@ const (
 	// updates (gitops-rigger-design.md 5.11) cleared and failed.
 	NotifyImageUpdated = "image-updated"
 	NotifyImageFailed  = "image-failed"
+	// NotifyAwaitingApproval is an apply whose deployments wait for an
+	// operator's approval; NotifyRejected a deployment the operator
+	// rejected. A deployment that succeeds after the approval is applied,
+	// one that fails is failed.
+	NotifyAwaitingApproval = "awaiting-approval"
+	NotifyRejected         = "rejected"
 )
 
 // NotificationEvents are the events a notification can name.
 var NotificationEvents = []string{NotifyApplied, NotifyFailed, NotifyDegraded, NotifyDrifted, NotifyHealed,
-	NotifyImageUpdated, NotifyImageFailed}
+	NotifyImageUpdated, NotifyImageFailed, NotifyAwaitingApproval, NotifyRejected}
 
 // AllNotifications returns the notifications regardless of syntax; none
 // when GitOps is not enabled.

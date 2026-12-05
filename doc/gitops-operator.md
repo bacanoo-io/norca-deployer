@@ -344,7 +344,7 @@ The status is in the object, `norca object get gitops.norca.io/Binding shop -nam
 
 | Column | Meaning |
 | --- | --- |
-| `Phase` | `InSync`, `OutOfSync`, `Applying`, `Failed`, `Degraded` or `Paused` |
+| `Phase` | `InSync`, `OutOfSync`, `Applying`, `Failed`, `Degraded`, `Paused` or `AwaitingApproval` |
 | `Commit` | The commit last applied |
 | `Last run` | When the last run was |
 | `Failures` | The failures in a row |
@@ -354,6 +354,10 @@ operator stopped retrying: a spec it can't use (a repository on its node without
 Binding without a token, or `max_failures` failed runs in a row. A secret that is missing or not allowed fails the
 run: the Binding is `Failed` until `max_failures` makes it `Degraded`. A workbook stack without a token is
 `Failed` at once, blocked and not retried. The message of the failure is the last error, free of secret values.
+A Binding whose deployments wait for an operator's [approval](gitops.md#status-retries-and-pause) is
+`AwaitingApproval`: not `Ready` (the reason `AwaitingApproval`, the message names the releases and deployments that
+wait), not `Progressing`, not `Degraded`. The status names them in `awaitingApproval`, and `rejectedCommit` the
+commit a rejection left `OutOfSync`.
 
 ## What differs from the watcher
 

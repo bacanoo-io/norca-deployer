@@ -26,6 +26,11 @@ const (
 	PhaseFailed    = "Failed"
 	PhaseDegraded  = "Degraded"
 	PhasePaused    = "Paused"
+	// PhaseAwaitingApproval: the last apply ended at an approval gate; the
+	// deployments of its releases wait for an operator. It is neither out of
+	// sync nor a failure, and it is not retried: the binding is InSync when
+	// they succeed, OutOfSync when one is rejected.
+	PhaseAwaitingApproval = "AwaitingApproval"
 )
 
 // BindingStatus is what the controller knows of a binding between its runs:
@@ -83,6 +88,16 @@ type BindingStatus struct {
 	// window, or frozen): the next drift check heals it when it may.
 	HealPending bool `json:"healPending,omitempty"`
 
+	// AwaitingApproval are the releases whose deployments wait for an
+	// approval, and ApprovalCommit the commit whose apply ended at them: it
+	// becomes the last good commit when they succeed.
+	AwaitingApproval []GatedRelease `json:"awaitingApproval,omitempty"`
+	ApprovalCommit   string         `json:"approvalCommit,omitempty"`
+	// RejectedCommit is a commit a deployment of which was rejected: it is
+	// not run again by itself, as that would submit it for approval again; a
+	// new commit or gitops sync does.
+	RejectedCommit string `json:"rejectedCommit,omitempty"`
+
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
 	// PausedHead, when set, ends the pause with a commit other than it: a
@@ -120,6 +135,8 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	switch {
 	case st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead):
 		return false, "the binding is paused" + reason(st.PauseReason)
+	case commit != "" && commit == st.RejectedCommit:
+		return false, "a deployment of the commit " + shortCommit(commit) + " was rejected: it is submitted again by a new commit or gitops sync"
 	case commit == "" || commit != st.LastFailedCommit:
 		// A new commit, or one that is not known yet, always gets a run.
 		return true, ""
@@ -184,6 +201,8 @@ func (st *BindingStatus) restingPhase() string {
 		return st.Phase
 	case st.LastSeenCommit != "" && st.LastSeenCommit == st.LastGoodCommit:
 		return PhaseInSync
+	case len(st.AwaitingApproval) > 0 && st.LastSeenCommit == st.ApprovalCommit:
+		return PhaseAwaitingApproval
 	}
 
 	return PhaseOutOfSync
@@ -195,6 +214,12 @@ func (st *BindingStatus) restingPhase() string {
 // cluster may be left in between.
 func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) bool {
 	if head == st.LastGoodCommit && st.LastFailedCommit == "" {
+		return false
+	}
+
+	// The commit's deployments wait for approval: a run would submit it
+	// again.
+	if st.Phase == PhaseAwaitingApproval && head == st.ApprovalCommit {
 		return false
 	}
 
@@ -211,14 +236,21 @@ func reason(r string) string {
 	return ": " + r
 }
 
-// Succeeded records a run that ended without an error.
+// Succeeded records a run that ended without an error. A run whose applied
+// releases wait for approval (res.Gated) leaves the binding
+// AwaitingApproval: its commit is applied but not yet the last good one.
 func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
+	st.RejectedCommit = ""
 
+	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
 	if res.Commit != "" {
-		st.LastSeenCommit, st.LastGoodCommit = res.Commit, res.Commit
+		st.LastSeenCommit = res.Commit
+		if !waits {
+			st.LastGoodCommit = res.Commit
+		}
 	}
 
 	if res.Operation != "" {
@@ -247,12 +279,47 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Phase = PhaseOutOfSync
 	}
 
+	// A run that only planned keeps the releases that wait: the approval
+	// check goes on looking at them.
+	switch {
+	case waits:
+		st.Phase = PhaseAwaitingApproval
+		st.AwaitingApproval, st.ApprovalCommit = res.Gated, res.Commit
+	case res.Outcome != OutcomePlanned:
+		st.AwaitingApproval, st.ApprovalCommit = nil, ""
+	}
+
 	// A tree with stacks left for a person is not in sync.
 	for _, s := range res.Stacks {
 		if s.Outcome == OutcomeHeld || s.Outcome == OutcomePlanned {
 			st.Phase = PhaseOutOfSync
 		}
 	}
+}
+
+// Approved records that the deployments that waited for approval
+// succeeded: a binding AwaitingApproval is InSync, and the commit of the
+// apply is its last good one.
+func (st *BindingStatus) Approved() {
+	if st.Phase == PhaseAwaitingApproval {
+		st.Phase = PhaseInSync
+		if st.ApprovalCommit != "" {
+			st.LastGoodCommit = st.ApprovalCommit
+		}
+	}
+	st.AwaitingApproval, st.ApprovalCommit = nil, ""
+}
+
+// Rejected records that an operator rejected a deployment that waited for
+// approval: a binding AwaitingApproval is OutOfSync, and its commit is not
+// run again by itself (ShouldRun), as that would submit it for approval
+// again.
+func (st *BindingStatus) Rejected() {
+	if st.Phase == PhaseAwaitingApproval {
+		st.Phase = PhaseOutOfSync
+	}
+	st.RejectedCommit = st.ApprovalCommit
+	st.AwaitingApproval, st.ApprovalCommit = nil, ""
 }
 
 // Failed records a run that failed for commit ("" when the fetch did not

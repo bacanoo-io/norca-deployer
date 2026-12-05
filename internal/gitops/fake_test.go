@@ -119,6 +119,32 @@ type fakeNorca struct {
 	started     int
 	logReads    int
 	objectReads int
+
+	// releases answer GET /v1/release/<name> and deployments GET
+	// /v1/job/<name>/deployment, by name; a name without one is not found.
+	// setRelease and setDeployment change them under the lock.
+	releases    map[string]fakeAnswer
+	deployments map[string]fakeAnswer
+}
+
+// setRelease sets the answer of GET /v1/release/<name>.
+func (f *fakeNorca) setRelease(name string, a fakeAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.releases == nil {
+		f.releases = map[string]fakeAnswer{}
+	}
+	f.releases[name] = a
+}
+
+// setDeployment sets the answer of GET /v1/job/<name>/deployment.
+func (f *fakeNorca) setDeployment(job string, a fakeAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deployments == nil {
+		f.deployments = map[string]fakeAnswer{}
+	}
+	f.deployments[job] = a
 }
 
 // operationName is the name of the n-th operation the fake starts.
@@ -183,6 +209,16 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 			}
 		}
 		a = f.object(name)
+	case method == http.MethodGet && strings.HasPrefix(u.Path, "/v1/release/") && !strings.Contains(strings.TrimPrefix(u.Path, "/v1/release/"), "/"):
+		ok := false
+		if a, ok = f.releases[strings.TrimPrefix(u.Path, "/v1/release/")]; !ok {
+			return http.StatusNotFound, "release not found", nil
+		}
+	case method == http.MethodGet && strings.HasPrefix(u.Path, "/v1/job/") && strings.HasSuffix(u.Path, "/deployment"):
+		ok := false
+		if a, ok = f.deployments[strings.TrimSuffix(strings.TrimPrefix(u.Path, "/v1/job/"), "/deployment")]; !ok {
+			return http.StatusNotFound, "job not found", nil
+		}
 	default:
 		return http.StatusNotFound, "unknown path", nil
 	}
