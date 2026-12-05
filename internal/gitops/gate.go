@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // GatedRelease is a release whose apply ended at an approval gate: the
@@ -80,9 +81,11 @@ type gateState int
 
 const (
 	// gateWaiting: the deployment waits for approval, or was approved and
-	// runs (Ready is neither True nor False).
+	// runs (Ready Unknown, reason AwaitingApproval).
 	gateWaiting gateState = iota
-	// gateReady: the deployment succeeded (Ready True).
+	// gateReady: the deployment succeeded (Ready True), or the release
+	// does not wait at a gate (Ready Unknown for another reason, such as
+	// NotWaited, or no Ready condition).
 	gateReady
 	// gateRejected: an operator rejected the deployment (Ready False,
 	// reason Rejected); the job is back on its previous version.
@@ -141,15 +144,15 @@ func (rr *releaseReadiness) state() (gateState, string) {
 	}
 
 	switch {
-	case status == readyTrue:
-		return gateReady, ""
+	case rr.awaitingApproval():
+		return gateWaiting, ""
 	case status == readyFalse && reason == reasonRejected:
 		return gateRejected, text
 	case status == readyFalse:
 		return gateFailed, text
 	}
 
-	return gateWaiting, ""
+	return gateReady, ""
 }
 
 // errReleaseGone is a release the servers no longer have: nothing of it
@@ -214,9 +217,15 @@ func waitingDeployments(ctx context.Context, client APIClient, rr *releaseReadin
 	return out
 }
 
+// gateReadRetry is the wait before a release that could not be read after
+// its apply is read again.
+const gateReadRetry = 500 * time.Millisecond
+
 // gates are the releases an operation applied whose deployments wait for
-// approval. A release that can't be read is reported and taken as not
-// waiting: the operation succeeded.
+// approval. A release that can't be read is read once more; when it still
+// can't be read it is taken as waiting, without deployments, never as not
+// gated: its commit must not become the good one while its deployment may
+// wait. The approval check reads it again and settles it.
 func (s *stackSync) gates(ctx context.Context, releases []ReleaseOutcome) []GatedRelease {
 	var out []GatedRelease
 
@@ -225,22 +234,27 @@ func (s *stackSync) gates(ctx context.Context, releases []ReleaseOutcome) []Gate
 			continue
 		}
 
+		g := GatedRelease{Stack: s.stack, Namespace: o.Release.Namespace, Release: o.Release.Name, Revision: o.Revision}
+
 		rr, err := readReadiness(ctx, s.runner.Client, o.Release, s.run.Region)
+		if err != nil && !errors.Is(err, errReleaseGone) && sleep(ctx, gateReadRetry) == nil {
+			rr, err = readReadiness(ctx, s.runner.Client, o.Release, s.run.Region)
+		}
+
 		switch {
 		case errors.Is(err, errReleaseGone):
 			continue
 		case err != nil:
-			s.report(PhaseApply, "warning: whether the deployment of the release %s/%s waits for approval was not read: %v", o.Release.Namespace, o.Release.Name, err)
+			s.report(PhaseApply, "warning: whether the deployment of the release %s/%s waits for approval was not read: %v; "+
+				"it is taken as waiting until the approval check reads it", o.Release.Namespace, o.Release.Name, err)
+			out = append(out, g)
 
 			continue
 		case !rr.awaitingApproval():
 			continue
 		}
 
-		g := GatedRelease{
-			Stack: s.stack, Namespace: o.Release.Namespace, Release: o.Release.Name, Revision: o.Revision,
-			Deployments: waitingDeployments(ctx, s.runner.Client, rr, o.Release, s.run.Region),
-		}
+		g.Deployments = waitingDeployments(ctx, s.runner.Client, rr, o.Release, s.run.Region)
 		s.report(PhaseApply, "the release %s waits for approval: approve it with norca deployment run, reject it with norca deployment fail", g.String())
 		out = append(out, g)
 	}

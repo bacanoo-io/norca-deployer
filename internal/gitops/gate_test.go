@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,8 +60,7 @@ var waitingCache = GatedRelease{Stack: "demo", Namespace: "production", Release:
 
 // An apply whose release ends at the approval gate succeeds and names the
 // release and the deployment that waits; a hook's job is not asked. A
-// release that is ready, unknown, not waited for, or not readable is not
-// gated.
+// release that is ready, unknown, not waited for, or gone is not gated.
 func TestSync_AnApplyEndsAtTheApprovalGate(t *testing.T) {
 	f := &fakeNorca{}
 	f.setRelease("cache", awaiting)
@@ -91,7 +91,6 @@ func TestSync_AnApplyEndsAtTheApprovalGate(t *testing.T) {
 		"deployed":    &deployed,
 		"not waited":  new(releaseAnswer("Unknown", "NotWaited", "the operation did not wait for the deployments")),
 		"not found":   nil,
-		"not read":    {status: http.StatusInternalServerError, body: "no leader"},
 		"no decision": new(releaseAnswer("", "", "")),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -103,11 +102,81 @@ func TestSync_AnApplyEndsAtTheApprovalGate(t *testing.T) {
 			if err != nil || res.Outcome != OutcomeApplied || len(res.Gated) != 0 {
 				t.Fatalf("result %+v, %v", res, err)
 			}
-			if warned := hasLine(details(events, PhaseApply), "warning: whether the deployment"); warned != (name == "not read") {
-				t.Fatalf("warning %v: %v", warned, details(events, PhaseApply))
+			if hasLine(details(events, PhaseApply), "warning:") {
+				t.Fatalf("a warning: %v", details(events, PhaseApply))
 			}
 		})
 	}
+}
+
+// flakyRelease answers the first reads of GET /v1/release/<name> with HTTP
+// 500, the others as the fake cluster does.
+type flakyRelease struct {
+	*fakeNorca
+	mu       sync.Mutex
+	failures int
+	reads    int
+}
+
+func (f *flakyRelease) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if method == http.MethodGet && strings.HasPrefix(path, "/v1/release/") {
+		f.mu.Lock()
+		f.reads++
+		fail := f.reads <= f.failures
+		f.mu.Unlock()
+		if fail {
+			return http.StatusInternalServerError, "no leader", nil
+		}
+	}
+
+	return f.fakeNorca.API(ctx, method, path, body)
+}
+
+// M15: a release that can't be read after a successful apply is read once
+// more; when it still can't be read it is taken as waiting, without
+// deployments, never as not gated: the approval check settles it.
+func TestSync_AnUnreadReleaseIsReadAgainThenKeptWaiting(t *testing.T) {
+	once := &flakyRelease{fakeNorca: &fakeNorca{}, failures: 1}
+	once.setRelease("cache", awaiting)
+	once.setDeployment("web", deploymentAnswer("d-1", "pending"))
+	var events []Event
+	res, err := (&Runner{Client: once, Report: func(e Event) { events = append(events, e) }}).Sync(t.Context(), stackRun())
+	if err != nil || !reflect.DeepEqual(res.Gated, []GatedRelease{waitingCache}) || once.reads != 2 {
+		t.Fatalf("read again: %+v, %v, %d reads", res, err, once.reads)
+	}
+
+	never := &flakyRelease{fakeNorca: &fakeNorca{}, failures: 100}
+	events = nil
+	res, err = (&Runner{Client: never, Report: func(e Event) { events = append(events, e) }}).Sync(t.Context(), stackRun())
+	want := []GatedRelease{{Stack: "demo", Namespace: "production", Release: "cache", Revision: 1}}
+	if err != nil || res.Outcome != OutcomeApplied || !reflect.DeepEqual(res.Gated, want) || never.reads != 2 {
+		t.Fatalf("not read: %+v, %v, %d reads", res, err, never.reads)
+	}
+	if !hasLine(details(events, PhaseApply), "warning: whether the deployment of the release production/cache waits for approval was not read") {
+		t.Fatalf("events %v", details(events, PhaseApply))
+	}
+}
+
+// M15: a binding whose release could not be read after the apply waits, its
+// commit not the good one; the approval check settles it when it can read
+// the release: a release that was not gated after all (Ready Unknown for
+// another reason) is no wait.
+func TestReconciler_AnUnreadReleaseWaitsUntilItIsRead(t *testing.T) {
+	g := newGateFixture(t)
+	g.r.SetClient(&flakyRelease{fakeNorca: g.f, failures: 2})
+	g.run(t, triggerPoll)
+
+	st := g.status(t)
+	if st.Phase != PhaseAwaitingApproval || st.LastGoodCommit != "" || len(st.AwaitingApproval) != 1 || st.AwaitingApproval[0].Deployments != nil {
+		t.Fatalf("status %+v", st)
+	}
+
+	g.f.setRelease("cache", releaseAnswer("Unknown", "NotWaited", "the operation did not wait for the deployments"))
+	g.r.PollOnce(t.Context(), g.b.Name)
+	if st := g.status(t); st.Phase != PhaseInSync || st.LastGoodCommit != sha || st.AwaitingApproval != nil {
+		t.Fatalf("after the read: %+v", st)
+	}
+	g.noRunScheduled(t)
 }
 
 // The test of a release whose deployment waits for approval is not run:

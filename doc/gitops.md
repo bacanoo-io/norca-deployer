@@ -239,8 +239,10 @@ good, the last operation, the last error and the failures in a row.
   ends at such a gate is no failure: the servers record the release as deployed, with the `Ready` condition
   `Unknown` and the reason `AwaitingApproval`, and the binding is `AwaitingApproval`. The commit is applied, not yet
   the good one, and no poll runs it again. The status names the releases and the deployments that wait
-  (`Approval:` in `gitops status`, `awaitingApproval` in the JSON). The poll and the drift check look at the
-  releases again: when their deployments succeeded the binding is `InSync` and the commit its good one. A
+  (`Approval:` in `gitops status`, `awaitingApproval` in the JSON). A release that can't be read after its apply
+  is read once more, then taken as waiting (without a deployment ID) until the next look reads it: its commit is
+  never the good one on a guess. The poll and the drift check look at the releases again: when their deployments
+  succeeded the binding is `InSync` and the commit its good one. A
   rejection leaves it `OutOfSync` (`Rejected:`): its commit is not run again by itself, since a run would submit
   the same version for approval again; a new commit or `gitops sync` submits it. A deployment that fails after
   the approval fails the run, as a failed apply does. No drift is healed while the deployments wait or after a
