@@ -18,7 +18,8 @@ const triggerApproval = "approval"
 
 // CheckApproval looks once at the releases of a binding whose deployments
 // wait for approval, as the poll and the drift check do: InSync when they
-// all succeeded, OutOfSync without a retry when one was rejected, Failed
+// all succeeded, OutOfSync without a retry when one was rejected (or
+// superseded by a newer version before its approval), Failed
 // when one failed after the approval. A binding with none, or whose run is
 // under way or scheduled (the run looks itself), is left alone.
 func (r *Reconciler) CheckApproval(ctx context.Context, name string) {
@@ -104,8 +105,9 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 // checkApproval is the approval check of a binding whose status st has
 // releases that wait (CheckApproval; a run looks before it starts, with the
 // trigger of the run). It changes the status only when a release no longer
-// waits, and notifies the change: applied when all succeeded, rejected, or
-// failed (and degraded) as a failed run does. The pending image updates are
+// waits, and notifies the change: applied when all succeeded, rejected
+// (also for a deployment a newer version superseded before its approval),
+// or failed (and degraded) as a failed run does. The pending image updates are
 // settled then, not while the deployments wait.
 func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *BindingStatus, trigger string) {
 	b := &env.binding
@@ -138,7 +140,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 
 	switch {
 	case len(look.rejected) > 0:
-		decided = fmt.Errorf("the deployment of %s was rejected", strings.Join(look.rejected, ", "))
+		decided = fmt.Errorf("the deployment of %s was not approved", strings.Join(look.rejected, ", "))
 	case len(look.failed) > 0:
 		decided = fmt.Errorf("the deployment of %s failed after the approval", strings.Join(look.failed, ", "))
 	}

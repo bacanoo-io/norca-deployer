@@ -157,7 +157,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil || ready.Status != controller.ConditionFalse ||
-		ready.Message != "a deployment of the commit c3 was rejected; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was not approved; a new commit or a sync submits it again" {
 		t.Errorf("Ready after a rejection = %+v", ready)
 	}
 }

@@ -242,9 +242,10 @@ good, the last operation, the last error and the failures in a row.
   (`Approval:` in `gitops status`, `awaitingApproval` in the JSON). A release that can't be read after its apply
   is read once more, then taken as waiting (without a deployment ID) until the next look reads it: its commit is
   never the good one on a guess. The poll and the drift check look at the releases again: when their deployments
-  succeeded the binding is `InSync` and the commit its good one. A
-  rejection leaves it `OutOfSync` (`Rejected:`): its commit is not run again by itself, since a run would submit
-  the same version for approval again; a new commit or `gitops sync` submits it. A deployment that fails after
+  succeeded the binding is `InSync` and the commit its good one. A rejection, or a deployment that a newer
+  version of the job cancelled before its approval (`Ready` `False` / `Superseded`), leaves it `OutOfSync`
+  (`Rejected:`): its commit is not run again by itself, since a run would submit the same version for approval
+  again; a new commit or `gitops sync` submits it. A deployment that fails after
   the approval fails the run, as a failed apply does. No drift is healed while the deployments wait, after a
   rejection, or while the binding is `Failed` after such a failure (a heal would submit the version again), and the
   tests of `policy.test` skip a release that waits. A binding with neither a poll nor a drift
@@ -471,8 +472,8 @@ The daemon posts an outgoing webhook when a binding is `applied`, a run `failed`
 failed `max_failures` times and waits for a new commit or `gitops sync`), its releases `drifted` (when the drift
 changes, not at every check), a drift is `healed`, or a [pending image update](#pending-image-updates) is
 applied (`image-updated`) or failed (`image-failed`). An apply whose deployments wait for an operator's approval
-is `awaiting-approval` (no failure); when they succeed the binding is `applied`, a rejection is `rejected`, and a
-deployment that fails after the approval is `failed`.
+is `awaiting-approval` (no failure); when they succeed the binding is `applied`, a rejection (or a deployment a
+newer version superseded) is `rejected`, and a deployment that fails after the approval is `failed`.
 
 ```hcl
 rigger {

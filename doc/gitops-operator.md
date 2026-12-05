@@ -357,7 +357,7 @@ run: the Binding is `Failed` until `max_failures` makes it `Degraded`. A workboo
 A Binding whose deployments wait for an operator's [approval](gitops.md#status-retries-and-pause) is
 `AwaitingApproval`: not `Ready` (the reason `AwaitingApproval`, the message names the releases and deployments that
 wait), not `Progressing`, not `Degraded`. The status names them in `awaitingApproval`, and `rejectedCommit` the
-commit a rejection left `OutOfSync`.
+commit a rejection (or a deployment a newer version superseded before its approval) left `OutOfSync`.
 
 ## What differs from the watcher
 

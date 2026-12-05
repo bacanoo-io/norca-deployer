@@ -179,6 +179,30 @@ func TestReconciler_AnUnreadReleaseWaitsUntilItIsRead(t *testing.T) {
 	g.noRunScheduled(t)
 }
 
+// A deployment cancelled by a newer version before its approval (Ready
+// False / Superseded) is handled as a rejection: OutOfSync, not run again
+// by itself, no heal.
+func TestReconciler_ASupersededDeploymentIsNotRetried(t *testing.T) {
+	g := newGateFixture(t)
+	g.run(t, triggerPoll)
+
+	g.f.setRelease("cache", releaseAnswer("False", "Superseded", "cancelled by a newer version"))
+	g.r.PollOnce(t.Context(), g.b.Name)
+	st := g.status(t)
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.LastGoodCommit != "" || st.LastFailedCommit != "" {
+		t.Fatalf("after the supersede: %+v", st)
+	}
+	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Superseded: cancelled by a newer version) was not approved") {
+		t.Fatalf("notifications %q", got)
+	}
+	g.noRunScheduled(t)
+	g.run(t, triggerWebhook)
+	g.noRunScheduled(t)
+	if why := healHeld(&g.b, st, time.Now()); why == "" {
+		t.Fatal("the heal is not held")
+	}
+}
+
 // The test of a release whose deployment waits for approval is not run:
 // its new version does not run yet. The other releases are tested.
 func TestRunner_AGatedReleaseIsNotTested(t *testing.T) {
@@ -261,7 +285,7 @@ func TestBindingStatus_AwaitingApproval(t *testing.T) {
 	if st.NeedsRun(gated, 3, now) {
 		t.Fatal("a poll submits the rejected commit again")
 	}
-	if ok, why := st.ShouldRun(gated, 3, now); ok || !strings.Contains(why, "was rejected") {
+	if ok, why := st.ShouldRun(gated, 3, now); ok || !strings.Contains(why, "was not approved") {
 		t.Fatalf("a run of the rejected commit: %v, %q", ok, why)
 	}
 	if ok, _ := st.ShouldRun(newer, 3, now); !ok {
@@ -281,7 +305,7 @@ func TestBindingStatus_AwaitingApproval(t *testing.T) {
 	}
 	st = waiting()
 	st.Rejected()
-	if why := healHeld(b, st, now); !strings.Contains(why, "was rejected") {
+	if why := healHeld(b, st, now); !strings.Contains(why, "was not approved") {
 		t.Fatalf("heal after a rejection: %q", why)
 	}
 
@@ -438,7 +462,7 @@ func TestReconciler_ARejectedDeploymentIsNotRetried(t *testing.T) {
 	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || st.LastGoodCommit != "" || st.AwaitingApproval != nil || st.LastFailedCommit != "" {
 		t.Fatalf("after the rejection: %+v", st)
 	}
-	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Rejected: Deployment rejected) was rejected") {
+	if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "rejected: the deployment of production/cache (Rejected: Deployment rejected) was not approved") {
 		t.Fatalf("notifications %q", got)
 	}
 

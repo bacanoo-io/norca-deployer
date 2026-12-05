@@ -74,6 +74,9 @@ const (
 	readyFalse             = "False"
 	reasonAwaitingApproval = "AwaitingApproval"
 	reasonRejected         = "Rejected"
+	// reasonSuperseded: the deployment was cancelled by a newer version of
+	// the job before anyone approved it.
+	reasonSuperseded = "Superseded"
 )
 
 // gateState is where a release stands at the approval gate.
@@ -87,8 +90,9 @@ const (
 	// does not wait at a gate (Ready Unknown for another reason, such as
 	// NotWaited, or no Ready condition).
 	gateReady
-	// gateRejected: an operator rejected the deployment (Ready False,
-	// reason Rejected); the job is back on its previous version.
+	// gateRejected: the deployment was never approved (Ready False): an
+	// operator rejected it (reason Rejected), and the job is back on its
+	// previous version, or a newer version cancelled it (Superseded).
 	gateRejected
 	// gateFailed: the deployment failed after the approval (Ready False for
 	// another reason, DeploymentFailed).
@@ -146,7 +150,7 @@ func (rr *releaseReadiness) state() (gateState, string) {
 	switch {
 	case rr.awaitingApproval():
 		return gateWaiting, ""
-	case status == readyFalse && reason == reasonRejected:
+	case status == readyFalse && (reason == reasonRejected || reason == reasonSuperseded):
 		return gateRejected, text
 	case status == readyFalse:
 		return gateFailed, text

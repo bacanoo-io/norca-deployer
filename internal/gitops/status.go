@@ -93,9 +93,10 @@ type BindingStatus struct {
 	// becomes the last good commit when they succeed.
 	AwaitingApproval []GatedRelease `json:"awaitingApproval,omitempty"`
 	ApprovalCommit   string         `json:"approvalCommit,omitempty"`
-	// RejectedCommit is a commit a deployment of which was rejected: it is
-	// not run again by itself, as that would submit it for approval again; a
-	// new commit or gitops sync does.
+	// RejectedCommit is a commit a deployment of which was not approved
+	// (rejected, or superseded by a newer version): it is not run again by
+	// itself, as that would submit it for approval again; a new commit or
+	// gitops sync does.
 	RejectedCommit string `json:"rejectedCommit,omitempty"`
 	// FailedApprovalCommit is a commit whose deployment failed after its
 	// approval: while it is the last failed commit no drift is healed, as
@@ -140,7 +141,7 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	case st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead):
 		return false, "the binding is paused" + reason(st.PauseReason)
 	case commit != "" && commit == st.RejectedCommit:
-		return false, "a deployment of the commit " + shortCommit(commit) + " was rejected: it is submitted again by a new commit or gitops sync"
+		return false, "a deployment of the commit " + shortCommit(commit) + " was not approved: it is submitted again by a new commit or gitops sync"
 	case commit == "" || commit != st.LastFailedCommit:
 		// A new commit, or one that is not known yet, always gets a run.
 		return true, ""
@@ -314,10 +315,10 @@ func (st *BindingStatus) Approved() {
 	st.AwaitingApproval, st.ApprovalCommit = nil, ""
 }
 
-// Rejected records that an operator rejected a deployment that waited for
-// approval: a binding AwaitingApproval is OutOfSync, and its commit is not
-// run again by itself (ShouldRun), as that would submit it for approval
-// again.
+// Rejected records that a deployment that waited for approval was never
+// approved: an operator rejected it, or a newer version superseded it. A
+// binding AwaitingApproval is OutOfSync, and its commit is not run again by
+// itself (ShouldRun), as that would submit it for approval again.
 func (st *BindingStatus) Rejected() {
 	if st.Phase == PhaseAwaitingApproval {
 		st.Phase = PhaseOutOfSync
