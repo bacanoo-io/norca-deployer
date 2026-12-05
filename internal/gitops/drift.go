@@ -106,15 +106,42 @@ type releaseOwners struct {
 		} `json:"owner"`
 	}
 	Status struct {
-		Revision uint64 `json:"revision"`
+		Revision   uint64 `json:"revision"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		} `json:"conditions"`
 	}
+}
+
+// awaitingApproval reports whether the list answers the release's Ready
+// condition as Unknown / AwaitingApproval.
+func (rel *releaseOwners) awaitingApproval() bool {
+	for _, c := range rel.Status.Conditions {
+		if c.Type == conditionReady {
+			return c.Status == "Unknown" && c.Reason == reasonAwaitingApproval
+		}
+	}
+
+	return false
 }
 
 // Drifted asks the servers for the drift of the releases the stacks own
 // (GET /v1/release/<name>/drift checks a release at once).
 func Drifted(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, error) {
+	drifted, _, err := driftAndGateCandidates(ctx, client, region, stacks)
+	return drifted, err
+}
+
+// driftAndGateCandidates is Drifted, with the releases that may stand at an
+// approval gate the binding did not see: those the list reads Unknown /
+// AwaitingApproval, and the drifted ones (a rejected gate drifts: the job
+// went back). The list may lag the gate, so the caller reads each of them
+// (laterGates).
+func driftAndGateCandidates(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, []GatedRelease, error) {
 	if len(stacks) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	q := url.Values{"namespace": {"*"}}
@@ -124,10 +151,13 @@ func Drifted(ctx context.Context, client APIClient, region string, stacks []stri
 
 	var releases []releaseOwners
 	if err := getAPI(ctx, client, "/v1/releases?"+q.Encode(), &releases); err != nil {
-		return nil, fmt.Errorf("the releases: %w", err)
+		return nil, nil, fmt.Errorf("the releases: %w", err)
 	}
 
-	var out []DriftedRelease
+	var (
+		out        []DriftedRelease
+		candidates []GatedRelease
+	)
 
 	for _, rel := range releases {
 		o := rel.Spec.Owner
@@ -145,17 +175,57 @@ func Drifted(ctx context.Context, client APIClient, region string, stacks []stri
 			Resources []DriftResource
 		}
 		if err := getAPI(ctx, client, "/v1/release/"+url.PathEscape(rel.Name)+"/drift?"+rq.Encode(), &d); err != nil {
-			return nil, fmt.Errorf("the drift of the release %s/%s: %w", rel.Namespace, rel.Name, err)
+			return nil, nil, fmt.Errorf("the drift of the release %s/%s: %w", rel.Namespace, rel.Name, err)
 		}
 
-		if d.Drifted && len(d.Resources) > 0 {
+		drifted := d.Drifted && len(d.Resources) > 0
+		if drifted {
 			out = append(out, DriftedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision, Resources: d.Resources})
+		}
+
+		if drifted || rel.awaitingApproval() {
+			candidates = append(candidates, GatedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision})
 		}
 	}
 
 	slices.SortFunc(out, func(a, b DriftedRelease) int {
 		return strings.Compare(a.Namespace+"/"+a.Release, b.Namespace+"/"+b.Release)
 	})
+
+	return out, candidates, nil
+}
+
+// laterGates reads each candidate of driftAndGateCandidates and returns
+// those at an approval gate: waiting (with its deployments), or decided at
+// it (rejected, replaced by a newer version, failed after the approval),
+// which the approval check then settles. A release that is ready, or whose
+// Ready says something else, is none; one that is gone is skipped. A read
+// that fails fails the look: no heal is decided on a guess.
+func laterGates(ctx context.Context, client APIClient, region string, candidates []GatedRelease) ([]GatedRelease, error) {
+	var out []GatedRelease
+
+	for _, g := range candidates {
+		ref := ReleaseRef{Namespace: g.Namespace, Name: g.Release}
+
+		rr, err := readReadiness(ctx, client, ref, region)
+		switch {
+		case errors.Is(err, errReleaseGone):
+			continue
+		case err != nil:
+			return nil, err
+		}
+
+		_, reason, _ := rr.ready()
+		switch state, _ := rr.state(); {
+		case state == gateWaiting:
+			g.Deployments = waitingDeployments(ctx, client, rr, ref, region)
+		case state == gateRejected, state == gateSuperseded, state == gateFailed && reason == reasonDeploymentFailed:
+		default:
+			continue
+		}
+
+		out = append(out, g)
+	}
 
 	return out, nil
 }
@@ -227,18 +297,36 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		}
 	}
 
-	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
+	drifted, candidates, err := driftAndGateCandidates(ctx, r.apiClient(), b.Region, st.stackNames())
 	if err != nil {
 		if !unregistered(ctx) {
 			logEntry("WARN", "The drift was not read", err)
 		}
 		return
 	}
+
+	// A gate can close after the release was ready (a scale up of a version
+	// at count 0, an evaluation that failed before its deployment): the
+	// servers then read the release Unknown / AwaitingApproval again. An
+	// InSync binding notices it here, before a heal could submit a rejected
+	// version again.
+	var gated []GatedRelease
+	if st.Phase == PhaseInSync && len(candidates) > 0 && !r.active(name) {
+		if gated, err = laterGates(ctx, r.apiClient(), b.Region, candidates); err != nil {
+			if !unregistered(ctx) {
+				logEntry("WARN", "Whether a release waits for approval was not read: nothing is healed now", err)
+			}
+			return
+		}
+	}
 	if unregistered(ctx) {
 		return
 	}
 
-	var before string
+	var (
+		before  string
+		entered bool
+	)
 
 	pending := st.HealPending
 	st, err = r.updateStatus(ctx, &b, func(st *BindingStatus) {
@@ -247,12 +335,21 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		if len(drifted) == 0 {
 			st.HealPending = false
 		}
+		if len(gated) > 0 && st.Phase == PhaseInSync {
+			st.Phase, entered = PhaseAwaitingApproval, true
+			st.AwaitingApproval, st.ApprovalCommit = gated, st.LastGoodCommit
+		}
 	})
 	if unregistered(ctx) {
 		return
 	}
 	if err != nil {
 		logEntry("WARN", "The binding status was not written", err)
+	}
+	if entered {
+		logEntry("APPROVAL", "A deployment waits for approval: "+gatedText(gated), nil)
+		r.prepare(ctx, b).notifier.Notify(Notification{Event: config.NotifyAwaitingApproval, Binding: b.Name, Commit: st.ApprovalCommit,
+			Summary: "a deployment waits for approval: " + gatedText(gated)})
 	}
 
 	now := driftText(drifted)

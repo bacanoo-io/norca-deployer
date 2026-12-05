@@ -249,7 +249,12 @@ good, the last operation, the last error and the failures in a row.
   does. No drift is healed while the deployments wait, after a rejection, or while the binding is `Failed` after
   such a failure (a heal would submit the version again), and the tests of `policy.test` skip a release that
   waits. A binding with neither a poll nor a drift check (`poll_interval` and `drift_interval` off) looks again
-  only at its next run.
+  only at its next run. A gate can also close after the release was ready, when a scale up of a version at count 0
+  or a later evaluation creates the deployment to approve: the servers then read the release `Unknown` /
+  `AwaitingApproval` again, and the drift check of an `InSync` binding makes it `AwaitingApproval` (an
+  `awaiting-approval` notification, no run, no heal). Before it heals, the drift check reads each drifted release
+  once more: one that a rejection (or a newer version, or a failure after the approval) left drifted is taken to
+  the approval check instead of being healed.
 - **Approval in a workbook.** A workbook binding applies the stacks after a stack whose release waits for approval,
   as the servers apply the releases after it within a stack. The later stacks see the outputs of the submitted
   version even while it waits, and a rejection does not roll them back: they stay as applied, on the outputs of a

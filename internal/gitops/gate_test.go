@@ -536,7 +536,11 @@ func TestReconciler_NoHealWhileADeploymentWaitsOrWasRejected(t *testing.T) {
 			api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
 				"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"web","reason":"modified"}]}`,
 			}}
+			// The deployment of a binding that may heal is no gate.
 			api.setRelease("cache", awaiting)
+			if tc.heal {
+				api.setRelease("cache", deployed)
+			}
 			r := NewReconciler(nil, api, time.Hour)
 			t.Cleanup(r.Close)
 			store := &MemoryStore{}
@@ -560,5 +564,112 @@ func TestReconciler_NoHealWhileADeploymentWaitsOrWasRejected(t *testing.T) {
 				t.Fatalf("status %+v", got)
 			}
 		})
+	}
+}
+
+// driftGateFixture is a reconciler of an InSync stack binding that heals,
+// whose stack demo owns the release cache, against a cluster whose list of
+// releases answers list (nil: the release without conditions).
+func driftGateFixture(t *testing.T, list string) (*Reconciler, *driftAPI, *MemoryStore, config.GitOpsBinding, *receiver) {
+	t.Helper()
+
+	api := &driftAPI{fakeNorca: &fakeNorca{}, releases: list, drift: map[string]string{}}
+	api.setDeployment("web", deploymentAnswer("d-1", "pending"))
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+
+	r := NewReconciler(nil, api, time.Hour)
+	t.Cleanup(r.Close)
+	store := &MemoryStore{}
+	r.SetStore(store)
+	r.SetNotifier(newNotifier([]config.GitOpsNotification{{Name: "chat", URL: srv.URL}}, nil, nil))
+	b := config.GitOpsBinding{Name: "heal", Namespace: "production",
+		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+		Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git"}}
+	r.RegisterBinding(b)
+	st := &BindingStatus{Binding: b.Name, Stack: "demo", Phase: PhaseInSync, LastSeenCommit: sha, LastAppliedCommit: sha, LastGoodCommit: sha}
+	if err := store.Save(t.Context(), &b, st); err != nil {
+		t.Fatal(err)
+	}
+
+	return r, api, store, b, rc
+}
+
+// cacheListed is the list of releases with cache of the stack demo and its
+// Ready condition.
+func cacheListed(status, reason string) string {
+	return `[{"Namespace":"production","Name":"cache","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},` +
+		`"Status":{"revision":1,"conditions":[{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}]}}]`
+}
+
+// R1 (re-review 2): a gated deployment can appear after the release was
+// ready (a scale up of a version at count 0, an evaluation that failed
+// before its deployment); the servers then read the release Unknown /
+// AwaitingApproval again. The drift check of an InSync binding notices it:
+// AwaitingApproval, no run, no heal, an awaiting-approval notification. A
+// later rejection is held like any other: OutOfSync, the heal held.
+func TestReconciler_TheDriftCheckNoticesALaterGate(t *testing.T) {
+	r, api, store, b, rc := driftGateFixture(t, cacheListed("Unknown", reasonAwaitingApproval))
+	api.setRelease("cache", awaiting)
+
+	r.CheckDrift(t.Context(), b.Name)
+	st, _ := store.Load(t.Context(), &b)
+	if st.Phase != PhaseAwaitingApproval || st.ApprovalCommit != sha || st.LastGoodCommit != sha ||
+		!reflect.DeepEqual(st.AwaitingApproval, []GatedRelease{waitingCache}) || r.active(b.Name) {
+		t.Fatalf("status %+v, run scheduled %v", st, r.active(b.Name))
+	}
+	r.notifier.Wait(t.Context())
+	if got := rc.received(); len(got) != 1 || !strings.Contains(got[0], `"event":"awaiting-approval"`) {
+		t.Fatalf("notifications %q", got)
+	}
+	if st.NeedsRun(sha, 3, time.Now()) {
+		t.Fatal("a poll runs the commit again")
+	}
+
+	// The operator rejects it: the job goes back, which is drift.
+	api.setRelease("cache", rejected)
+	api.mu.Lock()
+	api.drift["cache"] = `{"Drifted":true,"Resources":[{"type":"job","name":"web","reason":"modified"}]}`
+	api.releases = cacheListed("False", reasonRejected)
+	api.mu.Unlock()
+	r.CheckDrift(t.Context(), b.Name)
+	st, _ = store.Load(t.Context(), &b)
+	if st.Phase != PhaseOutOfSync || st.RejectedCommit != sha || !st.HealPending || r.active(b.Name) || len(api.rolledBack()) != 0 {
+		t.Fatalf("after the rejection: %+v, heal scheduled %v, rollbacks %v", st, r.active(b.Name), api.rolledBack())
+	}
+}
+
+// R1: a release that drifted because a gate the binding never saw was
+// rejected (the list still reads it ready) is read again before a heal: it
+// is taken as waiting, so nothing is healed, and the next check settles the
+// rejection. A drifted release that is ready is healed.
+func TestReconciler_NoHealOfARejectionTheBindingNeverSaw(t *testing.T) {
+	r, api, store, b, _ := driftGateFixture(t, cacheListed("True", "Deployed"))
+	api.setRelease("cache", rejected)
+	api.mu.Lock()
+	api.drift["cache"] = `{"Drifted":true,"Resources":[{"type":"job","name":"web","reason":"modified"}]}`
+	api.mu.Unlock()
+
+	r.CheckDrift(t.Context(), b.Name)
+	st, _ := store.Load(t.Context(), &b)
+	if r.active(b.Name) || len(st.AwaitingApproval) != 1 || st.Phase != PhaseAwaitingApproval {
+		t.Fatalf("first check: %+v, heal scheduled %v", st, r.active(b.Name))
+	}
+
+	r.CheckDrift(t.Context(), b.Name)
+	st, _ = store.Load(t.Context(), &b)
+	if r.active(b.Name) || st.Phase != PhaseOutOfSync || st.RejectedCommit != sha {
+		t.Fatalf("second check: %+v, heal scheduled %v", st, r.active(b.Name))
+	}
+
+	r, api, _, b, _ = driftGateFixture(t, cacheListed("True", "Deployed"))
+	api.setRelease("cache", deployed)
+	api.mu.Lock()
+	api.drift["cache"] = `{"Drifted":true,"Resources":[{"type":"job","name":"web","reason":"modified"}]}`
+	api.mu.Unlock()
+	r.CheckDrift(t.Context(), b.Name)
+	if !r.active(b.Name) {
+		t.Fatal("a ready drifted release is not healed")
 	}
 }

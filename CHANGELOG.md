@@ -31,7 +31,9 @@ GitHub release.
   fails the run. `gitops status`, the JSON of the status, `workbook watch` (state `awaiting-approval`) and the
   conditions of a Binding object name the releases and the deployments that wait. No drift is healed while they
   wait, after a rejection or after a failure after the approval, `policy.test` skips a release that waits, and the
-  pending image updates are settled when the deployments are decided. A workbook applies the stacks after a
+  pending image updates are settled when the deployments are decided. The drift check of an `InSync` binding
+  notices a gate that closed after the release was ready (a scale up of a version at count 0) and makes it
+  `AwaitingApproval`, and it reads a drifted release again before a heal. A workbook applies the stacks after a
   gated stack. New notification events `awaiting-approval` and `rejected`.
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
   space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca

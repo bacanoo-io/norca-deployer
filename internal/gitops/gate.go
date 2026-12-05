@@ -74,6 +74,7 @@ const (
 	readyFalse             = "False"
 	reasonAwaitingApproval = "AwaitingApproval"
 	reasonRejected         = "Rejected"
+	reasonDeploymentFailed = "DeploymentFailed"
 	// reasonSuperseded: the deployment was cancelled by a newer version of
 	// the job, approved or not.
 	reasonSuperseded = "Superseded"
