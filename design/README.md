@@ -100,6 +100,10 @@ This directory contains the system design, architecture specifications and user 
   - 12. Decisions of 2026-12-05 (Q1 to Q13 as proposed, Q7 with a per-node migration address override; the builder read: candidate check in the install step, own config keys only, one libvirt CA per region, no restart during a migration)
   - 13. Documentation (`doc/libvirt.md` outline)
   - 14. Files
+- [Norca Deployer – libvirt on the Hosts: Implementation Plan](libvirt-host-plan.md) (2026-12-05; implements libvirt-host-design.md at 34ded59)
+  - Global Constraints and Review Focus (five inputs no task's tests exercise otherwise, each pinned to a test)
+  - Tasks 1-11 in the deployer: plan schema and validation; the per-family table; install-step integration (candidate check, CRB, record, static preflight); daemon units; config-key editing with shipped defaults; the libvirt CA per region; TLS listener, firewall and migration addresses; deferred restart during a migration; removal and decommission; `/dev/kvm` and version warnings; docs and CHANGELOG
+  - Task 12 (later, norca-lab): the case `libvirt` on nt-r1-dc1..3 with nested virtualization, a cirros guest migrated live over TLS
 - [Draft issue: replication scope of admission policies, network policies and object kinds (not filed)](issue-norca-replication-scope.md)
 - [Draft issue: read-only capabilities for `plan` tokens, ACL read and plan-job (not filed)](issue-norca-readonly-plan.md)
 - [Draft issue: machine-readable features list, replication scope and resolved KV backend (not filed)](issue-norca-features-endpoint.md)
