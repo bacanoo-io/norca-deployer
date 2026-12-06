@@ -27,17 +27,25 @@ var CheckDeadline = 60 * time.Second
 // MigrationsRunning returns the domains that take part in a migration or
 // run another job, and whether the answer is unknown.
 //
+// Only active domains are asked (virsh list without --all: running and
+// paused). A defined domain that does not run, such as a template or the
+// copy a migration leaves on its source, takes part in no migration, and
+// domjobinfo fails on it ("domain is not running"). The destination of an
+// incoming migration is active (paused), so it is still asked.
+//
 // A domain is busy when domjobinfo reports a job type other than None
 // (an outgoing migration, also an incoming one on the destination), when
 // domstate --reason reports a migration state (stateBusy), or when
-// either call fails: what cannot be asked is not known to be idle.
+// either call fails: what cannot be asked is not known to be idle. The one
+// exception is a domain that stopped between the list and the query:
+// domjobinfo fails on it, and domstate, asked after it, answers shut off.
 //
 // The answer is unknown when virsh list fails or the deadline runs out
 // before every domain was asked. The caller then decides from the state of
 // the daemon: an unknown answer never allows a restart on its own.
 func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 	deadline := time.Now().Add(CheckDeadline)
-	out, err := conn.ExecuteCommand(virshSystem + "list --all --name")
+	out, err := conn.ExecuteCommand(virshSystem + "list --name")
 	if err != nil {
 		return nil, true
 	}
@@ -51,12 +59,18 @@ func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 		st, serr := conn.ExecuteCommand(virshSystem + "domstate --reason " + q)
 		jt := parseJobType(job)
 		state, reason := parseStateReason(st)
+		if jerr != nil && serr == nil && state == stateShutOff {
+			continue
+		}
 		if jerr != nil || serr != nil || (jt != "" && jt != "None") || stateBusy(state, reason) {
 			busy = append(busy, d)
 		}
 	}
 	return busy, unknown
 }
+
+// stateShutOff is the state virsh domstate gives an inactive domain.
+const stateShutOff = "shut off"
 
 // stateBusy reports whether a state and reason of domstate --reason mean a
 // migration in flight. The reason names are those of virsh (libvirt's

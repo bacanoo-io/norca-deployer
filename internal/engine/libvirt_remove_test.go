@@ -219,7 +219,7 @@ func busy(h *migHost, on *bool) {
 	h.Handler = func(cmd string) (string, error, bool) {
 		if *on {
 			switch {
-			case strings.Contains(cmd, " list --all --name"):
+			case strings.Contains(cmd, " list --name"):
 				return "vm1\n", nil, true
 			case strings.Contains(cmd, " domjobinfo "):
 				return "Job type:         Unbounded\n", nil, true

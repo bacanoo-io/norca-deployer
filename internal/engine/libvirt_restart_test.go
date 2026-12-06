@@ -44,13 +44,17 @@ func (h *restartHost) ExecuteCommand(cmd string) (string, error) {
 		if h.restartFail {
 			return "boom", fmt.Errorf("exit status 1")
 		}
-	case strings.Contains(cmd, " list --all --name"):
+	case strings.Contains(cmd, " list --all --name"), strings.Contains(cmd, " list --name"):
 		if h.listFail {
 			return "", fail
 		}
+		// Without --all virsh lists the active domains only.
+		all := strings.Contains(cmd, "--all")
 		var b strings.Builder
-		for d := range h.domains {
-			b.WriteString(d + "\n")
+		for d, v := range h.domains {
+			if _, state, _ := strings.Cut(v, "|"); all || !strings.HasPrefix(state, "shut off") {
+				b.WriteString(d + "\n")
+			}
 		}
 		return b.String(), nil
 	case strings.Contains(cmd, " domjobinfo "), strings.Contains(cmd, " domstate --reason "):
@@ -61,6 +65,10 @@ func (h *restartHost) ExecuteCommand(cmd string) (string, error) {
 		for d, v := range h.domains {
 			if strings.HasSuffix(cmd, "'"+d+"'") {
 				job, state, _ := strings.Cut(v, "|")
+				if isJob && strings.HasPrefix(state, "shut off") {
+					// Real libvirt (9.0.0) on a domain that does not run.
+					return "", fmt.Errorf("error: Requested operation is not valid: domain is not running")
+				}
 				if isJob {
 					return "Job type:         " + job + "\n", nil
 				}
@@ -143,6 +151,11 @@ func TestRestartUnknownAnswer(t *testing.T) {
 		{"domstate fails", restartHost{stateFail: true, domains: map[string]string{"vm1": "None|running (booted)"}}, false},
 		{"running (migrated) is not busy", restartHost{domains: map[string]string{"vm1": "None|running (migrated)"}}, true},
 		{"paused (post-copy) is busy", restartHost{domains: map[string]string{"vm1": "None|paused (post-copy)"}}, false},
+		// C1: a template and the copy a migration left behind are defined
+		// but shut off; they never defer the restart.
+		{"shut-off domains are not busy", restartHost{domains: map[string]string{
+			"vm1": "None|running (booted)", "template": "|shut off (unknown)", "vm-left": "|shut off (migrated)",
+		}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.host
