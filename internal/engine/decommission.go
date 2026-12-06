@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -443,6 +444,7 @@ func (r *Runner) waitFor(what string, check func() (bool, string)) error {
 // node marked unreachable.
 type decomNode struct {
 	conn    connector.Connector
+	facts   *host.Facts
 	drivers *platform.Drivers
 	paths   *storage.ResolvedPaths
 }
@@ -472,7 +474,7 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		_ = conn.Close()
 		return nil, fmt.Errorf("%s: Norca cannot be uninstalled: %w", d.Host, err)
 	}
-	return &decomNode{conn: conn, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}, nil
+	return &decomNode{conn: conn, facts: facts, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}, nil
 }
 
 // uninstall stops the agent on the node and removes the service, the
@@ -489,7 +491,13 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true, Apply: windowsUninstallScript(paths, d.PurgeData)})
 	} else {
-		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData)})
+		// What the deployer added for libvirt goes first: its record is
+		// under /var/lib/norca-deployer, which the script removes.
+		frag, err := libvirtUninstallFragment(conn, n.facts, d.Host)
+		if err != nil {
+			return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+		}
+		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag)})
 	}
 	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows")}
 	if _, _, err := ex.RunAll(r.abortCtx(), steps); err != nil {
@@ -519,8 +527,10 @@ const taskCgroupsCleanup = "if [ -d " + taskCgroups + " ]; then\n" +
 // directories are removed when they are empty afterwards. purge removes the
 // Norca data, log and application directories completely. The service is
 // gone before (the RemoveSteps of the init system). Every part is tried:
-// the script does not stop at a failed one.
-func linuxUninstallScript(p *storage.ResolvedPaths, purge bool) string {
+// the script does not stop at a failed one. libvirt is the libvirt removal
+// of the node (libvirtUninstallFragment, "" for none): it runs before the
+// record under /var/lib/norca-deployer goes.
+func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
 	sb.WriteString("set +e\n")
@@ -536,6 +546,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		sb.WriteString(" " + q(p.TLSDir+"/"+f))
 	}
 	sb.WriteString("\nrmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
+	sb.WriteString(libvirt)
 	sb.WriteString("rm -rf /var/lib/norca-deployer\n")
 	if purge {
 		// Allocation directories can hold mounts (secrets, volumes).

@@ -41,6 +41,15 @@ type Record struct {
 	// config.NodeKey) the firewall of this node allows: the last known
 	// address of a peer that an apply cannot reach.
 	Peers map[string]string `json:"peers,omitempty"`
+	// Address is the node's own migration address and Ports QEMU's
+	// migration port range (min, max), as the last apply with migration
+	// set them up: while a removal waits for a running migration, the
+	// firewall keeps the rules of the node from them.
+	Address string `json:"address,omitempty"`
+	Ports   []int  `json:"ports,omitempty"`
+	// CIDRs are migration.cidrs of that apply: the sources of the node's
+	// rules then, kept instead of the peers' addresses.
+	CIDRs []string `json:"cidrs,omitempty"`
 }
 
 // RecordedKey is a configuration key line the deployer wrote. Written is

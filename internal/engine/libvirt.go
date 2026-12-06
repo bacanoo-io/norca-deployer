@@ -409,9 +409,17 @@ func (r *Runner) libvirtCRB(t *target) error {
 // reported. A node of the RHEL family whose operator enabled the
 // monolithic libvirtd keeps it. The step never asks for the agent's
 // restart: the driver notices libvirt by its fingerprint.
+//
+// A node whose record names a migration setup that the plan no longer
+// wants (the block removed, the node not selected, migration off) gets the
+// removal (removeLibvirt) instead of the migration part.
 func (r *Runner) libvirtStep(t *target) error {
 	c := r.plan.Libvirt
+	removes := r.libvirtRemoves(t)
 	if !r.libvirtSelects(t) || !c.DaemonOn() {
+		if removes {
+			return r.removeLibvirt(t)
+		}
 		return nil
 	}
 	p, err := libvirt.ProfileFor(t.facts)
@@ -428,7 +436,13 @@ func (r *Runner) libvirtStep(t *target) error {
 	changed := t.changed
 	err = r.runSteps(t, "libvirt", libvirt.DaemonSteps(daemon, c))
 	restarted := false
-	if err == nil {
+	switch {
+	case err != nil:
+	case removes:
+		// The removal restarts the daemon itself, with the marker of an
+		// earlier deferral.
+		restarted, err = true, r.removeLibvirt(t)
+	default:
 		restarted, err = r.libvirtMigration(t, daemon)
 	}
 	// A restart an earlier apply deferred runs now, unless this apply's
@@ -497,36 +511,49 @@ func (r *Runner) warnLibvirtVersions(ts []*target) {
 // reason says why, for the log. It does not mark the node changed: the
 // libvirt step never asks for the agent's restart.
 func (r *Runner) restartLibvirt(t *target, reason string) error {
+	_, err := r.restartLibvirtWith(t, reason, r.plan.Libvirt.MigrationOn(), nil)
+	return err
+}
+
+// restartLibvirtWith is restartLibvirt with its choices: qemu adds
+// virtqemud on the modular family (it reads qemu.conf and the QEMU TLS
+// files), and before, when set, runs after the migration check and right
+// before the restart, so that it is deferred with the restart (the removal
+// stops the TLS listener there). restarted is false when the restart was
+// deferred.
+func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before func() error) (restarted bool, err error) {
 	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p, err = libvirt.DetectMonolithic(t.conn, p)
 	if err != nil {
-		return err
+		return false, err
 	}
-	units := []string{p.ServerService}
-	if p.Modular && r.plan.Libvirt.MigrationOn() {
-		units = []string{"virtqemud.service", p.ServerService}
-	}
+	units := libvirt.RestartUnits(p, qemu)
 	// Written ahead: the marker stays until the restart succeeded, so a
 	// failed or interrupted restart is retried by the next apply.
 	if err := t.conn.MkdirAll(cliStateDir, 0o700); err != nil {
-		return fmt.Errorf("libvirt restart marker: %w", err)
+		return false, fmt.Errorf("libvirt restart marker: %w", err)
 	}
 	note := "written by norca-deployer: a libvirt restart (" + reason + ") is not done yet\n"
 	if err := t.conn.CopyFile(strings.NewReader(note), libvirt.RestartMarker, 0o600); err != nil {
-		return fmt.Errorf("libvirt restart marker: %w", err)
+		return false, fmt.Errorf("libvirt restart marker: %w", err)
 	}
 	svc := strings.Join(units, " ")
 	busy, unknown := libvirt.MigrationsRunning(t.conn)
 	if len(busy) > 0 {
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
-		return nil
+		return false, nil
 	}
 	if unknown && !libvirtDaemonDown(t, p, units) {
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
-		return nil
+		return false, nil
+	}
+	if before != nil {
+		if err := before(); err != nil {
+			return false, err
+		}
 	}
 	quoted := make([]string, len(units))
 	for i, u := range units {
@@ -537,13 +564,13 @@ func (r *Runner) restartLibvirt(t *target, reason string) error {
 		cmd = "rc-service " + quoted[0] + " restart"
 	}
 	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
-		return fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
+		return false, fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
 	}
 	fmt.Printf("    -> [%s] libvirt: %s restarted (%s)\n", t.node.Host, svc, reason)
 	if out, err := t.conn.ExecuteCommand("rm -f " + connector.ShellQuote(libvirt.RestartMarker)); err != nil {
-		return fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
+		return false, fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
 	}
-	return nil
+	return true, nil
 }
 
 // libvirtDaemonDown reports whether every daemon unit is certainly not
@@ -598,7 +625,16 @@ func (r *Runner) pendingLibvirtRestart(t *target) error {
 // records name (Record.Peers). The firewall reconciliation is declarative
 // (a rule the spec lacks is removed) and its backends have no common way
 // to read one rule back, so the record is where the last address is kept.
+//
+// It also collects r.libvirtPending (with migration on or off): the
+// probed records of the nodes whose removal waits for its restart.
 func (r *Runner) resolveMigrationAddresses(ts []*target) error {
+	r.libvirtPending = map[string]*libvirt.Record{}
+	for _, t := range ts {
+		if rec := t.libvirtRecord; rec != nil && rec.ListenerPending() && rec.Address != "" && r.libvirtRemoves(t) {
+			r.libvirtPending[config.NodeKey(t.node)] = rec
+		}
+	}
 	r.libvirtAddrs = map[string]string{}
 	if !r.plan.Libvirt.MigrationOn() {
 		return nil
@@ -760,23 +796,44 @@ func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Add
 // hosts of the apply (/32, /128 for IPv6). nil for a node the block does
 // not select, with migration off, and when there is no source: empty
 // sources would open the ports to anyone.
+//
+// A removal that waits for its restart (Review Focus 3: a migration runs)
+// keeps the rules: the node itself keeps them from the peers its record
+// names, with its recorded port range, until the apply that finishes the
+// removal; a VM host keeps among its sources the address of each such
+// node whose record names it as a peer (r.libvirtPending, as the probe
+// found it, so a peer lets go one apply after the removal finished).
 func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
+	if t.isWindows() {
+		return nil
+	}
+	if rec := t.libvirtRecord; rec != nil && rec.ListenerPending() && r.libvirtRemoves(t) {
+		return pendingLibvirtExtras(rec)
+	}
 	c := r.plan.Libvirt
-	if !c.MigrationOn() || t.isWindows() || !r.plan.LibvirtSelects(t.node, t.isMaster) {
+	if !c.MigrationOn() || !r.plan.LibvirtSelects(t.node, t.isMaster) {
 		return nil
 	}
 	sources := slices.Clone(c.Migration.CIDRs)
+	add := func(a string) {
+		addr, err := netip.ParseAddr(a)
+		if err != nil {
+			return
+		}
+		if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !slices.Contains(sources, src) {
+			sources = append(sources, src)
+		}
+	}
+	self := config.NodeKey(t.node)
 	if len(sources) == 0 {
-		self := config.NodeKey(t.node)
 		for _, n := range r.plan.LibvirtNodes() {
-			key := config.NodeKey(n.Node)
-			addr, err := netip.ParseAddr(r.libvirtAddrs[key])
-			if key == self || err != nil {
-				continue
+			if key := config.NodeKey(n.Node); key != self {
+				add(r.libvirtAddrs[key])
 			}
-			src := netip.PrefixFrom(addr, addr.BitLen()).String()
-			if !slices.Contains(sources, src) {
-				sources = append(sources, src)
+		}
+		for _, key := range slices.Sorted(maps.Keys(r.libvirtPending)) {
+			if _, peer := r.libvirtPending[key].Peers[self]; peer && key != self {
+				add(r.libvirtPending[key].Address)
 			}
 		}
 	}
@@ -784,6 +841,38 @@ func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
 		return nil
 	}
 	lo, hi := c.MigrationPorts()
+	return migrationExtras(sources, lo, hi)
+}
+
+// pendingLibvirtExtras are the migration rules of a node whose removal
+// waits for its restart, with the port range its record names (the
+// default range for a record without one): from the recorded
+// migration.cidrs, else from the recorded peers' addresses.
+func pendingLibvirtExtras(rec *libvirt.Record) []firewall.Extra {
+	sources := slices.Clone(rec.CIDRs)
+	if len(sources) == 0 {
+		for _, a := range rec.Peers {
+			if addr, err := netip.ParseAddr(a); err == nil {
+				if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !slices.Contains(sources, src) {
+					sources = append(sources, src)
+				}
+			}
+		}
+		slices.Sort(sources)
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	lo, hi := config.DefaultLibvirtMigrationPortMin, config.DefaultLibvirtMigrationPortMax
+	if len(rec.Ports) == 2 {
+		lo, hi = rec.Ports[0], rec.Ports[1]
+	}
+	return migrationExtras(sources, lo, hi)
+}
+
+// migrationExtras are the two rules of live migration from sources: the TLS
+// port and QEMU's port range.
+func migrationExtras(sources []string, lo, hi int) []firewall.Extra {
 	return []firewall.Extra{
 		{Port: strconv.Itoa(config.LibvirtTLSPort), Proto: "tcp", Sources: sources},
 		{Port: strconv.Itoa(lo) + ":" + strconv.Itoa(hi), Proto: "tcp", Sources: slices.Clone(sources)},
@@ -799,7 +888,9 @@ func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
 // CA copy that holds the region CA already is adopted (Record.Adopted,
 // never removed); kept certificate and key copies go into Files, since a
 // leftover key is a live credential of the region; a TLS unit the operator
-// enabled is not recorded. The record also keeps the peers' addresses the firewall allows.
+// enabled is not recorded. The record also keeps the peers' addresses the
+// firewall allows, and the node's own address and port range, for the
+// firewall while a removal waits.
 // p is the profile of the daemon the node runs. restarted reports that
 // restartLibvirt ran (or deferred).
 func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool, err error) {
@@ -822,8 +913,11 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool
 	w := &libvirtRecorder{r: r, t: t, rec: rec}
 	peers := maps.Clone(r.libvirtAddrs)
 	delete(peers, self)
-	dirty := !rec.TLS || !maps.Equal(rec.Peers, peers)
-	rec.TLS, rec.Peers = true, peers
+	lo, hi := r.plan.Libvirt.MigrationPorts()
+	ports := []int{lo, hi}
+	cidrs := slices.Clone(r.plan.Libvirt.Migration.CIDRs)
+	dirty := !rec.TLS || !maps.Equal(rec.Peers, peers) || rec.Address != addr || !slices.Equal(rec.Ports, ports) || !slices.Equal(rec.CIDRs, cidrs)
+	rec.TLS, rec.Peers, rec.Address, rec.Ports, rec.CIDRs = true, peers, addr, ports, cidrs
 	if key == nil {
 		// The certificate is kept: its copies are the deployer's.
 		for _, f := range slices.Concat(libvirtHostCertCopies, libvirtHostKeyCopies) {
@@ -1044,17 +1138,170 @@ func (w *libvirtRecorder) readConf(file string) ([]byte, error) {
 	return data, nil
 }
 
-// writeConf writes an edited configuration file with the mode it has (0600
-// for qemu.conf and 0644 for the others when the node cannot tell).
+// writeConf writes an edited configuration file with the mode it has
+// (confMode).
 func (w *libvirtRecorder) writeConf(file string, content []byte) (bool, error) {
+	return w.run(step.Step{Name: "libvirt configuration " + file, Files: []step.File{{Path: file, Mode: confMode(w.t.conn, file), Content: content}}})
+}
+
+// libvirtRemoves reports whether a node gets the removal (section 8 of the
+// design): a Linux node whose probed record names a migration setup, which
+// the plan no longer wants on it (the block removed, the node not
+// selected, the daemon or migration off).
+func (r *Runner) libvirtRemoves(t *target) bool {
+	rec := t.libvirtRecord
+	if rec == nil || !rec.Removable() || t.facts == nil || t.isWindows() {
+		return false
+	}
+	c := r.plan.Libvirt
+	return !r.libvirtSelects(t) || !c.DaemonOn() || !c.MigrationOn()
+}
+
+// removeLibvirt removes what the deployer added for live migration on a
+// node, by its record and only what it names (section 8). The
+// configuration lines are restored at once when they still read what the
+// deployer wrote (a changed one stays, with a warning), on OpenRC with the
+// --listen token: the daemons read them only at start. The recorded files
+// (never an adopted CA copy) and the TLS units it enabled go together with
+// the restart of the daemons (restartLibvirtWith), and are deferred with it
+// while a migration runs: a post-copy recovery reads the certificates
+// again, and a daemon its socket starts needs the CA. The record then
+// keeps the files and the listener, the firewall keeps the node's
+// migration rules, and the next apply finishes. The record shrinks after
+// each part and is deleted at the end, unless CRB is left in it. The
+// packages, the daemon, libvirt-guests and the domains stay.
+func (r *Runner) removeLibvirt(t *target) error {
+	rec, ok, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return err
+	}
+	if !ok || !rec.Removable() {
+		t.libvirtRecord = nil
+		return nil
+	}
+	t.libvirtRecord = rec
+	conf, err := readLibvirtConf(t.conn, rec)
+	if err != nil {
+		return err
+	}
+	restore, withRestart, notes := libvirt.RemovalSteps(rec, conf)
+	for _, n := range notes {
+		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, n)
+	}
+	w := &libvirtRecorder{r: r, t: t, rec: rec}
+	changed := false
+	for _, s := range restore {
+		ch, err := w.run(s)
+		if err != nil {
+			return err
+		}
+		if ch {
+			fmt.Printf("    -> [%s] libvirt: %s restored\n", t.node.Host, s.Files[0].Path)
+		}
+		changed = changed || ch
+	}
+	rec.DropRestored()
+	if err := w.save(); err != nil {
+		return err
+	}
+	pending, err := t.conn.FileExists(libvirt.RestartMarker)
+	if err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	if changed || pending || rec.ListenerPending() || len(rec.Files) > 0 {
+		done, err := r.restartLibvirtWith(t, "migration setup removed", true, func() error {
+			for _, s := range withRestart {
+				if _, err := w.run(s); err != nil {
+					return err
+				}
+				if len(s.Remove) > 0 {
+					rec.DropFiles()
+					if err := w.save(); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil || !done {
+			return err
+		}
+	}
+	rec.DropTLS()
+	if rec.OnlyCRB() {
+		if err := w.save(); err != nil {
+			return err
+		}
+	} else if _, err := w.run(step.Step{Name: "libvirt record", Remove: []string{libvirt.RecordPath}}); err != nil {
+		return err
+	}
+	t.libvirtRecord = nil
+	fmt.Printf("    -> [%s] libvirt: the migration setup removed (packages, daemon and domains kept)\n", t.node.Host)
+	return nil
+}
+
+// readLibvirtConf reads the configuration files the record names lines
+// of, with their modes; a file the node lacks is left out (the removal
+// notes it).
+func readLibvirtConf(conn connector.Connector, rec *libvirt.Record) (map[string]libvirt.ConfFile, error) {
+	conf := map[string]libvirt.ConfFile{}
+	for _, file := range rec.ConfPaths() {
+		ok, err := conn.FileExists(file)
+		if err != nil {
+			return nil, fmt.Errorf("libvirt: %s: %w", file, err)
+		}
+		if !ok {
+			continue
+		}
+		data, err := conn.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("libvirt: %s: %w", file, err)
+		}
+		conf[file] = libvirt.ConfFile{Content: data, Mode: confMode(conn, file)}
+	}
+	return conf, nil
+}
+
+// confMode is the mode of a libvirt configuration file on the node: 0600
+// for qemu.conf and 0644 for the others when the node cannot tell.
+func confMode(conn connector.Connector, file string) os.FileMode {
 	mode := os.FileMode(0o644)
 	if file == "/etc/libvirt/qemu.conf" {
 		mode = 0o600
 	}
-	if c, ok := w.t.conn.(connector.Chmoder); ok {
+	if c, ok := conn.(connector.Chmoder); ok {
 		if m, err := c.FileMode(file); err == nil {
 			mode = m.Perm()
 		}
 	}
-	return w.run(step.Step{Name: "libvirt configuration " + file, Files: []step.File{{Path: file, Mode: mode, Content: content}}})
+	return mode
+}
+
+// libvirtUninstallFragment is the libvirt removal of a decommissioned
+// Linux node (libvirt.UninstallScript), for its uninstall script: "" when
+// the node has no record or one with nothing to remove. A node whose
+// distribution has no libvirt profile is warned about and keeps what the
+// record names.
+func libvirtUninstallFragment(conn connector.Connector, facts *host.Facts, nodeHost string) (string, error) {
+	rec, ok, err := libvirt.ReadRecord(conn)
+	if err != nil || !ok || !rec.Removable() {
+		return "", err
+	}
+	p, err := libvirt.ProfileFor(facts)
+	if err == nil {
+		p, err = libvirt.DetectMonolithic(conn, p)
+	}
+	if err != nil {
+		fmt.Printf("    [WARN] [%s] libvirt: the migration setup is not removed: %v\n", nodeHost, err)
+		return "", nil
+	}
+	conf, err := readLibvirtConf(conn, rec)
+	if err != nil {
+		return "", err
+	}
+	script, notes := libvirt.UninstallScript(p, rec, conf, nodeHost)
+	for _, n := range notes {
+		fmt.Printf("    [WARN] [%s] libvirt: %s\n", nodeHost, n)
+	}
+	return script, nil
 }

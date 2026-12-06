@@ -60,7 +60,7 @@ func portableScripts(t *testing.T) map[string]string {
 	res["nftables-remove"] = firewall.RemoveNFTablesCommand
 	res["consul-dns"] = dns.Script()
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, loadPlan(t, machinePlan(officialRelease, "")))
-	res["uninstall"] = linuxUninstallScript(paths, true)
+	res["uninstall"] = linuxUninstallScript(paths, true, "")
 	// The removal of the service before the uninstall, on both init systems.
 	for name, m := range map[string]service.Manager{"systemd": service.Systemd{}, "openrc": service.OpenRC{}} {
 		for i, s := range m.RemoveSteps(paths) {

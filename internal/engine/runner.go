@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -68,6 +69,11 @@ type Runner struct {
 	// sources of every VM host come from it. Read-only while the nodes
 	// are prepared in parallel.
 	libvirtAddrs map[string]string
+	// libvirtPending are the records, by config.NodeKey, of the nodes whose
+	// libvirt removal waits for its restart (the listener is still in the
+	// record) as the probe found them: their peers keep allowing them
+	// meanwhile. Read-only while the nodes are prepared in parallel.
+	libvirtPending map[string]*libvirt.Record
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -156,6 +162,10 @@ type target struct {
 	// libvirtVer is {libvirt, QEMU} as major.minor, read with migration
 	// on (libvirtVersions); zero when not read.
 	libvirtVer [2]string
+	// libvirtRecord is the libvirt record the probe found on a Linux node
+	// (libvirt.RecordPath); nil when it has none. A node with a record
+	// that the block no longer sets up for migration gets the removal.
+	libvirtRecord *libvirt.Record
 }
 
 func (t *target) isWindows() bool { return strings.ToLower(t.node.Platform) == "windows" }

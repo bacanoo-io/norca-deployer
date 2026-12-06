@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -89,10 +90,32 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 				t.err = interrupted(ctx, "the connection to the node")
 				return
 			}
-			t.err = r.openTarget(t)
+			if t.err = r.openTarget(t); t.err == nil {
+				t.err = probeLibvirtRecord(t)
+			}
 		})
 	}
 	wg.Wait()
+}
+
+// probeLibvirtRecord reads the libvirt record of a Linux node, whatever
+// the plan selects (section 8 of the design): the plan cannot tell which
+// nodes an earlier plan made VM hosts. One file test, and a read when the
+// record is there.
+func probeLibvirtRecord(t *target) error {
+	if t.isWindows() || t.facts != nil && t.facts.Platform == "windows" {
+		return nil
+	}
+	rec, ok, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return fmt.Errorf("%w; fix it, or remove %s after removing the libvirt migration setup by hand (nothing was changed)",
+			err, libvirt.RecordPath)
+	}
+	t.libvirtRecord = nil
+	if ok {
+		t.libvirtRecord = rec
+	}
+	return nil
 }
 
 // checkFacts runs the checks of the plan that need the facts of the nodes,
