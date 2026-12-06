@@ -37,8 +37,8 @@ func TestRecordRoundTrip(t *testing.T) {
 	}
 	want := &Record{
 		Files:  []string{"/etc/pki/CA/cacert.pem"},
-		Keys:   []RecordedKey{{File: "/etc/libvirt/qemu.conf", Key: "migrate_tls_force", HadActive: true, Previous: "0"}},
-		Tokens: []RecordedToken{{File: "/etc/conf.d/libvirtd", Key: "LIBVIRTD_OPTS", Token: "--listen"}},
+		Keys:   []RecordedKey{{File: "/etc/libvirt/qemu.conf", Key: "migrate_tls_force", HadActive: true, Previous: "migrate_tls_force = 0", Written: "migrate_tls_force = 1"}},
+		Tokens: []RecordedToken{{File: "/etc/conf.d/libvirtd", Key: "LIBVIRTD_OPTS", Token: "--listen", Written: `LIBVIRTD_OPTS="--listen"`}},
 		Units:  []string{"virtproxyd-tls.socket"},
 		CRB:    true,
 		TLS:    true,

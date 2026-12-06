@@ -6,7 +6,9 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
@@ -72,9 +74,64 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 	if f.PackageManager == "" || f.PackageManager == config.PackageManagerNone {
 		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
 	}
+	if r.plan.Libvirt.MigrationOn() && t.conn != nil {
+		if err := r.libvirtConfigConflict(t); err != nil {
+			return []error{err}
+		}
+	}
 	for _, w := range []string{libvirt.ArchWarning(f), libvirt.UntestedWarning(f)} {
 		if w != "" {
 			fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, w)
+		}
+	}
+	return nil
+}
+
+// libvirtWantedKeys (a method: the ports come from the plan) are the managed keys of the configuration files the
+// migration sets, per file, with the values known from the plan. Task 7
+// replaces the body with MigrationKeys, which adds tls_allowed_dn_list and
+// the migration address and host.
+func (r *Runner) libvirtWantedKeys(t *target) map[string][]libvirt.Key {
+	lo, hi := r.plan.Libvirt.MigrationPorts()
+	return map[string][]libvirt.Key{
+		"/etc/libvirt/qemu.conf": {
+			{Name: "migrate_tls_x509_cert_dir", Value: `"/etc/pki/qemu"`},
+			{Name: "migrate_tls_x509_verify", Value: "1"},
+			{Name: "migrate_tls_force", Value: "1"},
+			{Name: "migration_port_min", Value: strconv.Itoa(lo)},
+			{Name: "migration_port_max", Value: strconv.Itoa(hi)},
+		},
+	}
+}
+
+// libvirtConfigConflict reads the configuration files that exist on the
+// node and refuses a managed key with a third value (section 6.1).
+func (r *Runner) libvirtConfigConflict(t *target) error {
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return err
+	}
+	defaults := libvirt.ShippedDefaults(p)
+	prior, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return err
+	}
+	wanted := r.libvirtWantedKeys(t)
+	for _, file := range slices.Sorted(maps.Keys(wanted)) {
+		keys := wanted[file]
+		ok, err := t.conn.FileExists(file)
+		if err != nil {
+			return fmt.Errorf("libvirt: %s: %w", file, err)
+		}
+		if !ok {
+			continue
+		}
+		data, err := t.conn.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("libvirt: %s: %w", file, err)
+		}
+		if _, _, err := libvirt.EditKeys(data, file, keys, defaults, prior.Keys); err != nil {
+			return fmt.Errorf("libvirt: %w", err)
 		}
 	}
 	return nil

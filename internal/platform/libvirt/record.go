@@ -35,22 +35,31 @@ type Record struct {
 	TLS bool `json:"tls,omitempty"`
 }
 
-// RecordedKey is a configuration key the deployer set: HadActive says the
-// file had the key active, with the value Previous (the shipped default);
-// otherwise the key was absent or commented out.
+// RecordedKey is a configuration key line the deployer wrote. Written is
+// the line as the deployer wrote it. HadActive says the file had the key
+// active: Previous is then the whole original line, put back verbatim on
+// removal; otherwise the line was appended and removal deletes it. A line
+// that no longer reads Written was changed by the operator and stays.
 type RecordedKey struct {
 	File      string `json:"file"`
 	Key       string `json:"key"`
 	HadActive bool   `json:"had_active,omitempty"`
 	Previous  string `json:"previous,omitempty"`
+	Written   string `json:"written"`
 }
 
-// RecordedToken is a token the deployer added to the option string of a
-// key (--listen in LIBVIRTD_OPTS).
+// RecordedToken is a token the deployer added to the option string of a key
+// (--listen in LIBVIRTD_OPTS). Previous is the whole original line, put back
+// verbatim on removal; empty means the deployer appended the line, and
+// removal deletes it (an operator's own LIBVIRTD_OPTS="" line is never
+// empty text, so the two cannot be mistaken). Written is the line as the
+// deployer wrote it; a line that no longer reads Written stays.
 type RecordedToken struct {
-	File  string `json:"file"`
-	Key   string `json:"key"`
-	Token string `json:"token"`
+	File     string `json:"file"`
+	Key      string `json:"key"`
+	Token    string `json:"token"`
+	Previous string `json:"previous,omitempty"`
+	Written  string `json:"written"`
 }
 
 // ReadRecord reads the record of a node: an empty record and false when

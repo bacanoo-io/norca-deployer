@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
@@ -238,5 +239,41 @@ func TestLibvirtStepNeverRestartsAgent(t *testing.T) {
 	client := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64"), conn: h}
 	if err := r.libvirtStep(client); err != nil || len(h.cmds) != 0 {
 		t.Fatalf("daemon off: %v, %q", err, h.cmds)
+	}
+}
+
+// A qemu.conf with a value that is neither the shipped default nor the
+// deployer's refuses the node before any change (section 6.1).
+func TestCheckLibvirtFactsConfigConflict(t *testing.T) {
+	plan := &config.DeploymentPlan{Libvirt: &config.LibvirtConfig{Migration: &config.LibvirtMigration{Enabled: true}}}
+	r := NewRunner(plan, nil)
+	conn := connector.NewFakeConnector()
+	node := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64"), conn: conn}
+
+	conn.Files["/etc/libvirt/qemu.conf"] = []byte("#migrate_tls_force = 0\nmigration_port_min = 49152\n")
+	if errs := r.checkLibvirtFacts(node); len(errs) > 0 {
+		t.Fatalf("shipped values: %v", errs)
+	}
+	conn.Files["/etc/libvirt/qemu.conf"] = []byte("migrate_tls_force = 2\n")
+	errs := r.checkLibvirtFacts(node)
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "/etc/libvirt/qemu.conf") || !strings.Contains(errs[0].Error(), "migrate_tls_force") {
+		t.Fatalf("errors: %v", errs)
+	}
+	// The deployer's own line of an earlier apply, with another value, is no
+	// conflict.
+	conn.Files["/etc/libvirt/qemu.conf"] = []byte("migration_port_min = 50000\n")
+	rec := &libvirt.Record{Keys: []libvirt.RecordedKey{{File: "/etc/libvirt/qemu.conf", Key: "migration_port_min", Written: "migration_port_min = 50000"}}}
+	conn.Files[libvirt.RecordPath], _ = json.Marshal(rec)
+	if errs := r.checkLibvirtFacts(node); len(errs) > 0 {
+		t.Fatalf("own line: %v", errs)
+	}
+	delete(conn.Files, libvirt.RecordPath)
+	if errs := r.checkLibvirtFacts(node); len(errs) != 1 {
+		t.Fatalf("without the record: %v", errs)
+	}
+	// Without migration nothing is read.
+	r = NewRunner(&config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}, nil)
+	if errs := r.checkLibvirtFacts(node); len(errs) > 0 {
+		t.Fatalf("migration off: %v", errs)
 	}
 }
