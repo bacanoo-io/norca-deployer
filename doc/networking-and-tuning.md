@@ -127,6 +127,50 @@ Other tuning keys:
 - `setup_logrotate`: the agent writes `log_dir/norca.log` and rotates it itself (100 MB, 10 files).
 - `windows_long_paths`: see [Windows nodes](windows.md).
 
+## Names in /etc/hosts
+
+The `hosts` section writes names into `/etc/hosts` of the Linux nodes: the servers of the inventory, and hosts of your own (a database, a package mirror, a registry).
+
+```hcl
+hosts {
+  servers = true                       # Every master: its hostname at cluster_address, or at host.
+
+  entries {
+    address = "10.0.5.20"
+    names   = ["db-1", "db-1.example.internal"]
+  }
+  entries {
+    address = "10.0.5.30"
+    names   = ["mirror"]
+  }
+}
+```
+
+The same in YAML:
+
+```yaml
+hosts:
+  servers: true
+  entries:
+    - {address: 10.0.5.20, names: [db-1, db-1.example.internal]}
+    - {address: 10.0.5.30, names: [mirror]}
+```
+
+The lines go into **a section of their own**, between `# BEGIN norca-deployer` and `# END norca-deployer`; the rest of the file is left as it is. The servers come first, then the entries in the order of the plan.
+
+- It is the **first step on a node**, so the names are there for the `pre_install` scripts and the package repositories.
+- The file is written **in place**: a bind-mounted `/etc/hosts` (a container), its SELinux label and its mode stay. A second `apply` changes nothing; a section that differs is written again, also one edited by hand.
+- **A plan without the section removes it** from the nodes it reaches; the other lines stay.
+- The machines of the node scaling operator get the same section from their install script (see [Machines of the node scaling operator](node-scaling-machines.md)); a machine of an image keeps the names of the plan the image was built with.
+- **Windows nodes are left out** (their hosts file needs other rights); the apply warns once per Windows node.
+
+The checks: an `address` is an IPv4 or IPv6 address, every name is a host name (letters, digits, hyphens, dots), and a name stands on one line only (case does not matter), the hostnames of the servers included. With `servers`, every master needs a `hostname`, and its address must be an IP: a master reached by a name (with `network.interface_prefix` or `bind_address`) needs `cluster_address`.
+
+**The section is meant for a few names.** Every change of it is written on every node, a machine of the node scaling operator is not in the inventory, and the C library reads the file line by line at every lookup. For the names of many nodes use DNS: with Consul, `<node>.node.consul` through [the consul domain](#dns-of-the-hosts-the-consul-domain).
+
+> [!NOTE]
+> A task with a network of its own (`network { mode = "bridge" }`) gets an `/etc/hosts` of its allocation, without these lines. They reach tasks of the host network and the `exec` and `raw_exec` tasks without a network of their own. A job reaches a service by its name with `service_address()` of Rigger or a template, not through this file.
+
 ## DNS of the hosts: the consul domain
 
 With a Consul agent on every node (for example the `consul` module), `consul.dns_forwarding` makes the Linux nodes resolve `*.consul` through the DNS interface of the local agent (`127.0.0.1:8600` by default):

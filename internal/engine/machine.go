@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/dns"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/hosts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/selinux"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
@@ -90,7 +91,7 @@ type machineScriptData struct {
 	// Functions are the functions of the steps.
 	Functions string
 	// The rendered steps common to the families.
-	Tuning, DNS, Dirs, Binary, CNI string
+	Hosts, Tuning, DNS, Dirs, Binary, CNI string
 	// DNSInits are the init systems of the families for the DNS step
 	// (NCD_INIT), with the families of each as a case pattern.
 	DNSInits []machineInit
@@ -278,6 +279,13 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 	}
 
 	var err error
+	// The names of the hosts section, as configureHosts writes them on a
+	// node; a new machine has no section to remove.
+	if lines := plan.HostsLines(); len(lines) > 0 {
+		if data.Hosts, err = render([]step.Step{hosts.Step(lines)}); err != nil {
+			return "", err
+		}
+	}
 	if plan.Consul.DNSForwardingEnabled() {
 		// NCD_INIT comes from the family of the machine (DNSInits).
 		dnsSteps, err := dns.Steps(plan.Consul.DNSForwarding, "")

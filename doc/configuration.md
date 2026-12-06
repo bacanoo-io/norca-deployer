@@ -63,6 +63,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
+| `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers and hosts of your own |
 | `scripts` | | Scripts run on the nodes (bash or sh on Linux, PowerShell on Windows) |
 | `client_defaults` | | Client settings merged into every node that runs a client |
 | `node_pools` | | Node pool descriptions |
@@ -301,6 +302,18 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 A node takes only the block of its package manager (`apt` on Debian and Ubuntu, `dnf` on RHEL, Rocky Linux and AlmaLinux, `apk` on Alpine). A key of another block's repositories (`suite` in `dnf`, `baseurl` in `apt`, `tagged` in `apt`) is an error, and so is `repository` in a package of `apt` or `dnf`. The lists `repositories` and `install` directly under `host_packages` are refused: they belong into `apt`.
 
 See [Host packages and scripts](host-packages-and-scripts.md).
+
+## hosts
+
+Names in `/etc/hosts` of the Linux nodes, in a section of the deployer; Windows nodes are left out. See [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `servers` | `false` | Every master: its `hostname` at its `cluster_address` (or `host`), which must be an IP address |
+| `entries[].address` | | An IPv4 or IPv6 address |
+| `entries[].names` | | Its host names; a name stands on one line only |
+
+In HCL every entry is an `entries { ... }` block. A plan without the section removes the section from the nodes.
 
 ## libvirt
 

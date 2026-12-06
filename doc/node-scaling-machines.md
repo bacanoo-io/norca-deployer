@@ -21,6 +21,7 @@ A scaled node is a Linux client of the plan. Before its bootstrap runs, the mach
 | The service of the agent, enabled but not started | `/etc/systemd/system/norca.service`; on Alpine the OpenRC service `/etc/init.d/norca` in the default runlevel | the service `apply` writes, with `tuning.file_descriptor_limit` |
 | The host packages of a client (Docker, for example) | APT (Debian, Ubuntu), dnf (RHEL, Rocky Linux, AlmaLinux) or apk (Alpine) | `host_packages.apt`, `host_packages.dnf` and `host_packages.apk` with the role `client` (or no role) |
 | The sysctl tuning and the kernel modules | `/etc/sysctl.d/99-norca-production.conf`, `/etc/modules-load.d/norca-bridge.conf` | `tuning.apply_sysctl` |
+| The names of the `hosts` section, in a section of their own | `/etc/hosts` | `hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)) |
 | A TPM 2.0, only for keys in the TPM (`join_key_store` of the operator `tpm` or `auto`) | `/dev/tpmrm0` | the machine: a virtual TPM on clouds (Google Shielded VM, Azure Trusted Launch, AWS NitroTPM), the firmware TPM on hardware |
 
 The configuration (`norca.hcl`), the cluster CA and the certificate are not on this list: they
@@ -36,7 +37,7 @@ module runs and reads them.
 
 `norca-deployer node-scaling install-script` prints a POSIX `sh` script that installs all of
 the above. It is made of the same steps `apply` runs over SSH on the nodes of its inventory (the
-packages, the tuning, the DNS forwarding, the directories, the binary, the CNI plugins and the
+names in `/etc/hosts`, the packages, the tuning, the DNS forwarding, the directories, the binary, the CNI plugins and the
 unit), rendered into shell. The plan decides when it runs (`node_scaling.machine.install`):
 
 - **`image`** (the default): run the script when the image of the provider is built, with Packer

@@ -430,7 +430,13 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 	binaryBefore := r.binaryDigest(t)
 
-	// 0. Scripts of phase pre_install
+	// 0. The names of the hosts section in /etc/hosts (Linux), before the
+	// scripts and the package repositories may need them
+	if err := r.configureHosts(t); err != nil {
+		return err
+	}
+
+	// 0a. Scripts of phase pre_install
 	if err := scripts.Run(conn, r.plan, config.PhasePreInstall, t.scriptTarget(), r.resolveSecret); err != nil {
 		return err
 	}

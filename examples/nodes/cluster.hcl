@@ -167,6 +167,16 @@ bus {                                  # The same bus block on every server (the
   consul_kv_max_bytes = "256MiB"       # Size limit of the Consul KV; its values are encrypted
 }                                      # with the keyring.
 
+# Names in /etc/hosts of the Linux nodes, in a section of the deployer (a few
+# names; DNS for many):
+# hosts {
+#   servers = true                     # The servers at their cluster_address.
+#   entries {
+#     address = "10.0.5.20"
+#     names   = ["db-1", "db-1.example.internal"]
+#   }
+# }
+
 host_packages {
   update_cache = true
   lock_timeout = 300

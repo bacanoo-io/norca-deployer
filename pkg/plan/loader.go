@@ -512,6 +512,9 @@ func (p *DeploymentPlan) Validate() error {
 	if err := p.validateNodeSettings(); err != nil {
 		return err
 	}
+	if err := p.validateHostsSection(); err != nil {
+		return err
+	}
 	if err := p.validateLibvirt(); err != nil {
 		return err
 	}

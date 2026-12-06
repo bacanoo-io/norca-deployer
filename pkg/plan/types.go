@@ -41,8 +41,10 @@ type DeploymentPlan struct {
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
 	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
-	Scripts      []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
-	Secrets      *SecretsConfig `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	// Hosts are names written into /etc/hosts of the Linux nodes.
+	Hosts   *HostsConfig   `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Scripts []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
+	Secrets *SecretsConfig `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	// ClientDefaults are merged into the client_settings of every node
 	// that runs a client; the node's own settings win.
 	ClientDefaults *ClientSettings `yaml:"client_defaults,omitempty" json:"client_defaults,omitempty"`
