@@ -129,7 +129,7 @@ On arm64 the QEMU package is `qemu-system-arm` (Debian, Ubuntu) or `qemu-system-
 
 - **The RHEL family keeps a monolithic `libvirtd`.** The deployer does not switch daemon modes: when `libvirtd.service` is enabled already, it keeps it, uses `libvirtd-tls.socket` and `libvirtd.conf`, and says `libvirt: the monolithic libvirtd is enabled; kept`.
 - **A socket whose daemon already runs starts with the restart.** systemd refuses to start a socket while its service runs, so the step only enables it, and the restart starts it (see [The restart waits for a migration](#the-restart-waits-for-a-migration)). `virtlogd` and `virtlockd` are never stopped: their sockets are only warned about.
-- **The `default` network** of libvirt (`virbr0`) is left alone and reported: `libvirt: the default network (virbr0) is defined and left alone`.
+- **The `default` network** of libvirt (`virbr0`) is left alone. It is reported when the step sets the daemon up (the first apply), from its definition in `/etc/libvirt/qemu/networks/default.xml`: `libvirt: the default network (virbr0) is defined and left alone`.
 - **Plain TCP** (port 16509, `libvirtd-tcp.socket`) is never enabled.
 
 ### Where a package comes from
@@ -270,7 +270,7 @@ libvirt has no drop-in directory for its configuration. The deployer manages **o
 
 - **a TLS file that is not the deployer's:** a target path of the TLS files exists, the record does not name it, and it is not what the deployer would write: `node [<host>]: <path> exists and was not written by norca-deployer; move it away or remove it (nothing was changed)`. A CA copy that holds the region's CA, and a certificate and key that belong to the region's CA and this node, are **adopted**: kept as they are, and, for the CA copies, never removed again;
 - **port 16514 in use by another program:** `port 16514 is in use by another program (<program>)`. The TLS socket unit of the node's own libvirt is no conflict;
-- **a systemd `libvirtd` that runs with `--listen`** (in `LIBVIRTD_ARGS` or in the `ExecStart` of its unit), which cannot be combined with socket activation: `node [<host>]: libvirtd runs with --listen (<file>); remove it so <tls unit> can take over, then apply again (nothing was changed)`;
+- **a systemd `libvirtd` that runs with `--listen`** (in the `ExecStart` of its unit, or in the `LIBVIRTD_ARGS` that ExecStart passes, set by `Environment=` or by an `EnvironmentFile=` of the unit and its drop-ins; a comment after the value does not count), which cannot be combined with socket activation: `node [<host>]: libvirtd runs with --listen (<file>); remove it so <tls unit> can take over, then apply again (nothing was changed)`;
 - **a configuration key with a third value** or a duplicate key (above);
 - **an unsupported system:** Debian 11, Ubuntu 20.04, other families, versions and architectures (above);
 - **a migration address that cannot be resolved** (above).

@@ -5,7 +5,6 @@ package engine
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -332,7 +331,7 @@ type noKVMHost struct{ *equivHost }
 
 func (h noKVMHost) ExecuteCommand(cmd string) (string, error) {
 	if strings.Contains(cmd, "test -c /dev/kvm") || strings.Contains(cmd, "/proc/cpuinfo") {
-		return "", errors.New("exit status 1")
+		return "no\n", nil
 	}
 	return h.equivHost.ExecuteCommand(cmd)
 }

@@ -292,12 +292,17 @@ func TestDetectMonolithicRHEL(t *testing.T) {
 	}
 }
 
+// The note reads the network's definition and runs nothing: virsh would
+// start the daemon through its socket.
 func TestDefaultNetworkNote(t *testing.T) {
-	conn := &cmdConn{answers: map[string]string{"timeout 30 virsh -c qemu:///system net-info default": "yes\n"}}
+	conn := &cmdConn{files: map[string][]byte{DefaultNetworkFile: []byte("<network/>\n")}}
 	if got := DefaultNetworkNote(conn); got != "libvirt: the default network (virbr0) is defined and left alone" {
 		t.Fatalf("note %q", got)
 	}
-	if got := DefaultNetworkNote(&cmdConn{}); got != "" {
+	if got := DefaultNetworkNote(&cmdConn{files: map[string][]byte{}}); got != "" {
 		t.Fatalf("note without a network %q", got)
+	}
+	if len(conn.cmds) != 0 {
+		t.Fatalf("commands %q", conn.cmds)
 	}
 }

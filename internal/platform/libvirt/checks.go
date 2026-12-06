@@ -20,10 +20,20 @@ const probe = "timeout 20 "
 // "" (section 6.4 of the design): neither /dev/kvm nor a CPU with vmx or
 // svm means the VMs run with QEMU's emulation (TCG); a missing /dev/kvm on
 // a CPU with them asks to load the kvm module; a /dev/kvm that is not 0660
-// or 0666 of the group kvm is reported with its mode and group.
+// or 0666 of the group kvm is reported with its mode and group. A probe
+// that does not run (the connection, a timeout) tells nothing and warns
+// about nothing.
 func KVMWarning(conn connector.Connector) string {
-	if _, err := conn.ExecuteCommand(probe + "test -c /dev/kvm"); err != nil {
-		if _, err := conn.ExecuteCommand(probe + "grep -Eq 'vmx|svm' /proc/cpuinfo"); err != nil {
+	dev, ok := probeTrue(conn, "test -c /dev/kvm")
+	if !ok {
+		return ""
+	}
+	if !dev {
+		cpu, ok := probeTrue(conn, "grep -Eq 'vmx|svm' /proc/cpuinfo")
+		switch {
+		case !ok:
+			return ""
+		case !cpu:
 			return "no /dev/kvm: VMs run with QEMU's emulation (TCG), much slower"
 		}
 		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); " +
@@ -42,6 +52,23 @@ func KVMWarning(conn connector.Connector) string {
 		return fmt.Sprintf("/dev/kvm is 0%s %s, expected 0660 kvm", f[0], f[1])
 	}
 	return ""
+}
+
+// probeTrue runs test, a shell condition, on the node: answered reports
+// that it ran and gave an answer, which the exit status of the command
+// alone cannot tell apart from a lost connection.
+func probeTrue(conn connector.Connector, test string) (yes, answered bool) {
+	out, err := conn.ExecuteCommand(probe + "sh -c " + connector.ShellQuote(test+" && echo yes || echo no"))
+	if err != nil {
+		return false, false
+	}
+	switch strings.TrimSpace(out) {
+	case "yes":
+		return true, true
+	case "no":
+		return false, true
+	}
+	return false, false
 }
 
 var majorMinor = regexp.MustCompile(`(\d+)\.(\d+)`)

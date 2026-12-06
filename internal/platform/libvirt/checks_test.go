@@ -13,25 +13,43 @@ import (
 
 // kvmConn answers the probes of KVMWarning: node says what exists.
 func kvmConn(dev, cpu bool, stat string) *connector.FakeConnector {
+	yes := func(b bool) string {
+		if b {
+			return "yes\n"
+		}
+		return "no\n"
+	}
 	c := connector.NewFakeConnector()
 	c.Handler = func(cmd string) (string, error, bool) {
 		switch {
 		case strings.Contains(cmd, "test -c /dev/kvm"):
-			if !dev {
-				return "", errors.New("exit status 1"), true
-			}
-			return "", nil, true
+			return yes(dev), nil, true
 		case strings.Contains(cmd, "/proc/cpuinfo"):
-			if !cpu {
-				return "", errors.New("exit status 1"), true
-			}
-			return "", nil, true
+			return yes(cpu), nil, true
 		case strings.Contains(cmd, "stat -c"):
 			return stat, nil, true
 		}
 		return "", nil, false
 	}
 	return c
+}
+
+// A probe that does not run (the connection fails, the probe times out)
+// tells nothing: no warning that /dev/kvm is missing.
+func TestKVMWarningProbeFails(t *testing.T) {
+	for _, probe := range []string{"test -c /dev/kvm", "/proc/cpuinfo"} {
+		c := kvmConn(false, false, "")
+		answer := c.Handler
+		c.Handler = func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, probe) {
+				return "", errors.New("ssh: connection lost"), true
+			}
+			return answer(cmd)
+		}
+		if got := KVMWarning(c); got != "" {
+			t.Errorf("%s fails: %q", probe, got)
+		}
+	}
 }
 
 func TestKVMWarningMissing(t *testing.T) {

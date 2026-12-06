@@ -541,6 +541,31 @@ func TestLibvirtMigrationStep(t *testing.T) {
 	}
 }
 
+// The default network is reported when the step sets the daemon up, not on
+// every apply, and the check reads its definition: asking virsh would
+// start the daemon through its socket on every apply.
+func TestLibvirtDefaultNetworkReportedOnce(t *testing.T) {
+	r, tg, h := migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
+	h.Files[libvirt.DefaultNetworkFile] = []byte("<network><name>default</name></network>\n")
+	apply := func() string {
+		return captureStdout(t, func() {
+			if err := r.libvirtStep(tg); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if out := apply(); !strings.Contains(out, libvirt.DefaultNetworkMessage) {
+		t.Fatalf("first apply: no note in %q", out)
+	}
+	h.writes, h.Commands, h.done = nil, nil, true
+	if out := apply(); strings.Contains(out, libvirt.DefaultNetworkMessage) {
+		t.Fatalf("second apply: the note again in %q", out)
+	}
+	if n := len(h.CommandsWithPrefix("timeout 30 virsh")); n != 0 {
+		t.Fatalf("virsh asked %d times: %v", n, h.Commands)
+	}
+}
+
 // On Alpine the listener is libvirtd's own: the --listen token and
 // listen_tls; no unit is enabled.
 func TestLibvirtMigrationStepOpenRC(t *testing.T) {
@@ -1156,6 +1181,117 @@ func TestLibvirtdListenRefused(t *testing.T) {
 	h.Files["/etc/sysconfig/libvirtd"] = []byte("LIBVIRTD_ARGS='--listen'\n")
 	if errs := r.checkLibvirtFacts(tg); len(errs) != 1 || errs[0].Error() != want("/etc/sysconfig/libvirtd") {
 		t.Fatalf("monolithic rocky: %v", errs)
+	}
+}
+
+// LIBVIRTD_ARGS counts as libvirtd's unit reads it: a comment after the
+// value is not part of it, Environment= of a drop-in sets it, an
+// EnvironmentFile= the unit names sets it and wins over Environment=, and
+// it counts only when the ExecStart in effect passes it.
+func TestLibvirtdListenEnvironmentForms(t *testing.T) {
+	const (
+		unit    = "# /lib/systemd/system/libvirtd.service\n[Service]\nEnvironmentFile=-/etc/default/libvirtd\nExecStart=/usr/sbin/libvirtd $LIBVIRTD_ARGS\n"
+		envFile = "/etc/libvirt/libvirtd.env"
+		dropIn  = "/etc/systemd/system/libvirtd.service.d/env.conf"
+	)
+	want := func(file string) string {
+		return "node [10.0.0.11]: libvirtd runs with --listen (" + file + "); remove it so libvirtd-tls.socket can take over, then apply again (nothing was changed)"
+	}
+	for _, tc := range []struct {
+		name  string
+		unit  string
+		files map[string]string
+		want  string // the file the refusal names; "" for no refusal
+	}{
+		{
+			name:  "a comment after the value",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=\"--listen\" # note\n"},
+			want:  "/etc/default/libvirtd",
+		},
+		{
+			name:  "--listen only in the comment",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=\"--timeout 120\" # not --listen\n"},
+		},
+		{
+			name:  "unquoted with a comment",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=-l # listen\n"},
+			want:  "/etc/default/libvirtd",
+		},
+		{
+			name: "Environment= of a drop-in",
+			unit: unit + "\n# " + dropIn + "\n[Service]\nEnvironment=\"LIBVIRTD_ARGS=--timeout 120 --listen\" OTHER=1\n",
+			want: dropIn,
+		},
+		{
+			name:  "another EnvironmentFile",
+			unit:  unit + "\n# /etc/systemd/system/libvirtd.service.d/file.conf\n[Service]\nEnvironmentFile=" + envFile + "\n",
+			files: map[string]string{envFile: "LIBVIRTD_ARGS='-l'\n"},
+			want:  envFile,
+		},
+		{
+			name:  "an EnvironmentFile wins over Environment=",
+			unit:  unit + "\n# " + dropIn + "\n[Service]\nEnvironment=LIBVIRTD_ARGS=--listen\n",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=\"--timeout 120\"\n"},
+		},
+		{
+			name:  "an empty EnvironmentFile= drops the files before it",
+			unit:  unit + "\n# /etc/systemd/system/libvirtd.service.d/reset.conf\n[Service]\nEnvironmentFile=\n",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=--listen\n"},
+		},
+		{
+			name:  "an ExecStart without the variable",
+			unit:  "# /lib/systemd/system/libvirtd.service\n[Service]\nEnvironmentFile=-/etc/default/libvirtd\nExecStart=/usr/sbin/libvirtd --timeout 120\n",
+			files: map[string]string{"/etc/default/libvirtd": "LIBVIRTD_ARGS=--listen\n"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, tg, h := migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
+			if tc.unit != "" {
+				h.Responses["systemctl cat "] = tc.unit
+			}
+			for f, c := range tc.files {
+				h.Files[f] = []byte(c)
+			}
+			errs := r.checkLibvirtFacts(tg)
+			if tc.want == "" {
+				if len(errs) != 0 {
+					t.Fatalf("refused: %v", errs)
+				}
+				return
+			}
+			if len(errs) != 1 || errs[0].Error() != want(tc.want) {
+				t.Fatalf("errors %v, want %q", errs, want(tc.want))
+			}
+		})
+	}
+}
+
+func TestShellWords(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{`--timeout 120 --listen`, []string{"--timeout", "120", "--listen"}},
+		{`"--timeout 120" # --listen`, []string{"--timeout 120"}},
+		{`'a # b' c#d`, []string{"a # b", "c#d"}},
+		{`"a \"b\"" x\ y`, []string{`a "b"`, "x y"}},
+		{`"LIBVIRTD_ARGS=-l" OTHER='1 2'`, []string{"LIBVIRTD_ARGS=-l", "OTHER=1 2"}},
+		{`# all of it`, nil},
+		{`""`, []string{""}},
+	} {
+		if got := shellWords(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("shellWords(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestEnvFileValue(t *testing.T) {
+	data := "# LIBVIRTD_ARGS=--listen\n; LIBVIRTD_ARGS=--listen\nLIBVIRTD_ARGS=\"--timeout 120\"\nexport LIBVIRTD_ARGS='--timeout 60 -l' # last\nOTHER=1\n"
+	if v, ok := envFileValue(data, "LIBVIRTD_ARGS"); !ok || v != "--timeout 60 -l" {
+		t.Fatalf("got %q %t", v, ok)
+	}
+	if v, ok := envFileValue("OTHER=1\n", "LIBVIRTD_ARGS"); ok {
+		t.Fatalf("not set: got %q", v)
 	}
 }
 

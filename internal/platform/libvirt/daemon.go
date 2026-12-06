@@ -22,6 +22,10 @@ const MonolithicNote = "libvirt: the monolithic libvirtd is enabled; kept"
 // which the deployer leaves alone.
 const DefaultNetworkMessage = "libvirt: the default network (virbr0) is defined and left alone"
 
+// DefaultNetworkFile is the definition of libvirt's default network
+// (virbr0); libvirt-daemon-config-network installs it.
+const DefaultNetworkFile = "/etc/libvirt/qemu/networks/default.xml"
+
 // quoteAll shell-quotes each name and joins them with spaces.
 func quoteAll(names []string) string {
 	q := make([]string, len(names))
@@ -132,11 +136,11 @@ func DetectMonolithic(conn connector.Connector, p *Profile) (*Profile, error) {
 }
 
 // DefaultNetworkNote returns DefaultNetworkMessage when libvirt's default
-// network is defined on the node, and "" otherwise (also when virsh cannot
-// tell).
+// network is defined on the node, and "" otherwise (also when the file
+// cannot be checked). It reads the definition: asking virsh would start
+// the daemon through its socket.
 func DefaultNetworkNote(conn connector.Connector) string {
-	out, err := conn.ExecuteCommand("timeout 30 virsh -c qemu:///system net-info default >/dev/null 2>&1 && echo yes || true")
-	if err != nil || strings.TrimSpace(out) != "yes" {
+	if ok, err := conn.FileExists(DefaultNetworkFile); err != nil || !ok {
 		return ""
 	}
 	return DefaultNetworkMessage

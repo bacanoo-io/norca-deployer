@@ -144,14 +144,17 @@ func (r *Runner) libvirtMigrationPreflight(t *target) []error {
 }
 
 // libvirtdArgsFiles hold LIBVIRTD_ARGS of the monolithic libvirtd under
-// systemd (Debian and Ubuntu; the RHEL family).
+// systemd (Debian and Ubuntu; the RHEL family): the environment files of
+// the shipped units, read when the node has no unit yet (libvirt is
+// installed by this apply).
 var libvirtdArgsFiles = []string{"/etc/default/libvirtd", "/etc/sysconfig/libvirtd"}
 
 // libvirtdListenConflict refuses a systemd node whose monolithic libvirtd
-// runs with --listen (-l), set in LIBVIRTD_ARGS or in the ExecStart of its
-// unit: libvirtd refuses --listen together with socket activation, so
-// libvirtd-tls.socket could not take over. The modular daemons have no
-// --listen; on OpenRC --listen is how libvirtd listens.
+// runs with --listen (-l), set in the ExecStart of its unit or in the
+// LIBVIRTD_ARGS that ExecStart passes: libvirtd refuses --listen together
+// with socket activation, so libvirtd-tls.socket could not take over. The
+// modular daemons have no --listen; on OpenRC --listen is how libvirtd
+// listens.
 func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
 	if p.OpenRC || p.ServerService != "libvirtd.service" {
 		return nil
@@ -160,7 +163,24 @@ func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
 		return fmt.Errorf("node [%s]: libvirtd runs with --listen (%s); remove it so %s can take over, then apply again (nothing was changed)",
 			t.node.Host, file, p.TLSUnit)
 	}
-	for _, file := range libvirtdArgsFiles {
+	out, err := t.conn.ExecuteCommand("systemctl cat libvirtd.service 2>/dev/null || true")
+	if err != nil {
+		return fmt.Errorf("libvirt: the unit of libvirtd: %w", err)
+	}
+	u := parseLibvirtdUnit(out)
+	if hasListen(u.exec) {
+		return refuse(u.execFile)
+	}
+	files := u.envFiles
+	if !u.found {
+		files = libvirtdArgsFiles
+	} else if !u.passesArgs() {
+		return nil
+	}
+	// An environment file wins over Environment=, a later one over an
+	// earlier one (systemd.exec).
+	args, from := u.args, u.argsFile
+	for _, file := range files {
 		data, err := t.conn.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -168,34 +188,146 @@ func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
 		if err != nil {
 			return fmt.Errorf("libvirt: %s: %w", file, err)
 		}
-		for line := range strings.Lines(string(data)) {
-			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-			if ok && strings.TrimSpace(strings.TrimPrefix(key, "export ")) == "LIBVIRTD_ARGS" && hasListen(strings.Trim(strings.TrimSpace(value), `"'`)) {
-				return refuse(file)
-			}
+		if v, ok := envFileValue(string(data), "LIBVIRTD_ARGS"); ok {
+			args, from = v, file
 		}
 	}
-	out, err := t.conn.ExecuteCommand("systemctl cat libvirtd.service 2>/dev/null || true")
-	if err != nil {
-		return fmt.Errorf("libvirt: the unit of libvirtd: %w", err)
+	if hasListen(args) {
+		return refuse(from)
 	}
-	// The ExecStart in effect: the last one, after an empty one resets the
-	// list (a drop-in).
-	file, execFile, exec := "libvirtd.service", "", ""
+	return nil
+}
+
+// libvirtdUnit is what libvirtd.service sets, read from `systemctl cat`:
+// the unit file and its drop-ins in the order systemd reads them, each
+// under a "# /path" line.
+type libvirtdUnit struct {
+	found bool
+	// exec is the ExecStart in effect: the last one, after an empty one
+	// resets the list (a drop-in).
+	exec, execFile string
+	// args is LIBVIRTD_ARGS from Environment=, argsFile the file that set
+	// it.
+	args, argsFile string
+	// envFiles are the EnvironmentFile= paths, without the "-" that makes
+	// a missing file no error; an empty EnvironmentFile= drops the ones
+	// before it.
+	envFiles []string
+}
+
+// passesArgs reports whether the ExecStart in effect passes LIBVIRTD_ARGS.
+func (u *libvirtdUnit) passesArgs() bool {
+	return strings.Contains(u.exec, "$LIBVIRTD_ARGS") || strings.Contains(u.exec, "${LIBVIRTD_ARGS}")
+}
+
+// parseLibvirtdUnit reads the output of `systemctl cat libvirtd.service`;
+// empty output is a node without the unit.
+func parseLibvirtdUnit(out string) libvirtdUnit {
+	u := libvirtdUnit{found: strings.TrimSpace(out) != ""}
+	file := "libvirtd.service"
 	for line := range strings.Lines(out) {
 		line = strings.TrimSpace(line)
 		if f, ok := strings.CutPrefix(line, "# /"); ok {
 			file = "/" + f
 			continue
 		}
-		if cmd, ok := strings.CutPrefix(line, "ExecStart="); ok {
-			execFile, exec = file, cmd
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "ExecStart":
+			u.exec, u.execFile = value, file
+		case "Environment":
+			if value == "" {
+				u.args, u.argsFile = "", ""
+			}
+			for _, w := range shellWords(value) {
+				if v, ok := strings.CutPrefix(w, "LIBVIRTD_ARGS="); ok {
+					u.args, u.argsFile = v, file
+				}
+			}
+		case "EnvironmentFile":
+			if value == "" {
+				u.envFiles = nil
+				continue
+			}
+			u.envFiles = append(u.envFiles, strings.TrimPrefix(value, "-"))
 		}
 	}
-	if hasListen(exec) {
-		return refuse(execFile)
+	return u
+}
+
+// envFileValue returns the last value of key in an environment file (as
+// systemd's EnvironmentFile= and a shell read it): "#" and ";" lines are
+// comments, "export " is allowed, quotes are taken off, and a "#" that
+// starts a word outside quotes starts a comment.
+func envFileValue(data, key string) (string, bool) {
+	var value string
+	var found bool
+	for line := range strings.Lines(data) {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		k, v, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if ok && strings.TrimSpace(k) == key {
+			value, found = strings.Join(shellWords(v), " "), true
+		}
 	}
-	return nil
+	return value, found
+}
+
+// shellWords splits s into words as a shell does: single quotes keep
+// everything, double quotes keep everything but a backslash escape, a
+// backslash outside quotes escapes the next byte, and a "#" that starts a
+// word ends the input (a comment).
+func shellWords(s string) []string {
+	var words []string
+	var cur strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t':
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		case c == '#' && !inWord:
+			return words
+		case c == '\'':
+			inWord = true
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				cur.WriteString(s[i+1:])
+				i = len(s)
+				continue
+			}
+			cur.WriteString(s[i+1 : i+1+end])
+			i += end + 1
+		case c == '"':
+			inWord = true
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) {
+					i++
+				}
+				cur.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s):
+			inWord = true
+			i++
+			cur.WriteByte(s[i])
+		default:
+			inWord = true
+			cur.WriteByte(c)
+		}
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
 }
 
 // hasListen reports whether a libvirtd command line has --listen or -l.
@@ -438,8 +570,14 @@ func (r *Runner) libvirtStep(t *target) error {
 	if p.Modular && !daemon.Modular {
 		fmt.Printf("    -> [%s] %s\n", t.node.Host, libvirt.MonolithicNote)
 	}
-	changed := t.changed
+	changed, wrote := t.changed, t.wrote
+	t.wrote = false
 	err = r.runSteps(t, "libvirt", libvirt.DaemonSteps(daemon, c))
+	// The daemon steps changed the node: it is set up now (the first
+	// apply, or a repair). The default network is reported then, not on
+	// every apply.
+	setUp := t.wrote
+	t.wrote = t.wrote || wrote
 	var sockets *libvirtStart
 	if err == nil {
 		sockets, err = r.libvirtSocketStart(t, daemon)
@@ -477,7 +615,7 @@ func (r *Runner) libvirtStep(t *target) error {
 	if err != nil {
 		return err
 	}
-	if note := libvirt.DefaultNetworkNote(t.conn); note != "" {
+	if note := libvirt.DefaultNetworkNote(t.conn); setUp && note != "" {
 		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
 	}
 	if w := libvirt.KVMWarning(t.conn); w != "" {
