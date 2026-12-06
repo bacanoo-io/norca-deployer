@@ -4,46 +4,32 @@
 
 [Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/) is the package manager of Norca: modules written in HCL, deployed as a stack with a lock file of versions and digests. `apply` can apply one Rigger stack after the cluster is up, so a new cluster comes with its base services from modules. How to write the stack and its modules is in the Rigger section of the Norca documentation: [writing a stack](https://bacanoo-io.github.io/norca-doc/docs/rigger/writing-a-stack/), [writing a module](https://bacanoo-io.github.io/norca-doc/docs/rigger/writing-a-module/), [the stack language](https://bacanoo-io.github.io/norca-doc/docs/rigger/stack-language/), [versions and lock files](https://bacanoo-io.github.io/norca-doc/docs/rigger/versions/) and [registries](https://bacanoo-io.github.io/norca-doc/docs/rigger/registries/).
 
-```yaml
-rigger:
-  stack_dir: stacks/platform                   # directory of stack.hcl (and rigger.lock.hcl)
-  values: [stacks/platform/values/prod.vars.hcl]
-  vars: {count: "3"}                           # -var name=value
-  prune: true                                  # destroy releases removed from the stack
-  run_on: server                               # server (default) | local
-  mode: embedded                               # embedded (default) | standalone
-  sync_registries: [global]                    # registries the servers sync before the apply
-```
-
-The same in HCL:
-
 ```hcl
 rigger {
-  stack_dir = "stacks/platform"
-  values    = ["stacks/platform/values/prod.vars.hcl"]
-  vars      = { count = "3" }
-  prune     = true
+  stack_dir       = "stacks/platform"                        # directory of stack.hcl (and rigger.lock.hcl)
+  values          = ["stacks/platform/values/prod.vars.hcl"]
+  vars            = { count = "3" }                          # -var name=value
+  prune           = true                                     # destroy releases removed from the stack
+  run_on          = "server"                                 # server (default) | local
+  mode            = "embedded"                               # embedded (default) | standalone
+  sync_registries = ["global"]                               # registries the servers sync before the apply
 }
 ```
 
-A short stack can be written in the plan with `stack` instead of `stack_dir`: its value is the text of the `stack.hcl` (see [content and reference keys](configuration.md#content-and-reference-keys)).
+The same in YAML:
 
 ```yaml
 rigger:
+  stack_dir: stacks/platform
+  values: [stacks/platform/values/prod.vars.hcl]
+  vars: {count: "3"}
+  prune: true
+  run_on: server
+  mode: embedded
   sync_registries: [global]
-  stack: |
-    rigger {
-      name      = "platform"
-      namespace = "platform"
-    }
-
-    module "cache" {
-      source  = "norca/redis"
-      version = "~> 0.4"
-    }
 ```
 
-In an HCL plan the stack is a `stack` block, whose body is the `stack.hcl`:
+A short stack can be written in the plan with `stack` instead of `stack_dir`. In an HCL plan it is a `stack` block, whose body is the `stack.hcl`:
 
 ```hcl
 rigger {
@@ -64,6 +50,23 @@ rigger {
 ```
 
 The body is taken as it is written, one level of indentation less: comments, heredocs, `${...}`, `$${...}` and `%{...}` reach Rigger unchanged. A heredoc string (`stack = <<EOT ... EOT`) works too. The block needs the whole plan to be HCL2 syntax; a plan that is not (for example a shell `${VAR:-default}` in a script written in the plan) gets an error that says where, and can give the stack as a heredoc string instead. The deployer's errors about the block name the plan file and its line; Rigger's own errors name the lines of the `stack.hcl` it was given (`.norca-deployer/rigger-stack/stack.hcl`).
+
+YAML and JSON have no blocks: there `stack` is a string with the text of the `stack.hcl` (see [content and reference keys](configuration.md#content-and-reference-keys)):
+
+```yaml
+rigger:
+  sync_registries: [global]
+  stack: |
+    rigger {
+      name      = "platform"
+      namespace = "platform"
+    }
+
+    module "cache" {
+      source  = "norca/redis"
+      version = "~> 0.4"
+    }
+```
 
 `stack_dir` and `stack` exclude each other. Value files (`values`) belong to `stack_dir`; with `stack` give `vars`. A `stack` that looks like a directory (one line, without `{` or `=`) is refused: a directory is `stack_dir`.
 
@@ -95,10 +98,11 @@ Unexpected response code: 409 (the registry "global" has not been synced: sync i
 
 `sync_registries` names the registries the servers sync before the stack is applied, in the order of the list:
 
-```yaml
-rigger:
-  stack_dir: stacks/platform
-  sync_registries: [global]
+```hcl
+rigger {
+  stack_dir       = "stacks/platform"
+  sync_registries = ["global"]
+}
 ```
 
 - `global` is the global registry, which every cluster has. Another name is a registry of the cluster (an object of the kind `rigger.norca.io/Registry`), which must exist: the deployer does not create it.
