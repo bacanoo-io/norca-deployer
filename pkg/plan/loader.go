@@ -432,6 +432,7 @@ func (p *DeploymentPlan) Warnings() []string {
 		res = append(res, w)
 	}
 	res = append(res, p.libvirtWarnings()...)
+	res = append(res, p.autopilotWarnings()...)
 	// What only the servers decide: a binding run asks them.
 	return append(res, p.gitOpsWarnings()...)
 }
@@ -475,6 +476,9 @@ func (p *DeploymentPlan) Validate() error {
 		}
 	}
 
+	if err := p.validateAutopilot(); err != nil {
+		return err
+	}
 	if err := p.validateBackup(); err != nil {
 		return err
 	}

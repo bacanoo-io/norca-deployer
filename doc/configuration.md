@@ -56,6 +56,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `network` | | Addresses and ports |
 | `security` | | TLS, gossip, PKI, ACLs |
 | `backup` | | Built-in server backups |
+| `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
 | `federation` | | Multi-region settings |
@@ -174,6 +175,18 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
 See [Security](security.md).
+
+## autopilot
+
+The standby part of the autopilot configuration of the region. It goes into the `autopilot` block of `norca.hcl` on the servers, which a new cluster bootstraps with, and after the cluster is up into the autopilot configuration of the running cluster: the keys that differ are written, the other fields keep their values. See [Server roles](server-roles.md).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `target_voters` | | Voters autopilot keeps by promoting a standby: `1`, `3`, `5` or `7`, at most the masters with the role `voter` or `standby`. Without it a standby is never promoted |
+| `standby_failover_after` | `1m` (Norca) | How long a voter is unhealthy before a standby takes its vote |
+| `standby_cooldown` | `5m` (Norca) | The least time between two changes of a standby's vote |
+
+A plan whose `workbook` has an autopilot file (`operator/<name>.autopilot.hcl`) cannot have this section: the configuration has one owner.
 
 ## backup
 
@@ -584,7 +597,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `role` | `voter` | Role of the server in the Raft cluster: `voter`, `standby` (gets a vote only when a voter fails, with autopilot `target_voters`) or `observer` (never votes) |
+| `role` | `voter` | Role of the server in the Raft cluster: `voter`, `standby` (gets a vote only when a voter fails, with [`autopilot.target_voters`](#autopilot)) or `observer` (never votes); see [Server roles](server-roles.md) |
 | `bootstrap_expect` | number of masters with the role `voter` | Must equal the number of masters with the role `voter` |
 | `raft_multiplier` | `1` | Raft timing multiplier |
 | `log_level` | `INFO` | Agent log level |

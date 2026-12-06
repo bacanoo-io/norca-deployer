@@ -1068,6 +1068,9 @@ func (r *Runner) postClusterTasks(first *target) error {
 	if err := r.decommission(first, token); err != nil {
 		return err
 	}
+	if err := r.applyAutopilot(first, token); err != nil {
+		return err
+	}
 	if err := r.applyACLPolicies(first, token); err != nil {
 		return err
 	}

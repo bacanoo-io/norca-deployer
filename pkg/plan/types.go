@@ -20,6 +20,9 @@ type DeploymentPlan struct {
 	Network         NetworkConfig  `yaml:"network" json:"network"`
 	Security        SecurityConfig `yaml:"security" json:"security"`
 	Backup          *BackupConfig  `yaml:"backup,omitempty" json:"backup,omitempty"`
+	// Autopilot is the standby part of the autopilot configuration of the
+	// region: target_voters and the failover times of standby servers.
+	Autopilot *AutopilotConfig `yaml:"autopilot,omitempty" json:"autopilot,omitempty"`
 	// MetricsStore is the metrics_store block of every server.
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.

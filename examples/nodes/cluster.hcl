@@ -122,6 +122,14 @@ security {
   }
 }
 
+# With a server of the role standby (server_settings.role), autopilot needs a
+# target number of voters to promote it when a voter fails:
+# autopilot {
+#   target_voters          = 3           # The voter-role servers.
+#   standby_failover_after = "1m"        # A voter unhealthy this long gives its vote to a standby.
+#   standby_cooldown       = "5m"        # The least time between two changes of a standby's vote.
+# }
+
 backup {
   enabled  = false                     # Enable after filling in a real destination and age recipient.
   schedule = "0 */2 * * *"

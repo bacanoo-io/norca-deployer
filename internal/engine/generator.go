@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
@@ -180,6 +181,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		writeExtra(&sb, node.ServerSettings.Extra)
 
 		sb.WriteString("}\n\n")
+		writeAutopilot(&sb, plan.Autopilot)
 	}
 
 	// Client block
@@ -340,6 +342,39 @@ func writeMetricsStore(sb *strings.Builder, m *config.MetricsStoreConfig) {
 		}
 	}
 	sb.WriteString("  }\n")
+}
+
+// writeAutopilot writes the autopilot block of a server: the settings of the
+// plan's autopilot section, those it sets. A new cluster bootstraps with
+// them; the running cluster keeps its own configuration, which the apply
+// sets (applyAutopilot).
+func writeAutopilot(sb *strings.Builder, a *config.AutopilotConfig) {
+	if a == nil {
+		return
+	}
+	type setting struct{ key, value string }
+	var settings []setting
+	if a.TargetVoters > 0 {
+		settings = append(settings, setting{"target_voters", strconv.Itoa(a.TargetVoters)})
+	}
+	if a.StandbyFailoverAfter != "" {
+		settings = append(settings, setting{"standby_failover_after", strconv.Quote(a.StandbyFailoverAfter)})
+	}
+	if a.StandbyCooldown != "" {
+		settings = append(settings, setting{"standby_cooldown", strconv.Quote(a.StandbyCooldown)})
+	}
+	if len(settings) == 0 {
+		return
+	}
+	width := 0
+	for _, s := range settings {
+		width = max(width, len(s.key))
+	}
+	sb.WriteString("autopilot {\n")
+	for _, s := range settings {
+		fmt.Fprintf(sb, "  %-*s = %s\n", width, s.key, s.value)
+	}
+	sb.WriteString("}\n\n")
 }
 
 func writeBackup(sb *strings.Builder, b *config.BackupConfig) {
