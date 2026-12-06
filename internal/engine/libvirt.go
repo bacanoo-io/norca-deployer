@@ -205,7 +205,48 @@ func (r *Runner) libvirtStep(t *target) error {
 	if note := libvirt.DefaultNetworkNote(t.conn); note != "" {
 		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
 	}
+	if w := libvirt.KVMWarning(t.conn); w != "" {
+		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
+	}
+	return r.libvirtVersions(t)
+}
+
+// libvirtVersions reads the libvirt and QEMU versions of a node the block
+// selects, with migration on, for warnLibvirtVersions. A node whose
+// versions cannot be read is warned about and left out of the comparison.
+func (r *Runner) libvirtVersions(t *target) error {
+	if !r.libvirtSelects(t) || !r.plan.Libvirt.MigrationOn() {
+		return nil
+	}
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return err
+	}
+	lv, q, err := libvirt.Versions(t.conn, p)
+	if err != nil {
+		fmt.Printf("    [WARN] [%s] libvirt: versions not read, not compared: %v\n", t.node.Host, err)
+		return nil
+	}
+	t.libvirtVer = [2]string{lv, q}
 	return nil
+}
+
+// warnLibvirtVersions prints once the warning about libvirt/QEMU versions
+// that differ between the VM hosts (section 7 of the design), after every
+// node is prepared. Only with migration on.
+func (r *Runner) warnLibvirtVersions(ts []*target) {
+	if r.plan.Libvirt == nil || !r.plan.Libvirt.MigrationOn() {
+		return
+	}
+	v := map[string][2]string{}
+	for _, t := range ts {
+		if t.libvirtVer != [2]string{} {
+			v[t.node.Host] = t.libvirtVer
+		}
+	}
+	if w := libvirt.VersionWarning(v); w != "" {
+		fmt.Printf("    [WARN] libvirt: %s\n", w)
+	}
 }
 
 // restartLibvirt restarts the libvirt daemons that read the files the

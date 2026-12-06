@@ -141,6 +141,10 @@ type target struct {
 	// hostDNSSources is the docker0 subnet whose containers ask the DNS
 	// stub of the node (consul.dns_forwarding.docker), for the firewall.
 	hostDNSSources []string
+
+	// libvirtVer is {libvirt, QEMU} as major.minor, read with migration
+	// on (libvirtVersions); zero when not read.
+	libvirtVer [2]string
 }
 
 func (t *target) isWindows() bool { return strings.ToLower(t.node.Platform) == "windows" }
@@ -256,6 +260,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	} else {
 		fmt.Printf("==> [4/5] No dedicated client nodes configured (skipped).\n")
 	}
+	r.warnLibvirtVersions(all)
 
 	if ctx.Err() != nil {
 		return interrupted(ctx, "the post-cluster phase")

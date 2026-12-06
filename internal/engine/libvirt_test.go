@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -275,5 +276,78 @@ func TestCheckLibvirtFactsConfigConflict(t *testing.T) {
 	r = NewRunner(&config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}, nil)
 	if errs := r.checkLibvirtFacts(node); len(errs) > 0 {
 		t.Fatalf("migration off: %v", errs)
+	}
+}
+
+// versionHost answers the version probes of a node.
+func versionHost(libvirtVer, qemuVer string) *connector.FakeConnector {
+	c := connector.NewFakeConnector()
+	c.Handler = func(cmd string) (string, error, bool) {
+		switch {
+		case strings.Contains(cmd, "libvirtd --version"):
+			return "libvirtd (libvirt) " + libvirtVer + ".0\n", nil, true
+		case strings.Contains(cmd, "qemu-system-x86_64 --version"):
+			return "QEMU emulator version " + qemuVer + ".1 (Debian)\n", nil, true
+		}
+		return "", nil, false
+	}
+	return c
+}
+
+// The version warning needs migration on; then it is printed once for all
+// VM hosts together.
+func TestVersionWarningOnlyWithMigration(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		plan := &config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}
+		if on {
+			plan.Libvirt.Migration = &config.LibvirtMigration{Enabled: true}
+		}
+		r := NewRunner(plan, nil)
+		mk := func(host, lv, q string) *target {
+			return &target{node: &config.NodeConfig{Host: host, Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64"), conn: versionHost(lv, q)}
+		}
+		a, b := mk("a", "9.0", "7.2"), mk("b", "11.10", "10.1")
+		out := captureStdout(t, func() {
+			for _, tg := range []*target{a, b} {
+				if err := r.libvirtVersions(tg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.warnLibvirtVersions([]*target{a, b})
+		})
+		if got := strings.Contains(out, "can fail"); got != on {
+			t.Errorf("migration %t: warning printed %t:\n%s", on, got, out)
+		}
+		if on && strings.Count(out, "can fail") != 1 {
+			t.Errorf("warning not printed once:\n%s", out)
+		}
+		if !on && (a.libvirtVer != [2]string{} || len(a.conn.(*connector.FakeConnector).Commands) != 0) {
+			t.Errorf("migration off probed the versions: %q", a.conn.(*connector.FakeConnector).Commands)
+		}
+	}
+}
+
+// noKVMHost has neither /dev/kvm nor a CPU with vmx or svm.
+type noKVMHost struct{ *equivHost }
+
+func (h noKVMHost) ExecuteCommand(cmd string) (string, error) {
+	if strings.Contains(cmd, "test -c /dev/kvm") || strings.Contains(cmd, "/proc/cpuinfo") {
+		return "", errors.New("exit status 1")
+	}
+	return h.equivHost.ExecuteCommand(cmd)
+}
+
+// /dev/kvm is warned about in the libvirt step.
+func TestLibvirtStepKVMWarning(t *testing.T) {
+	r := NewRunner(&config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}, nil)
+	h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+	tg := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64"), conn: noKVMHost{h}}
+	out := captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "[WARN] [10.0.0.5] libvirt: no /dev/kvm") {
+		t.Fatalf("no kvm warning in:\n%s", out)
 	}
 }
