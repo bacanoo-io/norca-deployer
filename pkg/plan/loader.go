@@ -431,6 +431,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.driverWarning(); w != "" {
 		res = append(res, w)
 	}
+	res = append(res, p.libvirtWarnings()...)
 	// What only the servers decide: a binding run asks them.
 	return append(res, p.gitOpsWarnings()...)
 }
@@ -505,6 +506,9 @@ func (p *DeploymentPlan) Validate() error {
 		return err
 	}
 	if err := p.validateNodeSettings(); err != nil {
+		return err
+	}
+	if err := p.validateLibvirt(); err != nil {
 		return err
 	}
 	if err := p.validateGitOps(); err != nil {

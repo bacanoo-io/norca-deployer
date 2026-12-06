@@ -37,6 +37,7 @@ type DeploymentPlan struct {
 	Federation   *Federation    `yaml:"federation,omitempty" json:"federation,omitempty"`
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
+	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
 	Scripts      []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
 	Secrets      *SecretsConfig `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	// ClientDefaults are merged into the client_settings of every node
@@ -1106,6 +1107,9 @@ type NodeConfig struct {
 	// HostFacts overrides what the deployer detects on a Linux node; set a
 	// key only when the detection is wrong.
 	HostFacts *HostFacts `yaml:"host_facts,omitempty" json:"host_facts,omitempty"`
+	// Libvirt overrides the migration address of this node when the top-level
+	// libvirt block selects it.
+	Libvirt *NodeLibvirt `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
 }
 
 // HostFacts are the facts of a node that the plan may set instead of the
