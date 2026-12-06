@@ -57,6 +57,11 @@ type Runner struct {
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
 	newCA bool
+	// libvirtCA is the CA of the VM hosts' certificates of the region, set
+	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
+	// saveLibvirtCA writes it.
+	libvirtCA    *pki.CertificateAuthority
+	newLibvirtCA bool
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -183,6 +188,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.loadPKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
+	if err := r.loadLibvirtCA(); err != nil {
+		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
+	}
 	if c := r.plan.Consul; c != nil && c.TokenFile != "" {
 		path := r.plan.ResolveLocalPath(c.TokenFile)
 		token, ok, err := store.ReadUserSecret(path)
@@ -216,11 +224,17 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.checkClusterCA(all); err != nil {
 		return err
 	}
+	if err := r.checkLibvirtCA(all); err != nil {
+		return err
+	}
 	if err := r.resolveArtifacts(all); err != nil {
 		return fmt.Errorf("artifacts (nothing was changed): %w", err)
 	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
+	}
+	if err := r.saveLibvirtCA(); err != nil {
+		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
 	}
 	if r.gossipKey, err = store.GossipKey(r.plan.Security.GossipEncryptionKey); err != nil {
 		return fmt.Errorf("gossip key: %w", err)

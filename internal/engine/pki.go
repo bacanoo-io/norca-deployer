@@ -322,12 +322,18 @@ func (r *Runner) leafMinValidity() time.Duration {
 	return min(certMinValidity, time.Until(r.ca.Certificate.NotAfter)-time.Hour)
 }
 
-// warnCAExpiry warns when the CA ends within caExpiryWarning.
+// warnCAExpiry warns when the cluster CA ends within caExpiryWarning.
 func warnCAExpiry(ca *pki.CertificateAuthority) {
+	warnExpiry(ca, "The CA", "the node certificates")
+}
+
+// warnExpiry warns when a CA ends within caExpiryWarning; leaves names the
+// certificates that end with it.
+func warnExpiry(ca *pki.CertificateAuthority, name, leaves string) {
 	end := ca.Certificate.NotAfter
 	if left := time.Until(end); left < caExpiryWarning {
-		fmt.Printf("    [WARN] The CA expires on %s (in %d days); the node certificates end with it and the deployer has no CA rotation\n",
-			end.Format(time.DateOnly), int(left.Hours()/24))
+		fmt.Printf("    [WARN] %s expires on %s (in %d days); %s end with it and the deployer has no CA rotation\n",
+			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves)
 	}
 }
 

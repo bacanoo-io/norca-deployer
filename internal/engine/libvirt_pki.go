@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
+)
+
+// The CA of the VM hosts of a region and their certificates (live
+// migration of the libvirt block). The CA is separate from the cluster CA:
+// libvirt trusts every certificate its CA signs (up to the DN list), and
+// a certificate of the cluster or of a node CA must never open a libvirt
+// connection.
+
+// Where a VM host keeps the libvirt CA, its certificate and its key
+// (design §7.3): the daemon's server and client copies under
+// /etc/pki/libvirt, QEMU's under /etc/pki/qemu.
+const (
+	libvirtHostCAPath     = "/etc/pki/CA/cacert.pem"
+	libvirtServerCertPath = "/etc/pki/libvirt/servercert.pem"
+	libvirtServerKeyPath  = "/etc/pki/libvirt/private/serverkey.pem"
+)
+
+var (
+	libvirtHostCertCopies = []string{
+		libvirtServerCertPath,
+		"/etc/pki/libvirt/clientcert.pem",
+		"/etc/pki/qemu/server-cert.pem",
+		"/etc/pki/qemu/client-cert.pem",
+	}
+	libvirtHostKeyCopies = []string{
+		libvirtServerKeyPath,
+		"/etc/pki/libvirt/private/clientkey.pem",
+		"/etc/pki/qemu/server-key.pem",
+		"/etc/pki/qemu/client-key.pem",
+	}
+)
+
+// libvirtCAYears is the validity of a libvirt CA the deployer makes.
+const libvirtCAYears = 10
+
+// libvirtCAPaths returns where the libvirt CA of the plan's region is: the
+// configured files (libvirt.migration.ca_cert_path and ca_key_path), or
+// certs/libvirt-ca-<region>.pem next to the plan.
+func libvirtCAPaths(plan *config.DeploymentPlan) (cert, key string, configured bool) {
+	if l := plan.Libvirt; l != nil && l.Migration != nil && l.Migration.CACertPath != "" && l.Migration.CAKeyPath != "" {
+		return plan.ResolveLocalPath(l.Migration.CACertPath), plan.ResolveLocalPath(l.Migration.CAKeyPath), true
+	}
+	prefix := filepath.Join(plan.BaseDir(), "certs", "libvirt-ca-"+plan.Metadata.Region)
+	return prefix + ".pem", prefix + "-key.pem", false
+}
+
+// loadLibvirtCA loads the libvirt CA of the region, or makes a new one when
+// there is none; saveLibvirtCA keeps a new one. Only with migration on.
+func (r *Runner) loadLibvirtCA() error {
+	if !r.plan.Libvirt.MigrationOn() {
+		return nil
+	}
+	caCert, caKey, configured := libvirtCAPaths(r.plan)
+	// A configured CA that cannot be loaded is an error: a new one would
+	// cut the VM hosts that have the old one off from the new ones.
+	if _, statErr := os.Stat(caCert); configured || statErr == nil {
+		store := r.secretStore()
+		ca, err := loadCA(store, caCert, caKey)
+		if err != nil {
+			return fmt.Errorf("failed to load the libvirt CA (%s): %w", caCert, err)
+		}
+		if !configured {
+			if err := protectCAKey(store, caKey, ca); err != nil {
+				return err
+			}
+		}
+		r.libvirtCA = ca
+		fmt.Printf("    Existing libvirt CA reused (%s)\n", caCert)
+		warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
+		return nil
+	}
+	ca, err := pki.NewCA(fmt.Sprintf("%s libvirt %s", r.plan.Metadata.Name, r.plan.Metadata.Region), libvirtCAYears, nil)
+	if err != nil {
+		return fmt.Errorf("failed to generate the libvirt CA: %w", err)
+	}
+	r.libvirtCA = ca
+	r.newLibvirtCA = true
+	return nil
+}
+
+// saveLibvirtCA writes the libvirt CA that loadLibvirtCA made: the key
+// 0600 and encrypted with the master key when there is one, then the
+// certificate 0644. Key first: loadLibvirtCA takes an existing certificate
+// for an existing CA, so a run cut off in between must not leave a
+// certificate without its key.
+func (r *Runner) saveLibvirtCA() error {
+	if r.libvirtCA == nil || !r.newLibvirtCA {
+		return nil
+	}
+	caCert, caKey, _ := libvirtCAPaths(r.plan)
+	if err := os.MkdirAll(filepath.Dir(caCert), 0o700); err != nil {
+		return fmt.Errorf("failed to create %s: %w", filepath.Dir(caCert), err)
+	}
+	plain, err := r.secretStore().WriteSecret(caKey, string(r.libvirtCA.KeyPEM))
+	if err != nil {
+		return fmt.Errorf("failed to save the libvirt CA key: %w", err)
+	}
+	if err := os.WriteFile(caCert, r.libvirtCA.CertPEM, 0o644); err != nil { //nolint:gosec // G306: a certificate is public
+		return fmt.Errorf("failed to save the libvirt CA certificate: %w", err)
+	}
+	warnPlainCAKey(plain, caKey)
+	r.newLibvirtCA = false
+	fmt.Printf("    New libvirt CA of region %s generated (%s, valid for %d years)\n",
+		r.plan.Metadata.Region, caCert, libvirtCAYears)
+	return nil
+}
+
+// libvirtIdentity is the certificate identity of a VM host: CN its
+// hostname, else its host; OU libvirt-<region>; O the plan's name; the
+// host's names and addresses, its migration address and the loopback as
+// SANs. pki issues it with server and client authentication.
+func libvirtIdentity(plan *config.DeploymentPlan, node *config.NodeConfig, migrationAddr string) pki.Identity {
+	cn := node.Hostname
+	if cn == "" {
+		cn = node.Host
+	}
+	id := pki.Identity{
+		CN:                 cn,
+		Organization:       []string{plan.Metadata.Name},
+		OrganizationalUnit: []string{"libvirt-" + plan.Metadata.Region},
+	}
+	seenDNS := map[string]bool{}
+	addDNS := func(name string) {
+		if name != "" && !seenDNS[name] {
+			seenDNS[name] = true
+			id.DNS = append(id.DNS, name)
+		}
+	}
+	seenIP := map[string]bool{}
+	addAddr := func(a string) {
+		ip := net.ParseIP(a)
+		switch {
+		case a == "":
+		case ip == nil:
+			addDNS(a) // a host given by name
+		case !seenIP[ip.String()]:
+			seenIP[ip.String()] = true
+			id.IPs = append(id.IPs, ip)
+		}
+	}
+	addDNS(node.Hostname)
+	addDNS("localhost")
+	for _, a := range []string{node.Host, node.ClusterAddress, migrationAddr, "127.0.0.1"} {
+		addAddr(a)
+	}
+	return id
+}
+
+// AllowedDN returns the tls_allowed_dn_list patterns of the plan's region:
+// any CN under OU libvirt-<region> and O <metadata.name>. Both RDN orders
+// are listed, the RFC 4514 one (last RDN first) and the order of the
+// encoding, until the order libvirt renders is pinned down.
+func AllowedDN(plan *config.DeploymentPlan) []string {
+	ou, o := "libvirt-"+plan.Metadata.Region, plan.Metadata.Name
+	return []string{
+		fmt.Sprintf("CN=*,OU=%s,O=%s", ou, o),
+		fmt.Sprintf("O=%s,OU=%s,CN=*", o, ou),
+	}
+}
+
+// libvirtHostCert returns the certificate of a VM host. The certificate on
+// the node is kept while it fits (signed by the libvirt CA, the identity's
+// CN, O, OU and names, more than certMinValidity left, less near the end of
+// the CA) and every copy of it and of its key is on the node
+// (libvirtHostCertCopies, libvirtHostKeyCopies). Then reissued is false,
+// certPEM is the node's certificate and keyPEM is nil: the copies are
+// complete and nothing is to be written. Otherwise a new certificate and
+// key are issued for leafYears, never beyond the CA. A node that cannot
+// tell (a read fails other than for a missing file) is an error: a
+// passing connection problem must not replace the certificate.
+func (r *Runner) libvirtHostCert(t *target, migrationAddr string) (certPEM, keyPEM []byte, reissued bool, err error) {
+	if r.libvirtCA == nil {
+		return nil, nil, false, fmt.Errorf("node [%s]: no libvirt CA (migration is off)", t.node.Host)
+	}
+	id := libvirtIdentity(r.plan, t.node, migrationAddr)
+	current, err := r.libvirtHostCertOnNode(t)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("node [%s]: libvirt host certificate: %w", t.node.Host, err)
+	}
+	if current != nil && r.libvirtCertFits(current, id) {
+		return current, nil, false, nil
+	}
+	bundle, err := r.libvirtCA.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("node [%s]: libvirt host certificate: %w", t.node.Host, err)
+	}
+	return bundle.CertPEM, bundle.KeyPEM, true, nil
+}
+
+// libvirtHostCertOnNode returns the server certificate of a VM host when
+// every copy of the certificate and of its key exists, nil when one is
+// missing.
+func (r *Runner) libvirtHostCertOnNode(t *target) ([]byte, error) {
+	for _, p := range slices.Concat(libvirtHostCertCopies, libvirtHostKeyCopies) {
+		exists, err := t.conn.FileExists(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if !exists {
+			return nil, nil
+		}
+	}
+	current, err := t.conn.ReadFile(libvirtServerCertPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", libvirtServerCertPath, err)
+	}
+	return current, nil
+}
+
+// checkLibvirtCA refuses an apply whose libvirt CA is not the one the VM
+// hosts trust (/etc/pki/CA/cacert.pem), as checkClusterCA does for the
+// cluster CA. A region CA made anew (its files lost) while hosts still
+// trust the old one would split the hosts silently: those given new
+// certificates and those not reached would refuse each other's
+// migrations. It runs after the probe of the nodes and before the CA is
+// written or any node is changed.
+func (r *Runner) checkLibvirtCA(ts []*target) error {
+	if r.libvirtCA == nil {
+		return nil
+	}
+	var others, unknown []string
+	for _, t := range ts {
+		if t.conn == nil || t.err != nil || t.isWindows() || !r.plan.LibvirtSelects(t.node, t.isMaster) {
+			continue // not a VM host, or not reached: this apply does not change it either
+		}
+		cert, err := nodeCA(t.conn, libvirtHostCAPath)
+		switch {
+		case err != nil:
+			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, libvirtHostCAPath, err))
+		case cert != nil && !bytes.Equal(cert.Raw, r.libvirtCA.Certificate.Raw):
+			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, libvirtHostCAPath, describeCA(cert)))
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf("cannot tell which libvirt CA the VM hosts trust (nothing was changed):\n - %s",
+			strings.Join(unknown, "\n - "))
+	}
+	if len(others) == 0 {
+		return nil
+	}
+
+	caCert, _, configured := libvirtCAPaths(r.plan)
+	var b strings.Builder
+	fmt.Fprintf(&b, "the VM hosts trust another libvirt CA than the one of this apply (nothing was changed):\n - %s\n",
+		strings.Join(others, "\n - "))
+	switch {
+	case r.newLibvirtCA:
+		fmt.Fprintf(&b, "This apply has no libvirt CA of region %s in its local state: %s does not exist, so it made a new one (%s). "+
+			"VM hosts given certificates of it would refuse the migrations of the hosts that trust the old one.\n",
+			r.plan.Metadata.Region, caCert, describeCA(r.libvirtCA.Certificate))
+		b.WriteString("Do one of these:\n" +
+			" - restore certs/ (and .norca-deployer/ for the master key) from a backup of the directory that set up the VM hosts;\n" +
+			" - set libvirt.migration.ca_cert_path and ca_key_path to the libvirt CA of the region;\n" +
+			" - turn libvirt.migration off and apply, which removes the hosts' TLS files, then turn it on again to set them up with a new CA.")
+	default:
+		source := "the libvirt CA of an earlier apply"
+		if configured {
+			source = "named by libvirt.migration.ca_cert_path"
+		}
+		fmt.Fprintf(&b, "The libvirt CA of this apply is %s (%s, %s). The deployer has no libvirt CA rotation: VM hosts given "+
+			"certificates of this CA would not be trusted by the others.\n", caCert, describeCA(r.libvirtCA.Certificate), source)
+		b.WriteString("Do one of these:\n" +
+			" - use the libvirt CA of the region: libvirt.migration.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the VM hosts;\n" +
+			" - turn libvirt.migration off and apply, which removes the hosts' TLS files, then turn it on again to set them up with this CA.")
+	}
+	return errors.New(b.String())
+}
+
+// libvirtCertFits reports whether a host certificate can be kept: pki's
+// Reusable, and the CN of the identity (Reusable checks that the CN is a
+// name of the certificate, not that it is its CN).
+func (r *Runner) libvirtCertFits(certPEM []byte, id pki.Identity) bool {
+	minValidity := min(certMinValidity, time.Until(r.libvirtCA.Certificate.NotAfter)-time.Hour)
+	if !r.libvirtCA.Reusable(certPEM, id, minValidity) {
+		return false
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	return err == nil && cert.Subject.CommonName == id.CN
+}

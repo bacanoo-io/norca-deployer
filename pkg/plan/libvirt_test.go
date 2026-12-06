@@ -164,6 +164,14 @@ func TestValidateLibvirt(t *testing.T) {
 			err: "ca_cert_path and ca_key_path go together"},
 		{name: "key without cert", block: enabled(LibvirtMigration{CAKeyPath: "ca-key.pem"}),
 			err: "ca_cert_path and ca_key_path go together"},
+		{name: "glob in the plan name", block: enabled(LibvirtMigration{}),
+			mutate: func(p *DeploymentPlan) { p.Metadata.Name = "*" }, err: "metadata.name"},
+		{name: "DN separator in the plan name", block: enabled(LibvirtMigration{}),
+			mutate: func(p *DeploymentPlan) { p.Metadata.Name = "prod,O=x" }, err: "metadata.name"},
+		{name: "trailing space in the plan name", block: enabled(LibvirtMigration{}),
+			mutate: func(p *DeploymentPlan) { p.Metadata.Name = "prod " }, err: "metadata.name"},
+		{name: "plan name of 65 characters", block: enabled(LibvirtMigration{}),
+			mutate: func(p *DeploymentPlan) { p.Metadata.Name = strings.Repeat("a", 65) }, err: "metadata.name"},
 		{name: "settings on an unselected node", block: &LibvirtConfig{Hosts: []string{"vm-01"}},
 			mutate: func(p *DeploymentPlan) {
 				p.Inventory.Clients[1].Libvirt = &NodeLibvirt{MigrationInterface: "ens6"}
@@ -217,6 +225,24 @@ func TestValidateLibvirt(t *testing.T) {
 		p.Inventory.Clients[1].Libvirt = &NodeLibvirt{MigrationInterface: "ens6"}
 		if err := p.Validate(); err != nil {
 			t.Fatalf("valid libvirt block rejected: %v", err)
+		}
+	})
+
+	t.Run("plan names of the VM hosts' O", func(t *testing.T) {
+		for _, name := range []string{"prod", "my prod.eu_1-a", strings.Repeat("a", 64)} {
+			p := libvirtPlan()
+			p.Metadata.Name = name
+			p.Libvirt = enabled(LibvirtMigration{})
+			if err := p.Validate(); err != nil {
+				t.Errorf("name %q rejected: %v", name, err)
+			}
+		}
+		// Without migration the name is no DN.
+		p := libvirtPlan()
+		p.Metadata.Name = "*"
+		p.Libvirt = &LibvirtConfig{Migration: &LibvirtMigration{}}
+		if err := p.Validate(); err != nil && strings.Contains(err.Error(), "metadata.name") {
+			t.Errorf("name checked without migration: %v", err)
 		}
 	})
 

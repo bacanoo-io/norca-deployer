@@ -24,6 +24,13 @@ const (
 // libvirtInterfaceRe is an interface name of Linux: at most 15 characters.
 var libvirtInterfaceRe = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,15}$`)
 
+// libvirtPlanNameRe is what metadata.name may be when it is the O of the VM
+// hosts' certificates: no DN separator ('=', ',', '+', '\'), quote or glob
+// character, so the DN that libvirt renders matches tls_allowed_dn_list
+// literally and no name widens the list; no trailing space, which a DN
+// string escapes; at most 64 characters, the X.520 bound of an O.
+var libvirtPlanNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?$`)
+
 // LibvirtConfig prepares the nodes that host virtual machines: the libvirt
 // daemon with QEMU/KVM, the storage and block drivers of RBD, the headers,
 // and the TLS listener, certificates and firewall rules of live migration.
@@ -198,6 +205,11 @@ func (p *DeploymentPlan) validateLibvirtBlock(c *LibvirtConfig) []error {
 func (p *DeploymentPlan) validateLibvirtMigration(c *LibvirtConfig) []error {
 	m := c.Migration
 	var errs []error
+	if m.Enabled && !libvirtPlanNameRe.MatchString(p.Metadata.Name) {
+		errs = append(errs, fmt.Errorf("metadata.name %q is the O of the VM hosts' certificates with libvirt.migration: "+
+			"up to 64 letters, digits, ' ', '.', '_' and '-', beginning with a letter or digit and not ending with a space",
+			p.Metadata.Name))
+	}
 	if m.Interface != "" && !libvirtInterfaceRe.MatchString(m.Interface) {
 		errs = append(errs, fmt.Errorf("libvirt.migration.interface: %q is not an interface name", m.Interface))
 	}
