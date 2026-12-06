@@ -64,6 +64,87 @@ type Context struct {
 	// Script makes the steps of the install script of a scaled machine: a
 	// package of a local file cannot be copied there and is only checked.
 	Script bool
+	// Candidates are packages of the selection that must have a candidate
+	// in the repositories of the node: the install step checks them after
+	// the index update and fails before the install when one has none. A
+	// package the selection gives as a local file needs none.
+	Candidates []Candidate
+	// Added are packages of the selection that the libvirt block added and
+	// host_packages does not name. Their hold is the operator's: they are
+	// installed, but never held, released or pinned, and one held by hand
+	// is left at its version.
+	Added []string
+}
+
+// Candidate is a package that must have a candidate, and the repository it
+// comes from, for the error.
+type Candidate struct {
+	Name, Repository string
+}
+
+// candidateHints say how a repository of the libvirt packages is enabled.
+var candidateHints = map[string]string{
+	"universe":  "(add-apt-repository universe)",
+	"CRB":       "(set libvirt.enable_crb or dnf config-manager --set-enabled crb)",
+	"community": "(uncomment the community line of /etc/apk/repositories)",
+}
+
+// candidateMessage is the error of a package without a candidate.
+func candidateMessage(c Candidate) string {
+	msg := "package " + c.Name + " has no candidate"
+	if c.Repository == "" {
+		// host_packages names it and may take it from its own repository.
+		return msg + ": check the repositories of the node and of host_packages"
+	}
+	msg += ": enable the " + c.Repository + " repository"
+	if hint := candidateHints[c.Repository]; hint != "" {
+		msg += " " + hint
+	}
+	return msg
+}
+
+// checkedCandidates returns the candidates of the packages of the selection
+// that come from the repositories, in the order of the selection: a local
+// file needs no candidate.
+func checkedCandidates(sel *Selection, cands []Candidate) []Candidate {
+	var out []Candidate
+	for _, p := range sel.Packages {
+		if p.File != "" {
+			continue
+		}
+		if i := slices.IndexFunc(cands, func(c Candidate) bool { return c.Name == p.Name }); i >= 0 {
+			out = append(out, cands[i])
+		}
+	}
+	return out
+}
+
+// aptCandidateCheck stops unless every package has a candidate: apt-cache
+// policy prints "Candidate: (none)" for a known package without one, and
+// nothing for an unknown package.
+func aptCandidateCheck(cands []Candidate) string {
+	q := connector.ShellQuote
+	var b strings.Builder
+	for _, c := range cands {
+		fmt.Fprintf(&b, "apt_c=$(LC_ALL=C apt-cache policy %s 2>/dev/null | awk '$1 == \"Candidate:\" { print $2; exit }')\n", q(c.Name))
+		fmt.Fprintf(&b, "case $apt_c in '' | '(none)') die %s ;; esac\n", q(candidateMessage(c)))
+	}
+	return b.String()
+}
+
+// aptAdded sets apt_added to the packages of the libvirt block (Added) the
+// install names: all but those installed and held by the operator, which
+// an install with --allow-change-held-packages would move past the hold.
+// The names are those of the table, without shell characters.
+func aptAdded(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = connector.ShellQuote(n)
+	}
+	return "apt_added=\nfor apt_p in " + strings.Join(quoted, " ") + "; do\n" +
+		"  if ! { apt_has \"$apt_p\" '' && is_held \"$apt_p\"; }; then\n" +
+		"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n" +
+		"# shellcheck disable=SC2086 # one word per package\n"
 }
 
 // SourcePath is the deb822 source file of a repository.
@@ -333,6 +414,10 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return []step.Step{aptDroppedRepositoriesStep(nil)}, nil
 	}
 	hp := c.Plan.HostPackages
+	if hp == nil {
+		// A plan without host_packages: the packages of the libvirt block.
+		hp = &config.HostPackages{}
+	}
 	steps := []step.Step{{
 		Name: "apt",
 		Apply: "if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then\n" +
@@ -368,9 +453,16 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
-	var targets, has, expect, heldOnce []string
+	var targets, has, expect, heldOnce, added []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
+		if slices.Contains(c.Added, p.Name) {
+			// The operator's hold is kept: chosen at run time (aptAdded).
+			added = append(added, p.Name)
+			has = append(has, "apt_has "+q(p.Name)+" ''")
+			expect = append(expect, "expect_package "+q(p.Name)+" ''")
+			continue
+		}
 		if p.File == "" && p.Hold && p.Version == "" {
 			// Installed once, by its own step: an install of the name on
 			// every apply would move it to the candidate past the hold.
@@ -423,8 +515,15 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
 		update = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\n", lockTimeout)
 	}
-	if len(targets) > 0 {
-		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + InstallCommand(targets, lockTimeout)}
+	// Every candidate is checked before the first install, so that none of
+	// them is installed when one is missing.
+	cands := checkedCandidates(sel, c.Candidates)
+	if len(targets) > 0 || len(added) > 0 {
+		install := InstallCommand(targets, lockTimeout)
+		if len(added) > 0 {
+			install = aptAdded(added) + install + " $apt_added"
+		}
+		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands) + install}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
@@ -433,15 +532,20 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		steps = append(steps, s)
 	}
 	for _, name := range heldOnce {
+		own := slices.DeleteFunc(slices.Clone(cands), func(x Candidate) bool { return x.Name != name })
 		steps = append(steps, step.Step{
 			Name: "apt package " + name + " (held)", Functions: aptFunctions,
 			Check: "apt_has " + q(name) + " ''",
-			Apply: update + InstallCommand([]string{name}, lockTimeout),
+			Apply: update + aptCandidateCheck(own) + InstallCommand([]string{name}, lockTimeout),
 		})
 	}
 
 	var holds strings.Builder
 	for _, p := range sel.Packages {
+		if slices.Contains(c.Added, p.Name) {
+			// Its hold is the operator's.
+			continue
+		}
 		if p.Hold {
 			fmt.Fprintf(&holds, "if ! is_held %[1]s; then\n  apt-mark hold %[1]s >/dev/null\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
 		} else {

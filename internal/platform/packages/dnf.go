@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
@@ -267,6 +268,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return []step.Step{droppedRepositoriesStep(nil)}, nil
 	}
 	hp := c.Plan.HostPackages
+	if hp == nil {
+		// A plan without host_packages: the packages of the libvirt block.
+		hp = &config.HostPackages{}
+	}
 	lockTimeout := hp.LockTimeout
 	if lockTimeout <= 0 {
 		lockTimeout = DefaultLockTimeout
@@ -310,7 +315,11 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			if p.Version != "" {
 				in.downgrade = q(spec)
 			}
-			installs = append(installs, in)
+			if !slices.Contains(c.Added, p.Name) {
+				// A package of the libvirt block keeps the operator's
+				// versionlock: dnf install does not move an installed one.
+				installs = append(installs, in)
+			}
 			continue
 		}
 		local := c.Plan.RPMFile(p, c.Arch)
@@ -349,6 +358,16 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	if len(targets) > 0 {
 		var apply strings.Builder
 		apply.WriteString(wait)
+		refresh := sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache)
+		if cands := checkedCandidates(sel, c.Candidates); len(cands) > 0 {
+			// The candidates are read from the refreshed metadata, before
+			// the install: the refresh runs first, not in the install.
+			if refresh {
+				apply.WriteString("dnf -q --refresh makecache >/dev/null\n")
+				refresh = false
+			}
+			apply.WriteString(dnfCandidateCheck(cands))
+		}
 		// A versionlock entry hides the other versions of a package (dnf5
 		// even the one of a local file): the entries of the packages that
 		// change are removed before, and the holds step sets them again.
@@ -356,7 +375,6 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		for _, in := range installs {
 			fmt.Fprintf(&apply, "if ! rpm_has %[1]s %[2]s && dnf_held %[1]s; then\n  dnf_unlock %[1]s\nfi\n", in.name, in.version)
 		}
-		refresh := sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache)
 		apply.WriteString(DnfInstallCommand(targets, refresh))
 		// dnf install does not go down to a lower version (dnf 4 may, dnf5
 		// does not): a package still at another version is newer, and dnf
@@ -380,6 +398,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	anyHold := false
 	holds.WriteString("dnf_held_list=$(dnf_locks)\n")
 	for _, p := range sel.Packages {
+		if slices.Contains(c.Added, p.Name) {
+			// Its versionlock is the operator's.
+			continue
+		}
 		if p.Hold {
 			anyHold = true
 			fmt.Fprintf(&holds, "if ! dnf_held %[1]s; then\n  dnf_lock %[1]s\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
@@ -406,6 +428,18 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		step.Step{Name: "dnf versions", Functions: dnfFunctions, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil
+}
+
+// dnfCandidateCheck stops unless every package is installed or has a
+// candidate in the enabled repositories.
+func dnfCandidateCheck(cands []Candidate) string {
+	q := connector.ShellQuote
+	var b strings.Builder
+	for _, c := range cands {
+		fmt.Fprintf(&b, "if ! rpm_has %[1]s ''; then\n  dnf_c=$(dnf -q repoquery --latest-limit 1 %[1]s || true)\n  [ -n \"$dnf_c\" ] || die %[2]s\nfi\n",
+			q(c.Name), q(candidateMessage(c)))
+	}
+	return b.String()
 }
 
 // dnfRepositoryStep writes the key and the file of a repository and reads

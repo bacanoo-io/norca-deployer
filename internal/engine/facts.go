@@ -124,8 +124,8 @@ func (r *Runner) checkFacts(ts []*target) error {
 
 // checkNodeFacts checks the plan against the facts of one node: the block
 // of host_packages of its package manager, consul.dns_forwarding on OpenRC,
-// the package of release.source host-package, and the interpreters of its
-// scripts.
+// the package of release.source host-package, the static preflight of the
+// libvirt block, and the interpreters of its scripts.
 func (r *Runner) checkNodeFacts(t *target) error {
 	f := t.facts
 	if f.Platform == "windows" {
@@ -165,6 +165,7 @@ func (r *Runner) checkNodeFacts(t *target) error {
 		errs = append(errs, fmt.Errorf("release.source host-package: the block of host_packages of the node's package manager (%s) does not install %q on it",
 			f.PackageManager, r.plan.Release.Package))
 	}
+	errs = append(errs, r.checkLibvirtFacts(t)...)
 	if !f.HasBash {
 		for _, phase := range []string{config.PhasePreInstall, config.PhasePostPackages, config.PhasePostInstall} {
 			for _, s := range scripts.Select(r.plan.Scripts, phase, t.scriptTarget()) {

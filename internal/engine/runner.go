@@ -395,14 +395,21 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 
-	// 0b. Host packages: the block of the node's package manager; on Linux
-	// also with an empty selection, which removes the repositories an
-	// earlier plan gave the node
+	// 0b. Host packages: the block of the node's package manager, with the
+	// packages of the libvirt block merged in (one transaction, each checked
+	// for a candidate before it); on Linux also with an empty selection,
+	// which removes the repositories an earlier plan gave the node. CRB
+	// first when libvirt-devel needs it.
 	switch sel := packageSelection(r.plan, t); {
 	case isWin && !sel.Empty():
 		fmt.Printf("    [WARN] [%s] host_packages skipped on a Windows node\n", node.Host)
 	case !isWin:
-		steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret})
+		if err := r.libvirtCRB(t); err != nil {
+			return err
+		}
+		sel, cands, added := r.libvirtPackages(t, sel)
+		steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret,
+			Candidates: cands, Added: added})
 		if err != nil {
 			return fmt.Errorf("host packages: %w", err)
 		}

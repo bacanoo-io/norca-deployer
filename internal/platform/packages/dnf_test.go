@@ -488,3 +488,48 @@ func TestDnfDowngradesToThePlanVersion(t *testing.T) {
 		t.Fatalf("a package without a version is downgraded:\n%s", apply)
 	}
 }
+
+// The candidates are read after the metadata refresh, which runs before
+// the check instead of inside the install, and before the install.
+func TestDnfCandidateCheckBeforeInstall(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "libvirt-libs"}, {Name: "libvirt-devel"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Candidates: []Candidate{{"libvirt-devel", "CRB"}}}
+	steps, err := Dnf{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "dnf packages")
+	inOrder(t, s.Apply, "dnf -q --refresh makecache", "dnf -q repoquery --latest-limit 1 'libvirt-devel'", "dnf -y -q --setopt=install_weak_deps=False install")
+	for _, want := range []string{"package libvirt-devel has no candidate: enable the CRB repository",
+		"(set libvirt.enable_crb or dnf config-manager --set-enabled crb)"} {
+		if !strings.Contains(s.Apply, want) {
+			t.Errorf("the apply lacks %q:\n%s", want, s.Apply)
+		}
+	}
+	if strings.Contains(s.Apply, "--refresh install") {
+		t.Errorf("the metadata is refreshed twice:\n%s", s.Apply)
+	}
+}
+
+// A package the libvirt block added is neither locked nor unlocked: a
+// versionlock the operator set by hand stays. A held package of
+// host_packages is locked as before.
+func TestDnfAddedPackagesKeepTheOperatorsLock(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq", Hold: true}, {Name: "qemu-kvm-core"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-kvm-core"}}
+	steps, err := Dnf{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dnf packages", "dnf holds"} {
+		if s := stepNamed(t, steps, name).Apply; strings.Contains(s, "dnf_unlock 'qemu-kvm-core'") || strings.Contains(s, "dnf_lock 'qemu-kvm-core'") {
+			t.Errorf("%s touches the lock of an added package:\n%s", name, s)
+		}
+	}
+	if s := stepNamed(t, steps, "dnf holds").Apply; !strings.Contains(s, "dnf_lock 'jq'") {
+		t.Errorf("jq is not held:\n%s", s)
+	}
+	if s := stepNamed(t, steps, "dnf packages").Apply; !strings.Contains(s, "install 'jq' 'qemu-kvm-core'") {
+		t.Errorf("the added package is not installed:\n%s", s)
+	}
+}

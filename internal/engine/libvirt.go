@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The libvirt block on the nodes it selects: its packages in the install
+// transaction of host_packages, the static preflight and the CRB
+// repository of the RHEL family.
+
+// libvirtSelects reports whether the libvirt block prepares the node: a
+// Linux node it selects, with its facts.
+func (r *Runner) libvirtSelects(t *target) bool {
+	return t.facts != nil && !t.isWindows() && r.plan.LibvirtSelects(t.node, t.isMaster)
+}
+
+// libvirtPackages merges the packages of the libvirt block into the
+// selection of host_packages of a node it selects, and returns the
+// packages that must have a candidate and the names the block added. A
+// name host_packages has keeps its entry (version, hold, repository,
+// file) and its candidate names no repository: host_packages may take it
+// from its own. The block adds the others without a version; their hold
+// stays the operator's (packages.Context.Added).
+func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (*packages.Selection, []packages.Candidate, []string) {
+	if !r.libvirtSelects(t) {
+		return sel, nil, nil
+	}
+	table := libvirt.Packages(t.facts, libvirt.OptionsOf(r.plan.Libvirt))
+	if len(table) == 0 {
+		return sel, nil, nil
+	}
+	merged := *sel
+	merged.Packages = slices.Clone(sel.Packages)
+	cands := make([]packages.Candidate, 0, len(table))
+	var added []string
+	for _, p := range table {
+		repo := p.Repository
+		if sel.Installs(p.Name) {
+			repo = ""
+		} else {
+			merged.Packages = append(merged.Packages, config.HostPackage{Name: p.Name})
+			added = append(added, p.Name)
+		}
+		cands = append(cands, packages.Candidate{Name: p.Name, Repository: repo})
+	}
+	return &merged, cands, added
+}
+
+// checkLibvirtFacts is the static preflight of the libvirt block on a node
+// it selects: what the facts tell without a change (section 6.1 of the
+// design). A refusal is an error of the plan; an untested architecture or
+// distribution is a warning.
+func (r *Runner) checkLibvirtFacts(t *target) []error {
+	if !r.libvirtSelects(t) {
+		return nil
+	}
+	f := t.facts
+	if _, err := libvirt.ProfileFor(f); err != nil {
+		return []error{err}
+	}
+	if f.PackageManager == "" || f.PackageManager == config.PackageManagerNone {
+		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
+	}
+	for _, w := range []string{libvirt.ArchWarning(f), libvirt.UntestedWarning(f)} {
+		if w != "" {
+			fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, w)
+		}
+	}
+	return nil
+}
+
+// libvirtCRB enables the CRB repository before the install transaction on
+// a node of the RHEL family when the block has development and enable_crb
+// (Fedora has no CRB), and records right after that the deployer enabled
+// it. A CRB that was enabled already is not the deployer's: the step
+// changes nothing and nothing is recorded, so removal never disables it.
+func (r *Runner) libvirtCRB(t *target) error {
+	c := r.plan.Libvirt
+	if !r.libvirtSelects(t) || !c.Development || !c.EnableCRB ||
+		t.facts.Family != host.FamilyRHEL || t.facts.OSID == "fedora" {
+		return nil
+	}
+	ex := &step.Executor{Conn: t.conn, Host: t.node.Host}
+	crb := libvirt.CRBStep(t.facts)
+	res, err := ex.Run(r.abortCtx(), &crb)
+	if err != nil {
+		return fmt.Errorf("host packages: %w", err)
+	}
+	t.wrote = t.wrote || res.Changed
+	if !res.Changed {
+		return nil
+	}
+	rec, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return fmt.Errorf("host packages: %w", err)
+	}
+	if rec.CRB {
+		return nil
+	}
+	rec.CRB = true
+	return r.runSteps(t, "host packages", []step.Step{rec.Step()})
+}

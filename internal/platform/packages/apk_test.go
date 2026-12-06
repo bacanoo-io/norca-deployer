@@ -342,3 +342,44 @@ func TestApkDroppedRepositoriesWithAnEmptySelection(t *testing.T) {
 		t.Fatalf("script with an empty selection: %v, %v", steps, err)
 	}
 }
+
+// The candidates are searched after the index update, which runs before
+// the check instead of inside apk add, and before the install.
+func TestApkCandidateCheckBeforeInstall(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "libvirt-libs"}, {Name: "libvirt-dev"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Candidates: []Candidate{{"libvirt-dev", "community"}}}
+	steps, err := Apk{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apk packages")
+	inOrder(t, s.Apply, "apk --wait 300 update", "apk search -x 'libvirt-dev'", "apk --wait 300 add -q 'libvirt-libs'")
+	if want := "package libvirt-dev has no candidate: enable the community repository"; !strings.Contains(s.Apply, want) {
+		t.Errorf("the apply lacks %q:\n%s", want, s.Apply)
+	}
+	if strings.Contains(s.Apply, "add -q -U") {
+		t.Errorf("the index is updated twice:\n%s", s.Apply)
+	}
+}
+
+// A package the libvirt block added is installed, but a pin the operator
+// set in /etc/apk/world stays: its world entry is not required nor
+// rewritten. A held package of host_packages is pinned as before.
+func TestApkAddedPackagesKeepTheOperatorsPin(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq", Version: "1.7-r0", Hold: true}, {Name: "qemu-img"}, {Name: "libvirt-libs"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-img", "libvirt-libs"}}
+	steps, err := Apk{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apk packages")
+	if strings.Contains(s.Check, "apk_world 'qemu-img'") || !strings.Contains(s.Check, "apk_has 'qemu-img' ''") ||
+		!strings.Contains(s.Check, "apk_world 'jq=1.7-r0'") {
+		t.Fatalf("check:\n%s", s.Check)
+	}
+	// qemu-img is pinned by hand: apk add leaves its world entry.
+	out, err := runApply(t, s, `apk_held() { [ "$1" = qemu-img ]; }`, map[string]string{"apk": `echo "apk $*"`})
+	if err != nil || !strings.Contains(out, "add -q -U jq=1.7-r0 libvirt-libs") || strings.Contains(out, "qemu-img") {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+}

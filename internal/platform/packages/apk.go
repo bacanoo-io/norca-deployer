@@ -257,9 +257,16 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 
 	var pkgs []apkPackage
-	var files, fileHas, expect []string
+	var files, fileHas, expect, added []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
+		if slices.Contains(c.Added, p.Name) {
+			// The world entry is the operator's: chosen at run time
+			// (apkAdded).
+			added = append(added, p.Name)
+			expect = append(expect, "apk_expect "+q(p.Name)+" ''")
+			continue
+		}
 		if p.File == "" {
 			pkgs = append(pkgs, apkPackageOf(p))
 			expect = append(expect, "apk_expect "+q(p.Name)+" "+q(p.Version))
@@ -297,7 +304,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		expect = append(expect, "apk_expect "+q(p.Name)+" "+version)
 	}
 
-	if len(pkgs) > 0 {
+	if len(pkgs) > 0 || len(added) > 0 {
 		var check, specs, fixups []string
 		for _, p := range pkgs {
 			check = append(check, "apk_has "+q(p.name)+" "+q(p.version), "apk_world "+p.world)
@@ -306,11 +313,31 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 				fixups = append(fixups, p.fixup)
 			}
 		}
-		update := ""
+		for _, name := range added {
+			// Installed is enough: the world entry may be the operator's pin.
+			check = append(check, "apk_has "+q(name)+" ''")
+		}
+		update, apply := "", ""
 		if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
 			update = " -U"
 		}
-		apply := apk + " add -q" + update + " " + strings.Join(specs, " ")
+		if cands := checkedCandidates(sel, c.Candidates); len(cands) > 0 {
+			// The candidates are searched in the updated indexes, before
+			// the install: the update runs first, not in apk add.
+			if update != "" {
+				apply = apk + " update >/dev/null\n"
+				update = ""
+			}
+			apply += apkCandidateCheck(cands)
+		}
+		switch {
+		case len(added) == 0:
+			apply += apk + " add -q" + update + " " + strings.Join(specs, " ")
+		case len(specs) == 0:
+			apply += apkAdded(added) + "[ -z \"$apk_added\" ] || " + apk + " add -q" + update + " $apk_added"
+		default:
+			apply += apkAdded(added) + apk + " add -q" + update + " " + strings.Join(specs, " ") + " $apk_added"
+		}
 		if len(fixups) > 0 {
 			// The world entries of the packages whose hold is not the
 			// version of the install: held at the installed version, or
@@ -340,6 +367,32 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 	steps = append(steps, step.Step{Name: "apk versions", Functions: apkFunctions, Apply: strings.Join(expect, "\n")})
 	return steps, nil
+}
+
+// apkAdded sets apk_added to the packages of the libvirt block (Added) the
+// install names: all but those the operator pinned in /etc/apk/world, whose
+// entry apk add of the bare name would replace. The names are those of the
+// table, without shell characters.
+func apkAdded(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = connector.ShellQuote(n)
+	}
+	return "apk_added=\nfor apk_p in " + strings.Join(quoted, " ") + "; do\n" +
+		"  apk_held \"$apk_p\" || apk_added=\"$apk_added $apk_p\"\ndone\n" +
+		"# shellcheck disable=SC2086 # one word per package\n"
+}
+
+// apkCandidateCheck stops unless every package is installed or found in
+// the indexes of the repositories.
+func apkCandidateCheck(cands []Candidate) string {
+	q := connector.ShellQuote
+	var b strings.Builder
+	for _, c := range cands {
+		fmt.Fprintf(&b, "if ! apk_has %[1]s ''; then\n  apk_c=$(apk search -x %[1]s || true)\n  [ -n \"$apk_c\" ] || die %[2]s\nfi\n",
+			q(c.Name), q(candidateMessage(c)))
+	}
+	return b.String()
 }
 
 // apkRepositoriesStep writes the repositories file of the deployer and the

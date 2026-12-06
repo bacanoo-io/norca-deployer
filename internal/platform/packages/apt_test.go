@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -484,5 +485,178 @@ func TestInstallCommandAllowsDowngrades(t *testing.T) {
 				t.Fatalf("--allow-downgrades in %q: %t, want %t", InstallCommand(tt.targets, 0), got, tt.want)
 			}
 		})
+	}
+}
+
+// inOrder fails unless every part is in s, each after the one before.
+func inOrder(t *testing.T, s string, parts ...string) {
+	t.Helper()
+	at := 0
+	for _, p := range parts {
+		i := strings.Index(s[at:], p)
+		if i < 0 {
+			t.Fatalf("%q missing after offset %d (or out of order) in:\n%s", p, at, s)
+		}
+		at += i + len(p)
+	}
+}
+
+// The packages of the libvirt block are checked for a candidate after the
+// index update and before the install, so that nothing is installed when
+// one is missing; a plan without host_packages still installs them.
+func TestAptCandidateCheckBeforeInstall(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "libvirt0"}, {Name: "libvirt-dev"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Candidates: []Candidate{{"libvirt-dev", "universe"}}}
+	steps, err := Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apt packages")
+	inOrder(t, s.Apply, "apt-get update", "apt-cache policy 'libvirt-dev'", "apt-get install")
+	for _, want := range []string{"package libvirt-dev has no candidate: enable the universe repository", "(add-apt-repository universe)"} {
+		if !strings.Contains(s.Apply, want) {
+			t.Errorf("the apply lacks %q:\n%s", want, s.Apply)
+		}
+	}
+	if strings.Contains(s.Apply, "apt-cache policy 'libvirt0'") {
+		t.Errorf("a package that is no candidate is checked:\n%s", s.Apply)
+	}
+
+	// A candidate host_packages holds without a version is installed by its
+	// own step, which checks it too.
+	sel.Packages = append(sel.Packages, config.HostPackage{Name: "qemu-system-x86", Hold: true})
+	c.Candidates = append(c.Candidates, Candidate{"qemu-system-x86", "main"})
+	steps, err = Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inOrder(t, stepNamed(t, steps, "apt packages").Apply, "apt-cache policy 'qemu-system-x86'", "apt-get install")
+	held := stepNamed(t, steps, "apt package qemu-system-x86 (held)").Apply
+	inOrder(t, held, "apt-get update", "apt-cache policy 'qemu-system-x86'", "apt-get install")
+	if strings.Contains(held, "libvirt-dev") {
+		t.Errorf("the held step checks the other candidates:\n%s", held)
+	}
+}
+
+// A package of the libvirt block that host_packages gives as a local file
+// needs no candidate.
+func TestCandidateFileNeedsNone(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "libvirt0"}, {Name: "libvirt-dev", File: "pkgs/libvirt-dev.pkg"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Script: true,
+		Candidates: []Candidate{{"libvirt0", "main"}, {"libvirt-dev", "universe"}}}
+	for _, tt := range []struct {
+		manager Manager
+		step    string
+	}{{Apt{}, "apt packages"}, {Dnf{}, "dnf packages"}, {Apk{}, "apk packages"}} {
+		t.Run(tt.manager.Name(), func(t *testing.T) {
+			steps, err := tt.manager.Steps(sel, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := stepNamed(t, steps, tt.step)
+			if !strings.Contains(s.Apply, "package libvirt0 has no candidate") {
+				t.Errorf("libvirt0 is not checked:\n%s", s.Apply)
+			}
+			if strings.Contains(s.Apply, "package libvirt-dev has no candidate") {
+				t.Errorf("the local file is checked for a candidate:\n%s", s.Apply)
+			}
+		})
+	}
+}
+
+// runApply runs the Apply of a step in sh as it runs over SSH (set -eu,
+// the helpers, the functions it calls), with stubs: funcs are shell
+// functions defined after those of the step, cmds are commands (name to
+// sh body) put first on PATH, for the names that cannot be functions in
+// POSIX sh (apt-get).
+func runApply(t *testing.T, s *step.Step, funcs string, cmds map[string]string) (string, error) {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	bin := t.TempDir()
+	for name, body := range cmds {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.ToSlash(bin)
+	if vol := filepath.VolumeName(bin); runtime.GOOS == "windows" && len(vol) == 2 {
+		// The sh of Git for Windows: C:/x is /c/x (a colon splits PATH).
+		dir = "/" + strings.ToLower(vol[:1]) + dir[2:]
+	}
+	script := "set -eu\nPATH=" + connector.ShellQuote(dir) + ":$PATH\n" +
+		step.UsedFunctions(step.Prelude+s.Functions, s.Apply) + funcs + "\n" + s.Apply
+	out, err := exec.Command(sh, "-c", script).CombinedOutput()
+	return string(out), err
+}
+
+// A package without a candidate stops the install step with the message
+// that names its repository, also where the query of the package manager
+// exits non-zero when nothing matches (apk search -x of apk 3).
+func TestCandidateMissingStopsInShell(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "libvirt-dev"}}}
+	tests := []struct {
+		manager    Manager
+		step, repo string
+		funcs      string
+		cmds       map[string]string
+	}{
+		{Apt{}, "apt packages", "universe", "",
+			map[string]string{"apt-cache": ":", "apt-get": `echo "apt-get $*"`}},
+		{Dnf{}, "dnf packages", "CRB", `dnf_wait() { :; }; rpm_has() { return 1; }`,
+			map[string]string{"dnf": `case "$*" in *repoquery*) exit 1 ;; esac; echo "dnf $*"`}},
+		{Apk{}, "apk packages", "community", `apk_has() { return 1; }`,
+			map[string]string{"apk": `case "$*" in *search*) exit 1 ;; esac; echo "apk $*"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.manager.Name(), func(t *testing.T) {
+			c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Candidates: []Candidate{{"libvirt-dev", tt.repo}}}
+			steps, err := tt.manager.Steps(sel, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := runApply(t, stepNamed(t, steps, tt.step), tt.funcs, tt.cmds)
+			want := "error package libvirt-dev has no candidate: enable the " + tt.repo + " repository"
+			if err == nil || !strings.Contains(out, want) {
+				t.Fatalf("err %v, output:\n%s\nwant %q", err, out, want)
+			}
+			if strings.Contains(out, " install ") || strings.Contains(out, " add ") {
+				t.Fatalf("installed although a candidate is missing:\n%s", out)
+			}
+		})
+	}
+}
+
+// A package the libvirt block added (host_packages does not name it) is
+// installed, but its hold is the operator's: it is neither held nor
+// released, and a package held by hand is left at its version. A package
+// of host_packages with hold: true is held as before.
+func TestAptAddedPackagesKeepTheOperatorsHold(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq", Version: "1.6-2", Hold: true}, {Name: "qemu-system-x86"}, {Name: "libvirt0"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-system-x86", "libvirt0"}}
+	steps, err := Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := stepNamed(t, steps, "apt holds").Apply
+	if strings.Contains(holds, "qemu-system-x86") || strings.Contains(holds, "libvirt0") || !strings.Contains(holds, "apt-mark hold 'jq'") {
+		t.Fatalf("holds:\n%s", holds)
+	}
+	// qemu-system-x86 is installed and held by hand: the install leaves it.
+	out, err := runApply(t, stepNamed(t, steps, "apt packages"), `apt_has() { [ "$1" = qemu-system-x86 ]; }`,
+		map[string]string{"apt-mark": `[ "$1" = showhold ] && echo qemu-system-x86`, "apt-get": `echo "apt-get $*"`})
+	if err != nil || !strings.Contains(out, "jq=1.6-2 libvirt0") || strings.Contains(out, "qemu-system-x86") {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+}
+
+// A package host_packages names gets no repository hint: host_packages may
+// take it from its own repository.
+func TestCandidateMessageWithoutRepository(t *testing.T) {
+	want := "package qemu-system-x86 has no candidate: check the repositories of the node and of host_packages"
+	if got := candidateMessage(Candidate{Name: "qemu-system-x86"}); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
