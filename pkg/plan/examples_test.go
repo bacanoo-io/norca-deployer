@@ -12,7 +12,7 @@ import (
 // The examples are documentation: each must be valid, and the HCL version of
 // a plan must load to the same plan as its YAML version.
 func TestExamples(t *testing.T) {
-	for _, name := range []string{"single-node", "cluster"} {
+	for _, name := range []string{"single-node", "cluster", "multi-datacenter"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join("..", "..", "examples", "nodes")
 			fromYAML, err := LoadFromFile(filepath.Join(dir, name+".yaml"))
@@ -34,7 +34,7 @@ func TestExamples(t *testing.T) {
 
 // Examples that exist in one format only.
 func TestExamplesSingleFormat(t *testing.T) {
-	for _, name := range []string{"local-dev.yaml", "add-node.yaml", "decommission-node.yaml", "multi-datacenter.yaml"} {
+	for _, name := range []string{"local-dev.yaml", "add-node.yaml", "decommission-node.yaml"} {
 		if _, err := LoadFromFile(filepath.Join("..", "..", "examples", "nodes", name)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}

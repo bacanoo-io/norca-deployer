@@ -187,7 +187,7 @@ func TestExampleClusterStackBlock(t *testing.T) {
 // Every example plan in HCL is HCL2 syntax too: its blocks of text are read
 // the same way as those of a new plan.
 func TestExamplePlansAreHCL2(t *testing.T) {
-	for _, name := range []string{"cluster.hcl", "single-node.hcl"} {
+	for _, name := range []string{"cluster.hcl", "single-node.hcl", "multi-datacenter.hcl"} {
 		path := filepath.Join("..", "..", "examples", "nodes", name)
 
 		data, err := os.ReadFile(path)

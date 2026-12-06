@@ -86,7 +86,7 @@ Complete plans with a comment on every setting are in [examples/](examples):
 | File | Content |
 | --- | --- |
 | [single-node.yaml](examples/nodes/single-node.yaml) / [single-node.hcl](examples/nodes/single-node.hcl) | One machine running server and client: TLS, gossip encryption, ACLs, host packages, a script |
-| [multi-datacenter.yaml](examples/nodes/multi-datacenter.yaml) | One region over three datacenters: a server per datacenter, the event stream on the system bus with 3 replicas, NATS with one server per datacenter for the applications |
+| [multi-datacenter.yaml](examples/nodes/multi-datacenter.yaml) / [multi-datacenter.hcl](examples/nodes/multi-datacenter.hcl) | One region over three datacenters: a server per datacenter, the event stream on the system bus with 3 replicas, NATS with one server per datacenter for the applications |
 | [add-node.yaml](examples/nodes/add-node.yaml) | Adding a client to a running cluster (only the new node is installed) |
 | [decommission-node.yaml](examples/nodes/decommission-node.yaml) | Removing clients and servers: drain, Raft removal, uninstall |
 | [local-dev.yaml](examples/nodes/local-dev.yaml) | Development node on the machine running the deployer (`connection.mode: local`, run with `sudo`): loopback only, no TLS or ACLs, docker/exec/raw_exec, optional local Norca build |

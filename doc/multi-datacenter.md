@@ -7,7 +7,7 @@ A region can span several datacenters: availability zones of a cloud region, or 
 - the native service catalog knows the datacenter of every instance and can prefer the caller's own,
 - and the system bus of the servers (the event stream, the Consul KV, the usage reports of the autoscaler) is replicated over the datacenters.
 
-The example plan also runs a NATS cluster with one server per datacenter, as an example of a stateful service spread over the datacenters. Example: [multi-datacenter.yaml](../examples/nodes/multi-datacenter.yaml).
+The example plan also runs a NATS cluster with one server per datacenter, as an example of a stateful service spread over the datacenters. Example: [multi-datacenter.yaml](../examples/nodes/multi-datacenter.yaml) (in HCL: [multi-datacenter.hcl](../examples/nodes/multi-datacenter.hcl), with the stack as a block).
 
 ```mermaid
 flowchart LR
