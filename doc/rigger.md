@@ -70,7 +70,7 @@ rigger:
     }
 ```
 
-`stack_dir` and `stack` exclude each other. Value files (`values`) belong to `stack_dir`; with `stack` give `vars`. A `stack` that looks like a directory (one line, without `{` or `=`) is refused: a directory is `stack_dir`.
+`stack_dir` and `stack` exclude each other. `values`, `vars` and `pass_nodes` need `stack_dir`: a stack declares its variables in its `variables.hcl`, and a stack written in the plan has only its `stack.hcl`, so Rigger would refuse every value given to it (`Undeclared variable`). Write the values of such a stack into its module blocks. A `stack` that looks like a directory (one line, without `{` or `=`) is refused: a directory is `stack_dir`.
 
 The section also holds the GitOps bindings (`rigger.gitops`), which apply stacks of Git repositories; it may hold them alone, without a stack of the plan. See [GitOps](gitops.md).
 

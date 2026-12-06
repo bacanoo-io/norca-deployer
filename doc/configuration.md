@@ -377,7 +377,7 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 | `stack_dir` | | Directory of the stack (`stack.hcl`, `rigger.lock.hcl`), relative to the plan |
 | `stack` | | The `stack.hcl` written in the plan (a `stack { ... }` block in HCL); excludes `stack_dir` |
 | `values` | | Values files (`-f`), relative to the plan; only with `stack_dir` |
-| `vars` | | Variables (`-var name=value`) |
+| `vars` | | Variables (`-var name=value`); only with `stack_dir` |
 | `prune` | `false` | Destroy the releases removed from the stack |
 | `pass_nodes` | `false` | Give the stack the nodes of the inventory as the variable `deployer_nodes` (a map by hostname: `address`, `host`, `role`, `node_pool`, ...); only with `stack_dir`, whose `variables.hcl` declares it. See [The nodes of the inventory](rigger.md#the-nodes-of-the-inventory) |
 | `run_on` | `server` | Where the program runs: `server`, `norca rigger` on the first server, on a copy of the stack; `local`, the `rigger` program on the operator machine |

@@ -23,7 +23,11 @@ func TestValidateRigger(t *testing.T) {
 		{name: "bindings and a setting of a stack", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, Vars: map[string]string{"count": "3"}}, want: "stack or stack_dir is required"},
 		{name: "bindings and where a stack runs", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, RunOn: RiggerOnLocal}, want: "stack or stack_dir is required"},
 		{name: "both forms", rigger: &RiggerConfig{StackDir: "a", Stack: "rigger {}"}, want: "stack and stack_dir exclude each other"},
-		{name: "values with stack", rigger: &RiggerConfig{Stack: "rigger {}", Values: []string{"v.hcl"}}, want: "values files belong to stack_dir; with stack give vars"},
+		{name: "values with stack", rigger: &RiggerConfig{Stack: "rigger {}", Values: []string{"v.hcl"}}, want: "rigger: values and vars need stack_dir"},
+		// A stack declares its variables in variables.hcl, which a stack
+		// written in the plan has not: Rigger refuses every value of it
+		// (Undeclared variable).
+		{name: "vars with stack", rigger: &RiggerConfig{Stack: "rigger {}", Vars: map[string]string{"count": "3"}}, want: "rigger: values and vars need stack_dir"},
 		{name: "values with stack_dir", rigger: &RiggerConfig{StackDir: "a", Values: []string{"v.hcl"}}},
 		{name: "a directory as stack", rigger: &RiggerConfig{Stack: "stacks/platform"}, want: `"stacks/platform" looks like a directory: a directory is stack_dir`},
 		{name: "the plan directory as stack", rigger: &RiggerConfig{Stack: " ./stack "}, want: "a directory is stack_dir"},

@@ -133,8 +133,13 @@ func (p *DeploymentPlan) validateRigger() error {
 		return errors.New("rigger: stack and stack_dir exclude each other")
 	case looksLikeDirectory(r.Stack):
 		return fmt.Errorf("rigger: stack is the text of a stack.hcl, and %q looks like a directory: a directory is stack_dir", r.Stack)
-	case r.Stack != "" && len(r.Values) > 0:
-		return errors.New("rigger: values files belong to stack_dir; with stack give vars")
+	// A stack declares its variables in variables.hcl, which a stack
+	// written in the plan (its stack.hcl alone) has not: Rigger would refuse
+	// every value of it as an undeclared variable.
+	case r.Stack != "" && (len(r.Values) > 0 || len(r.Vars) > 0):
+		return errors.New("rigger: values and vars need stack_dir: a stack written in the plan has only its stack.hcl, " +
+			"and a stack declares its variables in variables.hcl; write the values into the module blocks of the stack, " +
+			"or make it a directory with a variables.hcl")
 	}
 
 	switch r.RunOn {
