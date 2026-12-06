@@ -10,6 +10,7 @@ rigger {
   values          = ["stacks/platform/values/prod.vars.hcl"]
   vars            = { count = "3" }                          # -var name=value
   prune           = true                                     # destroy releases removed from the stack
+  pass_nodes      = true                                     # the nodes as var.deployer_nodes
   run_on          = "server"                                 # server (default) | local
   mode            = "embedded"                               # embedded (default) | standalone
   sync_registries = ["global"]                               # registries the servers sync before the apply
@@ -24,6 +25,7 @@ rigger:
   values: [stacks/platform/values/prod.vars.hcl]
   vars: {count: "3"}
   prune: true
+  pass_nodes: true
   run_on: server
   mode: embedded
   sync_registries: [global]
@@ -119,14 +121,14 @@ With `run_on: server`:
 
 1. The stack is copied to the first server, into `/var/lib/norca-deployer/rigger/`: every regular file of its directory, without the files and directories whose name starts with a dot (`.rigger/`, `.git/`, `.env`), and the value files. What an interrupted run left there is removed first. The files are private (`0600`); a stack of more than 4096 files or 64 MiB is refused.
 2. With `stack`, the stack is the `stack.hcl` written to `.norca-deployer/rigger-stack/` on the operator machine. `norca rigger stack sync` runs on the copy first, and the lock file it writes comes back into `.norca-deployer/rigger-stack/`, so the versions stay from one run to the next.
-3. `norca rigger stack apply <copy> [-f values]... [-var name=value]... [-prune] -server` runs on the first server like every `norca` command of the deployer: against the agent of that server, with the TLS files of the node and the management token, which is in a private file and not on the command line. The output is shown when the program has ended.
+3. `norca rigger stack apply <copy> [-f values]... [-f nodes] [-var name=value]... [-prune] -server` runs on the first server like every `norca` command of the deployer: against the agent of that server, with the TLS files of the node and the management token, which is in a private file and not on the command line. The output is shown when the program has ended.
 4. The copy is removed, after a failure too.
 
 With `run_on: local`:
 
 1. The deployer serves the HTTP API of the cluster on a local port (`127.0.0.1`, a random port). Each request goes to the first server through the `norca` CLI (`norca operator api`), with the management token, one at a time; the API does not have to be reachable from the operator machine.
 2. With `stack`, the stack is written to `.norca-deployer/rigger-stack/stack.hcl` and `rigger stack sync` runs first, so its lock file lives in the local state and keeps its versions from one run to the next.
-3. `rigger stack apply <dir> [-f values]... [-var name=value]... [-prune] -server` runs with `NORCA_ADDR` set to the local port. Its output is shown as it runs. The `NORCA_*` and `NOMAD_*` variables of the environment are not passed on; the `RIGGER_*` variables reach the program (credentials of sources, the cache directory, `RIGGER_VAR_<name>`).
+3. `rigger stack apply <dir> [-f values]... [-f nodes] [-var name=value]... [-prune] -server` runs with `NORCA_ADDR` set to the local port. Its output is shown as it runs. The `NORCA_*` and `NOMAD_*` variables of the environment are not passed on; the `RIGGER_*` variables reach the program (credentials of sources, the cache directory, `RIGGER_VAR_<name>`).
 
 Rigger decides itself what is unchanged: it compares the digest of each release with the one in the cluster, so the deployer keeps no marker for the stack. A failure of the program stops the apply.
 
@@ -144,6 +146,75 @@ rigger {
 ```
 
 Without it the apply of a cluster of the region `eu` stops with `Unexpected response code: 500 (No path to region)`.
+
+## The nodes of the inventory
+
+With `pass_nodes`, the deployer gives the stack the nodes of the inventory as the variable `deployer_nodes`, so a stack reaches a node by its name instead of an IP address written into its values:
+
+```hcl
+rigger {
+  stack_dir  = "stacks/platform"
+  pass_nodes = true
+}
+```
+
+The same in YAML:
+
+```yaml
+rigger:
+  stack_dir: stacks/platform
+  pass_nodes: true
+```
+
+The stack declares the variable in its `variables.hcl`, with the attributes it uses; the others are dropped:
+
+```hcl
+# stacks/platform/variables.hcl
+variable "deployer_nodes" {
+  type = map(object({
+    address = string
+    server  = bool
+  }))
+}
+```
+
+and uses it like any variable:
+
+```hcl
+# stacks/platform/stack.hcl
+module "app" {
+  source = "./modules/app"
+
+  values = {
+    database_address = var.deployer_nodes["db-1"].address
+    servers          = [for name, n in var.deployer_nodes : n.address if n.server]
+  }
+}
+```
+
+`deployer_nodes` is a map from the name of a node, its `hostname` or else its `host`, to an object with every attribute set:
+
+| Attribute | Value |
+| --- | --- |
+| `address` | The address the other nodes reach it on: `cluster_address`, else `host` |
+| `host` | The address the deployer reaches it on (SSH) |
+| `hostname` | The `hostname` of the plan; `""` when it has none |
+| `datacenter` | Its datacenter: its own `datacenter`, else `metadata.datacenter` |
+| `server` | `true` on a master |
+| `client` | `true` on a client, and on a master with `client_settings` |
+| `role` | The role of a server: `voter`, `standby` or `observer`; `""` on a node without a server |
+| `node_pool` | The node pool of its client, `default` when the plan names none; `""` on a node without a client |
+| `node_class` | The node class of its client; `""` when it has none |
+| `meta` | The `meta` of its client, an object of strings; `{}` when it has none |
+
+The masters come first, then the clients; the nodes of `decommission` are not in it, and neither are the machines of the node scaling operator, which are not in the inventory.
+
+- **The deployer writes the value into a values file**, `.norca-deployer/deployer-nodes.vars.hcl`, and gives it to the program as the last `-f`, after the files of `values` (with `run_on: server` it is copied to the first server with them and removed after the run). A file and not a `-var`: one argument of a command may have 128 KiB on Linux.
+- **`pass_nodes` needs `stack_dir`.** Rigger refuses a value of a variable the stack does not declare, and a stack declares its variables in `variables.hcl`; a stack written in the plan (`stack`) has only its `stack.hcl`.
+- **The variable is the deployer's**: `deployer_nodes` in `vars` is refused, and every node needs a name of its own (two nodes of one hostname are refused, case does not matter).
+- The value changes when the inventory does, and Rigger upgrades the releases whose values changed with it at the next `apply`.
+- `address` is what the plan says: a node of `network.interface_prefix` or `bind_address` without `cluster_address` has its `host` there, which may be a name or the address of SSH. Give such a node `cluster_address`.
+- The stacks of GitOps bindings do not get the variable: they are applied by the daemon, from their repositories.
 
 ## The directory of the stack
 

@@ -205,9 +205,20 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		return err
 	}
 
-	values := make([]string, len(rc.Values))
+	values := make([]string, len(rc.Values), len(rc.Values)+1)
 	for i, f := range rc.Values {
 		values[i] = r.plan.ResolveLocalPath(f)
+	}
+
+	// The nodes of the inventory (pass_nodes) come last: the variable is
+	// the deployer's.
+	nodes, err := r.riggerNodesValues(rc)
+	if err != nil {
+		return err
+	}
+
+	if nodes != "" {
+		values = append(values, nodes)
 	}
 
 	var prog *riggerProgram

@@ -33,6 +33,9 @@ type RiggerConfig struct {
 	Vars map[string]string `yaml:"vars,omitempty" json:"vars,omitempty"`
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool `yaml:"prune,omitempty" json:"prune,omitempty"`
+	// PassNodes gives the stack the nodes of the inventory as the variable
+	// deployer_nodes (RiggerNodesVar), which the stack declares.
+	PassNodes bool `yaml:"pass_nodes,omitempty" json:"pass_nodes,omitempty"`
 	// RunOn is where the program runs: server (the default), norca rigger
 	// on the first server; local, the rigger program on the machine of the
 	// deployer.
@@ -86,7 +89,7 @@ func (r *RiggerConfig) UnmarshalYAML(node *yaml.Node) error {
 // not their defaults, which a loaded plan has written out.
 func (r *RiggerConfig) onlyGitOps() bool {
 	return r.GitOps != nil && !r.HasStack() &&
-		len(r.Values) == 0 && len(r.Vars) == 0 && !r.Prune && r.Binary == "" && len(r.SyncRegistries) == 0 &&
+		len(r.Values) == 0 && len(r.Vars) == 0 && !r.Prune && !r.PassNodes && r.Binary == "" && len(r.SyncRegistries) == 0 &&
 		r.RunsOnServer() && r.Embedded()
 }
 
@@ -154,6 +157,10 @@ func (p *DeploymentPlan) validateRigger() error {
 		if !riggerVarName.MatchString(name) {
 			return fmt.Errorf("rigger: %q is not the name of a variable", name)
 		}
+	}
+
+	if err := p.validateRiggerNodes(); err != nil {
+		return err
 	}
 
 	if len(r.SyncRegistries) > 0 && !r.Embedded() {
