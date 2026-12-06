@@ -17,7 +17,7 @@ The list covers the modules linked into the binaries on every release platform (
 | [github.com/ProtonMail/go-crypto](#go-github-com-protonmail-go-crypto-v1-5-2) | v1.5.2 | BSD-3-Clause |
 | [github.com/agext/levenshtein](#go-github-com-agext-levenshtein-v1-2-1) | v1.2.1 | Apache-2.0 |
 | [github.com/apparentlymart/go-textseg/v17](#go-github-com-apparentlymart-go-textseg-v17-v17-0-1) | v17.0.1 | MIT |
-| [github.com/bacanoo-io/norca-pki](#go-github-com-bacanoo-io-norca-pki-v0-3-1) | v0.3.1 | Apache-2.0 |
+| [github.com/bacanoo-io/norca-pki](#go-github-com-bacanoo-io-norca-pki-v0-3-2) | v0.3.2 | Apache-2.0 |
 | [github.com/bacanoo-io/norca/norca/api](#go-github-com-bacanoo-io-norca-norca-api) |  | MPL-2.0 |
 | [github.com/bacanoo-io/norca/norca/controller](#go-github-com-bacanoo-io-norca-norca-controller) |  | MPL-2.0 |
 | [github.com/cloudflare/circl](#go-github-com-cloudflare-circl-v1-6-3) | v1.6.3 | BSD-3-Clause |
@@ -343,9 +343,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="go-github-com-bacanoo-io-norca-pki-v0-3-1"></a>
+<a id="go-github-com-bacanoo-io-norca-pki-v0-3-2"></a>
 
-### github.com/bacanoo-io/norca-pki v0.3.1
+### github.com/bacanoo-io/norca-pki v0.3.2
 
 #### LICENSE
 
