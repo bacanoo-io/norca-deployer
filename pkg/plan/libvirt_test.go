@@ -157,6 +157,15 @@ func TestValidateLibvirt(t *testing.T) {
 		{name: "dynamic ports", block: enabled(LibvirtMigration{PortMin: 20000}),
 			err: "overlaps the dynamic ports 20000-32000"},
 		{name: "rpc port", block: enabled(LibvirtMigration{PortMin: 4600, PortMax: 4700}), err: "overlaps the Norca port"},
+		{name: "bus leafnode port", block: enabled(LibvirtMigration{PortMin: 50000, PortMax: 50100}),
+			mutate: func(p *DeploymentPlan) {
+				p.Bus = &BusConfig{LeafNodes: true}
+				p.Network.Ports.BusLeafNode = 50050
+			},
+			err: "overlaps the Norca port 50050 (network.ports.bus_leafnode)"},
+		{name: "default bus leafnode port", block: enabled(LibvirtMigration{PortMin: 4652, PortMax: 4660}),
+			mutate: func(p *DeploymentPlan) { p.Bus = &BusConfig{LeafNodes: true} },
+			err:    "overlaps the Norca port 4652 (network.ports.bus_leafnode)"},
 		{name: "bad cidr", block: enabled(LibvirtMigration{CIDRs: []string{"x"}}), err: "not a CIDR or address"},
 		{name: "bad interface", block: enabled(LibvirtMigration{Interface: "a b"}), err: "not an interface name"},
 		{name: "long interface", block: enabled(LibvirtMigration{Interface: "abcdefghijklmnop"}), err: "not an interface name"},
@@ -225,6 +234,17 @@ func TestValidateLibvirt(t *testing.T) {
 		p.Inventory.Clients[1].Libvirt = &NodeLibvirt{MigrationInterface: "ens6"}
 		if err := p.Validate(); err != nil {
 			t.Fatalf("valid libvirt block rejected: %v", err)
+		}
+	})
+
+	// The leaf node port is free for migration while bus.leafnodes is off:
+	// no listener uses it.
+	t.Run("bus leafnode port without leafnodes", func(t *testing.T) {
+		p := libvirtPlan()
+		p.Libvirt = enabled(LibvirtMigration{PortMin: 50000, PortMax: 50100})
+		p.Network.Ports.BusLeafNode = 50050
+		if err := p.Validate(); err != nil {
+			t.Fatalf("rejected: %v", err)
 		}
 	})
 

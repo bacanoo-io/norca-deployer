@@ -242,16 +242,23 @@ func (p *DeploymentPlan) validateLibvirtPorts(c *LibvirtConfig) []error {
 			lo, hi, dlo, dhi))
 	}
 	bus, busCluster := p.Network.Ports.BusPorts()
-	for _, np := range []struct {
+	type namedPort struct {
 		name string
 		port int
-	}{
+	}
+	ports := []namedPort{
 		{"http", p.Network.Ports.HTTP},
 		{"rpc", p.Network.Ports.RPC},
 		{"serf", p.Network.Ports.Serf},
 		{"bus", bus},
 		{"bus_cluster", busCluster},
-	} {
+	}
+	// The leaf node port has a listener only with bus.leafnodes, as in
+	// validatePorts.
+	if p.Bus != nil && p.Bus.LeafNodes {
+		ports = append(ports, namedPort{"bus_leafnode", p.Network.Ports.BusLeafNodePort()})
+	}
+	for _, np := range ports {
 		if np.port >= lo && np.port <= hi {
 			errs = append(errs, fmt.Errorf("libvirt.migration: the ports %d-%d overlaps the Norca port %d (network.ports.%s)",
 				lo, hi, np.port, np.name))
