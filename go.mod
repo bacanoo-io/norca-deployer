@@ -12,7 +12,7 @@ replace (
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
-	github.com/bacanoo-io/norca-pki v0.3.1
+	github.com/bacanoo-io/norca-pki v0.3.2-0.20261205221219-7259a448dc4c
 	github.com/bacanoo-io/norca/norca/api v0.0.0-20230103221135-ce00d683f9be
 	github.com/bacanoo-io/norca/norca/controller v0.0.0-00010101000000-000000000000
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
