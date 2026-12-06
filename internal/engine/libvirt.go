@@ -111,3 +111,37 @@ func (r *Runner) libvirtCRB(t *target) error {
 	rec.CRB = true
 	return r.runSteps(t, "host packages", []step.Step{rec.Step()})
 }
+
+// libvirtStep is the libvirt step of a node the block selects with the
+// daemon (section 6.4 of the design): the units of the node's daemon
+// enabled and started, libvirt-guests disabled, the default network
+// reported. A node of the RHEL family whose operator enabled the
+// monolithic libvirtd keeps it. The step never asks for the agent's
+// restart: the driver notices libvirt by its fingerprint.
+func (r *Runner) libvirtStep(t *target) error {
+	c := r.plan.Libvirt
+	if !r.libvirtSelects(t) || !c.DaemonOn() {
+		return nil
+	}
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return err
+	}
+	daemon, err := libvirt.DetectMonolithic(t.conn, p)
+	if err != nil {
+		return err
+	}
+	if p.Modular && !daemon.Modular {
+		fmt.Printf("    -> [%s] %s\n", t.node.Host, libvirt.MonolithicNote)
+	}
+	changed := t.changed
+	err = r.runSteps(t, "libvirt", libvirt.DaemonSteps(daemon, c))
+	t.changed = changed
+	if err != nil {
+		return err
+	}
+	if note := libvirt.DefaultNetworkNote(t.conn); note != "" {
+		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
+	}
+	return nil
+}

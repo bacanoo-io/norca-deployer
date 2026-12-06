@@ -198,3 +198,45 @@ func TestLibvirtCRBRecord(t *testing.T) {
 		}
 	})
 }
+
+// The libvirt step enables and starts the daemon's units and never asks for
+// the agent's restart.
+func TestLibvirtStepNeverRestartsAgent(t *testing.T) {
+	plan := &config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}
+	r := NewRunner(plan, nil)
+	for _, f := range []*host.Facts{libvirtFacts("debian", "12", "amd64"), libvirtFacts("rocky", "9.6", "amd64"), libvirtFacts("alpine", "3.22", "amd64")} {
+		t.Run(f.OSID, func(t *testing.T) {
+			h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+			tg := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: f, conn: h}
+			captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tg.changed {
+				t.Fatal("the libvirt step asks for the agent's restart")
+			}
+			if !tg.wrote {
+				t.Error("the units were enabled and the node is not marked as written")
+			}
+			all := strings.Join(h.cmds, "\n")
+			if !strings.Contains(all, "systemctl enable --now") && !strings.Contains(all, "rc-service 'libvirtd' start") {
+				t.Errorf("no unit started:\n%s", all)
+			}
+		})
+	}
+	// A node the block does not select gets nothing.
+	h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+	master := &target{node: &config.NodeConfig{Host: "10.0.0.1", Platform: "linux"}, isMaster: true, facts: libvirtFacts("debian", "12", "amd64"), conn: h}
+	if err := r.libvirtStep(master); err != nil || len(h.cmds) != 0 {
+		t.Fatalf("an unselected node: %v, %q", err, h.cmds)
+	}
+	// Without the daemon there are no units.
+	off := false
+	plan.Libvirt.Daemon = &off
+	h = &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+	client := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64"), conn: h}
+	if err := r.libvirtStep(client); err != nil || len(h.cmds) != 0 {
+		t.Fatalf("daemon off: %v, %q", err, h.cmds)
+	}
+}

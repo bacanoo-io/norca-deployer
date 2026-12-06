@@ -423,6 +423,11 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.runSteps(t, "init system", t.drivers.Tuning.InitSteps()); err != nil {
 		return err
 	}
+	// 0d. libvirt: the units of the daemon, before a post_packages script
+	// uses it (define a storage pool, a secret)
+	if err := r.libvirtStep(t); err != nil {
+		return err
+	}
 	if err := scripts.Run(conn, r.plan, config.PhasePostPackages, t.scriptTarget(), r.resolveSecret); err != nil {
 		return err
 	}

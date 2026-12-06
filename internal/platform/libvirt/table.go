@@ -80,6 +80,17 @@ func (v version) less(w version) bool {
 	return v.major < w.major || v.major == w.major && v.minor < w.minor
 }
 
+// monolithicSystemd sets the units and files of the monolithic libvirtd
+// under systemd: the daemon of Debian and Ubuntu, and of a node of the RHEL
+// family whose operator enabled libvirtd.service.
+func (p *Profile) monolithicSystemd() {
+	p.Modular = false
+	p.ServerConf, p.DaemonVersionCmd = "/etc/libvirt/libvirtd.conf", "libvirtd --version"
+	p.Sockets = []string{"libvirtd.socket", "libvirtd-ro.socket", "virtlogd.socket", "virtlockd.socket"}
+	p.Services = []string{"libvirtd.service"}
+	p.TLSUnit, p.ServerService = "libvirtd-tls.socket", "libvirtd.service"
+}
+
 // ProfileFor returns the profile of a node, or why libvirt is not prepared
 // on it.
 func ProfileFor(f *host.Facts) (*Profile, error) {
@@ -88,10 +99,8 @@ func ProfileFor(f *host.Facts) (*Profile, error) {
 	switch {
 	case f.Family == host.FamilyDebian && f.Init == host.InitSystemd:
 		p = Profile{Family: host.FamilyDebian, QEMUGroup: "libvirt-qemu", QEMUBinary: "/usr/bin/qemu-system-x86_64",
-			ServerConf: "/etc/libvirt/libvirtd.conf", DaemonVersionCmd: "libvirtd --version",
-			Sockets:  []string{"libvirtd.socket", "libvirtd-ro.socket", "virtlogd.socket", "virtlockd.socket"},
-			Services: []string{"libvirtd.service"}, TLSUnit: "libvirtd-tls.socket",
-			ServerService: "libvirtd.service", GuestsUnit: "libvirt-guests.service"}
+			GuestsUnit: "libvirt-guests.service"}
+		p.monolithicSystemd()
 		minName, minVer = "Debian", "12"
 		if f.OSID == "ubuntu" {
 			minName, minVer = "Ubuntu", "22.04"
