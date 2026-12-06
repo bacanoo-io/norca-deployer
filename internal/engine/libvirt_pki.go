@@ -331,7 +331,9 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 		b.WriteString("Do one of these:\n" +
 			" - restore certs/ (and .norca-deployer/ for the master key) from a backup of the directory that set up the VM hosts;\n" +
 			" - set libvirt.migration.ca_cert_path and ca_key_path to the libvirt CA of the region;\n" +
-			" - turn libvirt.migration off and apply, which removes the hosts' TLS files, then turn it on again to set them up with a new CA.")
+			" - turn libvirt.migration off and apply, which removes the TLS files the deployer wrote, then turn it on again to set them up with a new CA. " +
+			"A CA copy the deployer adopted or an operator placed stays on a host: before turning it on again, " +
+			"remove /etc/pki/CA/cacert.pem (and /etc/pki/qemu/ca-cert.pem) on the host by hand.")
 	default:
 		source := "the libvirt CA of an earlier apply"
 		if configured {
@@ -341,7 +343,9 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 			"certificates of this CA would not be trusted by the others.\n", caCert, describeCA(r.libvirtCA.Certificate), source)
 		b.WriteString("Do one of these:\n" +
 			" - use the libvirt CA of the region: libvirt.migration.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the VM hosts;\n" +
-			" - turn libvirt.migration off and apply, which removes the hosts' TLS files, then turn it on again to set them up with this CA.")
+			" - turn libvirt.migration off and apply, which removes the TLS files the deployer wrote, then turn it on again to set them up with this CA. " +
+			"A CA copy the deployer adopted or an operator placed stays on a host: before turning it on again, " +
+			"remove /etc/pki/CA/cacert.pem (and /etc/pki/qemu/ca-cert.pem) on the host by hand.")
 	}
 	return errors.New(b.String())
 }

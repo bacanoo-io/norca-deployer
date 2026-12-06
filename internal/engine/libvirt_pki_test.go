@@ -467,6 +467,7 @@ func TestLibvirtCACheckRefusesAnotherCA(t *testing.T) {
 	if matches, _ := filepath.Glob(filepath.Join(plan.BaseDir(), "certs", "libvirt-ca-*")); len(matches) > 0 {
 		t.Fatalf("files written: %v", matches)
 	}
+	checkAdoptedCAWayOut(t, err)
 
 	// A host that cannot tell is refused too.
 	ts = libvirtCATargets(plan)
@@ -474,6 +475,36 @@ func TestLibvirtCACheckRefusesAnotherCA(t *testing.T) {
 	if err := r.checkLibvirtCA(ts); err == nil || !strings.Contains(err.Error(), "cannot tell") {
 		t.Fatalf("unreadable CA file: %v", err)
 	}
+}
+
+// I4 of the final review: turning migration off never removes a CA copy
+// the deployer adopted or an operator placed, so the refusal names the
+// files to remove by hand; otherwise the next apply refuses the leftover
+// copy as a file it did not write.
+func checkAdoptedCAWayOut(t *testing.T, err error) {
+	t.Helper()
+	const want = "remove /etc/pki/CA/cacert.pem (and /etc/pki/qemu/ca-cert.pem) on the host by hand"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("no way out for an adopted CA copy:\n%v", err)
+	}
+}
+
+// A CA of an earlier apply (or ca_cert_path) that the hosts do not trust
+// is refused with the same ways out.
+func TestLibvirtCACheckRefusesKnownCA(t *testing.T) {
+	plan := loadPlan(t, libvirtMigrationPlan)
+	r := libvirtRunner(t, plan, nil)
+	other, err := pki.NewCA("prod libvirt eu", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := libvirtCATargets(plan)
+	ts[2].conn.(*connector.FakeConnector).Files[libvirtHostCAPath] = other.CertPEM
+	err = r.checkLibvirtCA(ts)
+	if err == nil || !strings.Contains(err.Error(), "no libvirt CA rotation") {
+		t.Fatalf("err = %v", err)
+	}
+	checkAdoptedCAWayOut(t, err)
 }
 
 func TestLibvirtCACheckPasses(t *testing.T) {
