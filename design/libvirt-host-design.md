@@ -300,7 +300,7 @@ With `migration.enabled` (section 7): certificates and keys written, the configu
 
 **No restart during a migration** (decided). Before it restarts a libvirt daemon (a configuration or certificate change), the step asks whether a migration runs on the host, through the local socket:
 
-- `virsh -c qemu:///system list --all --name`, then for each domain `virsh domjobinfo <domain>`: a job type other than `None` (`Unbounded`, an outgoing migration or another job of the domain) counts as running;
+- `virsh -c qemu:///system list --name`, which lists only the active (running and paused) domains, then for each of them `virsh domjobinfo <domain>`: a job type other than `None` (`Unbounded`, an outgoing migration or another job of the domain) counts as running. A shut-off domain takes part in no migration and is not asked. A domain whose `domjobinfo` fails counts as running, unless `virsh domstate` then answers `shut off` (it stopped between the list and the query);
 - `virsh domstate --reason <domain>`: a domain paused or running with the reason `migrating` is the destination of an incoming migration *(verify the exact reason strings on each family)*.
 
 When one runs, the step **defers the restart**: it writes the marker `/var/lib/norca-deployer/libvirt-restart-pending` (like the agent's `restart-pending`, `D: internal/engine/runner.go`), prints a warning naming the domains, and goes on; the files are already in place. The next apply finds the marker, checks again and restarts when nothing migrates, then removes the marker. It never aborts a migration. Until the restart, a changed certificate or key is not in use by the daemon; QEMU's own TLS reads `/etc/pki/qemu` per migration and is not affected.
