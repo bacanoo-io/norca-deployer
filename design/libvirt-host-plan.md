@@ -559,9 +559,10 @@ On 2026-12-05 it was `False` on every lab VM.
   9. It is migrated back to dc2.
   10. A second apply prints no restart for the agent or libvirt.
   11. A configuration change applied while a migration runs: start a migration with `--bandwidth 1` in the background, apply with a changed `port_max`. The output contains `deferred to the next apply`, the migration completes, and the next apply restarts libvirtd.
-  12. `migration.enabled: false`, then apply: `libvirtd-tls.socket` is inactive, `/etc/pki/libvirt/servercert.pem` is absent, the 16514 rules are gone, and the guest still runs.
-  13. The block removed: the packages and `libvirtd.socket` are still there.
-  14. Cleanup: destroy and undefine the guest, unmount, restore the plan.
+  12. Inactive domains never defer a restart (final review C1): on dc2, define a template domain (defined, never started) and a second cirros domain that is started and then shut off (`virsh shutdown`, wait for `shut off`). `virsh list --all` shows both as `shut off`. Change a configuration value of the block that reaches dc2 (for example `port_max` again) and apply. The output has no `deferred to the next apply` and no `cannot determine whether a migration runs` for dc2, libvirtd on dc2 restarts in this apply, and `/var/lib/norca-deployer/libvirt-restart-pending` is absent on dc2 afterwards. Undefine both domains.
+  13. `migration.enabled: false`, then apply: `libvirtd-tls.socket` is inactive, `/etc/pki/libvirt/servercert.pem` is absent, the 16514 rules are gone, and the guest still runs.
+  14. The block removed: the packages and `libvirtd.socket` are still there.
+  15. Cleanup: destroy and undefine the guest, unmount, restore the plan.
 - [ ] **Step 3: Run** `go test ./labctl/ -run TestLibvirtPlanTemplate` (labctl module). Expected: PASS.
 - [ ] **Step 4: Run the case** with `.\run-tests.ps1 -Cases libvirt` (lab CPU budget: three VMs at 2 vCPU, within 24). Expected: every check `OK`. Record the run log name in the commit message.
 - [ ] **Step 5: Commit** in norca-lab (`git add -f` not needed; stage the listed paths; `git commit -s` with the "Manually reviewed:" and Co-Authored-By lines): "cases: libvirt on nt-r1-dc1..3 with live migration over TLS".
