@@ -222,7 +222,7 @@ func TestLibvirtStepNeverRestartsAgent(t *testing.T) {
 				t.Error("the units were enabled and the node is not marked as written")
 			}
 			all := strings.Join(h.cmds, "\n")
-			if !strings.Contains(all, "systemctl enable --now") && !strings.Contains(all, "rc-service 'libvirtd' start") {
+			if !strings.Contains(all, "|| systemctl start '") && !strings.Contains(all, "rc-service 'libvirtd' start") {
 				t.Errorf("no unit started:\n%s", all)
 			}
 		})

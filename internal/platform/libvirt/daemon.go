@@ -5,6 +5,7 @@ package libvirt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -33,23 +34,31 @@ func quoteAll(names []string) string {
 // DaemonSteps are the steps that make the daemon of a profile run: its
 // units enabled and started (section 4.2 of the design), and libvirt-guests
 // disabled when the block turns it off. Each step checks the state first.
-// None restarts the agent or a libvirt daemon.
+// None restarts the agent or a libvirt daemon, and none stops one: a socket
+// starts here only while its service does not run, since systemd refuses
+// to start a socket whose service is active ("Socket service
+// libvirtd.service already active, refusing"). The sockets left inactive
+// start inside the guarded restart (InactiveSockets, SocketsStartCommand).
 func DaemonSteps(p *Profile, c *config.LibvirtConfig) []step.Step {
 	if p.OpenRC {
 		return openRCDaemonSteps(p)
 	}
 	var steps []step.Step
 	if len(p.Sockets) > 0 {
-		var check []string
+		check := make([]string, 0, len(p.Sockets))
+		apply := []string{"systemctl enable " + quoteAll(p.Sockets)}
 		for _, s := range p.Sockets {
 			q := connector.ShellQuote(s)
 			check = append(check, "systemctl is-enabled --quiet "+q+" && systemctl is-active --quiet "+q)
+			apply = append(apply, "systemctl is-active --quiet "+q+" || systemctl is-active --quiet "+
+				connector.ShellQuote(socketService(s))+" || systemctl start "+q+" || warn "+
+				connector.ShellQuote("libvirt: "+s+" did not start here"))
 		}
+		apply = append(apply, "log "+connector.ShellQuote("libvirt sockets enabled: "+strings.Join(p.Sockets, " ")))
 		steps = append(steps, step.Step{
 			Name:  "libvirt sockets",
 			Check: strings.Join(check, " && "),
-			Apply: "systemctl enable --now " + quoteAll(p.Sockets) + "\n" +
-				"log " + connector.ShellQuote("libvirt sockets enabled and started: "+strings.Join(p.Sockets, " ")),
+			Apply: strings.Join(apply, "\n"),
 		})
 	}
 	if len(p.Services) > 0 {
@@ -131,4 +140,83 @@ func DefaultNetworkNote(conn connector.Connector) string {
 		return ""
 	}
 	return DefaultNetworkMessage
+}
+
+// keptServices are never stopped: virtlogd holds the log pipes of the
+// running QEMU processes and virtlockd their locks; libvirt re-executes
+// them, it never restarts them.
+var keptServices = []string{"virtlogd.service", "virtlockd.service"}
+
+// socketService is the service a libvirt socket unit starts: the daemon its
+// name begins with (libvirtd-ro.socket starts libvirtd.service).
+func socketService(sock string) string {
+	name, _, _ := strings.Cut(strings.TrimSuffix(sock, ".socket"), "-")
+	return name + ".service"
+}
+
+// StoppableSockets splits sockets into those whose service a guarded
+// start may stop and those of virtlogd and virtlockd, which are kept.
+func StoppableSockets(sockets []string) (stoppable, kept []string) {
+	for _, s := range sockets {
+		if slices.Contains(keptServices, socketService(s)) {
+			kept = append(kept, s)
+		} else {
+			stoppable = append(stoppable, s)
+		}
+	}
+	return stoppable, kept
+}
+
+// InactiveSockets returns the sockets of a systemd profile that are not
+// active, in the order of the profile: after the daemon steps, those whose
+// service ran. nil on OpenRC, which has no sockets.
+func InactiveSockets(conn connector.Connector, p *Profile) ([]string, error) {
+	if len(p.Sockets) == 0 {
+		return nil, nil
+	}
+	out, err := conn.ExecuteCommand("for s in " + quoteAll(p.Sockets) + `; do systemctl is-active --quiet "$s" || echo "$s"; done`)
+	if err != nil {
+		return nil, fmt.Errorf("libvirt: the state of the sockets: %w", err)
+	}
+	var inactive []string
+	for line := range strings.Lines(out) {
+		if s := strings.TrimSpace(line); slices.Contains(p.Sockets, s) {
+			inactive = append(inactive, s)
+		}
+	}
+	return inactive, nil
+}
+
+// SocketsStartCommand starts sockets whose service runs: the services stop
+// and the sockets start, then the services start again and take over the
+// sockets' fds. A connection to a service's other sockets can start it
+// again in between, so the pair is tried three times. The command fails
+// unless every socket is active at the end; the services are started in
+// either case, so the host is not left without its daemons. The sockets
+// of virtlogd and virtlockd are left out (StoppableSockets). It runs only
+// where a restart may run (no migration). "" when nothing is left.
+func SocketsStartCommand(sockets []string) string {
+	sockets, _ = StoppableSockets(sockets)
+	if len(sockets) == 0 {
+		return ""
+	}
+	var services, active []string
+	for _, s := range sockets {
+		if svc := socketService(s); !slices.Contains(services, svc) {
+			services = append(services, svc)
+		}
+		active = append(active, "systemctl is-active --quiet "+connector.ShellQuote(s))
+	}
+	svc, socks := quoteAll(services), quoteAll(sockets)
+	return "i=0; until systemctl stop " + svc + " && systemctl start " + socks + "; do " +
+		"i=$((i+1)); [ \"$i\" -ge 3 ] && break; sleep 1; done; " +
+		"systemctl start " + svc + "; " + strings.Join(active, " && ")
+}
+
+// KeptSocketsNote is the warning about sockets of virtlogd or virtlockd
+// that are not active while their service runs: the deployer does not stop
+// those services to start them.
+func KeptSocketsNote(kept []string) string {
+	return "libvirt: " + strings.Join(kept, " ") + " not active and not started: virtlogd and virtlockd are never stopped " +
+		"(they hold the logs and locks of the running domains); start the sockets when no domain runs"
 }

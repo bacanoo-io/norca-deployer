@@ -413,12 +413,17 @@ func (r *Runner) libvirtCRB(t *target) error {
 // A node whose record names a migration setup that the plan no longer
 // wants (the block removed, the node not selected, migration off) gets the
 // removal (removeLibvirt) instead of the migration part.
+//
+// The sockets of the daemon that the daemon steps could not start (their
+// service ran) start inside the one restart of the apply: the migration
+// part's or the removal's when it restarts, else one of their own.
 func (r *Runner) libvirtStep(t *target) error {
 	c := r.plan.Libvirt
 	removes := r.libvirtRemoves(t)
 	if !r.libvirtSelects(t) || !c.DaemonOn() {
 		if removes {
-			return r.removeLibvirt(t)
+			_, err := r.removeLibvirt(t, nil)
+			return err
 		}
 		return nil
 	}
@@ -435,15 +440,33 @@ func (r *Runner) libvirtStep(t *target) error {
 	}
 	changed := t.changed
 	err = r.runSteps(t, "libvirt", libvirt.DaemonSteps(daemon, c))
+	var sockets *libvirtStart
+	if err == nil {
+		sockets, err = r.libvirtSocketStart(t, daemon)
+	}
 	restarted := false
 	switch {
 	case err != nil:
 	case removes:
 		// The removal restarts the daemon itself, with the marker of an
 		// earlier deferral.
-		restarted, err = true, r.removeLibvirt(t)
+		var took bool
+		took, err = r.removeLibvirt(t, sockets)
+		restarted = true
+		if took {
+			sockets = nil
+		}
 	default:
-		restarted, err = r.libvirtMigration(t, daemon)
+		restarted, err = r.libvirtMigration(t, daemon, sockets)
+		if restarted {
+			sockets = nil
+		}
+	}
+	// No other restart took the sockets: they start in one of their own,
+	// which also does a restart an earlier apply deferred.
+	if err == nil && sockets != nil {
+		restarted = true
+		_, err = r.restartLibvirtWith(t, sockets.reason, c.MigrationOn(), sockets.before)
 	}
 	// A restart an earlier apply deferred runs now, unless this apply's
 	// own restart (or its deferral) took its place.
@@ -461,6 +484,61 @@ func (r *Runner) libvirtStep(t *target) error {
 		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
 	return r.libvirtVersions(t)
+}
+
+// libvirtStart is a start of units that stops a libvirt daemon, so it runs
+// inside the guarded restart, after the migration check: reason names it
+// in the restart's log, before runs it.
+type libvirtStart struct {
+	reason string
+	before func() error
+}
+
+// libvirtSocketStart returns the start of the daemon's sockets that are not
+// active after the daemon steps: their service ran, and systemd refuses to
+// start a socket whose service is active ("Socket service libvirtd.service
+// already active, refusing"). The start stops those services, so it belongs
+// to the guarded restart, as the TLS socket's does. The sockets of virtlogd
+// and virtlockd are only warned about: those daemons are never stopped. nil
+// when nothing is to start.
+func (r *Runner) libvirtSocketStart(t *target, p *libvirt.Profile) (*libvirtStart, error) {
+	inactive, err := libvirt.InactiveSockets(t.conn, p)
+	if err != nil {
+		return nil, err
+	}
+	stoppable, kept := libvirt.StoppableSockets(inactive)
+	if len(kept) > 0 {
+		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.KeptSocketsNote(kept))
+	}
+	if len(stoppable) == 0 {
+		return nil, nil
+	}
+	names := strings.Join(stoppable, " ")
+	cmd := libvirt.SocketsStartCommand(stoppable)
+	return &libvirtStart{reason: "start " + names, before: func() error {
+		if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+			return fmt.Errorf("libvirt: start of %s: %w (output: %s)", names, err, strings.TrimSpace(out))
+		}
+		return nil
+	}}, nil
+}
+
+// withStart adds s to a restart: its reason first, and its before ahead of
+// before. A nil s leaves both.
+func withStart(s *libvirtStart, reasons []string, before func() error) ([]string, func() error) {
+	if s == nil {
+		return reasons, before
+	}
+	reasons = append([]string{s.reason}, reasons...)
+	if before == nil {
+		return reasons, s.before
+	}
+	return reasons, func() error {
+		if err := s.before(); err != nil {
+			return err
+		}
+		return before()
+	}
 }
 
 // libvirtVersions reads the libvirt and QEMU versions of a node the block
@@ -891,9 +969,10 @@ func migrationExtras(sources []string, lo, hi int) []firewall.Extra {
 // enabled is not recorded. The record also keeps the peers' addresses the
 // firewall allows, and the node's own address and port range, for the
 // firewall while a removal waits.
-// p is the profile of the daemon the node runs. restarted reports that
-// restartLibvirt ran (or deferred).
-func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool, err error) {
+// p is the profile of the daemon the node runs. sockets, when not nil,
+// start inside the restart when there is one. restarted reports that
+// restartLibvirt ran (or deferred), with the sockets.
+func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvirtStart) (restarted bool, err error) {
 	if !r.plan.Libvirt.MigrationOn() {
 		return false, nil
 	}
@@ -999,6 +1078,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool
 	if len(reasons) == 0 {
 		return false, nil
 	}
+	reasons, before = withStart(sockets, reasons, before)
 	_, err = r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
 	return true, err
 }
@@ -1195,20 +1275,22 @@ func (r *Runner) libvirtRemoves(t *target) bool {
 // keeps the files and the listener, the firewall keeps the node's
 // migration rules, and the next apply finishes. The record shrinks after
 // each part and is deleted at the end, unless CRB is left in it. The
-// packages, the daemon, libvirt-guests and the domains stay.
-func (r *Runner) removeLibvirt(t *target) error {
+// packages, the daemon, libvirt-guests and the domains stay. sockets, when
+// not nil, start inside its restart; restarts reports that the restart ran
+// or was deferred, with them.
+func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool, err error) {
 	rec, ok, err := libvirt.ReadRecord(t.conn)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok || !rec.Removable() {
 		t.libvirtRecord = nil
-		return nil
+		return false, nil
 	}
 	t.libvirtRecord = rec
 	conf, err := readLibvirtConf(t.conn, rec)
 	if err != nil {
-		return err
+		return false, err
 	}
 	restore, withRestart, notes := libvirt.RemovalSteps(rec, conf)
 	for _, n := range notes {
@@ -1219,7 +1301,7 @@ func (r *Runner) removeLibvirt(t *target) error {
 	for _, s := range restore {
 		ch, err := w.run(s)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if ch {
 			fmt.Printf("    -> [%s] libvirt: %s restored\n", t.node.Host, s.Files[0].Path)
@@ -1228,14 +1310,15 @@ func (r *Runner) removeLibvirt(t *target) error {
 	}
 	rec.DropRestored()
 	if err := w.save(); err != nil {
-		return err
+		return false, err
 	}
 	pending, err := t.conn.FileExists(libvirt.RestartMarker)
 	if err != nil {
-		return fmt.Errorf("libvirt restart marker: %w", err)
+		return false, fmt.Errorf("libvirt restart marker: %w", err)
 	}
 	if changed || pending || rec.ListenerPending() || len(rec.Files) > 0 {
-		done, err := r.restartLibvirtWith(t, "migration setup removed", true, func() error {
+		// The sockets of the daemon, when given, start in this restart.
+		reasons, before := withStart(sockets, []string{"migration setup removed"}, func() error {
 			for _, s := range withRestart {
 				if _, err := w.run(s); err != nil {
 					return err
@@ -1249,21 +1332,23 @@ func (r *Runner) removeLibvirt(t *target) error {
 			}
 			return nil
 		})
+		restarts = true
+		done, err := r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
 		if err != nil || !done {
-			return err
+			return true, err
 		}
 	}
 	rec.DropTLS()
 	if rec.OnlyCRB() {
 		if err := w.save(); err != nil {
-			return err
+			return restarts, err
 		}
 	} else if _, err := w.run(step.Step{Name: "libvirt record", Remove: []string{libvirt.RecordPath}}); err != nil {
-		return err
+		return restarts, err
 	}
 	t.libvirtRecord = nil
 	fmt.Printf("    -> [%s] libvirt: the migration setup removed (packages, daemon and domains kept)\n", t.node.Host)
-	return nil
+	return restarts, nil
 }
 
 // readLibvirtConf reads the configuration files the record names lines

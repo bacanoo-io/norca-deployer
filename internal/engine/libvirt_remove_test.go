@@ -155,6 +155,37 @@ func TestRemoveWhenBlockDropped(t *testing.T) {
 	}
 }
 
+// With migration turned off and the daemon kept, a socket of the daemon
+// that the daemon steps could not start starts in the removal's restart:
+// one restart, the sockets first.
+func TestRemovalStartsSocketsInItsRestart(t *testing.T) {
+	r, tg, h, _ := installedMigHost(t)
+	r.plan.Libvirt.Migration.Enabled = false
+	r.probeAll(context.Background(), []*target{tg})
+	if tg.err != nil {
+		t.Fatal(tg.err)
+	}
+	h.inactive = []string{"libvirtd.socket"}
+	out := captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cmds := strings.Join(h.Commands, "\n")
+	sockets := strings.Index(cmds, "systemctl start 'libvirtd.socket'")
+	off := strings.Index(cmds, "systemctl disable --now 'libvirtd-tls.socket'")
+	restart := strings.Index(cmds, "systemctl restart 'libvirtd.service'")
+	if sockets < 0 || off < sockets || restart < off || len(h.inactive) != 0 {
+		t.Fatalf("sockets %d, listener off %d, restart %d, inactive %q:\n%s", sockets, off, restart, h.inactive, cmds)
+	}
+	if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 {
+		t.Errorf("%d restarts", n)
+	}
+	if !strings.Contains(out, "(start libvirtd.socket; migration setup removed)") {
+		t.Errorf("restart reason: %q", out)
+	}
+}
+
 // Review Focus 4: the removal touches only what the record names. An
 // adopted CA copy stays; a file of the same kind the record does not name
 // stays.

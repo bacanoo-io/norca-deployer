@@ -52,10 +52,17 @@ type migHost struct {
 	tlsActive bool
 	// busy: a domain with a migration job runs (virsh answers so).
 	busy bool
+	// inactive are the sockets of the daemon that are not active (their
+	// service runs); a guarded start (SocketsStartCommand) makes the ones
+	// it names active.
+	inactive []string
 }
 
 // tlsStartRe is the start of a TLS socket; the fake makes it active.
 var tlsStartRe = regexp.MustCompile(`systemctl start '[a-z]+-tls[.]socket'`)
+
+// socketsStartRe is the socket start of SocketsStartCommand.
+var socketsStartRe = regexp.MustCompile(`^i=0; until systemctl stop [^&]+ && systemctl start ((?:'[^']+' ?)+);`)
 
 var (
 	chgrpRe  = regexp.MustCompile(`chgrp '([^']+)' '([^']+)'`)
@@ -73,7 +80,18 @@ func newMigHost(addrs map[string][]string) *migHost {
 		if !strings.HasPrefix(cmd, "# check:") && tlsStartRe.MatchString(cmd) {
 			h.tlsActive = true
 		}
+		if m := socketsStartRe.FindStringSubmatch(cmd); m != nil {
+			for _, q := range quotedRe.FindAllStringSubmatch(m[1], -1) {
+				h.inactive = slices.DeleteFunc(h.inactive, func(s string) bool { return s == q[1] })
+			}
+		}
 		switch {
+		case strings.HasPrefix(cmd, "for s in "):
+			var b strings.Builder
+			for _, s := range h.inactive {
+				b.WriteString(s + "\n")
+			}
+			return b.String(), nil, true
 		case h.busy && strings.HasPrefix(cmd, "timeout 20 virsh -c qemu:///system list "):
 			return "vm1\n", nil, true
 		case h.busy && strings.HasPrefix(cmd, "timeout 20 virsh -c qemu:///system domjobinfo "):
@@ -1238,5 +1256,133 @@ func TestAllowedDNUpgradeFromTwoEntries(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].HadActive || entries[0].Written != `tls_allowed_dn_list = ["O=prod,OU=libvirt-eu,CN=*"]` {
 		t.Fatalf("record %+v", entries)
+	}
+}
+
+// A daemon socket whose service runs is refused by systemd ("Socket service
+// libvirtd.service already active, refusing", found by hand on nt-r1-dc2),
+// so it starts inside the guarded restart: the service stopped, the
+// sockets started, the service started, then the restart. While a
+// migration runs nothing is stopped and the marker is written; the next
+// apply completes it, and the apply after does nothing. Without migration.
+func TestLibvirtSocketsStartInsideTheRestart(t *testing.T) {
+	for _, tc := range []struct {
+		facts              *host.Facts
+		inactive           []string
+		stop, svc, restart string
+	}{
+		{
+			facts:    libvirtFacts("debian", "12", "amd64"),
+			inactive: []string{"libvirtd.socket", "libvirtd-ro.socket"},
+			stop:     "systemctl stop 'libvirtd.service' && systemctl start 'libvirtd.socket' 'libvirtd-ro.socket'",
+			svc:      "systemctl start 'libvirtd.service'",
+			restart:  "systemctl restart 'libvirtd.service'",
+		},
+		{
+			facts:    libvirtFacts("rocky", "9.6", "amd64"),
+			inactive: []string{"virtqemud-admin.socket", "virtnetworkd.socket"},
+			stop:     "systemctl stop 'virtqemud.service' 'virtnetworkd.service' && systemctl start 'virtqemud-admin.socket' 'virtnetworkd.socket'",
+			svc:      "systemctl start 'virtqemud.service' 'virtnetworkd.service'",
+			restart:  "systemctl restart 'virtproxyd.service'",
+		},
+	} {
+		t.Run(tc.facts.OSID, func(t *testing.T) {
+			r, tg, h := migStepTarget(t, tc.facts)
+			r.plan.Libvirt.Migration.Enabled = false
+			h.inactive = slices.Clone(tc.inactive)
+			h.busy = true
+			out := captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			cmds := strings.Join(h.Commands, "\n")
+			if strings.Contains(cmds, "systemctl stop ") || strings.Contains(cmds, "systemctl restart ") || len(h.inactive) != len(tc.inactive) {
+				t.Fatalf("something was stopped or started during a migration:\n%s", cmds)
+			}
+			if _, ok := h.Files[libvirt.RestartMarker]; !ok || !strings.Contains(out, "[WARN]") {
+				t.Fatalf("no marker or warning: %q", out)
+			}
+
+			// The next apply: the step's checks pass, the migration is over.
+			h.busy, h.done, h.Commands = false, true, nil
+			out = captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			cmds = strings.Join(h.Commands, "\n")
+			stop := strings.Index(cmds, tc.stop)
+			svc := strings.Index(cmds, tc.svc)
+			restart := strings.Index(cmds, tc.restart)
+			if stop < 0 || svc < stop || restart < svc || len(h.inactive) != 0 {
+				t.Fatalf("not completed: stop %d, service %d, restart %d, inactive %q:\n%s", stop, svc, restart, h.inactive, cmds)
+			}
+			if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 {
+				t.Errorf("%d restarts", n)
+			}
+			if !strings.Contains(out, "(start "+strings.Join(tc.inactive, " ")+")") {
+				t.Errorf("restart reason: %q", out)
+			}
+			if _, ok := h.Files[libvirt.RestartMarker]; ok {
+				t.Error("the marker stays")
+			}
+
+			// All sockets active: the apply after stops nothing.
+			h.Commands = nil
+			captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if c := strings.Join(h.Commands, "\n"); strings.Contains(c, "systemctl stop ") || strings.Contains(c, "systemctl restart ") {
+				t.Fatalf("third apply:\n%s", c)
+			}
+		})
+	}
+}
+
+// The sockets of the daemon and the TLS socket start in one restart, in
+// that order, with both reasons.
+func TestLibvirtSocketsAndListenerOneRestart(t *testing.T) {
+	r, tg, h := migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
+	h.inactive = []string{"libvirtd.socket", "libvirtd-ro.socket"}
+	out := captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cmds := strings.Join(h.Commands, "\n")
+	sockets := strings.Index(cmds, "systemctl start 'libvirtd.socket' 'libvirtd-ro.socket'")
+	tls := strings.Index(cmds, "systemctl start 'libvirtd-tls.socket'")
+	restart := strings.Index(cmds, "systemctl restart 'libvirtd.service'")
+	if sockets < 0 || tls < sockets || restart < tls || len(h.inactive) != 0 || !h.tlsActive {
+		t.Fatalf("sockets %d, tls %d, restart %d, inactive %q:\n%s", sockets, tls, restart, h.inactive, cmds)
+	}
+	if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 {
+		t.Errorf("%d restarts", n)
+	}
+	if !strings.Contains(out, "start libvirtd.socket libvirtd-ro.socket") || !strings.Contains(out, "start libvirtd-tls.socket") {
+		t.Errorf("restart reason: %q", out)
+	}
+}
+
+// virtlogd and virtlockd are never stopped: an inactive socket of theirs
+// is warned about, nothing is stopped or restarted for it.
+func TestLibvirtKeptSocketWarned(t *testing.T) {
+	r, tg, h := migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
+	r.plan.Libvirt.Migration.Enabled = false
+	h.inactive, h.done = []string{"virtlogd.socket"}, true
+	out := captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	cmds := strings.Join(h.Commands, "\n")
+	if strings.Contains(cmds, "systemctl stop ") || strings.Contains(cmds, "systemctl restart ") {
+		t.Fatalf("virtlogd stopped or a restart:\n%s", cmds)
+	}
+	if !strings.Contains(out, "[WARN] [10.0.0.11] libvirt: virtlogd.socket not active and not started") {
+		t.Fatalf("no warning: %q", out)
 	}
 }

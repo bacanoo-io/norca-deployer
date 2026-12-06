@@ -4,6 +4,7 @@
 package libvirt
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,12 +64,21 @@ func TestDaemonStepsSystemd(t *testing.T) {
 			checkSteps(t, steps)
 			all := applies(steps)
 			for _, w := range []string{
-				"systemctl enable --now 'libvirtd.socket' 'libvirtd-ro.socket' 'virtlogd.socket' 'virtlockd.socket'",
+				"systemctl enable 'libvirtd.socket' 'libvirtd-ro.socket' 'virtlogd.socket' 'virtlockd.socket'",
+				// A socket starts here only while its service does not
+				// run: systemd refuses it otherwise.
+				"systemctl is-active --quiet 'libvirtd-ro.socket' || systemctl is-active --quiet 'libvirtd.service' || systemctl start 'libvirtd-ro.socket'",
+				"systemctl is-active --quiet 'virtlockd.socket' || systemctl is-active --quiet 'virtlockd.service' || systemctl start 'virtlockd.socket'",
 				"systemctl enable 'libvirtd.service'",
 			} {
 				if !strings.Contains(all, w) {
 					t.Errorf("no %q in:\n%s", w, all)
 				}
+			}
+			// The steps stop nothing and start no socket with --now: a
+			// service that runs is stopped only in the guarded restart.
+			if strings.Contains(all, "--now") || strings.Contains(all, "systemctl stop") {
+				t.Errorf("a unit started with --now or stopped:\n%s", all)
 			}
 			const disable = "systemctl disable 'libvirt-guests.service'"
 			if got := strings.Contains(all, disable); got != tt.guests {
@@ -88,15 +98,108 @@ func TestDaemonStepsModular(t *testing.T) {
 	steps := DaemonSteps(p, &config.LibvirtConfig{})
 	checkSteps(t, steps)
 	all := applies(steps)
-	want := "systemctl enable --now 'virtqemud.socket' 'virtqemud-ro.socket' 'virtqemud-admin.socket' 'virtstoraged.socket' " +
+	want := "systemctl enable 'virtqemud.socket' 'virtqemud-ro.socket' 'virtqemud-admin.socket' 'virtstoraged.socket' " +
 		"'virtsecretd.socket' 'virtnetworkd.socket' 'virtnodedevd.socket' 'virtproxyd.socket' 'virtlogd.socket' 'virtlockd.socket'"
-	for _, w := range []string{want, "systemctl enable 'virtqemud.service'"} {
+	admin := "systemctl is-active --quiet 'virtqemud-admin.socket' || systemctl is-active --quiet 'virtqemud.service' || " +
+		"systemctl start 'virtqemud-admin.socket'"
+	for _, w := range []string{want, admin, "systemctl enable 'virtqemud.service'"} {
 		if !strings.Contains(all, w) {
 			t.Errorf("no %q in:\n%s", w, all)
 		}
 	}
 	if strings.Contains(all, "libvirtd") {
 		t.Errorf("the modular profile touches libvirtd:\n%s", all)
+	}
+	if strings.Contains(all, "--now") || strings.Contains(all, "systemctl stop") {
+		t.Errorf("a unit started with --now or stopped:\n%s", all)
+	}
+}
+
+func TestSocketService(t *testing.T) {
+	for sock, want := range map[string]string{
+		"libvirtd.socket":        "libvirtd.service",
+		"libvirtd-ro.socket":     "libvirtd.service",
+		"libvirtd-tls.socket":    "libvirtd.service",
+		"virtqemud-admin.socket": "virtqemud.service",
+		"virtnetworkd.socket":    "virtnetworkd.service",
+		"virtlogd.socket":        "virtlogd.service",
+	} {
+		if got := socketService(sock); got != want {
+			t.Errorf("socketService(%q) = %q, want %q", sock, got, want)
+		}
+	}
+}
+
+// virtlogd and virtlockd are never stopped: their sockets are kept apart.
+func TestStoppableSockets(t *testing.T) {
+	stoppable, kept := StoppableSockets([]string{"libvirtd.socket", "virtlogd.socket", "libvirtd-ro.socket", "virtlockd.socket"})
+	if !slices.Equal(stoppable, []string{"libvirtd.socket", "libvirtd-ro.socket"}) || !slices.Equal(kept, []string{"virtlogd.socket", "virtlockd.socket"}) {
+		t.Fatalf("stoppable %q, kept %q", stoppable, kept)
+	}
+}
+
+func TestSocketsStartCommand(t *testing.T) {
+	tests := []struct {
+		name    string
+		sockets []string
+		want    []string
+	}{
+		{
+			name:    "debian",
+			sockets: []string{"libvirtd.socket", "libvirtd-ro.socket"},
+			want: []string{
+				"until systemctl stop 'libvirtd.service' && systemctl start 'libvirtd.socket' 'libvirtd-ro.socket'; do",
+				"; systemctl start 'libvirtd.service'; systemctl is-active --quiet 'libvirtd.socket' && systemctl is-active --quiet 'libvirtd-ro.socket'",
+			},
+		},
+		{
+			name:    "modular",
+			sockets: []string{"virtqemud-admin.socket", "virtnetworkd.socket", "virtqemud.socket"},
+			want: []string{
+				"until systemctl stop 'virtqemud.service' 'virtnetworkd.service' && systemctl start 'virtqemud-admin.socket' 'virtnetworkd.socket' 'virtqemud.socket'; do",
+				"; systemctl start 'virtqemud.service' 'virtnetworkd.service'; ",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := SocketsStartCommand(tt.sockets)
+			for _, w := range tt.want {
+				if !strings.Contains(cmd, w) {
+					t.Errorf("no %q in:\n%s", w, cmd)
+				}
+			}
+		})
+	}
+	// virtlogd and virtlockd are left out, and nothing is left: "".
+	if cmd := SocketsStartCommand([]string{"virtlogd.socket", "libvirtd.socket"}); strings.Contains(cmd, "virtlog") || !strings.Contains(cmd, "'libvirtd.socket'") {
+		t.Errorf("virtlogd in:\n%s", cmd)
+	}
+	if cmd := SocketsStartCommand([]string{"virtlockd.socket"}); cmd != "" {
+		t.Errorf("only virtlockd: %q", cmd)
+	}
+}
+
+func TestInactiveSockets(t *testing.T) {
+	conn := &cmdConn{answers: map[string]string{"for s in ": "libvirtd-ro.socket\nnot-ours.socket\n\n"}}
+	got, err := InactiveSockets(conn, profile(t, "debian", "12"))
+	if err != nil || !slices.Equal(got, []string{"libvirtd-ro.socket"}) {
+		t.Fatalf("inactive %q, %v", got, err)
+	}
+	if len(conn.cmds) != 1 || !strings.Contains(conn.cmds[0], "'libvirtd.socket' 'libvirtd-ro.socket' 'virtlogd.socket' 'virtlockd.socket'") {
+		t.Errorf("command %q", conn.cmds)
+	}
+	// OpenRC has no sockets: nothing is asked.
+	conn = &cmdConn{}
+	if got, err := InactiveSockets(conn, profile(t, "alpine", "3.22")); err != nil || got != nil || len(conn.cmds) != 0 {
+		t.Fatalf("alpine: %q, %v, %q", got, err, conn.cmds)
+	}
+}
+
+func TestKeptSocketsNote(t *testing.T) {
+	note := KeptSocketsNote([]string{"virtlogd.socket"})
+	if !strings.Contains(note, "virtlogd.socket") || !strings.Contains(note, "never stopped") {
+		t.Fatalf("note %q", note)
 	}
 }
 

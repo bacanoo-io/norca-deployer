@@ -128,6 +128,7 @@ On arm64 the QEMU package is `qemu-system-arm` (Debian, Ubuntu) or `qemu-system-
 | Configuration of the daemon | `/etc/libvirt/libvirtd.conf` | `/etc/libvirt/virtproxyd.conf` | `/etc/libvirt/libvirtd.conf` |
 
 - **The RHEL family keeps a monolithic `libvirtd`.** The deployer does not switch daemon modes: when `libvirtd.service` is enabled already, it keeps it, uses `libvirtd-tls.socket` and `libvirtd.conf`, and says `libvirt: the monolithic libvirtd is enabled; kept`.
+- **A socket whose daemon already runs starts with the restart.** systemd refuses to start a socket while its service runs, so the step only enables it, and the restart starts it (see [The restart waits for a migration](#the-restart-waits-for-a-migration)). `virtlogd` and `virtlockd` are never stopped: their sockets are only warned about.
 - **The `default` network** of libvirt (`virbr0`) is left alone and reported: `libvirt: the default network (virbr0) is defined and left alone`.
 - **Plain TCP** (port 16509, `libvirtd-tcp.socket`) is never enabled.
 
@@ -279,6 +280,8 @@ libvirt has no drop-in directory for its configuration. The deployer manages **o
 When the TLS files, the keys or the listener changed, the daemons that read them restart once: `libvirtd` (or `virtproxyd` and `virtqemud` on the modular RHEL family; on Alpine the `libvirtd` service). **Restarting does not stop running domains**: the QEMU processes are separate and are taken over again.
 
 **The TLS socket starts with that restart.** systemd refuses to start a socket unit whose service runs, so the step only enables `libvirtd-tls.socket` (or `virtproxyd-tls.socket`). The restart then stops the service, starts the socket, and starts the service again, which takes over the socket. A TLS socket that is enabled but not active is a reason for the restart by itself, so a start that waited for a migration is done by the next apply.
+
+**So do the daemon's own sockets**, with or without migration. A socket of the table above that is not active while its service runs (for example `libvirtd.socket` stopped by hand while `libvirtd` runs) starts the same way, in the same restart: the service stops, the socket starts, the service starts again. On the modular family that can be `virtqemud` or the daemon of a driver. An inactive socket is a reason for the restart by itself, and the restart log names it: `restarted (start libvirtd.socket libvirtd-ro.socket)`. `virtlogd` and `virtlockd` are never stopped for this, because they hold the logs and the locks of the running domains. For their sockets the step only warns: `libvirt: virtlogd.socket not active and not started: ...`.
 
 **But it never restarts during a migration.** Before it restarts, the step asks the local daemon: `virsh list` for the active domains (running or paused, which includes the destination of an incoming migration), then for each of them `virsh domjobinfo` (a job other than `None`) and `virsh domstate --reason` (a domain `paused (migrating)` or in post-copy; `running (migrated)` is not busy, it stays on a destination after the migration ended). A defined domain that does not run, such as a template or the copy a migration leaves on its source, is not asked and never defers the restart. An active domain that cannot be asked counts as busy, unless it shut off meanwhile. When a migration runs:
 
