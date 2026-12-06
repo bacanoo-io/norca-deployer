@@ -370,16 +370,18 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 }
 
 // apkAdded sets apk_added to the packages of the libvirt block (Added) the
-// install names: all but those the operator pinned in /etc/apk/world, whose
-// entry apk add of the bare name would replace. The names are those of the
-// table, without shell characters.
+// install names: those that are missing and not pinned by the operator in
+// /etc/apk/world (apk add of the bare name would replace the pin). An
+// installed one stays at its version: the VM hosts get no unplanned
+// upgrade of qemu or libvirt. The names are those of the table, without
+// shell characters.
 func apkAdded(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = connector.ShellQuote(n)
 	}
 	return "apk_added=\nfor apk_p in " + strings.Join(quoted, " ") + "; do\n" +
-		"  apk_held \"$apk_p\" || apk_added=\"$apk_added $apk_p\"\ndone\n" +
+		"  apk_has \"$apk_p\" '' || apk_held \"$apk_p\" || apk_added=\"$apk_added $apk_p\"\ndone\n" +
 		"# shellcheck disable=SC2086 # one word per package\n"
 }
 

@@ -299,10 +299,19 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	// word of the version to find installed, and the quoted target of a
 	// package with a version (a file has one), which is downgraded to it.
 	type install struct{ name, version, downgrade string }
-	var targets, has, expect []string
+	var targets, has, expect, added []string
 	var installs []install
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
+		if slices.Contains(c.Added, p.Name) {
+			// A package of the libvirt block: installed only when missing,
+			// chosen at run time (dnfAdded); its versionlock stays the
+			// operator's.
+			added = append(added, p.Name)
+			has = append(has, "rpm_has "+q(p.Name)+" ''")
+			expect = append(expect, "dnf_expect "+q(p.Name)+" ''")
+			continue
+		}
 		if p.File == "" {
 			spec := p.Name
 			if p.Version != "" {
@@ -315,11 +324,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			if p.Version != "" {
 				in.downgrade = q(spec)
 			}
-			if !slices.Contains(c.Added, p.Name) {
-				// A package of the libvirt block keeps the operator's
-				// versionlock: dnf install does not move an installed one.
-				installs = append(installs, in)
-			}
+			installs = append(installs, in)
 			continue
 		}
 		local := c.Plan.RPMFile(p, c.Arch)
@@ -355,7 +360,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		installs = append(installs, install{name: q(p.Name), version: version, downgrade: q(remote)})
 	}
 
-	if len(targets) > 0 {
+	if len(targets) > 0 || len(added) > 0 {
 		var apply strings.Builder
 		apply.WriteString(wait)
 		refresh := sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache)
@@ -375,7 +380,15 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		for _, in := range installs {
 			fmt.Fprintf(&apply, "if ! rpm_has %[1]s %[2]s && dnf_held %[1]s; then\n  dnf_unlock %[1]s\nfi\n", in.name, in.version)
 		}
-		apply.WriteString(DnfInstallCommand(targets, refresh))
+		switch {
+		case len(added) == 0:
+			apply.WriteString(DnfInstallCommand(targets, refresh))
+		case len(targets) == 0:
+			// Only added packages: no install when none is missing.
+			apply.WriteString(dnfAdded(added) + "[ -z \"$dnf_added\" ] || " + DnfInstallCommand(nil, refresh) + " $dnf_added")
+		default:
+			apply.WriteString(dnfAdded(added) + DnfInstallCommand(targets, refresh) + " $dnf_added")
+		}
 		// dnf install does not go down to a lower version (dnf 4 may, dnf5
 		// does not): a package still at another version is newer, and dnf
 		// downgrade, the way of both, takes it to the plan's.
@@ -428,6 +441,20 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		step.Step{Name: "dnf versions", Functions: dnfFunctions, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil
+}
+
+// dnfAdded sets dnf_added to the packages of the libvirt block (Added) the
+// install names: those that are missing. An installed one stays at its
+// version: the VM hosts get no unplanned upgrade of qemu or libvirt. The
+// names are those of the table, without shell characters.
+func dnfAdded(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = connector.ShellQuote(n)
+	}
+	return "dnf_added=\nfor dnf_p in " + strings.Join(quoted, " ") + "; do\n" +
+		"  rpm_has \"$dnf_p\" '' || dnf_added=\"$dnf_added $dnf_p\"\ndone\n" +
+		"# shellcheck disable=SC2086 # one word per package\n"
 }
 
 // dnfCandidateCheck stops unless every package is installed or has a

@@ -121,28 +121,34 @@ func checkedCandidates(sel *Selection, cands []Candidate) []Candidate {
 
 // aptCandidateCheck stops unless every package has a candidate: apt-cache
 // policy prints "Candidate: (none)" for a known package without one, and
-// nothing for an unknown package.
-func aptCandidateCheck(cands []Candidate) string {
+// nothing for an unknown package. An installed package of added is never
+// installed again, so it needs none (its repository may be gone since).
+func aptCandidateCheck(cands []Candidate, added []string) string {
 	q := connector.ShellQuote
 	var b strings.Builder
 	for _, c := range cands {
-		fmt.Fprintf(&b, "apt_c=$(LC_ALL=C apt-cache policy %s 2>/dev/null | awk '$1 == \"Candidate:\" { print $2; exit }')\n", q(c.Name))
-		fmt.Fprintf(&b, "case $apt_c in '' | '(none)') die %s ;; esac\n", q(candidateMessage(c)))
+		check := fmt.Sprintf("apt_c=$(LC_ALL=C apt-cache policy %s 2>/dev/null | awk '$1 == \"Candidate:\" { print $2; exit }')\n", q(c.Name)) +
+			fmt.Sprintf("case $apt_c in '' | '(none)') die %s ;; esac\n", q(candidateMessage(c)))
+		if slices.Contains(added, c.Name) {
+			check = "if ! apt_has " + q(c.Name) + " ''; then\n" + check + "fi\n"
+		}
+		b.WriteString(check)
 	}
 	return b.String()
 }
 
 // aptAdded sets apt_added to the packages of the libvirt block (Added) the
-// install names: all but those installed and held by the operator, which
-// an install with --allow-change-held-packages would move past the hold.
-// The names are those of the table, without shell characters.
+// install names: those that are missing. An installed one, held or not,
+// stays at its version: the VM hosts get no unplanned upgrade of qemu or
+// libvirt, and the versions of the migration peers do not drift. The
+// names are those of the table, without shell characters.
 func aptAdded(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = connector.ShellQuote(n)
 	}
 	return "apt_added=\nfor apt_p in " + strings.Join(quoted, " ") + "; do\n" +
-		"  if ! { apt_has \"$apt_p\" '' && is_held \"$apt_p\"; }; then\n" +
+		"  if ! apt_has \"$apt_p\" ''; then\n" +
 		"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n" +
 		"# shellcheck disable=SC2086 # one word per package\n"
 }
@@ -457,7 +463,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
 		if slices.Contains(c.Added, p.Name) {
-			// The operator's hold is kept: chosen at run time (aptAdded).
+			// Installed only when missing: chosen at run time (aptAdded).
 			added = append(added, p.Name)
 			has = append(has, "apt_has "+q(p.Name)+" ''")
 			expect = append(expect, "expect_package "+q(p.Name)+" ''")
@@ -520,10 +526,14 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	cands := checkedCandidates(sel, c.Candidates)
 	if len(targets) > 0 || len(added) > 0 {
 		install := InstallCommand(targets, lockTimeout)
-		if len(added) > 0 {
+		switch {
+		case len(added) > 0 && len(targets) == 0:
+			// Only added packages: no install when none is missing.
+			install = aptAdded(added) + "[ -z \"$apt_added\" ] || " + install + " $apt_added"
+		case len(added) > 0:
 			install = aptAdded(added) + install + " $apt_added"
 		}
-		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands) + install}
+		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
@@ -536,7 +546,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		steps = append(steps, step.Step{
 			Name: "apt package " + name + " (held)", Functions: aptFunctions,
 			Check: "apt_has " + q(name) + " ''",
-			Apply: update + aptCandidateCheck(own) + InstallCommand([]string{name}, lockTimeout),
+			Apply: update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout),
 		})
 	}
 

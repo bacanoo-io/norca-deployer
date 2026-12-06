@@ -383,3 +383,21 @@ func TestApkAddedPackagesKeepTheOperatorsPin(t *testing.T) {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
 }
+
+// apk installs an added package only when it is missing; an installed one
+// is not named to apk add and needs no candidate.
+func TestApkAddedInstalledOnlyWhenMissing(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-img"}, {Name: "libvirt-libs"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-img", "libvirt-libs"},
+		Candidates: []Candidate{{"qemu-img", "community"}, {"libvirt-libs", "community"}}}
+	steps, err := Apk{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runApply(t, stepNamed(t, steps, "apk packages"),
+		`apk_held() { return 1; }; apk_has() { [ "$1" = qemu-img ]; }`,
+		map[string]string{"apk": `case "$*" in *"search -x libvirt-libs"*) echo libvirt-libs-9 ;; *search*) exit 1 ;; esac; echo "apk $*"`})
+	if err != nil || !strings.Contains(out, "add -q jq libvirt-libs") || strings.Contains(out, "qemu-img") {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+}

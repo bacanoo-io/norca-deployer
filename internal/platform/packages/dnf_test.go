@@ -529,7 +529,27 @@ func TestDnfAddedPackagesKeepTheOperatorsLock(t *testing.T) {
 	if s := stepNamed(t, steps, "dnf holds").Apply; !strings.Contains(s, "dnf_lock 'jq'") {
 		t.Errorf("jq is not held:\n%s", s)
 	}
-	if s := stepNamed(t, steps, "dnf packages").Apply; !strings.Contains(s, "install 'jq' 'qemu-kvm-core'") {
+	// Installed when missing (TestDnfAddedInstalledOnlyWhenMissing runs it).
+	if s := stepNamed(t, steps, "dnf packages").Apply; !strings.Contains(s, "for dnf_p in 'qemu-kvm-core'") ||
+		!strings.Contains(s, "install 'jq' $dnf_added") {
 		t.Errorf("the added package is not installed:\n%s", s)
+	}
+}
+
+// dnf installs an added package only when it is missing; an installed one
+// is not named to dnf install and needs no candidate.
+func TestDnfAddedInstalledOnlyWhenMissing(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-kvm-core"}, {Name: "libvirt-libs"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-kvm-core", "libvirt-libs"},
+		Candidates: []Candidate{{"qemu-kvm-core", "AppStream"}, {"libvirt-libs", "AppStream"}}}
+	steps, err := Dnf{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runApply(t, stepNamed(t, steps, "dnf packages"),
+		`dnf_wait() { :; }; dnf_locks() { :; }; rpm_has() { [ "$1" = qemu-kvm-core ]; }`,
+		map[string]string{"dnf": `case "$*" in *repoquery*libvirt-libs*) echo libvirt-libs-9 ;; *repoquery*) exit 1 ;; esac; echo "dnf $*"`})
+	if err != nil || !strings.Contains(out, "install jq libvirt-libs") || strings.Contains(out, "qemu-kvm-core") {
+		t.Fatalf("install: %v\n%s", err, out)
 	}
 }

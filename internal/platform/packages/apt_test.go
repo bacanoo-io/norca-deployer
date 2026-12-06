@@ -660,3 +660,43 @@ func TestCandidateMessageWithoutRepository(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// The packages the libvirt block added are installed only when missing
+// and never upgraded (decided 2026-12-05): an installed one, held or not,
+// is not passed to apt-get install, and needs no candidate. A package of
+// host_packages without a version still follows its candidate.
+func TestAptAddedInstalledOnlyWhenMissing(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-system-x86"}, {Name: "libvirt0"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-system-x86", "libvirt0"},
+		Candidates: []Candidate{{"qemu-system-x86", "main"}, {"libvirt0", "main"}}}
+	steps, err := Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apt packages")
+	// qemu-system-x86 and jq are installed, not held; qemu-system-x86 has no
+	// candidate any more (its repository was removed), libvirt0 has one.
+	cmds := map[string]string{
+		"apt-mark":  ":",
+		"apt-get":   `echo "apt-get $*"`,
+		"apt-cache": `[ "$2" = libvirt0 ] && echo "  Candidate: 9.0.0-4"; :`,
+	}
+	out, err := runApply(t, s, `apt_has() { [ "$1" = qemu-system-x86 ] || [ "$1" = jq ]; }`, cmds)
+	if err != nil {
+		t.Fatalf("an installed added package without a candidate fails: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, " jq libvirt0") || strings.Contains(out, "qemu-system-x86") {
+		t.Fatalf("install:\n%s", out)
+	}
+
+	// The second apply: every added package installed, nothing of
+	// host_packages: no apt-get install at all.
+	sel = &Selection{Packages: []config.HostPackage{{Name: "qemu-system-x86"}, {Name: "libvirt0"}}}
+	if steps, err = (Apt{}).Steps(sel, c); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runApply(t, stepNamed(t, steps, "apt packages"), `apt_has() { :; }`, cmds)
+	if err != nil || strings.Contains(out, "apt-get install") || !strings.Contains(out, "apt-get update") {
+		t.Fatalf("second apply: %v\n%s", err, out)
+	}
+}
