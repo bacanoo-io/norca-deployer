@@ -204,6 +204,31 @@ func TestLibvirtPackagesOnThisSystem(t *testing.T) {
 		return o
 	}
 
+	// A package of the table that is installed only as a dependency of
+	// another one before the first run: the run marks it as installed by
+	// hand (apt-mark manual, dnf mark, an entry in /etc/apk/world), so the
+	// removal of the other package leaves it.
+	dep := map[host.Family]struct{ install, isDep, marked string }{
+		host.FamilyDebian: {
+			"apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libvirt-clients",
+			"apt-mark showauto libvirt0 | grep -qx libvirt0",
+			`[ -z "$(apt-mark showauto libvirt0)" ]`,
+		},
+		host.FamilyRHEL: {
+			"dnf install -y -q libvirt-client",
+			"dnf -q --disablerepo='*' repoquery --installed --qf '%{reason}\\n' libvirt-libs | grep -qix dependency",
+			"dnf -q --disablerepo='*' repoquery --installed --qf '%{reason}\\n' libvirt-libs | grep -qix user",
+		},
+		host.FamilyAlpine: {
+			"apk add -q libvirt-client",
+			"! grep -qx libvirt-libs /etc/apk/world",
+			"grep -qx libvirt-libs /etc/apk/world",
+		},
+	}[f.Family]
+	if o, err := sh(dep.install + " && " + dep.isDep); err != nil {
+		t.Fatalf("a table package installed as a dependency only: %v\n%s", err, o)
+	}
+
 	before := installed(t)
 	t.Run("first run installs", func(t *testing.T) {
 		if _, err := apply(t); err != nil {
@@ -217,6 +242,12 @@ func TestLibvirtPackagesOnThisSystem(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+
+	t.Run("a dependency of the table marked as installed by hand", func(t *testing.T) {
+		if o, err := sh(dep.marked); err != nil {
+			t.Fatalf("%s: %v\n%s\n%s", dep.marked, err, o, out.String())
+		}
+	})
 
 	// Right after the first: a newer candidate that appears in between
 	// would be taken on apt (section 10 of the design).

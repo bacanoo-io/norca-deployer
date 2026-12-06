@@ -652,6 +652,39 @@ func TestAptAddedPackagesKeepTheOperatorsHold(t *testing.T) {
 	}
 }
 
+// A package the libvirt block added that is installed only as a dependency
+// of another package is marked manually installed (decided 2026-12-06): it
+// stays when that package is removed or apt-get autoremove runs. The mark
+// changes no version; a package of host_packages is not marked.
+func TestAptAddedDependencyMarkedManual(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-system-x86"}, {Name: "libvirt0"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-system-x86", "libvirt0"}}
+	steps, err := Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apt packages marked manual")
+	if !s.Lines || strings.Contains(s.Apply, "'jq'") {
+		t.Fatalf("step:\n%s", s.Apply)
+	}
+	if slices.IndexFunc(steps, func(x step.Step) bool { return x.Name == "apt packages" }) >
+		slices.IndexFunc(steps, func(x step.Step) bool { return x.Name == s.Name }) {
+		t.Fatal("marked before the install")
+	}
+	// libvirt0 came as a dependency of another package.
+	auto := `case "$1" in showauto) shift; for p; do [ "$p" = libvirt0 ] && echo libvirt0; done ;; manual) echo "apt-mark $*" ;; esac; exit 0`
+	out, err := runApply(t, s, "", map[string]string{"apt-mark": auto})
+	if err != nil || !strings.Contains(out, "apt-mark manual libvirt0") || !strings.Contains(out, "changed libvirt0") ||
+		strings.Contains(out, "manual qemu-system-x86") {
+		t.Fatalf("mark: %v\n%s", err, out)
+	}
+	// Marked already: nothing to do, no change.
+	out, err = runApply(t, s, "", map[string]string{"apt-mark": `[ "$1" = manual ] && echo "apt-mark $*"; exit 0`})
+	if err != nil || strings.Contains(out, "changed") || strings.Contains(out, "apt-mark manual") {
+		t.Fatalf("second apply: %v\n%s", err, out)
+	}
+}
+
 // A package host_packages names gets no repository hint: host_packages may
 // take it from its own repository.
 func TestCandidateMessageWithoutRepository(t *testing.T) {

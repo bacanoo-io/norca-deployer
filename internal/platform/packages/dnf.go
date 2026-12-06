@@ -237,6 +237,27 @@ dnf_unlock() {
 }
 `
 
+// dnfMarkUserStep marks the packages of the libvirt block (Added) that dnf
+// installed as a dependency of another package as user-installed (decided
+// 2026-12-06): dnf autoremove and the removal of that package leave them.
+// The reasons are read from the installed packages only (dnf 4 writes
+// dependency and weak-dependency, dnf5 Dependency and Weak Dependency); dnf
+// 4 marks with "mark install", dnf5 with "mark user". It changes no
+// version, and reports a change only when it marks one.
+func dnfMarkUserStep(names []string, wait string) step.Step {
+	return step.Step{
+		Name: "dnf packages marked user-installed", Lines: true, Functions: dnfFunctions,
+		Apply: wait +
+			"dnf_mark=install\n" +
+			"if dnf --version 2>/dev/null | head -n 1 | grep -q '^dnf5'; then\n  dnf_mark=user\nfi\n" +
+			"for dnf_p in $(dnf -q --disablerepo='*' repoquery --installed --qf '%{name} %{reason}\\n' " + quoteNames(names) + " 2>/dev/null |\n" +
+			"  awk 'NF >= 2 && tolower($2) ~ /^(dependency|weak)/ { print $1 }'); do\n" +
+			"  dnf -y -q --disablerepo='*' mark \"$dnf_mark\" \"$dnf_p\"\n" +
+			"  log \"package $dnf_p marked as user-installed (it came as a dependency)\"\n" +
+			"  echo \"changed $dnf_p\"\ndone",
+	}
+}
+
 // Dnf is the driver of dnf (dnf 4 and dnf5).
 type Dnf struct{}
 
@@ -405,6 +426,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Check: strings.Join(has, " &&\n  "),
 			Apply: apply.String(),
 		})
+	}
+
+	if len(added) > 0 {
+		steps = append(steps, dnfMarkUserStep(added, wait))
 	}
 
 	var holds strings.Builder

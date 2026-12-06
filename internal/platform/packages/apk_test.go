@@ -384,6 +384,40 @@ func TestApkAddedPackagesKeepTheOperatorsPin(t *testing.T) {
 	}
 }
 
+// A package the libvirt block added that is installed only as a dependency
+// of another package gets its entry in /etc/apk/world (decided
+// 2026-12-06): apk del of that package leaves it. apk add of the bare name
+// only when apk add -s shows that nothing else would change (a dependency
+// from a tagged repository would be replaced); otherwise a warning.
+func TestApkAddedDependencyInWorld(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-img"}, {Name: "libvirt-libs"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-img", "libvirt-libs"}}
+	steps, err := Apk{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "apk world entries of the added packages")
+	if !s.Lines || strings.Contains(s.Apply, "'jq'") {
+		t.Fatalf("step:\n%s", s.Apply)
+	}
+	// Both installed; qemu-img is in the world, libvirt-libs is not.
+	funcs := `apk_has() { :; }; apk_listed() { [ "$1" = qemu-img ]; }`
+	out, err := runApply(t, s, funcs, map[string]string{"apk": `case "$*" in *"add -s"*) echo "OK: 8 MiB in 18 packages" ;; *) echo "apk $*" ;; esac`})
+	if err != nil || !strings.Contains(out, "add -q libvirt-libs") || !strings.Contains(out, "changed libvirt-libs") || strings.Contains(out, "qemu-img") {
+		t.Fatalf("world entry: %v\n%s", err, out)
+	}
+	// The add would replace the package: a warning, nothing added.
+	out, err = runApply(t, s, funcs, map[string]string{"apk": `case "$*" in *"add -s"*) printf '(1/1) Replacing libvirt-libs (11.3.0-r1 -> 11.3.0-r2)\nOK\n' ;; *) echo "apk $*" ;; esac`})
+	if err != nil || !strings.Contains(out, "warn ") || strings.Contains(out, "add -q") || strings.Contains(out, "changed") {
+		t.Fatalf("replace: %v\n%s", err, out)
+	}
+	// Both listed: nothing to do.
+	out, err = runApply(t, s, `apk_has() { :; }; apk_listed() { :; }`, map[string]string{"apk": `echo "apk $*"`})
+	if err != nil || strings.Contains(out, "apk ") || strings.Contains(out, "changed") {
+		t.Fatalf("listed: %v\n%s", err, out)
+	}
+}
+
 // apk installs an added package only when it is missing; an installed one
 // is not named to apk add and needs no candidate.
 func TestApkAddedInstalledOnlyWhenMissing(t *testing.T) {

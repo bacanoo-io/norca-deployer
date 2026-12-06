@@ -136,6 +136,8 @@ On arm64 the QEMU package is `qemu-system-arm` (Debian, Ubuntu) or `qemu-system-
 
 The packages of the table are **installed only when they are missing, and never upgraded by the deployer**, on every package manager. A VM host never gets an unplanned upgrade of libvirt or QEMU, and the versions of the migration peers do not drift. To pin or move a version, name the package in `host_packages` (its entry wins).
 
+A package of the table that is already installed **only as a dependency** of another package is marked as installed by hand: `apt-mark manual`, `dnf mark` (user-installed), or an entry in `/etc/apk/world`. Removing that other package, or an autoremove, then leaves it. The mark changes no version. On Alpine the entry is added only when `apk add -s` shows that nothing else would change (a dependency taken from a tagged repository would be replaced); otherwise a warning names what would change and the package stays as it is.
+
 > [!NOTE]
 > **On apt**, installing a package that is missing can still upgrade an installed dependency of it: that is how apt resolves a dependency. The packages of the table that are installed already are not touched.
 

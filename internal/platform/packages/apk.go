@@ -94,6 +94,12 @@ apk_world() {
   grep -qxF -- "$1" ` + apkWorld + ` 2>/dev/null
 }
 
+# apk_listed NAME is true when /etc/apk/world has an entry of the package,
+# in any form (name, name@tag, name=1.2-r0, ...).
+apk_listed() {
+  awk -v n="$1" '{ e = $0; sub(/[=<>~].*/, "", e); sub(/@.*/, "", e) } e == n { f = 1 } END { exit !f }' ` + apkWorld + ` 2>/dev/null
+}
+
 # apk_field FILE FIELD prints a field of the .PKGINFO of an .apk file
 # (pkgname, pkgver).
 apk_field() {
@@ -352,6 +358,9 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Apply: apply,
 		})
 	}
+	if len(added) > 0 {
+		steps = append(steps, apkWorldStep(added, apk))
+	}
 	if len(files) > 0 {
 		steps = append(steps, step.Step{
 			Name: "apk package files", Functions: apkFunctions,
@@ -383,6 +392,32 @@ func apkAdded(names []string) string {
 	return "apk_added=\nfor apk_p in " + strings.Join(quoted, " ") + "; do\n" +
 		"  apk_has \"$apk_p\" '' || apk_held \"$apk_p\" || apk_added=\"$apk_added $apk_p\"\ndone\n" +
 		"# shellcheck disable=SC2086 # one word per package\n"
+}
+
+// apkWorldStep gives the packages of the libvirt block (Added) that are
+// installed only as a dependency of another package their entry in
+// /etc/apk/world (decided 2026-12-06): apk del of that package leaves them.
+// apk add of the bare name runs only when apk add -s shows that it changes
+// nothing but the world (a dependency taken from a tagged repository would
+// be replaced); otherwise a warning says why the package stays without an
+// entry. It reports a change only when it adds one.
+func apkWorldStep(names []string, apk string) step.Step {
+	return step.Step{
+		Name: "apk world entries of the added packages", Lines: true, Functions: apkFunctions,
+		Apply: "for apk_p in " + quoteNames(names) + "; do\n" +
+			"  apk_has \"$apk_p\" '' || continue\n" +
+			"  if apk_listed \"$apk_p\"; then\n    continue\n  fi\n" +
+			"  if ! apk_s=$(" + apk + " add -s \"$apk_p\" 2>&1); then\n" +
+			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add -s $apk_p failed: $apk_s\"\n" +
+			"    continue\n  fi\n" +
+			"  apk_c=$(printf '%s\\n' \"$apk_s\" | grep '^(' || true)\n" +
+			"  if [ -n \"$apk_c\" ]; then\n" +
+			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add $apk_p would also do $(printf '%s' \"$apk_c\" | tr '\\n' ' ')\"\n" +
+			"    continue\n  fi\n" +
+			"  " + apk + " add -q \"$apk_p\"\n" +
+			"  log \"package $apk_p added to /etc/apk/world (it came as a dependency)\"\n" +
+			"  echo \"changed $apk_p\"\ndone",
+	}
 }
 
 // apkCandidateCheck stops unless every package is installed or found in

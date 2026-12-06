@@ -553,3 +553,36 @@ func TestDnfAddedInstalledOnlyWhenMissing(t *testing.T) {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
 }
+
+// A package the libvirt block added that dnf installed as a dependency of
+// another package is marked user-installed (decided 2026-12-06): dnf
+// autoremove and the removal of that package leave it. dnf 4 marks with
+// "mark install", dnf5 with "mark user" and names the reasons in capitals;
+// the query reads the installed packages only.
+func TestDnfAddedDependencyMarkedUser(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "jq"}, {Name: "qemu-kvm-core"}, {Name: "libvirt-libs"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-kvm-core", "libvirt-libs"}}
+	steps, err := Dnf{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stepNamed(t, steps, "dnf packages marked user-installed")
+	if !s.Lines || strings.Contains(s.Apply, "'jq'") || !strings.Contains(s.Apply, "--disablerepo='*'") {
+		t.Fatalf("step:\n%s", s.Apply)
+	}
+	for _, tc := range []struct{ version, reasons, mark string }{
+		{"4.20.0", `qemu-kvm-core dependency\n\nlibvirt-libs user\n`, "mark install qemu-kvm-core"},
+		{"dnf5 version 5.2.13.1", `qemu-kvm-core Weak Dependency\nlibvirt-libs User\n`, "mark user qemu-kvm-core"},
+	} {
+		fake := `case "$*" in *--version*) echo '` + tc.version + `' ;; *repoquery*) printf '` + tc.reasons + `' ;; *mark*) echo "dnf $*" ;; esac`
+		out, err := runApply(t, s, "", map[string]string{"dnf": fake})
+		if err != nil || !strings.Contains(out, tc.mark) || !strings.Contains(out, "changed qemu-kvm-core") || strings.Contains(out, "libvirt-libs") {
+			t.Fatalf("%s: %v\n%s", tc.version, err, out)
+		}
+	}
+	// Both user-installed: no change.
+	out, err := runApply(t, s, "", map[string]string{"dnf": `case "$*" in *--version*) echo 4.20.0 ;; *repoquery*) printf 'qemu-kvm-core user\nlibvirt-libs unknown\n' ;; *mark*) echo "dnf $*" ;; esac`})
+	if err != nil || strings.Contains(out, "changed") || strings.Contains(out, " mark ") {
+		t.Fatalf("second apply: %v\n%s", err, out)
+	}
+}

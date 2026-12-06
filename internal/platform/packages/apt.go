@@ -153,6 +153,30 @@ func aptAdded(names []string) string {
 		"# shellcheck disable=SC2086 # one word per package\n"
 }
 
+// aptMarkManualStep marks the packages of the libvirt block (Added) that
+// are installed only as a dependency of another package as installed by
+// hand (decided 2026-12-06): the removal of that package or apt-get
+// autoremove leaves them. apt-mark changes no version. It reports a change
+// only when it marks one.
+func aptMarkManualStep(names []string) step.Step {
+	return step.Step{
+		Name: "apt packages marked manual", Lines: true,
+		Apply: "for apt_p in $(apt-mark showauto " + quoteNames(names) + "); do\n" +
+			"  apt-mark manual \"$apt_p\"\n" +
+			"  log \"package $apt_p marked as installed by hand (it came as a dependency)\"\n" +
+			"  echo \"changed $apt_p\"\ndone",
+	}
+}
+
+// quoteNames returns names shell-quoted and joined by spaces.
+func quoteNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = connector.ShellQuote(n)
+	}
+	return strings.Join(quoted, " ")
+}
+
 // SourcePath is the deb822 source file of a repository.
 func SourcePath(repo *config.AptRepository) string {
 	return fmt.Sprintf("%s/norca-%s.sources", SourcesDir, repo.Name)
@@ -540,6 +564,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			s.Check = strings.Join(has, " &&\n  ")
 		}
 		steps = append(steps, s)
+	}
+	if len(added) > 0 {
+		steps = append(steps, aptMarkManualStep(added))
 	}
 	for _, name := range heldOnce {
 		own := slices.DeleteFunc(slices.Clone(cands), func(x Candidate) bool { return x.Name != name })
