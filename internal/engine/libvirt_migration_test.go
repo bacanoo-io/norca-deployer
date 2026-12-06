@@ -477,7 +477,7 @@ func TestLibvirtMigrationStep(t *testing.T) {
 		}
 	}
 	server := string(h.Files["/etc/libvirt/libvirtd.conf"])
-	if !strings.Contains(server, `tls_allowed_dn_list = ["CN=*,OU=libvirt-eu,O=prod", "O=prod,OU=libvirt-eu,CN=*"]`) || strings.Contains(server, "\nlisten_tls") {
+	if !strings.Contains(server, `tls_allowed_dn_list = ["O=prod,OU=libvirt-eu,CN=*"]`+"\n") || strings.Contains(server, "\nlisten_tls") {
 		t.Errorf("libvirtd.conf:\n%s", server)
 	}
 	cmds := strings.Join(h.Commands, "\n")
@@ -495,6 +495,10 @@ func TestLibvirtMigrationStep(t *testing.T) {
 	}
 	if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 || !strings.Contains(out, "restarted") {
 		t.Errorf("%d restarts, output %q", n, out)
+	}
+	// The reason names what the restart does, not a failure.
+	if !strings.Contains(out, "start libvirtd-tls.socket)") || strings.Contains(out, "not started") {
+		t.Errorf("restart reason: %q", out)
 	}
 	rec := h.record(t)
 	if !rec.TLS || !slices.Contains(rec.Units, "libvirtd-tls.socket") || len(rec.Files) != 10 || len(rec.Keys) != 8 {
@@ -1201,5 +1205,38 @@ func TestListenerStartDeferredWhileMigrating(t *testing.T) {
 				t.Fatalf("third apply:\n%s", c)
 			}
 		})
+	}
+}
+
+// A VM host set up while the DN list had two entries (both RDN orders)
+// carries the deployer's own recorded line: it is replaced by the single
+// entry without a conflict, and the record keeps the original line.
+func TestAllowedDNUpgradeFromTwoEntries(t *testing.T) {
+	r, tg, h := migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
+	const file = "/etc/libvirt/libvirtd.conf"
+	old := `tls_allowed_dn_list = ["CN=*,OU=libvirt-eu,O=prod", "O=prod,OU=libvirt-eu,CN=*"]`
+	h.Files[file] = []byte("# server\n#tls_allowed_dn_list = [\"DN1\", \"DN2\"]\n\n" + libvirt.Marker + "\n" + old + "\n")
+	rec, _ := json.Marshal(libvirt.Record{TLS: true, Keys: []libvirt.RecordedKey{{File: file, Key: "tls_allowed_dn_list", Written: old}}})
+	h.Files[libvirt.RecordPath] = rec
+	if errs := r.checkLibvirtFacts(tg); len(errs) != 0 {
+		t.Fatalf("preflight: %v", errs)
+	}
+	captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	conf := string(h.Files[file])
+	if !strings.Contains(conf, `tls_allowed_dn_list = ["O=prod,OU=libvirt-eu,CN=*"]`+"\n") || strings.Contains(conf, "CN=*,OU=") {
+		t.Fatalf("libvirtd.conf:\n%s", conf)
+	}
+	var entries []libvirt.RecordedKey
+	for _, k := range h.record(t).Keys {
+		if k.Key == "tls_allowed_dn_list" {
+			entries = append(entries, k)
+		}
+	}
+	if len(entries) != 1 || entries[0].HadActive || entries[0].Written != `tls_allowed_dn_list = ["O=prod,OU=libvirt-eu,CN=*"]` {
+		t.Fatalf("record %+v", entries)
 	}
 }

@@ -234,7 +234,7 @@ One certificate per VM host, for server and client authentication, used by the d
 | Validity | 3 years, never beyond the CA |
 
 - **It is reissued** when any copy on the node is missing or the copies differ, when the key does not belong to the certificate, when the group or mode of a key file is wrong (the daemon's keys are 0600, QEMU's are `root:<qemu group>` 0640), when the names or the migration address changed, or when 30 days or less are left. Otherwise it is kept, and a second apply writes nothing.
-- **`tls_allowed_dn_list`** limits the clients to the region's VM hosts: `CN=*,OU=libvirt-<region>,O=<metadata.name>`. For now the list has **two entries**, the same DN in the order of RFC 4514 and in the order of the certificate's encoding (`O=...,OU=...,CN=*`), because the order libvirt compares is not the same on every system.
+- **`tls_allowed_dn_list`** limits the clients to the region's VM hosts: `["O=<metadata.name>,OU=libvirt-<region>,CN=*"]`, one entry. The RDNs are in the order of the certificate's encoding, because that is the order libvirt compares. Its log shows the peer that way, for example `Peer DN is O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2` (Debian 12, libvirt 9.0.0, GnuTLS 3.7.9). The same DN in the order of RFC 4514 (`CN=*,OU=...,O=...`) is refused, and Rocky 9 showed the same. A host set up when the list had two entries gets the single entry with the next apply: the deployer recognizes its own earlier line.
 - **`metadata.name` rules apply with migration**: it is the `O` of the DN. It may have up to 64 letters, digits, spaces, `.`, `_` and `-`, beginning with a letter or a digit, with no trailing space, so that the DN pattern matches only itself. `validate` reports it.
 
 ### Files and settings on a VM host

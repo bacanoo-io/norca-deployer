@@ -160,15 +160,14 @@ func libvirtIdentity(plan *config.DeploymentPlan, node *config.NodeConfig, migra
 }
 
 // AllowedDN returns the tls_allowed_dn_list patterns of the plan's region:
-// any CN under OU libvirt-<region> and O <metadata.name>. Both RDN orders
-// are listed, the RFC 4514 one (last RDN first) and the order of the
-// encoding, until the order libvirt renders is pinned down.
+// any CN under OU libvirt-<region> and O <metadata.name>, in the order of
+// the certificate's encoding (O, OU, CN), which is the order libvirt
+// (GnuTLS) renders the peer DN in: the lab logged "Peer DN is
+// O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2" (Debian 12, libvirt 9.0.0,
+// GnuTLS 3.7.9), and on Rocky 9 the RFC 4514 order alone was refused.
 func AllowedDN(plan *config.DeploymentPlan) []string {
 	ou, o := "libvirt-"+plan.Metadata.Region, plan.Metadata.Name
-	return []string{
-		fmt.Sprintf("CN=*,OU=%s,O=%s", ou, o),
-		fmt.Sprintf("O=%s,OU=%s,CN=*", o, ou),
-	}
+	return []string{fmt.Sprintf("O=%s,OU=%s,CN=*", o, ou)}
 }
 
 // libvirtHostCert returns the certificate of a VM host. The certificate on

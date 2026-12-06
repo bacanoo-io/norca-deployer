@@ -338,7 +338,7 @@ An intermediate under the cluster CA was considered: it gives no isolation for t
 | IP SANs | `host`, `cluster_address` (when set), the migration address (from the list of 6.1a), `127.0.0.1` |
 | Validity | 3 years, never beyond the libvirt CA; re-issued under the rules of node certificates (signed by the CA, the expected names, more than 30 days left) |
 
-`tls_allowed_dn_list = ["CN=*,OU=libvirt-<region>,O=<metadata.name>"]` in the server configuration: only the region's VM hosts match, and the CA of the region signs nothing else. *(verify in the lab the exact DN string libvirt compares, with `virt-pki-query-dn`; the order of the RDNs matters for the glob.)*
+`tls_allowed_dn_list = ["O=<metadata.name>,OU=libvirt-<region>,CN=*"]` in the server configuration: only the region's VM hosts match, and the CA of the region signs nothing else. The RDNs are in the order of the certificate's encoding, the order libvirt compares (R7, resolved by the lab; 12.3).
 
 ### 7.3 Files and settings on a VM host
 
@@ -526,6 +526,7 @@ The maintainer decided every open question of this design on 2026-12-05, and fou
 - When the block is removed or a node is not selected, **every Linux node is probed for the record** (8).
 - The record-based removal runs **before `decommission` removes `/var/lib/norca-deployer`** (8).
 - `validate` **warns when `tuning.firewall.default_deny` is off** with migration on (5).
+- **The order of the DN in `tls_allowed_dn_list` (R7, resolved by the lab):** libvirt (GnuTLS) compares the peer DN in the order of the certificate's encoding. Lab run 20261206-020619 logged `Peer DN is O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2` (Debian 12, libvirt 9.0.0, GnuTLS 3.7.9), and the container pair on Rocky 9 refused the RFC 4514 order. The list has one entry, `"O=<metadata.name>,OU=libvirt-<region>,CN=*"` (7.2). A host still carrying the earlier two-entry line has it replaced as the deployer's own line.
 
 ---
 

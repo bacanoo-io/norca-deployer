@@ -6,6 +6,7 @@ package libvirt
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -107,7 +108,9 @@ func TestTLSStepsModes(t *testing.T) {
 	}
 }
 
-var allowedDN = []string{"CN=*,OU=libvirt-eu,O=prod", "O=prod,OU=libvirt-eu,CN=*"}
+// allowedDN is the DN pattern of AllowedDN: the order of the encoding,
+// the one libvirt compares.
+var allowedDN = []string{"O=prod,OU=libvirt-eu,CN=*"}
 
 func TestMigrationKeysDebian(t *testing.T) {
 	p := profileOf(t, "debian", "12")
@@ -124,7 +127,7 @@ func TestMigrationKeysDebian(t *testing.T) {
 	if !slices.Equal(got["/etc/libvirt/qemu.conf"], wantQemu) {
 		t.Errorf("qemu.conf: %v", got["/etc/libvirt/qemu.conf"])
 	}
-	wantServer := []Key{{"tls_allowed_dn_list", `["CN=*,OU=libvirt-eu,O=prod", "O=prod,OU=libvirt-eu,CN=*"]`}}
+	wantServer := []Key{{"tls_allowed_dn_list", `["O=prod,OU=libvirt-eu,CN=*"]`}}
 	if !slices.Equal(got["/etc/libvirt/libvirtd.conf"], wantServer) {
 		t.Errorf("libvirtd.conf: %v", got["/etc/libvirt/libvirtd.conf"])
 	}
@@ -214,7 +217,10 @@ func TestListenerStartCommand(t *testing.T) {
 		cmd := ListenerStartCommand(profileOf(t, tc.id, tc.version))
 		stop := strings.Index(cmd, "systemctl stop '"+tc.svc+"'")
 		start := strings.Index(cmd, "systemctl start '"+tc.unit+"'")
-		if stop < 0 || start < stop || !strings.HasSuffix(cmd, "systemctl is-active --quiet '"+tc.unit+"'") {
+		// A socket that does not come up: the service is started again
+		// and the command fails.
+		end := "systemctl is-active --quiet '" + tc.unit + "' || { systemctl start '" + tc.svc + "'; false; }"
+		if stop < 0 || start < stop || !strings.HasSuffix(cmd, end) {
 			t.Errorf("%s: %s", tc.id, cmd)
 		}
 		if strings.Contains(cmd, "restart") || strings.Contains(cmd, "-tcp.socket") {
@@ -223,5 +229,48 @@ func TestListenerStartCommand(t *testing.T) {
 	}
 	if cmd := ListenerStartCommand(profileOf(t, "alpine", "3.22")); cmd != "" {
 		t.Errorf("alpine: %q", cmd)
+	}
+}
+
+// ListenerStartCommand run by sh against a systemctl stub: when the socket
+// does not start, the service is started again and the command fails;
+// when it starts, the service stays stopped for the restart.
+func TestListenerStartCommandRuns(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	p := profileOf(t, "debian", "12")
+	stub := func(socketStarts bool) (string, error) {
+		ok := "false"
+		if socketStarts {
+			ok = "true"
+		}
+		script := `log=""
+active=""
+systemctl() {
+  log="$log $1:$2"
+  case "$1 $2" in
+    "stop 'libvirtd.service'"|"stop libvirtd.service") return 0 ;;
+    "start libvirtd-tls.socket") if ` + ok + `; then active=1; return 0; fi; return 1 ;;
+    "start libvirtd.service") return 0 ;;
+    "is-active --quiet") [ -n "$active" ] ;;
+  esac
+}
+sleep() { :; }
+` + ListenerStartCommand(p) + `
+rc=$?
+echo "$log"
+exit $rc`
+		out, err := exec.Command(sh, "-c", script).CombinedOutput()
+		return string(out), err
+	}
+	out, err := stub(false)
+	if err == nil || !strings.Contains(out, "start:libvirtd.service") {
+		t.Fatalf("a socket that fails: err %v, log %q", err, out)
+	}
+	out, err = stub(true)
+	if err != nil || strings.Contains(out, "start:libvirtd.service") {
+		t.Fatalf("a socket that starts: err %v, log %q", err, out)
 	}
 }

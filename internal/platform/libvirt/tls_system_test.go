@@ -200,7 +200,8 @@ func TestLibvirtTLSPairOnThisSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := []string{"CN=*,OU=libvirt-test,O=lab", "O=lab,OU=libvirt-test,CN=*"}
+	// The pattern of AllowedDN: the order of the encoding.
+	allowed := []string{"O=lab,OU=libvirt-test,CN=*"}
 	identity := func(p *tlsPeer, ou string) pki.Identity {
 		return pki.Identity{CN: p.name, Organization: []string{"lab"}, OrganizationalUnit: []string{ou},
 			DNS: []string{p.name, "localhost"}, IPs: []net.IP{net.ParseIP(p.ip), net.ParseIP("127.0.0.1")}}
@@ -253,20 +254,19 @@ func TestLibvirtTLSPairOnThisSystem(t *testing.T) {
 		}
 	}
 
-	// Which of the two RDN orders the daemon compares: each alone in
-	// tls_allowed_dn_list, the daemon restarted. Logged, not checked:
-	// AllowedDN lists both until the order is pinned down.
+	// The order matters: the same DN in the order of RFC 4514 alone is
+	// refused, so libvirt compares the order of the encoding, the one
+	// AllowedDN gives (the daemon restarted with the other pattern).
 	file := target.profile.ServerConf
 	daemon := strings.Fields(target.daemon())[0]
 	line := regexp.MustCompile(`(?m)^tls_allowed_dn_list = .*$`)
-	for _, pattern := range allowed {
-		conf := target.mustSh(t, nil, "cat '"+file+"'")
-		target.write(t, file, 0o644, []byte(line.ReplaceAllLiteralString(conf, `tls_allowed_dn_list = ["`+pattern+`"]`)))
-		// The images have no pkill: the daemon's pid file.
-		pid := "/run/" + daemon + ".pid"
-		target.mustSh(t, nil, `kill "$(cat `+pid+`)"; while kill -0 "$(cat `+pid+` 2>/dev/null)" 2>/dev/null; do sleep 1; done; rm -f `+pid+
-			"; "+target.daemon()+" && sleep 2")
-		_, err := client.virsh("qemu+tls://"+target.name+"/system", "list")
-		t.Logf("tls_allowed_dn_list = [%q] alone: accepted=%t", pattern, err == nil)
+	conf := target.mustSh(t, nil, "cat '"+file+"'")
+	target.write(t, file, 0o644, []byte(line.ReplaceAllLiteralString(conf, `tls_allowed_dn_list = ["CN=*,OU=libvirt-test,O=lab"]`)))
+	// The images have no pkill: the daemon's pid file.
+	pid := "/run/" + daemon + ".pid"
+	target.mustSh(t, nil, `kill "$(cat `+pid+`)"; while kill -0 "$(cat `+pid+` 2>/dev/null)" 2>/dev/null; do sleep 1; done; rm -f `+pid+
+		"; "+target.daemon()+" && sleep 2")
+	if out, err := client.virsh("qemu+tls://"+target.name+"/system", "list"); err == nil {
+		t.Errorf("the RFC 4514 order was accepted: libvirt compares another order than AllowedDN's\n%s", out)
 	}
 }

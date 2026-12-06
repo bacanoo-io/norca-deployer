@@ -17,7 +17,7 @@ const Marker = "# managed by norca-deployer"
 
 // Key is a configuration key with the value the deployer wants. Value is
 // written verbatim: strings are already quoted (`"/etc/pki/qemu"`), lists
-// too (`["CN=*,OU=libvirt-eu,O=prod"]`).
+// too (`["O=prod,OU=libvirt-eu,CN=*"]`).
 type Key struct{ Name, Value string }
 
 // ConflictError is a key whose active value is neither the shipped default

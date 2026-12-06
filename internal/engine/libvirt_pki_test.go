@@ -260,25 +260,19 @@ func TestHostCertificateWithoutHostname(t *testing.T) {
 	}
 
 	patterns := AllowedDN(plan)
-	want := []string{"CN=*,OU=libvirt-eu,O=prod", "O=prod,OU=libvirt-eu,CN=*"}
+	// libvirt (GnuTLS) renders the peer DN in the order of its encoding:
+	// the lab logged "Peer DN is O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2"
+	// (Debian 12, libvirt 9.0.0, GnuTLS 3.7.9), and the container pair on
+	// Rocky 9 refused the RFC 4514 order. One entry, in that order.
+	want := []string{"O=prod,OU=libvirt-eu,CN=*"}
 	if !slices.Equal(patterns, want) {
 		t.Fatalf("AllowedDN = %q, want %q", patterns, want)
 	}
-	// libvirt matches the DN of the peer against each pattern; the order
-	// it renders the RDNs in is checked in the lab, so each rendering must
-	// match one of the patterns.
-	for name, dn := range map[string]string{"Go (reversed)": libvirtDN(cert), "DER order": derOrderDN(t, cert)} {
-		matched := false
-		for _, p := range patterns {
-			if ok, err := path.Match(p, dn); err != nil {
-				t.Fatal(err)
-			} else if ok {
-				matched = true
-			}
-		}
-		if !matched {
-			t.Errorf("%s DN %q matches none of %q", name, dn, patterns)
-		}
+	if ok, err := path.Match(patterns[0], derOrderDN(t, cert)); err != nil || !ok {
+		t.Errorf("the DER-order DN %q does not match %q (%v)", derOrderDN(t, cert), patterns[0], err)
+	}
+	if ok, _ := path.Match(patterns[0], libvirtDN(cert)); ok {
+		t.Errorf("the RFC 4514 DN %q matches %q", libvirtDN(cert), patterns[0])
 	}
 	// Another region or plan matches neither.
 	for _, dn := range []string{"CN=10.0.0.5,OU=libvirt-us,O=prod", "O=other,OU=libvirt-eu,CN=10.0.0.5", "CN=client.eu.norca"} {

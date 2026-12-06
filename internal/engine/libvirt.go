@@ -987,7 +987,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool
 			return false, fmt.Errorf("libvirt: the state of %s: %w", p.TLSUnit, err)
 		}
 		if strings.TrimSpace(active) != "active" {
-			reasons = append(reasons, p.TLSUnit+" not started")
+			reasons = append(reasons, "start "+p.TLSUnit)
 			before = func() error {
 				if out, err := t.conn.ExecuteCommand(start); err != nil {
 					return fmt.Errorf("libvirt: start of %s: %w (output: %s)", p.TLSUnit, err, strings.TrimSpace(out))

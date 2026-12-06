@@ -117,8 +117,8 @@ func TLSSteps(p *Profile, f TLSFiles) []step.Step {
 func quoteConf(s string) string { return `"` + s + `"` }
 
 // MigrationKeys returns the managed keys live migration sets, per file
-// (section 7.3): in the server configuration the DN list (with both RDN
-// orders, AllowedDN), on OpenRC also the TLS listener on and the TCP one
+// (section 7.3): in the server configuration the DN list (the patterns
+// of AllowedDN), on OpenRC also the TLS listener on and the TCP one
 // off; in qemu.conf QEMU's TLS directory, verification and force, and the
 // migration address and ports. Values are written verbatim.
 func MigrationKeys(p *Profile, allowedDN []string, addr string, minPort, maxPort int) map[string][]Key {
@@ -170,16 +170,18 @@ func ListenerStep(p *Profile) step.Step {
 // modular family) stops and the socket starts; the restart that follows
 // starts the service, and systemd hands it the socket's fd. A connection
 // to the service's other sockets can start it again in between, so the
-// pair is tried three times; the command fails unless the socket is active
-// at the end. It runs only where a restart may run (no migration). "" on
-// OpenRC.
+// pair is tried three times. When the socket is not active at the end, the
+// service is started again (the host is not left without its daemon) and
+// the command fails. It runs only where a restart may run (no migration).
+// "" on OpenRC.
 func ListenerStartCommand(p *Profile) string {
 	if p.OpenRC || p.TLSUnit == "" {
 		return ""
 	}
 	svc, sock := connector.ShellQuote(p.ServerService), connector.ShellQuote(p.TLSUnit)
 	return "i=0; until systemctl stop " + svc + " && systemctl start " + sock + "; do " +
-		"i=$((i+1)); [ \"$i\" -ge 3 ] && break; sleep 1; done; systemctl is-active --quiet " + sock
+		"i=$((i+1)); [ \"$i\" -ge 3 ] && break; sleep 1; done; " +
+		"systemctl is-active --quiet " + sock + " || { systemctl start " + svc + "; false; }"
 }
 
 // SELinuxPaths are the paths of live migration whose SELinux labels the
