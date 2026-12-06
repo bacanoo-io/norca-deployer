@@ -357,13 +357,18 @@ func newGateFixture(t *testing.T) *gateFixture {
 	return &gateFixture{r: r, f: f, store: store, b: b, rc: rc}
 }
 
-// run runs the binding at the commit sha.
+// run runs the binding at the commit sha and waits for the deliveries of
+// its notifications. The notifier sends each notification in its own
+// goroutine, so two sent close together arrive in any order; in a cluster
+// the poll that sees the deployment approved, rejected or failed comes long
+// after the apply, and the waiting gives the tests that order.
 func (g *gateFixture) run(t *testing.T, trigger string) {
 	t.Helper()
 
 	if err := g.r.ReconcileBinding(t.Context(), g.b.Name, trigger, &WebhookEvent{Branch: "main", CommitSHA: sha}); err != nil {
 		t.Fatal(err)
 	}
+	g.r.notifier.Wait(t.Context())
 }
 
 func (g *gateFixture) status(t *testing.T) *BindingStatus {
