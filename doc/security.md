@@ -95,6 +95,17 @@ nodes of that CA. Each file must hold at least one certificate. Then issue a new
 for the operator and replace the certificates of the nodes that stay. Remove the entry once the
 listed CA has expired.
 
+## The libvirt CA per region
+
+With `libvirt.migration` the VM hosts of a region get certificates of **a CA of their own**, not of the cluster CA or a node CA: libvirt trusts every certificate its CA signs, so a certificate that opens the cluster must never open a libvirt connection. The first `apply` with migration on makes `certs/libvirt-ca-<region>.pem` and `certs/libvirt-ca-<region>-key.pem` (`<region>` is `metadata.region`), valid for 10 years; `apply` warns when less than 180 days are left, and the deployer has no rotation for it.
+
+- **The key at rest** is stored encrypted with the master key when there is one, as the cluster CA key is, with mode 0600. `libvirt.migration.ca_cert_path` and `ca_key_path` name a CA of your own instead; the deployer never rewrites those files.
+- **A VM host trusts only the VM hosts of its own region:** its certificates carry `OU=libvirt-<region>` and `O=<metadata.name>`, and `tls_allowed_dn_list` accepts only that. There is no migration across regions or plans.
+- **When the local state is lost** (the `certs/` directory is gone and the hosts still trust the old CA), `apply` refuses before it changes anything and says how to go on, instead of giving some hosts a new CA.
+- **On the hosts** the CA is `/etc/pki/CA/cacert.pem` and `/etc/pki/qemu/ca-cert.pem`; the host keys are in `/etc/pki/libvirt/private` (root only) and `/etc/pki/qemu` (root and the group of the QEMU user, so a QEMU process can read the key of its host: that is why the CA is separate).
+
+See [libvirt on the hosts](libvirt.md#the-libvirt-ca).
+
 ## Gossip encryption
 
 `security.gossip_encryption_key` accepts:

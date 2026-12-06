@@ -12,6 +12,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [Security](security.md) | CA and certificates, gossip encryption, ACLs, secrets, SSH host keys |
 | [Supported systems](supported-platforms.md) | The operating systems, init systems, architectures and package managers the deployer installs on, in one place |
 | [Host packages and scripts](host-packages-and-scripts.md) | One block per package manager (`apt`), APT repositories, local `.deb` files, pins, holds, scripts in `bash` or `sh` |
+| [libvirt on the hosts](libvirt.md) | The `libvirt` block: libvirt, QEMU and KVM on the VM hosts, RBD drivers, live migration over TLS with a libvirt CA per region, the migration address, deferred restarts, removal |
 | [Networking and tuning](networking-and-tuning.md) | Advertise addresses, ports, firewall, sysctl, CNI, volumes |
 | [Node labels, pools and resources](node-labels-and-pools.md) | Meta and node class, client defaults, node pools, host networks, reserved resources, drain on shutdown, dynamic ports |
 | [Adding and removing nodes](adding-and-removing-nodes.md) | New nodes, decommissioning, the list of installed nodes |

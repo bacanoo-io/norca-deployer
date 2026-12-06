@@ -61,6 +61,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `federation` | | Multi-region settings |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
+| `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
 | `scripts` | | Scripts run on the nodes (bash or sh on Linux, PowerShell on Windows) |
 | `client_defaults` | | Client settings merged into every node that runs a client |
 | `node_pools` | | Node pool descriptions |
@@ -287,6 +288,25 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 A node takes only the block of its package manager (`apt` on Debian and Ubuntu, `dnf` on RHEL, Rocky Linux and AlmaLinux, `apk` on Alpine). A key of another block's repositories (`suite` in `dnf`, `baseurl` in `apt`, `tagged` in `apt`) is an error, and so is `repository` in a package of `apt` or `dnf`. The lists `repositories` and `install` directly under `host_packages` are refused: they belong into `apt`.
 
 See [Host packages and scripts](host-packages-and-scripts.md).
+
+## libvirt
+
+Present: the nodes it selects become VM hosts. See [libvirt on the hosts](libvirt.md).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `roles` | `[client]` | `master` or `client` |
+| `hosts` | all nodes of the roles | `host` or `hostname` entries of the inventory |
+| `daemon` | `true` | The libvirt daemon, QEMU and the UEFI firmware |
+| `rbd` | `false` | libvirt's RBD storage backend and QEMU's RBD block driver; needs `daemon` |
+| `development` | `false` | The libvirt headers |
+| `enable_crb` | `false` | Enable the CRB repository on the RHEL family; needs `development` |
+| `disable_guests_service` | `true` | Disable the `libvirt-guests` service |
+| `migration.enabled` | `false` | Live migration over TLS: certificates, the TLS listener, firewall rules; needs `daemon` |
+| `migration.interface` | the cluster address | Interface of the migration traffic |
+| `migration.port_min`, `migration.port_max` | `49152`, `49215` | QEMU's ports for incoming migrations |
+| `migration.cidrs` | the other VM hosts | Sources of port 16514 and of the migration ports |
+| `migration.ca_cert_path`, `migration.ca_key_path` | the CA of the region | Your own libvirt CA, both or neither |
 
 ## scripts[]
 
@@ -516,6 +536,7 @@ A Variable is written again only when its items changed since the last `apply`.
 | `client_settings` | | Clients; on a server it also runs a client on that node |
 | `path_overrides` | | Paths for this node |
 | `host_facts` | detected | Overrides of what the deployer detects on a Linux node; see below |
+| `libvirt` | | `migration_interface` or `migration_address` (one of them) of a VM host that the `libvirt` block selects; see [libvirt on the hosts](libvirt.md#the-libvirt-block-on-a-node) |
 
 ### host_facts
 

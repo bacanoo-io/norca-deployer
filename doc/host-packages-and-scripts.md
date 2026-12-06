@@ -7,11 +7,12 @@ Before Norca is configured, `apply` can install packages on Linux nodes and run 
 Order on each node:
 
 1. `pre_install` scripts
-2. Repositories and package installation (one install transaction)
+2. Repositories and package installation (one install transaction; with a [`libvirt` block](libvirt.md) its packages are in it, each checked for a candidate first, and CRB is enabled before it when `enable_crb` asks)
 3. On OpenRC (Alpine): the init system is made ready to start the services of the packages (below)
-4. `post_packages` scripts
-5. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall, service
-6. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
+4. The [`libvirt` step](libvirt.md) on the VM hosts: the daemon's units, the TLS files and settings of live migration, the restart
+5. `post_packages` scripts
+6. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall (with the libvirt rules), service
+7. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
 
 **An error in any step stops that node.**
 

@@ -7,6 +7,18 @@ GitHub release.
 
 ### Added
 
+- The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
+  firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
+  `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and
+  Alpine 3.22+ (amd64). The packages join the install transaction of `host_packages`, each checked for a candidate
+  before it (a missing one names the repository to enable), are installed only when missing and never upgraded by
+  the deployer; an entry of `host_packages` wins. `libvirt.migration` sets up live migration over TLS: a libvirt CA
+  per region (`certs/libvirt-ca-<region>.pem`, or your own with `ca_cert_path` and `ca_key_path`), a certificate per
+  host, the TLS listener, QEMU's TLS keys that encrypt the data stream, firewall rules between the VM hosts, and a
+  migration address per node (`migration_address` or `migration_interface` in the node's `libvirt` block, else
+  `migration.interface`, else the cluster address). The restart of the daemons waits while a migration runs
+  (a marker, completed by the next apply). Removal undoes only what a record names; `validate` checks the block.
+  See [libvirt on the hosts](doc/libvirt.md).
 - `norca-gitops`, the GitOps controller run in the cluster: the operator of the objects of the kind
   `gitops.norca.io/Binding` (`cmd/norca-gitops`, installed by the Rigger module `norca-gitops`, with `count = 2` for
   leader election). A Binding is a stack or workbook binding of the daemon as an object that names the secrets of its

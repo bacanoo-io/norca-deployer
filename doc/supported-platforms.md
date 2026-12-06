@@ -15,6 +15,7 @@ What the deployer installs Norca on, in one place. Details are in [Getting start
 - **Refused before anything changes:** a family other than these, no known package manager (set `host_facts.package_manager: none` for a system without one), an init system other than systemd or OpenRC, and versions older than the minimums: Debian 10 and Ubuntu 18.04 (glibc too old, no deb822 `Signed-By`), RHEL 8 and its rebuilds (glibc 2.28; Norca needs 2.34), and Alpine before 3.22 (no longer supported by Alpine). The [install script of scaled machines](node-scaling-machines.md) refuses the same systems.
 - **Detected, not tested:** Fedora and CentOS Stream count to the RHEL family.
 - **Architectures:** the Norca releases have Linux `amd64` and `arm64` (glibc and musl) and Windows `amd64`. `arm` and `386` are detected, but need a binary of your own (`release.source: local-path`).
+- **libvirt on the VM hosts:** the [`libvirt` block](libvirt.md) supports Debian 12+, Ubuntu 22.04+, RHEL 9+ and its rebuilds, and Alpine 3.22+ on amd64. Debian 11 and Ubuntu 20.04 are refused for it before anything changes; arm64, Fedora and CentOS Stream are accepted with a warning, Windows is not supported.
 - **Becoming root:** SSH as `root`, or a user with `sudo` or `doas` (`connection.become: true`). On Windows, an administrator account; `become` is refused there.
 - **Shell:** the deployer's own commands run in `sh` (busybox `sh` on Alpine is enough). `bash` is needed only for scripts of the plan with `interpreter: bash`, the default on Linux.
 
