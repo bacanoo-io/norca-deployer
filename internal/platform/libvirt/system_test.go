@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ import (
 
 // driverFiles are the files that prove the drivers of section 4.1 of the
 // design, per family: the RBD backend of libvirt and the RBD block driver of
-// QEMU (amd64).
+// QEMU (amd64; driverFilesOf gives them for the node).
 var driverFiles = map[host.Family][]string{
 	host.FamilyDebian: {
 		"/usr/lib/x86_64-linux-gnu/libvirt/storage-backend/libvirt_storage_backend_rbd.so",
@@ -35,6 +36,19 @@ var driverFiles = map[host.Family][]string{
 		"/usr/lib/libvirt/storage-backend/libvirt_storage_backend_rbd.so",
 		"/usr/lib/qemu/block-rbd.so",
 	},
+}
+
+// driverFilesOf returns driverFiles of the node's family for its
+// architecture: on arm64 Debian has the multiarch directory
+// aarch64-linux-gnu; the RHEL family and Alpine use the same paths.
+func driverFilesOf(f *host.Facts) []string {
+	files := slices.Clone(driverFiles[f.Family])
+	if f.Arch == "arm64" {
+		for i, file := range files {
+			files[i] = strings.Replace(file, "/x86_64-linux-gnu/", "/aarch64-linux-gnu/", 1)
+		}
+	}
+	return files
 }
 
 // missingRepository takes away the repository a part of the table comes
@@ -102,9 +116,6 @@ func TestLibvirtPackagesOnThisSystem(t *testing.T) {
 	f, _, err := host.Probe(conn, &config.NodeConfig{Host: "local", Platform: "linux"})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if f.Arch != "amd64" {
-		t.Skipf("the files of the drivers are checked on amd64 only, not %s", f.Arch)
 	}
 	// A container runs no init system: the family's.
 	f.Init = host.InitSystemd
@@ -222,7 +233,7 @@ func TestLibvirtPackagesOnThisSystem(t *testing.T) {
 	})
 
 	t.Run("driver files", func(t *testing.T) {
-		files := append([]string{p.QEMUBinary}, driverFiles[f.Family]...)
+		files := append([]string{p.QEMUBinary}, driverFilesOf(f)...)
 		if c.Development {
 			files = append(files, "/usr/include/libvirt/libvirt.h")
 		}

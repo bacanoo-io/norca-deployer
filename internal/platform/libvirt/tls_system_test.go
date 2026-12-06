@@ -64,12 +64,15 @@ func (p *tlsPeer) install(t *testing.T) {
 	t.Helper()
 	f := &host.Facts{Platform: "linux", Arch: "amd64", Init: host.InitSystemd}
 	var cmd string
-	switch {
-	case strings.HasPrefix(p.image, "debian"):
-		f.Family, f.OSID, f.OSVersion = host.FamilyDebian, "debian", strings.TrimPrefix(p.image, "debian:")
+	// The image name and the ID of its /etc/os-release.
+	name, version, _ := strings.Cut(p.image, ":")
+	f.OSVersion = version
+	switch name {
+	case "debian", "ubuntu":
+		f.Family, f.OSID = host.FamilyDebian, name
 		cmd = "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends %s >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }"
-	case strings.HasPrefix(p.image, "rockylinux"):
-		f.Family, f.OSID, f.OSVersion = host.FamilyRHEL, "rocky", strings.TrimPrefix(p.image, "rockylinux:")
+	case "rockylinux", "almalinux":
+		f.Family, f.OSID = host.FamilyRHEL, map[string]string{"rockylinux": "rocky", "almalinux": "almalinux"}[name]
 		if extra := os.Getenv("NORCA_TEST_EXTRA_CA"); extra != "" {
 			ca, err := os.ReadFile(extra)
 			if err != nil {
@@ -80,7 +83,7 @@ func (p *tlsPeer) install(t *testing.T) {
 		}
 		cmd = "dnf install -y -q %s >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }"
 	default:
-		t.Fatalf("image %s: debian or rockylinux", p.image)
+		t.Fatalf("image %s: debian, ubuntu, rockylinux or almalinux", p.image)
 	}
 	prof, err := ProfileFor(f)
 	if err != nil {
@@ -151,10 +154,11 @@ func (p *tlsPeer) virsh(uri string, args ...string) (string, error) {
 // The TLS files, the keys and the listener of the migration steps work
 // between two VM hosts: NORCA_TEST_LIBVIRT_TLS=1 on a machine with docker
 // (privileged containers). The images are NORCA_TEST_LIBVIRT_TLS_IMAGES
-// (two, space separated; default debian:12 and rockylinux:9). Each peer
-// gets the files of TLSSteps from a CA the test makes and the keys of
-// MigrationKeys; then virsh connects over qemu+tls both ways, a client
-// certificate of another CA or of another OU is refused, and the RBD
+// (two, space separated, of debian, ubuntu, rockylinux or almalinux;
+// default debian:12 and rockylinux:9). Each peer gets the files of
+// TLSSteps from a CA the test makes and the keys of MigrationKeys; then
+// virsh connects over qemu+tls both ways, a client certificate of another
+// CA or of another OU is refused, and the RBD
 // storage backend is there. When libvirtd cannot run in the container the
 // test skips with the reason: the lab checks the pair then.
 func TestLibvirtTLSPairOnThisSystem(t *testing.T) {
