@@ -163,14 +163,17 @@ func TestMigrationKeysDebian(t *testing.T) {
 	}
 }
 
-// The TLS socket of the family is enabled and started; the plain TCP socket
-// never.
+// The TLS socket of the family is enabled, not started: systemd refuses to
+// start a socket whose service is active ("Socket service libvirtd.service
+// already active, refusing"), so the start belongs to the restart
+// (ListenerStartCommand). The plain TCP socket never.
 func TestListenerStep(t *testing.T) {
 	for _, tc := range []struct{ id, version, unit string }{
 		{"debian", "12", "libvirtd-tls.socket"}, {"ubuntu", "24.04", "libvirtd-tls.socket"}, {"rocky", "9.6", "virtproxyd-tls.socket"},
 	} {
 		s := ListenerStep(profileOf(t, tc.id, tc.version))
-		if !strings.Contains(s.Apply, "systemctl enable --now '"+tc.unit+"'") || !strings.Contains(s.Check, "'"+tc.unit+"'") {
+		if !strings.Contains(s.Apply, "systemctl enable '"+tc.unit+"'") || strings.Contains(s.Apply, "--now") ||
+			s.Check != "systemctl is-enabled --quiet '"+tc.unit+"'" {
 			t.Errorf("%s: %+v", tc.id, s)
 		}
 	}
@@ -197,5 +200,28 @@ func TestSELinuxPaths(t *testing.T) {
 		if !slices.Contains(got, want) {
 			t.Errorf("%s missing: %v", want, got)
 		}
+	}
+}
+
+// The TLS socket starts while its service is stopped: the server service
+// (libvirtd, or virtproxyd on the modular family) stops, the socket
+// starts, and the restart that follows starts the service with the
+// socket's fd. The command fails unless the socket is active at the end.
+func TestListenerStartCommand(t *testing.T) {
+	for _, tc := range []struct{ id, version, svc, unit string }{
+		{"debian", "12", "libvirtd.service", "libvirtd-tls.socket"}, {"rocky", "9.6", "virtproxyd.service", "virtproxyd-tls.socket"},
+	} {
+		cmd := ListenerStartCommand(profileOf(t, tc.id, tc.version))
+		stop := strings.Index(cmd, "systemctl stop '"+tc.svc+"'")
+		start := strings.Index(cmd, "systemctl start '"+tc.unit+"'")
+		if stop < 0 || start < stop || !strings.HasSuffix(cmd, "systemctl is-active --quiet '"+tc.unit+"'") {
+			t.Errorf("%s: %s", tc.id, cmd)
+		}
+		if strings.Contains(cmd, "restart") || strings.Contains(cmd, "-tcp.socket") {
+			t.Errorf("%s: %s", tc.id, cmd)
+		}
+	}
+	if cmd := ListenerStartCommand(profileOf(t, "alpine", "3.22")); cmd != "" {
+		t.Errorf("alpine: %q", cmd)
 	}
 }

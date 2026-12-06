@@ -296,7 +296,7 @@ With `daemon`:
 3. The `default` network of Debian/Ubuntu (`virbr0`, 192.168.122.0/24, autostarted) is **left alone** and reported once: it does not collide with Norca's networks by default, and the driver decides which networks VMs use (decided, Q3).
 4. `/dev/kvm` when present: group `kvm`, mode 0660 *(verify the udev rules per family)*; a wrong mode is a warning, not changed.
 
-With `migration.enabled` (section 7): certificates and keys written, the configuration keys of section 7.3 set, the TLS listener enabled and started, the daemon restarted when its configuration changed. **Restarting libvirtd or virtqemud does not stop running domains** (QEMU processes are separate and are reattached); this is why the step may restart them on a host with VMs. *(verify on each family in the lab, with a running domain)*.
+With `migration.enabled` (section 7): certificates and keys written, the configuration keys of section 7.3 set, the TLS listener enabled, the daemon restarted when its configuration changed. On systemd the TLS socket starts inside that restart (the service stopped, the socket started, the service started; systemd refuses to start a socket whose service is active), and an enabled but inactive TLS socket is a reason to restart by itself (ruling R14, lab run 20261206-015937). **Restarting libvirtd or virtqemud does not stop running domains** (QEMU processes are separate and are reattached); this is why the step may restart them on a host with VMs. *(verify on each family in the lab, with a running domain)*.
 
 **No restart during a migration** (decided). Before it restarts a libvirt daemon (a configuration or certificate change), the step asks whether a migration runs on the host, through the local socket:
 

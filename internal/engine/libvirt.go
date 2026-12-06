@@ -971,10 +971,36 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool
 	if listener {
 		why = append(why, "TLS listener")
 	}
-	if len(why) == 0 {
+	var reasons []string
+	if len(why) > 0 {
+		reasons = append(reasons, strings.Join(why, ", ")+" changed")
+	}
+	// An enabled TLS socket that is not active starts inside the restart:
+	// after the migration check, so a running migration defers it with the
+	// restart (the marker), and an apply that finds it still inactive
+	// restarts for it alone.
+	var before func() error
+	if start := libvirt.ListenerStartCommand(p); start != "" {
+		q := connector.ShellQuote(p.TLSUnit)
+		active, err := t.conn.ExecuteCommand("systemctl is-active --quiet " + q + " && echo active || true")
+		if err != nil {
+			return false, fmt.Errorf("libvirt: the state of %s: %w", p.TLSUnit, err)
+		}
+		if strings.TrimSpace(active) != "active" {
+			reasons = append(reasons, p.TLSUnit+" not started")
+			before = func() error {
+				if out, err := t.conn.ExecuteCommand(start); err != nil {
+					return fmt.Errorf("libvirt: start of %s: %w (output: %s)", p.TLSUnit, err, strings.TrimSpace(out))
+				}
+				return nil
+			}
+		}
+	}
+	if len(reasons) == 0 {
 		return false, nil
 	}
-	return true, r.restartLibvirt(t, strings.Join(why, ", ")+" changed")
+	_, err = r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
+	return true, err
 }
 
 // libvirtRecorder writes the libvirt record of a node ahead of each change

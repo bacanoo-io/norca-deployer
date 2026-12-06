@@ -50,7 +50,12 @@ type migHost struct {
 	// systemctl is-active of a TLS unit.
 	listening string
 	tlsActive bool
+	// busy: a domain with a migration job runs (virsh answers so).
+	busy bool
 }
+
+// tlsStartRe is the start of a TLS socket; the fake makes it active.
+var tlsStartRe = regexp.MustCompile(`systemctl start '[a-z]+-tls[.]socket'`)
 
 var (
 	chgrpRe  = regexp.MustCompile(`chgrp '([^']+)' '([^']+)'`)
@@ -65,7 +70,14 @@ func newMigHost(addrs map[string][]string) *migHost {
 				h.groups[m[2]] = m[1]
 			}
 		}
+		if !strings.HasPrefix(cmd, "# check:") && tlsStartRe.MatchString(cmd) {
+			h.tlsActive = true
+		}
 		switch {
+		case h.busy && strings.HasPrefix(cmd, "timeout 20 virsh -c qemu:///system list "):
+			return "vm1\n", nil, true
+		case h.busy && strings.HasPrefix(cmd, "timeout 20 virsh -c qemu:///system domjobinfo "):
+			return "Job type:         Unbounded\n", nil, true
 		case strings.HasPrefix(cmd, "stat -c '%n %G %a' "):
 			var b strings.Builder
 			for _, m := range quotedRe.FindAllStringSubmatch(strings.TrimPrefix(cmd, "stat -c '%n %G %a' "), -1) {
@@ -469,8 +481,17 @@ func TestLibvirtMigrationStep(t *testing.T) {
 		t.Errorf("libvirtd.conf:\n%s", server)
 	}
 	cmds := strings.Join(h.Commands, "\n")
-	if !strings.Contains(cmds, "systemctl enable --now 'libvirtd-tls.socket'") || strings.Contains(cmds, "tcp.socket") {
+	if !strings.Contains(cmds, "systemctl enable 'libvirtd-tls.socket'") || strings.Contains(cmds, "--now 'libvirtd-tls.socket'") ||
+		strings.Contains(cmds, "tcp.socket") {
 		t.Errorf("listener: %s", cmds)
+	}
+	// The TLS socket starts while libvirtd is stopped, then the restart
+	// starts libvirtd with it.
+	stop := strings.Index(cmds, "systemctl stop 'libvirtd.service'")
+	start := strings.Index(cmds, "systemctl start 'libvirtd-tls.socket'")
+	restart := strings.Index(cmds, "systemctl restart 'libvirtd.service'")
+	if stop < 0 || start < stop || restart < start || !h.tlsActive {
+		t.Errorf("order stop %d, start %d, restart %d, active %t:\n%s", stop, start, restart, h.tlsActive, cmds)
 	}
 	if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 || !strings.Contains(out, "restarted") {
 		t.Errorf("%d restarts, output %q", n, out)
@@ -1113,5 +1134,72 @@ func TestLibvirtdListenRefused(t *testing.T) {
 	h.Files["/etc/sysconfig/libvirtd"] = []byte("LIBVIRTD_ARGS='--listen'\n")
 	if errs := r.checkLibvirtFacts(tg); len(errs) != 1 || errs[0].Error() != want("/etc/sysconfig/libvirtd") {
 		t.Fatalf("monolithic rocky: %v", errs)
+	}
+}
+
+// The TLS socket's start stops the server service, so it is guarded like
+// the restart: while a migration runs nothing is stopped and the marker
+// is written; the next apply, with the socket enabled but inactive,
+// completes it.
+func TestListenerStartDeferredWhileMigrating(t *testing.T) {
+	for _, tc := range []struct {
+		facts      *host.Facts
+		svc, unit  string
+		restartCmd string
+	}{
+		{libvirtFacts("debian", "12", "amd64"), "libvirtd.service", "libvirtd-tls.socket", "systemctl restart 'libvirtd.service'"},
+		{libvirtFacts("rocky", "9.6", "amd64"), "virtproxyd.service", "virtproxyd-tls.socket", "systemctl restart 'virtqemud.service' 'virtproxyd.service'"},
+	} {
+		t.Run(tc.facts.OSID, func(t *testing.T) {
+			r, tg, h := migStepTarget(t, tc.facts)
+			h.busy = true
+			out := captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			cmds := strings.Join(h.Commands, "\n")
+			if strings.Contains(cmds, "systemctl stop ") || strings.Contains(cmds, "systemctl start '"+tc.unit+"'") ||
+				strings.Contains(cmds, "systemctl restart ") || h.tlsActive {
+				t.Fatalf("something was stopped or started during a migration:\n%s", cmds)
+			}
+			if !strings.Contains(cmds, "systemctl enable '"+tc.unit+"'") {
+				t.Errorf("the socket is not enabled:\n%s", cmds)
+			}
+			if _, ok := h.Files[libvirt.RestartMarker]; !ok || !strings.Contains(out, "[WARN]") {
+				t.Fatalf("no marker or warning: %q", out)
+			}
+
+			// The next apply: nothing else changed, the migration is over.
+			h.busy, h.done, h.Commands = false, true, nil
+			captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			cmds = strings.Join(h.Commands, "\n")
+			stop := strings.Index(cmds, "systemctl stop '"+tc.svc+"'")
+			start := strings.Index(cmds, "systemctl start '"+tc.unit+"'")
+			restart := strings.Index(cmds, tc.restartCmd)
+			if stop < 0 || start < stop || restart < start || !h.tlsActive {
+				t.Fatalf("not completed: stop %d, start %d, restart %d:\n%s", stop, start, restart, cmds)
+			}
+			if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 {
+				t.Errorf("%d restarts", n)
+			}
+			if _, ok := h.Files[libvirt.RestartMarker]; ok {
+				t.Error("the marker stays")
+			}
+			// With the socket active, the apply after does nothing.
+			h.Commands = nil
+			captureStdout(t, func() {
+				if err := r.libvirtStep(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if c := strings.Join(h.Commands, "\n"); strings.Contains(c, "systemctl stop ") || strings.Contains(c, "systemctl restart ") {
+				t.Fatalf("third apply:\n%s", c)
+			}
+		})
 	}
 }

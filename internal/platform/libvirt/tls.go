@@ -144,8 +144,11 @@ func MigrationKeys(p *Profile, allowedDN []string, addr string, minPort, maxPort
 	}
 }
 
-// ListenerStep enables and starts the TLS socket of a systemd profile. On
-// OpenRC there is no unit: libvirtd listens with the token ListenToken in
+// ListenerStep enables the TLS socket of a systemd profile, without
+// starting it: systemd refuses to start a socket whose service is active
+// ("Socket service libvirtd.service already active, refusing"), so the
+// start belongs to the guarded restart (ListenerStartCommand). On OpenRC
+// there is no unit: libvirtd listens with the token ListenToken in
 // LIBVIRTD_OPTS (AddToken on ConfDLibvirtd) and listen_tls in its
 // configuration, and the step is the zero Step, which the caller skips.
 // The plain TCP socket is never enabled.
@@ -156,10 +159,27 @@ func ListenerStep(p *Profile) step.Step {
 	q := connector.ShellQuote(p.TLSUnit)
 	return step.Step{
 		Name:  "libvirt TLS listener",
-		Check: "systemctl is-enabled --quiet " + q + " && systemctl is-active --quiet " + q,
-		Apply: "systemctl enable --now " + q + "\n" +
-			"log " + connector.ShellQuote(p.TLSUnit+" enabled and started"),
+		Check: "systemctl is-enabled --quiet " + q,
+		Apply: "systemctl enable " + q + "\n" +
+			"log " + connector.ShellQuote(p.TLSUnit+" enabled (started with the restart of "+p.ServerService+")"),
 	}
+}
+
+// ListenerStartCommand starts the TLS socket of a systemd profile while its
+// service is stopped: the server service (libvirtd, or virtproxyd on the
+// modular family) stops and the socket starts; the restart that follows
+// starts the service, and systemd hands it the socket's fd. A connection
+// to the service's other sockets can start it again in between, so the
+// pair is tried three times; the command fails unless the socket is active
+// at the end. It runs only where a restart may run (no migration). "" on
+// OpenRC.
+func ListenerStartCommand(p *Profile) string {
+	if p.OpenRC || p.TLSUnit == "" {
+		return ""
+	}
+	svc, sock := connector.ShellQuote(p.ServerService), connector.ShellQuote(p.TLSUnit)
+	return "i=0; until systemctl stop " + svc + " && systemctl start " + sock + "; do " +
+		"i=$((i+1)); [ \"$i\" -ge 3 ] && break; sleep 1; done; systemctl is-active --quiet " + sock
 }
 
 // SELinuxPaths are the paths of live migration whose SELinux labels the
