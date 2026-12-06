@@ -41,7 +41,7 @@ func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 	if err != nil {
 		return nil, true
 	}
-	for _, d := range strings.Fields(out) {
+	for d := range strings.FieldsSeq(out) {
 		if !time.Now().Before(deadline) {
 			unknown = true
 			break
@@ -78,7 +78,7 @@ func stateBusy(state, reason string) bool {
 
 // parseJobType returns the value of the "Job type:" line of domjobinfo.
 func parseJobType(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Job type:"); ok {
 			return strings.TrimSpace(v)
 		}

@@ -113,7 +113,7 @@ func TestNoCephDevPackages(t *testing.T) {
 	re := regexp.MustCompile(`^(librbd-dev|librbd-devel|ceph-dev|ceph-common)$`)
 	for _, id := range []string{"debian", "ubuntu", "rocky", "alpine"} {
 		for _, arch := range []string{"amd64", "arm64"} {
-			for i := 0; i < 8; i++ {
+			for i := range 8 {
 				f := facts(id, "13")
 				f.Arch = arch
 				o := Options{Daemon: i&1 != 0, RBD: i&2 != 0, Development: i&4 != 0}

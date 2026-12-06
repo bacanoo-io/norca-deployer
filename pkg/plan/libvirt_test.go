@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 // libvirtPlan is a valid plan with one master, two Linux clients and one
 // Windows client, without a libvirt block.
 func libvirtPlan() *DeploymentPlan {
@@ -65,7 +63,7 @@ func TestLibvirtDefaults(t *testing.T) {
 		t.Error("the port constants changed")
 	}
 
-	c = &LibvirtConfig{Daemon: boolPtr(false), DisableGuestsService: boolPtr(false),
+	c = &LibvirtConfig{Daemon: new(false), DisableGuestsService: new(false),
 		Migration: &LibvirtMigration{Enabled: true, PortMin: 50000, PortMax: 50010}}
 	if c.DaemonOn() || c.GuestsOff() || !c.MigrationOn() {
 		t.Errorf("explicit values ignored: daemon %v, guests off %v, migration %v", c.DaemonOn(), c.GuestsOff(), c.MigrationOn())
@@ -146,9 +144,9 @@ func TestValidateLibvirt(t *testing.T) {
 		{name: "unknown role", block: &LibvirtConfig{Roles: []string{"worker"}},
 			err: "libvirt.roles: worker must be master or client"},
 		{name: "windows host", block: &LibvirtConfig{Hosts: []string{"win-01"}}, err: "is a Windows node"},
-		{name: "rbd without daemon", block: &LibvirtConfig{RBD: true, Daemon: boolPtr(false)},
+		{name: "rbd without daemon", block: &LibvirtConfig{RBD: true, Daemon: new(false)},
 			err: "libvirt.rbd needs libvirt.daemon"},
-		{name: "migration without daemon", block: func() *LibvirtConfig { c := enabled(LibvirtMigration{}); c.Daemon = boolPtr(false); return c }(),
+		{name: "migration without daemon", block: func() *LibvirtConfig { c := enabled(LibvirtMigration{}); c.Daemon = new(false); return c }(),
 			err: "libvirt.migration needs libvirt.daemon"},
 		{name: "crb without development", block: &LibvirtConfig{EnableCRB: true},
 			err: "libvirt.enable_crb needs libvirt.development"},
