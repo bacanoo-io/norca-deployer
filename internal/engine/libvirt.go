@@ -9,7 +9,9 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
@@ -180,6 +182,9 @@ func (r *Runner) libvirtStep(t *target) error {
 	if !r.libvirtSelects(t) || !c.DaemonOn() {
 		return nil
 	}
+	if err := r.pendingLibvirtRestart(t); err != nil {
+		return err
+	}
 	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
 		return err
@@ -201,4 +206,102 @@ func (r *Runner) libvirtStep(t *target) error {
 		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
 	}
 	return nil
+}
+
+// restartLibvirt restarts the libvirt daemons that read the files the
+// block changed (section 6.4 of the design), unless a migration runs: then
+// it writes the marker libvirt.RestartMarker, warns and returns nil, and
+// the next apply restarts. It never touches a migration. The units are the
+// server service of the node's profile (libvirtd, or virtproxyd on the
+// modular RHEL family, which reads the TLS files and the allowed DN list)
+// and with migration on the modular family also virtqemud (qemu.conf).
+// reason says why, for the log. It does not mark the node changed: the
+// libvirt step never asks for the agent's restart.
+func (r *Runner) restartLibvirt(t *target, reason string) error {
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return err
+	}
+	p, err = libvirt.DetectMonolithic(t.conn, p)
+	if err != nil {
+		return err
+	}
+	units := []string{p.ServerService}
+	if p.Modular && r.plan.Libvirt.MigrationOn() {
+		units = []string{"virtqemud.service", p.ServerService}
+	}
+	// Written ahead: the marker stays until the restart succeeded, so a
+	// failed or interrupted restart is retried by the next apply.
+	if err := t.conn.MkdirAll(cliStateDir, 0o700); err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	note := "written by norca-deployer: a libvirt restart (" + reason + ") is not done yet\n"
+	if err := t.conn.CopyFile(strings.NewReader(note), libvirt.RestartMarker, 0o600); err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	svc := strings.Join(units, " ")
+	busy, unknown := libvirt.MigrationsRunning(t.conn)
+	if len(busy) > 0 {
+		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
+		return nil
+	}
+	if unknown && !libvirtDaemonDown(t, p, units) {
+		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
+		return nil
+	}
+	quoted := make([]string, len(units))
+	for i, u := range units {
+		quoted[i] = connector.ShellQuote(u)
+	}
+	cmd := "systemctl restart " + strings.Join(quoted, " ")
+	if p.OpenRC {
+		cmd = "rc-service " + quoted[0] + " restart"
+	}
+	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+		return fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
+	}
+	fmt.Printf("    -> [%s] libvirt: %s restarted (%s)\n", t.node.Host, svc, reason)
+	if out, err := t.conn.ExecuteCommand("rm -f " + connector.ShellQuote(libvirt.RestartMarker)); err != nil {
+		return fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// libvirtDaemonDown reports whether every daemon unit is certainly not
+// running: then no migration can run through it and a restart is safe
+// although virsh did not answer. An unclear answer (an active unit, an
+// empty or unexpected output, a failed check) is "not down".
+func libvirtDaemonDown(t *target, p *libvirt.Profile, units []string) bool {
+	for _, u := range units {
+		var cmd string
+		if p.OpenRC {
+			cmd = "rc-service " + connector.ShellQuote(u) + " status >/dev/null 2>&1 && echo active || echo inactive"
+		} else {
+			cmd = "systemctl is-active " + connector.ShellQuote(u) + " 2>/dev/null || true"
+		}
+		out, err := t.conn.ExecuteCommand(cmd)
+		if err != nil {
+			return false
+		}
+		switch strings.TrimSpace(out) {
+		case "inactive", "failed":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pendingLibvirtRestart carries out a restart an earlier apply deferred
+// (or could not finish): the marker is there, so the daemons restart now
+// unless a migration runs still.
+func (r *Runner) pendingLibvirtRestart(t *target) error {
+	ok, err := t.conn.FileExists(libvirt.RestartMarker)
+	if err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	return r.restartLibvirt(t, "deferred by an earlier apply")
 }
