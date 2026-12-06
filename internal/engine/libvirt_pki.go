@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -29,25 +32,15 @@ import (
 // Where a VM host keeps the libvirt CA, its certificate and its key
 // (design §7.3): the daemon's server and client copies under
 // /etc/pki/libvirt, QEMU's under /etc/pki/qemu.
-const (
-	libvirtHostCAPath     = "/etc/pki/CA/cacert.pem"
-	libvirtServerCertPath = "/etc/pki/libvirt/servercert.pem"
-	libvirtServerKeyPath  = "/etc/pki/libvirt/private/serverkey.pem"
-)
+// The paths are those libvirt.TLSSteps writes; the first copy of each is
+// the daemon's server certificate and key.
+const libvirtHostCAPath = libvirt.CACertPath
 
 var (
-	libvirtHostCertCopies = []string{
-		libvirtServerCertPath,
-		"/etc/pki/libvirt/clientcert.pem",
-		"/etc/pki/qemu/server-cert.pem",
-		"/etc/pki/qemu/client-cert.pem",
-	}
-	libvirtHostKeyCopies = []string{
-		libvirtServerKeyPath,
-		"/etc/pki/libvirt/private/clientkey.pem",
-		"/etc/pki/qemu/server-key.pem",
-		"/etc/pki/qemu/client-key.pem",
-	}
+	libvirtHostCertCopies = libvirt.HostCertPaths()
+	libvirtHostKeyCopies  = libvirt.HostKeyPaths()
+	libvirtServerCertPath = libvirtHostCertCopies[0]
+	libvirtServerKeyPath  = libvirtHostKeyCopies[0]
 )
 
 // libvirtCAYears is the validity of a libvirt CA the deployer makes.
@@ -179,25 +172,23 @@ func AllowedDN(plan *config.DeploymentPlan) []string {
 }
 
 // libvirtHostCert returns the certificate of a VM host. The certificate on
-// the node is kept while it fits (signed by the libvirt CA, the identity's
-// CN, O, OU and names, more than certMinValidity left, less near the end of
-// the CA) and every copy of it and of its key is on the node
-// (libvirtHostCertCopies, libvirtHostKeyCopies). Then reissued is false,
-// certPEM is the node's certificate and keyPEM is nil: the copies are
-// complete and nothing is to be written. Otherwise a new certificate and
-// key are issued for leafYears, never beyond the CA. A node that cannot
-// tell (a read fails other than for a missing file) is an error: a
-// passing connection problem must not replace the certificate.
+// the node is kept when libvirtReusableCert says so: then reissued is
+// false, certPEM is the node's certificate and keyPEM is nil, and the
+// copies are complete and consistent, so nothing is to be written.
+// Otherwise a new certificate and key are issued for leafYears, never
+// beyond the CA. A node that cannot tell (a read fails other than for a
+// missing file) is an error: a passing connection problem must not
+// replace the certificate.
 func (r *Runner) libvirtHostCert(t *target, migrationAddr string) (certPEM, keyPEM []byte, reissued bool, err error) {
 	if r.libvirtCA == nil {
 		return nil, nil, false, fmt.Errorf("node [%s]: no libvirt CA (migration is off)", t.node.Host)
 	}
 	id := libvirtIdentity(r.plan, t.node, migrationAddr)
-	current, err := r.libvirtHostCertOnNode(t)
+	current, err := r.libvirtReusableCert(t, id)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("node [%s]: libvirt host certificate: %w", t.node.Host, err)
 	}
-	if current != nil && r.libvirtCertFits(current, id) {
+	if current != nil {
 		return current, nil, false, nil
 	}
 	bundle, err := r.libvirtCA.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
@@ -207,10 +198,18 @@ func (r *Runner) libvirtHostCert(t *target, migrationAddr string) (certPEM, keyP
 	return bundle.CertPEM, bundle.KeyPEM, true, nil
 }
 
-// libvirtHostCertOnNode returns the server certificate of a VM host when
-// every copy of the certificate and of its key exists, nil when one is
-// missing.
-func (r *Runner) libvirtHostCertOnNode(t *target) ([]byte, error) {
+// libvirtReusableCert returns the server certificate of a VM host when it
+// can be kept, nil when it is to be reissued. It is kept only when every
+// copy of the certificate and of the key is on the node
+// (libvirtHostCertCopies, libvirtHostKeyCopies), the certificate copies
+// are byte-equal, the key copies are byte-equal, the key belongs to the
+// certificate, the key files have their owner group and mode (the
+// daemon's 0600, QEMU's root:<qemu group> 0640), and the certificate fits
+// (libvirtCertFits). So an apply cut off between the certificate and the
+// key copies of a reissue, or a key whose group was changed, is reissued
+// and written whole by the next apply.
+func (r *Runner) libvirtReusableCert(t *target, id pki.Identity) ([]byte, error) {
+	copies := map[string][]byte{}
 	for _, p := range slices.Concat(libvirtHostCertCopies, libvirtHostKeyCopies) {
 		exists, err := t.conn.FileExists(p)
 		if err != nil {
@@ -219,12 +218,73 @@ func (r *Runner) libvirtHostCertOnNode(t *target) ([]byte, error) {
 		if !exists {
 			return nil, nil
 		}
+		data, err := t.conn.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		copies[p] = data
 	}
-	current, err := t.conn.ReadFile(libvirtServerCertPath)
+	cert, key := copies[libvirtServerCertPath], copies[libvirtServerKeyPath]
+	for _, p := range libvirtHostCertCopies {
+		if !bytes.Equal(copies[p], cert) {
+			return nil, nil
+		}
+	}
+	for _, p := range libvirtHostKeyCopies {
+		if !bytes.Equal(copies[p], key) {
+			return nil, nil
+		}
+	}
+	if _, err := tls.X509KeyPair(cert, key); err != nil {
+		return nil, nil //nolint:nilerr // a key of another certificate: reissued
+	}
+	ok, err := r.libvirtKeyFilesRight(t)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if !r.libvirtCertFits(cert, id) {
+		return nil, nil
+	}
+	return cert, nil
+}
+
+// libvirtKeyFilesRight reports whether the key copies have the group and
+// mode TLSSteps gives them: QEMU's root:<qemu group> 0640, the daemon's
+// 0600.
+func (r *Runner) libvirtKeyFilesRight(t *target) (bool, error) {
+	if t.facts == nil {
+		return false, errors.New("the facts of the node are not known")
+	}
+	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", libvirtServerCertPath, err)
+		return false, err
 	}
-	return current, nil
+	quoted := make([]string, len(libvirtHostKeyCopies))
+	for i, k := range libvirtHostKeyCopies {
+		quoted[i] = connector.ShellQuote(k)
+	}
+	out, err := t.conn.ExecuteCommand("stat -c '%n %G %a' " + strings.Join(quoted, " "))
+	if err != nil {
+		return false, fmt.Errorf("the owners of the key files: %w", err)
+	}
+	got := map[string][2]string{}
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) == 3 {
+			got[f[0]] = [2]string{f[1], f[2]}
+		}
+	}
+	for _, k := range libvirtHostKeyCopies {
+		want := [2]string{"", "600"}
+		if strings.HasPrefix(k, libvirt.QEMUTLSDir+"/") {
+			want = [2]string{p.QEMUGroup, "640"}
+		}
+		g, ok := got[k]
+		if !ok || g[1] != want[1] || want[0] != "" && g[0] != want[0] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // checkLibvirtCA refuses an apply whose libvirt CA is not the one the VM

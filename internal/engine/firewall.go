@@ -67,6 +67,8 @@ func (r *Runner) configureFirewall(t *target) error {
 			spec.Extra = append(spec.Extra, firewall.Extra{Port: strings.Replace(ep.Port, "-", ":", 1), Proto: proto, Sources: sources})
 		}
 	}
+	// Live migration between the VM hosts (libvirt.migration).
+	spec.Extra = append(spec.Extra, r.libvirtFirewallExtras(t)...)
 	// The port the deployer reached the node on stays open; the ports sshd
 	// listens on are detected on the node as well.
 	if t.node.Connection.Mode != "local" {

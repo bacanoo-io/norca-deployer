@@ -10,6 +10,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/selinux"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
@@ -187,5 +188,12 @@ func (r *Runner) restoreSELinuxLabels(t *target) error {
 	if f == nil || f.Family != host.FamilyRHEL || !f.SELinuxActive() || !(t.wrote || t.changed) {
 		return nil
 	}
-	return r.runSteps(t, "SELinux labels", []step.Step{selinux.RestoreStep(selinux.NodePaths(t.paths), false)})
+	paths := selinux.NodePaths(t.paths)
+	// The TLS files and the configuration files of live migration.
+	if r.libvirtSelects(t) && r.plan.Libvirt.MigrationOn() {
+		if p, err := libvirt.ProfileFor(f); err == nil {
+			paths.Recursive = append(paths.Recursive, libvirt.SELinuxPaths(p)...)
+		}
+	}
+	return r.runSteps(t, "SELinux labels", []step.Step{selinux.RestoreStep(paths, false)})
 }

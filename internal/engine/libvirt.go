@@ -4,19 +4,28 @@
 package engine
 
 import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
 )
 
 // The libvirt block on the nodes it selects: its packages in the install
@@ -77,8 +86,8 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
 	}
 	if r.plan.Libvirt.MigrationOn() && t.conn != nil {
-		if err := r.libvirtConfigConflict(t); err != nil {
-			return []error{err}
+		if errs := r.libvirtMigrationPreflight(t); len(errs) > 0 {
+			return errs
 		}
 	}
 	for _, w := range []string{libvirt.ArchWarning(f), libvirt.UntestedWarning(f)} {
@@ -89,36 +98,116 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 	return nil
 }
 
-// libvirtWantedKeys (a method: the ports come from the plan) are the managed keys of the configuration files the
-// migration sets, per file, with the values known from the plan. Task 7
-// replaces the body with MigrationKeys, which adds tls_allowed_dn_list and
-// the migration address and host.
-func (r *Runner) libvirtWantedKeys(t *target) map[string][]libvirt.Key {
+// libvirtWantedKeys are the managed keys of the configuration files the
+// migration sets on a VM host, per file (libvirt.MigrationKeys): the
+// preflight's conflict check and the libvirt step use the same keys. p is
+// the profile of the daemon the node runs (DetectMonolithic), addr its
+// migration address.
+func (r *Runner) libvirtWantedKeys(p *libvirt.Profile, addr string) map[string][]libvirt.Key {
 	lo, hi := r.plan.Libvirt.MigrationPorts()
-	return map[string][]libvirt.Key{
-		"/etc/libvirt/qemu.conf": {
-			{Name: "migrate_tls_x509_cert_dir", Value: `"/etc/pki/qemu"`},
-			{Name: "migrate_tls_x509_verify", Value: "1"},
-			{Name: "migrate_tls_force", Value: "1"},
-			{Name: "migration_port_min", Value: strconv.Itoa(lo)},
-			{Name: "migration_port_max", Value: strconv.Itoa(hi)},
-		},
+	return libvirt.MigrationKeys(p, AllowedDN(r.plan), addr, lo, hi)
+}
+
+// libvirtMigrationPreflight is the part of the preflight that live
+// migration adds on a node that has its connection (section 6.1): the
+// managed keys, the TLS files and the TLS port. A node whose migration
+// address cannot be resolved is left to resolveMigrationAddresses, which
+// refuses it right after the preflight.
+func (r *Runner) libvirtMigrationPreflight(t *target) []error {
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return []error{err}
 	}
+	p, err = libvirt.DetectMonolithic(t.conn, p)
+	if err != nil {
+		return []error{err}
+	}
+	addr, err := r.migrationAddress(t)
+	if err != nil {
+		return nil // reported by resolveMigrationAddresses
+	}
+	rec, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return []error{err}
+	}
+	if err := r.libvirtConfigConflict(t, p, addr, rec); err != nil {
+		return []error{err}
+	}
+	if err := libvirtdListenConflict(t, p); err != nil {
+		return []error{err}
+	}
+	errs := r.libvirtTLSFileConflicts(t, addr, rec)
+	if err := r.libvirtPortInUse(t, p, rec); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+// libvirtdArgsFiles hold LIBVIRTD_ARGS of the monolithic libvirtd under
+// systemd (Debian and Ubuntu; the RHEL family).
+var libvirtdArgsFiles = []string{"/etc/default/libvirtd", "/etc/sysconfig/libvirtd"}
+
+// libvirtdListenConflict refuses a systemd node whose monolithic libvirtd
+// runs with --listen (-l), set in LIBVIRTD_ARGS or in the ExecStart of its
+// unit: libvirtd refuses --listen together with socket activation, so
+// libvirtd-tls.socket could not take over. The modular daemons have no
+// --listen; on OpenRC --listen is how libvirtd listens.
+func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
+	if p.OpenRC || p.ServerService != "libvirtd.service" {
+		return nil
+	}
+	refuse := func(file string) error {
+		return fmt.Errorf("node [%s]: libvirtd runs with --listen (%s); remove it so %s can take over, then apply again (nothing was changed)",
+			t.node.Host, file, p.TLSUnit)
+	}
+	for _, file := range libvirtdArgsFiles {
+		data, err := t.conn.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("libvirt: %s: %w", file, err)
+		}
+		for line := range strings.Lines(string(data)) {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok && strings.TrimSpace(strings.TrimPrefix(key, "export ")) == "LIBVIRTD_ARGS" && hasListen(strings.Trim(strings.TrimSpace(value), `"'`)) {
+				return refuse(file)
+			}
+		}
+	}
+	out, err := t.conn.ExecuteCommand("systemctl cat libvirtd.service 2>/dev/null || true")
+	if err != nil {
+		return fmt.Errorf("libvirt: the unit of libvirtd: %w", err)
+	}
+	// The ExecStart in effect: the last one, after an empty one resets the
+	// list (a drop-in).
+	file, execFile, exec := "libvirtd.service", "", ""
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if f, ok := strings.CutPrefix(line, "# /"); ok {
+			file = "/" + f
+			continue
+		}
+		if cmd, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			execFile, exec = file, cmd
+		}
+	}
+	if hasListen(exec) {
+		return refuse(execFile)
+	}
+	return nil
+}
+
+// hasListen reports whether a libvirtd command line has --listen or -l.
+func hasListen(args string) bool {
+	return slices.ContainsFunc(strings.Fields(args), func(a string) bool { return a == "--listen" || a == "-l" })
 }
 
 // libvirtConfigConflict reads the configuration files that exist on the
 // node and refuses a managed key with a third value (section 6.1).
-func (r *Runner) libvirtConfigConflict(t *target) error {
-	p, err := libvirt.ProfileFor(t.facts)
-	if err != nil {
-		return err
-	}
+func (r *Runner) libvirtConfigConflict(t *target, p *libvirt.Profile, addr string, rec *libvirt.Record) error {
 	defaults := libvirt.ShippedDefaults(p)
-	prior, _, err := libvirt.ReadRecord(t.conn)
-	if err != nil {
-		return err
-	}
-	wanted := r.libvirtWantedKeys(t)
+	wanted := r.libvirtWantedKeys(p, addr)
 	for _, file := range slices.Sorted(maps.Keys(wanted)) {
 		keys := wanted[file]
 		ok, err := t.conn.FileExists(file)
@@ -132,11 +221,154 @@ func (r *Runner) libvirtConfigConflict(t *target) error {
 		if err != nil {
 			return fmt.Errorf("libvirt: %s: %w", file, err)
 		}
-		if _, _, err := libvirt.EditKeys(data, file, keys, defaults, prior.Keys); err != nil {
+		if _, _, err := libvirt.EditKeys(data, file, keys, defaults, rec.Keys); err != nil {
 			return fmt.Errorf("libvirt: %w", err)
 		}
 	}
 	return nil
+}
+
+// libvirtTLSFileConflicts refuses the TLS files of the node that are not
+// the deployer's (section 6.1): a target path of the TLS steps that
+// exists, that the record does not name (Files), and that is not what the
+// deployer writes. A CA copy is the deployer's when it holds the region CA
+// (the step adopts it). A certificate copy is when the region CA signed it
+// for this node's identity (CN, O, OU), even when it is to be reissued (a
+// set whose record was lost); a key copy is when it belongs to such a
+// certificate copy on the node. The step writes them anew or keeps them,
+// and records them. Each refusal names its file.
+func (r *Runner) libvirtTLSFileConflicts(t *target, addr string, rec *libvirt.Record) []error {
+	if r.libvirtCA == nil {
+		return nil
+	}
+	id := libvirtIdentity(r.plan, t.node, addr)
+	contents := map[string][]byte{}
+	var errs []error
+	for _, p := range slices.Concat(libvirt.CACopyPaths(), libvirtHostCertCopies, libvirtHostKeyCopies) {
+		if slices.Contains(rec.Files, p) {
+			continue
+		}
+		exists, err := t.conn.FileExists(p)
+		if err == nil && exists {
+			contents[p], err = t.conn.ReadFile(p)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("libvirt: %s: %w", p, err))
+		}
+	}
+	var ours [][]byte // the certificate copies of this node by the region CA
+	for _, p := range libvirtHostCertCopies {
+		if data, ok := contents[p]; ok && r.libvirtCertOfNode(data, id) {
+			ours = append(ours, data)
+		}
+	}
+	for _, p := range slices.Concat(libvirt.CACopyPaths(), libvirtHostCertCopies, libvirtHostKeyCopies) {
+		data, ok := contents[p]
+		if !ok {
+			continue
+		}
+		var own bool
+		switch {
+		case slices.Contains(libvirt.CACopyPaths(), p):
+			own = bytes.Equal(data, r.libvirtCA.CertPEM)
+		case slices.Contains(libvirtHostCertCopies, p):
+			own = r.libvirtCertOfNode(data, id)
+		default:
+			own = slices.ContainsFunc(ours, func(cert []byte) bool {
+				_, err := tls.X509KeyPair(cert, data)
+				return err == nil
+			})
+		}
+		if !own {
+			errs = append(errs, fmt.Errorf("node [%s]: %s exists and was not written by norca-deployer; move it away or remove it (nothing was changed)",
+				t.node.Host, p))
+		}
+	}
+	return errs
+}
+
+// libvirtCertOfNode reports whether a certificate was signed by the
+// region's libvirt CA for the identity's CN, O and OU, whatever its names
+// and validity: a certificate the deployer issued for this node.
+func (r *Runner) libvirtCertOfNode(certPEM []byte, id pki.Identity) bool {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || cert.CheckSignatureFrom(r.libvirtCA.Certificate) != nil {
+		return false
+	}
+	return cert.Subject.CommonName == id.CN && slices.Equal(cert.Subject.Organization, id.Organization) &&
+		slices.Equal(cert.Subject.OrganizationalUnit, id.OrganizationalUnit)
+}
+
+// libvirtPortCmd prints the listeners of the TLS port: ss, or netstat
+// where ss is missing.
+var libvirtPortCmd = fmt.Sprintf("if command -v ss >/dev/null 2>&1; then ss -ltnpH 'sport = :%d'; "+
+	"else netstat -ltnp 2>/dev/null | awk '$4 ~ /:%d$/'; fi", config.LibvirtTLSPort, config.LibvirtTLSPort)
+
+// portOwnerRes find the programs in the listeners: ss -p prints
+// users:(("name",pid=..)), netstat -p ends a line with pid/name.
+var portOwnerRes = []*regexp.Regexp{regexp.MustCompile(`\("([^"]+)",pid=`), regexp.MustCompile(`\s\d+/(\S+)\s*$`)}
+
+// portOwners returns the names of the programs that hold the listeners,
+// in order, once each; none when the output has no process column.
+func portOwners(out string) []string {
+	var names []string
+	for line := range strings.Lines(out) {
+		for _, re := range portOwnerRes {
+			for _, m := range re.FindAllStringSubmatch(strings.TrimRight(line, "\r\n"), -1) {
+				if !slices.Contains(names, m[1]) {
+					names = append(names, m[1])
+				}
+			}
+		}
+	}
+	return names
+}
+
+// libvirtPortInUse refuses a node whose TLS port another program listens
+// on, when the deployer would turn the TLS listener on: its TLS unit is not
+// in the record (systemd), or LIBVIRTD_OPTS has no --listen yet (OpenRC).
+// The TLS unit of the node's own libvirt, active already, is no conflict.
+func (r *Runner) libvirtPortInUse(t *target, p *libvirt.Profile, rec *libvirt.Record) error {
+	if p.OpenRC {
+		data, err := t.conn.ReadFile(libvirt.ConfDLibvirtd)
+		if err == nil {
+			if _, tok := libvirt.AddToken(data, libvirt.ConfDLibvirtd, "LIBVIRTD_OPTS", libvirt.ListenToken); tok == nil {
+				return nil // libvirtd listens by its own options
+			}
+		}
+	} else if slices.Contains(rec.Units, p.TLSUnit) {
+		return nil
+	}
+	out, err := t.conn.ExecuteCommand(libvirtPortCmd)
+	if err != nil {
+		return fmt.Errorf("libvirt: the listeners of port %d: %w", config.LibvirtTLSPort, err)
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil
+	}
+	if !p.OpenRC {
+		q := connector.ShellQuote(p.TLSUnit)
+		active, err := t.conn.ExecuteCommand("systemctl is-active --quiet " + q + " && echo active || true")
+		if err == nil && strings.TrimSpace(active) == "active" {
+			return nil
+		}
+	}
+	// On OpenRC libvirtd listening by itself is its TLS listener; on
+	// systemd only the TLS socket unit may hold the port (a configured
+	// --listen is refused by libvirtdListenConflict).
+	owners := portOwners(out)
+	own := strings.TrimSuffix(p.ServerService, ".service")
+	if p.OpenRC && len(owners) > 0 && !slices.ContainsFunc(owners, func(n string) bool { return n != own }) {
+		return nil
+	}
+	if len(owners) > 0 {
+		return fmt.Errorf("port %d is in use by another program (%s)", config.LibvirtTLSPort, strings.Join(owners, ", "))
+	}
+	return fmt.Errorf("port %d is in use by another program", config.LibvirtTLSPort)
 }
 
 // libvirtCRB enables the CRB repository before the install transaction on
@@ -182,9 +414,6 @@ func (r *Runner) libvirtStep(t *target) error {
 	if !r.libvirtSelects(t) || !c.DaemonOn() {
 		return nil
 	}
-	if err := r.pendingLibvirtRestart(t); err != nil {
-		return err
-	}
 	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
 		return err
@@ -198,6 +427,15 @@ func (r *Runner) libvirtStep(t *target) error {
 	}
 	changed := t.changed
 	err = r.runSteps(t, "libvirt", libvirt.DaemonSteps(daemon, c))
+	restarted := false
+	if err == nil {
+		restarted, err = r.libvirtMigration(t, daemon)
+	}
+	// A restart an earlier apply deferred runs now, unless this apply's
+	// own restart (or its deferral) took its place.
+	if err == nil && !restarted {
+		err = r.pendingLibvirtRestart(t)
+	}
 	t.changed = changed
 	if err != nil {
 		return err
@@ -345,4 +583,478 @@ func (r *Runner) pendingLibvirtRestart(t *target) error {
 		return nil
 	}
 	return r.restartLibvirt(t, "deferred by an earlier apply")
+}
+
+// resolveMigrationAddresses resolves the migration address of every VM
+// host of the apply once, after the preflight and before any node is
+// prepared (section 6.1a of the design), into r.libvirtAddrs: the
+// certificate of each VM host and the firewall sources of its peers come
+// from it, so a node prepared early knows the peers prepared later. Only
+// with migration on.
+//
+// A VM host not reached keeps its allowance on its peers: its address is
+// the one the plan gives (migration_address, or the cluster address when
+// no interface is to be read), else the last one its reachable peers'
+// records name (Record.Peers). The firewall reconciliation is declarative
+// (a rule the spec lacks is removed) and its backends have no common way
+// to read one rule back, so the record is where the last address is kept.
+func (r *Runner) resolveMigrationAddresses(ts []*target) error {
+	r.libvirtAddrs = map[string]string{}
+	if !r.plan.Libvirt.MigrationOn() {
+		return nil
+	}
+	var errs []error
+	var unreached []*target
+	known := map[string]string{}
+	for _, t := range ts {
+		if !r.plan.LibvirtSelects(t.node, t.isMaster) {
+			continue
+		}
+		if t.err != nil || t.conn == nil || t.facts == nil {
+			unreached = append(unreached, t)
+			continue
+		}
+		addr, err := r.migrationAddress(t)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		r.libvirtAddrs[config.NodeKey(t.node)] = addr
+		rec, _, err := libvirt.ReadRecord(t.conn)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("node [%s]: %w (nothing was changed)", t.node.Host, err))
+			continue
+		}
+		for k, a := range rec.Peers {
+			if _, ok := known[k]; !ok {
+				known[k] = a
+			}
+		}
+	}
+	for _, t := range unreached {
+		key := config.NodeKey(t.node)
+		if addr, ok, err := r.plannedMigrationAddress(t.node); err == nil && ok {
+			r.libvirtAddrs[key] = addr
+			fmt.Printf("    [WARN] libvirt: %s not reached; its plan address %s is kept in the peers' migration rules\n", t.node.Host, addr)
+			continue
+		}
+		if addr, ok := known[key]; ok {
+			r.libvirtAddrs[key] = addr
+			fmt.Printf("    [WARN] libvirt: %s not reached; its migration rules on the peers are kept\n", t.node.Host)
+			continue
+		}
+		fmt.Printf("    [WARN] libvirt: %s not reached and its migration address is not known; the peers get no migration rules for it\n", t.node.Host)
+	}
+	return errors.Join(errs...)
+}
+
+// plannedMigrationAddress returns the migration address the plan gives a
+// node without reading it: its migration_address, or its cluster address
+// (cluster_address, else host) when no interface is to be read. ok is
+// false when only an interface of the node tells the address.
+func (r *Runner) plannedMigrationAddress(n *config.NodeConfig) (addr string, ok bool, err error) {
+	if l := n.Libvirt; l != nil && l.MigrationAddress != "" {
+		a, err := netip.ParseAddr(l.MigrationAddress)
+		if err != nil {
+			return "", false, fmt.Errorf("node [%s]: libvirt migration_address %q is not an IP address (nothing was changed)", n.Host, l.MigrationAddress)
+		}
+		return a.String(), true, nil
+	}
+	if r.migrationInterface(n) != "" {
+		return "", false, nil
+	}
+	a := n.ClusterAddress
+	if a == "" {
+		a = n.Host
+	}
+	ip, err := netip.ParseAddr(a)
+	if err != nil {
+		return "", false, fmt.Errorf("node [%s]: libvirt migration needs an IP address, and the cluster address of the node is the name %s: "+
+			"set its cluster_address, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)",
+			n.Host, a)
+	}
+	return ip.String(), true, nil
+}
+
+// migrationInterface is the interface whose first IPv4 address is the
+// node's migration address: the node's migration_interface, else the
+// block's; "" when none applies.
+func (r *Runner) migrationInterface(n *config.NodeConfig) string {
+	if l := n.Libvirt; l != nil && l.MigrationAddress != "" {
+		return ""
+	}
+	if l := n.Libvirt; l != nil && l.MigrationInterface != "" {
+		return l.MigrationInterface
+	}
+	return r.plan.Libvirt.Migration.Interface
+}
+
+// migrationAddress returns the migration address of a VM host by the
+// precedence of section 3.2: the node's migration_address (which must be
+// an address of the node), the node's migration_interface, the block's
+// migration.interface (the first IPv4 address of the interface), the
+// cluster address, the host. It reads the node and changes nothing.
+func (r *Runner) migrationAddress(t *target) (string, error) {
+	n := t.node
+	if iface := r.migrationInterface(n); iface != "" {
+		have, err := nodeAddresses(t.conn, true, iface)
+		if err != nil {
+			return "", fmt.Errorf("node [%s]: libvirt migration interface %s: %w (nothing was changed)", n.Host, iface, err)
+		}
+		if len(have) == 0 {
+			return "", fmt.Errorf("node [%s]: libvirt migration interface %s has no IPv4 address (nothing was changed)", n.Host, iface)
+		}
+		return have[0].String(), nil
+	}
+	addr, _, err := r.plannedMigrationAddress(n)
+	if err != nil {
+		return "", err
+	}
+	if l := n.Libvirt; l != nil && l.MigrationAddress != "" {
+		want := netip.MustParseAddr(addr)
+		have, err := nodeAddresses(t.conn, want.Is4(), "")
+		if err != nil {
+			return "", fmt.Errorf("node [%s]: libvirt migration_address %s: the addresses of the node: %w (nothing was changed)", n.Host, want, err)
+		}
+		if !slices.Contains(have, want.Unmap()) {
+			return "", fmt.Errorf("node [%s]: libvirt migration_address %s is not an address of the node (nothing was changed)", n.Host, want)
+		}
+	}
+	return addr, nil
+}
+
+// nodeAddresses returns the addresses of the node (ip -o addr), IPv4 or
+// IPv6, of one interface or of all, in the order ip prints them. An
+// interface that does not exist has none.
+func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Addr, error) {
+	cmd := "ip -6 -o addr show"
+	if v4 {
+		cmd = "ip -4 -o addr show"
+	}
+	if iface != "" {
+		cmd += " dev " + connector.ShellQuote(iface) + " 2>/dev/null || true"
+	}
+	out, err := conn.ExecuteCommand(cmd)
+	if err != nil {
+		return nil, err
+	}
+	var res []netip.Addr
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] != "inet" && f[i] != "inet6" {
+				continue
+			}
+			if p, err := netip.ParsePrefix(f[i+1]); err == nil {
+				res = append(res, p.Addr().Unmap())
+			}
+			break
+		}
+	}
+	return res, nil
+}
+
+// libvirtFirewallExtras are the firewall rules of live migration on a VM
+// host (section 7.4): the TLS port and QEMU's migration ports, tcp, from
+// migration.cidrs, or else from the migration addresses of the other VM
+// hosts of the apply (/32, /128 for IPv6). nil for a node the block does
+// not select, with migration off, and when there is no source: empty
+// sources would open the ports to anyone.
+func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
+	c := r.plan.Libvirt
+	if !c.MigrationOn() || t.isWindows() || !r.plan.LibvirtSelects(t.node, t.isMaster) {
+		return nil
+	}
+	sources := slices.Clone(c.Migration.CIDRs)
+	if len(sources) == 0 {
+		self := config.NodeKey(t.node)
+		for _, n := range r.plan.LibvirtNodes() {
+			key := config.NodeKey(n.Node)
+			addr, err := netip.ParseAddr(r.libvirtAddrs[key])
+			if key == self || err != nil {
+				continue
+			}
+			src := netip.PrefixFrom(addr, addr.BitLen()).String()
+			if !slices.Contains(sources, src) {
+				sources = append(sources, src)
+			}
+		}
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	lo, hi := c.MigrationPorts()
+	return []firewall.Extra{
+		{Port: strconv.Itoa(config.LibvirtTLSPort), Proto: "tcp", Sources: sources},
+		{Port: strconv.Itoa(lo) + ":" + strconv.Itoa(hi), Proto: "tcp", Sources: slices.Clone(sources)},
+	}
+}
+
+// libvirtMigration is the migration part of the libvirt step on a VM host
+// (sections 6.4 and 7.3): the TLS files, the managed keys, the TLS listener
+// (on OpenRC the --listen token), then one restart of the daemons when
+// something changed, which restartLibvirt defers while a migration runs.
+// The record names every file, key, token and unit before it is changed,
+// so an apply cut off halfway leaves a record of what may have changed. A
+// CA copy that holds the region CA already is adopted (Record.Adopted,
+// never removed); kept certificate and key copies go into Files, since a
+// leftover key is a live credential of the region; a TLS unit the operator
+// enabled is not recorded. The record also keeps the peers' addresses the firewall allows.
+// p is the profile of the daemon the node runs. restarted reports that
+// restartLibvirt ran (or deferred).
+func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile) (restarted bool, err error) {
+	if !r.plan.Libvirt.MigrationOn() {
+		return false, nil
+	}
+	self := config.NodeKey(t.node)
+	addr, ok := r.libvirtAddrs[self]
+	if !ok {
+		return false, errors.New("libvirt: the migration address of the node was not resolved")
+	}
+	rec, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return false, err
+	}
+	cert, key, reissued, err := r.libvirtHostCert(t, addr)
+	if err != nil {
+		return false, err
+	}
+	w := &libvirtRecorder{r: r, t: t, rec: rec}
+	peers := maps.Clone(r.libvirtAddrs)
+	delete(peers, self)
+	dirty := !rec.TLS || !maps.Equal(rec.Peers, peers)
+	rec.TLS, rec.Peers = true, peers
+	if key == nil {
+		// The certificate is kept: its copies are the deployer's.
+		for _, f := range slices.Concat(libvirtHostCertCopies, libvirtHostKeyCopies) {
+			if !slices.Contains(rec.Files, f) {
+				rec.Files = append(rec.Files, f)
+				dirty = true
+			}
+		}
+	}
+	if dirty {
+		if err := w.save(); err != nil {
+			return false, err
+		}
+	}
+	var why []string
+	files := libvirt.TLSFiles{CA: r.libvirtCA.CertPEM, Cert: cert, Key: key}
+	tlsChanged := false
+	for _, s := range libvirt.TLSSteps(p, files) {
+		adopted, err := w.adoptCA(s)
+		if err != nil {
+			return false, err
+		}
+		var changed bool
+		if adopted {
+			changed, err = w.run(s) // its mode at most
+		} else {
+			changed, err = w.writeFile(s)
+		}
+		if err != nil {
+			return false, err
+		}
+		tlsChanged = tlsChanged || changed
+	}
+	if reissued {
+		fmt.Printf("    -> [%s] libvirt: host certificate issued (migration address %s)\n", t.node.Host, addr)
+	}
+	if tlsChanged {
+		why = append(why, "TLS files")
+	}
+	keysChanged, err := w.editKeys(r.libvirtWantedKeys(p, addr), libvirt.ShippedDefaults(p))
+	if err != nil {
+		return false, err
+	}
+	if keysChanged {
+		why = append(why, "configuration")
+	}
+	listener, err := w.listener(p)
+	if err != nil {
+		return false, err
+	}
+	if listener {
+		why = append(why, "TLS listener")
+	}
+	if len(why) == 0 {
+		return false, nil
+	}
+	return true, r.restartLibvirt(t, strings.Join(why, ", ")+" changed")
+}
+
+// libvirtRecorder writes the libvirt record of a node ahead of each change
+// it names.
+type libvirtRecorder struct {
+	r   *Runner
+	t   *target
+	rec *libvirt.Record
+}
+
+// save writes the record (only when its content changed).
+func (w *libvirtRecorder) save() error {
+	return w.r.runSteps(w.t, "libvirt", []step.Step{w.rec.Step()})
+}
+
+// run runs one step and reports whether it changed the node.
+func (w *libvirtRecorder) run(s step.Step) (bool, error) {
+	ex := &step.Executor{Conn: w.t.conn, Host: w.t.node.Host}
+	res, err := ex.Run(w.r.abortCtx(), &s)
+	if err != nil {
+		return false, fmt.Errorf("libvirt: %w", err)
+	}
+	w.t.wrote = w.t.wrote || res.Changed
+	return res.Changed, nil
+}
+
+// writeFile runs a step that writes files after the record names them in
+// Files (write-ahead). A file the step did not write after all leaves
+// Files again: Files names only what the deployer wrote.
+func (w *libvirtRecorder) writeFile(s step.Step) (bool, error) {
+	var added []string
+	for _, p := range s.Paths() {
+		if !slices.Contains(w.rec.Files, p) {
+			added = append(added, p)
+		}
+	}
+	if len(added) > 0 {
+		w.rec.Files = append(w.rec.Files, added...)
+		if err := w.save(); err != nil {
+			return false, err
+		}
+	}
+	changed, err := w.run(s)
+	if err != nil || changed || len(added) == 0 {
+		return changed, err
+	}
+	w.rec.Files = slices.DeleteFunc(w.rec.Files, func(p string) bool { return slices.Contains(added, p) })
+	return false, w.save()
+}
+
+// adoptCA records a CA copy that the record does not name in Files and
+// that holds the region CA already in Adopted, not in Files: it may be the
+// operator's, and removal never deletes it. It reports whether the step's
+// file is adopted (then the step only syncs its mode).
+func (w *libvirtRecorder) adoptCA(s step.Step) (bool, error) {
+	paths := s.Paths()
+	if len(paths) != 1 || !slices.Contains(libvirt.CACopyPaths(), paths[0]) || slices.Contains(w.rec.Files, paths[0]) {
+		return false, nil
+	}
+	p := paths[0]
+	exists, err := w.t.conn.FileExists(p)
+	if err != nil || !exists {
+		return false, err
+	}
+	data, err := w.t.conn.ReadFile(p)
+	if err != nil {
+		return false, fmt.Errorf("libvirt: %s: %w", p, err)
+	}
+	if !bytes.Equal(data, w.r.libvirtCA.CertPEM) {
+		return false, nil
+	}
+	if !slices.Contains(w.rec.Adopted, p) {
+		w.rec.Adopted = append(w.rec.Adopted, p)
+		if err := w.save(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// editKeys sets the managed keys in the configuration files the packages
+// installed, each file after the record names its keys. The stored record
+// is the prior of EditKeys, so the deployer's own line of an earlier apply
+// with another value is replaced, and the entries are merged, so nothing
+// recorded is ever dropped. A missing file is an error: the deployer does
+// not make libvirt's configuration.
+func (w *libvirtRecorder) editKeys(want map[string][]libvirt.Key, defaults []libvirt.Default) (bool, error) {
+	changed := false
+	for _, file := range slices.Sorted(maps.Keys(want)) {
+		data, err := w.readConf(file)
+		if err != nil {
+			return changed, err
+		}
+		out, keys, err := libvirt.EditKeys(data, file, want[file], defaults, w.rec.Keys)
+		if err != nil {
+			return changed, fmt.Errorf("libvirt: %w", err)
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		w.rec.Keys = libvirt.MergeRecords(w.rec.Keys, keys)
+		if err := w.save(); err != nil {
+			return changed, err
+		}
+		ch, err := w.writeConf(file, out)
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || ch
+	}
+	return changed, nil
+}
+
+// listener turns the TLS listener on: the TLS socket of a systemd profile,
+// recorded as a unit the deployer enabled when it was not on; on OpenRC
+// the --listen token in LIBVIRTD_OPTS, recorded with the original line.
+func (w *libvirtRecorder) listener(p *libvirt.Profile) (bool, error) {
+	if p.OpenRC {
+		data, err := w.readConf(libvirt.ConfDLibvirtd)
+		if err != nil {
+			return false, err
+		}
+		out, tok := libvirt.AddToken(data, libvirt.ConfDLibvirtd, "LIBVIRTD_OPTS", libvirt.ListenToken)
+		if tok == nil {
+			return false, nil // there already; the stored entry stays
+		}
+		w.rec.Tokens = libvirt.MergeTokens(w.rec.Tokens, []libvirt.RecordedToken{*tok})
+		if err := w.save(); err != nil {
+			return false, err
+		}
+		return w.writeConf(libvirt.ConfDLibvirtd, out)
+	}
+	added := !slices.Contains(w.rec.Units, p.TLSUnit)
+	if added {
+		w.rec.Units = append(w.rec.Units, p.TLSUnit)
+		if err := w.save(); err != nil {
+			return false, err
+		}
+	}
+	changed, err := w.run(libvirt.ListenerStep(p))
+	if err != nil || changed || !added {
+		return changed, err
+	}
+	w.rec.Units = slices.DeleteFunc(w.rec.Units, func(u string) bool { return u == p.TLSUnit })
+	return false, w.save()
+}
+
+// readConf reads a configuration file the libvirt packages install.
+func (w *libvirtRecorder) readConf(file string) ([]byte, error) {
+	ok, err := w.t.conn.FileExists(file)
+	if err != nil {
+		return nil, fmt.Errorf("libvirt: %s: %w", file, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("libvirt: %s is missing: the libvirt packages install it, and the deployer does not make it", file)
+	}
+	data, err := w.t.conn.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("libvirt: %s: %w", file, err)
+	}
+	return data, nil
+}
+
+// writeConf writes an edited configuration file with the mode it has (0600
+// for qemu.conf and 0644 for the others when the node cannot tell).
+func (w *libvirtRecorder) writeConf(file string, content []byte) (bool, error) {
+	mode := os.FileMode(0o644)
+	if file == "/etc/libvirt/qemu.conf" {
+		mode = 0o600
+	}
+	if c, ok := w.t.conn.(connector.Chmoder); ok {
+		if m, err := c.FileMode(file); err == nil {
+			mode = m.Perm()
+		}
+	}
+	return w.run(step.Step{Name: "libvirt configuration " + file, Files: []step.File{{Path: file, Mode: mode, Content: content}}})
 }

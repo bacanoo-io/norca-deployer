@@ -62,6 +62,12 @@ type Runner struct {
 	// saveLibvirtCA writes it.
 	libvirtCA    *pki.CertificateAuthority
 	newLibvirtCA bool
+	// libvirtAddrs are the migration addresses of the VM hosts by
+	// config.NodeKey, resolved once before the nodes are prepared
+	// (resolveMigrationAddresses): the certificates and the firewall
+	// sources of every VM host come from it. Read-only while the nodes
+	// are prepared in parallel.
+	libvirtAddrs map[string]string
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -217,6 +223,11 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
 	}
 	if err := r.checkFacts(all); err != nil {
+		return err
+	}
+	// The migration addresses of every VM host before any node is
+	// prepared: a node prepared early must know its peers prepared later.
+	if err := r.resolveMigrationAddresses(all); err != nil {
 		return err
 	}
 	// The CA, the gossip key and the bootstrap secret that a new cluster

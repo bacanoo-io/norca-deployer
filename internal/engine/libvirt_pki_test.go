@@ -96,8 +96,26 @@ func libvirtRunner(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vaul
 	return r
 }
 
+// libvirtClient is a Debian 12 client of the plan whose key files have
+// the group and mode of TLSSteps.
 func libvirtClient(plan *config.DeploymentPlan, i int) *target {
-	return &target{node: &plan.Inventory.Clients[i], conn: connector.NewFakeConnector()}
+	conn := connector.NewFakeConnector()
+	conn.Responses["stat -c "] = keyStat("libvirt-qemu")
+	return &target{node: &plan.Inventory.Clients[i], conn: conn, facts: libvirtFacts("debian", "12", "amd64")}
+}
+
+// keyStat is what stat prints for the key copies when QEMU's belong to
+// group.
+func keyStat(group string) string {
+	var b strings.Builder
+	for _, k := range libvirtHostKeyCopies {
+		if strings.HasPrefix(k, "/etc/pki/qemu/") {
+			b.WriteString(k + " " + group + " 640\n")
+		} else {
+			b.WriteString(k + " root 600\n")
+		}
+	}
+	return b.String()
 }
 
 func TestLibvirtCANewPerRegion(t *testing.T) {
@@ -480,5 +498,57 @@ func TestLibvirtCACheckPasses(t *testing.T) {
 	// Without migration there is nothing to check.
 	if err := NewRunner(plan, nil).checkLibvirtCA(ts); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The copies must agree with each other and the key with the certificate;
+// a node whose key files cannot be read is an error, not a reissue.
+func TestHostCertificateReuseConsistency(t *testing.T) {
+	plan := loadPlan(t, libvirtMigrationPlan)
+	r := libvirtRunner(t, plan, nil)
+	tg := libvirtClient(plan, 0)
+	conn := tg.conn.(*connector.FakeConnector)
+	certPEM, keyPEM, _, err := r.libvirtHostCert(tg, "10.30.0.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherKey, _, err := r.libvirtHostCert(tg, "10.30.0.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reissued := func() bool {
+		t.Helper()
+		_, key, re, err := r.libvirtHostCert(tg, "10.30.0.4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return re && key != nil
+	}
+	placeHostCert(conn, certPEM, keyPEM)
+	if reissued() {
+		t.Fatal("a consistent set is reissued")
+	}
+	conn.Files["/etc/pki/qemu/client-cert.pem"] = other
+	if !reissued() {
+		t.Error("a certificate copy of another certificate is kept")
+	}
+	placeHostCert(conn, certPEM, keyPEM)
+	conn.Files["/etc/pki/libvirt/private/clientkey.pem"] = otherKey
+	if !reissued() {
+		t.Error("a key copy of another key is kept")
+	}
+	placeHostCert(conn, other, keyPEM)
+	if !reissued() {
+		t.Error("a key of another certificate is kept")
+	}
+	placeHostCert(conn, certPEM, keyPEM)
+	conn.Responses["stat -c "] = keyStat("root")
+	if !reissued() {
+		t.Error("a QEMU key of group root is kept")
+	}
+	delete(conn.Responses, "stat -c ")
+	conn.Failures["stat -c "] = errors.New("ssh: connection reset")
+	if _, _, re, err := r.libvirtHostCert(tg, "10.30.0.4"); err == nil || re {
+		t.Fatalf("an unreadable key file: reissued=%t err=%v", re, err)
 	}
 }

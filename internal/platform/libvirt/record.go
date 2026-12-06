@@ -22,6 +22,10 @@ const RecordPath = "/var/lib/norca-deployer/libvirt"
 type Record struct {
 	// Files are the files the deployer wrote (certificates, keys).
 	Files []string `json:"files,omitempty"`
+	// Adopted are CA copies (CACopyPaths) the deployer found on the node
+	// with the content it would write, and did not write. They may be the
+	// operator's: removal never deletes an adopted path.
+	Adopted []string `json:"adopted,omitempty"`
 	// Keys are the configuration keys it set, with what they were before.
 	Keys []RecordedKey `json:"keys,omitempty"`
 	// Tokens are the tokens it added to option strings.
@@ -33,6 +37,10 @@ type Record struct {
 	CRB bool `json:"crb,omitempty"`
 	// TLS: the deployer set up the TLS listener of live migration.
 	TLS bool `json:"tls,omitempty"`
+	// Peers are the migration addresses of the other VM hosts (by
+	// config.NodeKey) the firewall of this node allows: the last known
+	// address of a peer that an apply cannot reach.
+	Peers map[string]string `json:"peers,omitempty"`
 }
 
 // RecordedKey is a configuration key line the deployer wrote. Written is
