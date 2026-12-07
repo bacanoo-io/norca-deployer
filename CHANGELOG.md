@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook init` refuses a name the workbook does not take (`-d Cluster_Config` without `--name`) before it writes
+  anything. It made a workbook every command then refused.
 - A written stack of a workbook takes the child modules its modules call as siblings (`source = "../helper"` in a
   `modules.hcl`) from the workbook's `modules/`, and theirs in turn. Only the modules the stack called itself were
   copied, and the plan failed on the missing child.
