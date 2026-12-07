@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- A value form of the OIDC client secret of an auth method in `config = { ... }` or in a `dynamic "config"` block is
+  refused. Only the `config` block was resolved; the other forms were sent as they are, so the servers got the
+  ciphertext or `"!env:NAME"` as the client secret, without a warning. A client secret in plain text there is taken
+  with a warning, as in the block.
 - Security: a file of `namespaces/<ns>/` whose object names another namespace (`namespace = "prod"` in
   `namespaces/apps/jobs/api.norca.hcl`) is refused. The servers keep the namespace a job names, so the job landed in
   `prod` from the stack of `apps`, past the owners of the directory and the watcher's guard of its own job.

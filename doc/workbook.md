@@ -394,7 +394,8 @@ auth_method "sso" {
 The deployer resolves it and hands it to the stack as a sensitive value. The servers apply it and never store it
 in a release: it is in no plan, revision or answer, and an update without it keeps the secret the servers have. A client secret
 in plain text is taken with a warning (it is in the workbook already); `!generate:` is refused, as the servers
-can't make the secret of a provider.
+can't make the secret of a provider. Only the `config` block takes the forms: `config = { ... }` and a `dynamic
+"config"` block are sent as they are, so a value form in them is refused (write the `config` block).
 
 A binding rule has no name in Norca: the release knows it by its auth method, bind type, bind name and selector.
 A change of one of them creates a new rule and then deletes the old one, so a login always finds a rule; a change
