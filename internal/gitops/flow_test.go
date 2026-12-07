@@ -1091,4 +1091,19 @@ func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
 	if trigger, commit := pending("c"); trigger != triggerWebhook || commit != "c2" {
 		t.Errorf("a poll, then a push: %s at %q, want the push", trigger, commit)
 	}
+
+	// A poll of the last good branch does not replace a push to another
+	// one that waits: that push would be lost, as the poll watches the
+	// last good branch only. Of the same branch the newer commit wins.
+	r.ScheduleTrigger("d", triggerWebhook, &WebhookEvent{Branch: "release-2", CommitSHA: "c2"})
+	r.ScheduleTrigger("d", triggerPoll, &WebhookEvent{Event: "poll", Branch: "release-1", CommitSHA: "c3"})
+	if trigger, commit := pending("d"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a push to release-2, then a poll of release-1: %s at %q, want the push", trigger, commit)
+	}
+
+	r.ScheduleTrigger("e", triggerWebhook, &WebhookEvent{Branch: "main", CommitSHA: "c2"})
+	r.ScheduleTrigger("e", triggerPoll, &WebhookEvent{Event: "poll", Branch: "main", CommitSHA: "c3"})
+	if trigger, commit := pending("e"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push to main, then a poll of main: %s at %q, want the webhook run at the newer c3", trigger, commit)
+	}
 }

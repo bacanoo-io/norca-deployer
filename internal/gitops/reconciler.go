@@ -416,6 +416,14 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 		// A push or poll after gitops sync: its newer event, run as the
 		// sync (which also runs a Degraded binding).
 		trigger = d.trigger
+		// A lighter event of another branch or tag (a poll of the last
+		// good branch) does not replace the one that waits (a push to
+		// another branch), which would be lost: the poll watches the last
+		// good branch only. Of the same ref, or after an event that names
+		// none (gitops sync), the newer event is run.
+		if eventRef(d.pending) != "" && eventRef(d.pending) != eventRef(event) {
+			event = d.pending
+		}
 	}
 	d.pending, d.trigger = event, trigger
 	if d.timer != nil {
@@ -1251,4 +1259,17 @@ func (r *Reconciler) armStoredWindows(ctx context.Context, names []string) {
 			r.armWindow(name, st.WindowWait)
 		}
 	}
+}
+
+// eventRef is the branch or tag an event names, "" when none.
+func eventRef(e *WebhookEvent) string {
+	switch {
+	case e == nil:
+		return ""
+	case e.Tag != "":
+		return "tag " + e.Tag
+	case e.Branch != "":
+		return "branch " + e.Branch
+	}
+	return e.Ref
 }

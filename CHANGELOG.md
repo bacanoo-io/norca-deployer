@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
+  good branch took its place, and the push was lost: the poll watches the last good branch only.
 - An apply whose post-cluster phase fails, or is interrupted between its steps, after a batch of client nodes failed
   reports both failures. It reported the post-cluster one alone, so the clients that were not provisioned went
   unmentioned.
