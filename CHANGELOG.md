@@ -120,6 +120,7 @@ GitHub release.
 
 ### Fixed
 
+- A node whose `host` is its `hostname` is no longer refused as a duplicate of itself.
 - `gitops status` warns when it has no client for the cluster (an unreadable CA file) and therefore shows no status
   of the bindings. It left the status out without a word.
 - `gitops rollback` of a binding whose run only plans (mode `plan-only`, a freeze) fails and leaves the status alone.

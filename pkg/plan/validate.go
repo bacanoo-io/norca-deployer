@@ -88,8 +88,9 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		for _, key := range []string{n.Host, n.Hostname} {
-			if key == "" {
+		for i, key := range []string{n.Host, n.Hostname} {
+			// A host that is the node's hostname is one key, not two.
+			if key == "" || (i == 1 && key == n.Host) {
 				continue
 			}
 			if prev, ok := seen[key]; ok {

@@ -210,3 +210,20 @@ inventory:
 		t.Fatalf("unreachable with purge_data: %v", err)
 	}
 }
+
+// A node whose host is its hostname is no duplicate of itself; two nodes
+// of one name still are (doc/errors.md 3.2).
+func TestValidateHostEqualToItsHostname(t *testing.T) {
+	p := validPlan()
+	p.Inventory.Masters = []NodeConfig{{Host: "node1.example.com", Hostname: "node1.example.com", ClusterAddress: "10.0.0.1"}}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("rejected: %v", err)
+	}
+
+	p.Inventory.Clients = []NodeConfig{{Host: "10.0.0.9", Hostname: "node1.example.com"}}
+	p.SetDefaults()
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "is also used by master[0]") {
+		t.Fatalf("err = %v, want the duplicate", err)
+	}
+}
