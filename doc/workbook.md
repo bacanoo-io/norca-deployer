@@ -462,10 +462,11 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
 
 ### Saved plans
 
-`workbook plan --out plan.json` saves the plan: a hash of the built stacks, the versions of the program and of
-the servers, the prune flags, the time, and per stack the changes the servers planned. No secret value is in
-it. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
-same workbook, region and changes, the same `major.minor` versions, flags no wider, and not older than
+`workbook plan --out plan.json` saves the plan: a hash of the built stacks (their files and values), the versions of
+the program and of the servers, the prune flags, the time, and per stack the changes the servers planned. No secret
+value is in it; the values that hold a secret are hashed together through scrypt, so the file gives no fast way to
+try guesses at one. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is
+the same: the same workbook, region, values and changes, the same `major.minor` versions, flags no wider, and not older than
 `--max-plan-age` (24 hours, must be positive). Otherwise it names the differences as a stale plan (exit code 3).
 The plan of each stack's apply is compared with the saved one again. `--replan` only says whether the saved plan
 still holds; it needs `PLAN_FILE`, and without it the command is a usage error, not an apply.

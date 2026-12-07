@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A saved workbook plan is stale when a value of a stack changed, not only a file: a plan made with `replicas = 3` was
+  applied with `replicas = 30` (another region value, `!env:`, `@file` or KV value) without a word. The values that
+  hold a secret go into the digest through scrypt, never as a plain hash. Plans saved before this version are stale.
 - An empty `libvirt:` key in a YAML plan is an error. YAML reads it as null, so a block whose presence turns libvirt
   on meant "no libvirt": nothing was installed, and on hosts set up before, the apply removed the migration setup.
   `libvirt: {}` is the block with its defaults.
