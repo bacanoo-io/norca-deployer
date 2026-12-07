@@ -172,3 +172,12 @@ func TestParseJSONEscapes(t *testing.T) {
 		}
 	}
 }
+
+// credentials_file was taken and used nowhere: a plan that sets it is
+// refused, not left to think its credentials are read (doc/errors.md 3.9).
+func TestCredentialsFileIsNoKey(t *testing.T) {
+	src := "inventory:\n  masters:\n    - host: 10.0.0.1\ncredentials_file: ./secrets/credentials.enc.yaml\n"
+	if _, err := Parse([]byte(src), FormatYAML, ""); err == nil || !strings.Contains(err.Error(), "credentials_file") {
+		t.Fatalf("err = %v", err)
+	}
+}

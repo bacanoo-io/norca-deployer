@@ -10,16 +10,15 @@ import (
 
 // DeploymentPlan represents the entire cluster deployment plan.
 type DeploymentPlan struct {
-	Version         string         `yaml:"version" json:"version"`
-	Kind            string         `yaml:"kind" json:"kind"`
-	Metadata        MetadataConfig `yaml:"metadata" json:"metadata"`
-	CredentialsFile string         `yaml:"credentials_file,omitempty" json:"credentials_file,omitempty"`
-	Release         ReleaseConfig  `yaml:"release" json:"release"`
-	Paths           PlatformPaths  `yaml:"paths,omitempty" json:"paths,omitempty"`
-	Tuning          TuningConfig   `yaml:"tuning,omitempty" json:"tuning,omitempty"`
-	Network         NetworkConfig  `yaml:"network" json:"network"`
-	Security        SecurityConfig `yaml:"security" json:"security"`
-	Backup          *BackupConfig  `yaml:"backup,omitempty" json:"backup,omitempty"`
+	Version  string         `yaml:"version" json:"version"`
+	Kind     string         `yaml:"kind" json:"kind"`
+	Metadata MetadataConfig `yaml:"metadata" json:"metadata"`
+	Release  ReleaseConfig  `yaml:"release" json:"release"`
+	Paths    PlatformPaths  `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Tuning   TuningConfig   `yaml:"tuning,omitempty" json:"tuning,omitempty"`
+	Network  NetworkConfig  `yaml:"network" json:"network"`
+	Security SecurityConfig `yaml:"security" json:"security"`
+	Backup   *BackupConfig  `yaml:"backup,omitempty" json:"backup,omitempty"`
 	// Autopilot is the standby part of the autopilot configuration of the
 	// region: target_voters and the failover times of standby servers.
 	Autopilot *AutopilotConfig `yaml:"autopilot,omitempty" json:"autopilot,omitempty"`

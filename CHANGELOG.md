@@ -96,6 +96,8 @@ GitHub release.
 
 ### Changed
 
+- The plan key `credentials_file` is gone: it was taken and used nowhere. A plan that sets it is refused as having an
+  unknown key; give the credentials with `!enc:` or `!file:` values where they are used.
 - Building from source needs Go 1.27.4 (`go 1.27.4`), for `norca-deployer` as well as `norca-gitops`.
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window
   brings, on servers that evaluate stacks in a process of their own (Norca with the isolated evaluation of Rigger).
