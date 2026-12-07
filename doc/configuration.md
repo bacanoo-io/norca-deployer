@@ -15,7 +15,7 @@ Complete examples: [single-node.yaml](../examples/nodes/single-node.yaml), [clus
 | `inline: \|` block text | `inline = <<EOT ... EOT` heredoc |
 | `extra: \|` text of a content key | `extra { ... }` block, or `extra = <<EOT ... EOT` |
 
-An unknown key or a block repeated where only one is allowed is an error. A YAML plan is one document: a second one (after `---`) is an error.
+An unknown key, a block repeated where only one is allowed, and an attribute given twice in one block (`tls_enabled = true`, then `tls_enabled = false`) are errors. A YAML plan is one document: a second one (after `---`) is an error.
 
 ## Content and reference keys
 

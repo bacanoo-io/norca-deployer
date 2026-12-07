@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- An attribute given twice in one block of an HCL plan is an error, as a repeated key is in YAML and JSON. The plan
+  kept the last value (`tls_enabled = true`, then `tls_enabled = false`: TLS off; the same with `acl { enabled }`) and
+  joined repeated lists, without a word.
 - SSH host certificates work with `host_key_checking` `strict` and `tofu`. A node known by a `@cert-authority` line
   was refused as "host key changed": the connection asked for the type of the authority's key as a host key, not
   for the certificate. With `tofu`, a node that showed a certificate had the certificate recorded, and the next
