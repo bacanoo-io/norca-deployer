@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps Binding whose invalid spec is corrected and paused in one edit no longer keeps the error of the invalid
+  spec: setting the pause wrote the status first, and its Degraded no longer named InvalidSpec, so it stayed.
 - The GitOps operator runs a Binding whose spec changed while it was paused when the pause ends. The change was
   recorded as served though its run was skipped, so after the unpause nothing ran and the status said InSync.
 - A connection the bastion refuses no longer closes the SSH session of the tunnel: every other connection through

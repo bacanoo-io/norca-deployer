@@ -324,6 +324,10 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		// Every request counts as new.
 		cur = Status{}
 	}
+	// Whether the spec before this one was invalid is read before the
+	// pause is set: setting it writes the status, and its Degraded no
+	// longer names InvalidSpec.
+	wasInvalid := cur.invalidSpec()
 
 	if spec.ResumeRequest != "" && spec.ResumeRequest != cur.ResumeRequestServed {
 		if _, err := rec.SetPaused(ctx, name, false, ""); err != nil {
@@ -354,7 +358,7 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 
 		// The error of the invalid spec before this one is gone; the run
 		// of this spec says how it goes.
-		if s.invalidSpec() {
+		if s.invalidSpec() || (wasInvalid && s.Phase == gitops.PhaseDegraded && s.LastError == cur.LastError) {
 			s.Phase, s.LastError = "", ""
 		}
 

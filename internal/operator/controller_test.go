@@ -1291,3 +1291,29 @@ func TestReconcile_SpecChangedWhilePausedRunsAtTheUnpause(t *testing.T) {
 		return !s.Paused && s.LastAppliedCommit == second
 	})
 }
+
+// The error of an invalid spec is gone when the spec is corrected and paused
+// in one edit: the pause the operator sets writes the status first, and the
+// Degraded it leaves no longer names InvalidSpec (doc/errors.md 5.5).
+func TestReconcile_InvalidSpecCorrectedAndPaused(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.start()
+
+	invalid := strings.Replace(stackDoc(repo, ""), "gitops/web/token", "gitops/other/token", 1)
+	putBinding(t, backend, "team-a", "web", invalid)
+	waitStatus(t, backend, "team-a", "web", "the binding Degraded", func(s Status) bool { return s.Phase == gitops.PhaseDegraded })
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true, "pause_reason": "freeze"`))
+	waitStatus(t, backend, "team-a", "web", "the corrected binding paused", func(s Status) bool { return s.Paused })
+	time.Sleep(200 * time.Millisecond)
+	st, _ := statusOf(t, backend, "team-a", "web")
+	if st.Phase == gitops.PhaseDegraded || st.LastError != "" || st.IsTrue(controller.ConditionDegraded) {
+		t.Fatalf("the corrected binding keeps the error of the invalid spec: phase %s, %q", st.Phase, st.LastError)
+	}
+}
