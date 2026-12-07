@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A request body sent to the CLI of a Windows first server keeps its non-ASCII characters. Windows PowerShell 5.1
+  read the body file as ANSI and piped it to `norca.exe` as ASCII, so a secret, Variable or ACL policy with `é` or `ü`
+  was stored with `?`, and its recorded digest kept it from being corrected.
 - A node whose sudo or login writes to standard error on every command (`sudo: unable to resolve host x`) no longer
   looks as if its agent were stopped, and the answers of its API are read without that text. The output joined
   standard error to standard output, so `systemctl is-active` never read `active` and an apply on a running cluster

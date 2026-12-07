@@ -121,3 +121,32 @@ func TestCLIRedactsTheToken(t *testing.T) {
 		})
 	}
 }
+
+// A body given on standard input on a Windows node keeps its non-ASCII
+// characters: Windows PowerShell 5.1 reads a file without a BOM as ANSI and
+// writes a pipe to a native program as ASCII, so "é" arrived as "?"
+// (doc/errors.md 1.7). The file is read as UTF-8 and the pipe written as
+// UTF-8 without a BOM.
+func TestRunWindowsBodyIsUTF8(t *testing.T) {
+	r, first, _ := bootstrapRunner(t, bootstrapPlan)
+	first.node.Platform = "windows"
+	first.paths = storage.ResolveNodePaths(first.node, r.plan)
+	conn := connector.NewFakeConnector()
+	first.conn = conn
+	if _, err := first.cli(r, "").run([]string{"var", "put", "-in", "hcl", "-"}, []byte(`pw = "éü"`)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := conn.Commands[len(conn.Commands)-1]
+	bodyFile := first.paths.DataDir + `\deployer\cli.body`
+	for _, want := range []string{
+		"$OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+		"Get-Content -Raw -Encoding UTF8 '" + bodyFile + "' | ",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("the command lacks %q:\n%s", want, cmd)
+		}
+	}
+	if strings.Index(cmd, "$OutputEncoding") > strings.Index(cmd, "Get-Content") {
+		t.Fatalf("the encoding is set after the pipe:\n%s", cmd)
+	}
+}

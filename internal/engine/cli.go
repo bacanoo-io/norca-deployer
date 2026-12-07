@@ -182,7 +182,12 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 		if bodyAsArg {
 			call += " " + connector.PSQuote(bodyFile)
 		} else {
-			call = "Get-Content -Raw " + connector.PSQuote(bodyFile) + " | " + call
+			// Windows PowerShell 5.1 reads a file without a BOM as ANSI
+			// and writes a pipe to a native program as ASCII: "é" would
+			// reach the CLI as "?". The file is read as UTF-8 and the pipe
+			// written as UTF-8 without a BOM.
+			sb.WriteString("$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ")
+			call = "Get-Content -Raw -Encoding UTF8 " + connector.PSQuote(bodyFile) + " | " + call
 		}
 		cleanup = append(cleanup, connector.PSQuote(bodyFile))
 	}
