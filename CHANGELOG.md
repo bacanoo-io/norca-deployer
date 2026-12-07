@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The port range of a libvirt migration that is turned off is no longer checked against the dynamic and Norca ports:
+  it takes none, and a plan with such a block was refused.
 - A GitOps notification may name a binding of the other block (`gitops` and `rigger.gitops`): the daemon runs both
   with one set of notifications. It was refused as "not in the plan".
 - A value that starts with `!enc:` but is not in the form `secret encrypt` writes (`!enc:v1:aes-gcm:`) is refused,

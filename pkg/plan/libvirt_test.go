@@ -237,6 +237,16 @@ func TestValidateLibvirt(t *testing.T) {
 		}
 	})
 
+	// Migration turned off takes no ports: its range is not checked
+	// against the others (doc/errors.md 3.9).
+	t.Run("migration off", func(t *testing.T) {
+		p := libvirtPlan()
+		p.Libvirt = &LibvirtConfig{Migration: &LibvirtMigration{PortMin: 20000, PortMax: 20100}}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+	})
+
 	// The leaf node port is free for migration while bus.leafnodes is off:
 	// no listener uses it.
 	t.Run("bus leafnode port without leafnodes", func(t *testing.T) {

@@ -223,6 +223,10 @@ func (p *DeploymentPlan) validateLibvirtMigration(c *LibvirtConfig) []error {
 	if (m.CACertPath == "") != (m.CAKeyPath == "") {
 		errs = append(errs, errors.New("libvirt.migration: ca_cert_path and ca_key_path go together"))
 	}
+	// Turned off, migration takes no ports.
+	if !c.MigrationOn() {
+		return errs
+	}
 	return append(errs, p.validateLibvirtPorts(c)...)
 }
 
