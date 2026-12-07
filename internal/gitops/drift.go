@@ -622,17 +622,24 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 
 	// A stack without a region is of global for Rigger, which the servers
 	// of another region refuse: the stack names the binding's region, else
-	// the one of the servers.
+	// the one of the servers. A token without agent:read cannot read that:
+	// the stack then names none, which is right in the global region.
 	region := b.Region
 	if region == "" {
 		var err error
 		if region, err = serversRegion(ctx, r.Client); err != nil {
-			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
+			r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("the region of the servers was not read (%v): the stacks name none, "+
+				"which is global; set region on the binding for another region", err)})
 		}
 	}
 
+	regionLine := ""
+	if region != "" {
+		regionLine = fmt.Sprintf("  region    = %q\n", region)
+	}
+
 	for _, ref := range slices.Backward(refs) {
-		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n  region    = %q\n}\n", ref[1], ref[0], region)
+		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n%s}\n", ref[1], ref[0], regionLine)
 		run := &StackRun{
 			Binding: b.Name, Label: "gitops binding " + b.Name + ": stack " + ref[1],
 			Namespace: ref[0], Region: b.Region, Files: map[string][]byte{"stack.hcl": []byte(stackHCL)},

@@ -354,3 +354,29 @@ func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
 		})
 	}
 }
+
+// A token without agent:read cannot read the region of the servers: the
+// destroy of a binding without region still runs, its stack naming no
+// region, as before it named the servers' one (in the global region that
+// is right; elsewhere set region on the binding).
+func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
+	f := &fakeNorca{agentDenied: true}
+	b := &config.GitOpsBinding{Name: "shop"}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.asked()
+	if len(reqs) != 1 {
+		t.Fatalf("requests %v", f.called())
+	}
+	_, files, _, err := readStackArchive(reqs[0].Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, data := range files {
+		if strings.HasSuffix(p, "stack.hcl") && strings.Contains(data, "region") {
+			t.Fatalf("stack.hcl names a region:\n%s", data)
+		}
+	}
+}
