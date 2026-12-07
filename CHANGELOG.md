@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook rollback` rolls back with the stack's own token (`tokens` of the region), as an apply of the stack does.
+  It used the default token, which a region of scoped tokens may not give the right.
 - `workbook import`, `test`, `cancel` and `connect test` have only the flags they read. They took every flag of
   `plan` and ignored most: `workbook import --namespace team-a` imported every namespace. Such a flag is now an
   unknown flag.

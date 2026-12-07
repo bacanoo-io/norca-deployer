@@ -498,7 +498,7 @@ and workbook apply), and the next plan shows it. Without --yes it asks.`,
 
 			for _, r := range refs {
 				ref := gitops.ReleaseRef{Namespace: r.Namespace, Name: r.Release}
-				rev, err := gitops.RollbackRelease(cmd.Context(), runner.Client, ref, s.region.Name, revision)
+				rev, err := runner.Rollback(cmd.Context(), s.stacks[0].Name, ref, s.region.Name, revision)
 				if err != nil {
 					return err
 				}

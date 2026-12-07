@@ -515,3 +515,15 @@ func redact(err error, s *Stack) error {
 
 	return errors.New(text)
 }
+
+// Rollback re-applies a revision of a release of the stack (the one
+// before the deployed one when revision is 0), with the stack's client,
+// and returns the revision the release is at now.
+func (r *Runner) Rollback(ctx context.Context, stack string, ref gitops.ReleaseRef, region string, revision uint64) (uint64, error) {
+	runner, err := r.stacks(stack, false)
+	if err != nil {
+		return 0, err
+	}
+
+	return gitops.RollbackRelease(ctx, runner.Client, ref, region, revision)
+}
