@@ -4,6 +4,8 @@
 package libvirt
 
 import (
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -304,5 +306,38 @@ func TestDefaultNetworkNote(t *testing.T) {
 	}
 	if len(conn.cmds) != 0 {
 		t.Fatalf("commands %q", conn.cmds)
+	}
+}
+
+// The check of the sockets holds when a socket is inactive while its
+// service runs: the apply leaves such a socket (systemd refuses to start
+// it), so a check that wanted it active failed on every apply, and the
+// step reported a change each time (doc/errors.md 6.3).
+func TestDaemonSocketsCheckConverges(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	// systemctl as the node answers: every unit enabled, those of ACTIVE
+	// active.
+	const stub = `systemctl() {
+  case "$1" in
+  is-enabled) return 0 ;;
+  is-active) for u in $ACTIVE; do [ "$u" = "$3" ] && return 0; done; return 3 ;;
+  esac
+  return 1
+}
+`
+	check := DaemonSteps(profile(t, "debian", "12"), &config.LibvirtConfig{})[0].Check
+	run := func(active string) error {
+		cmd := exec.Command(sh, "-c", stub+check)
+		cmd.Env = append(os.Environ(), "ACTIVE="+active)
+		return cmd.Run()
+	}
+	if err := run("libvirtd.service libvirtd.socket virtlogd.socket virtlockd.socket"); err != nil {
+		t.Errorf("libvirtd.service runs, libvirtd-ro.socket inactive: the check fails (%v)", err)
+	}
+	if err := run("libvirtd.socket libvirtd-ro.socket virtlogd.socket"); err == nil {
+		t.Error("virtlockd.socket and its service inactive: the check holds")
 	}
 }

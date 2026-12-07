@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The libvirt sockets step holds when a socket is inactive while its service runs, the state its apply leaves. Every
+  apply reported a change for it (with an `restorecon` on RHEL and the same notes again).
 - The GitOps operator's run clients take the TLS settings of the SDK (`NORCA_CACERT`, the client certificate, the server
   name) for an https `NORCA_ADDR`. They had none, so outside the task-API socket every run failed TLS verification.
 - The `ca_cert` of a proxy is trusted next to the CA of the cluster. With both, the proxy CA was left out, and a proxy
