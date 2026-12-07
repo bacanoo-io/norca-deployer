@@ -643,6 +643,6 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 
 | Key | Description |
 | --- | --- |
-| `name` | Pool name (not `all`) |
+| `name` | Pool name (not `all` or `default`: Norca does not let its own pools change) |
 | `description` | Description |
 | `meta` | Pool meta |

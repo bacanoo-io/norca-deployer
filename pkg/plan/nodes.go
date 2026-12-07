@@ -278,8 +278,8 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 	seen := map[string]bool{}
 	for i, np := range p.NodePools {
 		what := fmt.Sprintf("node_pools[%d] (%s)", i, np.Name)
-		if !nodeLabelRe.MatchString(np.Name) || np.Name == "all" {
-			return fmt.Errorf("%s: name must be letters, digits, '_' or '-', and not \"all\"", what)
+		if !nodeLabelRe.MatchString(np.Name) || np.Name == "all" || np.Name == "default" {
+			return fmt.Errorf("%s: name must be letters, digits, '_' or '-', and not \"all\" or \"default\" (Norca's own pools, which it does not let change)", what)
 		}
 		if seen[np.Name] {
 			return fmt.Errorf("%s: listed twice", what)

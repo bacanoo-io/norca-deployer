@@ -72,7 +72,9 @@ func TestNodeSettingsValidation(t *testing.T) {
 		"reserved ports":  {cs: ClientSettings{Reserved: &ReservedConfig{ReservedPorts: "22;80"}}, want: "reserved_ports"},
 		"drain deadline":  {cs: ClientSettings{DrainOnShutdown: &DrainOnShutdownConfig{Deadline: "soon"}}, want: "deadline"},
 		"pool definition": {pool: []NodePoolConfig{{Name: "all"}}, want: "node_pools[0]"},
-		"port range":      {dyn: &PortRange{Min: 30000, Max: 20000}, want: "dynamic_ports"},
+		// Norca refuses to change its built-in pools (doc/errors.md 3.5).
+		"pool definition default": {pool: []NodePoolConfig{{Name: "default"}}, want: "node_pools[0]"},
+		"port range":              {dyn: &PortRange{Min: 30000, Max: 20000}, want: "dynamic_ports"},
 	} {
 		cs := tc.cs
 		p := &DeploymentPlan{

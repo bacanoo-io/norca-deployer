@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `node_pools` refuses the name `default` as it refuses `all`: Norca does not let its own pools change, and refused it
+  only after the install.
 - A text of an HCL plan or file reaches the plan as written. A heredoc that started with a tab or with empty lines
   failed to load, and leading line breaks could be lost on the way through YAML.
 - A node whose `host` is its `hostname` is no longer refused as a duplicate of itself.
