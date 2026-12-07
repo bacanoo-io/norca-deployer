@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The `hosts` section no longer deletes the rest of `/etc/hosts` when its end line was removed by hand. Every line
+  after `# BEGIN norca-deployer` was taken as the section and dropped, the administrator's own lines too, on every
+  apply. Such a file now fails the apply of the node with what to do, and is left as it is.
 - `firewall.default_deny` no longer locks SSH out of a node without `ss` and without IPv6 (Alpine without
   `iproute2`, `ipv6.disable=1`). The listing of the ports of `sshd` failed there on the missing `/proc/net/tcp6`, and
   a failed listing gave no port at all, without a warning, so with `connection.mode: local` no SSH rule was made. A

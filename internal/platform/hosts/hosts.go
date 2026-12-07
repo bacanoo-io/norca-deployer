@@ -41,11 +41,17 @@ hosts_has() {
 
 # hosts_write FILE SECTION writes FILE without its section of
 # norca-deployer, then SECTION (empty: none). The file is written in place:
-# a bind-mounted file, its SELinux label and its mode stay.
+# a bind-mounted file, its SELinux label and its mode stay. A begin line
+# without its end line (edited by hand) leaves the file as it is and fails:
+# every line after it would be taken as the section and lost.
 hosts_write() {
   hosts_tmp=$(mktemp "${TMPDIR:-/tmp}/norca-hosts.XXXXXX")
   if [ -f "$1" ]; then
-    awk -v b='` + Begin + `' -v e='` + End + `' '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print }' "$1" > "$hosts_tmp"
+    if ! awk -v b='` + Begin + `' -v e='` + End + `' '$0 == b { s = 1; next } s && $0 == e { s = 0; next } !s { print } END { if (s) exit 3 }' "$1" > "$hosts_tmp"; then
+      rm -f "$hosts_tmp"
+      echo "$1: the line '` + Begin + `' has no line '` + End + `' after it; put it back after the lines of the section, or delete the section, and apply again" >&2
+      return 1
+    fi
   fi
   if [ -n "$2" ]; then
     printf '%s' "$2" >> "$hosts_tmp"

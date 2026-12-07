@@ -156,7 +156,7 @@ hosts:
     - {address: 10.0.5.30, names: [mirror]}
 ```
 
-The lines go into **a section of their own**, between `# BEGIN norca-deployer` and `# END norca-deployer`; the rest of the file is left as it is. The servers come first, then the entries in the order of the plan.
+The lines go into **a section of their own**, between `# BEGIN norca-deployer` and `# END norca-deployer`; the rest of the file is left as it is. A begin line without its end line (edited by hand) fails the apply of the node and leaves the file as it is: put the end line back, or delete the section. The servers come first, then the entries in the order of the plan.
 
 - It is the **first step on a node**, so the names are there for the `pre_install` scripts and the package repositories.
 - The file is written **in place**: a bind-mounted `/etc/hosts` (a container), its SELinux label and its mode stay. A second `apply` changes nothing; a section that differs is written again, also one edited by hand.
