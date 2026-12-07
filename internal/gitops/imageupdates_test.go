@@ -162,3 +162,22 @@ func TestSplitImage(t *testing.T) {
 		t.Error("imageMatches")
 	}
 }
+
+// The error of a failed run is kept in the image updates Variable without
+// the secrets it may carry (a token in a URL of the Git provider), as the
+// log keeps it (doc/errors.md 2.16).
+func TestSettleImageUpdatesRedactsTheRunError(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop", Namespace: "production"}
+	applying := ImageUpdate{Image: "acme/api", From: "1.4.2", To: "1.4.3", State: ImageApplying}
+	n := &imageNorca{image: "acme/api:1.4.3", deployment: "successful", variable: pending(applying)}
+
+	_, failed, err := settleImageUpdates(t.Context(), n, nil, b, &BindingStatus{Stack: "demo"}, errors.New("push refused: token=s3cr3t"))
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("failed %v, err %v", failed, err)
+	}
+	for _, u := range append(failed, n.entries(t)...) {
+		if strings.Contains(u.LastError, "s3cr3t") {
+			t.Fatalf("the secret is kept: %q", u.LastError)
+		}
+	}
+}

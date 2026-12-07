@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The GitOps notifications of a rejected or failed approved deployment, and the error an image update keeps after a
+  failed run, are redacted as the log is. A token or password in them was sent and stored as it was.
 - A GitOps image update recognises a running image pinned to its digest (`repo:tag@sha256:...`). The repository was
   read as `repo:tag`, so the update never matched and stayed "applying".
 - A node scaling Variable over the 64 KiB Norca takes stops the apply before it is sent, with its size and, for

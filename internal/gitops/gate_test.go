@@ -718,3 +718,27 @@ func TestReconciler_UnreadableStatusStopsTheRun(t *testing.T) {
 		t.Fatalf("the paused binding ran: %v", f.called())
 	}
 }
+
+// What the approval decided reaches a notification without the secrets
+// it may carry, as the run's own failure does (doc/errors.md 2.16).
+func TestReconciler_ApprovalNotificationsAreRedacted(t *testing.T) {
+	for name, answer := range map[string]fakeAnswer{
+		"rejected": releaseAnswer("False", reasonRejected, "Deployment rejected: token=s3cr3t"),
+		"failed":   releaseAnswer("False", "DeploymentFailed", "Failed: password=s3cr3t"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateFixture(t)
+			g.run(t, triggerPoll)
+			g.f.setRelease("cache", answer)
+			g.r.CheckApproval(t.Context(), g.b.Name)
+			g.r.notifier.Wait(t.Context())
+			bodies := g.rc.received()
+			if len(bodies) != 2 {
+				t.Fatalf("notifications %q", bodies)
+			}
+			if strings.Contains(bodies[1], "s3cr3t") {
+				t.Fatalf("the secret is in the notification: %s", bodies[1])
+			}
+		})
+	}
+}

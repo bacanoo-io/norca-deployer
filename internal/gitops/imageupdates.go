@@ -306,7 +306,7 @@ func settleImageUpdates(ctx context.Context, client APIClient, stackClient func(
 	}
 
 	fail := func(u *ImageUpdate, why string) {
-		u.State, u.Failures, u.LastError = ImageFailed, u.Failures+1, clip(why, maxMessageBytes)
+		u.State, u.Failures, u.LastError = ImageFailed, u.Failures+1, clip(redact(why), maxMessageBytes)
 		failed = append(failed, *u)
 	}
 
