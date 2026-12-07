@@ -45,8 +45,11 @@ type Profile struct {
 }
 
 // Package is a package with the repository it comes from, for the errors.
+// An optional package is installed only when the repositories of the node
+// have it: a package a release of a derivative may lack.
 type Package struct {
 	Name, Repository string
+	Optional         bool
 }
 
 // Default is a key of a configuration file the deployer manages. Shipped is
@@ -198,8 +201,13 @@ func Packages(f *host.Facts, o Options) []Package {
 			// 26.04, which only a Recommends pulls; 24.04 still has it in
 			// libvirt-daemon-system (25.04 and 25.10 are not known). A
 			// derivative numbers its own releases (Linux Mint 22 is of
-			// Ubuntu 24.04): its version says nothing of the package.
-			if v, ok := parseVersion(f.OSVersion); ok && (f.OSID == "debian" && v.major >= 13 || ubuntu && v.major >= 26) {
+			// Ubuntu 24.04): its version says nothing of the package, which
+			// it gets when its repositories have it (LMDE 7, Kali).
+			v, ok := parseVersion(f.OSVersion)
+			switch {
+			case f.OSID != "debian" && !ubuntu:
+				out = append(out, Package{Name: "libvirt-daemon-lock", Repository: "main", Optional: true})
+			case ok && (f.OSID == "debian" && v.major >= 13 || ubuntu && v.major >= 26):
 				out = append(out, pk("main", "libvirt-daemon-lock")...)
 			}
 			out = append(out, pk("main", qemu, "qemu-utils")...)

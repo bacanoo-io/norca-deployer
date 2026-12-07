@@ -467,9 +467,9 @@ func (r *Runner) prepareNode(t *target) error {
 		if err := r.libvirtCRB(t); err != nil {
 			return err
 		}
-		sel, cands, added := r.libvirtPackages(t, sel)
+		sel, cands, added, optional := r.libvirtPackages(t, sel)
 		steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret,
-			Candidates: cands, Added: added})
+			Candidates: cands, Added: added, Optional: optional})
 		if err != nil {
 			return fmt.Errorf("host packages: %w", err)
 		}

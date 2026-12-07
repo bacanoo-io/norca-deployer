@@ -77,6 +77,11 @@ type Context struct {
 	// installed, but never held, released or pinned, and one held by hand
 	// is left at its version.
 	Added []string
+	// Optional are packages of Added that are installed only when the
+	// repositories of the node have them (apt): a package a release of a
+	// derivative may lack. They need no candidate, and a missing one is no
+	// error.
+	Optional []string
 }
 
 // Candidate is a package that must have a candidate, and the repository it
@@ -145,15 +150,28 @@ func aptCandidateCheck(cands []Candidate, added []string) string {
 // stays at its version: the VM hosts get no unplanned upgrade of qemu or
 // libvirt, and the versions of the migration peers do not drift. The
 // names are those of the table, without shell characters.
-func aptAdded(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = connector.ShellQuote(n)
+func aptAdded(names, optional []string) string {
+	var required, maybe []string
+	for _, n := range names {
+		if slices.Contains(optional, n) {
+			maybe = append(maybe, connector.ShellQuote(n))
+		} else {
+			required = append(required, connector.ShellQuote(n))
+		}
 	}
-	return "apt_added=\nfor apt_p in " + strings.Join(quoted, " ") + "; do\n" +
-		"  if ! apt_has \"$apt_p\" ''; then\n" +
-		"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n" +
-		"# shellcheck disable=SC2086 # one word per package\n"
+	out := "apt_added=\n"
+	if len(required) > 0 {
+		out += "for apt_p in " + strings.Join(required, " ") + "; do\n" +
+			"  if ! apt_has \"$apt_p\" ''; then\n" +
+			"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n"
+	}
+	if len(maybe) > 0 {
+		// An optional package only when apt has it.
+		out += "for apt_p in " + strings.Join(maybe, " ") + "; do\n" +
+			"  if ! apt_has \"$apt_p\" '' && apt_candidate \"$apt_p\"; then\n" +
+			"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n"
+	}
+	return out + "# shellcheck disable=SC2086 # one word per package\n"
 }
 
 // aptMarkManualStep marks the packages of the libvirt block (Added) that
@@ -383,6 +401,12 @@ apt_has() {
   [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
 }
 
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+
 # deb_field FILE FIELD prints a field of a .deb file.
 deb_field() {
   dpkg-deb -f "$1" "$2" 2>/dev/null
@@ -488,6 +512,12 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		if slices.Contains(c.Added, p.Name) {
 			// Installed only when missing: chosen at run time (aptAdded).
 			added = append(added, p.Name)
+			if slices.Contains(c.Optional, p.Name) {
+				// Only when apt has it.
+				has = append(has, "{ apt_has "+q(p.Name)+" '' || ! apt_candidate "+q(p.Name)+"; }")
+				expect = append(expect, "if apt_has "+q(p.Name)+" '' || apt_candidate "+q(p.Name)+"; then expect_package "+q(p.Name)+" ''; fi")
+				continue
+			}
 			has = append(has, "apt_has "+q(p.Name)+" ''")
 			expect = append(expect, "expect_package "+q(p.Name)+" ''")
 			continue
@@ -552,9 +582,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		switch {
 		case len(added) > 0 && len(targets) == 0:
 			// Only added packages: no install when none is missing.
-			install = aptAdded(added) + "[ -z \"$apt_added\" ] || " + install + " $apt_added"
+			install = aptAdded(added, c.Optional) + "[ -z \"$apt_added\" ] || " + install + " $apt_added"
 		case len(added) > 0:
-			install = aptAdded(added) + install + " $apt_added"
+			install = aptAdded(added, c.Optional) + install + " $apt_added"
 		}
 		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {

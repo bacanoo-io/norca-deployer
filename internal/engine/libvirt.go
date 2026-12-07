@@ -40,34 +40,39 @@ func (r *Runner) libvirtSelects(t *target) bool {
 
 // libvirtPackages merges the packages of the libvirt block into the
 // selection of host_packages of a node it selects, and returns the
-// packages that must have a candidate and the names the block added. A
+// packages that must have a candidate, the names the block added and those
+// of them that are optional (packages.Context.Optional). A
 // name host_packages has keeps its entry (version, hold, repository,
 // file) and its candidate names no repository: host_packages may take it
 // from its own. The block adds the others without a version; their hold
 // stays the operator's (packages.Context.Added).
-func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (*packages.Selection, []packages.Candidate, []string) {
+func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (merged *packages.Selection, cands []packages.Candidate, added, optional []string) {
 	if !r.libvirtSelects(t) {
-		return sel, nil, nil
+		return sel, nil, nil, nil
 	}
 	table := libvirt.Packages(t.facts, libvirt.OptionsOf(r.plan.Libvirt))
 	if len(table) == 0 {
-		return sel, nil, nil
+		return sel, nil, nil, nil
 	}
-	merged := *sel
-	merged.Packages = slices.Clone(sel.Packages)
-	cands := make([]packages.Candidate, 0, len(table))
-	var added []string
+	m := *sel
+	m.Packages = slices.Clone(sel.Packages)
+	cands = make([]packages.Candidate, 0, len(table))
 	for _, p := range table {
 		repo := p.Repository
 		if sel.Installs(p.Name) {
 			repo = ""
 		} else {
-			merged.Packages = append(merged.Packages, config.HostPackage{Name: p.Name})
+			m.Packages = append(m.Packages, config.HostPackage{Name: p.Name})
 			added = append(added, p.Name)
+			if p.Optional {
+				// Installed when the node's repositories have it.
+				optional = append(optional, p.Name)
+				continue
+			}
 		}
 		cands = append(cands, packages.Candidate{Name: p.Name, Repository: repo})
 	}
-	return &merged, cands, added
+	return &m, cands, added, optional
 }
 
 // checkLibvirtFacts is the static preflight of the libvirt block on a node

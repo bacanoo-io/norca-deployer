@@ -254,8 +254,17 @@ func TestPackagesDaemonLockOfADerivative(t *testing.T) {
 	for _, id := range []string{"linuxmint", "pop", "elementary", "kali"} {
 		f := facts(id, "22")
 		f.Family = host.FamilyDebian
-		if slices.Contains(names(Packages(f, all)), "libvirt-daemon-lock") {
-			t.Errorf("%s 22: libvirt-daemon-lock, a package its release may not have", id)
+		pkgs := Packages(f, all)
+		i := slices.IndexFunc(pkgs, func(p Package) bool { return p.Name == "libvirt-daemon-lock" })
+		if i < 0 || !pkgs[i].Optional {
+			t.Errorf("%s 22: libvirt-daemon-lock not optional: %+v", id, pkgs)
+		}
+	}
+	for _, f := range []*host.Facts{facts("debian", "13"), facts("ubuntu", "26.04")} {
+		for _, p := range Packages(f, all) {
+			if p.Optional {
+				t.Errorf("%s %s: optional %s", f.OSID, f.OSVersion, p.Name)
+			}
 		}
 	}
 }

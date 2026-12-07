@@ -41,7 +41,7 @@ func TestLibvirtPackagesMerge(t *testing.T) {
 	}
 	r := NewRunner(plan, nil)
 	client := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: libvirtFacts("debian", "12", "amd64")}
-	sel, cands, added := r.libvirtPackages(client, packageSelection(plan, client))
+	sel, cands, added, _ := r.libvirtPackages(client, packageSelection(plan, client))
 	var qemu []config.HostPackage
 	for _, p := range sel.Packages {
 		switch {
@@ -73,7 +73,7 @@ func TestLibvirtPackagesMerge(t *testing.T) {
 
 	// A master without a client: the default role does not select it.
 	master := &target{node: &config.NodeConfig{Host: "10.0.0.1", Platform: "linux"}, isMaster: true, facts: libvirtFacts("debian", "12", "amd64")}
-	sel, cands, added = r.libvirtPackages(master, packageSelection(plan, master))
+	sel, cands, added, _ = r.libvirtPackages(master, packageSelection(plan, master))
 	if sel.Installs("libvirt0") || len(sel.Packages) != 1 || cands != nil || added != nil {
 		t.Fatalf("an unselected node: %+v, %+v, %v", sel.Packages, cands, added)
 	}
@@ -348,5 +348,30 @@ func TestLibvirtStepKVMWarning(t *testing.T) {
 	})
 	if !strings.Contains(out, "[WARN] [10.0.0.5] libvirt: no /dev/kvm") {
 		t.Fatalf("no kvm warning in:\n%s", out)
+	}
+}
+
+// On a derivative of Debian or Ubuntu the table's optional package
+// (libvirt-daemon-lock, which a release of it may lack) is added as
+// optional and needs no candidate; host_packages that names it makes it
+// the operator's, a package as any other.
+func TestLibvirtPackagesOptionalOfADerivative(t *testing.T) {
+	plan := &config.DeploymentPlan{Libvirt: &config.LibvirtConfig{}}
+	r := NewRunner(plan, nil)
+	f := libvirtFacts("debian", "7", "amd64")
+	f.OSID = "lmde"
+	client := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: f}
+	sel, cands, added, optional := r.libvirtPackages(client, packageSelection(plan, client))
+	if !sel.Installs("libvirt-daemon-lock") || !slices.Contains(added, "libvirt-daemon-lock") ||
+		!slices.Equal(optional, []string{"libvirt-daemon-lock"}) {
+		t.Fatalf("selection %+v, added %v, optional %v", sel.Packages, added, optional)
+	}
+	if slices.ContainsFunc(cands, func(c packages.Candidate) bool { return c.Name == "libvirt-daemon-lock" }) {
+		t.Fatalf("a candidate of an optional package: %+v", cands)
+	}
+
+	plan.HostPackages = &config.HostPackages{Apt: &config.AptPackages{Install: []config.HostPackage{{Name: "libvirt-daemon-lock"}}}}
+	if _, _, _, optional := r.libvirtPackages(client, packageSelection(plan, client)); len(optional) != 0 {
+		t.Fatalf("host_packages names it, optional %v", optional)
 	}
 }
