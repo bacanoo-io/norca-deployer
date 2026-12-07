@@ -311,17 +311,19 @@ func lookPath(conn connector.Connector, bin string) (string, bool) {
 
 // sshPortsCommand lists the TCP ports sshd listens on: with ss when the
 // node has it; else (busybox, a minimal image) the port lines of sshd -T and
-// the sockets of /proc/net/tcp and tcp6.
+// the sockets of /proc/net/tcp and tcp6 (a node without IPv6 has no tcp6:
+// what tcp holds still counts).
 const sshPortsCommand = `if command -v ss >/dev/null 2>&1; then echo ss; ss -Htlnp 2>/dev/null | grep '"sshd"' || true; ` +
-	`else echo proc; sshd -T 2>/dev/null | awk '$1 == "port" { print "port " $2 }'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; fi`
+	`else echo proc; sshd -T 2>/dev/null | awk '$1 == "port" { print "port " $2 }'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true; fi`
 
 // detectSSHPorts returns the TCP ports sshd listens on. Without ss it takes
 // port 22 and the ports of sshd -T that a socket listens on; when it finds
-// none it returns port 22 and a warning.
+// none, or the listing fails, it returns port 22 and a warning: with
+// default_deny no SSH port would lock the deployer out of the node.
 func detectSSHPorts(conn connector.Connector) ([]int, string) {
 	out, err := conn.ExecuteCommand(sshPortsCommand)
 	if err != nil {
-		return nil, ""
+		return []int{22}, fmt.Sprintf("the ports of sshd could not be listed (%v): port 22 is assumed", err)
 	}
 	if first, rest, _ := strings.Cut(out, "\n"); strings.TrimSpace(first) == "proc" {
 		if ports := listeningSSHPorts(rest); len(ports) > 0 {

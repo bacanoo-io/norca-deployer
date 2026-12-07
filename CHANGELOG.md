@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- `firewall.default_deny` no longer locks SSH out of a node without `ss` and without IPv6 (Alpine without
+  `iproute2`, `ipv6.disable=1`). The listing of the ports of `sshd` failed there on the missing `/proc/net/tcp6`, and
+  a failed listing gave no port at all, without a warning, so with `connection.mode: local` no SSH rule was made. A
+  missing `tcp6` no longer fails the listing, and a listing that fails assumes port 22 with a warning.
 - `libvirt.migration` works on a node reached as a user with `become` (sudo or doas). Reading a file that is not
   there failed instead of reading as missing, so the preflight stopped with "the plan does not fit the nodes" on every
   fresh Debian or Ubuntu node, where `/etc/default/libvirtd` or `/etc/sysconfig/libvirtd` does not exist yet.
