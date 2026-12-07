@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- With firewalld, the deployer no longer turns on masquerading in the trusted zone of the bridge, and removes it where
+  an earlier version did. A zone's masquerade applies to traffic leaving through its interfaces, so every connection
+  into an allocation reached it from the bridge's address; the CNI bridge masquerades the allocations' own traffic.
 - A port of `firewall.extra_ports` reaches a workload in bridge mode where the deployer's nftables table filters the
   bridge. The table dropped new connections into the bridge from sources outside `ephemeral_cidrs`, so a static port
   allowed from another network was not reachable. Its sources are let in at that port only.

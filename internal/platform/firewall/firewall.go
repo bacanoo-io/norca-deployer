@@ -691,7 +691,14 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 	}
 	if s.Client {
 		res.run(conn, "firewall-cmd --permanent --zone=trusted --add-interface="+s.bridge())
-		res.run(conn, "firewall-cmd --permanent --zone=trusted --add-masquerade")
+		// The masquerade of a zone applies to traffic leaving through its
+		// interfaces: on the bridge it would hide the source of every
+		// connection into an allocation. The CNI bridge masquerades the
+		// traffic of the allocations itself (ipMasq); the one earlier
+		// deployer versions set here is removed.
+		if _, err := conn.ExecuteCommand("firewall-cmd --permanent --zone=trusted --query-masquerade"); err == nil {
+			res.run(conn, "firewall-cmd --permanent --zone=trusted --remove-masquerade")
+		}
 		// The interface earlier deployer versions put there.
 		if s.bridge() != staleBridge {
 			if _, err := conn.ExecuteCommand("firewall-cmd --permanent --zone=trusted --query-interface=" + staleBridge); err == nil {
