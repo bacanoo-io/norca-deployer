@@ -122,6 +122,10 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import` writes a namespace, an ACL policy or a Variable whose name is no name of a resource file
+  (`Ops.ReadOnly`) under its label, with the name in a `name` attribute, as roles already were; a quota or a job of
+  such a name, named by its own text, is left out with the reason. They were written under their names, which the
+  workbook then refused.
 - `workbook import` writes the rules of an ACL policy as a heredoc only when it reads back byte for byte. Rules whose
   lines were all indented, or that had a line of white space only, changed, and the first plan showed a change.
 - `workbook apply plan.json` finishes an interrupted apply of the same plan. What the first apply did plans unchanged

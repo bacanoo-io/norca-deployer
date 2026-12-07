@@ -189,6 +189,8 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 		return err
 	}
 
+	labels := usedLabels{}
+
 	for _, ns := range list {
 		name, _ := ns["Name"].(string)
 
@@ -207,12 +209,19 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 			continue
 		}
 
-		data, err := renderObject("namespace", name, ns)
+		label := labels.label(name)
+		if label == "" {
+			out.skip("namespace %s: its name makes no name of a file", name)
+
+			continue
+		}
+
+		data, err := renderObject("namespace", label, ns)
 		if err != nil {
 			return err
 		}
 
-		out.Files["global/namespaces/"+fileName(name)+".namespace.hcl"] = data
+		out.Files["global/namespaces/"+label+".namespace.hcl"] = data
 	}
 
 	return nil
@@ -231,6 +240,14 @@ func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]
 			continue
 		}
 
+		// A quota is named by the label of its text, which is the name of
+		// its file.
+		if !objectName.MatchString(q.Name) {
+			out.skip("quota %s: its name is no name of a file of Rigger (lower case letters, digits, - and _, at most 63), which names the quota: write it by hand", q.Name)
+
+			continue
+		}
+
 		data, err := renderQuota(q)
 		if err != nil {
 			out.skip("quota %s: %v: write it by hand", q.Name, err)
@@ -238,7 +255,7 @@ func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]
 			continue
 		}
 
-		out.Files["global/quotas/"+fileName(q.Name)+".quota.hcl"] = data
+		out.Files["global/quotas/"+q.Name+".quota.hcl"] = data
 	}
 
 	return nil
@@ -249,6 +266,8 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 	if err := getJSON(ctx, im.Client, "/v1/acl/policies?"+im.query(), &list); err != nil {
 		return err
 	}
+
+	labels := usedLabels{}
 
 	for _, stub := range list {
 		if owned[KindACLPolicy+"//"+stub.Name] {
@@ -274,12 +293,19 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 			}
 		}
 
-		data, err := renderObjectWith("policy", stub.Name, p, raw)
+		label := labels.label(stub.Name)
+		if label == "" {
+			out.skip("acl-policy %s: its name makes no name of a file", stub.Name)
+
+			continue
+		}
+
+		data, err := renderObjectWith("policy", label, p, raw)
 		if err != nil {
 			return err
 		}
 
-		out.Files["global/acl/policies/"+fileName(stub.Name)+".acl.hcl"] = data
+		out.Files["global/acl/policies/"+label+".acl.hcl"] = data
 	}
 
 	return nil
@@ -295,7 +321,7 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 	// their path in it, so that neither is lost.
 	names := map[string]int{}
 	for _, stub := range list {
-		names[stub.Namespace+"/"+fileName(stub.Path)]++
+		names[stub.Namespace+"/"+resourceLabel(stub.Path)]++
 	}
 
 	for _, stub := range list {
@@ -327,10 +353,10 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 			items[k] = val
 		}
 
-		name := fileName(stub.Path)
-		if names[stub.Namespace+"/"+name] > 1 {
+		name := resourceLabel(stub.Path)
+		if names[stub.Namespace+"/"+name] > 1 || name == "" {
 			sum := sha256.Sum256([]byte(stub.Path))
-			name = strings.TrimRight(name[:min(len(name), 54)], "-.") + "-" + hex.EncodeToString(sum[:4])
+			name = strings.TrimLeft(strings.TrimRight(name[:min(len(name), 54)], "-_")+"-"+hex.EncodeToString(sum[:4]), "-")
 		}
 
 		data, err := renderObject("variable", name, map[string]any{"Path": stub.Path, "Items": items})
@@ -365,6 +391,12 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			out.skip("job %s/%s: the namespace is no name of a namespace directory", j.Namespace, j.ID)
 
 			continue
+		case !objectName.MatchString(j.ID):
+			// The job is named by its source, whose label is the name of
+			// its file.
+			out.skip("job %s/%s: its name is no name of a file of Rigger (lower case letters, digits, - and _, at most 63), which names the job: write it by hand", j.Namespace, j.ID)
+
+			continue
 		}
 
 		var sub struct {
@@ -389,7 +421,7 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			continue
 		}
 
-		out.Files["namespaces/"+j.Namespace+"/jobs/"+fileName(j.ID)+".norca.hcl"] = []byte(sub.Source)
+		out.Files["namespaces/"+j.Namespace+"/jobs/"+j.ID+".norca.hcl"] = []byte(sub.Source)
 	}
 
 	return nil
@@ -410,10 +442,6 @@ func submittedValues(flags map[string]string, file string) string {
 	return strings.Join(given, " and ")
 }
 
-// fileName is a name safe as a file name: the characters a tree refuses
-// and slashes become "-".
-var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-
 // escapePath escapes each segment of a slash-separated path for a URL:
 // a ?, # or % of a Variable path is part of it, not of the URL.
 func escapePath(p string) string {
@@ -423,10 +451,6 @@ func escapePath(p string) string {
 	}
 
 	return strings.Join(parts, "/")
-}
-
-func fileName(name string) string {
-	return strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
 }
 
 // leftOut are the fields of the API objects that are state, not desired
@@ -492,6 +516,12 @@ func renderObject(block, name string, obj map[string]any) ([]byte, error) {
 func renderObjectWith(block, name string, obj map[string]any, raw map[string]hclwrite.Tokens) ([]byte, error) {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body().AppendNewBlock(block, []string{name}).Body()
+
+	// A name that is no label keeps itself in a name attribute, as the
+	// roles do.
+	if n, _ := obj["Name"].(string); n != "" && n != name {
+		setString(body, "name", n)
+	}
 
 	for _, k := range slices.Sorted(maps.Keys(obj)) {
 		if leftOut[k] || empty(obj[k]) {

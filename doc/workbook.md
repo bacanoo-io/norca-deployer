@@ -562,7 +562,9 @@ norca-deployer workbook apply -d cluster-config
   `global/acl/auth-methods/`, `global/acl/binding-rules/`, `global/network-policies/` (admin network policies),
   `namespaces/<ns>/network-policies/`, `namespaces/<ns>/intentions/`, `namespaces/<ns>/volumes/` and
   `global/operator/`. A name that a resource file can't have
-  (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute. A binding rule and
+  (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute, namespaces and ACL
+  policies too; a Variable keeps its path in `path`. A quota or a job is named by its own text, so one with such a
+  name is left out with the reason. A binding rule and
   an intention have no name in Norca: a binding rule's file is named after its auth method and bind name, an
   intention's after its source and destination (`web-to-db`, `any` for `*`), with `-2`, `-3` when two would have
   one name. The built-in node pools `all` and `default` are never written.
