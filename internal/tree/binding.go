@@ -600,7 +600,7 @@ func healOnly(drifted []gitops.DriftedRelease, prune bool, self *SelfJob) func(*
 			reasons = append(reasons, "the plan would generate values")
 		}
 
-		if touchesSelf(&Planned{Stack: s, Plan: p}, self) {
+		if touchesSelf(&Planned{Stack: s, Plan: p, Prune: prune}, self) {
 			reasons = append(reasons, "the plan changes the watcher's own job "+self.String()+", which only a workbook apply changes")
 		}
 
@@ -653,6 +653,10 @@ func touchesSelf(p *Planned, self *SelfJob) bool {
 	}
 
 	for _, rp := range p.Plan.Releases {
+		if kept(p, rp) {
+			continue
+		}
+
 		for _, c := range rp.Changes {
 			if isSelf(self, p.Stack.Namespace, c.Kind, c.Name) {
 				return true
@@ -668,6 +672,12 @@ func touchesSelf(p *Planned, self *SelfJob) bool {
 	}
 
 	return false
+}
+
+// kept reports whether the plan would remove the release and the run does
+// not prune: the servers keep it, and it changes nothing.
+func kept(p *Planned, rp gitops.ReleasePlan) bool {
+	return rp.Action == actionRemove && !p.Prune
 }
 
 // isSelf reports whether a resource is the watcher's own job.
@@ -714,6 +724,10 @@ func outside(p *Planned, auto map[string]bool) string {
 	}
 
 	for _, rp := range p.Plan.Releases {
+		if kept(p, rp) {
+			continue
+		}
+
 		for _, c := range rp.Changes {
 			if kind := resourceKind(c.Kind); !auto[kind] {
 				return kind
