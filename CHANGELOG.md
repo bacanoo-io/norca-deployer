@@ -120,6 +120,14 @@ GitHub release.
 
 ### Fixed
 
+- Security: a webhook no longer deploys another revision than the `ref` of a binding pinned by `ref`. The run
+  fetched the branch or tag of the event in place of the ref: with `ref = "master"` a push of a tag named `master`
+  deployed the tag's commit, and with `ref = "refs/tags/v1"` a push to a branch named `refs/tags/v1` deployed that
+  branch, past the protection of the real ref, until the next poll. The run now keeps the ref and resolves it as the
+  poll does.
+- A `ref` that names a signed annotated tag is verified by the tag on every path. The poll, a heal and a rollback,
+  which pin the commit, and a `ref` written as `refs/tags/<name>` checked only the signature of the commit, so a
+  binding of a signed tag on an unsigned commit failed its poll and never deployed without `gitops sync`.
 - Security: the management token no longer shows up in an error of the deployer. `operator api -verbose`, which
   the deployer calls on the nodes, prints the request headers with the token, also when the request fails, and the
   deployer put that output into its errors: in the terminal or the CI log, and through the API proxy of `run_on:

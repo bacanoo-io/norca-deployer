@@ -911,7 +911,7 @@ func TestReconciler_CloseTwice(t *testing.T) {
 
 func TestReconciler_TagEventFetchesTheTag(t *testing.T) {
 	// The commit of the event is the head of the tag its run read.
-	opts := &FetchOptions{Branch: "main", Ref: "x"}
+	opts := &FetchOptions{Branch: "main"}
 	applyEvent(opts, &WebhookEvent{Tag: "v1", CommitSHA: "abc"})
 	if opts.Tag != "v1" || opts.Branch != "" || opts.Ref != "" || opts.CommitSHA != "abc" {
 		t.Fatalf("got %+v", opts)
@@ -920,6 +920,54 @@ func TestReconciler_TagEventFetchesTheTag(t *testing.T) {
 	applyEvent(opts, &WebhookEvent{Branch: "release/v3", CommitSHA: "abc"})
 	if opts.Branch != "release/v3" || opts.CommitSHA != "abc" {
 		t.Fatalf("got %+v", opts)
+	}
+}
+
+// An event never names what a binding pinned by ref fetches: the ref is
+// resolved by its own rule (refNames), so a tag pushed with the name of the
+// branch a ref names, or a branch named refs/tags/<tag>, deploys nothing of
+// its own (doc/errors.md 2.1).
+func TestReconciler_AnEventKeepsTheRefOfABinding(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ref   string
+		event WebhookEvent
+	}{
+		"a tag of the name of the branch": {"master", WebhookEvent{Tag: "master", CommitSHA: "abc"}},
+		"a branch of the name of the tag": {"refs/tags/v1", WebhookEvent{Branch: "refs/tags/v1", CommitSHA: "abc"}},
+		"the tag the ref names":           {"v1", WebhookEvent{Tag: "v1", CommitSHA: "abc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := &FetchOptions{Ref: tc.ref}
+			applyEvent(opts, &tc.event)
+			if opts.Ref != tc.ref || opts.Tag != "" || opts.Branch != "" || opts.CommitSHA != "abc" {
+				t.Fatalf("got %+v", opts)
+			}
+		})
+	}
+}
+
+// The head a webhook run of a binding pinned by ref reads is the one of the
+// ref, not of a tag of the same name that the event pushed.
+func TestReconciler_TheHeadOfARefIsNotTheTagOfAnEvent(t *testing.T) {
+	release, _ := newKey(t, "release")
+	r := newSignedRepo(t, release, release)
+	branch := branchOf(t, r.dir)
+	repo, err := git.PlainOpen(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A tag with the name of the branch, at an older commit.
+	if _, err := repo.CreateTag(branch, plumbing.NewHash(r.signed), nil); err != nil {
+		t.Fatal(err)
+	}
+	opts := &FetchOptions{URL: "file://" + filepath.ToSlash(r.dir), Ref: branch}
+	applyEvent(opts, &WebhookEvent{Tag: branch})
+	head, err := HeadCommit(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != r.other {
+		t.Fatalf("head %s, want the branch head %s (the tag is at %s)", head, r.other, r.signed)
 	}
 }
 

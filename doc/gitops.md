@@ -375,7 +375,8 @@ binding "platform" {
 - `public_keys` are armored PGP public keys, inline or with `!file:`. PGP signatures only: commits signed with SSH
   keys or X.509 certificates are refused.
 - A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed
-  commit.
+  commit; so does a `ref` that names a tag, by its name or its full name (`refs/tags/v1`), on every path (the poll,
+  the webhook, `gitops sync`, a heal and a rollback).
 - Only the fetched commit is checked, not its history: an unsigned ancestor is accepted.
 - An archive has no signatures, so a verified binding always clones, which takes longer and more memory.
 - A failure stops the run, on `apply`, `gitops run` and in the daemon, where it shows in the logs; a success
@@ -443,7 +444,9 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   `filter_branches`, or the `branch` of the binding (by default `main`). A tag needs `filter_tags`. `*` stops at a
   `/`. The repository of the event must have the path of the binding (an event that names none runs nothing and
   is logged), and pings and deleted refs run nothing. A binding pinned by `ref` follows no branch: only a push to the branch its `ref` names, or of the tag it names
-  (`filter_tags` need not name that tag), runs it.
+  (`filter_tags` need not name that tag), runs it, and the run fetches the `ref` as the poll resolves it, never the
+  branch or tag of the event: a tag pushed with the name of the branch, or a branch named `refs/tags/v1`, deploys
+  nothing of its own.
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
   it. Runs of a stack directory are serialized.
 - **What runs.** An event is a trigger only: the run takes the head its branch, or its tag, has on the Git host

@@ -1074,10 +1074,15 @@ func (r *Reconciler) currentHead(ctx context.Context, b *config.GitOpsBinding, e
 
 // applyEvent points the options at what an event carries: its branch or
 // tag, and the commit the run takes (the head the poll or currentHead
-// read).
+// read). A binding pinned by ref keeps its ref: the ref is resolved by its
+// own rule (refNames), never as the event names it, so a tag pushed with
+// the name of the branch the ref names, or a branch named after the tag,
+// does not take its place; only the commit is taken.
 func applyEvent(opts *FetchOptions, event *WebhookEvent) {
 	switch {
 	case event == nil:
+	case opts.Ref != "":
+		opts.CommitSHA = event.CommitSHA
 	case event.Tag != "":
 		opts.Tag, opts.Branch, opts.Ref = event.Tag, "", ""
 		opts.CommitSHA = event.CommitSHA

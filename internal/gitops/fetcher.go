@@ -873,9 +873,12 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	res.commit = commit.Hash.String()
 
 	if len(opts.VerifyKeys) > 0 {
+		// A ref that names a tag lets the tag sign, also when the commit
+		// is pinned (the poll, a heal, a rollback): the tag signs only the
+		// commit it points at.
 		tagName := opts.Tag
-		if tagName == "" && wantedCommit(opts) == "" {
-			tagName = opts.Ref
+		if tagName == "" && opts.Ref != "" {
+			tagName = clonedTag(repo, opts.Ref)
 		}
 		if res.signer, res.signed, err = verifySignature(repo, commit, tagName, opts.VerifyKeys); err != nil {
 			return nil, fmt.Errorf("signature verification failed: %w", err)
@@ -937,6 +940,26 @@ func clonedRef(repo *git.Repository, ref string) (plumbing.Hash, error) {
 		return plumbing.NewHash(ref), nil
 	}
 	return plumbing.ZeroHash, fmt.Errorf("revision %s: %w", ref, ErrNoHead)
+}
+
+// clonedTag is the name of the tag a ref of a binding stands for in a clone,
+// by the rule of clonedRef; empty when the ref is a branch, a commit or not
+// there.
+func clonedTag(repo *git.Repository, ref string) string {
+	for _, name := range refNames(ref) {
+		lookup := name
+		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok {
+			lookup = "refs/remotes/origin/" + branch
+		}
+		if _, err := repo.Reference(plumbing.ReferenceName(lookup), true); err == nil {
+			tag, _ := strings.CutPrefix(name, "refs/tags/")
+			if tag == name {
+				return ""
+			}
+			return tag
+		}
+	}
+	return ""
 }
 
 func buildFetchResult(provider, ref, subpath, commit string, files map[string][]byte, rootFile string) (*FetchResult, error) {
