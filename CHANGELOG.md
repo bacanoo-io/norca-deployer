@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook status` has no `--kind`, prune or failure flags, which it ignored; with `--addr` or `--object` it refuses
+  the flags of the workbook (`-d`, `--stack`, `--namespace`, `--versions`, the values flags), which it ignored too.
 - The registries `sync_registries` names are synced in the region of the run, with a timeout, as a GitOps binding
   syncs them. A workbook run sent the sync without a region, so the servers it reached synced their own, and waited
   for it without a limit.

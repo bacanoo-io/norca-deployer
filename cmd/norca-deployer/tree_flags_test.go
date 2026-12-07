@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -29,6 +30,9 @@ func TestTreeCommandFlags(t *testing.T) {
 		{"cancel", newTreeCancelCmd(),
 			[]string{"config", "dir", "region", "key-file", "stack", "namespace", "server"},
 			[]string{"kind", "prune", "prune-jobs", "prune-data", "format", "on-failure", "rollback-scope"}},
+		{"status", newTreeStatusCmd(),
+			[]string{"config", "dir", "region", "key-file", "stack", "namespace", "format", "server", "addr", "object", "versions"},
+			[]string{"kind", "prune", "prune-jobs", "prune-data", "on-failure", "rollback-scope"}},
 		{"connect test", newTreeConnectTestCmd(),
 			[]string{"config", "region", "format", "server", "placement", "proxy", "wait", "no-cache"},
 			[]string{"dir", "kind", "stack", "namespace", "prune", "on-failure", "rollback-scope", "key-file", "deploy-plan"}},
@@ -42,6 +46,27 @@ func TestTreeCommandFlags(t *testing.T) {
 			if c.cmd.Flags().Lookup(name) != nil {
 				t.Errorf("%s has --%s, which it ignores", c.name, name)
 			}
+		}
+	}
+}
+
+// workbook status reads the workbook only without --addr and --object: in
+// those modes a flag of the workbook would do nothing and is refused.
+func TestTreeStatus_FlagsOfAnotherMode(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"workbook", "status", "--addr", "127.0.0.1:1", "-d", "x"}, "--dir has no effect with --addr"},
+		{[]string{"workbook", "status", "--addr", "127.0.0.1:1", "--stack", "s"}, "--stack has no effect with --addr"},
+		{[]string{"workbook", "status", "--addr", "127.0.0.1:1", "--server", "http://127.0.0.1:1"}, "--server has no effect with --addr"},
+		{[]string{"workbook", "status", "--addr", "127.0.0.1:1", "--versions"}, "--versions has no effect with --addr"},
+		{[]string{"workbook", "status", "--object", "norca-system/w", "--namespace", "a"}, "--namespace has no effect with --object"},
+		{[]string{"workbook", "status", "--object", "norca-system/w", "--key-file", "k"}, "--key-file has no effect with --object"},
+	} {
+		code, _, stderr := execute(t, tc.args...)
+		if code != exitUsage || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v: code %d stderr %s; want a usage error %q", tc.args, code, stderr, tc.want)
 		}
 	}
 }

@@ -110,8 +110,8 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 
 // registerReach registers the flags of a workbook command that reads the
 // stacks of the workbook and reaches the region, but plans and applies
-// nothing (workbook test, cancel): no --kind, prune or failure flags, which
-// it would ignore. withFormat adds --format.
+// nothing (workbook status, test, cancel): no --kind, prune or failure
+// flags, which it would ignore. withFormat adds --format.
 func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
 	f.register(cmd, false)
 	f.registerEndpoint(cmd)
@@ -709,10 +709,21 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 			if f.format != "text" && f.format != "json" {
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
 			}
+			// --object reads the Binding object, reached through the region
+			// block; --addr asks the running watcher. Neither reads the
+			// workbook, so its flags would do nothing there.
+			workbookFlags := []string{"dir", "key-file", "values-dir", "values-env", "deploy-plan", "stack", "namespace", "versions"}
 			if object.set() {
+				if err := refuseFlags(cmd, workbookFlags, "has no effect with --object: the Binding object is read"); err != nil {
+					return err
+				}
 				return object.status(cmd, f.objectClient, f.format)
 			}
 			if watch.addr != "" {
+				if err := refuseFlags(cmd, slices.Concat([]string{"config", "region"}, workbookFlags, endpointFlags),
+					"has no effect with --addr: the running watcher is asked"); err != nil {
+					return err
+				}
 				return watchStatus(cmd, &watch, f.format)
 			}
 
@@ -777,7 +788,7 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	watch.register(cmd, false)
 	object.register(cmd)
 	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the workbook")
