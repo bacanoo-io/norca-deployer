@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps run that succeeds ends the wait for the change window whatever it found. One at the opening with nothing
+  to apply left the binding "waiting", and a restart of the daemon armed the timer again.
 - `gitops cancel` and `cancel_on_shutdown` cancel the first apply of a stack or published-stack binding too. The status
   named the stack only after a run succeeded, so during the first apply there was no operation to find.
 - A GitOps run whose Norca operation failed or was cancelled is not retried as transient when the operation's error

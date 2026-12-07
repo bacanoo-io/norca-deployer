@@ -661,3 +661,18 @@ func TestBindingStatus_DestroyedRunsAgainAfterResume(t *testing.T) {
 		t.Fatalf("resume does not install the commit again: %+v", st)
 	}
 }
+
+// A run that succeeds ends the wait for the change window whatever it
+// found: one at the opening with nothing to apply left the binding
+// "waiting", and a restart armed the timer again (doc/errors.md 2.16).
+// A run outside the window sets the wait again after Succeeded.
+func TestSucceededEndsTheWindowWait(t *testing.T) {
+	now := time.Date(2026, 12, 2, 7, 1, 0, 0, time.UTC)
+	for _, outcome := range []string{OutcomeApplied, OutcomeInSync, OutcomePlanned} {
+		st := &BindingStatus{WindowWait: now.Add(-time.Minute)}
+		st.Succeeded(&Result{Outcome: outcome, Commit: "c1"}, now)
+		if !st.WindowWait.IsZero() {
+			t.Errorf("%s: still waits until %s", outcome, st.WindowWait)
+		}
+	}
+}

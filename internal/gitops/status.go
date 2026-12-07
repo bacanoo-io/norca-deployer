@@ -283,6 +283,10 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Stack = res.Stack
 	}
 
+	// Whatever the run found, the wait for the change window is over; a run
+	// outside it sets the wait again after this.
+	st.WindowWait = time.Time{}
+
 	switch res.Outcome {
 	case OutcomeApplied:
 		if st.LastAppliedCommit != "" && st.LastAppliedCommit != res.Commit {
@@ -290,7 +294,6 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
 		st.Phase = PhaseInSync
-		st.WindowWait = time.Time{}
 		if res.Outputs != nil {
 			st.Outputs = res.Outputs
 		}
