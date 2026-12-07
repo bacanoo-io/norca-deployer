@@ -98,6 +98,9 @@ const packsKey = "packs"
 var errPacksSection = errors.New("packs: the pack manager is gone from Norca, modules of Rigger replace the packs: " +
 	"write a rigger section (GitOps bindings go under rigger.gitops or the top-level gitops)")
 
+// libvirtKey is the key of the libvirt block of a plan.
+const libvirtKey = "libvirt"
+
 // UnmarshalYAML reads a plan, refuses a key it does not have and notes the
 // packs key, with or without a value: a plan whose packs were silently left
 // out would look applied; Validate refuses it with its reason.
@@ -108,6 +111,11 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 			p.hasPacksKey = true
 		case !known:
 			return fmt.Errorf("plan (line %d): unknown key %q", kv.key.Line, kv.key.Value)
+		case kv.key.Value == libvirtKey && resolveNode(kv.value).ShortTag() == "!!null":
+			// Its presence turns libvirt on, but YAML reads an empty key
+			// (its keys commented out) as "no libvirt", which removes it
+			// from hosts set up before.
+			return fmt.Errorf("libvirt (line %d): empty; write libvirt: {} for libvirt with its defaults, or leave the key out", kv.key.Line)
 		}
 	}
 

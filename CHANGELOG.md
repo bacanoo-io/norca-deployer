@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- An empty `libvirt:` key in a YAML plan is an error. YAML reads it as null, so a block whose presence turns libvirt
+  on meant "no libvirt": nothing was installed, and on hosts set up before, the apply removed the migration setup.
+  `libvirt: {}` is the block with its defaults.
 - `workbook: false` (or any value that is no block) in a YAML or JSON GitOps binding is an error. Its presence made
   the binding a workbook binding, so `false` meant the opposite of what it says; only `null` left it a stack binding.
 - An attribute given twice in one block of an HCL plan is an error, as a repeated key is in YAML and JSON. The plan

@@ -13,7 +13,7 @@ The `libvirt` block of the plan prepares the nodes that run virtual machines. It
 
 ## The block
 
-A top-level block beside `host_packages`, `consul` and `tuning`. **Its presence turns it on**; there is no `enabled` key at the top.
+A top-level block beside `host_packages`, `consul` and `tuning`. **Its presence turns it on**; there is no `enabled` key at the top. An empty key (`libvirt:` with nothing, or all of its keys commented out) is an error: write `libvirt: {}` for libvirt with its defaults.
 
 ```yaml
 libvirt:

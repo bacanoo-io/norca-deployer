@@ -374,3 +374,28 @@ func TestLibvirtUnknownKey(t *testing.T) {
 		t.Fatalf("got %v, want the unknown key migration_nic", err)
 	}
 }
+
+// An empty libvirt key (its keys commented out) is no block: its presence
+// turns libvirt on, but YAML reads it as null, which is "no libvirt" and on
+// a host set up before starts a removal. It is refused (doc/errors.md
+// 3.9f); libvirt: {} is the block with its defaults.
+func TestLibvirtEmptyKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	for doc, want := range map[string]string{
+		"inventory:\n  masters:\n    - host: 10.0.0.1\nlibvirt:\n":                   "libvirt (line 4): empty",
+		"inventory:\n  masters:\n    - host: 10.0.0.1\nlibvirt:\n#  migration: {}\n": "libvirt (line 4): empty",
+		"inventory:\n  masters:\n    - host: 10.0.0.1\nlibvirt: null\n":              "libvirt (line 4): empty",
+		"inventory:\n  masters:\n    - host: 10.0.0.1\nlibvirt: {}\n":                "",
+	} {
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadFromFile(path)
+		switch {
+		case want == "" && (err != nil || p.Libvirt == nil):
+			t.Errorf("%q: %v, libvirt %v", doc, err, p)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%q: got %v, want %q", doc, err, want)
+		}
+	}
+}
