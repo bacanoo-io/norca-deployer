@@ -316,3 +316,41 @@ func TestRunner_TestsAfterApply(t *testing.T) {
 		t.Fatalf("rollback: %v, rolled %v", err, api.rolled)
 	}
 }
+
+// The stack gitops destroy sends names the region of the servers when the
+// binding names none: Rigger reads a stack without one as of global, which
+// the servers of another region refuse (doc/errors.md 2.13).
+func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		binding, servers, want string
+	}{
+		"the servers' region": {"", "eu1", `region    = "eu1"`},
+		"the binding's":       {"eu2", "eu2", `region    = "eu2"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeNorca{region: tc.servers}
+			b := &config.GitOpsBinding{Name: "shop", Region: tc.binding}
+			st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+			if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+				t.Fatal(err)
+			}
+			reqs := f.asked()
+			if len(reqs) != 1 {
+				t.Fatalf("requests %v", f.called())
+			}
+			_, files, _, err := readStackArchive(reqs[0].Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stack string
+			for p, data := range files {
+				if strings.HasSuffix(p, "stack.hcl") {
+					stack = data
+				}
+			}
+			if !strings.Contains(stack, tc.want) {
+				t.Fatalf("stack.hcl:\n%s\nwant %s", stack, tc.want)
+			}
+		})
+	}
+}

@@ -111,6 +111,9 @@ type fakeNorca struct {
 	// one that does not succeed.
 	ends    []string
 	opError string
+	// region answers GET /v1/agent/self: the region of the servers; ""
+	// is global.
+	region string
 	// stopped are the outcomes of an operation that does not succeed;
 	// nil: the release cache failed.
 	stopped []map[string]any
@@ -175,6 +178,12 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		if f.info != nil {
 			a = *f.info
 		}
+	case method == http.MethodGet && u.Path == "/v1/agent/self":
+		region := f.region
+		if region == "" {
+			region = "global"
+		}
+		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {

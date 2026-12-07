@@ -582,6 +582,28 @@ func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 	return out, nil
 }
 
+// serversRegion is the region of the servers the client asks
+// (GET /v1/agent/self).
+func serversRegion(ctx context.Context, client APIClient) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := client.API(ctx, http.MethodGet, "/v1/agent/self", nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", &apiError{Status: status, Body: body}
+	}
+	var self struct {
+		Config struct{ Region string } `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(body), &self); err != nil || self.Config.Region == "" {
+		return "", fmt.Errorf("GET /v1/agent/self names no region: %s", body)
+	}
+	return self.Config.Region, nil
+}
+
 // DestroyStacks uninstalls every release the stacks of a binding own
 // through the servers' stack destroy (5.10, gitops destroy), the stacks of
 // a tree binding in reverse order. A stack is sent with its rigger block
@@ -592,13 +614,19 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
 	}
 
-	for _, ref := range slices.Backward(refs) {
-		var region string
-		if b.Region != "" {
-			region = fmt.Sprintf("  region    = %q\n", b.Region)
+	// A stack without a region is of global for Rigger, which the servers
+	// of another region refuse: the stack names the binding's region, else
+	// the one of the servers.
+	region := b.Region
+	if region == "" {
+		var err error
+		if region, err = serversRegion(ctx, r.Client); err != nil {
+			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
 		}
+	}
 
-		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n%s}\n", ref[1], ref[0], region)
+	for _, ref := range slices.Backward(refs) {
+		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n  region    = %q\n}\n", ref[1], ref[0], region)
 		run := &StackRun{
 			Binding: b.Name, Label: "gitops binding " + b.Name + ": stack " + ref[1],
 			Namespace: ref[0], Region: b.Region, Files: map[string][]byte{"stack.hcl": []byte(stackHCL)},
