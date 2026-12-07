@@ -218,6 +218,9 @@ type fakeAPI struct {
 	// staleNode lists before n2 a node n1 of the same name that is down:
 	// an earlier registration of the node.
 	staleNode bool
+	// notInSerf are servers Serf no longer lists: the Raft configuration
+	// names them "(unknown)", with their RPC address.
+	notInSerf map[string]bool
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -340,6 +343,10 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"):
 			var servers []string
 			for _, s := range a.servers {
+				if a.notInSerf[s] {
+					servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"(unknown)","Address":"10.9.0.%s:4647"}`, s, s[len(s)-1:]))
+					continue
+				}
 				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"addr-%s"}`, s, s, s))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
@@ -733,6 +740,23 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 				t.Fatal("the node was forgotten")
 			}
 		})
+	}
+}
+
+// A server gone for good that Serf no longer lists is named "(unknown)"
+// in the Raft configuration: it is found by its RPC address and removed
+// (doc/errors.md 1.13).
+func TestUnreachableServerNotInSerfLeavesRaft(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: "s3", Unreachable: true})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, unreachable: map[string]bool{"s3": true}, notInSerf: map[string]bool{"s3": true}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2" {
+		t.Fatalf("raft peers %s, events %s", got, strings.Join(api.events, ", "))
 	}
 }
 

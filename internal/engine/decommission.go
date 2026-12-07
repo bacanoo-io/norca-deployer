@@ -6,11 +6,14 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -222,7 +225,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 
 	member := d.Hostname + "." + r.plan.Metadata.Region
-	peers, err := raftPeers(cli, d, member)
+	peers, err := r.raftPeers(cli, d, member)
 	if err != nil {
 		return err
 	}
@@ -378,8 +381,10 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 }
 
 // raftPeers returns the entries of the Raft configuration (asked through
-// the first server, which forwards to the leader) that are the server d.
-func raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
+// the first server, which forwards to the leader) that are the server d:
+// by its Serf name, or by its RPC address, as the configuration lists a
+// server Serf no longer knows ("(unknown)").
+func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
 	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
 	if err != nil || status != 200 {
 		return nil, apiError("raft configuration", status, out, err)
@@ -388,9 +393,15 @@ func raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raf
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
+	// The address it advertised, when the plan names it (not an interface
+	// template, resolved on the node).
+	var rpc string
+	if addr := discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)); addr != "" && !strings.Contains(addr, "{{") {
+		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
+	}
 	var res []raftServer
 	for _, s := range cfg.Servers {
-		if s.Node == member || s.Node == d.Hostname {
+		if s.Node == member || s.Node == d.Hostname || (rpc != "" && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}
@@ -439,7 +450,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 // Other servers of the same apply may still be peers, so the count of the
 // plan is no measure here.
 func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) error {
-	peers, err := raftPeers(cli, d, member)
+	peers, err := r.raftPeers(cli, d, member)
 	if err != nil || len(peers) == 0 {
 		return err
 	}
@@ -454,7 +465,7 @@ func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, mem
 // waitRaftGone waits until the Raft configuration no longer lists d.
 func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, member string) error {
 	return r.waitFor(d.Hostname+" gone from the raft configuration", func() (bool, string) {
-		peers, err := raftPeers(cli, d, member)
+		peers, err := r.raftPeers(cli, d, member)
 		switch {
 		case err != nil:
 			return false, err.Error()

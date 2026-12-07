@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The decommission of a server finds its Raft entry by its RPC address too. A server Serf no longer lists is named
+  "(unknown)" in the Raft configuration, so with autopilot cleanup off it stayed a voter.
 - A node certificate is kept only when its key file holds its key. An issue cut off after the key was written, before
   the certificate, left a pair the agent could not load, and later applies kept it.
 - The decommission of a client registered twice under its name (an earlier registration left down) drains the node
