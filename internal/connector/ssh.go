@@ -361,10 +361,20 @@ func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode
 	return nil
 }
 
+// absentMarker is what the shell of ReadFile with become prints when the
+// file is missing: the exit status alone does not tell it from a failure of
+// sudo.
+const absentMarker = "norca-deployer: no such file"
+
 func (s *SSHConnector) ReadFile(remotePath string) ([]byte, error) {
 	if s.become {
-		stdout, stderr, err := s.run("cat -- " + ShellQuote(remotePath))
-		if err != nil {
+		q := ShellQuote(remotePath)
+		stdout, stderr, err := s.run("if [ -e " + q + " ]; then cat -- " + q + "; else echo '" + absentMarker + "' >&2; exit 3; fi")
+		switch {
+		case err != nil && strings.Contains(stderr, absentMarker):
+			// A missing file is os.ErrNotExist, as over SFTP.
+			return nil, fmt.Errorf("failed to read remote file (%s): %w", remotePath, os.ErrNotExist)
+		case err != nil:
 			return nil, fmt.Errorf("failed to read remote file (%s): %w (%s)", remotePath, err, strings.TrimSpace(stderr))
 		}
 		return []byte(stdout), nil

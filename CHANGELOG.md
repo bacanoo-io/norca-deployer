@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- `libvirt.migration` works on a node reached as a user with `become` (sudo or doas). Reading a file that is not
+  there failed instead of reading as missing, so the preflight stopped with "the plan does not fit the nodes" on every
+  fresh Debian or Ubuntu node, where `/etc/default/libvirtd` or `/etc/sysconfig/libvirtd` does not exist yet.
 - The plans of several regions in one directory each write their `secrets.bootstrap` entries with `overwrite: true`.
   The deployer kept the digest of a written entry without its region, so the second region found the first one's
   digest, printed "unchanged (skipped)" and never wrote the entry to its own servers. The first apply after this
