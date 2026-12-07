@@ -453,7 +453,9 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   branch or tag of the event: a tag pushed with the name of the branch, or a branch named `refs/tags/v1`, deploys
   nothing of its own.
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
-  it. Runs of a stack directory are serialized.
+  it. Runs of a stack directory are serialized. Of the triggers in one window the run keeps the one that weighs most:
+  `gitops sync` over a push or the opening of a change window, those over a poll, and a heal least: a push after
+  `gitops sync` stays a sync, and a heal does not replace a run that waits (which applies the stack, and heals too).
 - **What runs.** An event is a trigger only: the run takes the head its branch, or its tag, has on the Git host
   when the run starts (as the poll reads it), never the commit named in the payload. A replayed or redelivered
   old push runs the current head, which is usually already in sync.

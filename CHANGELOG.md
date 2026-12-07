@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The GitOps debounce window keeps the trigger that weighs most, not the last one: a push no longer turns a waiting
+  `gitops sync` into a push run (which a Degraded binding does not take), and a heal no longer replaces a waiting push,
+  which then applied the last good commit, and, with polling off, never the pushed one.
 - The releases a GitOps operation changed before it was interrupted (the leader changed) are of the run. Only the
   operation applied after it counted: those releases were not tested nor taken through approval gates, and when
   nothing was left to do the run ended "in sync", without a notice and without recording the applied commit.

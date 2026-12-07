@@ -377,6 +377,21 @@ const (
 	triggerWindow = "window"
 )
 
+// triggerWeight orders the triggers of the debounce window: of a pending
+// trigger and a new one, the one that weighs more is the run's. A heal
+// weighs least, gitops sync most.
+func triggerWeight(trigger string) int {
+	switch trigger {
+	case triggerHeal:
+		return 0
+	case triggerPoll:
+		return 1
+	case TriggerManual:
+		return 3
+	}
+	return 2 // webhook, window
+}
+
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
 	r.mu.Lock()
@@ -391,6 +406,16 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	}
 	if event == nil {
 		event = &WebhookEvent{}
+	}
+	if d.pending != nil && triggerWeight(trigger) < triggerWeight(d.trigger) {
+		if trigger == triggerHeal {
+			// The run that waits applies the stack, which heals too; the
+			// heal would apply the last good commit instead.
+			return
+		}
+		// A push or poll after gitops sync: its newer event, run as the
+		// sync (which also runs a Degraded binding).
+		trigger = d.trigger
 	}
 	d.pending, d.trigger = event, trigger
 	if d.timer != nil {

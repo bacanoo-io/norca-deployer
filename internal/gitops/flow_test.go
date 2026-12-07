@@ -1053,3 +1053,42 @@ func TestLimitedTransport(t *testing.T) {
 		t.Fatalf("second answer: %v", err)
 	}
 }
+
+// The debounce window keeps the trigger that weighs most: a push does not
+// make a gitops sync a webhook run (which a Degraded binding does not
+// take), and a heal does not replace a push that waits, which would apply
+// the last good commit instead of the pushed one (doc/errors.md 2.9).
+func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
+	r := NewReconciler(nil, nil, time.Hour)
+	t.Cleanup(func() {
+		for _, d := range r.debouncers {
+			if d.timer != nil {
+				d.timer.Stop()
+			}
+		}
+	})
+	pending := func(name string) (string, string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		d := r.debouncers[name]
+		return d.trigger, d.pending.CommitSHA
+	}
+
+	r.ScheduleTrigger("a", TriggerManual, nil)
+	r.ScheduleTrigger("a", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	if trigger, commit := pending("a"); trigger != TriggerManual || commit != "c2" {
+		t.Errorf("manual, then a push: %s at %q, want manual at the pushed commit", trigger, commit)
+	}
+
+	r.ScheduleTrigger("b", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	r.ScheduleTrigger("b", triggerHeal, &WebhookEvent{Event: "heal", CommitSHA: "c1"})
+	if trigger, commit := pending("b"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a push, then a heal: %s at %q, want the push", trigger, commit)
+	}
+
+	r.ScheduleTrigger("c", triggerPoll, &WebhookEvent{CommitSHA: "c1"})
+	r.ScheduleTrigger("c", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	if trigger, commit := pending("c"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a poll, then a push: %s at %q, want the push", trigger, commit)
+	}
+}
