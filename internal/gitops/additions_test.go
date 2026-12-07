@@ -360,7 +360,7 @@ func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
 // region, as before it named the servers' one (in the global region that
 // is right; elsewhere set region on the binding).
 func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
-	f := &fakeNorca{agentDenied: true}
+	f := &fakeNorca{agentStatus: http.StatusForbidden}
 	b := &config.GitOpsBinding{Name: "shop"}
 	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
 	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
@@ -378,5 +378,22 @@ func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
 		if strings.HasSuffix(p, "stack.hcl") && strings.Contains(data, "region") {
 			t.Fatalf("stack.hcl names a region:\n%s", data)
 		}
+	}
+}
+
+// Only a refusal of the right falls back to a stack without region: a
+// server that does not answer (a timeout, 502) stops the destroy, which
+// would otherwise send the stack as of global to the servers of another
+// region.
+func TestDestroyStacksStopsWhenTheAgentDoesNotAnswer(t *testing.T) {
+	f := &fakeNorca{agentStatus: http.StatusBadGateway}
+	b := &config.GitOpsBinding{Name: "shop"}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+	err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st)
+	if err == nil || !strings.Contains(err.Error(), "set region on the binding") {
+		t.Fatalf("err = %v, want the destroy stopped", err)
+	}
+	if reqs := f.asked(); len(reqs) != 0 {
+		t.Fatalf("a stack was sent: %v", f.called())
 	}
 }

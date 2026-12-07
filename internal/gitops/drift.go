@@ -622,14 +622,22 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 
 	// A stack without a region is of global for Rigger, which the servers
 	// of another region refuse: the stack names the binding's region, else
-	// the one of the servers. A token without agent:read cannot read that:
-	// the stack then names none, which is right in the global region.
+	// the one of the servers. A token without agent:read is refused that:
+	// the stack then names none, which is right in the global region. Any
+	// other failure stops the destroy, which would send the stack as of
+	// global to the servers of another region.
 	region := b.Region
 	if region == "" {
 		var err error
-		if region, err = serversRegion(ctx, r.Client); err != nil {
+		region, err = serversRegion(ctx, r.Client)
+		apiErr, isAPI := errors.AsType[*apiError](err)
+		switch {
+		case err == nil:
+		case isAPI && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusUnauthorized):
 			r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("the region of the servers was not read (%v): the stacks name none, "+
 				"which is global; set region on the binding for another region", err)})
+		default:
+			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
 		}
 	}
 

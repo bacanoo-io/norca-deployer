@@ -315,7 +315,8 @@ GitHub release.
   it ended with EOF. Only a dial that fails without an answer of the bastion opens the session again.
 - `gitops destroy` of a binding without `region` names the region of the servers in the stack it sends. Rigger read
   the stack as of `global`, and the servers of any other region refused the destroy. A token without `agent:read`
-  cannot read that region: the stack then names none, as before, with a note to set `region` on the binding.
+  is refused that region (401, 403): the stack then names none, as before, with a note to set `region` on the
+  binding. Any other failure to read it stops the destroy.
 - A GitOps run whose binding status cannot be read does not start, as the poll does not. It went on with an empty
   status, so a push applied a paused binding when the read failed for a moment.
 - The GitOps debounce window keeps the trigger that weighs most, not the last one: a push no longer turns a waiting

@@ -114,9 +114,9 @@ type fakeNorca struct {
 	// region answers GET /v1/agent/self: the region of the servers; ""
 	// is global.
 	region string
-	// agentDenied answers GET /v1/agent/self with 403, as to a token
-	// without agent:read.
-	agentDenied bool
+	// agentStatus, when not 0, answers GET /v1/agent/self with that
+	// status: 403 to a token without agent:read, 502 behind a proxy.
+	agentStatus int
 	// stopped are the outcomes of an operation that does not succeed;
 	// nil: the release cache failed.
 	stopped []map[string]any
@@ -181,8 +181,8 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		if f.info != nil {
 			a = *f.info
 		}
-	case method == http.MethodGet && u.Path == "/v1/agent/self" && f.agentDenied:
-		a = fakeAnswer{status: http.StatusForbidden, body: "Permission denied"}
+	case method == http.MethodGet && u.Path == "/v1/agent/self" && f.agentStatus != 0:
+		a = fakeAnswer{status: f.agentStatus, body: http.StatusText(f.agentStatus)}
 	case method == http.MethodGet && u.Path == "/v1/agent/self":
 		region := f.region
 		if region == "" {
