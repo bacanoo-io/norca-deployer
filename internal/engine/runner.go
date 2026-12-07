@@ -297,8 +297,8 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.warnLibvirtVersions(all)
 
-	if ctx.Err() != nil {
-		return interrupted(ctx, "the post-cluster phase")
+	if err := stopBeforePostCluster(ctx, clientErr); err != nil {
+		return err
 	}
 	fmt.Printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
 	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
@@ -310,6 +310,20 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	fmt.Printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
 	return nil
+}
+
+// stopBeforePostCluster is the end of an apply interrupted before the
+// post-cluster phase, with the failure of the clients when a batch failed:
+// the interrupt must not hide it. nil when there was no interrupt.
+func stopBeforePostCluster(ctx context.Context, clientErr error) error {
+	if ctx.Err() == nil {
+		return nil
+	}
+	err := interrupted(ctx, "the post-cluster phase")
+	if clientErr != nil {
+		err = errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), err)
+	}
+	return err
 }
 
 // resolveArtifacts downloads (or reads) and verifies the Norca binary and

@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- An interrupt after a batch of clients failed reports that failure with the interrupt; it reported the interrupt
+  alone.
 - An interrupt while servers added to a running cluster are started checks the servers already started before the
   apply stops, and clears their restart markers. They were left unchecked, and the next apply restarted them again.
 - The first Ctrl-C in the post-cluster phase stops the apply after the step in progress, with exit code 130. The

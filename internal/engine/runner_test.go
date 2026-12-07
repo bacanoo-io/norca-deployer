@@ -777,3 +777,21 @@ func TestAddedServersInterruptedAreCheckedFirst(t *testing.T) {
 		t.Fatalf("the marker of the started server was not cleared: %q", c.Commands)
 	}
 }
+
+// An interrupt after a batch of clients failed keeps that failure: the
+// apply reports both, not the interrupt alone (doc/errors.md 1.13e).
+func TestInterruptKeepsTheClientFailure(t *testing.T) {
+	ctx, interrupt := context.WithCancel(t.Context())
+	if err := stopBeforePostCluster(ctx, nil); err != nil {
+		t.Fatalf("not interrupted: %v", err)
+	}
+	interrupt()
+	clientErr := errors.New("node [10.0.1.1] not healthy")
+	err := stopBeforePostCluster(ctx, clientErr)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, clientErr) {
+		t.Fatalf("err = %v, want the interrupt and the client failure", err)
+	}
+	if err := stopBeforePostCluster(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the interrupt", err)
+	}
+}
