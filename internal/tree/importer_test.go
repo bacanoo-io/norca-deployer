@@ -150,6 +150,28 @@ func TestHeredocTokens(t *testing.T) {
 		t.Fatalf("the heredoc gives back %q, want %q\n%s", v.AsString(), rules, data)
 	}
 
+	// A heredoc gives the text back byte for byte, or there is none, so
+	// the first plan of an import shows no change (doc/errors.md 8.9):
+	// every line indented (<<- strips the common indent), a line of
+	// spaces only, tabs.
+	for _, text := range []string{"  all\n  indented\n", "a\n   \nb\n", "a\n\t\nb\n", "\tx\n", "a\n  b\n"} {
+		toks, ok := heredocTokens(text)
+		if !ok {
+			continue
+		}
+		data, err := renderObjectWith("policy", "p", map[string]any{"Name": "p", "Rules": text}, map[string]hclwrite.Tokens{"Rules": toks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, diags := hclsyntax.ParseConfig(data, "p.acl.hcl", hcl.InitialPos)
+		if diags.HasErrors() {
+			t.Fatalf("%q: %v\n%s", text, diags, data)
+		}
+		if v, _ := file.Body.(*hclsyntax.Body).Blocks[0].Body.Attributes["rules"].Expr.Value(nil); v.AsString() != text {
+			t.Errorf("the heredoc of %q gives back %q", text, v.AsString())
+		}
+	}
+
 	for _, text := range []string{"no final newline", "a ${template}\n", "a %{ if }\n", "crlf\r\n", "x\nEOT\n"} {
 		if _, ok := heredocTokens(text); ok {
 			t.Errorf("heredocTokens(%q) is a heredoc", text)

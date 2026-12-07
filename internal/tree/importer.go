@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -464,6 +465,14 @@ func heredocTokens(text string) (hclwrite.Tokens, bool) {
 		b.WriteString(line)
 	}
 
+	// <<- strips the indent the lines have in common and keeps that of a
+	// line of white space only: a text whose lines are all indented, or
+	// that has such a line, does not come back as it was. The heredoc is
+	// read back, and is none unless it gives the text.
+	if !heredocGivesBack(b.String(), text) {
+		return nil, false
+	}
+
 	return hclwrite.Tokens{
 		{Type: hclsyntax.TokenOHeredoc, Bytes: []byte("<<-EOT\n")},
 		{Type: hclsyntax.TokenStringLit, Bytes: []byte(b.String())},
@@ -600,4 +609,22 @@ func snakeCase(s string) string {
 	}
 
 	return b.String()
+}
+
+// heredocGivesBack reports whether the indented heredoc of body, as
+// heredocTokens writes it into a top-level block, reads back as text.
+func heredocGivesBack(body, text string) bool {
+	file, diags := hclsyntax.ParseConfig([]byte("b {\n  x = <<-EOT\n"+body+"  EOT\n}\n"), "heredoc", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+
+	root, ok := file.Body.(*hclsyntax.Body)
+	if !ok || len(root.Blocks) != 1 || root.Blocks[0].Body.Attributes["x"] == nil {
+		return false
+	}
+
+	v, diags := root.Blocks[0].Body.Attributes["x"].Expr.Value(nil)
+
+	return !diags.HasErrors() && v.Type() == cty.String && v.AsString() == text
 }

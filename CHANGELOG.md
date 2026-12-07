@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import` writes the rules of an ACL policy as a heredoc only when it reads back byte for byte. Rules whose
+  lines were all indented, or that had a line of white space only, changed, and the first plan showed a change.
 - `workbook apply plan.json` finishes an interrupted apply of the same plan. What the first apply did plans unchanged
   now, which was a stale plan, so the saved plan could not be applied any more. A plan that does no more than the
   saved one passes; a change it did not have is still stale.
