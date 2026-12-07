@@ -383,7 +383,8 @@ overwrite = false
 
 A resolved value travels only in the values of the request, as a sensitive variable of the stack; it is never
 written to the files of the stack, and it is removed from the errors the servers answer. The same forms work in the
-values of written stacks.
+values of written stacks. A text that starts with `@` is written `@@` (`"@@daily"` is the text `@daily`), as in the
+plan.
 
 The client secret of an OIDC auth method takes the same forms:
 

@@ -454,6 +454,11 @@ func (s *Stack) resolveForms(v any, r *values.Resolver) (any, error) {
 			return t, nil
 		}
 
+		// An escaped text is no form: it is not sensitive.
+		if text, ok := values.Literal(t); ok {
+			return text, nil
+		}
+
 		out, err := r.Resolve(t)
 		if err != nil {
 			return nil, err

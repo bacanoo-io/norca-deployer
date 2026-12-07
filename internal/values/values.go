@@ -34,6 +34,9 @@ const (
 	// FilePrefix starts the form "@path", the content of a file below the
 	// values directory.
 	FilePrefix = "@"
+	// EscapedFilePrefix starts a text that starts with "@": "@@daily" is
+	// the text "@daily", no file (as in the plan).
+	EscapedFilePrefix = "@@"
 	// GeneratePrefix starts the form "!generate:name": a random value the
 	// servers create once for the stack (Rigger) and keep.
 	GeneratePrefix = "!generate:"
@@ -90,6 +93,10 @@ func (r *Resolver) Resolve(v string) (string, error) {
 		r = &Resolver{}
 	}
 
+	if text, ok := Literal(v); ok {
+		return text, nil
+	}
+
 	switch {
 	case strings.HasPrefix(strings.TrimSpace(v), crypto.EncryptedPrefix):
 		return r.decrypt(strings.TrimSpace(v))
@@ -104,6 +111,16 @@ func (r *Resolver) Resolve(v string) (string, error) {
 	}
 
 	return v, nil
+}
+
+// Literal reports whether v is an escaped text ("@@daily") and returns the
+// text it stands for ("@daily").
+func Literal(v string) (string, bool) {
+	if !strings.HasPrefix(v, EscapedFilePrefix) {
+		return "", false
+	}
+
+	return v[len(FilePrefix):], true
 }
 
 // ResolveTree resolves every string of a tree of values (maps, lists and

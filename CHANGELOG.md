@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A value of a workbook that starts with `@` can be written `@@` (`"@@daily"` is the text `@daily`), as in the plan.
+  Every such value was taken for a file, so a written stack could not be given one.
 - A stack of the plan's `rigger` section whose `rigger` block has no name is reported as such by the workbook commands.
   The message read `%!w(<nil>)`.
 - A symbolic link at `kv/_kv.hcl` is refused, as everywhere else in a workbook. Its name starts with `_`, so the

@@ -71,6 +71,10 @@ func TestResolver_Resolve(t *testing.T) {
 		errText  string
 	}{
 		{name: "plain text", resolver: &Resolver{}, in: "admin", want: "admin"},
+		// A text that starts with @ is written @@ (doc/errors.md 4.12), as
+		// in the plan; it needs no values directory.
+		{name: "an escaped @", resolver: &Resolver{}, in: "@@daily", want: "@daily"},
+		{name: "an escaped @ when files are unavailable", resolver: &Resolver{Unavailable: errors.New("no files")}, in: "@@daily", want: "@daily"},
 		{name: "a generated value is left to the servers", resolver: &Resolver{}, in: "!generate:db", want: "!generate:db"},
 		{name: "encrypted", resolver: full, in: encrypted, want: "decrypted"},
 		{name: "encrypted with spaces around", resolver: full, in: " " + encrypted + " ", want: "decrypted"},
