@@ -972,6 +972,11 @@ func (s *stackSync) result(outcome string) *Result {
 }
 
 func (s *stackSync) do(ctx context.Context) (*Result, error) {
+	// changed are the releases that operations which were interrupted
+	// changed: they are of the run as much as those of the operation
+	// that ends it (tests, gates, the applied commit), also when the plan
+	// after them has nothing left to do.
+	var changed []ReleaseOutcome
 	for applies := 1; ; {
 		plan, err := s.plan(ctx)
 		if isConflict(err) {
@@ -985,6 +990,14 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		}
 
 		if !s.reportPlan(plan) {
+			if len(changed) > 0 {
+				s.report(PhasePlan, "the stack %s is in sync: the interrupted operations did what was to do", s.stack)
+				res := s.result(OutcomeApplied)
+				res.Releases = changed
+				res.Outputs = s.reportOutputs(plan.Plan.Outputs)
+				res.Gated = s.gates(ctx, res.Releases)
+				return res, nil
+			}
 			s.report(PhasePlan, "the stack %s is in sync: nothing to do", s.stack)
 			return s.result(OutcomeInSync), nil
 		}
@@ -1033,13 +1046,14 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		case opSucceeded:
 			s.report(PhaseApply, "operation %s succeeded", op.Name)
 			res := s.result(OutcomeApplied)
-			res.Releases = releaseOutcomes(end)
+			res.Releases = withChanged(changed, releaseOutcomes(end))
 			res.Outputs = s.reportOutputs(plan.Plan.Outputs)
 			// A job whose new version waits for approval ends the operation of
 			// its release at the gate (deployed, Ready Unknown).
 			res.Gated = s.gates(ctx, res.Releases)
 			return res, nil
 		case opInterrupted:
+			changed = withChanged(changed, changedReleases(end))
 			// The releases already done come back unchanged.
 			if applies >= maxApplies {
 				return nil, s.errorf("%s, as the %d before it", ending(end), applies-1)
@@ -1052,6 +1066,39 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			return nil, s.errorf("%s", ending(end))
 		}
 	}
+}
+
+// changedReleases are the releases an operation changed: neither failed,
+// nor skipped, nor unchanged.
+func changedReleases(op *operation) []ReleaseOutcome {
+	var out []ReleaseOutcome
+	for _, o := range releaseOutcomes(op) {
+		if !o.Failed && !o.Skipped && o.Action != actionUnchanged {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// withChanged is the outcomes of a later operation with the releases
+// earlier ones changed: where the later one found such a release unchanged
+// or skipped it, the earlier change is what the run did; a later change
+// or failure counts.
+func withChanged(changed, later []ReleaseOutcome) []ReleaseOutcome {
+	out := make([]ReleaseOutcome, 0, len(later)+len(changed))
+	for _, o := range later {
+		i := slices.IndexFunc(changed, func(c ReleaseOutcome) bool { return c.Release == o.Release })
+		if i >= 0 && !o.Failed && (o.Skipped || o.Action == actionUnchanged) {
+			o = changed[i]
+		}
+		out = append(out, o)
+	}
+	for _, c := range changed {
+		if !slices.ContainsFunc(later, func(o ReleaseOutcome) bool { return o.Release == c.Release }) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // releaseOutcomes are the outcomes of an operation by release.

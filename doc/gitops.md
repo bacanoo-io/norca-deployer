@@ -51,7 +51,7 @@ modules have the commit.
 | --- | --- |
 | `Succeeded` | succeeds |
 | `Failed`, `Cancelled` | fails, with the error of the operation |
-| `Interrupted` (the leader of the servers changed) | applies again at once, three operations at most; the releases already done come back unchanged |
+| `Interrupted` (the leader of the servers changed) | applies again at once, three operations at most; the releases already done come back unchanged, and count as changed by the run (their tests, approval gates and the applied commit), also when nothing is left to do |
 
 - **One operation of a stack runs at a time.** While another one runs (the servers answer 409 and name it) the
   run waits, plans again every 5 seconds, and fails after 10 minutes; the commit is good, so the next poll tries it

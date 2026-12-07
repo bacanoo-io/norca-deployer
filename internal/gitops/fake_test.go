@@ -111,6 +111,9 @@ type fakeNorca struct {
 	// one that does not succeed.
 	ends    []string
 	opError string
+	// stopped are the outcomes of an operation that does not succeed;
+	// nil: the release cache failed.
+	stopped []map[string]any
 	// logs and objects answer the n-th read (from 0) of the log and of the
 	// object of an operation; nil, or a nil answer, is the default.
 	logs    func(ctx context.Context, n int) *fakeAnswer
@@ -309,6 +312,9 @@ func (f *fakeNorca) object(name string) fakeAnswer {
 	if f.end(name) != opSucceeded {
 		status["error"] = f.opError
 		status["outcomes"] = []map[string]any{{"namespace": "production", "release": "cache", "action": "install", "failed": true}}
+		if f.stopped != nil {
+			status["outcomes"] = f.stopped
+		}
 	}
 	body, _ := json.Marshal(map[string]any{
 		"Group": "rigger.norca.io", "Kind": "Operation", "Namespace": "production", "Name": name,
