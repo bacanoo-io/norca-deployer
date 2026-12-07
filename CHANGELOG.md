@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A Debian derivative (Linux Mint, Pop!_OS, elementary) gets no `libvirt-daemon-lock`: its version numbers its own
+  releases, not Debian's, and its release may not have the package. Linux Mint 22 asked for it.
 - A decommission finds a server's Raft entry by its RPC address only when Serf no longer names the entry
   (`(unknown)`). A live server that took the address, such as the replacement on the same machine, was removed
   from Raft too.

@@ -246,3 +246,16 @@ func TestPackagesUbuntuDaemonLock(t *testing.T) {
 		}
 	}
 }
+
+// libvirt-daemon-lock is a package of Debian from 13 and of Ubuntu from
+// 26.04: a derivative of the Debian family numbers its own releases
+// (Linux Mint 22 is of Ubuntu 24.04), and its version says nothing of it.
+func TestPackagesDaemonLockOfADerivative(t *testing.T) {
+	for _, id := range []string{"linuxmint", "pop", "elementary", "kali"} {
+		f := facts(id, "22")
+		f.Family = host.FamilyDebian
+		if slices.Contains(names(Packages(f, all)), "libvirt-daemon-lock") {
+			t.Errorf("%s 22: libvirt-daemon-lock, a package its release may not have", id)
+		}
+	}
+}
