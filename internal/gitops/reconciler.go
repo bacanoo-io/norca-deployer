@@ -720,7 +720,7 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 		return nil
 	}
 
-	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
+	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackRefs(b))
 	if err != nil {
 		return fail(err)
 	}

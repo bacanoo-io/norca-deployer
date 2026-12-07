@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- The drift check of a GitOps binding looks only at the releases of its own stacks, by namespace and name. It took
+  every release whose stack had the name of one of the binding's stacks, in any namespace: the drift of `staging/web`
+  made the binding of `production/web` Drifted, a heal rolled the other team's release back with the binding's
+  client, and an approval gate of that release made the binding wait for it.
 - Security: a webhook no longer deploys another revision than the `ref` of a binding pinned by `ref`. The run
   fetched the branch or tag of the event in place of the ref: with `ref = "master"` a push of a tag named `master`
   deployed the tag's commit, and with `ref = "refs/tags/v1"` a push to a branch named `refs/tags/v1` deployed that

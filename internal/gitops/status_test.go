@@ -610,3 +610,35 @@ func TestReconciler_Drift(t *testing.T) {
 		}
 	}
 }
+
+// Two namespaces may each have a stack of one name: the drift of a binding
+// is the drift of the releases of its own stack, by namespace and name, not
+// of the stack of that name in another namespace (doc/errors.md 2.4).
+func TestReconciler_DriftOfAStackOfTheSameNameInAnotherNamespace(t *testing.T) {
+	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"theirs": `{"Drifted":true,"Resources":[{"type":"job","name":"theirs","reason":"modified"}]}`,
+	}, releases: `[` +
+		`{"Namespace":"production","Name":"ours","Spec":{"owner":{"kind":"stack","namespace":"production","name":"web"}},"Status":{"revision":3}},` +
+		`{"Namespace":"staging","Name":"theirs","Spec":{"owner":{"kind":"stack","namespace":"staging","name":"web"}},"Status":{"revision":7}}]`}
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, 10*time.Millisecond)
+	r.SetStore(store)
+	t.Cleanup(r.Close)
+
+	b := config.GitOpsBinding{Name: "web", Namespace: "production",
+		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+		Verify:  &config.VerifyConfig{PublicKeys: []string{"key"}},
+		Forgejo: &config.RepoConfig{URL: newTarballServer(t) + "/o/r.git"}}
+	r.RegisterBinding(b)
+	_ = store.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Stack: "web", LastGoodCommit: strings.Repeat("a", 40), Phase: PhaseInSync})
+
+	r.CheckDrift(t.Context(), "web")
+	st, _ := store.Load(t.Context(), &b)
+	if len(st.Drifted) != 0 {
+		t.Fatalf("the drift of another namespace's stack was taken: %+v", st)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := api.rolledBack(); len(got) != 0 {
+		t.Fatalf("another namespace's release was healed: %v", got)
+	}
+}

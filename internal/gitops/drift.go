@@ -79,20 +79,6 @@ type HealDecider interface {
 // release drifted.
 const triggerHeal = "heal"
 
-// stackNames are the stacks of a binding as its last good run left them.
-func (st *BindingStatus) stackNames() []string {
-	if st.Stack != "" {
-		return []string{st.Stack}
-	}
-
-	names := make([]string, 0, len(st.Stacks))
-	for _, s := range st.Stacks {
-		names = append(names, s.Stack)
-	}
-
-	return names
-}
-
 // releaseOwners is a release with its owner, as the list of releases
 // answers it.
 type releaseOwners struct {
@@ -128,8 +114,10 @@ func (rel *releaseOwners) awaitingApproval() bool {
 }
 
 // Drifted asks the servers for the drift of the releases the stacks own
-// (GET /v1/release/<name>/drift checks a release at once).
-func Drifted(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, error) {
+// (GET /v1/release/<name>/drift checks a release at once). The stacks are
+// {namespace, name} pairs (stackRefs): two namespaces may each have a stack
+// of one name.
+func Drifted(ctx context.Context, client APIClient, region string, stacks [][2]string) ([]DriftedRelease, error) {
 	drifted, _, err := driftAndGateCandidates(ctx, client, region, stacks)
 	return drifted, err
 }
@@ -139,7 +127,7 @@ func Drifted(ctx context.Context, client APIClient, region string, stacks []stri
 // AwaitingApproval, and the drifted ones (a rejected gate drifts: the job
 // went back). The list may lag the gate, so the caller reads each of them
 // (laterGates).
-func driftAndGateCandidates(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, []GatedRelease, error) {
+func driftAndGateCandidates(ctx context.Context, client APIClient, region string, stacks [][2]string) ([]DriftedRelease, []GatedRelease, error) {
 	if len(stacks) == 0 {
 		return nil, nil, nil
 	}
@@ -161,7 +149,7 @@ func driftAndGateCandidates(ctx context.Context, client APIClient, region string
 
 	for _, rel := range releases {
 		o := rel.Spec.Owner
-		if o == nil || o.Kind != "stack" || !slices.Contains(stacks, o.Name) {
+		if o == nil || o.Kind != "stack" || !slices.Contains(stacks, [2]string{o.Namespace, o.Name}) {
 			continue
 		}
 
@@ -297,7 +285,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		}
 	}
 
-	drifted, candidates, err := driftAndGateCandidates(ctx, r.apiClient(), b.Region, st.stackNames())
+	drifted, candidates, err := driftAndGateCandidates(ctx, r.apiClient(), b.Region, st.stackRefs(&b))
 	if err != nil {
 		if !unregistered(ctx) {
 			logEntry("WARN", "The drift was not read", err)
