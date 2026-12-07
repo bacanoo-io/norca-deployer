@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps notification may name a binding of the other block (`gitops` and `rigger.gitops`): the daemon runs both
+  with one set of notifications. It was refused as "not in the plan".
 - A value that starts with `!enc:` but is not in the form `secret encrypt` writes (`!enc:v1:aes-gcm:`) is refused,
   in the gossip key at validation and in every credential the engine decrypts. It was used as written.
 - Two nodes of the inventory are told apart however their addresses are written: the same `cluster_address`, another

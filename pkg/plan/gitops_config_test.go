@@ -971,3 +971,27 @@ func TestAutoApplyNoneSurvivesASave(t *testing.T) {
 		})
 	}
 }
+
+// The daemon runs the bindings of rigger.gitops and gitops with one set of
+// notifications: a notification of either block names a binding of the
+// other (doc/errors.md 3.9). An unknown binding is still refused.
+func TestNotificationNamesABindingOfTheOtherBlock(t *testing.T) {
+	binding := func(name string) GitOpsBinding {
+		return GitOpsBinding{Name: name, Namespace: "production", Forgejo: &RepoConfig{URL: "https://git.example/o/" + name + ".git"},
+			Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly}}
+	}
+	plan := func(names ...string) *DeploymentPlan {
+		p := validPlan()
+		p.Rigger = &RiggerConfig{GitOps: &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{binding("platform")}}}
+		p.GitOps = &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{binding("shop")},
+			Notifications: []GitOpsNotification{{Name: "chat", URL: "https://chat.example/hook", Bindings: names}}}
+		p.SetDefaults()
+		return p
+	}
+	if err := plan("platform", "shop").Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if err := plan("nope").Validate(); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("err = %v, want the unknown binding", err)
+	}
+}

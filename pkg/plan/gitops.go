@@ -185,14 +185,19 @@ func (p *DeploymentPlan) validateGitOps() error {
 				return fmt.Errorf("gitops: invalid debounce_duration %q", g.DebounceDuration)
 			}
 		}
-		names := map[string]bool{}
 		for _, b := range g.AllBindings() {
 			if err := validateBinding(&b, seen); err != nil {
 				return err
 			}
-			names[b.Name] = true
 		}
-		if err := validateNotifications(g, names); err != nil {
+	}
+	// The daemon runs the bindings of both blocks with one set of
+	// notifications: a notification may name a binding of either.
+	for _, g := range configs {
+		if g == nil {
+			continue
+		}
+		if err := validateNotifications(g, seen); err != nil {
 			return err
 		}
 	}
