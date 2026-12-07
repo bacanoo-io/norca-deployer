@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import` writes the schema `version` of an object kind. It was left out, so a kind at version 3 went
+  into the tree at 1, and the servers refused the first apply of `workbook-global`.
 - The libvirt daemon of Ubuntu 26.04 and later gets `libvirt-daemon-lock`, as Debian 13 does: virtlockd is in that
   package there, which only a Recommends pulls, and apt installs without them, so `virtlockd.socket` was missing.
 - The removal of the libvirt migration setup restarts only the daemons that run (`systemctl try-restart`,

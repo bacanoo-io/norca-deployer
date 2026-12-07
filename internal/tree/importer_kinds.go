@@ -260,6 +260,11 @@ func renderObjectKind(label string, k map[string]any) ([]byte, error) {
 		body.SetAttributeValue("replicated", cty.True)
 	}
 	body.SetAttributeValue("schema", cty.StringVal(str("Schema")))
+	// The schema version: the servers refuse a kind at a lower one than
+	// they hold, and the attribute left out is 1.
+	if v, _ := k["Version"].(float64); v > 1 {
+		body.SetAttributeValue("version", cty.NumberIntVal(int64(v)))
+	}
 
 	setAttrs := func(b *hclwrite.Body, m map[string]any) error {
 		for _, key := range slices.Sorted(maps.Keys(m)) {
