@@ -46,8 +46,10 @@ func (n *imageNorca) API(_ context.Context, method, path string, body []byte) (i
 			n.variable = v.Items["entries"]
 			return http.StatusOK, "{}", nil
 		case http.MethodDelete:
+			// Norca answers a delete with 204 No Content
+			// (command/agent/variable_endpoint.go; doc/errors.md 2.7).
 			n.variable, n.deleted = "", true
-			return http.StatusOK, "", nil
+			return http.StatusNoContent, "", nil
 		}
 	case u.Path == "/v1/releases":
 		return http.StatusOK, `[{"Namespace":"production","Name":"web","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"phase":"deployed","revision":3}}]`, nil

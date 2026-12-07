@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- GitOps takes the `204 No Content` with which Norca answers the delete of a binding's image updates Variable as a
+  success; it reported the delete that succeeded as an error.
 - The credentials of the program (`NORCA_TOKEN`, `NORCA_DEPLOYER_SECRET_KEY`, ...) are refused as `!env:` values in
   any case of their letters. Windows reads the environment without regard to case, so `!env:norca_token` with
   `values.env = ["*"]` read the management token into a workbook.

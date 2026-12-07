@@ -95,7 +95,8 @@ func SaveImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsBin
 		if err != nil {
 			return fmt.Errorf("deleting the image updates of the binding %s: %w", b.Name, err)
 		}
-		if status != http.StatusOK && status != http.StatusNotFound {
+		// Norca answers 204 No Content; a missing Variable is gone too.
+		if (status < 200 || status > 299) && status != http.StatusNotFound {
 			return fmt.Errorf("deleting the image updates of the binding %s: %w", b.Name, &apiError{Status: status, Body: body})
 		}
 		return nil
