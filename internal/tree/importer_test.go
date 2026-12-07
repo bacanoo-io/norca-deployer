@@ -25,13 +25,18 @@ func TestImporter(t *testing.T) {
 		"/v1/quotas": `[{"Name":"small","Description":"a small one","Limits":[{"Region":"global","RegionLimit":{"CPU":1000,"MemoryMB":512,"Cores":0,"DiskMB":0},` +
 			`"VariablesLimit":100,"Hash":"x"}],"TaskDefaults":{"CPU":100,"MemoryMB":128},"TaskMax":{"Cores":2,"MemoryMaxMB":1024},"Enforce":"submit"},` +
 			`{"Name":"cores","Limits":[{"Region":"global","RegionLimit":{"Cores":4}}]}]`,
-		"/v1/acl/policies":       `[{"Name":"ops"}]`,
-		"/v1/acl/policy/ops":     `{"Name":"ops","Description":"Operators","Rules":"namespace \"*\" {\n  policy = \"write\"\n}\n","RulesJSON":{"x":1},"CreateIndex":3}`,
-		"/v1/vars":               `[{"Namespace":"shop","Path":"config/api"}]`,
-		"/v1/var/config/api":     `{"Items":{"url":"https://x"}}`,
-		"/v1/jobs":               `[{"ID":"web","Namespace":"shop","Version":2},{"ID":"by-a-release","Namespace":"shop"},{"ID":"api","Namespace":"shop","Version":0},{"ID":"cron/periodic-1","Namespace":"shop","ParentID":"cron"}]`,
+		"/v1/acl/policies":   `[{"Name":"ops"}]`,
+		"/v1/acl/policy/ops": `{"Name":"ops","Description":"Operators","Rules":"namespace \"*\" {\n  policy = \"write\"\n}\n","RulesJSON":{"x":1},"CreateIndex":3}`,
+		"/v1/vars":           `[{"Namespace":"shop","Path":"config/api"}]`,
+		"/v1/var/config/api": `{"Items":{"url":"https://x"}}`,
+		"/v1/jobs": `[{"ID":"web","Namespace":"shop","Version":2},{"ID":"by-a-release","Namespace":"shop"},{"ID":"api","Namespace":"shop","Version":0},{"ID":"cron/periodic-1","Namespace":"shop","ParentID":"cron"},` +
+			`{"ID":"flags","Namespace":"shop","Version":1},{"ID":"varfile","Namespace":"shop","Version":1}]`,
 		"/v1/job/web/submission": `{"Source":"job \"web\" {}\n","Format":"hcl2"}`,
 		"/v1/job/api/submission": `{"Source":"{}","Format":"json"}`,
+		// Submitted with -var and with a var file: the source alone is no
+		// job (doc/errors.md 8.3).
+		"/v1/job/flags/submission":   `{"Source":"variable \"image\" {}\njob \"flags\" {}\n","Format":"hcl2","VariableFlags":{"image":"app:1.4"}}`,
+		"/v1/job/varfile/submission": `{"Source":"variable \"image\" {}\njob \"varfile\" {}\n","Format":"hcl2","Variables":"image = \"app:1.4\"\n"}`,
 	}
 
 	res, err := (&Importer{Client: api, Region: "global"}).Import(context.Background())
@@ -64,7 +69,8 @@ func TestImporter(t *testing.T) {
 	// are not imported unless asked for.
 	for _, name := range []string{"global/namespaces/default.namespace.hcl", "global/namespaces/owned.namespace.hcl",
 		"global/namespaces/norca-system.namespace.hcl", "namespaces/shop/jobs/by-a-release.norca.hcl",
-		"namespaces/shop/jobs/api.norca.hcl", "namespaces/shop/variables/config-api.var.hcl"} {
+		"namespaces/shop/jobs/api.norca.hcl", "namespaces/shop/variables/config-api.var.hcl",
+		"namespaces/shop/jobs/flags.norca.hcl", "namespaces/shop/jobs/varfile.norca.hcl"} {
 		if res.Files[name] != nil {
 			t.Errorf("%s was written", name)
 		}
@@ -72,7 +78,8 @@ func TestImporter(t *testing.T) {
 
 	skipped := strings.Join(res.Skipped, "\n")
 	for _, w := range []string{"namespace owned: a release owns it", "job shop/by-a-release: a release owns it", "job shop/api: the servers keep no HCL source",
-		"quota cores: its region limit has cores", "namespace norca-system: norca-deployer apply creates it"} {
+		"quota cores: its region limit has cores", "namespace norca-system: norca-deployer apply creates it",
+		"job shop/flags: it was submitted with values of its variables (-var image)", "job shop/varfile: it was submitted with values of its variables (a var file)"} {
 		if !strings.Contains(skipped, w) {
 			t.Errorf("skipped %q, want %q", skipped, w)
 		}

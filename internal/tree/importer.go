@@ -345,7 +345,11 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			continue
 		}
 
-		var sub struct{ Source, Format string }
+		var sub struct {
+			Source, Format string
+			VariableFlags  map[string]string
+			Variables      string
+		}
 
 		path := "/v1/job/" + url.PathEscape(j.ID) + "/submission?" + im.query("namespace", j.Namespace, "version", strconv.FormatUint(j.Version, 10))
 		if err := getJSON(ctx, im.Client, path, &sub); err != nil || sub.Source == "" || sub.Format != "hcl2" {
@@ -354,10 +358,34 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			continue
 		}
 
+		// The source of a job submitted with values of its variables is
+		// not the job: without them it is another job, or none. The values
+		// are not written (they may be secrets), only the names of -var.
+		if given := submittedValues(sub.VariableFlags, sub.Variables); given != "" {
+			out.skip("job %s/%s: it was submitted with values of its variables (%s), which a job file of the workbook does not take: write its file by hand with the values in it", j.Namespace, j.ID, given)
+
+			continue
+		}
+
 		out.Files["namespaces/"+j.Namespace+"/jobs/"+fileName(j.ID)+".norca.hcl"] = []byte(sub.Source)
 	}
 
 	return nil
+}
+
+// submittedValues says which values of its variables a job was submitted
+// with: the names of -var, a var file; "" for none.
+func submittedValues(flags map[string]string, file string) string {
+	var given []string
+	if len(flags) > 0 {
+		given = append(given, "-var "+strings.Join(slices.Sorted(maps.Keys(flags)), ", -var "))
+	}
+
+	if strings.TrimSpace(file) != "" {
+		given = append(given, "a var file")
+	}
+
+	return strings.Join(given, " and ")
 }
 
 // fileName is a name safe as a file name: the characters a tree refuses

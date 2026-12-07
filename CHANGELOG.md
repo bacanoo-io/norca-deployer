@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import` leaves out a job submitted with values of its variables (`norca job run -var ...`, a var file) and
+  lists it with the names of the `-var` variables. It wrote the source without the values, which the next apply
+  submitted as another job, or failed on a variable without a default.
 - A saved workbook plan is stale when a value of a stack changed, not only a file: a plan made with `replicas = 3` was
   applied with `replicas = 30` (another region value, `!env:`, `@file` or KV value) without a word. The values that
   hold a secret go into the digest through scrypt, never as a plain hash. Plans saved before this version are stale.

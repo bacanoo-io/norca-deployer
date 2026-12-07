@@ -537,7 +537,8 @@ norca-deployer workbook apply -d cluster-config
   network policies, service intentions, admission policies, object kinds, CSI volumes, external services and objects
   are written from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
   submitted as JSON, through the API without its source, or installed by a release of Rigger, which keeps no source, is
-  listed and left for you to write).
+  listed and left for you to write; so is a job submitted with values of its variables, `-var` or a var file, as its
+  source alone is another job: the list names the `-var` variables, never their values).
 - A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
   apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
   network-policy apply`; a quota with cores, disk, networks or devices in a region limit, and a node pool or a
