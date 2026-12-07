@@ -721,13 +721,18 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// stopped) start first: they join the running servers through
 		// their retry_join list and become Raft peers, so that the servers
 		// restarted after them find all peers of the plan.
+		// An interrupt stops the starts, but the servers already started
+		// are checked healthy first, so that the next apply does not
+		// restart them again.
 		var started []*target
+		var stopped error
 		for _, t := range masters {
 			if t.wasRunning {
 				continue
 			}
 			if ctx.Err() != nil {
-				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
+				stopped = fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
+				break
 			}
 			fmt.Printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
@@ -735,11 +740,24 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			started = append(started, t)
 		}
+		startedPeers := expectPeers
+		if stopped != nil {
+			// The servers not started are no peers yet.
+			startedPeers = len(started)
+			for _, t := range masters {
+				if t.wasRunning {
+					startedPeers++
+				}
+			}
+		}
 		for _, t := range started {
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			if err := r.waitHealthy(t, startedPeers); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
+		}
+		if stopped != nil {
+			return stopped
 		}
 		for _, t := range masters {
 			if !t.wasRunning {

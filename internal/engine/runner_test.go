@@ -742,3 +742,38 @@ func TestAPIIgnoresTheStandardErrorOfTheNode(t *testing.T) {
 		t.Fatalf("api = %d %q %v", status, body, err)
 	}
 }
+
+// An interrupt while added servers are started: the servers already started
+// are checked healthy and their markers cleared before the apply stops, so
+// that the next apply does not restart them again; the next one is not
+// started (doc/errors.md 1.10).
+func TestAddedServersInterruptedAreCheckedFirst(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 4, 0)
+	cluster.peers = 2 // the third and fourth servers are not running yet
+	for _, m := range masters {
+		m.changed = true
+	}
+	for _, m := range masters[:2] {
+		m.wasRunning = true
+	}
+	ctx, interrupt := context.WithCancel(t.Context())
+	cluster.onRestart = func(host string) {
+		if host == "10.0.0.3" {
+			cluster.peers = 3
+			interrupt()
+		}
+	}
+
+	err := r.restartMasters(ctx, masters)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
+	}
+	got := strings.Join(cluster.events, ", ")
+	if got != "restart 10.0.0.3, health 10.0.0.3" {
+		t.Fatalf("events = %s, want the started server checked and nothing else", got)
+	}
+	clear := "rm -f " + connector.ShellQuote(restartMarker(masters[2]))
+	if c := masters[2].conn.(*connector.FakeConnector); len(c.CommandsWithPrefix(clear)) != 1 {
+		t.Fatalf("the marker of the started server was not cleared: %q", c.Commands)
+	}
+}

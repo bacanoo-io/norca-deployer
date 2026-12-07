@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- An interrupt while servers added to a running cluster are started checks the servers already started before the
+  apply stops, and clears their restart markers. They were left unchecked, and the next apply restarted them again.
 - The first Ctrl-C in the post-cluster phase stops the apply after the step in progress, with exit code 130. The
   phase did not look at it: after the message that it stops, the decommission, the secrets, the Rigger stack and
   GitOps ran, and the apply ended with `[SUCCESS]` and 0. The second Ctrl-C now also ends a local Rigger program.
