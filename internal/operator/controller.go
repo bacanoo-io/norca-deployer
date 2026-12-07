@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -63,6 +64,8 @@ type controllerConfig struct {
 	// the tokens of the runs go. AgentToken is the operator's own token: it
 	// only reads (the drift checks); its client refuses anything else.
 	AgentAddr, AgentToken string
+	// AgentTLS are the TLS settings of the SDK for an https AgentAddr.
+	AgentTLS *api.TLSConfig
 	// Region is the region of the operator; Namespace the namespace of the
 	// Bindings it serves ("*": every one); WorkbookNamespace the only one
 	// whose Bindings may be workbook bindings.
@@ -148,7 +151,7 @@ var _ controller.Reconciler = (*bindingController)(nil)
 // newBindingController returns the controller of the Bindings; its
 // controller's Run runs it.
 func newBindingController(cfg controllerConfig) (*bindingController, error) {
-	base, hc, err := gitops.AgentEndpoint(cfg.AgentAddr)
+	base, hc, err := agentEndpoint(cfg.AgentAddr, cfg.AgentTLS)
 	if err != nil {
 		return nil, err
 	}

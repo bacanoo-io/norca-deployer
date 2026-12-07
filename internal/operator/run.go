@@ -159,6 +159,7 @@ func Run(ctx context.Context, args []string, version string) error {
 		Secrets:           &APISecrets{Client: client},
 		AgentAddr:         conf.Address,
 		AgentToken:        conf.SecretID,
+		AgentTLS:          conf.TLSConfig,
 		Region:            region,
 		Namespace:         s.Namespace,
 		WorkbookNamespace: s.WorkbookNamespace,
