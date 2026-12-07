@@ -4,7 +4,9 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -525,5 +527,34 @@ func TestResolveValueAtForms(t *testing.T) {
 	// Outside secret items "@" means nothing.
 	if got, err := r.resolveValue("@@dm1n", false); err != nil || got != "@@dm1n" {
 		t.Errorf("a value of a binding: got %q, %v", got, err)
+	}
+}
+
+// The first interrupt during the post-cluster phase finishes the step in
+// progress and starts no other: the ACL bootstrap ends, the policies, the
+// secrets, the Rigger stack and GitOps are not written, and the apply ends
+// as interrupted, not as a success (doc/errors.md 1.9).
+func TestPostClusterStopsAfterTheStepInProgress(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := first.conn.(*connector.FakeConnector)
+	answer := conn.Handler
+	conn.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "'acl' 'bootstrap'") {
+			cancel() // Ctrl-C while the ACLs are bootstrapped
+			return `{"SecretID":"` + string(conn.Files[cliStateDir+"/cli.body"]) + `"}`, nil, true
+		}
+		return answer(cmd)
+	}
+
+	err := r.postClusterTasks(ctx, first)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("postClusterTasks = %v, want the interrupt", err)
+	}
+	for _, c := range api.calls {
+		if strings.Contains(c, "/v1/acl/policy/") || strings.Contains(c, "/v1/var/") {
+			t.Fatalf("a step after the interrupt ran: %s (calls %q)", c, api.calls)
+		}
 	}
 }

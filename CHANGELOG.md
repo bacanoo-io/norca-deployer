@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The first Ctrl-C in the post-cluster phase stops the apply after the step in progress, with exit code 130. The
+  phase did not look at it: after the message that it stops, the decommission, the secrets, the Rigger stack and
+  GitOps ran, and the apply ended with `[SUCCESS]` and 0. The second Ctrl-C now also ends a local Rigger program.
 - A switch of `release.source` to `host-package` replaces the binary of the former source. The step was satisfied by
   any executable `bin_dir/norca`, so the downloaded binary stayed, nothing was linked, and the updates of the package
   had no effect. The `norca` of `bin_dir` must now be the file the package manager lists for the package.

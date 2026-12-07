@@ -225,7 +225,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	if rc.RunsOnServer() {
 		prog, err = serverRigger(first.cli(r, token), dir, values)
 	} else {
-		prog, err = localRigger(first.cli(r, token), r.riggerBinary(rc.Binary), dir, values)
+		prog, err = localRigger(r.abortCtx(), first.cli(r, token), r.riggerBinary(rc.Binary), dir, values)
 	}
 
 	if err != nil {
@@ -348,8 +348,9 @@ func (p *riggerProgram) sync(local string) error {
 
 // localRigger is the rigger program of this machine. It is a client of the
 // HTTP API, and the deployer reaches the cluster through the CLI of a
-// server, so the program gets the API on a local port (riggerProxy).
-func localRigger(cli *remoteCLI, binary, dir string, values []string) (*riggerProgram, error) {
+// server, so the program gets the API on a local port (riggerProxy). ctx
+// ends the program (the second interrupt).
+func localRigger(ctx context.Context, cli *remoteCLI, binary, dir string, values []string) (*riggerProgram, error) {
 	addr, token, stop, err := startRiggerProxy(cli)
 	if err != nil {
 		return nil, err
@@ -366,7 +367,7 @@ func localRigger(cli *remoteCLI, binary, dir string, values []string) (*riggerPr
 
 	return &riggerProgram{
 		name: binary + " on this machine", dir: dir, values: values, close: stop,
-		run: func(args ...string) error { return runRigger(binary, env, args...) },
+		run: func(args ...string) error { return runRigger(ctx, binary, env, args...) },
 	}, nil
 }
 
@@ -537,8 +538,8 @@ func copyLocalFile(conn connector.Connector, local, remote string) error {
 }
 
 // runRigger runs the rigger program, its output on the deployer's.
-func runRigger(binary string, env []string, args ...string) error {
-	cmd := exec.CommandContext(context.Background(), binary, args...)
+func runRigger(ctx context.Context, binary string, env []string, args ...string) error {
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = env
 

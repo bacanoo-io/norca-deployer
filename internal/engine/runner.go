@@ -301,7 +301,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return interrupted(ctx, "the post-cluster phase")
 	}
 	fmt.Printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
-	if err := r.postClusterTasks(masters[0]); err != nil {
+	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
 		return fmt.Errorf("post-cluster tasks failed: %w", err)
 	}
 
@@ -1066,39 +1066,37 @@ func (r *Runner) resolveReplicationToken() error {
 // cluster (policies, node pools, namespaces, secrets, the node scaling
 // Variables) and applies the Rigger stack and the GitOps bindings, all
 // through the first server.
-func (r *Runner) postClusterTasks(first *target) error {
+//
+// The first interrupt (ctx) lets the step in progress finish and starts no
+// other.
+func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 	token, err := r.aclBootstrap(first)
 	if err != nil {
 		return err
 	}
-	if err := r.decommission(first, token); err != nil {
-		return err
+	for _, s := range []struct {
+		name string
+		run  func(*target, string) error
+	}{
+		{"the decommission", r.decommission},
+		{"the autopilot configuration", r.applyAutopilot},
+		{"the ACL policies", r.applyACLPolicies},
+		{"the node pools", r.applyNodePools},
+		{"the namespaces", r.applyNamespaces},
+		{"the secrets", r.bootstrapSecrets},
+		{"the node scaling Variables", r.publishNodeScaling},
+		{"the Rigger stack", r.deployRigger},
+		{"the GitOps bindings", r.deployGitOps},
+		{"the workbook", r.deployTree},
+	} {
+		if ctx.Err() != nil {
+			return interrupted(ctx, s.name)
+		}
+		if err := s.run(first, token); err != nil {
+			return err
+		}
 	}
-	if err := r.applyAutopilot(first, token); err != nil {
-		return err
-	}
-	if err := r.applyACLPolicies(first, token); err != nil {
-		return err
-	}
-	if err := r.applyNodePools(first, token); err != nil {
-		return err
-	}
-	if err := r.applyNamespaces(first, token); err != nil {
-		return err
-	}
-	if err := r.bootstrapSecrets(first, token); err != nil {
-		return err
-	}
-	if err := r.publishNodeScaling(first, token); err != nil {
-		return err
-	}
-	if err := r.deployRigger(first, token); err != nil {
-		return err
-	}
-	if err := r.deployGitOps(first, token); err != nil {
-		return err
-	}
-	return r.deployTree(first, token)
+	return nil
 }
 
 // aclBootstrap bootstraps the ACL system once and stores the management
