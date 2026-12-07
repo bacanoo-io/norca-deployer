@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -279,8 +280,10 @@ func (c *Config) Region(name string) (*RegionConfig, error) {
 	return nil, fmt.Errorf("the startup configuration has several regions (%s): give --region", strings.Join(names, ", "))
 }
 
-// Path resolves a path of the configuration against its directory.
+// Path resolves a path of the configuration against its directory; one
+// that starts with ~/ is in the home directory.
 func (c *Config) Path(p string) string {
+	p = connector.ExpandHome(p)
 	if p == "" || filepath.IsAbs(p) || c.dir == "" {
 		return p
 	}

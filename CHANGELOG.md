@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A path of the workbook startup configuration that starts with `~/` (`ssh_key_path`, `known_hosts_file`, `tofu_file`,
+  `key_file`, `token_file`, `ca_cert`) is in the home directory. It was joined to the directory of the configuration.
 - A JSON plan or file takes JSON's `\/` escape. It was read through YAML, which does not know it, and failed to load.
 - `network.dynamic_ports` is refused when it holds a port of the agent (`http`, `rpc`, `serf`, the bus ports). A task
   given such a port could not start.
