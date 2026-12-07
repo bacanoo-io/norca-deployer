@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import --kind variable` writes a file for each Variable when two paths make one file name (`app/db` and
+  `app-db`; one was lost), leaves out the state of the GitOps bindings (`gitops/<binding>/...`), and reads a path with
+  `?`, `#` or `%` (which failed the whole kind).
 - Over SSH, a file a step removes runs its apply as a written file does, as in the install script of a machine. No
   step has both yet, so nothing changes today.
 - With firewalld, the deployer no longer turns on masquerading in the trusted zone of the bridge, and removes it where

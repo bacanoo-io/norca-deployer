@@ -5,6 +5,8 @@ package tree
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -288,9 +290,22 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 		return err
 	}
 
+	// Two paths of one file name (app/db, app-db) each get a hash of
+	// their path in it, so that neither is lost.
+	names := map[string]int{}
+	for _, stub := range list {
+		names[stub.Namespace+"/"+fileName(stub.Path)]++
+	}
+
 	for _, stub := range list {
 		if owned[KindVariable+"/"+stub.Namespace+"/"+stub.Path] {
 			out.skip("variable %s/%s: a release owns it", stub.Namespace, stub.Path)
+
+			continue
+		}
+
+		if strings.HasPrefix(stub.Path, "gitops/") {
+			out.skip("variable %s/%s: the state of a GitOps binding, which the deployer writes", stub.Namespace, stub.Path)
 
 			continue
 		}
@@ -302,7 +317,7 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 		}
 
 		var v struct{ Items map[string]string }
-		if err := getJSON(ctx, im.Client, "/v1/var/"+stub.Path+"?"+im.query("namespace", stub.Namespace), &v); err != nil {
+		if err := getJSON(ctx, im.Client, "/v1/var/"+escapePath(stub.Path)+"?"+im.query("namespace", stub.Namespace), &v); err != nil {
 			return err
 		}
 
@@ -311,12 +326,18 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 			items[k] = val
 		}
 
-		data, err := renderObject("variable", fileName(stub.Path), map[string]any{"Path": stub.Path, "Items": items})
+		name := fileName(stub.Path)
+		if names[stub.Namespace+"/"+name] > 1 {
+			sum := sha256.Sum256([]byte(stub.Path))
+			name = strings.TrimRight(name[:min(len(name), 54)], "-.") + "-" + hex.EncodeToString(sum[:4])
+		}
+
+		data, err := renderObject("variable", name, map[string]any{"Path": stub.Path, "Items": items})
 		if err != nil {
 			return err
 		}
 
-		out.Files["namespaces/"+stub.Namespace+"/variables/"+fileName(stub.Path)+".var.hcl"] = data
+		out.Files["namespaces/"+stub.Namespace+"/variables/"+name+".var.hcl"] = data
 	}
 
 	return nil
@@ -391,6 +412,17 @@ func submittedValues(flags map[string]string, file string) string {
 // fileName is a name safe as a file name: the characters a tree refuses
 // and slashes become "-".
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// escapePath escapes each segment of a slash-separated path for a URL:
+// a ?, # or % of a Variable path is part of it, not of the URL.
+func escapePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+
+	return strings.Join(parts, "/")
+}
 
 func fileName(name string) string {
 	return strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
