@@ -290,3 +290,18 @@ func TestValidateDuplicateNodesInAnyWriting(t *testing.T) {
 		t.Fatalf("refused: %v", err)
 	}
 }
+
+// A gossip key that starts like an encrypted value but is not one in the
+// form the deployer decrypts is refused: it went into the agent
+// configuration as written (doc/errors.md 3.9).
+func TestValidateGossipKeyOfAnotherEncryptedForm(t *testing.T) {
+	p := validPlan()
+	p.Security.GossipEncryptionKey = "!enc:v1:AAAA"
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "gossip_encryption_key") {
+		t.Fatalf("err = %v", err)
+	}
+	p.Security.GossipEncryptionKey = "!enc:v1:aes-gcm:AAAA"
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}

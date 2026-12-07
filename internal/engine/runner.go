@@ -1036,6 +1036,11 @@ func (r *Runner) resolveSecret(val string) (string, error) {
 // no master key).
 func resolveSecretWith(vault *crypto.Vault, val string) (string, error) {
 	if !strings.HasPrefix(strings.TrimSpace(val), crypto.EncryptedPrefix) {
+		// Another !enc: form is no plain value: used as written, it
+		// would be a wrong credential or key.
+		if strings.HasPrefix(strings.TrimSpace(val), "!enc:") {
+			return "", fmt.Errorf("an encrypted value is not in the form %s... that norca-deployer secret encrypt writes", crypto.EncryptedPrefix)
+		}
 		return val, nil
 	}
 	if vault == nil {

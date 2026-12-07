@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A value that starts with `!enc:` but is not in the form `secret encrypt` writes (`!enc:v1:aes-gcm:`) is refused,
+  in the gossip key at validation and in every credential the engine decrypts. It was used as written.
 - Two nodes of the inventory are told apart however their addresses are written: the same `cluster_address`, another
   spelling of one IPv6 address, or a hostname in another case are refused as duplicates. They passed, and the nodes
   clashed in the cluster.

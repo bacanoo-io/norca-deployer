@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
 const (
@@ -195,7 +197,9 @@ func (p *DeploymentPlan) validateCluster() error {
 
 	// Gossip key
 	switch k := p.Security.GossipEncryptionKey; {
-	case k == "", k == GossipAutoGenerate, strings.HasPrefix(k, "!enc:"):
+	case k == "", k == GossipAutoGenerate, strings.HasPrefix(k, crypto.EncryptedPrefix):
+	case strings.HasPrefix(k, "!enc:"):
+		return fmt.Errorf("security.gossip_encryption_key is not in the form %s... that norca-deployer secret encrypt writes", crypto.EncryptedPrefix)
 	default:
 		raw, err := base64.StdEncoding.DecodeString(k)
 		if err != nil || (len(raw) != 16 && len(raw) != 24 && len(raw) != 32) {
