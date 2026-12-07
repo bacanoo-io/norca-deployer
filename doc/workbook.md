@@ -68,6 +68,8 @@ cluster-config/
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
+- The directory is the namespace of its objects. A `namespace` attribute in a file of `namespaces/<ns>/` may only be
+  `"<ns>"`, written as a plain string; another one is refused, because the servers keep the namespace a job names.
 - The paths are checked before any file is read: no symbolic link, no two paths that differ only by case, no
   character or name Windows refuses (`<>:"|?*`, a trailing dot or space, `CON`, `NUL`, ...), at most 240
   characters.

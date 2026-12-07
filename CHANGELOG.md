@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- Security: a file of `namespaces/<ns>/` whose object names another namespace (`namespace = "prod"` in
+  `namespaces/apps/jobs/api.norca.hcl`) is refused. The servers keep the namespace a job names, so the job landed in
+  `prod` from the stack of `apps`, past the owners of the directory and the watcher's guard of its own job.
 - `workbook apply --replan` without `PLAN_FILE` is a usage error (exit code 2). It planned and applied the workbook
   as a plain apply, with `--yes` without asking, although `--replan` applies nothing; a plan file left out, or an
   unquoted empty shell variable, did it. `--max-plan-age` must be positive: 0 or a negative value turned the age check

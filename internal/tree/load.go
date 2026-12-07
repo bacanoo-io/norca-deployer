@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // The kinds of the plain files of a tree, by the extension of their names
@@ -286,8 +289,49 @@ func (t *Tree) addNamespaced(fsys fs.FS, p string, parts []string, namespaces ma
 		return err
 	}
 
+	if err := ownNamespace(f, name); err != nil {
+		return err
+	}
+
 	t.warnDir(f, parts[2:])
 	ns.Files = append(ns.Files, f)
+
+	return nil
+}
+
+// ownNamespace refuses a file of namespaces/<ns>/ whose object names
+// another namespace: the directory decides the namespace, and the servers
+// keep the namespace a job names, so the object would land in another
+// namespace, past the owners of the directory. A namespace attribute must
+// be the directory's name, written as a plain string. A file that does not
+// parse is left to the build, which names the syntax error.
+func ownNamespace(f File, ns string) error {
+	file, diags := hclsyntax.ParseConfig(f.Data, f.Path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil
+	}
+
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+
+	for _, b := range body.Blocks {
+		a := b.Body.Attributes["namespace"]
+		if a == nil {
+			continue
+		}
+
+		if got := literal(a); got != ns {
+			what := fmt.Sprintf("namespace %q", got)
+			if got == "" {
+				what = "a namespace that is not a plain string"
+			}
+
+			return fmt.Errorf("%s:%d: %s in a file of namespaces/%s/: the directory is the namespace of its objects; leave the attribute out, or move the file to the directory of its namespace",
+				f.Path, a.SrcRange.Start.Line, what, ns)
+		}
+	}
 
 	return nil
 }
