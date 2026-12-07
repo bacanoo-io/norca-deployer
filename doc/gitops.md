@@ -310,7 +310,8 @@ A binding with a `workbook {}` block applies a whole workbook of `norca-deployer
   the binding win per variable. A values file holds plain values only, no secrets: those belong in the secret
   store or in a `secret` block of the stack.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
-  shown as text, as `rigger` does after an install. The binding status keeps them.
+  shown as text, as `rigger` does after an install. The binding status keeps them, up to 16 KiB together (in the
+  order of their names): one that does not fit is noted there with its size.
 - `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a workbook binding);
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.

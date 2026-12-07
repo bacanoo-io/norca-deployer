@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +231,30 @@ func (st *BindingStatus) restingPhase() string {
 	return PhaseOutOfSync
 }
 
+// maxStatusOutputs is what the outputs of a stack may take of the status
+// Variable, which Norca limits to 64 KiB with everything else in it.
+const maxStatusOutputs = 16 << 10
+
+// keptOutputs are the outputs the status keeps: in the order of their
+// names while they fit in maxStatusOutputs; one that does not is noted
+// with its size in its place.
+func keptOutputs(outputs map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(outputs))
+	left := maxStatusOutputs
+	for _, name := range slices.Sorted(maps.Keys(outputs)) {
+		v := outputs[name]
+		if len(name)+len(v) <= left {
+			out[name] = v
+			left -= len(name) + len(v)
+			continue
+		}
+		note, _ := json.Marshal(fmt.Sprintf("(%d bytes, not kept in the status)", len(v)))
+		out[name] = note
+		left -= min(left, len(name)+len(note))
+	}
+	return out
+}
+
 // NeedsRun says whether a poll that found head should start a run: not
 // for the good commit while the last run was good. After a failed run of
 // another commit the good one runs again (a branch reset to it), as the
@@ -298,7 +324,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
-			st.Outputs = res.Outputs
+			st.Outputs = keptOutputs(res.Outputs)
 		}
 	case OutcomeInSync:
 		st.Phase = PhaseInSync

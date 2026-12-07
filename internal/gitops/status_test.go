@@ -715,3 +715,28 @@ func TestNeedsRunAfterTheWindowOpenedWithoutItsRun(t *testing.T) {
 		t.Fatal("no run after the window opened")
 	}
 }
+
+// The status keeps the outputs of a stack within a budget: one output too
+// large for the 64 KiB status Variable is noted, not kept, so the status
+// is still written (doc/errors.md 2.16).
+func TestSucceededKeepsTheOutputsWithinABudget(t *testing.T) {
+	big, _ := json.Marshal(strings.Repeat("x", 70<<10))
+	st := &BindingStatus{}
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "c1", Outputs: map[string]json.RawMessage{
+		"url": json.RawMessage(`"https://shop"`), "manifest": big,
+	}}, time.Now())
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 32<<10 {
+		t.Fatalf("the status is %d bytes", len(raw))
+	}
+	if string(st.Outputs["url"]) != `"https://shop"` {
+		t.Fatalf("url %s", st.Outputs["url"])
+	}
+	var note string
+	if err := json.Unmarshal(st.Outputs["manifest"], &note); err != nil || !strings.Contains(note, "not kept") {
+		t.Fatalf("manifest %.80s", st.Outputs["manifest"])
+	}
+}

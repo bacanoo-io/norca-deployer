@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The GitOps binding status keeps the outputs of a stack up to 16 KiB together, noting one that does not fit with its
+  size. A large output made the status larger than the 64 KiB Norca takes, and the status was no longer written.
 - A commit only planned outside the GitOps change window is applied by a later poll when the run at the opening of
   the window did not happen (the binding was paused, the daemon down). Its plan made it the good commit, and it was
   never applied.
