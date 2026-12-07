@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- `workbook apply --replan` without `PLAN_FILE` is a usage error (exit code 2). It planned and applied the workbook
+  as a plain apply, with `--yes` without asking, although `--replan` applies nothing; a plan file left out, or an
+  unquoted empty shell variable, did it. `--max-plan-age` must be positive: 0 or a negative value turned the age check
+  of a saved plan off.
 - The drift check of a GitOps binding looks only at the releases of its own stacks, by namespace and name. It took
   every release whose stack had the name of one of the binding's stacks, in any namespace: the drift of `staging/web`
   made the binding of `production/web` Drifted, a heal rolled the other team's release back with the binding's

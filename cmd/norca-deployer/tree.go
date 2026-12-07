@@ -841,6 +841,15 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 (exit code 3). Each stack's apply checks its plan against the saved one again.`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// --replan applies nothing; without the saved plan it would
+			// be a plain apply.
+			if replan && len(args) == 0 {
+				return usageError{errors.New("--replan needs PLAN_FILE, the plan saved by workbook plan --out")}
+			}
+			if maxAge <= 0 {
+				return usageError{fmt.Errorf("--max-plan-age must be positive, not %s", maxAge)}
+			}
+
 			s, plans, runner, err := treePlan(cmd, &f)
 			if err != nil {
 				return err

@@ -204,4 +204,19 @@ func TestTreePlanCommand(t *testing.T) {
 	if code, _, stderr := execute(t, args("workbook", "apply", saved)...); code != exitBlocked || !strings.Contains(stderr, "stale plan") {
 		t.Fatalf("apply of a stale plan = %d, stderr %q", code, stderr)
 	}
+
+	// --replan applies nothing: without the saved plan (left out, or an
+	// unquoted empty variable) it is a usage error, never a plain apply
+	// (doc/errors.md 8.1).
+	if code, stdout, stderr := execute(t, args("workbook", "apply", "--replan", "--yes")...); code != exitUsage || !strings.Contains(stderr, "--replan needs PLAN_FILE") || strings.Contains(stdout, "Applying") {
+		t.Fatalf("apply --replan without a plan file = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// The age of a saved plan is always checked: --max-plan-age must be
+	// positive.
+	for _, age := range []string{"0", "-1h"} {
+		if code, _, stderr := execute(t, args("workbook", "apply", saved, "--max-plan-age", age)...); code != exitUsage || !strings.Contains(stderr, "--max-plan-age") {
+			t.Fatalf("apply --max-plan-age %s = %d, stderr %q", age, code, stderr)
+		}
+	}
 }

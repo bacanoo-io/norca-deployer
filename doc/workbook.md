@@ -463,8 +463,9 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
 the servers, the prune flags, the time, and per stack the changes the servers planned. No secret value is in
 it. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
 same workbook, region and changes, the same `major.minor` versions, flags no wider, and not older than
-`--max-plan-age` (24 hours). Otherwise it names the differences as a stale plan (exit code 3). The plan of each
-stack's apply is compared with the saved one again. `--replan` only says whether the saved plan still holds.
+`--max-plan-age` (24 hours, must be positive). Otherwise it names the differences as a stale plan (exit code 3).
+The plan of each stack's apply is compared with the saved one again. `--replan` only says whether the saved plan
+still holds; it needs `PLAN_FILE`, and without it the command is a usage error, not an apply.
 A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 `workbook plan --detailed-exitcode --format json --out plan.json`; the merge job runs `workbook apply plan.json`.
 
