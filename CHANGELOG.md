@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- An apt repository password with whitespace is refused, in the plan and after it is decrypted. apt reads its
+  `auth.conf` as tokens with no quoting, so a space cut the password; a decrypted one was not checked for line breaks
+  at all.
 - The stamp of an apt repository without `update_cache` is computed on the host. Its digest also covers the
   credentials file, and it was on the command line of the step, visible in `ps`.
 - A failed `dnf makecache` or `apk update` after a change of a repository is retried on the next apply, as `apt-get

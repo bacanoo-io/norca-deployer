@@ -631,6 +631,10 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 			return step.Step{}, fmt.Errorf("repository %q: auth.password: %w", repo.Name, err)
 		}
 	}
+	// apt reads auth.conf as tokens split at whitespace, with no quoting.
+	if strings.ContainsAny(password, " \t\r\n") {
+		return step.Step{}, fmt.Errorf("repository %q: auth.password must not contain whitespace (apt's auth.conf has no quoting)", repo.Name)
+	}
 	s.Secret = true
 	s.Name = "apt repository " + repo.Name + " (with credentials)"
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
