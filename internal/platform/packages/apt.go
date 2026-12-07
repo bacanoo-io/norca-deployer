@@ -34,6 +34,11 @@ const (
 	// AptIndexDir holds, per repository, the digest of its files whose
 	// indexes apt-get update read last (without update_cache).
 	AptIndexDir = "/var/lib/norca-deployer/apt-index"
+	// DnfIndexDir holds, per repository, the digest of its files whose
+	// metadata dnf makecache read last; ApkIndexDir that of the
+	// repositories file and keys whose indexes apk update read last.
+	DnfIndexDir = "/var/lib/norca-deployer/dnf-index"
+	ApkIndexDir = "/var/lib/norca-deployer/apk-index"
 
 	// DefaultLockTimeout is the dpkg lock wait in seconds without host_packages.lock_timeout.
 	DefaultLockTimeout = 300
@@ -647,6 +652,25 @@ func filesDigest(files []step.File) string {
 		h.Write(f.Content)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stampIndexes makes s, a step that writes the files of repositories,
+// read their indexes with read whenever the files changed and again until
+// a read succeeded: the check compares a digest of the files as the host
+// has them with the stamp dir/name, which the apply writes after read. A
+// failed read is so not forgotten once the files are in place. The digest
+// is computed on the host, so it is on no command line.
+func stampIndexes(s *step.Step, dir, name, read, done string) {
+	q := connector.ShellQuote
+	paths := make([]string, 0, len(s.Files))
+	for _, f := range s.Files {
+		paths = append(paths, q(f.Path))
+	}
+	stamp := q(path.Join(dir, name))
+	digest := "cat -- " + strings.Join(paths, " ") + " 2>/dev/null | sha256sum"
+	s.Dirs = append(s.Dirs, step.Dir{Path: dir, Mode: 0o700})
+	s.Check = `[ "$(` + digest + `)" = "$(cat ` + stamp + ` 2>/dev/null)" ]`
+	s.Apply = read + "\n" + digest + " >" + stamp + "\nlog " + q(done)
 }
 
 // aptDroppedRepositoriesStep removes the files of the deployer's

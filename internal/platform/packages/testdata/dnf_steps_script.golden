@@ -95,6 +95,7 @@ fi
 step_changed=0
 ensure_dir '/etc/pki/rpm-gpg' 0755
 ensure_dir '/etc/yum.repos.d' 0755
+ensure_dir '/var/lib/norca-deployer/dnf-index' 0700
 put_file '/etc/pki/rpm-gpg/norca-docker.asc' 0644 <<'NORCA_EOF'
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 xyz
@@ -115,10 +116,11 @@ excludepkgs=podman*
 NORCA_EOF
 [ "$wrote" = 0 ] || step_changed=1
 if [ "$step_changed" = 1 ] || ! {
-true
+[ "$(cat -- '/etc/pki/rpm-gpg/norca-docker.asc' '/etc/yum.repos.d/norca-docker.repo' 2>/dev/null | sha256sum)" = "$(cat '/var/lib/norca-deployer/dnf-index/docker' 2>/dev/null)" ]
 }; then
 dnf_wait 300
 dnf -q makecache --repo='norca-docker' >/dev/null
+cat -- '/etc/pki/rpm-gpg/norca-docker.asc' '/etc/yum.repos.d/norca-docker.repo' 2>/dev/null | sha256sum >'/var/lib/norca-deployer/dnf-index/docker'
 log 'repository docker: metadata read'
   changed=1
 fi

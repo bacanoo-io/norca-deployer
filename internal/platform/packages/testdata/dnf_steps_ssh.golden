@@ -12,6 +12,7 @@ fi
 === dnf repository docker (with credentials) (secret true, lines false)
 dir /etc/pki/rpm-gpg 0755
 dir /etc/yum.repos.d 0755
+dir /var/lib/norca-deployer/dnf-index 0700
 file /etc/pki/rpm-gpg/norca-docker.asc 0644:
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 xyz
@@ -32,7 +33,7 @@ password=secret
 --- check
 # check: dnf repository docker (with credentials)
 if {
-true
+[ "$(cat -- '/etc/pki/rpm-gpg/norca-docker.asc' '/etc/yum.repos.d/norca-docker.repo' 2>/dev/null | sha256sum)" = "$(cat '/var/lib/norca-deployer/dnf-index/docker' 2>/dev/null)" ]
 }; then echo 'norca-step yes'; else echo 'norca-step no'; fi
 --- apply
 # apply: dnf repository docker (with credentials)
@@ -70,6 +71,7 @@ dnf_wait() {
 }
 dnf_wait 300
 dnf -q makecache --repo='norca-docker' >/dev/null
+cat -- '/etc/pki/rpm-gpg/norca-docker.asc' '/etc/yum.repos.d/norca-docker.repo' 2>/dev/null | sha256sum >'/var/lib/norca-deployer/dnf-index/docker'
 log 'repository docker: metadata read'
 === dnf repositories the plan dropped (secret false, lines true)
 --- apply

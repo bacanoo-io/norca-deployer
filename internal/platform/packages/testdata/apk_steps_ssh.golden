@@ -20,6 +20,7 @@ done
 === apk repositories (secret false, lines false)
 dir /etc/apk/keys 0755
 dir /etc/apk/repositories.d 0755
+dir /var/lib/norca-deployer/apk-index 0700
 file /etc/apk/keys/packager-6b0763be.rsa.pub 0644:
 -----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAutQkua2CAig4VFSJ7v54
@@ -42,13 +43,14 @@ https://dl-cdn.alpinelinux.org/alpine/v3.22/community
 --- check
 # check: apk repositories
 if {
-true
+[ "$(cat -- '/etc/apk/keys/packager-6b0763be.rsa.pub' '/etc/apk/repositories.d/norca.list' 2>/dev/null | sha256sum)" = "$(cat '/var/lib/norca-deployer/apk-index/repositories' 2>/dev/null)" ]
 }; then echo 'norca-step yes'; else echo 'norca-step no'; fi
 --- apply
 # apply: apk repositories
 set -eu
 log() { printf 'log %s\n' "$*"; }
 apk --wait 300 update >/dev/null
+cat -- '/etc/apk/keys/packager-6b0763be.rsa.pub' '/etc/apk/repositories.d/norca.list' 2>/dev/null | sha256sum >'/var/lib/norca-deployer/apk-index/repositories'
 log 'repositories: indexes read'
 === apk keys the plan dropped (secret false, lines true)
 --- apply

@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- A failed `dnf makecache` or `apk update` after a change of a repository is retried on the next apply, as `apt-get
+  update` is: a digest of the repository files, written after a successful read, is the check. Once the files were in
+  place, the next apply skipped the read.
 - A value of a workbook that starts with `@` can be written `@@` (`"@@daily"` is the text `@daily`), as in the plan.
   Every such value was taken for a file, so a written stack could not be given one.
 - A stack of the plan's `rigger` section whose `rigger` block has no name is reported as such by the workbook commands.

@@ -443,10 +443,6 @@ func apkRepositoriesStep(c Context, repos []config.ApkRepository, apk string) (s
 	s := step.Step{
 		Name: "apk repositories",
 		Dirs: []step.Dir{{Path: ApkKeyDir, Mode: 0o755}, {Path: apkRepositoriesDir, Mode: 0o755}},
-		// Nothing to do unless a file changed.
-		Check: "true",
-		Apply: apk + " update >/dev/null\n" +
-			"log " + connector.ShellQuote("repositories: indexes read"),
 	}
 	var names []string
 	for i := range repos {
@@ -461,6 +457,7 @@ func apkRepositoriesStep(c Context, repos []config.ApkRepository, apk string) (s
 		s.Files = append(s.Files, step.File{Path: ApkKeyDir + "/" + name, Mode: 0o644, Content: key})
 	}
 	s.Files = append(s.Files, step.File{Path: ApkRepositoriesFile, Mode: 0o644, Content: []byte(RenderApkRepositories(repos))})
+	stampIndexes(&s, ApkIndexDir, "repositories", apk+" update >/dev/null", "repositories: indexes read")
 	return s, names, nil
 }
 

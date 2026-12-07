@@ -505,10 +505,6 @@ func dnfRepositoryStep(c Context, repo *config.DnfRepository, wait string) (step
 		Name:      "dnf repository " + repo.Name,
 		Dirs:      []step.Dir{{Path: RPMKeyDir, Mode: 0o755}, {Path: RepoDir, Mode: 0o755}},
 		Functions: dnfFunctions,
-		// Nothing to do unless a file changed.
-		Check: "true",
-		Apply: wait + "dnf -q makecache --repo=" + connector.ShellQuote(DnfRepoID(repo)) + " >/dev/null\n" +
-			"log " + connector.ShellQuote("repository "+repo.Name+": metadata read"),
 	}
 	mode, password := os.FileMode(0o644), ""
 	if repo.Auth != nil {
@@ -530,6 +526,8 @@ func dnfRepositoryStep(c Context, repo *config.DnfRepository, wait string) (step
 		{Path: RPMKeyPath(repo), Mode: 0o644, Content: key},
 		{Path: RepoFilePath(repo), Mode: mode, Content: []byte(RenderRepoFile(repo, password))},
 	}
+	stampIndexes(&s, DnfIndexDir, repo.Name, wait+"dnf -q makecache --repo="+connector.ShellQuote(DnfRepoID(repo))+" >/dev/null",
+		"repository "+repo.Name+": metadata read")
 	return s, nil
 }
 
