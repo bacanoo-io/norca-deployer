@@ -115,15 +115,18 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 const placeholderValue = "workbook-validate-placeholder"
 
 // riggerValidateArgs are the arguments of rigger stack validate for the
-// stack s written under dir. The variables the build made have no
-// default; a values file next to the stack gives each a placeholder.
+// stack s written under dir. The variables the build made (the resolved
+// secrets, the decrypted KV values) have no default; a values file next to
+// the stack gives each a placeholder. The stack's own values are not
+// given: they are typed and its validation rules check them.
 func riggerValidateArgs(dir string, s *Stack) ([]string, error) {
 	args := []string{"stack", "validate", filepath.Join(dir, s.Name)}
-	if len(s.Values) == 0 {
+	built := slices.Concat(s.stackVars, s.plainVars)
+	if len(built) == 0 {
 		return args, nil
 	}
 	f := hclwrite.NewEmptyFile()
-	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
+	for _, name := range slices.Sorted(slices.Values(built)) {
 		f.Body().SetAttributeValue(name, cty.StringVal(placeholderValue))
 	}
 	path := filepath.Join(dir, s.Name+".vars.hcl")
