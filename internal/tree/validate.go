@@ -65,10 +65,9 @@ func WriteStacks(out string, stacks []*Stack) error {
 }
 
 // RiggerValidate runs the installed rigger program (rigger stack validate)
-// on each stack, written to a temporary directory (design G23). The
-// variables the build made get placeholders (riggerValidateArgs); the
-// values of the workbook's own variables are not given: a variable without
-// a default is the servers' to check.
+// on each stack, written to a temporary directory (design G23), with the
+// values of the stack (riggerValidateArgs): the variables the build made
+// and a value that holds a secret get placeholders.
 func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	if rigger == "" {
 		rigger = "rigger"
@@ -115,19 +114,30 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 const placeholderValue = "workbook-validate-placeholder"
 
 // riggerValidateArgs are the arguments of rigger stack validate for the
-// stack s written under dir. The variables the build made (the resolved
-// secrets, the decrypted KV values) have no default; a values file next to
-// the stack gives each a placeholder. The stack's own values are not
-// given: they are typed and its validation rules check them.
+// stack s written under dir, with a values file next to the stack: the
+// stack's own values as they are, typed, so that a variable without a
+// default that the run gives a value has one, and a validation rule sees
+// what the servers will. The variables the build made (the resolved
+// secrets, the decrypted KV values) and a value that holds a secret get a
+// placeholder: no secret goes to disk.
 func riggerValidateArgs(dir string, s *Stack) ([]string, error) {
 	args := []string{"stack", "validate", filepath.Join(dir, s.Name)}
-	built := slices.Concat(s.stackVars, s.plainVars)
-	if len(built) == 0 {
+	if len(s.Values) == 0 {
 		return args, nil
 	}
+	built := slices.Concat(s.stackVars, s.plainVars)
 	f := hclwrite.NewEmptyFile()
-	for _, name := range slices.Sorted(slices.Values(built)) {
-		f.Body().SetAttributeValue(name, cty.StringVal(placeholderValue))
+	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
+		v := s.Values[name]
+		if slices.Contains(built, name) || holdsSecret(v, s.Sensitive) {
+			f.Body().SetAttributeValue(name, cty.StringVal(placeholderValue))
+			continue
+		}
+		cv, err := ctyOf(v)
+		if err != nil {
+			return nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
+		}
+		f.Body().SetAttributeValue(name, cv)
 	}
 	path := filepath.Join(dir, s.Name+".vars.hcl")
 	if err := os.WriteFile(path, f.Bytes(), 0o600); err != nil {

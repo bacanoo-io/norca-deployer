@@ -133,9 +133,9 @@ GitHub release.
 - A decommission finds a server's Raft entry by its RPC address only when Serf no longer names the entry
   (`(unknown)`). A live server that took the address, such as the replacement on the same machine, was removed
   from Raft too.
-- `workbook validate --rigger` gives a placeholder only to the variables the build made (resolved secrets, decrypted
-  KV values). It gave one to every value of a written stack, so a typed value (`replicas = 3`) or a validation rule
-  failed the validation.
+- `workbook validate --rigger` gives a written stack its own values as they are, typed, and a placeholder only to the
+  variables the build made and to a value that holds a secret. A variable without a default that the run gives a
+  value had none, and a placeholder in a typed value (`replicas = 3`) or a validation rule failed the validation.
 - The `norca binary` step of `release.source host-package` answers "not done" on a node whose bin directory has no
   norca yet. Its check ended the shell instead (`exit 1`), so the apply of a new node failed with "the condition
   could not be checked", and the install script stopped at the step.

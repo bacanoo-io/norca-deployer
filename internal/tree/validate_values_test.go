@@ -45,13 +45,16 @@ func TestRiggerValidateArgsGiveTheGeneratedVariables(t *testing.T) {
 	}
 }
 
-// A written stack's own values (values/default.vars.hcl, the run's) are
-// typed and may be checked by its validation rules: they keep their
-// values, and only the variables the build made get a placeholder.
-func TestRiggerValidateArgsKeepTheStacksOwnValues(t *testing.T) {
+// A written stack's variable without a default may get its value from
+// the run (a binding's values): rigger stack validate is given the stack's
+// own values as they are, typed, so that a missing value and a validation
+// rule see what the servers will; a value a value form read (sensitive)
+// is a placeholder, never the secret.
+func TestRiggerValidateArgsGiveTheStacksOwnValues(t *testing.T) {
 	dir := t.TempDir()
-	s := &Stack{Name: "app", Values: map[string]any{"replicas": 3, "workbook_secret_1": "s3cr3t", "kv_value_1": "plain"},
-		stackVars: []string{"workbook_secret_1"}, plainVars: []string{"kv_value_1"}}
+	s := &Stack{Name: "app",
+		Values:    map[string]any{"replicas": 3, "image_tag": "1.2", "password": "s3cr3t", "workbook_secret_1": "other"},
+		Sensitive: []string{"s3cr3t", "other"}, stackVars: []string{"workbook_secret_1"}}
 
 	args, err := riggerValidateArgs(dir, s)
 	if err != nil {
@@ -65,13 +68,13 @@ func TestRiggerValidateArgsKeepTheStacksOwnValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "replicas") || !strings.Contains(string(data), "workbook_secret_1") || !strings.Contains(string(data), "kv_value_1") {
-		t.Fatalf("the values file:\n%s", data)
+	got := squash(string(data))
+	for _, want := range []string{`replicas = 3`, `image_tag = "1.2"`, `password = "` + placeholderValue + `"`, `workbook_secret_1 = "` + placeholderValue + `"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in the values file:\n%s", want, data)
+		}
 	}
-
-	// No variable of the build: no values file.
-	own := &Stack{Name: "own", Values: map[string]any{"replicas": 3}}
-	if args, err := riggerValidateArgs(dir, own); err != nil || slices.Contains(args, "--values") {
-		t.Fatalf("a stack of its own values only: %q, %v", args, err)
+	if strings.Contains(string(data), "s3cr3t") || strings.Contains(string(data), "other") {
+		t.Fatalf("a secret on disk:\n%s", data)
 	}
 }
