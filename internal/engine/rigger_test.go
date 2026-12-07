@@ -178,7 +178,7 @@ type riggerServer struct {
 	removed int
 }
 
-var riggerRunRe = regexp.MustCompile(`/norca' 'rigger'((?: '[^']*')*); rc=`)
+var riggerRunRe = regexp.MustCompile(`/norca' 'rigger'((?: '[^']*')*) 2>&1; rc=`)
 
 const testStage = "/var/lib/norca-deployer/rigger"
 

@@ -126,6 +126,10 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 	if err := c.conn.CopyFile(bytes.NewReader([]byte(sb.String())), envFile, 0600); err != nil {
 		return "", err
 	}
+	// The CLI writes the verbose lines of operator api (the HTTP status)
+	// to standard error: they are joined to its standard output, and only
+	// that is read, so that what sudo or the login writes to standard
+	// error ("sudo: unable to resolve host x") is no part of the answer.
 	var cmd strings.Builder
 	cmd.WriteString("set -a; . " + connector.ShellQuote(envFile) + "; set +a; " +
 		connector.ShellQuote(c.paths.BinDir+"/norca"))
@@ -144,7 +148,7 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 		}
 		cleanup += " " + connector.ShellQuote(bodyFile)
 	}
-	return c.conn.ExecuteCommand(cmd.String() + "; rc=$?; " + cleanup + "; exit $rc")
+	return connector.ExecuteStdout(c.conn, cmd.String()+" 2>&1; rc=$?; "+cleanup+"; exit $rc")
 }
 
 func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {

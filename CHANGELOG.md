@@ -120,6 +120,12 @@ GitHub release.
 
 ### Fixed
 
+- A node whose sudo or login writes to standard error on every command (`sudo: unable to resolve host x`) no longer
+  looks as if its agent were stopped, and the answers of its API are read without that text. The output joined
+  standard error to standard output, so `systemctl is-active` never read `active` and an apply on a running cluster
+  started all servers at once as a new cluster. The state of the service is now the exit status of
+  `systemctl is-active --quiet`, and the CLI calls read the standard output of the command alone, with the CLI's own
+  verbose lines joined into it.
 - The decommission of a server that runs a client too (`client_settings`) drains the client before the server leaves
   Raft and purges it after the uninstall. It went by the role alone: the uninstall killed the allocations without a
   drain, and the node stayed listed as down.

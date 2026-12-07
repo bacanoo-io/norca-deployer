@@ -719,3 +719,26 @@ func TestPrepareAllSkipsNodesAfterAnInterrupt(t *testing.T) {
 		t.Fatalf("collect = %v, want it to wrap context.Canceled", err)
 	}
 }
+
+// A node whose sudo writes a warning to standard error on every call: the
+// answer of the API is read from what the CLI wrote, without it
+// (doc/errors.md 1.6).
+func TestAPIIgnoresTheStandardErrorOfTheNode(t *testing.T) {
+	plan := &config.DeploymentPlan{Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "10.0.0.1"}}}}
+	plan.SetDefaults()
+	node := &plan.Inventory.Masters[0]
+	conn := connector.NewFakeConnector()
+	conn.Stderr = "sudo: unable to resolve host n1: Name or service not known"
+	conn.Handler = func(cmd string) (string, error, bool) {
+		if !strings.Contains(cmd, "2>&1") {
+			return "[]", nil, true // the verbose lines went to standard error
+		}
+		return "< HTTP/1.1 200 OK\n[{\"ID\":\"n2\"}]", nil, true
+	}
+	cli := &remoteCLI{conn: conn, plan: plan, node: node, paths: storage.ResolveNodePaths(node, plan), isMaster: true}
+
+	status, body, err := cli.api("GET", "/v1/nodes", nil)
+	if err != nil || status != 200 || body != `[{"ID":"n2"}]` {
+		t.Fatalf("api = %d %q %v", status, body, err)
+	}
+}

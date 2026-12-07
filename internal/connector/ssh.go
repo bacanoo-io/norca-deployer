@@ -246,6 +246,15 @@ func (s *SSHConnector) ExecuteCommand(cmd string) (string, error) {
 	return output(stdout, stderr, err)
 }
 
+// ExecuteStdout implements StdoutRunner.
+func (s *SSHConnector) ExecuteStdout(cmd string) (string, error) {
+	stdout, stderr, err := s.run(cmd)
+	if err != nil {
+		_, err = output(stdout, stderr, err)
+	}
+	return stdout, err
+}
+
 // output joins stdout and stderr; a failed command's error carries them.
 func output(stdout, stderr string, err error) (string, error) {
 	out := stdout

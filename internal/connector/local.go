@@ -31,6 +31,38 @@ func NewLocalConnector(ctx context.Context) *LocalConnector {
 }
 
 func (l *LocalConnector) ExecuteCommand(cmd string) (string, error) {
+	stdout, stderr, err := l.run(cmd)
+	return localOutput(stdout, stderr, err)
+}
+
+// ExecuteStdout implements StdoutRunner.
+func (l *LocalConnector) ExecuteStdout(cmd string) (string, error) {
+	stdout, stderr, err := l.run(cmd)
+	if err != nil {
+		_, err = localOutput(stdout, stderr, err)
+	}
+	return stdout, err
+}
+
+// localOutput joins stdout and stderr; a failed command's error carries
+// them.
+func localOutput(stdout, stderr string, err error) (string, error) {
+	output := stdout
+	if stderr != "" {
+		if output != "" {
+			output += "\n"
+		}
+		output += stderr
+	}
+
+	if err != nil {
+		return output, fmt.Errorf("command execution failed: %w (output: %s)", err, output)
+	}
+	return output, nil
+}
+
+// run runs a command and returns its standard output and error apart.
+func (l *LocalConnector) run(cmd string) (string, string, error) {
 	var execCmd *exec.Cmd
 
 	if runtime.GOOS == "windows" {
@@ -49,18 +81,7 @@ func (l *LocalConnector) ExecuteCommand(cmd string) (string, error) {
 	execCmd.Stderr = &stderr
 
 	err := execCmd.Run()
-	output := stdout.String()
-	if stderr.Len() > 0 {
-		if output != "" {
-			output += "\n"
-		}
-		output += stderr.String()
-	}
-
-	if err != nil {
-		return output, fmt.Errorf("command execution failed: %w (output: %s)", err, output)
-	}
-	return output, nil
+	return stdout.String(), stderr.String(), err
 }
 
 // CopyFile implements Connector: the content goes to a private temporary

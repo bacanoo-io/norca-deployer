@@ -148,3 +148,26 @@ func TestReadFileWithBecome(t *testing.T) {
 		}
 	})
 }
+
+// What sudo or the login writes to standard error ("sudo: unable to
+// resolve host x") is no part of an answer that is parsed: ExecuteStdout
+// returns standard output alone, and a failure still says what standard
+// error said (doc/errors.md 1.6).
+func TestExecuteStdoutLeavesStandardErrorOut(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(cmd string, _ []byte) (string, string, uint32) {
+		if strings.Contains(cmd, "fail") {
+			return "", "sudo: unable to resolve host n1\nboom\n", 1
+		}
+		return "active\n", "sudo: unable to resolve host n1\n", 0
+	})
+	conn := srv.connect(t, true, nil)
+	if out, err := ExecuteStdout(conn, "systemctl is-active norca"); err != nil || out != "active\n" {
+		t.Fatalf("ExecuteStdout = %q, %v", out, err)
+	}
+	if out, err := conn.ExecuteCommand("systemctl is-active norca"); err != nil || !strings.Contains(out, "unable to resolve") {
+		t.Fatalf("ExecuteCommand = %q, %v; want standard error with it", out, err)
+	}
+	if _, err := ExecuteStdout(conn, "fail"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("a failure: %v, want the standard error in it", err)
+	}
+}

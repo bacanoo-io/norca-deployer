@@ -4,6 +4,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -66,5 +67,20 @@ func TestStop(t *testing.T) {
 	}
 	if !strings.Contains(LinuxUnit(&storage.ResolvedPaths{}, 0), "KillSignal=SIGINT") {
 		t.Fatal("the unit does not stop the agent with SIGINT")
+	}
+}
+
+// A warning of sudo on standard error does not make a running agent look
+// stopped (doc/errors.md 1.6): the state is the exit status of systemctl.
+func TestSystemdIsRunningIgnoresStandardError(t *testing.T) {
+	conn := connector.NewFakeConnector()
+	conn.Stderr = "sudo: unable to resolve host n1: Name or service not known"
+	conn.Responses["systemctl is-active"] = "active"
+	if !(Systemd{}).IsRunning(conn) {
+		t.Fatalf("a running agent looks stopped: %q", conn.Commands)
+	}
+	conn.Failures["systemctl is-active"] = errors.New("exit status 3")
+	if (Systemd{}).IsRunning(conn) {
+		t.Fatal("a stopped agent looks running")
 	}
 }
