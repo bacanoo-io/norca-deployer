@@ -401,12 +401,20 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 	}
 	var res []raftServer
 	for _, s := range cfg.Servers {
-		if s.Node == member || s.Node == d.Hostname || (rpc != "" && s.Address == rpc) {
+		// By its address only an entry Serf no longer names: a server
+		// Serf names is another one, though it took the address (the
+		// replacement on the same machine).
+		unnamed := s.Node == "" || s.Node == unknownRaftNode
+		if s.Node == member || s.Node == d.Hostname || (unnamed && rpc != "" && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}
 	return res, nil
 }
+
+// unknownRaftNode is the node name of a Raft entry whose server Serf no
+// longer knows.
+const unknownRaftNode = "(unknown)"
 
 // leaveOnInterrupt is what decommission adds to the norca.hcl of a leaving
 // server.

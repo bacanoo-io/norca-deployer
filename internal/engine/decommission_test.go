@@ -221,6 +221,9 @@ type fakeAPI struct {
 	// notInSerf are servers Serf no longer lists: the Raft configuration
 	// names them "(unknown)", with their RPC address.
 	notInSerf map[string]bool
+	// raftAddress is the RPC address of a server Serf lists, by its
+	// name, for the Raft configuration; else addr-<name>.
+	raftAddress map[string]string
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -347,7 +350,11 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 					servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"(unknown)","Address":"10.9.0.%s:4647"}`, s, s[len(s)-1:]))
 					continue
 				}
-				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"addr-%s"}`, s, s, s))
+				addr := "addr-" + s
+				if a.raftAddress[s] != "" {
+					addr = a.raftAddress[s]
+				}
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"%s"}`, s, s, addr))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/autopilot/health"):
@@ -756,6 +763,24 @@ func TestUnreachableServerNotInSerfLeavesRaft(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.Join(api.servers, ","); got != "s1,s2" {
+		t.Fatalf("raft peers %s, events %s", got, strings.Join(api.events, ", "))
+	}
+}
+
+// A live server that took the address of the decommissioned one (its
+// replacement on the same machine) is another server: its Raft entry is
+// kept. Only an entry Serf no longer names is found by the address.
+func TestDecommissionKeepsTheServerAtTheSameAddress(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "s4": "master"})
+	plan := planWith([]string{"s1", "s2", "s4"}, nil, config.DecommissionNode{Hostname: "s3", Unreachable: true})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3", "s4"}, unreachable: map[string]bool{"s3": true},
+		raftAddress: map[string]string{"s4": "10.9.0.3:4647"}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2,s4" {
 		t.Fatalf("raft peers %s, events %s", got, strings.Join(api.events, ", "))
 	}
 }

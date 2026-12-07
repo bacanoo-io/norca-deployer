@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- A decommission finds a server's Raft entry by its RPC address only when Serf no longer names the entry
+  (`(unknown)`). A live server that took the address, such as the replacement on the same machine, was removed
+  from Raft too.
 - `workbook validate --rigger` gives a placeholder only to the variables the build made (resolved secrets, decrypted
   KV values). It gave one to every value of a written stack, so a typed value (`replicas = 3`) or a validation rule
   failed the validation.
