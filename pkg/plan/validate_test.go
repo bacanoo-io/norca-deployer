@@ -227,3 +227,41 @@ func TestValidateHostEqualToItsHostname(t *testing.T) {
 		t.Fatalf("err = %v, want the duplicate", err)
 	}
 }
+
+// What the Norca agent refuses at its start is refused before the install
+// (doc/errors.md 3.5).
+func TestValidateWhatTheAgentRefuses(t *testing.T) {
+	backup := func() *BackupConfig {
+		return &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "b"},
+			Encryption: BackupEncryptionConfig{Recipients: []string{"age1x"}}}
+	}
+	for name, tc := range map[string]struct {
+		mod  func(*DeploymentPlan)
+		want string
+	}{
+		"raft_multiplier": {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{RaftMultiplier: 100} }, "raft_multiplier"},
+		"log_level":       {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "verbose"} }, "log_level"},
+		"backup schedule": {func(p *DeploymentPlan) { p.Backup = backup(); p.Backup.Schedule = "every day" }, "backup.schedule"},
+		"backup s3 path": {func(p *DeploymentPlan) {
+			p.Backup = backup()
+			p.Backup.Destination.Path = "/srv/backups"
+		}, "backup.destination.path"},
+	} {
+		p := validPlan()
+		tc.mod(p)
+		p.SetDefaults()
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+
+	// What the agent takes stays: a log level in any case, a cron schedule.
+	p := validPlan()
+	p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "debug", RaftMultiplier: 5}
+	p.Backup = backup()
+	p.Backup.Schedule = "0 3 * * *"
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}

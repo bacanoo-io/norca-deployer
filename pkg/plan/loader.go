@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
+	"github.com/hashicorp/cronexpr"
 	"gopkg.in/yaml.v3"
 )
 
@@ -543,10 +545,22 @@ func (p *DeploymentPlan) validateBackup() error {
 	if b.Destination.Name == "" {
 		return fmt.Errorf("backup.destination.name is required")
 	}
+	if b.Schedule != "" {
+		expr, err := cronexpr.Parse(b.Schedule)
+		if err != nil {
+			return fmt.Errorf("backup.schedule %q: %w", b.Schedule, err)
+		}
+		if expr.Next(time.Now().UTC()).IsZero() {
+			return fmt.Errorf("backup.schedule %q never comes", b.Schedule)
+		}
+	}
 	switch b.Destination.Type {
 	case "", "s3":
 		if b.Destination.Bucket == "" {
 			return fmt.Errorf("backup.destination.bucket is required for an s3 destination")
+		}
+		if b.Destination.Path != "" {
+			return fmt.Errorf("backup.destination.path is for a directory destination; an s3 destination takes bucket and prefix")
 		}
 	case "directory":
 		if !strings.HasPrefix(b.Destination.Path, "/") && !filepath.IsAbs(b.Destination.Path) {

@@ -196,12 +196,12 @@ Built-in snapshots of the server state, written to the server block of `norca.hc
 | Key | Description |
 | --- | --- |
 | `enabled` | Turn backups on |
-| `schedule` | Cron expression |
+| `schedule` | Cron expression (UTC), checked as Norca parses it |
 | `prefer_observer` | The leader asks an observer server (`server_settings.role: observer`) to take the backups; the leader takes them when no observer can. A `directory` destination must then be shared storage on every server |
 | `destination.name` | Destination name (required) |
 | `destination.type` | `s3` (default) or `directory` |
 | `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | S3 settings; `bucket` is required for `s3` |
-| `destination.path` | Absolute directory on the servers for `directory` |
+| `destination.path` | Absolute directory on the servers for `directory`; refused for `s3` |
 | `encryption.recipients` | age recipients; at least one (Norca encrypts every backup) |
 | `retention.keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly` | Snapshots to keep |
 
@@ -613,8 +613,8 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `role` | `voter` | Role of the server in the Raft cluster: `voter`, `standby` (gets a vote only when a voter fails, with [`autopilot.target_voters`](#autopilot)) or `observer` (never votes); see [Server roles](server-roles.md) |
 | `bootstrap_expect` | number of masters with the role `voter` | Must equal the number of masters with the role `voter` |
-| `raft_multiplier` | `1` | Raft timing multiplier |
-| `log_level` | `INFO` | Agent log level |
+| `raft_multiplier` | `1` | Raft timing multiplier, `1` to `10` |
+| `log_level` | `INFO` | Agent log level: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`, in any case |
 | `extra` | | HCL appended inside the server block (an `extra { ... }` block in HCL) |
 
 ### client_settings

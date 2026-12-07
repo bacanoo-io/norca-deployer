@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -86,6 +87,9 @@ func (p *DeploymentPlan) validateCluster() error {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		if err := validateHostFacts(n); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		for i, key := range []string{n.Host, n.Hostname} {
@@ -355,6 +359,24 @@ func validateHostFacts(n *NodeConfig) error {
 	case "", InitSystemd, InitOpenRC:
 	default:
 		return fmt.Errorf("host_facts.init %q must be systemd or openrc", hf.Init)
+	}
+	return nil
+}
+
+// agentLogLevels are the log levels the Norca agent takes, in any case.
+var agentLogLevels = []string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF"}
+
+// validateServerSettings refuses what the Norca agent refuses at its start:
+// a raft_multiplier outside 1 to 10, an unknown log level.
+func validateServerSettings(s *ServerSettings) error {
+	if s == nil {
+		return nil
+	}
+	if s.RaftMultiplier != 0 && (s.RaftMultiplier < 1 || s.RaftMultiplier > 10) {
+		return fmt.Errorf("server_settings.raft_multiplier %d must be 1 to 10", s.RaftMultiplier)
+	}
+	if s.LogLevel != "" && !slices.Contains(agentLogLevels, strings.ToUpper(s.LogLevel)) {
+		return fmt.Errorf("server_settings.log_level %q must be one of %s", s.LogLevel, strings.Join(agentLogLevels, ", "))
 	}
 	return nil
 }

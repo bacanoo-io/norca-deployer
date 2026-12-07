@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- Validation refuses what the Norca agent refuses at its start: a `raft_multiplier` outside 1 to 10, an unknown
+  `log_level`, a `backup.schedule` that is no cron expression (or never comes), and a `path` on an `s3` backup
+  destination. Such a plan was installed and the agent did not start.
 - The path of a bootstrap secret or Variable is checked against Norca's own rule: no `.`, at most 256 characters for a
   secret and 128 for a Variable. A path Norca refuses passed validation and failed during the apply.
 - `node_pools` refuses the name `default` as it refuses `all`: Norca does not let its own pools change, and refused it
