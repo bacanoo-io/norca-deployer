@@ -9,8 +9,6 @@
 package packages
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path"
@@ -474,12 +472,8 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// again until an update has read these files (a stamp of their
 			// digest, written after the update), so that a failed update
 			// is not forgotten once the files are in place.
-			stamp := q(path.Join(AptIndexDir, sel.Repositories[i].Name))
-			digest := q(filesDigest(s.Files))
-			s.Dirs = append(s.Dirs, step.Dir{Path: AptIndexDir, Mode: 0o700})
-			s.Check = fmt.Sprintf(`[ "$(cat %s 2>/dev/null)" = %s ]`, stamp, digest)
-			s.Apply = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\nprintf '%%s\\n' %s >%s\nlog %s", lockTimeout,
-				digest, stamp, q("repository "+sel.Repositories[i].Name+": indexes read"))
+			stampIndexes(&s, AptIndexDir, sel.Repositories[i].Name, fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d", lockTimeout),
+				"repository "+sel.Repositories[i].Name+": indexes read")
 		}
 		steps = append(steps, s)
 	}
@@ -642,16 +636,6 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
 	s.Files = append(s.Files, step.File{Path: AuthPath(repo), Mode: 0o600, Content: []byte(RenderAuth(repo, password))})
 	return s, nil
-}
-
-// filesDigest is the SHA-256 of the paths and contents of files, hex.
-func filesDigest(files []step.File) string {
-	h := sha256.New()
-	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%d\x00", f.Path, len(f.Content))
-		h.Write(f.Content)
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // stampIndexes makes s, a step that writes the files of repositories,

@@ -392,12 +392,14 @@ func TestAptRepositoryIndexRetriedAfterAFailedUpdate(t *testing.T) {
 		}
 		return stepNamed(t, steps, "apt repository internal")
 	}
+	// The host digests the files as they are, so the check follows each
+	// of them.
 	first := repoStep()
-	hp.Apt.Repositories[0].URI = "https://mirror.example.com/debian"
-	if moved := repoStep(); moved.Check == first.Check {
-		t.Fatalf("the check does not follow the files of the repository: %q", moved.Check)
+	for _, f := range first.Files {
+		if !strings.Contains(first.Check, "'"+f.Path+"'") {
+			t.Fatalf("the check does not follow %s: %q", f.Path, first.Check)
+		}
 	}
-	hp.Apt.Repositories[0].URI = "https://apt.example.com/debian"
 
 	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
 		t.Skip("the stamp is under /var/lib/norca-deployer: a Linux test container as root")

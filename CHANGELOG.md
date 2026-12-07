@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- The stamp of an apt repository without `update_cache` is computed on the host. Its digest also covers the
+  credentials file, and it was on the command line of the step, visible in `ps`.
 - A failed `dnf makecache` or `apk update` after a change of a repository is retried on the next apply, as `apt-get
   update` is: a digest of the repository files, written after a successful read, is the check. Once the files were in
   place, the next apply skipped the read.
