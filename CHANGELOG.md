@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import`, `test`, `cancel` and `connect test` have only the flags they read. They took every flag of
+  `plan` and ignored most: `workbook import --namespace team-a` imported every namespace. Such a flag is now an
+  unknown flag.
 - `workbook import` writes a namespace, an ACL policy or a Variable whose name is no name of a resource file
   (`Ops.ReadOnly`) under its label, with the name in a `name` attribute, as roles already were; a quota or a job of
   such a name, named by its own text, is left out with the reason. They were written under their names, which the

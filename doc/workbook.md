@@ -517,7 +517,10 @@ is kept. In `plan` and `apply` they may also name the stack of a namespace direc
 planned for removal (applied with `--prune`). Without them, `plan` and `apply` look for the releases of every
 namespace directory that is gone (a list of the releases of all namespaces); a search that fails is a warning,
 and with `--prune` an error: nothing is applied. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
-`--placement` and `--proxy` choose how the region is reached for one run.
+`--placement` and `--proxy` choose how the region is reached for one run. A command has only the flags it reads:
+`workbook import` has `--kind` but neither `--stack` nor `--namespace` (it imports every namespace), `test` and
+`cancel` have neither `--kind` nor the prune and failure flags, and `connect test` reads no workbook; a flag a
+command would ignore is an unknown flag.
 
 **Exit codes**
 

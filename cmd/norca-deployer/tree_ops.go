@@ -95,7 +95,7 @@ failed.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	return cmd
 }
 
@@ -138,7 +138,7 @@ applied stays, a release in progress finishes or is restored as it would be.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	return cmd
 }
 
@@ -600,7 +600,14 @@ workbook plan right after an import should show no change to them.`,
 		},
 	}
 
-	f.register(cmd, true)
+	// The flags it reads: the startup configuration, the root it writes
+	// to, the region and how it is reached, the kinds.
+	fl := cmd.Flags()
+	fl.StringVar(&f.config, "config", "", "The startup configuration (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
+	fl.StringVarP(&f.dir, "dir", "d", "cluster-config", "The root of the workbook the files are written to")
+	fl.StringVar(&f.region, "region", "", "The region whose objects are imported (default: the only region of the startup configuration)")
+	f.registerEndpoint(cmd)
+	fl.StringSliceVar(&f.kinds, "kind", nil, "Only these kinds (kind identifiers and groups); variable, scheduler-config, autopilot-config and kv-entry only when named")
 	cmd.Flags().StringVar(&kvNamespace, "kv-namespace", "default", "The namespace of the Consul KV key space --kind kv-entry imports")
 	cmd.Flags().StringVar(&kvPath, "kv-path", "consul/kv", "The Variables path of the Consul KV key space --kind kv-entry imports")
 	cmd.Flags().StringVar(&kvBackend, "kv-backend", "auto", "The backend of the Consul KV key space --kind kv-entry imports: auto, bus or variables")

@@ -103,7 +103,10 @@ makes the command exit with 1.`,
 			return nil
 		},
 	}
-	f.register(cmd, true)
+	cmd.Flags().StringVar(&f.config, "config", "", "The startup configuration (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
+	cmd.Flags().StringVar(&f.region, "region", "", "Only this region (default: every region of the startup configuration)")
+	f.registerEndpoint(cmd)
+	f.registerFormat(cmd)
 	cmd.Flags().DurationVar(&wait, "wait", 0, "How long the blocking query is held (default: the proxy's idle_timeout plus 5s, else 20s)")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Do not write placement.json")
 	return cmd

@@ -99,14 +99,39 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 
 	f.registerEndpoint(cmd)
 	fl.StringSliceVar(&f.kinds, "kind", nil, "Only stacks whose plans change these kinds (kind identifiers and groups); others are blocked")
-	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
-	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
+	f.registerNarrow(cmd)
 	fl.BoolVar(&f.guards.Prune, "prune", false, "Allow deletes: a resource a release no longer has, a release the stack no longer has")
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
 	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume or a Consul KV key, with --prune")
-	fl.StringVar(&f.format, "format", "text", "The output: text or json")
+	f.registerFormat(cmd)
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
 	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// registerReach registers the flags of a workbook command that reads the
+// stacks of the workbook and reaches the region, but plans and applies
+// nothing (workbook test, cancel): no --kind, prune or failure flags, which
+// it would ignore. withFormat adds --format.
+func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
+	f.register(cmd, false)
+	f.registerEndpoint(cmd)
+	f.registerNarrow(cmd)
+
+	if withFormat {
+		f.registerFormat(cmd)
+	}
+}
+
+// registerNarrow registers --stack and --namespace.
+func (f *treeFlags) registerNarrow(cmd *cobra.Command) {
+	fl := cmd.Flags()
+	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
+	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
+}
+
+// registerFormat registers --format.
+func (f *treeFlags) registerFormat(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.format, "format", "text", "The output: text or json")
 }
 
 // registerEndpoint registers the flags of how the API of the region is
