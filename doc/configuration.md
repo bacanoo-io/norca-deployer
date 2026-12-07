@@ -597,7 +597,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `mode` | `ssh` | `ssh` or `local` (the operator machine itself) |
 | `ssh_user` | | SSH user |
 | `ssh_port` | `22` | SSH port |
-| `ssh_key_path` | | Private key file (`~` is expanded) |
+| `ssh_key_path` | | Private key file, relative to the plan (`~` is expanded) |
 | `ssh_private_key` | | Private key inline (may be `!enc:`) |
 | `ssh_key_passphrase` | | Key passphrase (may be `!enc:`) |
 | `ssh_password` | | Password (may be `!enc:`) |
@@ -605,7 +605,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `become_method` | detected | `sudo` or `doas`; without it `sudo` when the node has it, else `doas` |
 | `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
-| `known_hosts_file` | | Known hosts file for `strict`. A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
+| `known_hosts_file` | | Known hosts file for `strict`, relative to the plan (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
 
 ### server_settings
 

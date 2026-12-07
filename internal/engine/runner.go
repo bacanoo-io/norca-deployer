@@ -997,7 +997,10 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 	if r.store != nil {
 		tofuFile = r.store.KnownHostsPath()
 	}
-	hostKeyCallback, err := connector.HostKeyCallback(c.HostKeyChecking, connector.ExpandHome(c.KnownHostsFile), tofuFile)
+	// The files of the plan are relative to it, as its other paths.
+	c.KnownHostsFile = r.plan.ResolveLocalPath(connector.ExpandHome(c.KnownHostsFile))
+	c.SSHKeyPath = r.plan.ResolveLocalPath(connector.ExpandHome(c.SSHKeyPath))
+	hostKeyCallback, err := connector.HostKeyCallback(c.HostKeyChecking, c.KnownHostsFile, tofuFile)
 	if err != nil {
 		return nil, err
 	}

@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `connection.ssh_key_path` and `connection.known_hosts_file` are relative to the plan, as its other paths. They were
+  read relative to the working directory, so `apply` from another directory did not find them.
 - An IPv6 node address is bracketed before its port in the advertise addresses and the `retry_join` list of the agent
   configuration, and in `federation.join`. `fd00::10` became `fd00::10:4647`, which is another address.
 - `policy.auto_apply: []` (apply no stack of the workbook) survives a save of the plan and JSON. It was dropped as
