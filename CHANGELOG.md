@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The removal of the libvirt migration setup restarts only the daemons that run (`systemctl try-restart`,
+  `rc-service --ifstarted`), as the uninstall script does. On a node whose daemon unit was removed by hand the
+  restart failed with "Unit not found", and the marker and the record stayed and blocked every later apply.
 - A GitOps Binding whose invalid spec is corrected and paused in one edit no longer keeps the error of the invalid
   spec: setting the pause wrote the status first, and its Degraded no longer named InvalidSpec, so it stayed.
 - The GitOps operator runs a Binding whose spec changed while it was paused when the pause ends. The change was

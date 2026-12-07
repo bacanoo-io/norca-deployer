@@ -738,6 +738,14 @@ func (r *Runner) restartLibvirt(t *target, reason string) error {
 // stops the TLS listener there). restarted is false when the restart was
 // deferred.
 func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before func() error) (restarted bool, err error) {
+	return r.restartLibvirtAs(t, reason, qemu, before, false)
+}
+
+// restartLibvirtAs is restartLibvirtWith; ifRunning restarts only the
+// daemons that run (systemctl try-restart, rc-service --ifstarted), as the
+// removal does: a daemon unit removed by hand ("Unit not found") does not
+// keep the marker and the record on the node.
+func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before func() error, ifRunning bool) (restarted bool, err error) {
 	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
 		return false, err
@@ -776,8 +784,14 @@ func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before 
 		quoted[i] = connector.ShellQuote(u)
 	}
 	cmd := "systemctl restart " + strings.Join(quoted, " ")
+	if ifRunning {
+		cmd = "systemctl try-restart " + strings.Join(quoted, " ")
+	}
 	if p.OpenRC {
 		cmd = "rc-service " + quoted[0] + " restart"
+		if ifRunning {
+			cmd = "rc-service --ifstarted " + quoted[0] + " restart"
+		}
 	}
 	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
 		return false, fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
@@ -1471,7 +1485,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 			return nil
 		})
 		restarts = true
-		done, err := r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
+		done, err := r.restartLibvirtAs(t, strings.Join(reasons, "; "), true, before, true)
 		if err != nil || !done {
 			return true, err
 		}
