@@ -51,7 +51,9 @@ func DecodeInto(data []byte, format Format, target any) error {
 		if data, err = yaml.Marshal(quoteTexts(shaped)); err != nil {
 			return err
 		}
-	case FormatYAML, FormatJSON, "":
+	case FormatJSON:
+		data = jsonEscapesForYAML(data)
+	case FormatYAML, "":
 	default:
 		return fmt.Errorf("unknown format %q (yaml, hcl or json)", format)
 	}
@@ -134,4 +136,35 @@ func decodeYAML(data []byte, target any) error {
 	}
 
 	return doc.Decode(target)
+}
+
+// jsonEscapesForYAML makes the escapes of a JSON text ones the YAML decoder
+// it is read with takes: JSON's "\/" is "/", which YAML's double-quoted
+// scalars do not know. Only escapes inside strings change, and the lines
+// stay where they are.
+func jsonEscapesForYAML(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`\/`)) {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	inString := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		switch {
+		case !inString:
+			inString = c == '"'
+		case c == '\\' && i+1 < len(data):
+			i++
+			if data[i] == '/' {
+				out = append(out, '/')
+				continue
+			}
+			out = append(out, c)
+			c = data[i]
+		case c == '"':
+			inString = false
+		}
+		out = append(out, c)
+	}
+	return out
 }

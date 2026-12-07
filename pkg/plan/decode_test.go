@@ -143,3 +143,32 @@ func TestUnquotedTaggedValuesAreRefused(t *testing.T) {
 		t.Fatalf("DecodeInto: %v", err)
 	}
 }
+
+// A JSON plan takes the escapes of JSON: "\/" is "/", which the YAML
+// decoder it goes through does not know (doc/errors.md 3.9). An escaped
+// backslash before a slash stays a backslash.
+func TestParseJSONEscapes(t *testing.T) {
+	src := `{"metadata": {"name": "a\/b", "region": "global"}, "inventory": {"masters": [{"host": "10.0.0.1", "hostname": "s\\/1"}]}}`
+	for _, load := range []func() (string, string, error){
+		func() (string, string, error) {
+			p, err := Parse([]byte(src), FormatJSON, "")
+			if err != nil {
+				return "", "", err
+			}
+			return p.Metadata.Name, p.Inventory.Masters[0].Hostname, nil
+		},
+		func() (string, string, error) {
+			var p DeploymentPlan
+			err := DecodeInto([]byte(src), FormatJSON, &p)
+			if err != nil || len(p.Inventory.Masters) == 0 {
+				return "", "", err
+			}
+			return p.Metadata.Name, p.Inventory.Masters[0].Hostname, nil
+		},
+	} {
+		name, host, err := load()
+		if err != nil || name != "a/b" || host != `s\/1` {
+			t.Fatalf("name %q, hostname %q, %v", name, host, err)
+		}
+	}
+}

@@ -120,6 +120,7 @@ GitHub release.
 
 ### Fixed
 
+- A JSON plan or file takes JSON's `\/` escape. It was read through YAML, which does not know it, and failed to load.
 - `network.dynamic_ports` is refused when it holds a port of the agent (`http`, `rpc`, `serf`, the bus ports). A task
   given such a port could not start.
 - The port range of a libvirt migration that is turned off is no longer checked against the dynamic and Norca ports:
