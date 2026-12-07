@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps run whose binding status cannot be read does not start, as the poll does not. It went on with an empty
+  status, so a push applied a paused binding when the read failed for a moment.
 - The GitOps debounce window keeps the trigger that weighs most, not the last one: a push no longer turns a waiting
   `gitops sync` into a push run (which a Degraded binding does not take), and a heal no longer replaces a waiting push,
   which then applied the last good commit, and, with polling off, never the pushed one.

@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -676,5 +677,44 @@ func TestReconciler_NoHealOfARejectionTheBindingNeverSaw(t *testing.T) {
 	r.CheckDrift(t.Context(), b.Name)
 	if !r.active(b.Name) {
 		t.Fatal("a ready drifted release is not healed")
+	}
+}
+
+// unreadableStore is a MemoryStore whose reads fail while fail is set.
+type unreadableStore struct {
+	MemoryStore
+	fail bool
+}
+
+func (s *unreadableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	if s.fail {
+		return nil, errors.New("the Variable of the status: connection refused")
+	}
+	return s.MemoryStore.Load(ctx, b)
+}
+
+// A run whose status cannot be read does not start: the status says
+// whether it may (a paused binding, a failed commit before its retry), as
+// the poll stops too (doc/errors.md 2.14).
+func TestReconciler_UnreadableStatusStopsTheRun(t *testing.T) {
+	f := &fakeNorca{}
+	r := NewReconciler(nil, f, time.Hour)
+	t.Cleanup(r.Close)
+	store := &unreadableStore{}
+	r.SetStore(store)
+	r.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
+	b := *unsignedBinding(t, config.GitOpsModeApply)
+	r.RegisterBinding(b)
+	if err := store.MemoryStore.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Paused: true, PauseReason: "freeze"}); err != nil {
+		t.Fatal(err)
+	}
+
+	store.fail = true
+	err := r.ReconcileBinding(t.Context(), b.Name, triggerWebhook, &WebhookEvent{Branch: "main", CommitSHA: sha})
+	if err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("ReconcileBinding = %v, want the read error", err)
+	}
+	if n := f.count(planCall) + f.count(applyCall); n != 0 {
+		t.Fatalf("the paused binding ran: %v", f.called())
 	}
 }

@@ -509,10 +509,14 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	// The status decides whether this run may start: a paused binding, a
 	// failed commit before its retry or a Degraded one do not run.
+	// Without it the run does not start, as the poll does not: it may be
+	// paused. The next poll or push tries again.
 	st, err := r.updateStatus(ctx, &binding, nil)
 	if err != nil {
-		log("WARN", "The binding status was not read; the run goes on", err)
-		st = &BindingStatus{Binding: binding.Name}
+		log("SKIPPED", "The binding status was not read: the run does not start", err)
+		metrics, _ := r.observers()
+		metrics.ran(binding.Name, "skipped", 0)
+		return fmt.Errorf("gitops binding %s: the status was not read, so the run did not start: %w", binding.Name, err)
 	}
 	// Deployments that waited for approval may be decided by now: a
 	// rejected commit is not run again by itself, and the releases that
