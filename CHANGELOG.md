@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook: false` (or any value that is no block) in a YAML or JSON GitOps binding is an error. Its presence made
+  the binding a workbook binding, so `false` meant the opposite of what it says; only `null` left it a stack binding.
 - An attribute given twice in one block of an HCL plan is an error, as a repeated key is in YAML and JSON. The plan
   kept the last value (`tls_enabled = true`, then `tls_enabled = false`: TLS off; the same with `acl { enabled }`) and
   joined repeated lists, without a word.

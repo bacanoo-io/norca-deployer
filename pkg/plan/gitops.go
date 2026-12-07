@@ -128,8 +128,17 @@ func (t *TreeStage) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// UnmarshalYAML reads the tree block of a binding, which has no keys.
+// UnmarshalYAML reads the tree block of a binding, which has no keys. Its
+// presence makes the binding a workbook binding, so it must be a block (a
+// mapping): `workbook: false` is no "not a workbook".
 func (t *GitOpsTree) UnmarshalYAML(node *yaml.Node) error {
+	n := node
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("gitops binding workbook (line %d): workbook is a block (workbook: {} in YAML), not %q; leave it out for a stack binding", node.Line, node.Value)
+	}
 	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding workbook"); err != nil {
 		return err
 	}

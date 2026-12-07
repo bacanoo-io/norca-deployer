@@ -713,8 +713,13 @@ func TestGitOpsTreeBinding(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ file, plan, want string }{
-		"a namespace":                   {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "      namespace: apps\n      workbook: {}\n", 1), "a workbook binding has no namespace"},
-		"a key":                         {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		"a namespace": {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "      namespace: apps\n      workbook: {}\n", 1), "a workbook binding has no namespace"},
+		"a key":       {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		// A value that is no mapping made the binding a workbook binding:
+		// false most of all (doc/errors.md 3.1).
+		"workbook: false":               {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: false", 1), "workbook is a block"},
+		"workbook: true":                {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: true", 1), "workbook is a block"},
+		"workbook: []":                  {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: []", 1), "workbook is a block"},
 		"auto_apply of a stack binding": {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "", 1) + "        auto_apply: [job]\n", "auto_apply is a key of a workbook binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
