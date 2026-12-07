@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strconv"
@@ -100,6 +101,12 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+addr))
 		sb.WriteString(fmt.Sprintf("  rpc  = %q\n", addr))
 		sb.WriteString(fmt.Sprintf("  serf = %q\n", addr))
+		sb.WriteString("}\n\n")
+	} else if !bindsLoopback(plan.Network.BindAddress) {
+		// The deployer's CLI calls on the node go to 127.0.0.1: HTTP
+		// listens there too; RPC and Serf keep bind_addr.
+		sb.WriteString("addresses {\n")
+		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+plan.Network.BindAddress))
 		sb.WriteString("}\n\n")
 	}
 
@@ -522,4 +529,11 @@ func writeRawExecPlugin(sb *strings.Builder, cs *config.ClientSettings) {
 	}
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
+}
+
+// bindsLoopback tells whether an agent bound to addr listens on 127.0.0.1,
+// where the deployer's CLI calls go, already: a wildcard, or 127.0.0.1.
+func bindsLoopback(addr string) bool {
+	ip := net.ParseIP(strings.Trim(addr, "[]"))
+	return ip != nil && (ip.IsUnspecified() || ip.Equal(net.IPv4(127, 0, 0, 1)))
 }

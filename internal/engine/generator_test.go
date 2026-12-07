@@ -200,10 +200,21 @@ func TestGenerateBindAddresses(t *testing.T) {
 		t.Errorf("interface bind missing:\n%s", hcl)
 	}
 
-	// Explicit bind_address keeps the old behavior.
-	hcl = gen(config.NetworkConfig{BindAddress: "0.0.0.0"})
-	if !strings.Contains(hcl, `bind_addr  = "0.0.0.0"`) || strings.Contains(hcl, "addresses {") {
-		t.Errorf("explicit bind_address not used:\n%s", hcl)
+	// A wildcard or loopback bind_address reaches loopback already.
+	for _, bind := range []string{"0.0.0.0", "::", "127.0.0.1"} {
+		hcl = gen(config.NetworkConfig{BindAddress: bind})
+		if !strings.Contains(hcl, `bind_addr  = "`+bind+`"`) || strings.Contains(hcl, "addresses {") {
+			t.Errorf("bind_address %s:\n%s", bind, hcl)
+		}
+	}
+
+	// Any other bind_address: HTTP also on loopback, which the deployer's
+	// CLI calls on the node use (doc/errors.md 1.2).
+	for _, bind := range []string{"10.0.0.5", "{{ GetPrivateIP }}"} {
+		hcl = gen(config.NetworkConfig{BindAddress: bind})
+		if !strings.Contains(hcl, `bind_addr  = "`+bind+`"`) || !strings.Contains(hcl, "addresses {\n  http = \"127.0.0.1 "+bind+"\"\n}") {
+			t.Errorf("bind_address %s does not listen on loopback:\n%s", bind, hcl)
+		}
 	}
 }
 

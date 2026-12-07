@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- `network.bind_address` with a specific address or template (`10.0.0.5`, `{{ GetPrivateIP }}`) no longer fails every
+  health check of an apply. The deployer calls the agent on the node at `127.0.0.1`, but the agent listened only on
+  the bind address, so a new cluster never got past its first server. HTTP now also listens on `127.0.0.1`, unless the
+  bind address is a wildcard or `127.0.0.1`.
 - A GitOps binding with `filter_tags` or `filter_branches` is polled on the tag or branch its webhook deployed last.
   The poll followed only the binding's branch, so one poll interval after a webhook deployed the tag `v1`, it deployed
   the head of the branch in its place, and each later tag the same way. The status keeps the ref as `lastGoodRef`.

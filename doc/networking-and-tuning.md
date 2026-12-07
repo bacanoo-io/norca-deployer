@@ -6,7 +6,7 @@
 | --- | --- |
 | `node.host` | SSH address of the node |
 | `node.cluster_address` | Address the other nodes use (e.g. a VPN address). Used for `retry_join` and the server certificate. Default: `host` |
-| `network.bind_address` | Listen address of HTTP, RPC and Serf. Empty (default): each node listens on its cluster address only, and HTTP also on `127.0.0.1` |
+| `network.bind_address` | Listen address of HTTP, RPC and Serf. Empty (default): each node listens on its cluster address only. HTTP also listens on `127.0.0.1`, which the deployer's calls on the node use, unless the address is a wildcard (`0.0.0.0`, `::`) or `127.0.0.1` |
 | `network.ports` | `http` 4646, `rpc` 4647, `serf` 4648 |
 
 **Listen address.** Without `bind_address`, the agent gets an `addresses` block: RPC and Serf on the node's cluster address (or the matched interface, see below), HTTP on that address and on `127.0.0.1` (used by the local CLI and by the deployer). Nothing listens on other interfaces, such as a public one. The cluster address must then be an IP address; `validate` reports a DNS name. **With `bind_address: 0.0.0.0` the agent listens on every interface, and only the firewall decides who can connect.**
