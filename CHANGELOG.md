@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A libvirt restart whose migration check got no answer from virsh also looks at virtqemud when the start of the
+  sockets before it may stop that daemon. Without migration only virtproxyd was looked at, so virtqemud could be
+  stopped while a migration might run.
 - The removal of the libvirt migration setup keeps the options the operator put into `LIBVIRTD_OPTS` after the first
   apply. The record kept the line of the first apply, and the removal wrote it back.
 - The libvirt sockets step holds when a socket is inactive while its service runs, the state its apply leaves. Every

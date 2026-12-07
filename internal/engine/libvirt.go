@@ -770,7 +770,14 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
 		return false, nil
 	}
-	if unknown && !libvirtDaemonDown(t, p, units) {
+	// What before does may stop the daemon a migration runs through
+	// (virtqemud, for the start of its socket) although the restart
+	// leaves it out: then it is looked at too.
+	down := units
+	if before != nil {
+		down = libvirt.RestartUnits(p, true)
+	}
+	if unknown && !libvirtDaemonDown(t, p, down) {
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
 		return false, nil
 	}
