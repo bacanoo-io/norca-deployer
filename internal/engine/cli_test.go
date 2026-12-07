@@ -89,3 +89,35 @@ func TestAPIError(t *testing.T) {
 		})
 	}
 }
+
+// The verbose output of operator api prints the request headers, the token
+// among them, also when the request fails; the connector puts that output
+// into its error too. Neither the output nor the error of a call holds the
+// token.
+func TestCLIRedactsTheToken(t *testing.T) {
+	const token = "8f2c1a6e-5d4b-4c3a-9e1f-0a7b6c5d4e3f"
+	verbose := "> GET /v1/agent/health HTTP/1.1\n> X-Nomad-Token: " + token + "\n" +
+		"Error: dial tcp 127.0.0.1:4646: connect: connection refused\n"
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			r, first, _ := bootstrapRunner(t, bootstrapPlan)
+			first.node.Platform = platform
+			first.paths = storage.ResolveNodePaths(first.node, r.plan)
+			conn := connector.NewFakeConnector()
+			conn.Handler = func(string) (string, error, bool) {
+				return verbose, errors.New("command failed: exit status 1: " + verbose), true
+			}
+			first.conn = conn
+			_, out, err := first.cli(r, token).api("GET", "/v1/agent/health", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(out, token) || strings.Contains(err.Error(), token) {
+				t.Fatalf("the token is in the result:\nout: %s\nerr: %v", out, err)
+			}
+			if !strings.Contains(err.Error(), "connection refused") {
+				t.Fatalf("the error lost the cause: %v", err)
+			}
+		})
+	}
+}

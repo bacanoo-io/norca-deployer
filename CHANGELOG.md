@@ -120,6 +120,11 @@ GitHub release.
 
 ### Fixed
 
+- Security: the management token no longer shows up in an error of the deployer. `operator api -verbose`, which
+  the deployer calls on the nodes, prints the request headers with the token, also when the request fails, and the
+  deployer put that output into its errors: in the terminal or the CI log, and through the API proxy of `run_on:
+  local` into the 502 answer that the rigger program reads. The deployer now replaces the token with `<redacted>` in
+  the output and the errors of every call of the norca CLI on a node.
 - Security: `firewall.ephemeral_cidrs` limits allocations in bridge mode with ufw and firewalld too. Their forward
   rules never did: the client's CNI chain accepts every source into the bridge first, so a mapped port answered every
   network of the node, also with `default_deny`. Where ufw denies incoming traffic, and with firewalld, a node with

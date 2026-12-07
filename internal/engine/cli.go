@@ -70,12 +70,46 @@ func (c *remoteCLI) runFileArg(args []string, content []byte) (string, error) {
 }
 
 // exec runs the CLI; body goes to stdin, or with bodyAsArg its file path is
-// the last argument.
+// the last argument. The token is taken out of the output and the error:
+// operator api -verbose prints it with the request headers, also when the
+// request fails, and the connector puts the output into its error.
 func (c *remoteCLI) exec(args []string, body []byte, bodyAsArg bool) (string, error) {
-	env := c.env()
+	var out string
+	var err error
 	if c.isWindows() {
-		return c.runWindows(args, body, bodyAsArg, env)
+		out, err = c.runWindows(args, body, bodyAsArg, c.env())
+	} else {
+		out, err = c.runUnix(args, body, bodyAsArg, c.env())
 	}
+	return redactToken(c.token, out, err)
+}
+
+// redactedToken stands for the token in output and errors.
+const redactedToken = "<redacted>"
+
+// redactToken replaces the token in out and in the text of err.
+func redactToken(token, out string, err error) (string, error) {
+	if token == "" {
+		return out, err
+	}
+	out = strings.ReplaceAll(out, token, redactedToken)
+	if err != nil && strings.Contains(err.Error(), token) {
+		err = &redactedError{msg: strings.ReplaceAll(err.Error(), token, redactedToken), err: err}
+	}
+	return out, err
+}
+
+// redactedError is an error whose text had the token taken out; it still
+// unwraps to the error it replaces.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {
 
 	envFile := cliStateDir + "/cli.env"
 	bodyFile := cliStateDir + "/cli.body"
