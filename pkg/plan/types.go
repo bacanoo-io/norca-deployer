@@ -779,8 +779,9 @@ type GitOpsPolicy struct {
 	// AutoApply, of a tree binding, are the kinds (identifiers and groups
 	// of the tree) a stack's plan may change to be applied by the run;
 	// another stack is planned and left for a tree apply, and the stacks
-	// after it wait too. Unset applies every stack; [] none.
-	AutoApply []string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
+	// after it wait too. Unset applies every stack; [] none. A pointer, so
+	// that a save keeps [] apart from unset (omitempty drops an empty list).
+	AutoApply *[]string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
 	// Drift is what the daemon does when a release of the stack drifted
 	// (gitops-rigger-design.md 5.5): report (default) or heal, which rolls
 	// each drifted release back to its deployed revision (applying the

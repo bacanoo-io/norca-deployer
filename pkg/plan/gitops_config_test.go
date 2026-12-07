@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -935,5 +936,38 @@ func TestGitOpsGitLabAPIURL(t *testing.T) {
 		if got := b.EffectiveAPIURL(); got != "https://example.com/gitlab/api/v4" {
 			t.Fatalf("%s: api url %q", tc.file, got)
 		}
+	}
+}
+
+// auto_apply: [] (apply no stack) stays itself through a save and a load,
+// and through JSON; left out it applies every stack (doc/errors.md 3.6).
+func TestAutoApplyNoneSurvivesASave(t *testing.T) {
+	for name, auto := range map[string]*[]string{"none": {}, "unset": nil, "jobs": {"job"}} {
+		t.Run(name, func(t *testing.T) {
+			p := validPlan()
+			p.Rigger = &RiggerConfig{GitOps: &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{{
+				Name: "cluster", Tree: &GitOpsTree{},
+				Forgejo: &RepoConfig{URL: "https://git.example/o/r.git"},
+				Policy:  &GitOpsPolicy{Mode: GitOpsModePlanOnly, AutoApply: auto},
+			}}}}
+			path := filepath.Join(t.TempDir(), "plan.yaml")
+			if err := p.SaveToFile(path); err != nil {
+				t.Fatal(err)
+			}
+			back, err := LoadFromFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := back.Rigger.GitOps.Bindings[0].Policy.AutoApply
+			if (got == nil) != (auto == nil) || (got != nil && strings.Join(*got, ",") != strings.Join(*auto, ",")) {
+				t.Fatalf("auto_apply %v after the save, want %v", got, auto)
+			}
+
+			raw, _ := json.Marshal(p.Rigger.GitOps.Bindings[0].Policy)
+			var policy GitOpsPolicy
+			if err := json.Unmarshal(raw, &policy); err != nil || (policy.AutoApply == nil) != (auto == nil) {
+				t.Fatalf("auto_apply %v after JSON (%s)", policy.AutoApply, raw)
+			}
+		})
 	}
 }

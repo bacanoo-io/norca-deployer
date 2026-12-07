@@ -345,7 +345,11 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 
 	origin := &gitops.Origin{Commit: strings.Repeat("a", 40)}
 	binding := func(auto []string) *config.GitOpsBinding {
-		return &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, AutoApply: auto}}
+		policy := &config.GitOpsPolicy{Mode: config.GitOpsModeApply}
+		if auto != nil {
+			policy.AutoApply = &auto
+		}
+		return &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: policy}
 	}
 	newCluster := func() *cluster {
 		return &cluster{members: oneServer, plans: map[string]string{
@@ -685,7 +689,7 @@ func TestBindingApplier_HealTree(t *testing.T) {
 		Resources: []gitops.DriftResource{{Type: "volume", Name: "data", Reason: "modified"}}}}
 	origin := &gitops.Origin{Commit: fetched.CommitSHA}
 	// auto_apply holds every stack of a run; a heal is no run.
-	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, AutoApply: []string{}, Heal: []string{"all"}}}
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, AutoApply: &[]string{}, Heal: []string{"all"}}}
 	cfg := func() *Config {
 		return &Config{Values: ValuesConfig{Env: []string{"NORCA_TEST_HEAL_TOKEN"}}, Regions: []RegionConfig{{Name: "global", ScopedTokens: []ScopedToken{
 			{Name: "apps", TokenEnv: "NORCA_TEST_HEAL_SCOPED", Stacks: []string{"workbook-ns-apps"}},

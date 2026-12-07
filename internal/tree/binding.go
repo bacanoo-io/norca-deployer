@@ -694,11 +694,11 @@ func autoApply(b *config.GitOpsBinding) (map[string]bool, error) {
 		return nil, nil
 	}
 
-	if len(b.Policy.AutoApply) == 0 {
+	if len(*b.Policy.AutoApply) == 0 {
 		return map[string]bool{}, nil
 	}
 
-	set, err := KindSelector(b.Policy.AutoApply)
+	set, err := KindSelector(*b.Policy.AutoApply)
 	if err != nil {
 		return nil, fmt.Errorf("policy auto_apply: %w", err)
 	}

@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `policy.auto_apply: []` (apply no stack of the workbook) survives a save of the plan and JSON. It was dropped as
+  empty, and read back as unset, which applies every stack.
 - Validation refuses what the Norca agent refuses at its start: a `raft_multiplier` outside 1 to 10, an unknown
   `log_level`, a `backup.schedule` that is no cron expression (or never comes), and a `path` on an `s3` backup
   destination. Such a plan was installed and the agent did not start.
