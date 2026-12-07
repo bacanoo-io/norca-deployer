@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The decommission of a server that runs a client too (`client_settings`) drains the client before the server leaves
+  Raft and purges it after the uninstall. It went by the role alone: the uninstall killed the allocations without a
+  drain, and the node stayed listed as down.
 - `workbook import` keeps the ID of an external service registration. It read the ID of the Consul-compatible API
   only, so a service applied with `id = "db-primary"` was written without it and the next apply made a second
   registration; two registrations of one service (`db-1`, `db-2` of `db`) wrote the same file, the second over the

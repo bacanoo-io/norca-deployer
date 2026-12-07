@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -213,6 +214,7 @@ type fakeAPI struct {
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool // nodes without a norca.hcl
 	slowStart     map[string]bool
+	clientNode    string // the name of the client node n2; "" is w2
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -309,7 +311,8 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 		switch {
 		case strings.Contains(cmd, "'/v1/nodes'"):
-			return ok(`[{"ID":"n2","Name":"w2"}]`)
+			name := cmp.Or(a.clientNode, "w2")
+			return ok(`[{"ID":"n2","Name":"` + name + `"}]`)
 		case strings.Contains(cmd, "/v1/node/n2/drain"):
 			a.events = append(a.events, "drain")
 			return ok(`{}`)
@@ -482,6 +485,26 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
 		t.Fatal("data removed without purge_data")
+	}
+}
+
+// A server that runs a client too (client_settings) is drained like a
+// client before it leaves Raft, and purged after the uninstall: its
+// allocations move away, and it does not stay listed as a down node
+// (doc/errors.md 1.4).
+func TestDecommissionServerWithAClientDrainsAndPurges(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
+	inst.Nodes["s3"].Node.ClientSettings = &config.ClientSettings{}
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
+	api := &fakeAPI{servers: []string{"s1", "s3"}, clientNode: "s3"}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "connect s3, drain, drain-status, gc, restart s3, stop s3, left s3, uninstall s3, purge, force-leave" {
+		t.Fatalf("events: %s", got)
 	}
 }
 

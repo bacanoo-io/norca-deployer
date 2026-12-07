@@ -74,33 +74,48 @@ func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) 
 		return err
 	}
 	defer n.close()
-	id, err := nodeID(cli, d.Hostname)
+	id, err := r.drainClient(cli, d)
 	if err != nil {
 		return err
-	}
-	if id != "" {
-		if err := r.drain(cli, id, d); err != nil {
-			return err
-		}
-		// Drained allocations keep their network (the pause container of
-		// bridge mode) until the client garbage-collects them; collect them
-		// now, before the agent is stopped.
-		if status, out, err := cli.api("GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
-			fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
-		}
 	}
 	// The agent is stopped before the purge, or it would register again.
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
-	if id != "" {
-		if status, out, err := cli.api("POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
-			return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
-		}
-		fmt.Printf("    [OK] %s purged from the cluster\n", d.Hostname)
-	} else {
-		fmt.Printf("    %s is not registered in the cluster\n", d.Hostname)
+	return purgeClient(cli, d, id)
+}
+
+// drainClient drains the client of node d and collects its allocations
+// before its agent is stopped. It returns the ID of the node, "" when it is
+// not registered.
+func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode) (string, error) {
+	id, err := nodeID(cli, d.Hostname)
+	if err != nil || id == "" {
+		return id, err
 	}
+	if err := r.drain(cli, id, d); err != nil {
+		return "", err
+	}
+	// Drained allocations keep their network (the pause container of
+	// bridge mode) until the client garbage-collects them; collect them
+	// now, before the agent is stopped.
+	if status, out, err := cli.api("GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
+		fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
+	}
+	return id, nil
+}
+
+// purgeClient removes the client node id from the cluster, after its agent
+// was stopped; "" is a node that was not registered.
+func purgeClient(cli *remoteCLI, d *config.DecommissionNode, id string) error {
+	if id == "" {
+		fmt.Printf("    %s is not registered in the cluster\n", d.Hostname)
+		return nil
+	}
+	if status, out, err := cli.api("POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
+		return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
+	}
+	fmt.Printf("    [OK] %s purged from the cluster\n", d.Hostname)
 	return nil
 }
 
@@ -184,6 +199,16 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	defer n.close()
 
+	// A server that runs a client too is drained first, as a client is:
+	// the uninstall would otherwise kill its allocations, and it would stay
+	// listed as a down node.
+	clientID := ""
+	if d.ClientSettings != nil {
+		if clientID, err = r.drainClient(cli, d); err != nil {
+			return err
+		}
+	}
+
 	member := d.Hostname + "." + r.plan.Metadata.Region
 	peers, err := raftPeers(cli, d, member)
 	if err != nil {
@@ -216,6 +241,11 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	if err := r.uninstall(n, d); err != nil {
 		return err
+	}
+	if d.ClientSettings != nil {
+		if err := purgeClient(cli, d, clientID); err != nil {
+			return err
+		}
 	}
 	// Serf would otherwise list the server as failed (or left) for a long
 	// time.
