@@ -85,16 +85,9 @@ func renderNFTables(s Spec, bridgeOnly bool) (string, error) {
 		if bridgeOnly && !r.Forward {
 			continue
 		}
-		match := ""
-		if r.Source != "" {
-			if !nftSourceRe.MatchString(r.Source) {
-				return "", fmt.Errorf("source %q of rule %s is no address or prefix", r.Source, r.ID())
-			}
-			family := "ip"
-			if strings.Contains(r.Source, ":") {
-				family = "ip6"
-			}
-			match = family + " saddr " + r.Source + " "
+		match, err := nftSource(r.Source, r.ID())
+		if err != nil {
+			return "", err
 		}
 		comment := ` comment "` + r.ID() + `"`
 		if r.Forward {
@@ -105,6 +98,27 @@ func renderNFTables(s Spec, bridgeOnly bool) (string, error) {
 			return "", fmt.Errorf("rule %s has no port and protocol nftables takes", r.ID())
 		}
 		input = append(input, match+r.Proto+" dport "+strings.Replace(r.Port, ":", "-", 1)+" accept"+comment)
+	}
+	// A static port of extra_ports may be mapped into the bridge (a
+	// workload in bridge mode): its sources reach it through the bridge
+	// filter, at the port the connection was made to, before the mapping
+	// changed it, and no other port of the bridge.
+	if s.Client {
+		for _, e := range s.Extra {
+			if !nftPortRe.MatchString(e.Port) || (e.Proto != "tcp" && e.Proto != "udp") {
+				return "", fmt.Errorf("extra port %s/%s has no port and protocol nftables takes", e.Port, e.Proto)
+			}
+			for _, src := range sources(e.Sources) {
+				id := Rule{Port: e.Port, Proto: e.Proto, Source: src}.ID()
+				id = idPrefix + "fwd:" + strings.TrimPrefix(id, idPrefix)
+				match, err := nftSource(src, id)
+				if err != nil {
+					return "", err
+				}
+				forward = append(forward, `oifname "`+bridge+`" `+match+"meta l4proto "+e.Proto+" ct original proto-dst "+
+					strings.Replace(e.Port, ":", "-", 1)+` accept comment "`+id+`"`)
+			}
+		}
 	}
 
 	var b strings.Builder
@@ -126,6 +140,22 @@ func renderNFTables(s Spec, bridgeOnly bool) (string, error) {
 	}
 	b.WriteString("}\n")
 	return b.String(), nil
+}
+
+// nftSource is the match of the source src of the rule id: "" for any
+// source, else "ip saddr <src> " or "ip6 saddr <src> ".
+func nftSource(src, id string) (string, error) {
+	if src == "" {
+		return "", nil
+	}
+	if !nftSourceRe.MatchString(src) {
+		return "", fmt.Errorf("source %q of rule %s is no address or prefix", src, id)
+	}
+	family := "ip"
+	if strings.Contains(src, ":") {
+		family = "ip6"
+	}
+	return family + " saddr " + src + " ", nil
 }
 
 // writeInputChain writes the input chain: with deny its policy is drop and

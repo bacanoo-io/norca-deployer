@@ -63,7 +63,7 @@ tuning:
         roles: [client]         # default [client]
 ```
 
-An empty list means **any source**; `plan` prints `ANY source` for such ports. Allocation ports of host network mode are allowed from `ephemeral_cidrs` (`INPUT`).
+An empty list means **any source**; `plan` prints `ANY source` for such ports. Allocation ports of host network mode are allowed from `ephemeral_cidrs` (`INPUT`). A static port mapped into the bridge (a workload in bridge mode) is reached through the bridge filter below as well: the table lets the sources of `extra_ports` in at the port the connection was made to (`ct original proto-dst`), and to no other port of the bridge.
 
 > [!IMPORTANT]
 > **Allocations in bridge mode are limited by the deployer's nftables table, so the node needs `nft`.** The CNI port mapping forwards the traffic to the allocation on the bridge of the client (`nomad`, the default of `bridge_network_name`), so it never reaches `INPUT`, and the forwarding chain of the client accepts it from every source before the forward rules of ufw or firewalld are looked at. The table `inet norca` of the deployer drops new connections into the bridge that do not come from `ephemeral_cidrs`, and a drop of one table is final whatever the chains of the client accept:

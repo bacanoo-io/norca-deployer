@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- A port of `firewall.extra_ports` reaches a workload in bridge mode where the deployer's nftables table filters the
+  bridge. The table dropped new connections into the bridge from sources outside `ephemeral_cidrs`, so a static port
+  allowed from another network was not reachable. Its sources are let in at that port only.
 - The log of a dnf package installed at an epoch other than 0 names its version (`package p 2:1.0-1`). It was empty.
 - An apt repository password with whitespace is refused, in the plan and after it is decrypted. apt reads its
   `auth.conf` as tokens with no quoting, so a space cut the password; a decrypted one was not checked for line breaks

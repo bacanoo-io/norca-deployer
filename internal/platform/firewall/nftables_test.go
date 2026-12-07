@@ -67,6 +67,7 @@ table inet norca {
 		oifname "nomad" iifname "nomad" accept
 		oifname "nomad" ip saddr 10.77.0.0/16 accept comment "norca:fwd:10.77.0.0/16"
 		oifname "nomad" ip6 saddr fd00:77::/64 accept comment "norca:fwd:fd00:77::/64"
+		oifname "nomad" meta l4proto udp ct original proto-dst 4222-4223 accept comment "norca:fwd:4222:4223/udp:any"
 		oifname "nomad" ct state new drop
 	}
 }
@@ -112,6 +113,7 @@ table inet norca {
 		oifname "nomad" iifname "nomad" accept
 		oifname "nomad" ip saddr 10.77.0.0/16 accept comment "norca:fwd:10.77.0.0/16"
 		oifname "nomad" ip6 saddr fd00:77::/64 accept comment "norca:fwd:fd00:77::/64"
+		oifname "nomad" meta l4proto udp ct original proto-dst 4222-4223 accept comment "norca:fwd:4222:4223/udp:any"
 		oifname "nomad" ct state new drop
 	}
 }
