@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestPosixCommand(t *testing.T) {
@@ -88,5 +90,31 @@ func TestExecuteAsUserFallsBack(t *testing.T) {
 	}
 	if err := SetEscalation(f, EscalationDoas); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The commands as the SSH user return their standard output: what the
+// node writes to standard error (a warning of a shell rc file) is not read
+// as their answer, and is in the error of a command that failed.
+func TestExecuteAsUserLeavesStandardErrorOut(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(cmd string, _ []byte) (string, string, uint32) {
+		if strings.Contains(cmd, "false") {
+			return "", "no such thing", 1
+		}
+		return "1000\n", "bash: warning: setlocale: LC_ALL: cannot change locale", 0
+	})
+	conn := srv.connect(t, true, nil)
+	if out, err := ExecuteAsUser(conn, "id -u"); err != nil || out != "1000\n" {
+		t.Fatalf("ExecuteAsUser = %q, %v", out, err)
+	}
+	if _, err := ExecuteAsUser(conn, "false"); err == nil || !strings.Contains(err.Error(), "no such thing") {
+		t.Fatalf("a failed command: %v", err)
+	}
+
+	f := NewFakeConnector()
+	f.Responses["id -u"] = "1000\n"
+	f.Stderr = "a warning"
+	if out, err := ExecuteAsUser(f, "id -u"); err != nil || out != "1000\n" {
+		t.Fatalf("the fallback: %q, %v", out, err)
 	}
 }

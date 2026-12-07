@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The probe of a node reads the standard output of its command only. A line a shell rc file writes to standard error
+  (a `setlocale` warning) was read as the user id, and the probe failed with "unexpected user id".
 - `workbook plan` and `apply` with `--prune` stop when the releases of removed namespace directories cannot be looked
   for (a token that may not list every namespace). The failure was a warning, so the releases stayed running and the
   command ended with 0.

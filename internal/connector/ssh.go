@@ -189,7 +189,12 @@ func (s *SSHConnector) SetEscalation(esc Escalation) error {
 // probe of the facts of the node).
 func (s *SSHConnector) ExecuteAsUser(cmd string) (string, error) {
 	stdout, stderr, err := s.exec(cmd, false)
-	return output(stdout, stderr, err)
+	if err != nil {
+		return output(stdout, stderr, err)
+	}
+	// Its standard output only: a warning of a shell rc file on standard
+	// error is no part of the answer the probe reads.
+	return stdout, nil
 }
 
 func parseSigner(pemBytes []byte, passphrase string) (ssh.Signer, error) {
