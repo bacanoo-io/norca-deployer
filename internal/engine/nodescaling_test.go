@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -300,5 +301,31 @@ func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "PRIVATE KEY") {
 		t.Fatalf("the key of the node CA is in the error: %v", err)
+	}
+}
+
+// A node scaling Variable over Norca's limit (64 KiB of keys and values)
+// stops the apply before it is sent, and says what to do: the install
+// script of install = boot is the large item (doc/errors.md 1.11).
+func TestPublishNodeScalingRefusesAVariableOverTheLimit(t *testing.T) {
+	r, first, api := bootstrapRunner(t, nodeScalingPlan)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueNodeCA(r.plan, NodeCAOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cidrs := make([]string, 5000)
+	for i := range cidrs {
+		cidrs[i] = fmt.Sprintf("10.%d.%d.0/24", i/256, i%256)
+	}
+	r.plan.Tuning.Firewall = &config.FirewallConfig{ClusterCIDRs: cidrs}
+
+	err := r.publishNodeScaling(first, "token")
+	if err == nil || !strings.Contains(err.Error(), "64 KiB") {
+		t.Fatalf("err = %v, want the limit", err)
+	}
+	if strings.Contains(strings.Join(api.calls, " | "), "PUT /v1/var/nodescaler/network") {
+		t.Fatalf("sent: %s", strings.Join(api.calls, " | "))
 	}
 }

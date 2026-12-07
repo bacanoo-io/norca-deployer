@@ -529,7 +529,7 @@ turns the Consul integration off: no advertising, no joining through Consul; `co
 is done by the install script of the machine). It needs `security.tls_enabled` and `metadata.region`. Without a
 node CA the bootstrap is not written and `apply` says so (a warning); any other error of the
 bootstrap Variable (an unreadable node CA key, a failed download for the install script of
-`install: boot`) fails the `apply`:
+`install: boot`, a Variable over the 64 KiB Norca takes) fails the `apply`, before anything is written:
 
 ```shell
 norca-deployer pki issue-node-ca -c cluster.yaml --region eu

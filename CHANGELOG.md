@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A node scaling Variable over the 64 KiB Norca takes stops the apply before it is sent, with its size and, for
+  `install: boot`, the size of the install script in it. Norca's refusal came only after the earlier Variable was
+  written.
 - The decommission of a server finds its Raft entry by its RPC address too. A server Serf no longer lists is named
   "(unknown)" in the Raft configuration, so with autopilot cleanup off it stayed a voter.
 - A node certificate is kept only when its key file holds its key. An issue cut off after the key was written, before

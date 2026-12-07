@@ -221,6 +221,10 @@ func nodeScalingNetwork(plan *config.DeploymentPlan) map[string]string {
 	return items
 }
 
+// maxVariableSize is the most a Norca Variable holds: its keys and values
+// together (maxVariableSize in Norca's structs/variables.go).
+const maxVariableSize = 64 << 10
+
 // publishNodeScaling writes the Variables of the node scaling operator. A
 // Variable is written again only when its items changed since the last
 // apply.
@@ -253,6 +257,23 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 			path  string
 			items map[string]string
 		}{nodeScalingBootstrapPath(region), items})
+	}
+
+	// Norca refuses a Variable whose keys and values are over 64 KiB
+	// together; said before anything is sent, with what makes it large.
+	for _, v := range vars {
+		size := 0
+		for k, item := range v.items {
+			size += len(k) + len(item)
+		}
+		if size > maxVariableSize {
+			hint := ""
+			if _, ok := v.items[InstallScriptItem]; ok {
+				hint = fmt.Sprintf(" (the install script of node_scaling.machine.install = boot is %d bytes of it: "+
+					"build an image with install = image instead)", len(v.items[InstallScriptItem]))
+			}
+			return fmt.Errorf("node_scaling: the Variable %s/%s is %d bytes, over the 64 KiB Norca takes%s", namespace, v.path, size, hint)
+		}
 	}
 
 	cli := first.cli(r, token)
