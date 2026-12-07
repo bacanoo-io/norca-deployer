@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- Over SSH, a file a step removes runs its apply as a written file does, as in the install script of a machine. No
+  step has both yet, so nothing changes today.
 - With firewalld, the deployer no longer turns on masquerading in the trusted zone of the bridge, and removes it where
   an earlier version did. A zone's masquerade applies to traffic leaving through its interfaces, so every connection
   into an allocation reached it from the bridge's address; the CNI bridge masquerades the allocations' own traffic.
