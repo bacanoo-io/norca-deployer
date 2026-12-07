@@ -75,9 +75,12 @@ func hostPackageBinaryStep(bin, pkg string) step.Step {
 			"  { dpkg -L " + q(pkg) + " 2>/dev/null || rpm -ql " + q(pkg) + " 2>/dev/null ||\n" +
 			"    apk info -qL " + q(pkg) + " 2>/dev/null | sed 's|^|/|' || true; } | grep -E '/s?bin/norca$' | head -n 1\n" +
 			"}",
-		Check: "[ -x " + q(bin) + " ] || exit 1\n" +
-			"p=$(package_norca)\n" +
-			"[ -z \"$p\" ] || [ " + q(bin) + " -ef \"$p\" ]",
+		// One condition, no exit: the check runs inside if { ... } of
+		// the executor and of the install script, which an exit would end.
+		Check: "[ -x " + q(bin) + " ] && {\n" +
+			"  p=$(package_norca)\n" +
+			"  [ -z \"$p\" ] || [ " + q(bin) + " -ef \"$p\" ]\n" +
+			"}",
 		Apply: "found=$(package_norca)\n" +
 			"[ -n \"$found\" ] || found=$(command -v norca || true)\n" +
 			"if [ -n \"$found\" ] && ! [ \"$found\" -ef " + q(bin) + " ]; then\n" +

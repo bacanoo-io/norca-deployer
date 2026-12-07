@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
@@ -156,5 +157,36 @@ func TestHostPackageBinaryReplacesAnotherBinary(t *testing.T) {
 	}
 	if got, err := filepath.EvalSymlinks(bin); err != nil || got != pkgBin {
 		t.Fatalf("%s points to %q (%v), want %s", bin, got, err, pkgBin)
+	}
+}
+
+// On a node where the bin directory has no norca yet (a fresh node of
+// release.source host-package), the check of the step answers "no", as the
+// executor runs it (inside if { ... }): it must not end the shell.
+func TestHostPackageBinaryCheckOnAFreshNode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the step is POSIX sh")
+	}
+	dir := t.TempDir()
+	pkgBin, bin := filepath.Join(dir, "usr", "bin", "norca"), filepath.Join(dir, "usr", "local", "bin", "norca")
+	fakeBin := filepath.Join(dir, "fake")
+	for p, data := range map[string]string{
+		pkgBin:                         "#!/bin/sh\necho package\n",
+		filepath.Join(fakeBin, "dpkg"): "#!/bin/sh\n[ \"$1\" = -L ] && [ \"$2\" = norca ] || exit 1\necho " + pkgBin + "\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := hostPackageBinaryStep(bin, "norca")
+	cmd := exec.Command("sh", "-c", step.CheckCommand(&s))
+	cmd.Env = append(os.Environ(), "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "norca-step no") {
+		t.Fatalf("the check of a fresh node: %v, %q; want the answer no", err, out)
 	}
 }
