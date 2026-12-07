@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook apply plan.json` finishes an interrupted apply of the same plan. What the first apply did plans unchanged
+  now, which was a stale plan, so the saved plan could not be applied any more. A plan that does no more than the
+  saved one passes; a change it did not have is still stale.
 - `workbook import --kind variable` writes a file for each Variable when two paths make one file name (`app/db` and
   `app-db`; one was lost), leaves out the state of the GitOps bindings (`gitops/<binding>/...`), and reads a path with
   `?`, `#` or `%` (which failed the whole kind).

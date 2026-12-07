@@ -354,17 +354,26 @@ func StackDiff(saved, fresh SavedStack) []string {
 		diffs = append(diffs, "the files or values of the stack "+saved.Stack+" changed")
 	}
 
-	if a, b := releaseLines(saved), releaseLines(fresh); !slices.Equal(a, b) {
-		for _, line := range a {
-			if !slices.Contains(b, line) {
-				diffs = append(diffs, fmt.Sprintf("stack %s: %s is no longer planned", saved.Stack, line))
-			}
-		}
+	// A plan that does no more than the saved one is the saved one, less
+	// what an apply of it did already: an interrupted apply is finished
+	// with the same plan. Each of its lines is one of the saved plan, or
+	// a release or a secret the saved plan changed that is unchanged now.
+	allowed := map[string]bool{}
+	for _, line := range releaseLines(saved) {
+		allowed[line] = true
+	}
 
-		for _, line := range b {
-			if !slices.Contains(a, line) {
-				diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
-			}
+	for _, r := range saved.Releases {
+		allowed[releaseLine(r, actionUnchanged)] = true
+	}
+
+	for _, sec := range saved.Secrets {
+		allowed[fmt.Sprintf("secret %s %s", sec.Path, secretKeep)] = true
+	}
+
+	for _, line := range releaseLines(fresh) {
+		if !allowed[line] {
+			diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
 		}
 	}
 
@@ -377,12 +386,7 @@ func releaseLines(s SavedStack) []string {
 
 	for _, r := range s.Releases {
 		rel := r.Release.Namespace + "/" + r.Release.Name
-		module := r.Module.Name
-		if r.Module.Version != "" {
-			module += " " + r.Module.Version
-		}
-
-		lines = append(lines, fmt.Sprintf("release %s %s (module %s)", rel, r.Action, module))
+		lines = append(lines, releaseLine(r, r.Action))
 
 		for _, c := range r.Changes {
 			line := fmt.Sprintf("%s of %s %s in %s", c.Action, c.Kind, c.Name, rel)
@@ -405,6 +409,16 @@ func releaseLines(s SavedStack) []string {
 	slices.Sort(lines)
 
 	return lines
+}
+
+// releaseLine is the line of the release of r with the action.
+func releaseLine(r SavedRelease, action string) string {
+	module := r.Module.Name
+	if r.Module.Version != "" {
+		module += " " + r.Module.Version
+	}
+
+	return fmt.Sprintf("release %s/%s %s (module %s)", r.Release.Namespace, r.Release.Name, action, module)
 }
 
 // ErrStale is a stack whose plan at apply time is not the approved one.

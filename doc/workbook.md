@@ -479,6 +479,8 @@ value is in it; the values that hold a secret are hashed together through scrypt
 try guesses at one. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is
 the same: the same workbook, region, values and changes, the same `major.minor` versions, flags no wider, and not older than
 `--max-plan-age` (24 hours, must be positive). Otherwise it names the differences as a stale plan (exit code 3).
+A plan that does less than the saved one, with no change of its own, is the same: a release or a secret the saved plan
+changed may be unchanged now, so an apply of the plan that was interrupted is finished with the same file.
 The plan of each stack's apply is compared with the saved one again. `--replan` only says whether the saved plan
 still holds; it needs `PLAN_FILE`, and without it the command is a usage error, not an apply.
 A pull request flow: CI runs `workbook validate --changed-since origin/main` and
