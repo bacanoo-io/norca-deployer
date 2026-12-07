@@ -676,3 +676,27 @@ func TestSucceededEndsTheWindowWait(t *testing.T) {
 		}
 	}
 }
+
+// UpdateStatus makes its change on the status as it is when it writes:
+// what the daemon wrote while a command ran (a rollback, a destroy) stays
+// (doc/errors.md 2.16).
+func TestUpdateStatusKeepsWhatWasWrittenMeanwhile(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop"}
+	store := &MemoryStore{}
+	if err := store.Save(t.Context(), b, &BindingStatus{Binding: "shop", LastSeenCommit: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The daemon, while the command ran.
+	if err := store.Save(t.Context(), b, &BindingStatus{Binding: "shop", LastSeenCommit: "c2", ConsecutiveFailures: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := UpdateStatus(t.Context(), store, b, (*BindingStatus).Destroyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := store.Load(t.Context(), b)
+	if !saved.Paused || saved.LastSeenCommit != "c2" || saved.ConsecutiveFailures != 2 || st.LastSeenCommit != "c2" {
+		t.Fatalf("saved %+v", saved)
+	}
+}

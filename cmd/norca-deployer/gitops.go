@@ -958,17 +958,13 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			store := &gitops.VariableStore{Client: client}
-			st, err := store.Load(cmd.Context(), binding)
-			if err != nil {
-				return err
-			}
-			if pause {
-				st.Pause(why)
-			} else {
-				st.Resume()
-			}
-			st.Updated = time.Now()
-			if err := store.Save(cmd.Context(), binding, st); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, binding, func(st *gitops.BindingStatus) {
+				if pause {
+					st.Pause(why)
+				} else {
+					st.Resume()
+				}
+			}); err != nil {
 				return err
 			}
 			if pause {
@@ -1159,9 +1155,7 @@ and asks.`,
 			if err := gitops.DestroyStacks(cmd.Context(), runner, b, st); err != nil {
 				return err
 			}
-			st.Destroyed()
-			st.Updated = time.Now()
-			if err := store.Save(cmd.Context(), b, st); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, (*gitops.BindingStatus).Destroyed); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "binding %s destroyed and paused\n", b.Name)
@@ -1244,10 +1238,11 @@ is refused.`,
 			if err != nil {
 				return err
 			}
-			st.Succeeded(res, time.Now())
-			st.Paused, st.PausedHead = true, head
-			st.PauseReason = "rolled back to " + commit + " by gitops rollback: paused until a commit other than " + head
-			if err := store.Save(cmd.Context(), b, st); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, func(st *gitops.BindingStatus) {
+				st.Succeeded(res, time.Now())
+				st.Paused, st.PausedHead = true, head
+				st.PauseReason = "rolled back to " + commit + " by gitops rollback: paused until a commit other than " + head
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "binding %s rolled back to %s and paused until a new commit\n", b.Name, commit)

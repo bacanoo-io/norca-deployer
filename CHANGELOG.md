@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops rollback`, `gitops destroy` and `gitops pause`/`resume` make their change on the binding status as it is when
+  they write it. They wrote back the status read at their start, so what the daemon recorded meanwhile was lost.
 - A GitOps run that succeeds ends the wait for the change window whatever it found. One at the opening with nothing
   to apply left the binding "waiting", and a restart of the daemon armed the timer again.
 - `gitops cancel` and `cancel_on_shutdown` cancel the first apply of a stack or published-stack binding too. The status

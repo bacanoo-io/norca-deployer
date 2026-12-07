@@ -592,3 +592,17 @@ func (m *MemoryStore) Save(_ context.Context, b *config.GitOpsBinding, st *Bindi
 
 	return nil
 }
+
+// UpdateStatus reads the status of a binding again and writes it with
+// change made, stamped now: a command that ran for a while (a rollback, a
+// destroy) keeps what the daemon wrote meanwhile, instead of writing back
+// the status it read at its start.
+func UpdateStatus(ctx context.Context, store StatusStore, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	st, err := store.Load(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	change(st)
+	st.Updated = time.Now()
+	return st, store.Save(ctx, b, st)
+}
