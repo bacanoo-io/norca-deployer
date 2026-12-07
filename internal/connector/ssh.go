@@ -370,6 +370,11 @@ func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode
 	cmd := fmt.Sprintf("install -D -o root -g root -m %04o %s %s; rc=$?; rm -f %s; exit $rc",
 		mode.Perm(), ShellQuote(tmpPath), ShellQuote(destPath), ShellQuote(tmpPath))
 	if out, err := s.ExecuteCommand(cmd); err != nil {
+		// sudo refused (a password asked for, the command not allowed):
+		// the rm inside it did not run, and the content may be a secret.
+		// The file is the SSH user's own; one the command removed already
+		// is not found, which is no error here.
+		_ = s.sftpClient.Remove(tmpPath)
 		return fmt.Errorf("failed to install remote file (%s): %w (output: %s)", destPath, err, out)
 	}
 	return nil

@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A file copied with sudo or doas whose install fails (a password asked for, the command not allowed) no longer
+  leaves its temporary file, which may hold a secret, in `/tmp` of the node.
 - A libvirt restart whose migration check got no answer from virsh also looks at virtqemud when the start of the
   sockets before it may stop that daemon. Without migration only virtproxyd was looked at, so virtqemud could be
   stopped while a migration might run.

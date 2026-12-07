@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 // recorder logs what the SFTP server sees, in order.
@@ -277,5 +278,28 @@ func TestMkdirAllToleratesAFailedModeOnWindows(t *testing.T) {
 	conn, _ := newSFTPConnector(t, true, true)
 	if err := conn.MkdirAll(`C:\norca\apps`, 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A copy with sudo whose install fails (sudo asks for a password, the
+// command is refused) removes its temporary file: the content may be a
+// secret (doc/errors.md 5.2).
+func TestCopyFileBecomeRemovesTheTemporaryFileWhenTheInstallFails(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(string, []byte) (string, string, uint32) {
+		return "", "sudo: a password is required", 1
+	})
+	conn := srv.connect(t, true, nil)
+	_ = conn.sftpClient.MkdirAll("/tmp")
+
+	err := conn.CopyFile(strings.NewReader("the secret"), "/etc/norca.d/key.pem", 0o600)
+	if err == nil || !strings.Contains(err.Error(), "password is required") {
+		t.Fatalf("CopyFile = %v, want the failure of sudo", err)
+	}
+	left, err := conn.sftpClient.ReadDir("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range left {
+		t.Errorf("left in /tmp: %s", f.Name())
 	}
 }
