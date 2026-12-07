@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A stack of the plan's `rigger` section whose `rigger` block has no name is reported as such by the workbook commands.
+  The message read `%!w(<nil>)`.
 - A symbolic link at `kv/_kv.hcl` is refused, as everywhere else in a workbook. Its name starts with `_`, so the
   check left it out, and the link was followed out of the workbook.
 - `workbook init` refuses a name the workbook does not take (`-d Cluster_Config` without `--name`) before it writes

@@ -104,8 +104,11 @@ func planStack(p *config.DeploymentPlan) (string, error) {
 	}
 
 	sh, err := readShape(&WrittenStack{Name: "plan", Files: map[string][]byte{"stack.hcl": data}})
-	if sh == nil || sh.name == "" {
+	switch {
+	case err != nil:
 		return "", fmt.Errorf("the stack of the plan's rigger section: %w", err)
+	case sh == nil || sh.name == "":
+		return "", errors.New("the stack of the plan's rigger section: its rigger block has no name")
 	}
 
 	return sh.name, nil
