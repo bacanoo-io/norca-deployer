@@ -1031,7 +1031,7 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 		return nil, nil, nil, err
 	}
 
-	if err := runner.SyncRegistries(cmd.Context(), s.cfg.SyncRegistries); err != nil {
+	if err := runner.SyncRegistries(cmd.Context(), s.region.Name, s.cfg.SyncRegistries); err != nil {
 		return nil, nil, nil, err
 	}
 

@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- The registries `sync_registries` names are synced in the region of the run, with a timeout, as a GitOps binding
+  syncs them. A workbook run sent the sync without a region, so the servers it reached synced their own, and waited
+  for it without a limit.
 - `workbook rollback` rolls back with the stack's own token (`tokens` of the region), as an apply of the stack does.
   It used the default token, which a region of scoped tokens may not give the right.
 - `workbook import`, `test`, `cancel` and `connect test` have only the flags they read. They took every flag of

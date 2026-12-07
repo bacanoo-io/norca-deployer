@@ -1503,7 +1503,7 @@ func (s *stackSync) reportOutputs(outputs []Output) map[string]json.RawMessage {
 // order before the plan; a sync that fails stops the run.
 func (r *Runner) syncRegistries(ctx context.Context, b *config.GitOpsBinding) error {
 	for _, name := range b.SyncRegistries {
-		if err := syncRegistry(ctx, r.Client, name, b.Region); err != nil {
+		if err := SyncRegistry(ctx, r.Client, name, b.Region); err != nil {
 			return err
 		}
 
@@ -1513,8 +1513,9 @@ func (r *Runner) syncRegistries(ctx context.Context, b *config.GitOpsBinding) er
 	return nil
 }
 
-// syncRegistry has the servers sync one registry.
-func syncRegistry(ctx context.Context, client APIClient, name, region string) error {
+// SyncRegistry has the servers sync one registry, in the region when it
+// is not "".
+func SyncRegistry(ctx context.Context, client APIClient, name, region string) error {
 	path := "/v1/rigger/registry/" + url.PathEscape(name) + "/sync"
 	if region != "" {
 		path += "?" + url.Values{"region": {region}}.Encode()

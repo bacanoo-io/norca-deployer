@@ -280,15 +280,10 @@ func (r *Runner) stacks(stack string, plan bool) (*gitops.Runner, error) {
 
 // SyncRegistries has the servers sync the registries in order before the
 // plans (gitops-rigger-design.md 5.10); a sync that fails stops the run.
-func (r *Runner) SyncRegistries(ctx context.Context, names []string) error {
+func (r *Runner) SyncRegistries(ctx context.Context, region string, names []string) error {
 	for _, name := range names {
-		status, body, err := r.Client.API(ctx, "PUT", "/v1/rigger/registry/"+url.PathEscape(name)+"/sync", nil)
-		if err != nil {
-			return fmt.Errorf("syncing the registry %s: %w", name, err)
-		}
-
-		if status/100 != 2 {
-			return fmt.Errorf("syncing the registry %s: HTTP %d: %s", name, status, strings.TrimSpace(body))
+		if err := gitops.SyncRegistry(ctx, r.Client, name, region); err != nil {
+			return err
 		}
 	}
 
