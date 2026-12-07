@@ -4,10 +4,12 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // A workbook command has the flags it reads, no more: a flag it would
@@ -86,5 +88,41 @@ func TestTreeStatus_FlagsOfAnotherMode(t *testing.T) {
 		if code != exitUsage || !strings.Contains(stderr, tc.want) {
 			t.Errorf("%v: code %d stderr %s; want a usage error %q", tc.args, code, stderr, tc.want)
 		}
+	}
+}
+
+// gitops sync asks the running daemon without --object and changes the
+// Binding object with it: the flags of the other way would do nothing and
+// are refused, as workbook sync refuses them.
+func TestGitOpsSync_FlagsOfAnotherMode(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"gitops", "sync", "b", "--server", "http://127.0.0.1:1"}, "--server needs --object"},
+		{[]string{"gitops", "sync", "b", "--norca-client-cert", "c.pem"}, "--norca-client-cert needs --object"},
+		{[]string{"gitops", "sync", "b", "--norca-token-env", "T"}, "--norca-token-env needs --object"},
+		{[]string{"gitops", "sync", "--object", "norca-system/b", "--addr", "127.0.0.1:1"}, "--addr has no effect with --object"},
+		{[]string{"gitops", "sync", "--object", "norca-system/b", "--api-token-env", "T"}, "--api-token-env has no effect with --object"},
+	} {
+		code, _, stderr := execute(t, tc.args...)
+		if code != exitUsage || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v: code %d stderr %s; want a usage error %q", tc.args, code, stderr, tc.want)
+		}
+	}
+}
+
+// clusterFlagNames are the flags of clusterFlags.register, no more, no less.
+func TestClusterFlagNames(t *testing.T) {
+	t.Parallel()
+
+	var f clusterFlags
+	cmd := &cobra.Command{Use: "x"}
+	f.register(cmd)
+
+	var got []string
+	cmd.Flags().VisitAll(func(fl *pflag.Flag) { got = append(got, fl.Name) })
+	if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(clusterFlagNames))) {
+		t.Errorf("register: %v, clusterFlagNames: %v", got, clusterFlagNames)
 	}
 }

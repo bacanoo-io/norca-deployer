@@ -308,6 +308,9 @@ CLI needs `write` on the object.
   and CA, and its **placement and proxy**, so it works from a laptop through the bastion of the configuration. The
   flags `--server`, `--norca-token-env`, `--norca-ca-cert`, `--placement` and `--proxy` win over the region block;
   without one, the flags and `NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_CACERT` are used.
+- `gitops sync` and `workbook sync` without `--object` ask the running daemon or watcher (`--addr`): a flag that
+  reaches the API (`--server`, `--norca-*`) is refused there, and with `--object` so are `--addr` and
+  `--api-token-env`.
 
 ```shell
 norca-deployer gitops status --object apps/shop

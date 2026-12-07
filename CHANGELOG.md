@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops sync` refuses the flags of the API (`--server`, `--norca-*`) without `--object`, where it asks the running
+  daemon, and `--addr` and `--api-token-env` with it, as `workbook sync` does. It ignored them.
 - `workbook plan` has no `--rollback-scope`: it was checked and then ignored, the plan and the saved plan do not hold
   it. It is a flag of `workbook apply`.
 - `workbook destroy` and `workbook rollback` have no `--kind`, prune, failure or `--format` flags, which they

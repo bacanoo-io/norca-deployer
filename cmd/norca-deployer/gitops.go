@@ -49,6 +49,9 @@ func (f *clusterFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
 }
 
+// clusterFlagNames are the flags clusterFlags.register registers.
+var clusterFlagNames = []string{"server", "norca-token-env", "norca-ca-cert", "norca-client-cert", "norca-client-key", "norca-insecure-skip-tls-verify"}
+
 func (f *clusterFlags) client() (*gitops.HTTPClient, error) {
 	return f.clientOver(nil)
 }
@@ -1001,8 +1004,17 @@ not run (gitops resume first). With --object the Binding object gets a new
 sync_request, which the operator norca-gitops serves.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// With --object the Binding object is changed through the API;
+			// without, the running daemon is asked: the flags of the other
+			// way would do nothing.
 			if object.set() {
+				if err := refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed"); err != nil {
+					return err
+				}
 				return object.sync(cmd, cluster.client)
+			}
+			if err := refuseFlags(cmd, clusterFlagNames, "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
+				return err
 			}
 			base := addr
 			if strings.HasPrefix(base, ":") {
