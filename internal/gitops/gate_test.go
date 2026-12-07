@@ -742,3 +742,47 @@ func TestReconciler_ApprovalNotificationsAreRedacted(t *testing.T) {
 		})
 	}
 }
+
+// probeOnApply runs probe when the apply of a stack is sent, then answers
+// as its client does.
+type probeOnApply struct {
+	APIClient
+	probe func()
+}
+
+func (p *probeOnApply) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if method+" "+path == applyCall || strings.HasPrefix(method+" "+path, applyCall+"?") {
+		p.probe()
+	}
+	return p.APIClient.API(ctx, method, path, body)
+}
+
+// The status names the stack of a binding once the run knows it, before
+// its first apply ends: gitops cancel and cancel_on_shutdown find the
+// operation of the stack there (doc/errors.md 2.12).
+func TestReconciler_TheStackIsInTheStatusDuringTheFirstApply(t *testing.T) {
+	f := &fakeNorca{}
+	store := &MemoryStore{}
+	var during string
+	r := NewReconciler(nil, &probeOnApply{APIClient: f, probe: func() {
+		b := *unsignedBinding(t, config.GitOpsModeApply)
+		if st, err := store.Load(context.Background(), &b); err == nil {
+			during = st.Stack
+		}
+	}}, time.Hour)
+	t.Cleanup(r.Close)
+	r.SetStore(store)
+	r.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
+	b := *unsignedBinding(t, config.GitOpsModeApply)
+	r.RegisterBinding(b)
+
+	if err := r.ReconcileBinding(t.Context(), b.Name, TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(applyCall) == 0 {
+		t.Fatalf("no apply: %v", f.called())
+	}
+	if during != "demo" {
+		t.Fatalf("the status named the stack %q during the apply", during)
+	}
+}

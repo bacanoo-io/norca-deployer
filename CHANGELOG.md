@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops cancel` and `cancel_on_shutdown` cancel the first apply of a stack or published-stack binding too. The status
+  named the stack only after a run succeeded, so during the first apply there was no operation to find.
 - A GitOps run whose Norca operation failed or was cancelled is not retried as transient when the operation's error
   names a network failure (a job's health check that met a refused connection). It was applied again up to
   `max_failures`, or without end with 0.

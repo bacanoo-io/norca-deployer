@@ -633,6 +633,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// pushed without a person, so a stack without a signature is sent to
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
+	named := false
 	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
@@ -640,6 +641,19 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		if e.Stack != "" {
 			entry.Stack = e.Stack
+			// A status that names no stack yet (the first apply) names
+			// it now: gitops cancel and cancel_on_shutdown find the
+			// running operation of the stack there.
+			if !named && !binding.IsTree() {
+				named = true
+				if _, err := r.updateStatus(ctx, &binding, func(cur *BindingStatus) {
+					if cur.Stack == "" && len(cur.Stacks) == 0 {
+						cur.Stack = e.Stack
+					}
+				}); err != nil && !unregistered(ctx) {
+					log("WARN", "The stack was not named in the status", err)
+				}
+			}
 		}
 		if e.Operation != "" {
 			entry.Operation = e.Operation
