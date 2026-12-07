@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The decrypted secrets in the `values` of a GitOps binding are redacted from the outputs a stack or published-stack
+  run reports, as the workbook already did. An output not marked sensitive carried them into the log and the status
+  Variable.
 - The GitOps notifications of a rejected or failed approved deployment, and the error an image update keeps after a
   failed run, are redacted as the log is. A token or password in them was sent and stored as it was.
 - A GitOps image update recognises a running image pinned to its digest (`repo:tag@sha256:...`). The repository was

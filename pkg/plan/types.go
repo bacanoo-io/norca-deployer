@@ -708,6 +708,10 @@ type GitOpsBinding struct {
 	Region    string `yaml:"region,omitempty" json:"region,omitempty"`
 	// Values are values of the variables of the stack.
 	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"`
+	// SecretValues are the strings of Values that ResolvedGitOpsBindings
+	// decrypted (or took from the generated secrets): a run redacts them
+	// from what it reports.
+	SecretValues []string `yaml:"-" json:"-"`
 	// Source makes the binding one of a published stack
 	// (gitops-rigger-design.md 5.2 (b)): <namespace>/<name> in the global
 	// registry, <name> in another registry the servers have synced. The

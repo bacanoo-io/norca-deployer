@@ -590,6 +590,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 
 	run := &StackRun{
 		Binding:   b.Name,
+		Sensitive: b.SecretValues,
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Files:     res.Files,

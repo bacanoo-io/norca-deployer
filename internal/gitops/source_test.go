@@ -159,3 +159,32 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return data
 }
+
+// A secret of the binding's values that a stack puts in an output it does
+// not mark sensitive is redacted from the outputs the run reports, for a
+// published stack and a stack of a repository (doc/errors.md 2.10).
+func TestRunner_SecretValuesAreRedactedFromTheOutputs(t *testing.T) {
+	plan := planOf(`{"Plan":{"outputs":[{"name":"dsn","value":"postgres://app:s3cr3t@db/app"}]}}`,
+		fakeRelease{name: "cache", action: "install"})
+	type binding struct {
+		api APIClient
+		b   *config.GitOpsBinding
+	}
+	for name, tc := range map[string]binding{
+		"source": {&registryNorca{fakeNorca: &fakeNorca{plans: []fakeAnswer{plan}}, version: "1.2.7"}, sourceBinding()},
+		"stack":  {&fakeNorca{plans: []fakeAnswer{plan}}, unsignedBinding(t, config.GitOpsModeApply)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := tc.b
+			b.Values = map[string]any{"db_password": "s3cr3t"}
+			b.SecretValues = []string{"s3cr3t"}
+			res, err := (&Runner{Client: tc.api}).Run(t.Context(), b, FetchOptionsFor(b), b.Values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := string(res.Outputs["dsn"]); out == "" || strings.Contains(out, "s3cr3t") {
+				t.Fatalf("outputs %v", res.Outputs)
+			}
+		})
+	}
+}

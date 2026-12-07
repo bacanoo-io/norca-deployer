@@ -104,6 +104,7 @@ func (r *Runner) runSource(ctx context.Context, b *config.GitOpsBinding, opts *F
 
 	return r.syncAndTest(ctx, b, &StackRun{
 		Binding:   b.Name,
+		Sensitive: b.SecretValues,
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Source:    v.Address,

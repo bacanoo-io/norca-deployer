@@ -614,11 +614,21 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 			}
 			b.Verify = &v
 		}
-		values, err := resolveTree(b.Values, resolve)
+		// A value resolve changed is a secret: the run redacts it from
+		// the outputs and the plan it reports.
+		var secrets []string
+		values, err := resolveTree(b.Values, func(v string) (string, error) {
+			res, err := resolve(v)
+			if err == nil && res != v && res != "" {
+				secrets = append(secrets, res)
+			}
+			return res, err
+		})
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s values: %w", b.Name, err)
 		}
 		b.Values, _ = values.(map[string]any)
+		b.SecretValues = secrets
 	}
 	return bindings, nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -559,6 +560,12 @@ func TestGitOpsResolvedBindings(t *testing.T) {
 	nested := b.Values["nested"].(map[string]any)["list"].([]any)
 	if nested[0] != "plain-item" || nested[1] != 5 {
 		t.Fatalf("nested %v", nested)
+	}
+	// The values resolve changed are secrets, redacted from what a run
+	// reports (doc/errors.md 2.10).
+	slices.Sort(b.SecretValues)
+	if strings.Join(b.SecretValues, ",") != "plain-item,plain-value" {
+		t.Fatalf("secret values %q", b.SecretValues)
 	}
 	if plan.GitOpsDebounce() != 2*time.Second || plan.GitOpsLogBufferSize() != 9 {
 		t.Fatalf("settings %s %d", plan.GitOpsDebounce(), plan.GitOpsLogBufferSize())
