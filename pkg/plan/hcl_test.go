@@ -157,6 +157,16 @@ func TestBootstrapValidation(t *testing.T) {
 		"bad secret path": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "../x", Items: map[string]string{"a": "b"}}}}
 		}, "invalid path"},
+		// Norca's paths have no "." and a length limit (doc/errors.md 3.5).
+		"dot in a secret path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "app/tls.crt", Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
+		"long variable path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Type: SecretTypeVariable, Path: "a/" + strings.Repeat("x", 127), Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
+		"long secret path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "a/" + strings.Repeat("x", 255), Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
 		"no items": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "a/b"}}}
 		}, "items are required"},

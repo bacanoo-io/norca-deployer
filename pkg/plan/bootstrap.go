@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	// Secret and Variable paths, as the Norca CLI and the jobs use them.
-	secretPathRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_.-]+)*$`)
+	// Secret and Variable paths, as Norca takes them (validSecretPath,
+	// validVariablePath: no ".", so no segment is "." or ".."), without an
+	// empty segment.
+	secretPathRe = regexp.MustCompile(`^[a-zA-Z0-9_~-]+(/[a-zA-Z0-9_~-]+)*$`)
 	itemNameRe   = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
 	namespaceRe  = regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`)
 	generatedRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -112,8 +114,13 @@ func (p *DeploymentPlan) validateSecrets() error {
 		default:
 			return fmt.Errorf("%s: type %q must be secret or variable", what, b.Type)
 		}
-		if !secretPathRe.MatchString(b.Path) {
-			return fmt.Errorf("%s: invalid path", what)
+		// Norca's limits: 256 characters for a secret, 128 for a Variable.
+		maxPath := 256
+		if b.Type == SecretTypeVariable {
+			maxPath = 128
+		}
+		if !secretPathRe.MatchString(b.Path) || len(b.Path) > maxPath {
+			return fmt.Errorf("%s: invalid path: letters, digits, '_', '~', '-' and '/' between segments, at most %d characters", what, maxPath)
 		}
 		if !namespaceRe.MatchString(b.Namespace) {
 			return fmt.Errorf("%s: invalid namespace %q", what, b.Namespace)

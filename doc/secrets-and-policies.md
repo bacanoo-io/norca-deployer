@@ -51,7 +51,7 @@ secrets:
 | --- | --- | --- |
 | `store` | `builtin` | `builtin`: the secrets go into Norca's built-in secret store. `external`: the jobs read their secrets from an external store (e.g. Vault), which must be set up before; the entries of type `secret` are skipped, Variables are still written |
 | `bootstrap[].type` | `secret` | `secret` (built-in secret store, `/v1/secret/<path>`) or `variable` (`/v1/var/<path>`) |
-| `bootstrap[].path` | | Path of the secret or Variable |
+| `bootstrap[].path` | | Path of the secret or Variable: letters, digits, `_`, `~`, `-`, segments joined by `/` (no `.`), at most 256 characters for a secret and 128 for a Variable, as Norca takes them |
 | `bootstrap[].namespace` | `default` | Namespace; the tokens and secrets the operator modules read belong to `norca-system` |
 | `bootstrap[].items` | | Item names and values (see below) |
 | `bootstrap[].overwrite` | `false` | See below |

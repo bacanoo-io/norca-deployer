@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The path of a bootstrap secret or Variable is checked against Norca's own rule: no `.`, at most 256 characters for a
+  secret and 128 for a Variable. A path Norca refuses passed validation and failed during the apply.
 - `node_pools` refuses the name `default` as it refuses `all`: Norca does not let its own pools change, and refused it
   only after the install.
 - A text of an HCL plan or file reaches the plan as written. A heredoc that started with a tab or with empty lines
