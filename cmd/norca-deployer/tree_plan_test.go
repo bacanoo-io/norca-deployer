@@ -26,6 +26,9 @@ type treeServer struct {
 	// servers.
 	releases string
 	members  string
+	// refuseReleases answers the list of releases with 403, as to a token
+	// that may not list every namespace.
+	refuseReleases bool
 }
 
 func (s *treeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +43,8 @@ func (s *treeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"config":{"Region":"global"},"norca_version":"0.3.0"}`)
 	case r.URL.Path == "/v1/agent/members":
 		_, _ = fmt.Fprint(w, s.members)
+	case r.URL.Path == "/v1/releases" && s.refuseReleases:
+		http.Error(w, "Permission denied", http.StatusForbidden)
 	case r.URL.Path == "/v1/releases":
 		_, _ = fmt.Fprint(w, s.releases)
 	case r.URL.Path == "/v1/rigger/stack/plan":
@@ -218,5 +223,44 @@ func TestTreePlanCommand(t *testing.T) {
 		if code, _, stderr := execute(t, args("workbook", "apply", saved, "--max-plan-age", age)...); code != exitUsage || !strings.Contains(stderr, "--max-plan-age") {
 			t.Fatalf("apply --max-plan-age %s = %d, stderr %q", age, code, stderr)
 		}
+	}
+}
+
+// A search for the releases of removed namespace directories that fails
+// is a warning of a plan, but stops a run with --prune: their removal is
+// what it was asked for, and it would end with 0 and leave them running
+// (doc/errors.md 8.7).
+func TestTreePruneStopsWhenTheOrphansAreNotRead(t *testing.T) {
+	t.Setenv("T_DEFAULT", "token-default")
+
+	srv := &treeServer{refuseReleases: true, members: membersOf("0.3.0"), tokens: map[string]string{}, plans: map[string]string{
+		"default": stackPlanOf("workbook-global", "default", "unchanged", ""),
+	}}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"workbook/workbook.hcl": "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"norca-workbook.hcl":    "region \"global\" {\n  address   = \"" + ts.URL + "\"\n  token_env = \"T_DEFAULT\"\n}\n\nlimits {\n  prune = true\n}\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := []string{"--config", filepath.Join(dir, "norca-workbook.hcl"), "-d", filepath.Join(dir, "workbook")}
+
+	code, _, stderr := execute(t, append([]string{"workbook", "plan"}, base...)...)
+	if code != exitOK || !strings.Contains(stderr, "[WARN] the releases of removed namespace directories were not looked for") {
+		t.Fatalf("plan = %d, stderr %q", code, stderr)
+	}
+
+	code, _, stderr = execute(t, append([]string{"workbook", "apply", "--prune", "--yes"}, base...)...)
+	if code == exitOK || !strings.Contains(stderr, "were not looked for") || !strings.Contains(stderr, "Permission denied") {
+		t.Fatalf("apply --prune = %d, stderr %q", code, stderr)
 	}
 }

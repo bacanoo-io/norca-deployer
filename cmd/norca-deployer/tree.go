@@ -1017,7 +1017,12 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 	switch {
 	case !f.narrowed():
 		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
-		if err != nil {
+		switch {
+		case err != nil && f.guards.Prune:
+			// --prune asks for their removal: without the search a run
+			// would end well and leave them running.
+			return nil, nil, nil, fmt.Errorf("--prune: the releases of removed namespace directories were not looked for: %w", err)
+		case err != nil:
 			fmt.Fprintf(stderr, "[WARN] the releases of removed namespace directories were not looked for: %v\n", err)
 		}
 		s.stacks = tree.WithOrphans(s.stacks, orphans, s.region.Name)

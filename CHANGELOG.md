@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook plan` and `apply` with `--prune` stop when the releases of removed namespace directories cannot be looked
+  for (a token that may not list every namespace). The failure was a warning, so the releases stayed running and the
+  command ended with 0.
 - `rollback_scope = run` also rolls back the releases the failing stack upgraded before its operation failed or was
   interrupted. Only the stacks before it were rolled back; the failing stack's own upgrades stayed.
 - `workbook import` writes the schema `version` of an object kind. It was left out, so a kind at version 3 went

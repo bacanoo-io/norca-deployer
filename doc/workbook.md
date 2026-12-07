@@ -503,7 +503,9 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the workbook
 is kept. In `plan` and `apply` they may also name the stack of a namespace directory that is gone: its release is
-planned for removal (applied with `--prune`). `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
+planned for removal (applied with `--prune`). Without them, `plan` and `apply` look for the releases of every
+namespace directory that is gone (a list of the releases of all namespaces); a search that fails is a warning,
+and with `--prune` an error: nothing is applied. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
 `--placement` and `--proxy` choose how the region is reached for one run.
 
 **Exit codes**
