@@ -194,7 +194,10 @@ func Packages(f *host.Facts, o Options) []Package {
 				qemu = "qemu-system-arm"
 			}
 			out = append(out, pk("main", "libvirt-daemon-system")...)
-			if v, ok := parseVersion(f.OSVersion); ok && f.OSID == "debian" && v.major >= 13 {
+			// virtlockd is a package of its own from Debian 13 and Ubuntu
+			// 26.04, which only a Recommends pulls; 24.04 still has it in
+			// libvirt-daemon-system (25.04 and 25.10 are not known).
+			if v, ok := parseVersion(f.OSVersion); ok && (!ubuntu && v.major >= 13 || ubuntu && v.major >= 26) {
 				out = append(out, pk("main", "libvirt-daemon-lock")...)
 			}
 			out = append(out, pk("main", qemu, "qemu-utils")...)

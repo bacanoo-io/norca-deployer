@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The libvirt daemon of Ubuntu 26.04 and later gets `libvirt-daemon-lock`, as Debian 13 does: virtlockd is in that
+  package there, which only a Recommends pulls, and apt installs without them, so `virtlockd.socket` was missing.
 - The removal of the libvirt migration setup restarts only the daemons that run (`systemctl try-restart`,
   `rc-service --ifstarted`), as the uninstall script does. On a node whose daemon unit was removed by hand the
   restart failed with "Unit not found", and the marker and the record stayed and blocked every later apply.

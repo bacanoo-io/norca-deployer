@@ -112,7 +112,7 @@ The deployer knows the packages from an internal table. You do not list them in 
 | Option | Debian, Ubuntu (apt) | RHEL, Rocky, Alma (dnf) | Alpine (apk) |
 | --- | --- | --- | --- |
 | library (always) | `libvirt0` | `libvirt-libs` | `libvirt-libs` |
-| `daemon` | `libvirt-daemon-system`, `qemu-system-x86`, `qemu-utils`, `ovmf`; on Debian 13 also `libvirt-daemon-lock` | `libvirt-daemon-driver-qemu`, `-driver-storage-core`, `-driver-secret`, `-driver-network`, `-driver-nodedev`, `libvirt-daemon-proxy`, `-log`, `-lock`, `-common`, `libvirt-client`, `qemu-kvm-core`, `qemu-img`, `edk2-ovmf` | `libvirt`, `libvirt-daemon`, `libvirt-daemon-openrc`, `libvirt-qemu`, `libvirt-client`, `qemu-system-x86_64`, `qemu-img`, `ovmf` |
+| `daemon` | `libvirt-daemon-system`, `qemu-system-x86`, `qemu-utils`, `ovmf`; on Debian 13 and Ubuntu 26.04 also `libvirt-daemon-lock` (virtlockd, otherwise only a Recommends) | `libvirt-daemon-driver-qemu`, `-driver-storage-core`, `-driver-secret`, `-driver-network`, `-driver-nodedev`, `libvirt-daemon-proxy`, `-log`, `-lock`, `-common`, `libvirt-client`, `qemu-kvm-core`, `qemu-img`, `edk2-ovmf` | `libvirt`, `libvirt-daemon`, `libvirt-daemon-openrc`, `libvirt-qemu`, `libvirt-client`, `qemu-system-x86_64`, `qemu-img`, `ovmf` |
 | `rbd` | `libvirt-daemon-driver-storage-rbd`, `qemu-block-extra` | `libvirt-daemon-driver-storage-rbd`, `qemu-kvm-block-rbd` | `qemu-block-rbd` (libvirt's RBD backend is in `libvirt`) |
 | `development` | `libvirt-dev` | `libvirt-devel` (CRB) | `libvirt-dev` |
 

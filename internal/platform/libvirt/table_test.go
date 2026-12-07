@@ -231,3 +231,18 @@ func TestShippedDefaults(t *testing.T) {
 		}
 	}
 }
+
+// Ubuntu 26.04 ships virtlockd in libvirt-daemon-lock, which only a
+// Recommends of libvirt-daemon pulls, and apt installs without them; 24.04
+// has it in libvirt-daemon-system, and no such package (doc/errors.md 6.3).
+func TestPackagesUbuntuDaemonLock(t *testing.T) {
+	for version, want := range map[string]bool{"22.04": false, "24.04": false, "26.04": true, "26.10": true} {
+		got := Packages(facts("ubuntu", version), all)
+		if has := slices.Contains(names(got), "libvirt-daemon-lock"); has != want {
+			t.Errorf("ubuntu %s: libvirt-daemon-lock %t, want %t", version, has, want)
+		}
+		if r := repos(got)["libvirt-daemon-lock"]; want && r != "main" {
+			t.Errorf("ubuntu %s: libvirt-daemon-lock from %q, want main", version, r)
+		}
+	}
+}
