@@ -188,6 +188,17 @@ func (st *BindingStatus) Resume() {
 	}
 }
 
+// Destroyed is the status after gitops destroy uninstalled the stacks of
+// the binding: it is paused until gitops resume, and no commit is good any
+// more, so that the run after the resume installs the last one again (the
+// commit was the good one: NeedsRun would skip it). The last applied
+// commit stays, for gitops rollback and the status.
+func (st *BindingStatus) Destroyed() {
+	st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
+	st.LastGoodCommit, st.LastGoodRef = "", ""
+	st.Phase = PhaseOutOfSync
+}
+
 // Unpause ends a pause and keeps the failures, unlike Resume.
 func (st *BindingStatus) Unpause() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""

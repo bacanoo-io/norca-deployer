@@ -1159,7 +1159,7 @@ and asks.`,
 			if err := gitops.DestroyStacks(cmd.Context(), runner, b, st); err != nil {
 				return err
 			}
-			st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
+			st.Destroyed()
 			st.Updated = time.Now()
 			if err := store.Save(cmd.Context(), b, st); err != nil {
 				return err

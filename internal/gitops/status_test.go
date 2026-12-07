@@ -642,3 +642,22 @@ func TestReconciler_DriftOfAStackOfTheSameNameInAnotherNamespace(t *testing.T) {
 		t.Fatalf("another namespace's release was healed: %v", got)
 	}
 }
+
+// After gitops destroy the binding's stacks are gone: resume installs the
+// last commit again, and the binding is not in sync meanwhile. The last
+// applied commit stays, for gitops rollback and the status
+// (doc/errors.md 2.6).
+func TestBindingStatus_DestroyedRunsAgainAfterResume(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Binding: "b", Phase: PhaseInSync, LastSeenCommit: "c1", LastGoodCommit: "c1", LastGoodRef: "refs/heads/main", LastAppliedCommit: "c1"}
+
+	st.Destroyed()
+	if !st.Paused || st.Phase == PhaseInSync || st.LastAppliedCommit != "c1" {
+		t.Fatalf("after Destroyed %+v", st)
+	}
+
+	st.Resume()
+	if !st.NeedsRun("c1", 3, now) {
+		t.Fatalf("resume does not install the commit again: %+v", st)
+	}
+}

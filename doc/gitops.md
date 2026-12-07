@@ -353,8 +353,9 @@ the namespace of the binding, item `entries`, a JSON list:
 
 - `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a workbook binding,
   in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
-  pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run. It is
-  never started by a push, a poll or a drift.
+  pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run, and the
+  next poll installs the head again (no commit counts as good after a destroy). It is never started by a push, a poll
+  or a drift.
 - `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the

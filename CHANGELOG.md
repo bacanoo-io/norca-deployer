@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops resume` after `gitops destroy` installs the binding again. The destroy kept the last good commit, so the
+  poll found the head good and ran nothing, and the binding showed InSync with its stacks gone.
 - A GitOps run that waited 10 minutes for another operation of its stack is tried again at the next poll. The
   failure counted as permanent, so the good commit waited for a new one.
 - GitOps takes the `204 No Content` with which Norca answers the delete of a binding's image updates Variable as a
