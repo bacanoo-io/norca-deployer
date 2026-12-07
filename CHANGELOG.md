@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops rollback` of a binding whose run only plans (mode `plan-only`, a freeze) fails and leaves the status alone.
+  It said "rolled back … and paused" and paused the binding, though nothing was applied.
 - The GitOps drift check skips a binding while a run of it is under way. The releases being applied were recorded as
   drifted, and a binding that heals could schedule a heal for them.
 - The GitOps binding status keeps the outputs of a stack up to 16 KiB together, noting one that does not fit with its

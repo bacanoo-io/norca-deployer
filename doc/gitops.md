@@ -360,8 +360,9 @@ the namespace of the binding, item `entries`, a JSON list:
 - `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the
-  next poll does not apply the head again; `gitops resume` ends the pause at once. A rollback of one release is
-  `rigger release rollback`, or `workbook rollback` for a workbook.
+  next poll does not apply the head again; `gitops resume` ends the pause at once. A binding whose run only plans
+  (mode `plan-only`, a freeze file in the commit) is not rolled back: the command fails and leaves the status alone.
+  A rollback of one release is `rigger release rollback`, or `workbook rollback` for a workbook.
 - `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.
 
 ## Signed commits and tags

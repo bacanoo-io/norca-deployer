@@ -1182,8 +1182,9 @@ func newGitOpsRollbackCmd() *cobra.Command {
 		Long: `Apply the last good commit of the binding (or --commit): the last applied one when a
 later commit failed, else the one applied before the last. It is verified as a run
 is, and the binding is paused until a new commit arrives, so that the next poll does
-not apply the head again; gitops resume ends the pause at once. A rollback of one
-release is rigger release rollback, or workbook rollback for a workbook.
+not apply the head again; gitops resume ends the pause at once. A binding whose run
+only plans (mode plan-only, a freeze) is not rolled back: the command fails. A
+rollback of one release is rigger release rollback, or workbook rollback for a workbook.
 A Binding object of the operator is rolled back by a revert commit: --object
 is refused.`,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -1237,6 +1238,14 @@ is refused.`,
 			res, err := runner.Run(cmd.Context(), b, opts, b.Values)
 			if err != nil {
 				return err
+			}
+			if res.Outcome == gitops.OutcomePlanned {
+				why := "its mode is plan-only"
+				if res.Frozen != "" {
+					why = "the commit is frozen: " + res.Frozen
+				}
+				return fmt.Errorf("binding %s: the rollback to %s only planned (%s): nothing was applied, and the binding is not paused",
+					b.Name, commit, why)
 			}
 			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, func(st *gitops.BindingStatus) {
 				st.Succeeded(res, time.Now())
