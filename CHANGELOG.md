@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The `[TOFU] Trusting host key` notice goes to standard error: on the first contact through an SSH proxy with
+  `host_key_checking = "tofu"` it came before the JSON of `--format json` on standard output.
 - The probe of a node reads the standard output of its command only. A line a shell rc file writes to standard error
   (a `setlocale` warning) was read as the user id, and the probe failed with "unexpected user id".
 - `workbook plan` and `apply` with `--prune` stop when the releases of removed namespace directories cannot be looked

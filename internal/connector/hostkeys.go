@@ -110,7 +110,8 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 		if _, err := fmt.Fprintln(f, line); err != nil {
 			return err
 		}
-		fmt.Printf("    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
+		// On standard error: standard output may be the JSON of --format json.
+		fmt.Fprintf(os.Stderr, "    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
 		return nil
 	}, nil
 }

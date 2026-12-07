@@ -5,6 +5,7 @@ package connector
 
 import (
 	"crypto/rand"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,11 +94,18 @@ func TestHostKeyTOFURecordsAnUnknownHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := srv.dial(false, cb)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The notice of the trust goes to standard error: standard output is
+	// the JSON of --format json (doc/errors.md 5.5).
+	var conn *SSHConnector
+	stdout, stderr := captureStd(t, func() {
+		if conn, err = srv.dial(false, cb); err != nil {
+			t.Fatal(err)
+		}
+	})
 	_ = conn.Close()
+	if stdout != "" || !strings.Contains(stderr, "[TOFU] Trusting host key") {
+		t.Fatalf("stdout %q, stderr %q", stdout, stderr)
+	}
 	data, err := os.ReadFile(tofu)
 	if err != nil || strings.Count(string(data), "\n") != 1 {
 		t.Fatalf("tofu file %q, %v", data, err)
@@ -199,4 +207,32 @@ func TestHostKeyTOFURecordsTheKeyOfACertificate(t *testing.T) {
 	if strings.Contains(string(data), "cert") || !strings.Contains(string(data), string(ssh.MarshalAuthorizedKey(host.PublicKey()))[:40]) {
 		t.Fatalf("tofu file %q, want the plain key of the host", data)
 	}
+}
+
+// captureStd runs fn with the standard output and error of the process
+// read into the strings it returns.
+func captureStd(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	pipe := func(f **os.File) func() string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := *f
+		*f = w
+		done := make(chan string)
+		go func() {
+			data, _ := io.ReadAll(r)
+			done <- string(data)
+		}()
+		return func() string {
+			*f = old
+			_ = w.Close()
+			return <-done
+		}
+	}
+	endOut := pipe(&os.Stdout)
+	endErr := pipe(&os.Stderr)
+	fn()
+	return endOut(), endErr()
 }
