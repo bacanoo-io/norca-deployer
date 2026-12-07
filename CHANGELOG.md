@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps run that waited 10 minutes for another operation of its stack is tried again at the next poll. The
+  failure counted as permanent, so the good commit waited for a new one.
 - GitOps takes the `204 No Content` with which Norca answers the delete of a binding's image updates Variable as a
   success; it reported the delete that succeeded as an error.
 - The credentials of the program (`NORCA_TOKEN`, `NORCA_DEPLOYER_SECRET_KEY`, ...) are refused as `!env:` values in

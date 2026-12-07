@@ -54,7 +54,8 @@ modules have the commit.
 | `Interrupted` (the leader of the servers changed) | applies again at once, three operations at most; the releases already done come back unchanged |
 
 - **One operation of a stack runs at a time.** While another one runs (the servers answer 409 and name it) the
-  run waits, plans again every 5 seconds, and fails after 10 minutes.
+  run waits, plans again every 5 seconds, and fails after 10 minutes; the commit is good, so the next poll tries it
+  again (it does not wait for a new commit).
 - A stack with a module of a registry that the servers have never synced is refused, and the run fails at once:
   sync the registry first (`rigger registry sync <name>`), or name it in `sync_registries` of the binding.
 - A read of the log that fails is tried again after 2 seconds: a change of leader fails some. The tenth read

@@ -453,6 +453,11 @@ func TestSync_ConflictUntilTheTimeoutFailsTheRun(t *testing.T) {
 		if f.started != 0 {
 			t.Errorf("%d operations started", f.started)
 		}
+		// The commit is good: the next poll tries again, without waiting
+		// for a new commit (doc/errors.md 2.5).
+		if !IsTransient(err) {
+			t.Errorf("the run waits for a new commit: %v", err)
+		}
 	})
 }
 

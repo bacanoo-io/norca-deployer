@@ -1189,7 +1189,9 @@ func (s *stackSync) waitForOther(ctx context.Context, phase string, cause error)
 		s.report(phase, "another operation of the stack runs (%v): waiting for its end, %s at most", cause, deployTimeout)
 	}
 	if now.Sub(s.conflictSince) >= deployTimeout {
-		return s.errorf("another operation of the stack still runs after %s: %w", deployTimeout, cause)
+		// The commit is good: the next poll tries again (ErrRetryLater),
+		// not only a new commit.
+		return s.errorf("%w: another operation of the stack still runs after %s: %w", ErrRetryLater, deployTimeout, cause)
 	}
 	if err := sleep(ctx, conflictWait); err != nil {
 		return s.errorf("waiting for another operation of the stack: %w", err)
