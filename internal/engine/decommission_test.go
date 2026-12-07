@@ -215,6 +215,9 @@ type fakeAPI struct {
 	noHCL         map[string]bool // nodes without a norca.hcl
 	slowStart     map[string]bool
 	clientNode    string // the name of the client node n2; "" is w2
+	// staleNode lists before n2 a node n1 of the same name that is down:
+	// an earlier registration of the node.
+	staleNode bool
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -312,7 +315,16 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		switch {
 		case strings.Contains(cmd, "'/v1/nodes'"):
 			name := cmp.Or(a.clientNode, "w2")
-			return ok(`[{"ID":"n2","Name":"` + name + `"}]`)
+			if a.staleNode {
+				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"down"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			}
+			return ok(`[{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+		case strings.Contains(cmd, "/v1/node/n1/purge"):
+			a.events = append(a.events, "purge n1")
+			return ok(`{}`)
+		case strings.Contains(cmd, "/v1/node/n1"):
+			a.events = append(a.events, "n1: "+cmd)
+			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/node/n2/drain"):
 			a.events = append(a.events, "drain")
 			return ok(`{}`)
@@ -425,6 +437,24 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 	}
 	if _, e := inst.Lookup("w2"); e != nil {
 		t.Fatal("the decommissioned node is still in the installed list")
+	}
+}
+
+// A node registered twice under its name (an earlier registration, down)
+// drains the one that runs, and both are purged: /v1/nodes is ordered by
+// ID, and the first of the name was taken (doc/errors.md 1.13).
+func TestDecommissionClientRegisteredTwice(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
+	api := &fakeAPI{staleNode: true}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge, purge n1" {
+		t.Fatalf("events: %s", got)
 	}
 }
 

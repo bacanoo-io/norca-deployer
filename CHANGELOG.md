@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The decommission of a client registered twice under its name (an earlier registration left down) drains the node
+  that runs and purges both. The first of the name was taken, which could be the down one.
 - The install script no longer reports `/var/lib/norca-deployer` as changed on every run with Consul DNS forwarding:
   the DNS step set it to 0755, the machine steps to 0700. Both keep it at 0700.
 - A file copied with sudo or doas whose install fails (a password asked for, the command not allowed) no longer
