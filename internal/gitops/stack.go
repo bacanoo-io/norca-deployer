@@ -1064,7 +1064,7 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			// What follows is of the next operation.
 			s.operation = ""
 		default:
-			return nil, s.errorf("%s", ending(end))
+			return nil, s.errorf("%w", endedError(end))
 		}
 	}
 }
@@ -1153,7 +1153,7 @@ func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
 			}
 		}
 		if end.Status.Phase != opSucceeded {
-			return nil, s.errorf("%s", ending(end))
+			return nil, s.errorf("%w", endedError(end))
 		}
 
 		s.report(PhaseApply, "operation %s succeeded", op.Name)
@@ -1161,6 +1161,22 @@ func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
 		res.Releases = releaseOutcomes(end)
 		return res, nil
 	}
+}
+
+// operationEnded is an operation the servers ended without success (failed,
+// cancelled): the same commit ends so again, whatever its error says (a
+// health check of a job that names a refused connection), so it is not
+// transient. An interrupted one (its server lost the leadership) is.
+type operationEnded struct{ msg string }
+
+func (e *operationEnded) Error() string { return e.msg }
+
+// endedError is the error of an operation that did not succeed.
+func endedError(op *operation) error {
+	if op.Status.Phase == opInterrupted {
+		return errors.New(ending(op))
+	}
+	return &operationEnded{msg: ending(op)}
 }
 
 // ending is how an operation ended: its phase and its error.

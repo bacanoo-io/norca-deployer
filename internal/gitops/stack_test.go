@@ -1027,3 +1027,18 @@ func TestWithChanged(t *testing.T) {
 		t.Fatalf("got %+v, want the failure", got)
 	}
 }
+
+// An operation that failed is not retried because its error names a
+// network failure of the job (a health check refused): the servers
+// answered, and the same commit fails again (doc/errors.md 2.11).
+func TestSync_AFailedOperationIsNotTransient(t *testing.T) {
+	for _, phase := range []string{"Failed", "Cancelled"} {
+		t.Run(phase, func(t *testing.T) {
+			f := &fakeNorca{ends: []string{phase}, opError: "release cache: health check: dial tcp 10.0.0.5:8080: connection refused"}
+			_, _, err := syncStack(t.Context(), f, stackRun())
+			if err == nil || IsTransient(err) {
+				t.Fatalf("err = %v, transient %t", err, IsTransient(err))
+			}
+		})
+	}
+}

@@ -442,6 +442,10 @@ func IsTransient(err error) bool {
 		return false
 	}
 
+	if _, ok := errors.AsType[*operationEnded](err); ok {
+		return false
+	}
+
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}

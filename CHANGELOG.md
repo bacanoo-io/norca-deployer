@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps run whose Norca operation failed or was cancelled is not retried as transient when the operation's error
+  names a network failure (a job's health check that met a refused connection). It was applied again up to
+  `max_failures`, or without end with 0.
 - The decrypted secrets in the `values` of a GitOps binding are redacted from the outputs a stack or published-stack
   run reports, as the workbook already did. An output not marked sensitive carried them into the log and the status
   Variable.
