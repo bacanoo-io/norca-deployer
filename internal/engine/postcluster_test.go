@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,13 +88,18 @@ inventory:
 
 func bootstrapRunner(t *testing.T, yaml string) (*Runner, *target, *apiRecorder) {
 	t.Helper()
-	dir := t.TempDir()
+	return bootstrapRunnerIn(t, t.TempDir(), "plan.yaml", yaml)
+}
+
+// bootstrapRunnerIn is bootstrapRunner with the plan in dir, as file.
+func bootstrapRunnerIn(t *testing.T, dir, file, yaml string) (*Runner, *target, *apiRecorder) {
+	t.Helper()
 	for name, data := range map[string]string{"bridge.hcl": "node { policy = \"read\" }\n", "ca.pem": "CA-PEM"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	path := filepath.Join(dir, "plan.yaml")
+	path := filepath.Join(dir, file)
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +158,29 @@ func TestBootstrapSecretsCreateOnceAndGenerate(t *testing.T) {
 	}
 	if len(api.calls) != 2 {
 		t.Fatalf("second apply calls: %v", api.calls)
+	}
+}
+
+// The plans of two regions in one directory (doc/multi-region.md) share
+// the deployer's state there: an entry with overwrite that region eu wrote
+// is still written in region us, whose servers do not have it
+// (doc/errors.md 1.5).
+func TestBootstrapSecretsOfTwoRegionsInOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	eu, euFirst, euAPI := bootstrapRunnerIn(t, dir, "eu.yaml", bootstrapPlan)
+	if err := eu.bootstrapSecrets(euFirst, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(euAPI.calls, "PUT /v1/var/nomad/jobs/nats?namespace=default") {
+		t.Fatalf("eu calls: %v", euAPI.calls)
+	}
+
+	us, usFirst, usAPI := bootstrapRunnerIn(t, dir, "us.yaml", strings.Replace(bootstrapPlan, "region: eu", "region: us", 1))
+	if err := us.bootstrapSecrets(usFirst, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(usAPI.calls, "PUT /v1/var/nomad/jobs/nats?namespace=default") {
+		t.Fatalf("region us skipped the Variable region eu wrote: %v", usAPI.calls)
 	}
 }
 

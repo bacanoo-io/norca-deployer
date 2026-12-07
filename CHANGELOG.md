@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- The plans of several regions in one directory each write their `secrets.bootstrap` entries with `overwrite: true`.
+  The deployer kept the digest of a written entry without its region, so the second region found the first one's
+  digest, printed "unchanged (skipped)" and never wrote the entry to its own servers. The first apply after this
+  change writes such entries once more.
 - A plan of one voter and a standby or observer master starts. Every master got `bootstrap_expect` in its
   configuration, and Norca refuses a server that does not vote with `bootstrap_expect = 1`, so the agent of the
   standby or observer stopped at its start and the apply timed out waiting for it. Only the voters get
