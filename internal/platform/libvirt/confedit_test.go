@@ -335,7 +335,7 @@ func TestMergeRecordsNoChange(t *testing.T) {
 		t.Fatalf("tokens: %+v", got)
 	}
 	got := MergeTokens(toks, []RecordedToken{{File: "f", Key: "K", Token: "--listen", Previous: "p", Written: "w2"}})
-	if len(got) != 1 || got[0].Previous != "" || got[0].Written != "w2" {
+	if len(got) != 1 || got[0].Previous != "p" || got[0].Written != "w2" {
 		t.Fatalf("token merge: %+v", got)
 	}
 }
@@ -361,5 +361,29 @@ func TestMergeRecordsNewLineBetweenApplies(t *testing.T) {
 	back, notes := RestoreKeys(out2, merged)
 	if want := in1 + "migration_port_min = 49152 # new\n"; string(back) != want || len(notes) != 0 {
 		t.Fatalf("restored %q notes %v", back, notes)
+	}
+}
+
+// The options the operator set between two applies stay when the token is
+// removed: the later apply's record is the line as the operator left it
+// (doc/errors.md 6.3).
+func TestRemoveTokenKeepsTheOptionsOfTheOperator(t *testing.T) {
+	const file = "/etc/default/libvirtd"
+	out, rec1 := AddToken([]byte("LIBVIRTD_OPTS=\"\"\n"), file, "LIBVIRTD_OPTS", "--listen")
+	if rec1 == nil || string(out) != "LIBVIRTD_OPTS=\"--listen\"\n" {
+		t.Fatalf("first apply: %q %+v", out, rec1)
+	}
+	// The operator replaces the options with their own.
+	out, rec2 := AddToken([]byte("LIBVIRTD_OPTS=\"-v\"\n"), file, "LIBVIRTD_OPTS", "--listen")
+	if rec2 == nil {
+		t.Fatalf("second apply: %q", out)
+	}
+	merged := MergeTokens([]RecordedToken{*rec1}, []RecordedToken{*rec2})
+	if len(merged) != 1 {
+		t.Fatalf("merged %+v", merged)
+	}
+	got, note := RemoveToken(out, merged[0])
+	if string(got) != "LIBVIRTD_OPTS=\"-v\"\n" || note != "" {
+		t.Fatalf("after the removal %q (note %q), want the operator's -v", got, note)
 	}
 }

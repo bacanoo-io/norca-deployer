@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The removal of the libvirt migration setup keeps the options the operator put into `LIBVIRTD_OPTS` after the first
+  apply. The record kept the line of the first apply, and the removal wrote it back.
 - The libvirt sockets step holds when a socket is inactive while its service runs, the state its apply leaves. Every
   apply reported a change for it (with an `restorecon` on RHEL and the same notes again).
 - The GitOps operator's run clients take the TLS settings of the SDK (`NORCA_CACERT`, the client certificate, the server

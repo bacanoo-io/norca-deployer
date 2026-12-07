@@ -409,7 +409,11 @@ func MergeRecords(old, new []RecordedKey) []RecordedKey {
 	return out
 }
 
-// MergeTokens does the same for tokens, keyed by (File, Key, Token).
+// MergeTokens folds the token entries of an apply into the stored ones,
+// keyed by (File, Key, Token). Unlike a key, a later entry takes the place
+// of the stored one whole: AddToken records only a line without the token,
+// which is the line as the operator left it, so its removal gives back the
+// options the operator set since.
 func MergeTokens(old, new []RecordedToken) []RecordedToken {
 	out := slices.Clone(old)
 	for _, n := range new {
@@ -420,7 +424,7 @@ func MergeTokens(old, new []RecordedToken) []RecordedToken {
 			out = append(out, n)
 			continue
 		}
-		out[i].Written = n.Written
+		out[i] = n
 	}
 	return out
 }
