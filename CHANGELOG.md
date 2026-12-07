@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- The credentials of the program (`NORCA_TOKEN`, `NORCA_DEPLOYER_SECRET_KEY`, ...) are refused as `!env:` values in
+  any case of their letters. Windows reads the environment without regard to case, so `!env:norca_token` with
+  `values.env = ["*"]` read the management token into a workbook.
 - An interrupt after a batch of clients failed reports that failure with the interrupt; it reported the interrupt
   alone.
 - An interrupt while servers added to a running cluster are started checks the servers already started before the
