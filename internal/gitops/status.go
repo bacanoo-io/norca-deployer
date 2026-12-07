@@ -50,7 +50,11 @@ type BindingStatus struct {
 	PreviousAppliedCommit string `json:"previousAppliedCommit,omitempty"`
 	// LastGoodCommit is the last commit whose run succeeded: applied, in
 	// sync, or planned.
-	LastGoodCommit   string    `json:"lastGoodCommit,omitempty"`
+	LastGoodCommit string `json:"lastGoodCommit,omitempty"`
+	// LastGoodRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
+	// the good commit was fetched from, when the webhook filters of the
+	// binding chose it: the poll follows it (followedRef).
+	LastGoodRef      string    `json:"lastGoodRef,omitempty"`
 	LastOperation    string    `json:"lastOperation,omitempty"`
 	LastRun          time.Time `json:"lastRun,omitzero"`
 	LastPoll         time.Time `json:"lastPoll,omitzero"`

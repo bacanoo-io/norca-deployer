@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps binding with `filter_tags` or `filter_branches` is polled on the tag or branch its webhook deployed last.
+  The poll followed only the binding's branch, so one poll interval after a webhook deployed the tag `v1`, it deployed
+  the head of the branch in its place, and each later tag the same way. The status keeps the ref as `lastGoodRef`.
 - A value form of the OIDC client secret of an auth method in `config = { ... }` or in a `dynamic "config"` block is
   refused. Only the `config` block was resolved; the other forms were sent as they are, so the servers got the
   ciphertext or `"!env:NAME"` as the client secret, without a warning. A client secret in plain text there is taken

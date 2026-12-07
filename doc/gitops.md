@@ -226,8 +226,11 @@ good, the last operation, the last error and the failures in a row.
 
 - **Poll.** Next to the webhook the daemon asks the Git host for the head of the binding's branch or tag every
   `poll_interval` (with a jitter), the way `git ls-remote` does, with the credentials of the binding. A head that
-  is not the good commit starts a run, as a push would; a lost webhook is caught up this way. `--no-poll` turns
-  polling off for the whole daemon.
+  is not the good commit starts a run, as a push would; a lost webhook is caught up this way. A binding whose
+  `filter_tags` or `filter_branches` deployed another tag or branch is polled on that one (the status keeps it as
+  `lastGoodRef`), so the poll never puts the head of the binding's branch in place of a tag the webhook deployed; a
+  push to the binding's branch, or `gitops sync`, makes the branch the polled one again. `--no-poll` turns polling
+  off for the whole daemon.
 - **Retries.** A failure that may pass by itself (the servers or the Git host unreachable, a 5xx or 429 answer, a
   time-out) is retried after 1 minute, doubling up to 30. A stack the servers refuse, a failed operation, a
   signature that does not verify wait for a new commit.

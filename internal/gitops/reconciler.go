@@ -632,6 +632,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
+		if st.LastGoodCommit == res.Commit && res.Commit != "" {
+			st.LastGoodRef = followedRef(&binding, opts)
+		}
 		if !windowWait.IsZero() {
 			st.WindowWait = windowWait
 		}
@@ -972,6 +975,12 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	var head string
 	err := env.err
 	opts := r.fetchOptions(&env.binding)
+	if pollsAnotherRef(&env.binding) {
+		// The poll follows the tag or branch the filters deployed last.
+		if st, serr := r.updateStatus(ctx, &b, nil); serr == nil {
+			pollRef(opts, st.LastGoodRef)
+		}
+	}
 	switch {
 	case err != nil:
 	case b.IsSource():
@@ -1070,6 +1079,41 @@ func (r *Reconciler) currentHead(ctx context.Context, b *config.GitOpsBinding, e
 	}
 	now.CommitSHA = head
 	return &now, nil
+}
+
+// pollsAnotherRef tells whether the webhook filters of a binding may
+// deploy a tag or branch other than the one it names: then the good commit
+// may come from another ref than the poll's.
+func pollsAnotherRef(b *config.GitOpsBinding) bool {
+	if b.IsSource() || b.EffectiveRepo().Ref != "" || b.Webhook == nil {
+		return false
+	}
+	return len(b.Webhook.FilterTags) > 0 || len(b.Webhook.FilterBranches) > 0
+}
+
+// followedRef is the tag or branch a successful run fetched, which the poll
+// follows from then on (LastGoodRef); empty for a binding whose filters
+// deploy only what it names.
+func followedRef(b *config.GitOpsBinding, opts *FetchOptions) string {
+	switch {
+	case !pollsAnotherRef(b):
+		return ""
+	case opts.Tag != "":
+		return "refs/tags/" + opts.Tag
+	case opts.Branch != "":
+		return "refs/heads/" + opts.Branch
+	}
+	return ""
+}
+
+// pollRef points the options of a poll at the tag or branch the good
+// commit came from (followedRef), when there is one.
+func pollRef(opts *FetchOptions, ref string) {
+	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		opts.Tag, opts.Branch = tag, ""
+	} else if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		opts.Branch, opts.Tag = branch, ""
+	}
 }
 
 // applyEvent points the options at what an event carries: its branch or
