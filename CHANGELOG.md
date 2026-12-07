@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- The Consul KV values of a workbook are refused offline when, compressed as Norca stores a release revision, they
+  exceed its content limit (about 224 KiB). The servers check that limit only when they apply, so `plan` passed and
+  `apply` failed.
 - A release the plan would remove, kept because the binding does not prune, no longer holds its stack (and the stacks
   after it) for the watcher's own job or for a kind outside `policy.auto_apply`. It changes nothing.
 - A Consul KV value of the workbook whose text is not in Unicode NFC (a decomposed `é`) goes as `value_base64`, so it

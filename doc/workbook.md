@@ -139,6 +139,8 @@ entry "feature/dark-mode" {          # a value without a file
   `namespace` and `path` share their keys). `auto` resolves as the clients' `auto` does; name the backend when the
   clients name theirs.
 - Limits, checked before anything is sent: a value of at most 512 KiB (64 KiB on `variables`), no `flags` on `bus`.
+  The values are also stored in the release `workbook-global`, whose revision content is at most about 224 KiB
+  compressed: values that compress to more are refused (the servers would refuse them only when they apply).
   The servers check them again in their plan.
 - **Not a secret store**: a file whose whole content is an encrypted value (`!enc:...`) is decrypted by the deployer
   and sent as a value of the request, in no file of the stack; but it is stored in the key and in the revisions of
