@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A node certificate is kept only when its key file holds its key. An issue cut off after the key was written, before
+  the certificate, left a pair the agent could not load, and later applies kept it.
 - The decommission of a client registered twice under its name (an earlier registration left down) drains the node
   that runs and purges both. The first of the name was taken, which could be the down one.
 - The install script no longer reports `/var/lib/norca-deployer` as changed on every run with Consul DNS forwarding:

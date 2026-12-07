@@ -399,8 +399,12 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 	keyPath := joinPath(paths, paths.TLSDir, keyName)
 
 	if current, err := conn.ReadFile(certPath); err == nil && r.ca.Reusable(current, id, r.leafMinValidity()) {
-		if exists, _ := conn.FileExists(keyPath); exists {
-			return changed, nil
+		// The key must be the certificate's: an issue cut off after the
+		// key was written, before the certificate, leaves another one.
+		if key, err := conn.ReadFile(keyPath); err == nil {
+			if _, err := tls.X509KeyPair(current, key); err == nil {
+				return changed, nil
+			}
 		}
 	}
 	bundle, err := r.issueLeaf(id)
