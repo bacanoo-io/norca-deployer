@@ -302,7 +302,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	fmt.Printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
 	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
-		return fmt.Errorf("post-cluster tasks failed: %w", err)
+		return postClusterFailed(err, clientErr)
 	}
 
 	if clientErr != nil {
@@ -1354,4 +1354,15 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 		fmt.Printf("    ACL bootstrapped; management token stored encrypted in %s\n", tokenPath)
 	}
 	return token, nil
+}
+
+// postClusterFailed is the end of an apply whose post-cluster phase failed
+// (an interrupt between its steps too), with the failure of the clients
+// when a batch failed: the later failure must not hide it.
+func postClusterFailed(err, clientErr error) error {
+	out := fmt.Errorf("post-cluster tasks failed: %w", err)
+	if clientErr != nil {
+		out = errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), out)
+	}
+	return out
 }

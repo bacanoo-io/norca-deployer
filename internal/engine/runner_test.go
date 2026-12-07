@@ -795,3 +795,19 @@ func TestInterruptKeepsTheClientFailure(t *testing.T) {
 		t.Fatalf("err = %v, want the interrupt", err)
 	}
 }
+
+// A post-cluster phase that fails, or is interrupted between its steps,
+// after a client batch failed reports both: the clients that were not
+// provisioned are not hidden by the later failure.
+func TestPostClusterFailedKeepsTheClientFailure(t *testing.T) {
+	clientErr := errors.New("client w3: install failed")
+	post := fmt.Errorf("interrupted before the node pools: %w", context.Canceled)
+
+	err := postClusterFailed(post, clientErr)
+	if !errors.Is(err, clientErr) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v: want the client failure and the interrupt", err)
+	}
+	if err := postClusterFailed(post, nil); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "post-cluster tasks failed") {
+		t.Fatalf("without a client failure: %v", err)
+	}
+}
