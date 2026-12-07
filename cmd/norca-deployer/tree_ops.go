@@ -205,7 +205,7 @@ shows the releases and asks.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
 	cmd.Flags().StringVar(&namespace, "stack-namespace", "", "The namespace of a written stack whose directory is gone")
 	return cmd
@@ -508,7 +508,7 @@ and workbook apply), and the next plan shows it. Without --yes it asks.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	cmd.Flags().StringVar(&release, "release", "", "Only this release of the stack")
 	cmd.Flags().Uint64Var(&revision, "revision", 0, "The revision to re-apply (default: the one before the deployed one)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Roll back without asking")

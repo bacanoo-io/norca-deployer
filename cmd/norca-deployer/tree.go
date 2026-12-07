@@ -110,7 +110,8 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 
 // registerReach registers the flags of a workbook command that reads the
 // stacks of the workbook and reaches the region, but plans and applies
-// nothing (workbook status, diff, runs, test, cancel): no --kind, prune or failure
+// nothing (workbook status, diff, runs, test, cancel, destroy, rollback):
+// no --kind, prune or failure
 // flags, which it would ignore. withFormat adds --format.
 func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
 	f.register(cmd, false)

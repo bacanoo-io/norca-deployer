@@ -519,7 +519,8 @@ namespace directory that is gone (a list of the releases of all namespaces); a s
 and with `--prune` an error: nothing is applied. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
 `--placement` and `--proxy` choose how the region is reached for one run. A command has only the flags it reads:
 `workbook import` has `--kind` but neither `--stack` nor `--namespace` (it imports every namespace), `status`, `diff`,
-`runs`, `test` and `cancel` have neither `--kind` nor the prune and failure flags, and `connect test` reads no workbook; a flag a
+`runs`, `test`, `cancel`, `destroy` and `rollback` have neither `--kind` nor the prune and failure flags (`destroy`,
+`rollback` and `cancel` no `--format` either), and `connect test` reads no workbook; a flag a
 command would ignore is an unknown flag. `workbook status --addr` (the running watcher) and `--object` (the Binding
 object) read no workbook either: a flag of the workbook with them (`-d`, `--stack`, `--versions`) is a usage error.
 
