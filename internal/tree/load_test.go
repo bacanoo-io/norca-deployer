@@ -58,7 +58,7 @@ func TestLoad_Warnings(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["global/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "x" {}`)}
+	fsys["global/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "developer" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {

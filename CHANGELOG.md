@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- A workbook object whose file name breaks Rigger's rule for names (`Team.Ops.acl.hcl`) or whose block is labelled
+  with another name (`policy "other"` in `x.acl.hcl`) is refused when the workbook is loaded. `validate` passed it,
+  and the plan failed.
 - The Consul KV values of a workbook are refused offline when, compressed as Norca stores a release revision, they
   exceed its content limit (about 224 KiB). The servers check that limit only when they apply, so `plan` passed and
   `apply` failed.

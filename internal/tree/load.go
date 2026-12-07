@@ -348,6 +348,8 @@ func plainFile(fsys fs.FS, p string, allowed []string) (File, error) {
 		return File{}, fmt.Errorf("%s: a %s does not belong in %s/", p, kind, strings.SplitN(p, "/", 2)[0])
 	case name == "":
 		return File{}, fmt.Errorf("%s: the file name before the extension is the name of the object", p)
+	case !objectName.MatchString(name):
+		return File{}, fmt.Errorf("%s: the name of the object %q: lower case letters, digits, - and _, starting with a letter or digit, at most 63 characters (the rule of Rigger)", p, name)
 	}
 
 	data, err := fs.ReadFile(fsys, p)
@@ -355,7 +357,32 @@ func plainFile(fsys fs.FS, p string, allowed []string) (File, error) {
 		return File{}, err
 	}
 
-	return File{Path: p, Kind: kind, Name: name, Data: data}, nil
+	f := File{Path: p, Kind: kind, Name: name, Data: data}
+	if err := ownLabel(f); err != nil {
+		return File{}, err
+	}
+
+	return f, nil
+}
+
+// objectName is the rule of the name of an object, the part of its file
+// name before the extension (Rigger's resource names).
+var objectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// ownLabel refuses a file whose block is labelled with another name than
+// the file's: Rigger names a resource by its file and refuses the plan of
+// such a one. The kinds that exist once in a region have no label. A file
+// that does not parse is left to the build, which names the syntax error.
+func ownLabel(f File) error {
+	if f.Kind == KindSchedulerConfig || f.Kind == KindAutopilotConfig {
+		return nil
+	}
+
+	if label, _ := blockOf(f, ""); label != "" && label != f.Name {
+		return fmt.Errorf("%s: the block is labelled %q; the name of the object is that of its file, %q", f.Path, label, f.Name)
+	}
+
+	return nil
 }
 
 // kindOf returns the kind of a file name and the name before its extension;

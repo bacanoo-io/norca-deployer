@@ -320,7 +320,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 	t.Run("no secret", func(t *testing.T) {
 		t.Parallel()
 
-		data := []byte("auth_method \"jwt\" {\n  type = \"JWT\"\n}\n")
+		data := []byte("auth_method \"okta\" {\n  type = \"JWT\"\n}\n")
 
 		tr, stacks, err := build(t, data)
 		if err != nil || len(tr.Warnings) != 0 {

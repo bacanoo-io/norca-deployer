@@ -18,7 +18,7 @@ func TestPlanConflicts(t *testing.T) {
 	t.Parallel()
 
 	fsys := withWrittenStack(sampleTree())
-	fsys["global/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops-file\" {\n  name = \"ops\"\n}\n")}
+	fsys["global/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops\" {\n  name = \"ops\"\n}\n")}
 	fsys["global/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
 
 	tr, err := Load(fsys)

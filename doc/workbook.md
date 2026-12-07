@@ -66,6 +66,9 @@ cluster-config/
   and autopilot configuration; `namespaces/<ns>/` takes jobs, Variables, CSI volumes, external services, objects,
   network policies and intentions. A file of another kind is refused.
 - One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
+- The file name before the extension is the name of the object, by Rigger's rule: lower case letters, digits, `-`
+  and `_`, starting with a letter or digit, at most 63 characters. The block is labelled with the same name
+  (`developer.acl.hcl` holds `policy "developer"`); the scheduler and autopilot configurations have no label.
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
 - The directory is the namespace of its objects. A `namespace` attribute in a file of `namespaces/<ns>/` may only be
