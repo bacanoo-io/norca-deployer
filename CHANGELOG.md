@@ -122,6 +122,7 @@ GitHub release.
 
 ### Fixed
 
+- `workbook diff` and `workbook runs` have no `--kind`, prune or failure flags, which they ignored.
 - `workbook status` has no `--kind`, prune or failure flags, which it ignored; with `--addr` or `--object` it refuses
   the flags of the workbook (`-d`, `--stack`, `--namespace`, `--versions`, the values flags), which it ignored too.
 - The registries `sync_registries` names are synced in the region of the run, with a timeout, as a GitOps binding

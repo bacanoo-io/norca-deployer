@@ -295,7 +295,7 @@ func newTreeRunsCmd() *cobra.Command {
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	return cmd
 }
 
@@ -359,7 +359,7 @@ applied (drift only; workbook plan shows what an apply would change). With
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when a release drifted")
 	return cmd
 }
