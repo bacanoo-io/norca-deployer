@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A switch of `release.source` to `host-package` replaces the binary of the former source. The step was satisfied by
+  any executable `bin_dir/norca`, so the downloaded binary stayed, nothing was linked, and the updates of the package
+  had no effect. The `norca` of `bin_dir` must now be the file the package manager lists for the package.
 - A request body sent to the CLI of a Windows first server keeps its non-ASCII characters. Windows PowerShell 5.1
   read the body file as ANSI and piped it to `norca.exe` as ASCII, so a secret, Variable or ACL policy with `é` or `ü`
   was stored with `?`, and its recorded digest kept it from being corrected.

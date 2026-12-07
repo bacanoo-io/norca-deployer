@@ -242,7 +242,7 @@ host_packages:
 
 ## Norca as a host package
 
-With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything.
+With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything. The `norca` of `bin_dir` is then the package's file (`dpkg -L`, `rpm -ql` or `apk info -L` name it): when the package puts it elsewhere, such as `/usr/bin/norca`, it is linked there, and a binary of another source in its place (the downloaded one of `official`) is replaced by the link.
 
 ## Scripts
 
