@@ -48,7 +48,7 @@ func DecodeInto(data []byte, format Format, target any) error {
 			return err
 		}
 
-		if data, err = yaml.Marshal(shaped); err != nil {
+		if data, err = yaml.Marshal(quoteTexts(shaped)); err != nil {
 			return err
 		}
 	case FormatYAML, FormatJSON, "":

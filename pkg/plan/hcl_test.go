@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -222,5 +223,40 @@ namespaces {
 	got = p.EnsuredNamespaces()
 	if len(got) != 2 || got[0].Name != "apps" || got[1].Name != SystemNamespace || got[1].Implicit || got[1].Description != "Operators of the cluster" {
 		t.Fatalf("ensured namespaces with norca-system listed: %+v", got)
+	}
+}
+
+// A text of an HCL plan reaches the plan as written: the YAML it goes
+// through on its way lost or refused some (doc/errors.md 3.4).
+func TestDecodeHCLKeepsTheTexts(t *testing.T) {
+	for name, text := range map[string]string{
+		"a leading tab":         "\tindented\n",
+		"leading empty lines":   "\n\na\n",
+		"no line break at end":  "\n\na",
+		"trailing empty lines":  "a\n\n\n",
+		"spaces at both ends":   "  a  ",
+		"a value form":          "!enc:v1:abc",
+		"a YAML word":           "yes",
+		"a number as text":      "0755",
+		"a tab in a short text": "a\tb",
+	} {
+		t.Run(name, func(t *testing.T) {
+			lit, _ := json.Marshal(text)
+			src := "scripts {\n  name   = \"prep\"\n  phase  = \"pre_install\"\n  inline = " + string(lit) + "\n}\n"
+			var p DeploymentPlan
+			if err := decodeHCL([]byte(src), "plan.hcl", &p); err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Scripts) != 1 || p.Scripts[0].Inline != text {
+				t.Fatalf("inline = %q, want %q", p.Scripts[0].Inline, text)
+			}
+
+			var target struct {
+				Text string `yaml:"text"`
+			}
+			if err := DecodeInto([]byte("text = "+string(lit)+"\n"), FormatHCL, &target); err != nil || target.Text != text {
+				t.Fatalf("DecodeInto: %q, %v", target.Text, err)
+			}
+		})
 	}
 }

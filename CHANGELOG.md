@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A text of an HCL plan or file reaches the plan as written. A heredoc that started with a tab or with empty lines
+  failed to load, and leading line breaks could be lost on the way through YAML.
 - A node whose `host` is its `hostname` is no longer refused as a duplicate of itself.
 - `gitops status` warns when it has no client for the cluster (an unreadable CA file) and therefore shows no status
   of the bindings. It left the status out without a word.

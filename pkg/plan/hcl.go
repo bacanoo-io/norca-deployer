@@ -66,11 +66,38 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 
 		return err
 	}
-	out, err := yaml.Marshal(shaped)
+	out, err := yaml.Marshal(quoteTexts(shaped))
 	if err != nil {
 		return err
 	}
 	return yaml.Unmarshal(out, plan)
+}
+
+// yamlText is a text that the YAML between the shaped HCL and its decoder
+// carries as written. Left to the encoder, a text with a leading tab or
+// leading empty lines became a block scalar the decoder refused (or read
+// with a line less); a double-quoted scalar escapes them.
+type yamlText string
+
+func (s yamlText) MarshalYAML() (any, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Tag: "!!str", Value: string(s)}, nil
+}
+
+// quoteTexts makes the texts of a shaped HCL value yamlTexts.
+func quoteTexts(v any) any {
+	switch t := v.(type) {
+	case string:
+		return yamlText(t)
+	case map[string]any:
+		for k, e := range t {
+			t[k] = quoteTexts(e)
+		}
+	case []any:
+		for i, e := range t {
+			t[i] = quoteTexts(e)
+		}
+	}
+	return v
 }
 
 // repeatedAttribute refuses an attribute given twice in one block, as YAML
