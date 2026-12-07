@@ -120,6 +120,10 @@ GitHub release.
 
 ### Fixed
 
+- A plan of one voter and a standby or observer master starts. Every master got `bootstrap_expect` in its
+  configuration, and Norca refuses a server that does not vote with `bootstrap_expect = 1`, so the agent of the
+  standby or observer stopped at its start and the apply timed out waiting for it. Only the voters get
+  `bootstrap_expect` now; the other servers join.
 - `network.bind_address` with a specific address or template (`10.0.0.5`, `{{ GetPrivateIP }}`) no longer fails every
   health check of an apply. The deployer calls the agent on the node at `127.0.0.1`, but the agent listened only on
   the bind address, so a new cluster never got past its first server. HTTP now also listens on `127.0.0.1`, unless the

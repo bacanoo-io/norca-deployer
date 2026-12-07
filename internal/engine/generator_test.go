@@ -360,8 +360,13 @@ func TestGenerateServerRole(t *testing.T) {
 	for i, want := range []string{"", "", `role             = "standby"`} {
 		node := &plan.Inventory.Masters[i]
 		hcl := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), true, GenOptions{})
-		if !strings.Contains(hcl, "bootstrap_expect = 2") {
+		if want == "" && !strings.Contains(hcl, "bootstrap_expect = 2") {
 			t.Errorf("%s: bootstrap_expect is not the 2 voter-role masters:\n%s", node.Hostname, hcl)
+		}
+		// A server that does not vote only joins: Norca refuses one that
+		// expects to bootstrap alone, and counts only the voters.
+		if want != "" && strings.Contains(hcl, "bootstrap_expect") {
+			t.Errorf("%s: a non-voter has bootstrap_expect:\n%s", node.Hostname, hcl)
 		}
 		if want == "" && strings.Contains(hcl, "role ") {
 			t.Errorf("%s: a voter has a role line:\n%s", node.Hostname, hcl)
@@ -393,5 +398,28 @@ func TestGenerateBackupPreferObserver(t *testing.T) {
 	plan.Backup.PreferObserver = true
 	if hcl := gen(); !strings.Contains(hcl, "prefer_observer = true") {
 		t.Errorf("generated config lacks prefer_observer:\n%s", hcl)
+	}
+}
+
+// One voter and an observer: the voter bootstraps alone (bootstrap_expect
+// = 1), the observer has no bootstrap_expect, which Norca would refuse with
+// a non-voting role and 1 (doc/errors.md 1.1).
+func TestGenerateOneVoterAndAnObserver(t *testing.T) {
+	plan := &config.DeploymentPlan{
+		Inventory: config.InventoryConfig{Masters: []config.NodeConfig{
+			{Host: "10.0.0.1", Hostname: "m1"},
+			{Host: "10.0.0.2", Hostname: "m2", ServerSettings: &config.ServerSettings{Role: config.ServerRoleObserver}},
+		}},
+	}
+	plan.SetDefaults()
+	if err := plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	voter, observer := &plan.Inventory.Masters[0], &plan.Inventory.Masters[1]
+	if hcl := GenerateNorcaConfig(voter, plan, storage.ResolveNodePaths(voter, plan), true, GenOptions{}); !strings.Contains(hcl, "bootstrap_expect = 1") {
+		t.Errorf("the voter:\n%s", hcl)
+	}
+	if hcl := GenerateNorcaConfig(observer, plan, storage.ResolveNodePaths(observer, plan), true, GenOptions{}); strings.Contains(hcl, "bootstrap_expect") {
+		t.Errorf("the observer:\n%s", hcl)
 	}
 }

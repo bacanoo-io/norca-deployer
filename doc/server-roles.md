@@ -12,7 +12,7 @@ What the roles do in Norca is described in [Observers and hot standby servers](h
 
 ## The roles in the plan
 
-`bootstrap_expect` counts only the masters with the role `voter`, and the deployer sets it to that number when the plan leaves it out. At least one master must be a voter.
+`bootstrap_expect` counts only the masters with the role `voter`, and the deployer sets it to that number when the plan leaves it out. Only the voters get it in their configuration: a standby or an observer joins the cluster the voters elect (Norca refuses a non-voter that expects to bootstrap alone), so one voter with a standby or an observer works too. At least one master must be a voter.
 
 A standby is promoted only when the cluster has a target number of voters. **The plan sets it in the `autopilot` section:**
 

@@ -161,8 +161,14 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	if isMaster {
 		sb.WriteString("server {\n")
 		sb.WriteString("  enabled          = true\n")
-		sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", node.ServerSettings.BootstrapExpect))
-		if role := node.ServerSettings.Role; role != "" && role != config.ServerRoleVoter {
+		// Only a voter bootstraps: a standby or observer joins the cluster
+		// the voters elect (Norca refuses a non-voter with
+		// bootstrap_expect = 1, and counts only voters).
+		role := node.ServerSettings.Role
+		if role == "" || role == config.ServerRoleVoter {
+			sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", node.ServerSettings.BootstrapExpect))
+		}
+		if role != "" && role != config.ServerRoleVoter {
 			sb.WriteString(fmt.Sprintf("  role             = %q\n", role))
 		}
 		if node.ServerSettings.RaftMultiplier > 1 {
