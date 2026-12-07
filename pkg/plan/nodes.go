@@ -186,6 +186,12 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if r.Min < 1024 || r.Max > 65535 || r.Min >= r.Max {
 			return fmt.Errorf("network.dynamic_ports: min %d and max %d must be 1024 <= min < max <= 65535", r.Min, r.Max)
 		}
+		// A task given a port the agent listens on would not start.
+		for _, np := range p.norcaPorts() {
+			if np.port >= r.Min && np.port <= r.Max {
+				return fmt.Errorf("network.dynamic_ports: %d-%d overlaps the Norca port %d (network.ports.%s)", r.Min, r.Max, np.port, np.name)
+			}
+		}
 	}
 	check := func(what string, cs *ClientSettings) error {
 		if cs == nil {

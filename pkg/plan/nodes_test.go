@@ -75,6 +75,8 @@ func TestNodeSettingsValidation(t *testing.T) {
 		// Norca refuses to change its built-in pools (doc/errors.md 3.5).
 		"pool definition default": {pool: []NodePoolConfig{{Name: "default"}}, want: "node_pools[0]"},
 		"port range":              {dyn: &PortRange{Min: 30000, Max: 20000}, want: "dynamic_ports"},
+		// The agent's own ports are not for the tasks (doc/errors.md 3.9).
+		"agent ports": {dyn: &PortRange{Min: 4000, Max: 5000}, want: "network.ports.http"},
 	} {
 		cs := tc.cs
 		p := &DeploymentPlan{

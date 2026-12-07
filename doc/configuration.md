@@ -143,7 +143,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | Key | Default | Description |
 | --- | --- | --- |
 | `bind_address` | | Listen address: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`); empty: the cluster address of each node; HTTP also listens on `127.0.0.1` unless the address is a wildcard or `127.0.0.1` |
-| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Allocation port range; the firewall opens the same range |
+| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Allocation port range; the firewall opens the same range. It must not hold a port of the agent (`network.ports`) |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Agent ports |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers (NATS embedded in Norca): consumers, and the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus, written and opened with `bus.leafnodes` |

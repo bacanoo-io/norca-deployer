@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `network.dynamic_ports` is refused when it holds a port of the agent (`http`, `rpc`, `serf`, the bus ports). A task
+  given such a port could not start.
 - The port range of a libvirt migration that is turned off is no longer checked against the dynamic and Norca ports:
   it takes none, and a plan with such a block was refused.
 - A GitOps notification may name a binding of the other block (`gitops` and `rigger.gitops`): the daemon runs both
