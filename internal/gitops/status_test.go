@@ -700,3 +700,18 @@ func TestUpdateStatusKeepsWhatWasWrittenMeanwhile(t *testing.T) {
 		t.Fatalf("saved %+v", saved)
 	}
 }
+
+// A commit planned outside the change window is applied by a poll once
+// the window has opened when the run at the opening did not happen (the
+// binding was paused then, the daemon stopped): its plan made it the
+// good commit, and a poll took it as applied (doc/errors.md 2.16).
+func TestNeedsRunAfterTheWindowOpenedWithoutItsRun(t *testing.T) {
+	opens := time.Date(2026, 12, 2, 7, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Phase: PhaseOutOfSync, LastSeenCommit: "c1", LastGoodCommit: "c1", WindowWait: opens}
+	if st.NeedsRun("c1", 3, opens.Add(-time.Minute)) {
+		t.Fatal("a run before the window opens")
+	}
+	if !st.NeedsRun("c1", 3, opens.Add(time.Hour)) {
+		t.Fatal("no run after the window opened")
+	}
+}

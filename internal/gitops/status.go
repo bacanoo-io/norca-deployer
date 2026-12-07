@@ -232,9 +232,12 @@ func (st *BindingStatus) restingPhase() string {
 // NeedsRun says whether a poll that found head should start a run: not
 // for the good commit while the last run was good. After a failed run of
 // another commit the good one runs again (a branch reset to it), as the
-// cluster may be left in between.
+// cluster may be left in between. A commit only planned outside the change
+// window runs once the window has opened, when the run at its opening did
+// not happen (WindowWait is still set): its plan made it the good one.
 func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) bool {
-	if head == st.LastGoodCommit && st.LastFailedCommit == "" {
+	windowMissed := !st.WindowWait.IsZero() && !now.Before(st.WindowWait)
+	if head == st.LastGoodCommit && st.LastFailedCommit == "" && !windowMissed {
 		return false
 	}
 

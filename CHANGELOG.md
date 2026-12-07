@@ -120,6 +120,9 @@ GitHub release.
 
 ### Fixed
 
+- A commit only planned outside the GitOps change window is applied by a later poll when the run at the opening of
+  the window did not happen (the binding was paused, the daemon down). Its plan made it the good commit, and it was
+  never applied.
 - `gitops rollback`, `gitops destroy` and `gitops pause`/`resume` make their change on the binding status as it is when
   they write it. They wrote back the status read at their start, so what the daemon recorded meanwhile was lost.
 - A GitOps run that succeeds ends the wait for the change window whatever it found. One at the opening with nothing
