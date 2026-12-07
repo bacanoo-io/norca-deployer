@@ -255,7 +255,7 @@ proxy "corp" {
   username     = "svc-norca"
   password     = "!enc:v1:aes-gcm:..."       # decrypted with the master key
   no_proxy     = ["127.0.0.1", "*.internal", "10.0.0.0/8"]
-  ca_cert      = "certs/proxy-ca.pem"        # a TLS proxy, or one that inspects TLS
+  ca_cert      = "certs/proxy-ca.pem"        # a TLS proxy, or one that inspects TLS (trusted next to the cluster CA)
   idle_timeout = "60s"                       # what the proxy cuts, if known
 }
 

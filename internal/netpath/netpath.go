@@ -466,9 +466,15 @@ func Transport(p *Path, tlsConfig *tls.Config) *http.Transport {
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	if p.Profile != nil && p.Profile.CACertPEM != "" && tlsConfig.RootCAs == nil {
-		// A proxy that inspects TLS presents certificates of its own CA.
-		pool, _ := x509.SystemCertPool()
+	if p.Profile != nil && p.Profile.CACertPEM != "" {
+		// A proxy that inspects TLS presents certificates of its own CA,
+		// trusted next to the CA of the cluster, if there is one.
+		var pool *x509.CertPool
+		if tlsConfig.RootCAs != nil {
+			pool = tlsConfig.RootCAs.Clone()
+		} else {
+			pool, _ = x509.SystemCertPool()
+		}
 		if pool == nil {
 			pool = x509.NewCertPool()
 		}

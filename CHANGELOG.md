@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The `ca_cert` of a proxy is trusted next to the CA of the cluster. With both, the proxy CA was left out, and a proxy
+  that inspects TLS was refused as of an unknown authority.
 - The `[TOFU] Trusting host key` notice goes to standard error: on the first contact through an SSH proxy with
   `host_key_checking = "tofu"` it came before the JSON of `--format json` on standard output.
 - The probe of a node reads the standard output of its command only. A line a shell rc file writes to standard error
