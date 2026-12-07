@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops status` warns when it has no client for the cluster (an unreadable CA file) and therefore shows no status
+  of the bindings. It left the status out without a word.
 - `gitops rollback` of a binding whose run only plans (mode `plan-only`, a freeze) fails and leaves the status alone.
   It said "rolled back … and paused" and paused the binding, though nothing was applied.
 - The GitOps drift check skips a binding while a run of it is under way. The releases being applied were recorded as

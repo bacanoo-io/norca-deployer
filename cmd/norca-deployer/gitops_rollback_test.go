@@ -66,3 +66,21 @@ func TestGitOpsRollback_APlanIsNoRollback(t *testing.T) {
 		}
 	}
 }
+
+// gitops status says why it shows no status of the bindings when it has
+// no client for the cluster (an unreadable CA file): it showed none
+// without a word (doc/errors.md 2.16).
+func TestGitOpsStatus_SaysWhyNoStatusIsShown(t *testing.T) {
+	url, _ := gitStackRepo(t)
+	plan := filepath.Join(t.TempDir(), "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + url + "\n"
+	if err := os.WriteFile(plan, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := execute(t, "gitops", "status", "-c", plan, "--norca-ca-cert", filepath.Join(t.TempDir(), "missing.pem"))
+	if code != exitOK || !strings.Contains(stdout, "Binding:   platform") || !strings.Contains(stderr, "missing.pem") {
+		t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+	}
+}

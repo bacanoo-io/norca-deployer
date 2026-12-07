@@ -783,6 +783,8 @@ func newGitOpsCmd() *cobra.Command {
 			var store gitops.StatusStore
 			if client, err := statusCluster.client(); err == nil {
 				store = &gitops.VariableStore{Client: client}
+			} else {
+				fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] The status of the bindings is not shown: no client for the cluster: %v\n", err)
 			}
 
 			bindings := plan.AllGitOpsBindings()
