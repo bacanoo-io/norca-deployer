@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A symbolic link at `kv/_kv.hcl` is refused, as everywhere else in a workbook. Its name starts with `_`, so the
+  check left it out, and the link was followed out of the workbook.
 - `workbook init` refuses a name the workbook does not take (`-d Cluster_Config` without `--name`) before it writes
   anything. It made a workbook every command then refused.
 - A written stack of a workbook takes the child modules its modules call as siblings (`source = "../helper"` in a

@@ -433,6 +433,11 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 
 		base := d.Name()
 		if ignored(base) && !writtenFile(p) {
+			// kv/_kv.hcl is read all the same: a link is refused there too.
+			if p == kvControl && d.Type()&fs.ModeSymlink != 0 {
+				errs = append(errs, fmt.Errorf("%s: a symbolic link (the workbook has none)", p))
+			}
+
 			if slices.Contains(reservedFiles, base) {
 				errs = append(errs, fmt.Errorf("%s: %s is reserved and not supported yet", p, base))
 			}
