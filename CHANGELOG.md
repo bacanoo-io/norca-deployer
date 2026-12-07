@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The GitOps drift check skips a binding while a run of it is under way. The releases being applied were recorded as
+  drifted, and a binding that heals could schedule a heal for them.
 - The GitOps binding status keeps the outputs of a stack up to 16 KiB together, noting one that does not fit with its
   size. A large output made the status larger than the 64 KiB Norca takes, and the status was no longer written.
 - A commit only planned outside the GitOps change window is applied by a later poll when the run at the opening of

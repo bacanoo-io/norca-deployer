@@ -740,3 +740,29 @@ func TestSucceededKeepsTheOutputsWithinABudget(t *testing.T) {
 		t.Fatalf("manifest %.80s", st.Outputs["manifest"])
 	}
 }
+
+// No drift is checked while a run of the binding is under way: the
+// releases it is applying differ from what they last applied, and that
+// would be recorded (and healed) as drift (doc/errors.md 2.16).
+func TestCheckDriftWaitsForTheRun(t *testing.T) {
+	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+	}}
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, time.Hour)
+	r.SetStore(store)
+	t.Cleanup(r.Close)
+	b := config.GitOpsBinding{Name: "report", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git"}}
+	r.RegisterBinding(b)
+	_ = store.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Stack: "demo", LastGoodCommit: strings.Repeat("a", 40), Phase: PhaseApplying})
+
+	r.mu.Lock()
+	r.debouncers[b.Name] = &debouncer{running: true}
+	r.mu.Unlock()
+	r.CheckDrift(t.Context(), b.Name)
+
+	if st, _ := store.Load(t.Context(), &b); len(st.Drifted) != 0 || !st.LastDriftCheck.IsZero() {
+		t.Fatalf("checked during the run: %+v", st)
+	}
+}

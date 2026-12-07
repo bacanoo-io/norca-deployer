@@ -268,6 +268,12 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		r.logger.Log(e)
 	}
 
+	// A run under way changes the releases: what it applies is no drift.
+	// The next check, after it, looks again.
+	if r.active(name) {
+		return
+	}
+
 	st, err := r.updateStatus(ctx, &b, nil)
 	if err != nil {
 		logEntry("WARN", "The binding status was not read", err)
@@ -276,7 +282,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	// The drift check looks at the deployments that wait for approval too,
 	// before it decides on a heal.
-	if len(st.AwaitingApproval) > 0 && !r.active(name) {
+	if len(st.AwaitingApproval) > 0 {
 		if env := r.prepare(ctx, b); env.err == nil && !unregistered(ctx) {
 			r.checkApproval(ctx, env, st, triggerApproval)
 			if cur, err := r.updateStatus(ctx, &b, nil); err == nil {
