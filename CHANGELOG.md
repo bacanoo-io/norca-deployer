@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- An IPv6 node address is bracketed before its port in the advertise addresses and the `retry_join` list of the agent
+  configuration, and in `federation.join`. `fd00::10` became `fd00::10:4647`, which is another address.
 - `policy.auto_apply: []` (apply no stack of the workbook) survives a save of the plan and JSON. It was dropped as
   empty, and read back as unset, which applies every stack.
 - Validation refuses what the Norca agent refuses at its start: a `raft_multiplier` outside 1 to 10, an unknown

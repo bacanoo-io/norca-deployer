@@ -5,14 +5,16 @@ package discovery
 
 import (
 	"fmt"
+	"net"
 	"regexp"
+	"strconv"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // ResolveAdvertiseAddress produces the appropriate Nomad/Norca advertise expression based on configuration.
 func ResolveAdvertiseAddress(netCfg *config.NetworkConfig, nodeHost string, port int) string {
-	return fmt.Sprintf("%s:%d", ResolveNodeAddress(netCfg, nodeHost), port)
+	return net.JoinHostPort(ResolveNodeAddress(netCfg, nodeHost), strconv.Itoa(port))
 }
 
 // ResolveNodeAddress is the address of a node in the cluster network: a
