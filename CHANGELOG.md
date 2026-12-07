@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- A written stack of a workbook takes the child modules its modules call as siblings (`source = "../helper"` in a
+  `modules.hcl`) from the workbook's `modules/`, and theirs in turn. Only the modules the stack called itself were
+  copied, and the plan failed on the missing child.
 - A file whose name starts with `_` inside a written stack or module of a workbook (`stacks/data/files/_helpers.tpl`)
   is sent with it. It was left out as a draft, so the stack missed a file that `rigger stack plan` reads.
 - A workbook object whose file name breaks Rigger's rule for names (`Team.Ops.acl.hcl`) or whose block is labelled

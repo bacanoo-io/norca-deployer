@@ -343,7 +343,8 @@ the last probe reached the region; a changed placement makes the record stale. A
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its
   `rigger` block. Its namespace is the block's `namespace` (default `default`), its region the block's `region`
   (default `global`), which must be the region of the run. A module used as `source = "./modules/<name>"` that
-  the stack does not have is copied from the workbook's `modules/`; a module in both places is an error.
+  the stack does not have is copied from the workbook's `modules/`; a module in both places is an error. A child
+  module that a module calls from its `modules.hcl` as a sibling (`source = "../helper"`) is copied the same way.
 - **Values of a written stack** are its `values/default.vars.hcl`, then the `values` of the region block for
   the variables the stack declares; a later source wins per variable. A value of the region that no written
   stack declares is warned about.
