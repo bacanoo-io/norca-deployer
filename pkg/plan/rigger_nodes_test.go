@@ -114,7 +114,8 @@ func TestRiggerPassNodesValidation(t *testing.T) {
 		},
 		"a name twice": {
 			plan: "rigger:\n  pass_nodes: true\n" + nodesStack + inventory + "  clients:\n    - {host: 10.0.0.9, hostname: Server-1}\n",
-			err:  `rigger.pass_nodes: two nodes have the name "Server-1" (their hostname, else their host): give them hostnames of their own`,
+			// The inventory refuses the name first: a hostname has no case.
+			err: `"server-1" is also used by master[0]`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

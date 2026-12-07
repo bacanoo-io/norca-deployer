@@ -265,3 +265,28 @@ func TestValidateWhatTheAgentRefuses(t *testing.T) {
 		t.Fatalf("refused: %v", err)
 	}
 }
+
+// Two nodes are told apart however their addresses are written: the same
+// cluster_address, another spelling of one IPv6 address, a hostname in
+// another case (doc/errors.md 3.9).
+func TestValidateDuplicateNodesInAnyWriting(t *testing.T) {
+	for name, nodes := range map[string][]NodeConfig{
+		"cluster_address": {{Host: "h1.example", Hostname: "s1", ClusterAddress: "10.0.0.5"}, {Host: "h2.example", Hostname: "s2", ClusterAddress: "10.0.0.5"}},
+		"IPv6 spellings":  {{Host: "fd00::1", Hostname: "s1"}, {Host: "fd00:0:0::1", Hostname: "s2"}},
+		"hostname case":   {{Host: "10.0.0.1", Hostname: "Node1"}, {Host: "10.0.0.2", Hostname: "node1"}},
+	} {
+		p := validPlan()
+		p.Inventory.Masters = nodes
+		p.SetDefaults()
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "is also used by") {
+			t.Errorf("%s: got %v, want the duplicate", name, err)
+		}
+	}
+	// A node whose cluster address is its host is no duplicate of itself.
+	p := validPlan()
+	p.Inventory.Masters = []NodeConfig{{Host: "10.0.0.1", Hostname: "s1", ClusterAddress: "10.0.0.1"}}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}

@@ -6,6 +6,7 @@ package plan
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -92,11 +93,7 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		for i, key := range []string{n.Host, n.Hostname} {
-			// A host that is the node's hostname is one key, not two.
-			if key == "" || (i == 1 && key == n.Host) {
-				continue
-			}
+		for _, key := range nodeKeys(n) {
 			if prev, ok := seen[key]; ok {
 				return fmt.Errorf("%s: %q is also used by %s", what, key, prev)
 			}
@@ -379,4 +376,25 @@ func validateServerSettings(s *ServerSettings) error {
 		return fmt.Errorf("server_settings.log_level %q must be one of %s", s.LogLevel, strings.Join(agentLogLevels, ", "))
 	}
 	return nil
+}
+
+// nodeKeys are what tells a node apart: its host, hostname and cluster
+// address, an IP address in one spelling and a name in lower case (DNS
+// names have no case), each once (a host that is the hostname is one key).
+func nodeKeys(n *NodeConfig) []string {
+	var keys []string
+	for _, k := range []string{n.Host, n.Hostname, n.ClusterAddress} {
+		if k == "" {
+			continue
+		}
+		if ip := net.ParseIP(k); ip != nil {
+			k = ip.String()
+		} else {
+			k = strings.ToLower(k)
+		}
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
