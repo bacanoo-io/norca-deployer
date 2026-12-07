@@ -105,7 +105,12 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume or a Consul KV key, with --prune")
 	f.registerFormat(cmd)
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
-	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// registerRollbackScope registers --rollback-scope, of workbook apply:
+// what is rolled back after a failure is no part of a plan.
+func (f *treeFlags) registerRollbackScope(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
 }
 
 // registerReach registers the flags of a workbook command that reads the
@@ -940,6 +945,7 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 	}
 
 	f.register(cmd, true)
+	f.registerRollbackScope(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-versions", false, "Apply although the servers of the region run different major.minor versions")

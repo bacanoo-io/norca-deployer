@@ -516,7 +516,8 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 is kept. In `plan` and `apply` they may also name the stack of a namespace directory that is gone: its release is
 planned for removal (applied with `--prune`). Without them, `plan` and `apply` look for the releases of every
 namespace directory that is gone (a list of the releases of all namespaces); a search that fails is a warning,
-and with `--prune` an error: nothing is applied. `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
+and with `--prune` an error: nothing is applied. `--on-failure` is a flag of `plan` and `apply` (it changes what is sent), `--rollback-scope` of `apply` only (what a
+failure rolls back is no part of a plan).
 `--placement` and `--proxy` choose how the region is reached for one run. A command has only the flags it reads:
 `workbook import` has `--kind` but neither `--stack` nor `--namespace` (it imports every namespace), `status`, `diff`,
 `runs`, `test`, `cancel`, `destroy` and `rollback` have neither `--kind` nor the prune and failure flags (`destroy`,

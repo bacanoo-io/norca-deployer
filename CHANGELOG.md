@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- `workbook plan` has no `--rollback-scope`: it was checked and then ignored, the plan and the saved plan do not hold
+  it. It is a flag of `workbook apply`.
 - `workbook destroy` and `workbook rollback` have no `--kind`, prune, failure or `--format` flags, which they
   ignored: a destroy uninstalls every release of the stack whatever `--prune` says.
 - `workbook diff` and `workbook runs` have no `--kind`, prune or failure flags, which they ignored.
