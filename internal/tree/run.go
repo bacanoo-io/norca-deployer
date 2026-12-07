@@ -420,7 +420,18 @@ func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, 
 
 		res, err := runner.Sync(ctx, r.run(ctx, runner.Client, s, false))
 		if err != nil {
-			return out, r.failed(ctx, redact(err, s), changed)
+			err = redact(err, s)
+			// A failed or interrupted operation leaves no result, but may
+			// have changed releases of the stack before it ended: those
+			// whose revision rose are of this run too.
+			if r.RollbackRun {
+				mine, serr := changedSince(ctx, runner, r.run(ctx, runner.Client, s, true), before, s.Region)
+				if serr != nil {
+					err = errors.Join(err, fmt.Errorf("%w: the releases the stack changed were not read: %w", ErrRestoreFailed, redact(serr, s)))
+				}
+				changed = append(changed, mine...)
+			}
+			return out, r.failed(ctx, err, changed)
 		}
 
 		mine := applied(res, before, runner.Client, s.Region)

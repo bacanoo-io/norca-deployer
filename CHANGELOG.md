@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- `rollback_scope = run` also rolls back the releases the failing stack upgraded before its operation failed or was
+  interrupted. Only the stacks before it were rolled back; the failing stack's own upgrades stayed.
 - `workbook import` writes the schema `version` of an object kind. It was left out, so a kind at version 3 went
   into the tree at 1, and the servers refused the first apply of `workbook-global`.
 - The libvirt daemon of Ubuntu 26.04 and later gets `libvirt-daemon-lock`, as Debian 13 does: virtlockd is in that

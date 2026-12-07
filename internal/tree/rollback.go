@@ -4,9 +4,11 @@
 package tree
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
@@ -83,6 +85,34 @@ func revisionsOf(ctx context.Context, runner *gitops.Runner, run *gitops.StackRu
 	out := map[gitops.ReleaseRef]uint64{}
 	for _, rs := range st.Releases {
 		out[rs.Revision.Release] = rs.Revision.Number
+	}
+
+	return out, nil
+}
+
+// changedSince are the releases of a stack whose revision rose since
+// before (a release the stack did not own then was installed), as its
+// status has them now.
+func changedSince(ctx context.Context, runner *gitops.Runner, run *gitops.StackRun, before map[gitops.ReleaseRef]uint64, region string) ([]appliedRelease, error) {
+	now, err := revisionsOf(ctx, runner, run)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []appliedRelease
+	for _, ref := range slices.SortedFunc(maps.Keys(now), func(a, b gitops.ReleaseRef) int {
+		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	}) {
+		was, owned := before[ref]
+		if owned && now[ref] <= was {
+			continue
+		}
+
+		action := "upgrade"
+		if !owned {
+			action = "install"
+		}
+		out = append(out, appliedRelease{Release: ref, Before: was, Action: action, client: runner.Client, region: region})
 	}
 
 	return out, nil

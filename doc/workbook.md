@@ -454,7 +454,8 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
   stacks are sent with their own settings.
 - `--rollback-scope release` (default, `limits.rollback_scope`): the run stops, the stacks applied before
   stay. `run`: the releases the run upgraded before the failure are rolled back to the revisions they had
-  before the run, newest first. A release the run installed stays installed, and the output says so. The
+  before the run, newest first; those of the failing stack too, read from its status after the failed or
+  interrupted operation (a release whose revision rose). A release the run installed stays installed, and the output says so. The
   list is kept in memory only: if the deployer itself stops, the next run simply goes forward.
 - `--test` or `limits.test = "after-apply"`: after each stack's operation succeeded, the test hooks of the
   releases it installed or upgraded run; a failed test fails the run, and with `on_failure = rollback` those
