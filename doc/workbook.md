@@ -65,7 +65,9 @@ cluster-config/
   quotas, node pools, the ACL kinds, admin network policies, admission policies, object kinds and the scheduler
   and autopilot configuration; `namespaces/<ns>/` takes jobs, Variables, CSI volumes, external services, objects,
   network policies and intentions. A file of another kind is refused.
-- One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
+- One object per file. Files and directories whose names start with `_` or `.` are left out (drafts). Inside the
+  directory of a written stack or module (`stacks/<name>/`, `modules/<name>/`) only those with `.` are: a
+  `files/_helpers.tpl` is one of its files, as `rigger` reads it.
 - The file name before the extension is the name of the object, by Rigger's rule: lower case letters, digits, `-`
   and `_`, starting with a letter or digit, at most 63 characters. The block is labelled with the same name
   (`developer.acl.hcl` holds `policy "developer"`); the scheduler and autopilot configurations have no label.

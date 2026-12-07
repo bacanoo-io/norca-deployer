@@ -432,7 +432,7 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 		}
 
 		base := d.Name()
-		if ignored(base) {
+		if ignored(base) && !writtenFile(p) {
 			if slices.Contains(reservedFiles, base) {
 				errs = append(errs, fmt.Errorf("%s: %s is reserved and not supported yet", p, base))
 			}
@@ -485,6 +485,17 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 // snippets start with _ or . (design §4, naming rules).
 func ignored(base string) bool {
 	return strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".")
+}
+
+// writtenFile reports whether p, a file or directory whose name starts
+// with _, is inside the directory of a written stack or module: one of its
+// files (a template helper, a script), as rigger reads them, not a draft. The stack and
+// module directories themselves are drafts with a leading _ as elsewhere.
+func writtenFile(p string) bool {
+	parts := strings.Split(p, "/")
+
+	return len(parts) >= 3 && (parts[0] == "stacks" || parts[0] == "modules") &&
+		strings.HasPrefix(parts[len(parts)-1], "_")
 }
 
 // windowsReserved are the device names Windows refuses as file names, with

@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A file whose name starts with `_` inside a written stack or module of a workbook (`stacks/data/files/_helpers.tpl`)
+  is sent with it. It was left out as a draft, so the stack missed a file that `rigger stack plan` reads.
 - A workbook object whose file name breaks Rigger's rule for names (`Team.Ops.acl.hcl`) or whose block is labelled
   with another name (`policy "other"` in `x.acl.hcl`) is refused when the workbook is loaded. `validate` passed it,
   and the plan failed.
