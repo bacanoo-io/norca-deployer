@@ -114,8 +114,8 @@ func renderExternal(reg *externalRegistration) ([]byte, error) {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body().AppendNewBlock("external", []string{reg.ServiceName}).Body()
 
-	if ext.LocalID != "" && ext.LocalID != reg.ServiceName {
-		setString(body, "id", ext.LocalID)
+	if reg.ID != "" && reg.ID != reg.ServiceName {
+		setString(body, "id", reg.ID)
 	}
 
 	setString(body, "address", reg.Address)

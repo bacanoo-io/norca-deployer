@@ -120,6 +120,11 @@ GitHub release.
 
 ### Fixed
 
+- `workbook import` keeps the ID of an external service registration. It read the ID of the Consul-compatible API
+  only, so a service applied with `id = "db-primary"` was written without it and the next apply made a second
+  registration; two registrations of one service (`db-1`, `db-2` of `db`) wrote the same file, the second over the
+  first; and a registration a release owns by its ID was imported too. A registration is now written to a file named
+  by its ID, and one whose file another took is listed, not written over.
 - `workbook import` leaves out a job submitted with values of its variables (`norca job run -var ...`, a var file) and
   lists it with the names of the `-var` variables. It wrote the source without the values, which the next apply
   submitted as another job, or failed on a variable without a default.

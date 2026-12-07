@@ -540,7 +540,7 @@ norca-deployer workbook apply -d cluster-config
   listed and left for you to write; so is a job submitted with values of its variables, `-var` or a var file, as its
   source alone is another job: the list names the `-var` variables, never their values).
 - A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
-  apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
+  apply` (one file per registration, named by its ID, with `id` when it is not the name of the service), a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
   network-policy apply`; a quota with cores, disk, networks or devices in a region limit, and a node pool or a
   network policy whose meta or selector has a key that is no name of an attribute, is left out with the reason.
 - The directories are those of the layout above: `global/node-pools/`, `global/acl/roles/`,
