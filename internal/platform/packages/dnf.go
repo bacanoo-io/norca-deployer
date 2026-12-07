@@ -188,7 +188,7 @@ dnf_expect() {
   rpm_v=$(rpm_versions "$1")
   [ -n "$rpm_v" ] || die "package $1 is not installed after dnf install"
   [ -z "$2" ] || rpm_match "$rpm_v" "$2" || die "package $1: version $(printf '%s' "$rpm_v" | tr '\n' ' ') installed, $2 requested"
-  log "package $1 $(printf '%s\n' "$rpm_v" | sed -n '1s/^0://p')"
+  log "package $1 $(printf '%s\n' "$rpm_v" | sed '1!d;s/^0://')"
 }
 
 # dnf_require NAME VERSION FILE stops unless a package that the plan

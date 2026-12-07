@@ -122,6 +122,7 @@ GitHub release.
 
 ### Fixed
 
+- The log of a dnf package installed at an epoch other than 0 names its version (`package p 2:1.0-1`). It was empty.
 - An apt repository password with whitespace is refused, in the plan and after it is decrypted. apt reads its
   `auth.conf` as tokens with no quoting, so a space cut the password; a decrypted one was not checked for line breaks
   at all.
