@@ -1261,15 +1261,40 @@ func (r *Reconciler) armStoredWindows(ctx context.Context, names []string) {
 	}
 }
 
-// eventRef is the branch or tag an event names, "" when none.
+// eventRef is the branch or tag an event names, "" when none. A full ref
+// is the branch or tag it names: the poll of a binding of ref =
+// "refs/heads/main" names the ref as it is written, a push the branch.
 func eventRef(e *WebhookEvent) string {
-	switch {
-	case e == nil:
+	if e == nil {
 		return ""
+	}
+	full := func(r string) string {
+		if t, ok := strings.CutPrefix(r, "refs/tags/"); ok {
+			return "tag " + t
+		}
+		if b, ok := strings.CutPrefix(r, "refs/heads/"); ok {
+			return "branch " + b
+		}
+		return ""
+	}
+	switch {
 	case e.Tag != "":
+		if r := full(e.Tag); r != "" {
+			return r
+		}
 		return "tag " + e.Tag
 	case e.Branch != "":
+		if r := full(e.Branch); r != "" {
+			return r
+		}
+		// Another ref (refs/pull/1/head) is no branch: compared as it is.
+		if strings.HasPrefix(e.Branch, "refs/") {
+			return e.Branch
+		}
 		return "branch " + e.Branch
+	}
+	if r := full(e.Ref); r != "" {
+		return r
 	}
 	return e.Ref
 }

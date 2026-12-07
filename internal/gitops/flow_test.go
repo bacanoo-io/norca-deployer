@@ -1106,4 +1106,17 @@ func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
 	if trigger, commit := pending("e"); trigger != triggerWebhook || commit != "c3" {
 		t.Errorf("a push to main, then a poll of main: %s at %q, want the webhook run at the newer c3", trigger, commit)
 	}
+
+	// A binding of ref = "refs/heads/main": its poll names the ref as it is
+	// written, the push the branch; one branch all the same.
+	r.ScheduleTrigger("f", triggerWebhook, &WebhookEvent{Ref: "refs/heads/main", Branch: "main", CommitSHA: "c2"})
+	r.ScheduleTrigger("f", triggerPoll, &WebhookEvent{Event: "poll", Branch: "refs/heads/main", CommitSHA: "c3"})
+	if trigger, commit := pending("f"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push to main, then a poll of refs/heads/main: %s at %q, want the webhook run at the newer c3", trigger, commit)
+	}
+	r.ScheduleTrigger("g", triggerWebhook, &WebhookEvent{Ref: "refs/tags/v2", Tag: "v2", CommitSHA: "c2"})
+	r.ScheduleTrigger("g", triggerPoll, &WebhookEvent{Event: "poll", Tag: "refs/tags/v2", CommitSHA: "c3"})
+	if trigger, commit := pending("g"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push of v2, then a poll of refs/tags/v2: %s at %q, want the webhook run at the newer c3", trigger, commit)
+	}
 }
