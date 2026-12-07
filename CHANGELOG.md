@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A connection the bastion refuses no longer closes the SSH session of the tunnel: every other connection through
+  it ended with EOF. Only a dial that fails without an answer of the bastion opens the session again.
 - `gitops destroy` of a binding without `region` names the region of the servers in the stack it sends. Rigger read
   the stack as of `global`, and the servers of any other region refused the destroy.
 - A GitOps run whose binding status cannot be read does not start, as the poll does not. It went on with an empty

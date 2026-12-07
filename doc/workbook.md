@@ -295,7 +295,8 @@ region "eu-1" {
   without `placement`, `proxy` and `git` blocks changes nothing: the flows connect directly or through the
   variables of the environment, as before.
 - **A bastion** is one SSH session per region with a keepalive; each request is a `direct-tcpip` channel. The
-  bastion needs no SFTP. A session that broke is opened again at the next request.
+  bastion needs no SFTP. A session that broke is opened again at the next request; a connection the bastion refuses
+  (no route, a forwarding it does not allow) fails alone, and the session stays.
 - **Not supported:** NTLM and Kerberos proxy authentication, and PAC scripts (Basic only; use an SSH bastion or a
   reverse proxy). A reverse proxy or a load balancer in front of the API is no hop: give its address, and
   `tls_server_name` when it terminates TLS.
