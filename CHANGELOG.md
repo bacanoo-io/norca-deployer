@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps image update recognises a running image pinned to its digest (`repo:tag@sha256:...`). The repository was
+  read as `repo:tag`, so the update never matched and stayed "applying".
 - A node scaling Variable over the 64 KiB Norca takes stops the apply before it is sent, with its size and, for
   `install: boot`, the size of the install script in it. Norca's refusal came only after the earlier Variable was
   written.

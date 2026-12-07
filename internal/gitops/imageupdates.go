@@ -237,16 +237,18 @@ func groupImages(ctx context.Context, g stackGroup, b *config.GitOpsBinding) ([]
 }
 
 // splitImage splits an image reference into its repository and tag; a
-// digest is the tag.
+// digest is the tag when the reference has no tag, and is dropped from a
+// tag pinned to it (repo:tag@sha256:...).
 func splitImage(ref string) (string, string) {
-	if repo, digest, ok := strings.Cut(ref, "@"); ok {
-		return repo, digest
+	name, digest, pinned := strings.Cut(ref, "@")
+	slash := strings.LastIndex(name, "/")
+	if i := strings.LastIndex(name, ":"); i > slash {
+		return name[:i], name[i+1:]
 	}
-	slash := strings.LastIndex(ref, "/")
-	if i := strings.LastIndex(ref, ":"); i > slash {
-		return ref[:i], ref[i+1:]
+	if pinned {
+		return name, digest
 	}
-	return ref, "latest"
+	return name, "latest"
 }
 
 // imageMatches reports whether a running repository is the image of an

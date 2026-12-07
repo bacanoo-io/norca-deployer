@@ -149,6 +149,9 @@ func TestSplitImage(t *testing.T) {
 		"registry.example:5000/acme/api":       {"registry.example:5000/acme/api", "latest"},
 		"api":                                  {"api", "latest"},
 		"acme/api@sha256:abc":                  {"acme/api", "sha256:abc"},
+		// A tag pinned to its digest: the tag is what an entry names
+		// (doc/errors.md 2.16).
+		"registry.example:5000/acme/api:1.4.3@sha256:abc": {"registry.example:5000/acme/api", "1.4.3"},
 	} {
 		repo, tag := splitImage(ref)
 		if repo != want[0] || tag != want[1] {
