@@ -122,6 +122,8 @@ GitHub release.
 
 ### Fixed
 
+- A Consul KV value of the workbook whose text is not in Unicode NFC (a decomposed `é`) goes as `value_base64`, so it
+  is stored byte for byte. HCL normalizes its strings, and the value was stored with other bytes.
 - `workbook validate --rigger` gives `rigger stack validate` a value for each variable the build makes (a resolved
   secret, a decrypted KV value), a placeholder, never the secret. Those variables have no default, so every stack with
   a value form failed, the shipped example too.

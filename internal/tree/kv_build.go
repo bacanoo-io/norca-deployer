@@ -84,7 +84,9 @@ func (s *Stack) kvEntries(moduleDir string, kv *KV, r *values.Resolver, byName m
 			}
 
 			body.SetAttributeTraversal("value", hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: s.plainVar(plain)}})
-		case utf8.Valid(e.Value):
+		// A text HCL keeps as it is: cty normalizes a string to NFC, which
+		// would store a decomposed text with other bytes.
+		case utf8.Valid(e.Value) && cty.StringVal(string(e.Value)).AsString() == string(e.Value):
 			body.SetAttributeValue("value", cty.StringVal(string(e.Value)))
 		default:
 			body.SetAttributeValue("value_base64", cty.StringVal(base64.StdEncoding.EncodeToString(e.Value)))
