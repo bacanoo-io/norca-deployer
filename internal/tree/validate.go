@@ -17,6 +17,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // CheckSyntax parses every HCL file of the built stacks: a file that is no
@@ -63,9 +65,10 @@ func WriteStacks(out string, stacks []*Stack) error {
 }
 
 // RiggerValidate runs the installed rigger program (rigger stack validate)
-// on each stack, written to a temporary directory (design G23). The values
-// of a stack are not given: a variable without a default is the servers'
-// to check.
+// on each stack, written to a temporary directory (design G23). The
+// variables the build made get placeholders (riggerValidateArgs); the
+// values of the workbook's own variables are not given: a variable without
+// a default is the servers' to check.
 func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	if rigger == "" {
 		rigger = "rigger"
@@ -91,7 +94,11 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	for _, s := range stacks {
 		var out bytes.Buffer
 
-		cmd := exec.CommandContext(ctx, bin, "stack", "validate", filepath.Join(dir, s.Name))
+		args, err := riggerValidateArgs(dir, s)
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Stdout, cmd.Stderr = &out, &out
 
 		if err := cmd.Run(); err != nil {
@@ -100,4 +107,28 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// placeholderValue is the value rigger stack validate is given for a
+// variable the build made: a resolved secret or a decrypted KV value,
+// which never goes to disk.
+const placeholderValue = "workbook-validate-placeholder"
+
+// riggerValidateArgs are the arguments of rigger stack validate for the
+// stack s written under dir. The variables the build made have no
+// default; a values file next to the stack gives each a placeholder.
+func riggerValidateArgs(dir string, s *Stack) ([]string, error) {
+	args := []string{"stack", "validate", filepath.Join(dir, s.Name)}
+	if len(s.Values) == 0 {
+		return args, nil
+	}
+	f := hclwrite.NewEmptyFile()
+	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
+		f.Body().SetAttributeValue(name, cty.StringVal(placeholderValue))
+	}
+	path := filepath.Join(dir, s.Name+".vars.hcl")
+	if err := os.WriteFile(path, f.Bytes(), 0o600); err != nil {
+		return nil, err
+	}
+	return append(args, "--values", path), nil
 }

@@ -122,6 +122,9 @@ GitHub release.
 
 ### Fixed
 
+- `workbook validate --rigger` gives `rigger stack validate` a value for each variable the build makes (a resolved
+  secret, a decrypted KV value), a placeholder, never the secret. Those variables have no default, so every stack with
+  a value form failed, the shipped example too.
 - A path of the workbook startup configuration that starts with `~/` (`ssh_key_path`, `known_hosts_file`, `tofu_file`,
   `key_file`, `token_file`, `ca_cert`) is in the home directory. It was joined to the directory of the configuration.
 - A JSON plan or file takes JSON's `\/` escape. It was read through YAML, which does not know it, and failed to load.
