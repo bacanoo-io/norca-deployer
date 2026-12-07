@@ -335,8 +335,15 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		return err
 	}
 
+	// A paused binding does not run: the sync it is asked for is served
+	// as skipped, but a changed spec is served only by a run, so while
+	// paused its hash is not recorded, and the unpause runs it.
 	hash := specHash(spec)
-	if hash != cur.SpecHash || (spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed) {
+	changed := hash != cur.SpecHash
+	if spec.Paused {
+		hash, changed = cur.SpecHash, false
+	}
+	if changed || (spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed) {
 		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
 	}
 

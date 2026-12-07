@@ -327,6 +327,7 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   operator may not have seen yet (the status says `paused` once it has).
 - `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
   it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
+  A spec changed while the Binding is paused (its values, its policy) runs when the pause ends.
 - `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
   run** on it: `resume` first.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies

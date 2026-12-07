@@ -1259,3 +1259,35 @@ func TestReconcile_UnpauseKeepsFailures(t *testing.T) {
 		t.Fatalf("status after the resume %+v", st)
 	}
 }
+
+// A spec changed while the binding is paused runs when it is unpaused: the
+// run it scheduled was skipped, so the change is not served yet
+// (doc/errors.md 5.4).
+func TestReconcile_SpecChangedWhilePausedRunsAtTheUnpause(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	first := repo.commit(stackFiles("team-a", "1.0.0"))
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.start()
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	waitStatus(t, backend, "team-a", "web", "the first commit applied", func(s Status) bool { return s.LastAppliedCommit == first })
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true`))
+	waitStatus(t, backend, "team-a", "web", "the binding paused", func(s Status) bool { return s.Paused })
+
+	second := repo.commit(stackFiles("team-a", "2.0.0"))
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"paused": true, "values": {"replicas": 2}`))
+	time.Sleep(200 * time.Millisecond)
+	if st, _ := statusOf(t, backend, "team-a", "web"); st.LastAppliedCommit != first {
+		t.Fatalf("a paused binding applied %s", st.LastAppliedCommit)
+	}
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"values": {"replicas": 2}`))
+	waitStatus(t, backend, "team-a", "web", "the changed spec run at the unpause", func(s Status) bool {
+		return !s.Paused && s.LastAppliedCommit == second
+	})
+}
