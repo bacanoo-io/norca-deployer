@@ -120,6 +120,8 @@ GitHub release.
 
 ### Fixed
 
+- The install script no longer reports `/var/lib/norca-deployer` as changed on every run with Consul DNS forwarding:
+  the DNS step set it to 0755, the machine steps to 0700. Both keep it at 0700.
 - A file copied with sudo or doas whose install fails (a password asked for, the command not allowed) no longer
   leaves its temporary file, which may hold a secret, in `/tmp` of the node.
 - A libvirt restart whose migration check got no answer from virsh also looks at virtqemud when the start of the
