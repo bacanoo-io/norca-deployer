@@ -120,6 +120,12 @@ GitHub release.
 
 ### Fixed
 
+- SSH host certificates work with `host_key_checking` `strict` and `tofu`. A node known by a `@cert-authority` line
+  was refused as "host key changed": the connection asked for the type of the authority's key as a host key, not
+  for the certificate. With `tofu`, a node that showed a certificate had the certificate recorded, and the next
+  connection to it, and to any other node with a certificate, failed. The connection now asks for a certificate where
+  an authority is known, and `tofu` records the key of a certificate no known authority signed. A key that is refused
+  for another reason than a mismatch is reported as refused, not as changed.
 - The `hosts` section no longer deletes the rest of `/etc/hosts` when its end line was removed by hand. Every line
   after `# BEGIN norca-deployer` was taken as the section and dropped, the administrator's own lines too, on every
   apply. Such a file now fails the apply of the node with what to do, and is left as it is.
