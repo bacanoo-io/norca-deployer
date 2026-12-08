@@ -231,3 +231,58 @@ func TestShippedDefaults(t *testing.T) {
 		}
 	}
 }
+
+// Ubuntu 26.04 ships virtlockd in libvirt-daemon-lock, which only a
+// Recommends of libvirt-daemon pulls, and apt installs without them; 24.04
+// has it in libvirt-daemon-system, and no such package (doc/errors.md 6.3).
+func TestPackagesUbuntuDaemonLock(t *testing.T) {
+	for version, want := range map[string]bool{"22.04": false, "24.04": false, "26.04": true, "26.10": true} {
+		got := Packages(facts("ubuntu", version), all)
+		if has := slices.Contains(names(got), "libvirt-daemon-lock"); has != want {
+			t.Errorf("ubuntu %s: libvirt-daemon-lock %t, want %t", version, has, want)
+		}
+		if r := repos(got)["libvirt-daemon-lock"]; want && r != "main" {
+			t.Errorf("ubuntu %s: libvirt-daemon-lock from %q, want main", version, r)
+		}
+	}
+}
+
+// libvirt-daemon-lock is a package of Debian from 13 and of Ubuntu from
+// 26.04: a derivative of the Debian family numbers its own releases
+// (Linux Mint 22 is of Ubuntu 24.04), and its version says nothing of it.
+func TestPackagesDaemonLockOfADerivative(t *testing.T) {
+	for _, id := range []string{"linuxmint", "pop", "elementary", "kali"} {
+		f := facts(id, "22")
+		f.Family = host.FamilyDebian
+		pkgs := Packages(f, all)
+		i := slices.IndexFunc(pkgs, func(p Package) bool { return p.Name == "libvirt-daemon-lock" })
+		if i < 0 || !pkgs[i].Optional {
+			t.Errorf("%s 22: libvirt-daemon-lock not optional: %+v", id, pkgs)
+		}
+	}
+	for _, f := range []*host.Facts{facts("debian", "13"), facts("ubuntu", "26.04")} {
+		for _, p := range Packages(f, all) {
+			if p.Optional {
+				t.Errorf("%s %s: optional %s", f.OSID, f.OSVersion, p.Name)
+			}
+		}
+	}
+}
+
+// Debian testing and sid have no VERSION_ID: the release is not known, and
+// libvirt-daemon-lock is optional, installed when the repositories have
+// it, as on a derivative. Debian 12 and Ubuntu 24.04 still get none.
+func TestPackagesDaemonLockOfAnUnknownRelease(t *testing.T) {
+	for _, id := range []string{"debian", "ubuntu"} {
+		pkgs := Packages(facts(id, ""), all)
+		i := slices.IndexFunc(pkgs, func(p Package) bool { return p.Name == "libvirt-daemon-lock" })
+		if i < 0 || !pkgs[i].Optional {
+			t.Errorf("%s without a version: libvirt-daemon-lock not optional: %+v", id, pkgs)
+		}
+	}
+	for _, f := range []*host.Facts{facts("debian", "12"), facts("ubuntu", "24.04")} {
+		if slices.Contains(names(Packages(f, all)), "libvirt-daemon-lock") {
+			t.Errorf("%s %s: libvirt-daemon-lock", f.OSID, f.OSVersion)
+		}
+	}
+}

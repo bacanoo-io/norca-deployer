@@ -10,16 +10,15 @@ import (
 
 // DeploymentPlan represents the entire cluster deployment plan.
 type DeploymentPlan struct {
-	Version         string         `yaml:"version" json:"version"`
-	Kind            string         `yaml:"kind" json:"kind"`
-	Metadata        MetadataConfig `yaml:"metadata" json:"metadata"`
-	CredentialsFile string         `yaml:"credentials_file,omitempty" json:"credentials_file,omitempty"`
-	Release         ReleaseConfig  `yaml:"release" json:"release"`
-	Paths           PlatformPaths  `yaml:"paths,omitempty" json:"paths,omitempty"`
-	Tuning          TuningConfig   `yaml:"tuning,omitempty" json:"tuning,omitempty"`
-	Network         NetworkConfig  `yaml:"network" json:"network"`
-	Security        SecurityConfig `yaml:"security" json:"security"`
-	Backup          *BackupConfig  `yaml:"backup,omitempty" json:"backup,omitempty"`
+	Version  string         `yaml:"version" json:"version"`
+	Kind     string         `yaml:"kind" json:"kind"`
+	Metadata MetadataConfig `yaml:"metadata" json:"metadata"`
+	Release  ReleaseConfig  `yaml:"release" json:"release"`
+	Paths    PlatformPaths  `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Tuning   TuningConfig   `yaml:"tuning,omitempty" json:"tuning,omitempty"`
+	Network  NetworkConfig  `yaml:"network" json:"network"`
+	Security SecurityConfig `yaml:"security" json:"security"`
+	Backup   *BackupConfig  `yaml:"backup,omitempty" json:"backup,omitempty"`
 	// Autopilot is the standby part of the autopilot configuration of the
 	// region: target_voters and the failover times of standby servers.
 	Autopilot *AutopilotConfig `yaml:"autopilot,omitempty" json:"autopilot,omitempty"`
@@ -708,6 +707,10 @@ type GitOpsBinding struct {
 	Region    string `yaml:"region,omitempty" json:"region,omitempty"`
 	// Values are values of the variables of the stack.
 	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"`
+	// SecretValues are the strings of Values that ResolvedGitOpsBindings
+	// decrypted (or took from the generated secrets): a run redacts them
+	// from what it reports.
+	SecretValues []string `yaml:"-" json:"-"`
 	// Source makes the binding one of a published stack
 	// (gitops-rigger-design.md 5.2 (b)): <namespace>/<name> in the global
 	// registry, <name> in another registry the servers have synced. The
@@ -775,8 +778,9 @@ type GitOpsPolicy struct {
 	// AutoApply, of a tree binding, are the kinds (identifiers and groups
 	// of the tree) a stack's plan may change to be applied by the run;
 	// another stack is planned and left for a tree apply, and the stacks
-	// after it wait too. Unset applies every stack; [] none.
-	AutoApply []string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
+	// after it wait too. Unset applies every stack; [] none. A pointer, so
+	// that a save keeps [] apart from unset (omitempty drops an empty list).
+	AutoApply *[]string `yaml:"auto_apply,omitempty" json:"auto_apply,omitempty"`
 	// Drift is what the daemon does when a release of the stack drifted
 	// (gitops-rigger-design.md 5.5): report (default) or heal, which rolls
 	// each drifted release back to its deployed revision (applying the

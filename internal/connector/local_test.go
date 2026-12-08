@@ -139,3 +139,20 @@ func TestLocalCopyFileReplacesByRename(t *testing.T) {
 		t.Fatalf("files left behind: %v", entries)
 	}
 }
+
+// ExecuteStdout of the local connector leaves standard error out, as the
+// one over SSH does.
+func TestLocalExecuteStdout(t *testing.T) {
+	cmd := "echo warn >&2; echo out"
+	if runtime.GOOS == "windows" {
+		cmd = "[Console]::Error.WriteLine('warn'); 'out'"
+	}
+	l := NewLocalConnector(context.Background())
+	out, err := ExecuteStdout(l, cmd)
+	if err != nil || strings.TrimSpace(out) != "out" {
+		t.Fatalf("ExecuteStdout = %q, %v", out, err)
+	}
+	if out, _ := l.ExecuteCommand(cmd); !strings.Contains(out, "warn") {
+		t.Fatalf("ExecuteCommand = %q, want standard error with it", out)
+	}
+}

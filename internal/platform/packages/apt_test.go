@@ -392,12 +392,14 @@ func TestAptRepositoryIndexRetriedAfterAFailedUpdate(t *testing.T) {
 		}
 		return stepNamed(t, steps, "apt repository internal")
 	}
+	// The host digests the files as they are, so the check follows each
+	// of them.
 	first := repoStep()
-	hp.Apt.Repositories[0].URI = "https://mirror.example.com/debian"
-	if moved := repoStep(); moved.Check == first.Check {
-		t.Fatalf("the check does not follow the files of the repository: %q", moved.Check)
+	for _, f := range first.Files {
+		if !strings.Contains(first.Check, "'"+f.Path+"'") {
+			t.Fatalf("the check does not follow %s: %q", f.Path, first.Check)
+		}
 	}
-	hp.Apt.Repositories[0].URI = "https://apt.example.com/debian"
 
 	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
 		t.Skip("the stamp is under /var/lib/norca-deployer: a Linux test container as root")
@@ -731,5 +733,38 @@ func TestAptAddedInstalledOnlyWhenMissing(t *testing.T) {
 	out, err = runApply(t, stepNamed(t, steps, "apt packages"), `apt_has() { :; }`, cmds)
 	if err != nil || strings.Contains(out, "apt-get install") || !strings.Contains(out, "apt-get update") {
 		t.Fatalf("second apply: %v\n%s", err, out)
+	}
+}
+
+// An optional package the libvirt block added (libvirt-daemon-lock on a
+// derivative of Debian or Ubuntu, whose release may lack it) is installed
+// only when apt has a candidate for it; without one neither the install
+// nor the check of the versions fails.
+func TestAptOptionalPackageOnlyWithACandidate(t *testing.T) {
+	sel := &Selection{Packages: []config.HostPackage{{Name: "qemu-system-x86"}, {Name: "libvirt-daemon-lock"}}}
+	c := Context{Plan: &config.DeploymentPlan{}, Arch: "amd64", Added: []string{"qemu-system-x86", "libvirt-daemon-lock"},
+		Optional: []string{"libvirt-daemon-lock"}}
+	steps, err := Apt{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cand, want := range map[string]bool{"": false, "(none)": false, "10.0.0-1": true} {
+		policy := `[ "$1" = policy ] || exit 0; echo "$2:"; echo "  Installed: (none)"`
+		if cand != "" {
+			policy += "; echo '  Candidate: " + cand + "'"
+		}
+		cmds := map[string]string{"apt-get": `echo "apt-get $*"`, "apt-cache": policy}
+		out, err := runApply(t, stepNamed(t, steps, "apt packages"), `apt_has() { false; }`, cmds)
+		if err != nil || !strings.Contains(out, "qemu-system-x86") || strings.Contains(out, "libvirt-daemon-lock") != want {
+			t.Errorf("candidate %q: install %v\n%s", cand, err, out)
+		}
+		if want {
+			continue
+		}
+		// Not installed: the check of the versions takes it.
+		out, err = runApply(t, stepNamed(t, steps, "apt versions"), `installed_version() { [ "$1" = qemu-system-x86 ] && echo 1.0; true; }`, cmds)
+		if err != nil {
+			t.Errorf("candidate %q: versions %v\n%s", cand, err, out)
+		}
 	}
 }

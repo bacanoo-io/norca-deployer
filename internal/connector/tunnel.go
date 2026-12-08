@@ -119,6 +119,12 @@ func (t *SSHTunnel) DialContext(ctx context.Context, network, addr string) (net.
 	if ctx.Err() != nil {
 		return nil, err
 	}
+	// The bastion answered: it refused this connection (no route, a
+	// forwarding it does not allow). The session is alive, and the other
+	// connections through it go on.
+	if _, refused := errors.AsType[*ssh.OpenChannelError](err); refused {
+		return nil, fmt.Errorf("through the bastion %s: %w", t.opts.Host, err)
+	}
 
 	// The session may be dead (a dropped TCP connection): a new one, once.
 	t.drop(client)

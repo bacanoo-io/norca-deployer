@@ -289,7 +289,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 		fmt.Printf("==> [4/5] Provisioning Client (Worker) nodes (%d nodes)...\n", len(clients))
 		r.prepareAll(ctx, clients)
 		clientErr = r.restartClients(ctx, clients)
-		if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+		if err := r.recordClients(clients, clientErr); err != nil {
 			return err
 		}
 	} else {
@@ -297,12 +297,12 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.warnLibvirtVersions(all)
 
-	if ctx.Err() != nil {
-		return interrupted(ctx, "the post-cluster phase")
+	if err := stopBeforePostCluster(ctx, clientErr); err != nil {
+		return err
 	}
 	fmt.Printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
-	if err := r.postClusterTasks(masters[0]); err != nil {
-		return fmt.Errorf("post-cluster tasks failed: %w", err)
+	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
+		return postClusterFailed(err, clientErr)
 	}
 
 	if clientErr != nil {
@@ -310,6 +310,20 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	fmt.Printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
 	return nil
+}
+
+// stopBeforePostCluster is the end of an apply interrupted before the
+// post-cluster phase, with the failure of the clients when a batch failed:
+// the interrupt must not hide it. nil when there was no interrupt.
+func stopBeforePostCluster(ctx context.Context, clientErr error) error {
+	if ctx.Err() == nil {
+		return nil
+	}
+	err := interrupted(ctx, "the post-cluster phase")
+	if clientErr != nil {
+		err = errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), err)
+	}
+	return err
 }
 
 // resolveArtifacts downloads (or reads) and verifies the Norca binary and
@@ -453,9 +467,9 @@ func (r *Runner) prepareNode(t *target) error {
 		if err := r.libvirtCRB(t); err != nil {
 			return err
 		}
-		sel, cands, added := r.libvirtPackages(t, sel)
+		sel, cands, added, optional := r.libvirtPackages(t, sel)
 		steps, err := t.drivers.Packages.Steps(sel, packages.Context{Plan: r.plan, Arch: node.Arch, Resolve: r.resolveSecret,
-			Candidates: cands, Added: added})
+			Candidates: cands, Added: added, Optional: optional})
 		if err != nil {
 			return fmt.Errorf("host packages: %w", err)
 		}
@@ -721,13 +735,18 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// stopped) start first: they join the running servers through
 		// their retry_join list and become Raft peers, so that the servers
 		// restarted after them find all peers of the plan.
+		// An interrupt stops the starts, but the servers already started
+		// are checked healthy first, so that the next apply does not
+		// restart them again.
 		var started []*target
+		var stopped error
 		for _, t := range masters {
 			if t.wasRunning {
 				continue
 			}
 			if ctx.Err() != nil {
-				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
+				stopped = fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
+				break
 			}
 			fmt.Printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
@@ -735,11 +754,24 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			started = append(started, t)
 		}
+		startedPeers := expectPeers
+		if stopped != nil {
+			// The servers not started are no peers yet.
+			startedPeers = len(started)
+			for _, t := range masters {
+				if t.wasRunning {
+					startedPeers++
+				}
+			}
+		}
 		for _, t := range started {
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			if err := r.waitHealthy(t, startedPeers); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
+		}
+		if stopped != nil {
+			return stopped
 		}
 		for _, t := range masters {
 			if !t.wasRunning {
@@ -965,7 +997,10 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 	if r.store != nil {
 		tofuFile = r.store.KnownHostsPath()
 	}
-	hostKeyCallback, err := connector.HostKeyCallback(c.HostKeyChecking, connector.ExpandHome(c.KnownHostsFile), tofuFile)
+	// The files of the plan are relative to it, as its other paths.
+	c.KnownHostsFile = r.plan.ResolveLocalPath(connector.ExpandHome(c.KnownHostsFile))
+	c.SSHKeyPath = r.plan.ResolveLocalPath(connector.ExpandHome(c.SSHKeyPath))
+	hostKeyCallback, err := connector.HostKeyCallback(c.HostKeyChecking, c.KnownHostsFile, tofuFile)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,6 +1036,11 @@ func (r *Runner) resolveSecret(val string) (string, error) {
 // no master key).
 func resolveSecretWith(vault *crypto.Vault, val string) (string, error) {
 	if !strings.HasPrefix(strings.TrimSpace(val), crypto.EncryptedPrefix) {
+		// Another !enc: form is no plain value: used as written, it
+		// would be a wrong credential or key.
+		if strings.HasPrefix(strings.TrimSpace(val), "!enc:") {
+			return "", fmt.Errorf("an encrypted value is not in the form %s... that norca-deployer secret encrypt writes", crypto.EncryptedPrefix)
+		}
 		return val, nil
 	}
 	if vault == nil {
@@ -1066,39 +1106,37 @@ func (r *Runner) resolveReplicationToken() error {
 // cluster (policies, node pools, namespaces, secrets, the node scaling
 // Variables) and applies the Rigger stack and the GitOps bindings, all
 // through the first server.
-func (r *Runner) postClusterTasks(first *target) error {
+//
+// The first interrupt (ctx) lets the step in progress finish and starts no
+// other.
+func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 	token, err := r.aclBootstrap(first)
 	if err != nil {
 		return err
 	}
-	if err := r.decommission(first, token); err != nil {
-		return err
+	for _, s := range []struct {
+		name string
+		run  func(*target, string) error
+	}{
+		{"the decommission", r.decommission},
+		{"the autopilot configuration", r.applyAutopilot},
+		{"the ACL policies", r.applyACLPolicies},
+		{"the node pools", r.applyNodePools},
+		{"the namespaces", r.applyNamespaces},
+		{"the secrets", r.bootstrapSecrets},
+		{"the node scaling Variables", r.publishNodeScaling},
+		{"the Rigger stack", r.deployRigger},
+		{"the GitOps bindings", r.deployGitOps},
+		{"the workbook", r.deployTree},
+	} {
+		if ctx.Err() != nil {
+			return interrupted(ctx, s.name)
+		}
+		if err := s.run(first, token); err != nil {
+			return err
+		}
 	}
-	if err := r.applyAutopilot(first, token); err != nil {
-		return err
-	}
-	if err := r.applyACLPolicies(first, token); err != nil {
-		return err
-	}
-	if err := r.applyNodePools(first, token); err != nil {
-		return err
-	}
-	if err := r.applyNamespaces(first, token); err != nil {
-		return err
-	}
-	if err := r.bootstrapSecrets(first, token); err != nil {
-		return err
-	}
-	if err := r.publishNodeScaling(first, token); err != nil {
-		return err
-	}
-	if err := r.deployRigger(first, token); err != nil {
-		return err
-	}
-	if err := r.deployGitOps(first, token); err != nil {
-		return err
-	}
-	return r.deployTree(first, token)
+	return nil
 }
 
 // aclBootstrap bootstraps the ACL system once and stores the management
@@ -1316,4 +1354,29 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 		fmt.Printf("    ACL bootstrapped; management token stored encrypted in %s\n", tokenPath)
 	}
 	return token, nil
+}
+
+// recordClients records the clients that were installed, also when a batch
+// failed (clientErr); a failure to save keeps that of the clients.
+func (r *Runner) recordClients(clients []*target, clientErr error) error {
+	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+		return withClientFailure(err, clientErr)
+	}
+	return nil
+}
+
+// postClusterFailed is the end of an apply whose post-cluster phase failed
+// (an interrupt between its steps too), with the failure of the clients
+// when a batch failed.
+func postClusterFailed(err, clientErr error) error {
+	return withClientFailure(fmt.Errorf("post-cluster tasks failed: %w", err), clientErr)
+}
+
+// withClientFailure joins the failure of the clients, when a batch failed,
+// to a later failure err: the later failure must not hide it.
+func withClientFailure(err, clientErr error) error {
+	if clientErr == nil {
+		return err
+	}
+	return errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), err)
 }

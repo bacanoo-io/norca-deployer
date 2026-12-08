@@ -5,6 +5,8 @@ package tree
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -186,6 +189,8 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 		return err
 	}
 
+	labels := usedLabels{}
+
 	for _, ns := range list {
 		name, _ := ns["Name"].(string)
 
@@ -204,12 +209,19 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 			continue
 		}
 
-		data, err := renderObject("namespace", name, ns)
+		label := labels.label(name)
+		if label == "" {
+			out.skip("namespace %s: its name makes no name of a file", name)
+
+			continue
+		}
+
+		data, err := renderObject("namespace", label, ns)
 		if err != nil {
 			return err
 		}
 
-		out.Files["global/namespaces/"+fileName(name)+".namespace.hcl"] = data
+		out.Files["global/namespaces/"+label+".namespace.hcl"] = data
 	}
 
 	return nil
@@ -228,6 +240,14 @@ func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]
 			continue
 		}
 
+		// A quota is named by the label of its text, which is the name of
+		// its file.
+		if !objectName.MatchString(q.Name) {
+			out.skip("quota %s: its name is no name of a file of Rigger (lower case letters, digits, - and _, at most 63), which names the quota: write it by hand", q.Name)
+
+			continue
+		}
+
 		data, err := renderQuota(q)
 		if err != nil {
 			out.skip("quota %s: %v: write it by hand", q.Name, err)
@@ -235,7 +255,7 @@ func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]
 			continue
 		}
 
-		out.Files["global/quotas/"+fileName(q.Name)+".quota.hcl"] = data
+		out.Files["global/quotas/"+q.Name+".quota.hcl"] = data
 	}
 
 	return nil
@@ -246,6 +266,8 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 	if err := getJSON(ctx, im.Client, "/v1/acl/policies?"+im.query(), &list); err != nil {
 		return err
 	}
+
+	labels := usedLabels{}
 
 	for _, stub := range list {
 		if owned[KindACLPolicy+"//"+stub.Name] {
@@ -271,12 +293,19 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 			}
 		}
 
-		data, err := renderObjectWith("policy", stub.Name, p, raw)
+		label := labels.label(stub.Name)
+		if label == "" {
+			out.skip("acl-policy %s: its name makes no name of a file", stub.Name)
+
+			continue
+		}
+
+		data, err := renderObjectWith("policy", label, p, raw)
 		if err != nil {
 			return err
 		}
 
-		out.Files["global/acl/policies/"+fileName(stub.Name)+".acl.hcl"] = data
+		out.Files["global/acl/policies/"+label+".acl.hcl"] = data
 	}
 
 	return nil
@@ -288,9 +317,22 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 		return err
 	}
 
+	// Two paths of one file name (app/db, app-db) each get a hash of
+	// their path in it, so that neither is lost.
+	names := map[string]int{}
+	for _, stub := range list {
+		names[stub.Namespace+"/"+resourceLabel(stub.Path)]++
+	}
+
 	for _, stub := range list {
 		if owned[KindVariable+"/"+stub.Namespace+"/"+stub.Path] {
 			out.skip("variable %s/%s: a release owns it", stub.Namespace, stub.Path)
+
+			continue
+		}
+
+		if strings.HasPrefix(stub.Path, "gitops/") {
+			out.skip("variable %s/%s: the state of a GitOps binding, which the deployer writes", stub.Namespace, stub.Path)
 
 			continue
 		}
@@ -302,7 +344,7 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 		}
 
 		var v struct{ Items map[string]string }
-		if err := getJSON(ctx, im.Client, "/v1/var/"+stub.Path+"?"+im.query("namespace", stub.Namespace), &v); err != nil {
+		if err := getJSON(ctx, im.Client, "/v1/var/"+escapePath(stub.Path)+"?"+im.query("namespace", stub.Namespace), &v); err != nil {
 			return err
 		}
 
@@ -311,12 +353,18 @@ func (im *Importer) variables(ctx context.Context, out *Imported, owned map[stri
 			items[k] = val
 		}
 
-		data, err := renderObject("variable", fileName(stub.Path), map[string]any{"Path": stub.Path, "Items": items})
+		name := resourceLabel(stub.Path)
+		if names[stub.Namespace+"/"+name] > 1 || name == "" {
+			sum := sha256.Sum256([]byte(stub.Path))
+			name = strings.TrimLeft(strings.TrimRight(name[:min(len(name), 54)], "-_")+"-"+hex.EncodeToString(sum[:4]), "-")
+		}
+
+		data, err := renderObject("variable", name, map[string]any{"Path": stub.Path, "Items": items})
 		if err != nil {
 			return err
 		}
 
-		out.Files["namespaces/"+stub.Namespace+"/variables/"+fileName(stub.Path)+".var.hcl"] = data
+		out.Files["namespaces/"+stub.Namespace+"/variables/"+name+".var.hcl"] = data
 	}
 
 	return nil
@@ -343,9 +391,19 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			out.skip("job %s/%s: the namespace is no name of a namespace directory", j.Namespace, j.ID)
 
 			continue
+		case !objectName.MatchString(j.ID):
+			// The job is named by its source, whose label is the name of
+			// its file.
+			out.skip("job %s/%s: its name is no name of a file of Rigger (lower case letters, digits, - and _, at most 63), which names the job: write it by hand", j.Namespace, j.ID)
+
+			continue
 		}
 
-		var sub struct{ Source, Format string }
+		var sub struct {
+			Source, Format string
+			VariableFlags  map[string]string
+			Variables      string
+		}
 
 		path := "/v1/job/" + url.PathEscape(j.ID) + "/submission?" + im.query("namespace", j.Namespace, "version", strconv.FormatUint(j.Version, 10))
 		if err := getJSON(ctx, im.Client, path, &sub); err != nil || sub.Source == "" || sub.Format != "hcl2" {
@@ -354,18 +412,45 @@ func (im *Importer) jobs(ctx context.Context, out *Imported, owned map[string]bo
 			continue
 		}
 
-		out.Files["namespaces/"+j.Namespace+"/jobs/"+fileName(j.ID)+".norca.hcl"] = []byte(sub.Source)
+		// The source of a job submitted with values of its variables is
+		// not the job: without them it is another job, or none. The values
+		// are not written (they may be secrets), only the names of -var.
+		if given := submittedValues(sub.VariableFlags, sub.Variables); given != "" {
+			out.skip("job %s/%s: it was submitted with values of its variables (%s), which a job file of the workbook does not take: write its file by hand with the values in it", j.Namespace, j.ID, given)
+
+			continue
+		}
+
+		out.Files["namespaces/"+j.Namespace+"/jobs/"+j.ID+".norca.hcl"] = []byte(sub.Source)
 	}
 
 	return nil
 }
 
-// fileName is a name safe as a file name: the characters a tree refuses
-// and slashes become "-".
-var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+// submittedValues says which values of its variables a job was submitted
+// with: the names of -var, a var file; "" for none.
+func submittedValues(flags map[string]string, file string) string {
+	var given []string
+	if len(flags) > 0 {
+		given = append(given, "-var "+strings.Join(slices.Sorted(maps.Keys(flags)), ", -var "))
+	}
 
-func fileName(name string) string {
-	return strings.Trim(unsafeName.ReplaceAllString(name, "-"), "-.")
+	if strings.TrimSpace(file) != "" {
+		given = append(given, "a var file")
+	}
+
+	return strings.Join(given, " and ")
+}
+
+// escapePath escapes each segment of a slash-separated path for a URL:
+// a ?, # or % of a Variable path is part of it, not of the URL.
+func escapePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+
+	return strings.Join(parts, "/")
 }
 
 // leftOut are the fields of the API objects that are state, not desired
@@ -404,6 +489,14 @@ func heredocTokens(text string) (hclwrite.Tokens, bool) {
 		b.WriteString(line)
 	}
 
+	// <<- strips the indent the lines have in common and keeps that of a
+	// line of white space only: a text whose lines are all indented, or
+	// that has such a line, does not come back as it was. The heredoc is
+	// read back, and is none unless it gives the text.
+	if !heredocGivesBack(b.String(), text) {
+		return nil, false
+	}
+
 	return hclwrite.Tokens{
 		{Type: hclsyntax.TokenOHeredoc, Bytes: []byte("<<-EOT\n")},
 		{Type: hclsyntax.TokenStringLit, Bytes: []byte(b.String())},
@@ -423,6 +516,12 @@ func renderObject(block, name string, obj map[string]any) ([]byte, error) {
 func renderObjectWith(block, name string, obj map[string]any, raw map[string]hclwrite.Tokens) ([]byte, error) {
 	f := hclwrite.NewEmptyFile()
 	body := f.Body().AppendNewBlock(block, []string{name}).Body()
+
+	// A name that is no label keeps itself in a name attribute, as the
+	// roles do.
+	if n, _ := obj["Name"].(string); n != "" && n != name {
+		setString(body, "name", n)
+	}
 
 	for _, k := range slices.Sorted(maps.Keys(obj)) {
 		if leftOut[k] || empty(obj[k]) {
@@ -540,4 +639,22 @@ func snakeCase(s string) string {
 	}
 
 	return b.String()
+}
+
+// heredocGivesBack reports whether the indented heredoc of body, as
+// heredocTokens writes it into a top-level block, reads back as text.
+func heredocGivesBack(body, text string) bool {
+	file, diags := hclsyntax.ParseConfig([]byte("b {\n  x = <<-EOT\n"+body+"  EOT\n}\n"), "heredoc", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+
+	root, ok := file.Body.(*hclsyntax.Body)
+	if !ok || len(root.Blocks) != 1 || root.Blocks[0].Body.Attributes["x"] == nil {
+		return false
+	}
+
+	v, diags := root.Blocks[0].Body.Attributes["x"].Expr.Value(nil)
+
+	return !diags.HasErrors() && v.Type() == cty.String && v.AsString() == text
 }

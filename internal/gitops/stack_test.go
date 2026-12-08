@@ -453,6 +453,11 @@ func TestSync_ConflictUntilTheTimeoutFailsTheRun(t *testing.T) {
 		if f.started != 0 {
 			t.Errorf("%d operations started", f.started)
 		}
+		// The commit is good: the next poll tries again, without waiting
+		// for a new commit (doc/errors.md 2.5).
+		if !IsTransient(err) {
+			t.Errorf("the run waits for a new commit: %v", err)
+		}
 	})
 }
 
@@ -961,5 +966,79 @@ func TestRunner_OutcomesAndDestroy(t *testing.T) {
 	r = &Runner{Client: f}
 	if _, err := r.Destroy(t.Context(), stackRun()); err == nil || !strings.Contains(err.Error(), "namespace in use") {
 		t.Fatalf("a failed destroy: %v", err)
+	}
+}
+
+// An operation interrupted after it upgraded the release a (the leader
+// changed): the releases it changed are of the run, whatever the next
+// plan has. When the plan after it has more to do, the run's releases are
+// a and those of the next operation; when it has nothing, the run applied
+// a, not "in sync" (doc/errors.md 2.8).
+func TestSync_InterruptedOperationKeepsWhatItChanged(t *testing.T) {
+	upgradedA := []map[string]any{
+		{"namespace": "production", "release": "a", "action": "upgrade", "revision": 2},
+		{"namespace": "production", "release": "b", "action": "upgrade", "failed": true},
+	}
+	for name, tc := range map[string]struct {
+		second fakeAnswer
+		want   []string
+	}{
+		"more to do":    {planOf("", fakeRelease{name: "a", action: "unchanged"}, fakeRelease{name: "b", action: "upgrade"}), []string{"a upgrade", "cache install", "db unchanged"}},
+		"nothing to do": {planOf("", fakeRelease{name: "a", action: "unchanged"}, fakeRelease{name: "b", action: "unchanged"}), []string{"a upgrade"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeNorca{
+					plans:   []fakeAnswer{planOf("", fakeRelease{name: "a", action: "upgrade"}, fakeRelease{name: "b", action: "upgrade"}), tc.second},
+					ends:    []string{opInterrupted, opSucceeded},
+					opError: "the server that ran it is no longer the leader",
+					stopped: upgradedA,
+				}
+				res, _, err := syncStack(t.Context(), f, stackRun())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, r := range res.Releases {
+					got = append(got, r.Release.Name+" "+r.Action)
+				}
+				slices.Sort(got)
+				if res.Outcome != OutcomeApplied || !slices.Equal(got, tc.want) {
+					t.Fatalf("outcome %s, releases %q; want applied, %q", res.Outcome, got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// The operation after an interrupted one names the release the first one
+// upgraded as unchanged: the upgrade is what the run did.
+func TestWithChanged(t *testing.T) {
+	a, b := ReleaseRef{Namespace: "p", Name: "a"}, ReleaseRef{Namespace: "p", Name: "b"}
+	changed := []ReleaseOutcome{{Release: a, Action: "upgrade", Revision: 2}}
+	got := withChanged(changed, []ReleaseOutcome{{Release: a, Action: actionUnchanged, Revision: 2}, {Release: b, Action: "upgrade", Revision: 5}})
+	want := []ReleaseOutcome{{Release: a, Action: "upgrade", Revision: 2}, {Release: b, Action: "upgrade", Revision: 5}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	// A later failure of the release is what counts.
+	failed := []ReleaseOutcome{{Release: a, Action: "upgrade", Failed: true}}
+	if got := withChanged(changed, failed); !slices.Equal(got, failed) {
+		t.Fatalf("got %+v, want the failure", got)
+	}
+}
+
+// An operation that failed is not retried because its error names a
+// network failure of the job (a health check refused): the servers
+// answered, and the same commit fails again (doc/errors.md 2.11).
+func TestSync_AFailedOperationIsNotTransient(t *testing.T) {
+	for _, phase := range []string{"Failed", "Cancelled"} {
+		t.Run(phase, func(t *testing.T) {
+			f := &fakeNorca{ends: []string{phase}, opError: "release cache: health check: dial tcp 10.0.0.5:8080: connection refused"}
+			_, _, err := syncStack(t.Context(), f, stackRun())
+			if err == nil || IsTransient(err) {
+				t.Fatalf("err = %v, transient %t", err, IsTransient(err))
+			}
+		})
 	}
 }

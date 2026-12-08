@@ -101,6 +101,11 @@ func (c *cluster) handler() http.Handler {
 			_, _ = w.Write([]byte(c.info))
 			return
 		}
+		// The status of a binding: none yet, and a write is taken.
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/var/") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
 		if r.Method != http.MethodPut || r.URL.Path != "/v1/rigger/stack/plan" {
 			http.Error(w, "the test cluster only plans", http.StatusNotFound)
 			return

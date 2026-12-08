@@ -46,8 +46,10 @@ func (n *imageNorca) API(_ context.Context, method, path string, body []byte) (i
 			n.variable = v.Items["entries"]
 			return http.StatusOK, "{}", nil
 		case http.MethodDelete:
+			// Norca answers a delete with 204 No Content
+			// (command/agent/variable_endpoint.go; doc/errors.md 2.7).
 			n.variable, n.deleted = "", true
-			return http.StatusOK, "", nil
+			return http.StatusNoContent, "", nil
 		}
 	case u.Path == "/v1/releases":
 		return http.StatusOK, `[{"Namespace":"production","Name":"web","Spec":{"owner":{"kind":"stack","namespace":"production","name":"demo"}},"Status":{"phase":"deployed","revision":3}}]`, nil
@@ -147,6 +149,9 @@ func TestSplitImage(t *testing.T) {
 		"registry.example:5000/acme/api":       {"registry.example:5000/acme/api", "latest"},
 		"api":                                  {"api", "latest"},
 		"acme/api@sha256:abc":                  {"acme/api", "sha256:abc"},
+		// A tag pinned to its digest: the tag is what an entry names
+		// (doc/errors.md 2.16).
+		"registry.example:5000/acme/api:1.4.3@sha256:abc": {"registry.example:5000/acme/api", "1.4.3"},
 	} {
 		repo, tag := splitImage(ref)
 		if repo != want[0] || tag != want[1] {
@@ -155,5 +160,24 @@ func TestSplitImage(t *testing.T) {
 	}
 	if !imageMatches("registry.example/acme/api", "acme/api") || imageMatches("registry.example/xacme/api", "acme/api") || !imageMatches("api", "api") {
 		t.Error("imageMatches")
+	}
+}
+
+// The error of a failed run is kept in the image updates Variable without
+// the secrets it may carry (a token in a URL of the Git provider), as the
+// log keeps it (doc/errors.md 2.16).
+func TestSettleImageUpdatesRedactsTheRunError(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop", Namespace: "production"}
+	applying := ImageUpdate{Image: "acme/api", From: "1.4.2", To: "1.4.3", State: ImageApplying}
+	n := &imageNorca{image: "acme/api:1.4.3", deployment: "successful", variable: pending(applying)}
+
+	_, failed, err := settleImageUpdates(t.Context(), n, nil, b, &BindingStatus{Stack: "demo"}, errors.New("push refused: token=s3cr3t"))
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("failed %v, err %v", failed, err)
+	}
+	for _, u := range append(failed, n.entries(t)...) {
+		if strings.Contains(u.LastError, "s3cr3t") {
+			t.Fatalf("the secret is kept: %q", u.LastError)
+		}
 	}
 }

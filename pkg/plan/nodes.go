@@ -186,6 +186,12 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if r.Min < 1024 || r.Max > 65535 || r.Min >= r.Max {
 			return fmt.Errorf("network.dynamic_ports: min %d and max %d must be 1024 <= min < max <= 65535", r.Min, r.Max)
 		}
+		// A task given a port the agent listens on would not start.
+		for _, np := range p.norcaPorts() {
+			if np.port >= r.Min && np.port <= r.Max {
+				return fmt.Errorf("network.dynamic_ports: %d-%d overlaps the Norca port %d (network.ports.%s)", r.Min, r.Max, np.port, np.name)
+			}
+		}
 	}
 	check := func(what string, cs *ClientSettings) error {
 		if cs == nil {
@@ -278,8 +284,8 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 	seen := map[string]bool{}
 	for i, np := range p.NodePools {
 		what := fmt.Sprintf("node_pools[%d] (%s)", i, np.Name)
-		if !nodeLabelRe.MatchString(np.Name) || np.Name == "all" {
-			return fmt.Errorf("%s: name must be letters, digits, '_' or '-', and not \"all\"", what)
+		if !nodeLabelRe.MatchString(np.Name) || np.Name == "all" || np.Name == "default" {
+			return fmt.Errorf("%s: name must be letters, digits, '_' or '-', and not \"all\" or \"default\" (Norca's own pools, which it does not let change)", what)
 		}
 		if seen[np.Name] {
 			return fmt.Errorf("%s: listed twice", what)

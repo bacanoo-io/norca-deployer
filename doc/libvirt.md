@@ -13,7 +13,7 @@ The `libvirt` block of the plan prepares the nodes that run virtual machines. It
 
 ## The block
 
-A top-level block beside `host_packages`, `consul` and `tuning`. **Its presence turns it on**; there is no `enabled` key at the top.
+A top-level block beside `host_packages`, `consul` and `tuning`. **Its presence turns it on**; there is no `enabled` key at the top. An empty key (`libvirt:` with nothing, or all of its keys commented out) is an error: write `libvirt: {}` for libvirt with its defaults.
 
 ```yaml
 libvirt:
@@ -112,7 +112,7 @@ The deployer knows the packages from an internal table. You do not list them in 
 | Option | Debian, Ubuntu (apt) | RHEL, Rocky, Alma (dnf) | Alpine (apk) |
 | --- | --- | --- | --- |
 | library (always) | `libvirt0` | `libvirt-libs` | `libvirt-libs` |
-| `daemon` | `libvirt-daemon-system`, `qemu-system-x86`, `qemu-utils`, `ovmf`; on Debian 13 also `libvirt-daemon-lock` | `libvirt-daemon-driver-qemu`, `-driver-storage-core`, `-driver-secret`, `-driver-network`, `-driver-nodedev`, `libvirt-daemon-proxy`, `-log`, `-lock`, `-common`, `libvirt-client`, `qemu-kvm-core`, `qemu-img`, `edk2-ovmf` | `libvirt`, `libvirt-daemon`, `libvirt-daemon-openrc`, `libvirt-qemu`, `libvirt-client`, `qemu-system-x86_64`, `qemu-img`, `ovmf` |
+| `daemon` | `libvirt-daemon-system`, `qemu-system-x86`, `qemu-utils`, `ovmf`; on Debian 13 and Ubuntu 26.04 also `libvirt-daemon-lock` (virtlockd, otherwise only a Recommends), on a derivative of them and on Debian testing and sid when its repositories have it | `libvirt-daemon-driver-qemu`, `-driver-storage-core`, `-driver-secret`, `-driver-network`, `-driver-nodedev`, `libvirt-daemon-proxy`, `-log`, `-lock`, `-common`, `libvirt-client`, `qemu-kvm-core`, `qemu-img`, `edk2-ovmf` | `libvirt`, `libvirt-daemon`, `libvirt-daemon-openrc`, `libvirt-qemu`, `libvirt-client`, `qemu-system-x86_64`, `qemu-img`, `ovmf` |
 | `rbd` | `libvirt-daemon-driver-storage-rbd`, `qemu-block-extra` | `libvirt-daemon-driver-storage-rbd`, `qemu-kvm-block-rbd` | `qemu-block-rbd` (libvirt's RBD backend is in `libvirt`) |
 | `development` | `libvirt-dev` | `libvirt-devel` (CRB) | `libvirt-dev` |
 
@@ -354,7 +354,8 @@ The migration setup is removed when the `libvirt` block is removed, `migration.e
 - its lines in the configuration files, put back to the original line or deleted if it appended them. **A line is restored only if it still reads what the deployer wrote**; a line the operator changed since stays as it is, and the apply says so: `<file>: <key> was changed since the deployer set it; left as it is` (for the token: `<file>: <key> was changed since the deployer added <token>; left as it is`). A configuration file that is gone: `<file> is missing; the lines norca-deployer set in it were not restored`;
 - the firewall rules (the reconciliation drops what the plan no longer asks for).
 
-**The files and the listener go together with the restart** of the daemons, and with the same rule: while a migration runs, the removal waits, with the marker. A post-copy recovery reads the certificates again, and a daemon that its socket starts needs the CA. **While a removal waits, the firewall rules are kept**, so the migration can finish; the next apply finishes the removal. The peers drop the host one apply after it is completed (one more firewall change).
+**The files and the listener go together with the restart** of the daemons that run (a daemon unit removed by hand
+does not stop the removal), and with the same rule: while a migration runs, the removal waits, with the marker. A post-copy recovery reads the certificates again, and a daemon that its socket starts needs the CA. **While a removal waits, the firewall rules are kept**, so the migration can finish; the next apply finishes the removal. The peers drop the host one apply after it is completed (one more firewall change).
 
 **Kept:** the packages, the running daemon, `libvirt-guests` as it is (disabled), CRB if the deployer enabled it, and every domain, pool and secret. Uninstalling libvirt from a host with running VMs would kill them, and the deployer cannot know whether the driver has drained the host: that is yours (a script).
 

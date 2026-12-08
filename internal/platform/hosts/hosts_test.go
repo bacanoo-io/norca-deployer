@@ -131,6 +131,27 @@ func TestStepOnAFile(t *testing.T) {
 	}
 }
 
+// A file whose section lost its end line (edited by hand) is not
+// rewritten: everything after the begin line would be taken as the
+// section and lost, the administrator's own lines too (doc/errors.md 7.3).
+func TestStepRefusesASectionWithoutItsEnd(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("the step is POSIX sh")
+	}
+	const before = "127.0.0.1 localhost\n# BEGIN norca-deployer\n10.0.0.7 old\n10.9.9.9 by-hand\n"
+	path := filepath.Join(t.TempDir(), "hosts")
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := stepFor([]string{"10.0.0.1 server-1"}, path)
+	if runSh(t, s, s.Apply) {
+		t.Fatal("the apply of a section without its end line succeeded")
+	}
+	if data, _ := os.ReadFile(path); string(data) != before {
+		t.Fatalf("the file changed:\n%s", data)
+	}
+}
+
 func TestStepFunctionsArePOSIX(t *testing.T) {
 	s := Step([]string{"10.0.0.1 server-1"})
 	for _, bashism := range []string{"[[", "local ", "function ", "<<<", "$'"} {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -324,14 +325,81 @@ func addModules(t *Tree, s *Stack, sh *stackShape, where string) error {
 			continue
 		}
 
-		for p, data := range t.Modules[name] {
-			s.Files["modules/"+name+"/"+p] = data
-		}
-
+		addModule(t, s, name)
 		added[name] = true
 	}
 
+	// The child modules the modules call by a local source that leaves
+	// their directory (source = "../helper") are siblings below modules/:
+	// a shared one is taken too, and so on down. One that is neither in
+	// the stack nor in the workbook is left to rigger, which names it.
+	queue := slices.Concat(slices.Sorted(maps.Keys(own)), slices.Sorted(maps.Keys(added)))
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+
+		for _, child := range siblingChildren(s.Files["modules/"+name+"/modules.hcl"], name) {
+			if own[child] || added[child] || t.Modules[child] == nil {
+				continue
+			}
+
+			addModule(t, s, child)
+			added[child] = true
+			queue = append(queue, child)
+		}
+	}
+
 	return errors.Join(errs...)
+}
+
+// addModule copies the shared module name into the stack.
+func addModule(t *Tree, s *Stack, name string) {
+	for p, data := range t.Modules[name] {
+		s.Files["modules/"+name+"/"+p] = data
+	}
+}
+
+// siblingChildren are the directories below modules/ that the module
+// name calls as children in its modules.hcl data: the sources that
+// resolve, from modules/<name>, to modules/<other>.
+func siblingChildren(data []byte, name string) []string {
+	if data == nil {
+		return nil
+	}
+
+	file, diags := hclsyntax.ParseConfig(data, "modules.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil
+	}
+
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+
+	var out []string
+
+	for _, b := range body.Blocks {
+		if b.Type != "module" {
+			continue
+		}
+
+		src := literal(b.Body.Attributes["source"])
+		if !strings.HasPrefix(src, "../") {
+			continue
+		}
+
+		rest, ok := strings.CutPrefix(path.Join("modules", name, src), "modules/")
+		if !ok {
+			continue
+		}
+
+		if other, _, _ := strings.Cut(rest, "/"); other != name {
+			out = append(out, other)
+		}
+	}
+
+	return out
 }
 
 // writtenValues are the values of a written stack: values/default.vars.hcl
@@ -384,6 +452,11 @@ func (s *Stack) resolveForms(v any, r *values.Resolver) (any, error) {
 	case string:
 		if values.IsGenerated(t) {
 			return t, nil
+		}
+
+		// An escaped text is no form: it is not sensitive.
+		if text, ok := values.Literal(t); ok {
+			return text, nil
 		}
 
 		out, err := r.Resolve(t)

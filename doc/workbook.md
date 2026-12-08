@@ -65,9 +65,16 @@ cluster-config/
   quotas, node pools, the ACL kinds, admin network policies, admission policies, object kinds and the scheduler
   and autopilot configuration; `namespaces/<ns>/` takes jobs, Variables, CSI volumes, external services, objects,
   network policies and intentions. A file of another kind is refused.
-- One object per file. Files and directories whose names start with `_` or `.` are left out (drafts).
+- One object per file. Files and directories whose names start with `_` or `.` are left out (drafts). Inside the
+  directory of a written stack or module (`stacks/<name>/`, `modules/<name>/`) only those with `.` are: a
+  `files/_helpers.tpl` is one of its files, as `rigger` reads it.
+- The file name before the extension is the name of the object, by Rigger's rule: lower case letters, digits, `-`
+  and `_`, starting with a letter or digit, at most 63 characters. The block is labelled with the same name
+  (`developer.acl.hcl` holds `policy "developer"`); the scheduler and autopilot configurations have no label.
 - A namespace directory name is lower case letters, digits and `-`, at most 51 characters, so that its stack
   `workbook-ns-<ns>` stays within the 63 characters of a stack name.
+- The directory is the namespace of its objects. A `namespace` attribute in a file of `namespaces/<ns>/` may only be
+  `"<ns>"`, written as a plain string; another one is refused, because the servers keep the namespace a job names.
 - The paths are checked before any file is read: no symbolic link, no two paths that differ only by case, no
   character or name Windows refuses (`<>:"|?*`, a trailing dot or space, `CON`, `NUL`, ...), at most 240
   characters.
@@ -137,6 +144,8 @@ entry "feature/dark-mode" {          # a value without a file
   `namespace` and `path` share their keys). `auto` resolves as the clients' `auto` does; name the backend when the
   clients name theirs.
 - Limits, checked before anything is sent: a value of at most 512 KiB (64 KiB on `variables`), no `flags` on `bus`.
+  The values are also stored in the release `workbook-global`, whose revision content is at most about 224 KiB
+  compressed: values that compress to more are refused (the servers would refuse them only when they apply).
   The servers check them again in their plan.
 - **Not a secret store**: a file whose whole content is an encrypted value (`!enc:...`) is decrypted by the deployer
   and sent as a value of the request, in no file of the stack; but it is stored in the key and in the revisions of
@@ -253,7 +262,7 @@ proxy "corp" {
   username     = "svc-norca"
   password     = "!enc:v1:aes-gcm:..."       # decrypted with the master key
   no_proxy     = ["127.0.0.1", "*.internal", "10.0.0.0/8"]
-  ca_cert      = "certs/proxy-ca.pem"        # a TLS proxy, or one that inspects TLS
+  ca_cert      = "certs/proxy-ca.pem"        # a TLS proxy, or one that inspects TLS (trusted next to the cluster CA)
   idle_timeout = "60s"                       # what the proxy cuts, if known
 }
 
@@ -293,7 +302,8 @@ region "eu-1" {
   without `placement`, `proxy` and `git` blocks changes nothing: the flows connect directly or through the
   variables of the environment, as before.
 - **A bastion** is one SSH session per region with a keepalive; each request is a `direct-tcpip` channel. The
-  bastion needs no SFTP. A session that broke is opened again at the next request.
+  bastion needs no SFTP. A session that broke is opened again at the next request; a connection the bastion refuses
+  (no route, a forwarding it does not allow) fails alone, and the session stays.
 - **Not supported:** NTLM and Kerberos proxy authentication, and PAC scripts (Basic only; use an SSH bastion or a
   reverse proxy). A reverse proxy or a load balancer in front of the API is no hop: give its address, and
   `tls_server_name` when it terminates TLS.
@@ -333,7 +343,8 @@ the last probe reached the region; a changed placement makes the record stale. A
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its
   `rigger` block. Its namespace is the block's `namespace` (default `default`), its region the block's `region`
   (default `global`), which must be the region of the run. A module used as `source = "./modules/<name>"` that
-  the stack does not have is copied from the workbook's `modules/`; a module in both places is an error.
+  the stack does not have is copied from the workbook's `modules/`; a module in both places is an error. A child
+  module that a module calls from its `modules.hcl` as a sibling (`source = "../helper"`) is copied the same way.
 - **Values of a written stack** are its `values/default.vars.hcl`, then the `values` of the region block for
   the variables the stack declares; a later source wins per variable. A value of the region that no written
   stack declares is warned about.
@@ -372,7 +383,8 @@ overwrite = false
 
 A resolved value travels only in the values of the request, as a sensitive variable of the stack; it is never
 written to the files of the stack, and it is removed from the errors the servers answer. The same forms work in the
-values of written stacks.
+values of written stacks. A text that starts with `@` is written `@@` (`"@@daily"` is the text `@daily`), as in the
+plan.
 
 The client secret of an OIDC auth method takes the same forms:
 
@@ -392,7 +404,8 @@ auth_method "sso" {
 The deployer resolves it and hands it to the stack as a sensitive value. The servers apply it and never store it
 in a release: it is in no plan, revision or answer, and an update without it keeps the secret the servers have. A client secret
 in plain text is taken with a warning (it is in the workbook already); `!generate:` is refused, as the servers
-can't make the secret of a provider.
+can't make the secret of a provider. Only the `config` block takes the forms: `config = { ... }` and a `dynamic
+"config"` block are sent as they are, so a value form in them is refused (write the `config` block).
 
 A binding rule has no name in Norca: the release knows it by its auth method, bind type, bind name and selector.
 A change of one of them creates a new rule and then deletes the old one, so a login always finds a rule; a change
@@ -450,7 +463,8 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
   stacks are sent with their own settings.
 - `--rollback-scope release` (default, `limits.rollback_scope`): the run stops, the stacks applied before
   stay. `run`: the releases the run upgraded before the failure are rolled back to the revisions they had
-  before the run, newest first. A release the run installed stays installed, and the output says so. The
+  before the run, newest first; those of the failing stack too, read from its status after the failed or
+  interrupted operation (a release whose revision rose). A release the run installed stays installed, and the output says so. The
   list is kept in memory only: if the deployer itself stops, the next run simply goes forward.
 - `--test` or `limits.test = "after-apply"`: after each stack's operation succeeded, the test hooks of the
   releases it installed or upgraded run; a failed test fails the run, and with `on_failure = rollback` those
@@ -459,12 +473,16 @@ Before the plans, the deployer reads the agent of the endpoint and the servers o
 
 ### Saved plans
 
-`workbook plan --out plan.json` saves the plan: a hash of the built stacks, the versions of the program and of
-the servers, the prune flags, the time, and per stack the changes the servers planned. No secret value is in
-it. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is the same: the
-same workbook, region and changes, the same `major.minor` versions, flags no wider, and not older than
-`--max-plan-age` (24 hours). Otherwise it names the differences as a stale plan (exit code 3). The plan of each
-stack's apply is compared with the saved one again. `--replan` only says whether the saved plan still holds.
+`workbook plan --out plan.json` saves the plan: a hash of the built stacks (their files and values), the versions of
+the program and of the servers, the prune flags, the time, and per stack the changes the servers planned. No secret
+value is in it; the values that hold a secret are hashed together through scrypt, so the file gives no fast way to
+try guesses at one. `workbook apply plan.json` makes the plan again and applies it, without asking, only when it is
+the same: the same workbook, region, values and changes, the same `major.minor` versions, flags no wider, and not older than
+`--max-plan-age` (24 hours, must be positive). Otherwise it names the differences as a stale plan (exit code 3).
+A plan that does less than the saved one, with no change of its own, is the same: a release or a secret the saved plan
+changed may be unchanged now, so an apply of the plan that was interrupted is finished with the same file.
+The plan of each stack's apply is compared with the saved one again. `--replan` only says whether the saved plan
+still holds; it needs `PLAN_FILE`, and without it the command is a usage error, not an apply.
 A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 `workbook plan --detailed-exitcode --format json --out plan.json`; the merge job runs `workbook apply plan.json`.
 
@@ -473,7 +491,7 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | Command | What it does |
 | --- | --- |
 | `workbook init [-d DIR]` | writes `workbook.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
-| `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack |
+| `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack, with each of its value files and the values of the run over them (`RIGGER_VAR_<name>`); the variables of resolved values and the secrets are placeholders (never the secrets) |
 | `workbook build --out DIR` | writes the stacks the workbook is applied as, to read or to validate |
 | `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
 | `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
@@ -496,8 +514,16 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 
 `--stack` and `--namespace` narrow the commands that talk to the cluster to whole stacks; the order of the workbook
 is kept. In `plan` and `apply` they may also name the stack of a namespace directory that is gone: its release is
-planned for removal (applied with `--prune`). `--on-failure` and `--rollback-scope` are flags of `plan` and `apply` (they change what is sent).
-`--placement` and `--proxy` choose how the region is reached for one run.
+planned for removal (applied with `--prune`). Without them, `plan` and `apply` look for the releases of every
+namespace directory that is gone (a list of the releases of all namespaces); a search that fails is a warning,
+and with `--prune` an error: nothing is applied. `--on-failure` is a flag of `plan` and `apply` (it changes what is sent), `--rollback-scope` of `apply` only (what a
+failure rolls back is no part of a plan).
+`--placement` and `--proxy` choose how the region is reached for one run. A command has only the flags it reads:
+`workbook import` has `--kind` but neither `--stack` nor `--namespace` (it imports every namespace), `status`, `diff`,
+`runs`, `test`, `cancel`, `destroy` and `rollback` have neither `--kind` nor the prune and failure flags (`destroy`,
+`rollback` and `cancel` no `--format` either), and `connect test` reads no workbook; a flag a
+command would ignore is an unknown flag. `workbook status --addr` (the running watcher) and `--object` (the Binding
+object) read no workbook either: a flag of the workbook with them (`-d`, `--stack`, `--versions`) is a usage error.
 
 **Exit codes**
 
@@ -532,16 +558,19 @@ norca-deployer workbook apply -d cluster-config
   network policies, service intentions, admission policies, object kinds, CSI volumes, external services and objects
   are written from the API, in the form a module of Rigger takes them; jobs from the HCL source the servers keep of them (a job
   submitted as JSON, through the API without its source, or installed by a release of Rigger, which keeps no source, is
-  listed and left for you to write).
+  listed and left for you to write; so is a job submitted with values of its variables, `-var` or a var file, as its
+  source alone is another job: the list names the `-var` variables, never their values).
 - A quota is written in the file format of `norca quota init`, an external service in the one of `norca service
-  apply`, a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
+  apply` (one file per registration, named by its ID, with `id` when it is not the name of the service), a node pool in the one of `norca node pool apply` and the two network policy kinds in the one of `norca
   network-policy apply`; a quota with cores, disk, networks or devices in a region limit, and a node pool or a
   network policy whose meta or selector has a key that is no name of an attribute, is left out with the reason.
 - The directories are those of the layout above: `global/node-pools/`, `global/acl/roles/`,
   `global/acl/auth-methods/`, `global/acl/binding-rules/`, `global/network-policies/` (admin network policies),
   `namespaces/<ns>/network-policies/`, `namespaces/<ns>/intentions/`, `namespaces/<ns>/volumes/` and
   `global/operator/`. A name that a resource file can't have
-  (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute. A binding rule and
+  (upper case, spaces, dots) gets a file of its label and keeps its name in a `name` attribute, namespaces and ACL
+  policies too; a Variable keeps its path in `path`. A quota or a job is named by its own text, so one with such a
+  name is left out with the reason. A binding rule and
   an intention have no name in Norca: a binding rule's file is named after its auth method and bind name, an
   intention's after its source and destination (`web-to-db`, `any` for `*`), with `-2`, `-3` when two would have
   one name. The built-in node pools `all` and `default` are never written.

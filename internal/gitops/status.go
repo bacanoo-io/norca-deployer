@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,7 +52,11 @@ type BindingStatus struct {
 	PreviousAppliedCommit string `json:"previousAppliedCommit,omitempty"`
 	// LastGoodCommit is the last commit whose run succeeded: applied, in
 	// sync, or planned.
-	LastGoodCommit   string    `json:"lastGoodCommit,omitempty"`
+	LastGoodCommit string `json:"lastGoodCommit,omitempty"`
+	// LastGoodRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
+	// the good commit was fetched from, when the webhook filters of the
+	// binding chose it: the poll follows it (followedRef).
+	LastGoodRef      string    `json:"lastGoodRef,omitempty"`
 	LastOperation    string    `json:"lastOperation,omitempty"`
 	LastRun          time.Time `json:"lastRun,omitzero"`
 	LastPoll         time.Time `json:"lastPoll,omitzero"`
@@ -184,6 +190,17 @@ func (st *BindingStatus) Resume() {
 	}
 }
 
+// Destroyed is the status after gitops destroy uninstalled the stacks of
+// the binding: it is paused until gitops resume, and no commit is good any
+// more, so that the run after the resume installs the last one again (the
+// commit was the good one: NeedsRun would skip it). The last applied
+// commit stays, for gitops rollback and the status.
+func (st *BindingStatus) Destroyed() {
+	st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
+	st.LastGoodCommit, st.LastGoodRef = "", ""
+	st.Phase = PhaseOutOfSync
+}
+
 // Unpause ends a pause and keeps the failures, unlike Resume.
 func (st *BindingStatus) Unpause() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
@@ -214,12 +231,39 @@ func (st *BindingStatus) restingPhase() string {
 	return PhaseOutOfSync
 }
 
+// maxStatusOutputs is what the outputs of a stack may take of the status
+// Variable, which Norca limits to 64 KiB with everything else in it.
+const maxStatusOutputs = 16 << 10
+
+// keptOutputs are the outputs the status keeps: in the order of their
+// names while they fit in maxStatusOutputs; one that does not is noted
+// with its size in its place.
+func keptOutputs(outputs map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(outputs))
+	left := maxStatusOutputs
+	for _, name := range slices.Sorted(maps.Keys(outputs)) {
+		v := outputs[name]
+		if len(name)+len(v) <= left {
+			out[name] = v
+			left -= len(name) + len(v)
+			continue
+		}
+		note, _ := json.Marshal(fmt.Sprintf("(%d bytes, not kept in the status)", len(v)))
+		out[name] = note
+		left -= min(left, len(name)+len(note))
+	}
+	return out
+}
+
 // NeedsRun says whether a poll that found head should start a run: not
 // for the good commit while the last run was good. After a failed run of
 // another commit the good one runs again (a branch reset to it), as the
-// cluster may be left in between.
+// cluster may be left in between. A commit only planned outside the change
+// window runs once the window has opened, when the run at its opening did
+// not happen (WindowWait is still set): its plan made it the good one.
 func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) bool {
-	if head == st.LastGoodCommit && st.LastFailedCommit == "" {
+	windowMissed := !st.WindowWait.IsZero() && !now.Before(st.WindowWait)
+	if head == st.LastGoodCommit && st.LastFailedCommit == "" && !windowMissed {
 		return false
 	}
 
@@ -268,6 +312,10 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Stack = res.Stack
 	}
 
+	// Whatever the run found, the wait for the change window is over; a run
+	// outside it sets the wait again after this.
+	st.WindowWait = time.Time{}
+
 	switch res.Outcome {
 	case OutcomeApplied:
 		if st.LastAppliedCommit != "" && st.LastAppliedCommit != res.Commit {
@@ -275,9 +323,8 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
 		st.Phase = PhaseInSync
-		st.WindowWait = time.Time{}
 		if res.Outputs != nil {
-			st.Outputs = res.Outputs
+			st.Outputs = keptOutputs(res.Outputs)
 		}
 	case OutcomeInSync:
 		st.Phase = PhaseInSync
@@ -427,6 +474,10 @@ func IsTransient(err error) bool {
 		return false
 	}
 
+	if _, ok := errors.AsType[*operationEnded](err); ok {
+		return false
+	}
+
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}
@@ -569,4 +620,18 @@ func (m *MemoryStore) Save(_ context.Context, b *config.GitOpsBinding, st *Bindi
 	m.m[b.Name] = *st
 
 	return nil
+}
+
+// UpdateStatus reads the status of a binding again and writes it with
+// change made, stamped now: a command that ran for a while (a rollback, a
+// destroy) keeps what the daemon wrote meanwhile, instead of writing back
+// the status it read at its start.
+func UpdateStatus(ctx context.Context, store StatusStore, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	st, err := store.Load(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	change(st)
+	st.Updated = time.Now()
+	return st, store.Save(ctx, b, st)
 }

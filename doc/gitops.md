@@ -51,10 +51,11 @@ modules have the commit.
 | --- | --- |
 | `Succeeded` | succeeds |
 | `Failed`, `Cancelled` | fails, with the error of the operation |
-| `Interrupted` (the leader of the servers changed) | applies again at once, three operations at most; the releases already done come back unchanged |
+| `Interrupted` (the leader of the servers changed) | applies again at once, three operations at most; the releases already done come back unchanged, and count as changed by the run (their tests, approval gates and the applied commit), also when nothing is left to do |
 
 - **One operation of a stack runs at a time.** While another one runs (the servers answer 409 and name it) the
-  run waits, plans again every 5 seconds, and fails after 10 minutes.
+  run waits, plans again every 5 seconds, and fails after 10 minutes; the commit is good, so the next poll tries it
+  again (it does not wait for a new commit).
 - A stack with a module of a registry that the servers have never synced is refused, and the run fails at once:
   sync the registry first (`rigger registry sync <name>`), or name it in `sync_registries` of the binding.
 - A read of the log that fails is tried again after 2 seconds: a change of leader fails some. The tenth read
@@ -226,8 +227,11 @@ good, the last operation, the last error and the failures in a row.
 
 - **Poll.** Next to the webhook the daemon asks the Git host for the head of the binding's branch or tag every
   `poll_interval` (with a jitter), the way `git ls-remote` does, with the credentials of the binding. A head that
-  is not the good commit starts a run, as a push would; a lost webhook is caught up this way. `--no-poll` turns
-  polling off for the whole daemon.
+  is not the good commit starts a run, as a push would; a lost webhook is caught up this way. A binding whose
+  `filter_tags` or `filter_branches` deployed another tag or branch is polled on that one (the status keeps it as
+  `lastGoodRef`), so the poll never puts the head of the binding's branch in place of a tag the webhook deployed; a
+  push to the binding's branch, or `gitops sync`, makes the branch the polled one again. `--no-poll` turns polling
+  off for the whole daemon.
 - **Retries.** A failure that may pass by itself (the servers or the Git host unreachable, a 5xx or 429 answer, a
   time-out) is retried after 1 minute, doubling up to 30. A stack the servers refuse, a failed operation, a
   signature that does not verify wait for a new commit.
@@ -306,7 +310,8 @@ A binding with a `workbook {}` block applies a whole workbook of `norca-deployer
   the binding win per variable. A values file holds plain values only, no secrets: those belong in the secret
   store or in a `secret` block of the stack.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
-  shown as text, as `rigger` does after an install. The binding status keeps them.
+  shown as text, as `rigger` does after an install. The binding status keeps them, up to 16 KiB together (in the
+  order of their names): one that does not fit is noted there with its size.
 - `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a workbook binding);
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.
@@ -349,13 +354,15 @@ the namespace of the binding, item `entries`, a JSON list:
 
 - `gitops destroy <binding>` uninstalls every release the stack of the binding owns (each stack of a workbook binding,
   in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
-  pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run. It is
-  never started by a push, a poll or a drift.
+  pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run, and the
+  next poll installs the head again (no commit counts as good after a destroy). It is never started by a push, a poll
+  or a drift.
 - `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the
-  next poll does not apply the head again; `gitops resume` ends the pause at once. A rollback of one release is
-  `rigger release rollback`, or `workbook rollback` for a workbook.
+  next poll does not apply the head again; `gitops resume` ends the pause at once. A binding whose run only plans
+  (mode `plan-only`, a freeze file in the commit) is not rolled back: the command fails and leaves the status alone.
+  A rollback of one release is `rigger release rollback`, or `workbook rollback` for a workbook.
 - `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.
 
 ## Signed commits and tags
@@ -375,7 +382,8 @@ binding "platform" {
 - `public_keys` are armored PGP public keys, inline or with `!file:`. PGP signatures only: commits signed with SSH
   keys or X.509 certificates are refused.
 - A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed
-  commit.
+  commit; so does a `ref` that names a tag, by its name or its full name (`refs/tags/v1`), on every path (the poll,
+  the webhook, `gitops sync`, a heal and a rollback).
 - Only the fetched commit is checked, not its history: an unsigned ancestor is accepted.
 - An archive has no signatures, so a verified binding always clones, which takes longer and more memory.
 - A failure stops the run, on `apply`, `gitops run` and in the daemon, where it shows in the logs; a success
@@ -443,9 +451,13 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   `filter_branches`, or the `branch` of the binding (by default `main`). A tag needs `filter_tags`. `*` stops at a
   `/`. The repository of the event must have the path of the binding (an event that names none runs nothing and
   is logged), and pings and deleted refs run nothing. A binding pinned by `ref` follows no branch: only a push to the branch its `ref` names, or of the tag it names
-  (`filter_tags` need not name that tag), runs it.
+  (`filter_tags` need not name that tag), runs it, and the run fetches the `ref` as the poll resolves it, never the
+  branch or tag of the event: a tag pushed with the name of the branch, or a branch named `refs/tags/v1`, deploys
+  nothing of its own.
 - **Debounce.** Pushes within `debounce_duration` (5s) become one run of the latest. A push during a run waits for
-  it. Runs of a stack directory are serialized.
+  it. Runs of a stack directory are serialized. Of the triggers in one window the run keeps the one that weighs most:
+  `gitops sync` over a push or the opening of a change window, those over a poll, and a heal least: a push after
+  `gitops sync` stays a sync, and a heal does not replace a run that waits (which applies the stack, and heals too).
 - **What runs.** An event is a trigger only: the run takes the head its branch, or its tag, has on the Git host
   when the run starts (as the poll reads it), never the commit named in the payload. A replayed or redelivered
   old push runs the current head, which is usually already in sync.

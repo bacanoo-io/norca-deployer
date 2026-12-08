@@ -31,6 +31,23 @@ type Connector interface {
 	Close() error
 }
 
+// StdoutRunner is a connector that runs a command and returns its standard
+// output alone. What the node's login or sudo writes to standard error on
+// every command ("sudo: unable to resolve host x") is then no part of an
+// answer that is parsed. A failed command's error carries both.
+type StdoutRunner interface {
+	ExecuteStdout(cmd string) (string, error)
+}
+
+// ExecuteStdout runs cmd and returns its standard output; a connector that
+// cannot tell the two apart returns both, as ExecuteCommand does.
+func ExecuteStdout(conn Connector, cmd string) (string, error) {
+	if r, ok := conn.(StdoutRunner); ok {
+		return r.ExecuteStdout(cmd)
+	}
+	return conn.ExecuteCommand(cmd)
+}
+
 // Chmoder is a connector that reads and sets the permission bits of a file
 // of the node. SyncFile uses it to correct the mode of a file whose content
 // is right already. A node without POSIX modes (Windows) answers

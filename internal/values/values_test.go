@@ -71,6 +71,10 @@ func TestResolver_Resolve(t *testing.T) {
 		errText  string
 	}{
 		{name: "plain text", resolver: &Resolver{}, in: "admin", want: "admin"},
+		// A text that starts with @ is written @@ (doc/errors.md 4.12), as
+		// in the plan; it needs no values directory.
+		{name: "an escaped @", resolver: &Resolver{}, in: "@@daily", want: "@daily"},
+		{name: "an escaped @ when files are unavailable", resolver: &Resolver{Unavailable: errors.New("no files")}, in: "@@daily", want: "@daily"},
 		{name: "a generated value is left to the servers", resolver: &Resolver{}, in: "!generate:db", want: "!generate:db"},
 		{name: "encrypted", resolver: full, in: encrypted, want: "decrypted"},
 		{name: "encrypted with spaces around", resolver: full, in: " " + encrypted + " ", want: "decrypted"},
@@ -216,7 +220,9 @@ func TestResolver_OwnCredentials(t *testing.T) {
 	t.Parallel()
 
 	r := &Resolver{Env: []string{"*"}, LookupEnv: func(string) (string, bool) { return "secret", true }}
-	for _, name := range []string{"NORCA_TOKEN", "NORCA_WORKBOOK_API_TOKEN", "NORCA_DEPLOYER_SECRET_KEY"} {
+	// Windows reads the environment without regard to case: norca_token
+	// is NORCA_TOKEN there (doc/errors.md 1.13d).
+	for _, name := range []string{"NORCA_TOKEN", "NORCA_WORKBOOK_API_TOKEN", "NORCA_DEPLOYER_SECRET_KEY", "norca_token", "Norca_Deployer_Secret_Key"} {
 		if _, err := r.Resolve(EnvPrefix + name); !errors.Is(err, ErrEnvNotAllowed) {
 			t.Errorf("%s: %v", name, err)
 		}

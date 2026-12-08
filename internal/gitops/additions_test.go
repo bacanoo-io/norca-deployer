@@ -316,3 +316,84 @@ func TestRunner_TestsAfterApply(t *testing.T) {
 		t.Fatalf("rollback: %v, rolled %v", err, api.rolled)
 	}
 }
+
+// The stack gitops destroy sends names the region of the servers when the
+// binding names none: Rigger reads a stack without one as of global, which
+// the servers of another region refuse (doc/errors.md 2.13).
+func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		binding, servers, want string
+	}{
+		"the servers' region": {"", "eu1", `region    = "eu1"`},
+		"the binding's":       {"eu2", "eu2", `region    = "eu2"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeNorca{region: tc.servers}
+			b := &config.GitOpsBinding{Name: "shop", Region: tc.binding}
+			st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+			if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+				t.Fatal(err)
+			}
+			reqs := f.asked()
+			if len(reqs) != 1 {
+				t.Fatalf("requests %v", f.called())
+			}
+			_, files, _, err := readStackArchive(reqs[0].Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stack string
+			for p, data := range files {
+				if strings.HasSuffix(p, "stack.hcl") {
+					stack = data
+				}
+			}
+			if !strings.Contains(stack, tc.want) {
+				t.Fatalf("stack.hcl:\n%s\nwant %s", stack, tc.want)
+			}
+		})
+	}
+}
+
+// A token without agent:read cannot read the region of the servers: the
+// destroy of a binding without region still runs, its stack naming no
+// region, as before it named the servers' one (in the global region that
+// is right; elsewhere set region on the binding).
+func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
+	f := &fakeNorca{agentStatus: http.StatusForbidden}
+	b := &config.GitOpsBinding{Name: "shop"}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.asked()
+	if len(reqs) != 1 {
+		t.Fatalf("requests %v", f.called())
+	}
+	_, files, _, err := readStackArchive(reqs[0].Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, data := range files {
+		if strings.HasSuffix(p, "stack.hcl") && strings.Contains(data, "region") {
+			t.Fatalf("stack.hcl names a region:\n%s", data)
+		}
+	}
+}
+
+// Only a refusal of the right falls back to a stack without region: a
+// server that does not answer (a timeout, 502) stops the destroy, which
+// would otherwise send the stack as of global to the servers of another
+// region.
+func TestDestroyStacksStopsWhenTheAgentDoesNotAnswer(t *testing.T) {
+	f := &fakeNorca{agentStatus: http.StatusBadGateway}
+	b := &config.GitOpsBinding{Name: "shop"}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
+	err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st)
+	if err == nil || !strings.Contains(err.Error(), "set region on the binding") {
+		t.Fatalf("err = %v, want the destroy stopped", err)
+	}
+	if reqs := f.asked(); len(reqs) != 0 {
+		t.Fatalf("a stack was sent: %v", f.called())
+	}
+}

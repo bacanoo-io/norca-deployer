@@ -170,7 +170,9 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 		}
 		query := url.Values{"namespace": {b.Namespace}}
 		d := digest(body)
-		prev, save := r.marker("secrets", b.Type+"|"+b.Namespace+"|"+b.Path)
+		// Per region: the plans of several regions may share a directory,
+		// and so the deployer's state (doc/multi-region.md).
+		prev, save := r.marker("secrets", r.plan.Metadata.Region+"|"+b.Type+"|"+b.Namespace+"|"+b.Path)
 		if b.Overwrite && prev == d {
 			fmt.Printf("    %s unchanged (skipped)\n", label)
 			continue

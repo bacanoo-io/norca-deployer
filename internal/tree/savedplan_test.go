@@ -4,6 +4,9 @@
 package tree
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -104,5 +107,41 @@ func TestRunner_CheckApproved(t *testing.T) {
 
 	if err := r.checkApproved(other, update); !errors.Is(err, ErrStale) {
 		t.Fatalf("a stack not in the plan: %v", err)
+	}
+}
+
+// The values of a stack are part of what was planned: a plan made with
+// replicas = 3 does not apply replicas = 30, nor another secret
+// (doc/errors.md 8.2). The digest of a secret is no plain hash of it.
+func TestSavedStackDigestCoversTheValues(t *testing.T) {
+	t.Parallel()
+
+	update := planWith("upgrade", gitops.ResourceChange{Kind: "job", Name: "api", Action: "update"})
+	withValues := func(replicas any, secret string) SavedStack {
+		s := testStack()
+		s.Values["replicas"] = replicas
+		s.Values["workbook_secret_1"] = secret
+		s.Sensitive = []string{secret}
+
+		return savedStack(s, update)
+	}
+
+	saved := withValues(3, "s3cret")
+	if diffs := StackDiff(saved, withValues(3, "s3cret")); len(diffs) > 0 {
+		t.Fatalf("the same values: %v", diffs)
+	}
+
+	for name, fresh := range map[string]SavedStack{
+		"another plain value": withValues(30, "s3cret"),
+		"another secret":      withValues(3, "other"),
+	} {
+		if diffs := StackDiff(saved, fresh); len(diffs) == 0 {
+			t.Errorf("%s: the plan still holds", name)
+		}
+	}
+
+	plain := sha256.Sum256([]byte("s3cret"))
+	if data, _ := json.Marshal(saved); strings.Contains(string(data), hex.EncodeToString(plain[:])) {
+		t.Fatalf("the saved stack holds a plain hash of the secret: %s", data)
 	}
 }

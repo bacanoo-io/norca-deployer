@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl"
+	"github.com/hashicorp/hcl/hcl/ast"
+	hclparser "github.com/hashicorp/hcl/hcl/parser"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +32,10 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 
 	cut, err := cutContentBlocks(data, filename)
 	if err != nil {
+		return err
+	}
+
+	if err := repeatedAttribute(data, cut.src); err != nil {
 		return err
 	}
 
@@ -60,11 +66,97 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 
 		return err
 	}
-	out, err := yaml.Marshal(shaped)
+	out, err := yaml.Marshal(quoteTexts(shaped))
 	if err != nil {
 		return err
 	}
 	return yaml.Unmarshal(out, plan)
+}
+
+// yamlText is a text that the YAML between the shaped HCL and its decoder
+// carries as written. Left to the encoder, a text with a leading tab or
+// leading empty lines became a block scalar the decoder refused (or read
+// with a line less); a double-quoted scalar escapes them.
+type yamlText string
+
+func (s yamlText) MarshalYAML() (any, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Tag: "!!str", Value: string(s)}, nil
+}
+
+// quoteTexts makes the texts of a shaped HCL value yamlTexts.
+func quoteTexts(v any) any {
+	switch t := v.(type) {
+	case string:
+		return yamlText(t)
+	case map[string]any:
+		for k, e := range t {
+			t[k] = quoteTexts(e)
+		}
+	case []any:
+		for i, e := range t {
+			t[i] = quoteTexts(e)
+		}
+	}
+	return v
+}
+
+// repeatedAttribute refuses an attribute given twice in one block, as YAML
+// and JSON refuse a repeated key: the HCL v1 decoder keeps the last value
+// (tls_enabled = true, then false: TLS off) and joins lists. A repeated
+// block stays a list (the masters). The plan is read as written when HCL v1
+// can read it, so that the lines are its own; else with its blocks of text
+// cut out. A plan that does not parse is left to the decoder, which names
+// the syntax error.
+func repeatedAttribute(data, cut []byte) error {
+	f, err := hclparser.Parse(data)
+	if err != nil {
+		f, err = hclparser.Parse(cut)
+	}
+
+	if err != nil {
+		return nil //nolint:nilerr // the decoder names the syntax error
+	}
+
+	list, ok := f.Node.(*ast.ObjectList)
+	if !ok {
+		return nil
+	}
+
+	return repeatedIn(list, "")
+}
+
+// repeatedIn is repeatedAttribute for the items of one block, path its
+// keys.
+func repeatedIn(list *ast.ObjectList, path string) error {
+	seen := map[string]int{}
+
+	for _, item := range list.Items {
+		keys := make([]string, 0, len(item.Keys))
+		for _, k := range item.Keys {
+			keys = append(keys, strings.Trim(k.Token.Text, `"`))
+		}
+
+		p := strings.Join(keys, ".")
+		if path != "" {
+			p = path + "." + p
+		}
+
+		if item.Assign.IsValid() && len(keys) == 1 {
+			if line, ok := seen[keys[0]]; ok {
+				return fmt.Errorf("%s: given 2 times (lines %d and %d)", p, line, item.Assign.Line)
+			}
+
+			seen[keys[0]] = item.Assign.Line
+		}
+
+		if obj, ok := item.Val.(*ast.ObjectType); ok {
+			if err := repeatedIn(obj.List, p); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // shape converts a generic HCL value to the form of the target type.

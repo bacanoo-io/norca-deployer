@@ -719,3 +719,119 @@ func TestPrepareAllSkipsNodesAfterAnInterrupt(t *testing.T) {
 		t.Fatalf("collect = %v, want it to wrap context.Canceled", err)
 	}
 }
+
+// A node whose sudo writes a warning to standard error on every call: the
+// answer of the API is read from what the CLI wrote, without it
+// (doc/errors.md 1.6).
+func TestAPIIgnoresTheStandardErrorOfTheNode(t *testing.T) {
+	plan := &config.DeploymentPlan{Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "10.0.0.1"}}}}
+	plan.SetDefaults()
+	node := &plan.Inventory.Masters[0]
+	conn := connector.NewFakeConnector()
+	conn.Stderr = "sudo: unable to resolve host n1: Name or service not known"
+	conn.Handler = func(cmd string) (string, error, bool) {
+		if !strings.Contains(cmd, "2>&1") {
+			return "[]", nil, true // the verbose lines went to standard error
+		}
+		return "< HTTP/1.1 200 OK\n[{\"ID\":\"n2\"}]", nil, true
+	}
+	cli := &remoteCLI{conn: conn, plan: plan, node: node, paths: storage.ResolveNodePaths(node, plan), isMaster: true}
+
+	status, body, err := cli.api("GET", "/v1/nodes", nil)
+	if err != nil || status != 200 || body != `[{"ID":"n2"}]` {
+		t.Fatalf("api = %d %q %v", status, body, err)
+	}
+}
+
+// An interrupt while added servers are started: the servers already started
+// are checked healthy and their markers cleared before the apply stops, so
+// that the next apply does not restart them again; the next one is not
+// started (doc/errors.md 1.10).
+func TestAddedServersInterruptedAreCheckedFirst(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 4, 0)
+	cluster.peers = 2 // the third and fourth servers are not running yet
+	for _, m := range masters {
+		m.changed = true
+	}
+	for _, m := range masters[:2] {
+		m.wasRunning = true
+	}
+	ctx, interrupt := context.WithCancel(t.Context())
+	cluster.onRestart = func(host string) {
+		if host == "10.0.0.3" {
+			cluster.peers = 3
+			interrupt()
+		}
+	}
+
+	err := r.restartMasters(ctx, masters)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
+	}
+	got := strings.Join(cluster.events, ", ")
+	if got != "restart 10.0.0.3, health 10.0.0.3" {
+		t.Fatalf("events = %s, want the started server checked and nothing else", got)
+	}
+	clear := "rm -f " + connector.ShellQuote(restartMarker(masters[2]))
+	if c := masters[2].conn.(*connector.FakeConnector); len(c.CommandsWithPrefix(clear)) != 1 {
+		t.Fatalf("the marker of the started server was not cleared: %q", c.Commands)
+	}
+}
+
+// An interrupt after a batch of clients failed keeps that failure: the
+// apply reports both, not the interrupt alone (doc/errors.md 1.13e).
+func TestInterruptKeepsTheClientFailure(t *testing.T) {
+	ctx, interrupt := context.WithCancel(t.Context())
+	if err := stopBeforePostCluster(ctx, nil); err != nil {
+		t.Fatalf("not interrupted: %v", err)
+	}
+	interrupt()
+	clientErr := errors.New("node [10.0.1.1] not healthy")
+	err := stopBeforePostCluster(ctx, clientErr)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, clientErr) {
+		t.Fatalf("err = %v, want the interrupt and the client failure", err)
+	}
+	if err := stopBeforePostCluster(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the interrupt", err)
+	}
+}
+
+// A post-cluster phase that fails, or is interrupted between its steps,
+// after a client batch failed reports both: the clients that were not
+// provisioned are not hidden by the later failure.
+func TestPostClusterFailedKeepsTheClientFailure(t *testing.T) {
+	clientErr := errors.New("client w3: install failed")
+	post := fmt.Errorf("interrupted before the node pools: %w", context.Canceled)
+
+	err := postClusterFailed(post, clientErr)
+	if !errors.Is(err, clientErr) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v: want the client failure and the interrupt", err)
+	}
+	if err := postClusterFailed(post, nil); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "post-cluster tasks failed") {
+		t.Fatalf("without a client failure: %v", err)
+	}
+}
+
+// A failure to save the installed nodes after a client batch failed keeps
+// the failure of the clients: the later one must not hide it.
+func TestRecordClientsKeepsTheClientFailure(t *testing.T) {
+	r, client, _ := bootstrapRunner(t, bootstrapPlan)
+	var err error
+	if r.installed, err = r.store.LoadInstalled("eu"); err != nil {
+		t.Fatal(err)
+	}
+	// The list cannot be written: a directory has its name.
+	if err := os.MkdirAll(r.store.Path("nodes-eu.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	client.isMaster, client.settled = false, true
+	clientErr := errors.New("client w3: install failed")
+
+	err = r.recordClients([]*target{client}, clientErr)
+	if !errors.Is(err, clientErr) || !strings.Contains(err.Error(), "failed to save the installed nodes") {
+		t.Fatalf("%v: want the client failure and the failure to save", err)
+	}
+	if err := r.recordClients([]*target{client}, nil); err == nil || strings.Contains(err.Error(), "client node provisioning failed") {
+		t.Fatalf("without a client failure: %v", err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -65,14 +66,24 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 				return knownKeys(cb(hostname, remote, probe.PublicKey))
 			}
 			err = cb(hostname, remote, key)
+			if cert, ok := key.(*ssh.Certificate); ok && err != nil && !isRevoked(err) {
+				// A certificate no known authority vouches for: its key
+				// counts as a plain host key, and with tofu is recorded as
+				// one (a recorded certificate would never match again).
+				key = cert.Key
+				err = cb(hostname, remote, key)
+			}
 			if err == nil {
 				return nil
 			}
-			if _, ok := errors.AsType[*knownhosts.RevokedError](err); ok {
+			if isRevoked(err) {
 				return fmt.Errorf("host key of %s is revoked (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
 			}
 			var keyErr *knownhosts.KeyError
-			if !errors.As(err, &keyErr) || len(keyErr.Want) > 0 {
+			if !errors.As(err, &keyErr) {
+				return fmt.Errorf("host key of %s refused (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
+			}
+			if len(keyErr.Want) > 0 {
 				// A different key is recorded for this host.
 				return fmt.Errorf("host key of %s changed (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
 			}
@@ -99,7 +110,8 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 		if _, err := fmt.Fprintln(f, line); err != nil {
 			return err
 		}
-		fmt.Printf("    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
+		// On standard error: standard output may be the JSON of --format json.
+		fmt.Fprintf(os.Stderr, "    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
 		return nil
 	}, nil
 }
@@ -109,8 +121,14 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 // the check answers with the keys known_hosts has for the host.
 type algorithmProbe struct{ ssh.PublicKey }
 
+// isRevoked tells whether a check failed on a revoked key.
+func isRevoked(err error) bool {
+	_, ok := errors.AsType[*knownhosts.RevokedError](err)
+	return ok
+}
+
 // knownKeysError is the answer to an algorithmProbe.
-type knownKeysError struct{ keys []ssh.PublicKey }
+type knownKeysError struct{ keys []knownhosts.KnownKey }
 
 func (e *knownKeysError) Error() string { return fmt.Sprintf("%d known host keys", len(e.keys)) }
 
@@ -122,10 +140,32 @@ func knownKeys(err error) error {
 		return nil
 	}
 	known := &knownKeysError{}
-	for _, k := range keyErr.Want {
-		known.keys = append(known.keys, k.Key)
-	}
+	known.keys = append(known.keys, keyErr.Want...)
 	return known
+}
+
+// certAlgorithms are the host certificate algorithms a connection asks for
+// when an authority is known for the host: an authority of any key type
+// may sign a host key of any type.
+var certAlgorithms = []string{
+	ssh.CertAlgoED25519v01, ssh.CertAlgoECDSA256v01, ssh.CertAlgoECDSA384v01, ssh.CertAlgoECDSA521v01,
+	ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01,
+}
+
+// isAuthority tells whether a known key is on a @cert-authority line:
+// knownhosts lists the keys of those lines with the host keys, without the
+// marker, so the line is read again.
+func isAuthority(k knownhosts.KnownKey) bool {
+	data, err := os.ReadFile(k.Filename)
+	if err != nil {
+		return false
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if i+1 == k.Line {
+			return strings.HasPrefix(strings.TrimSpace(line), "@cert-authority")
+		}
+	}
+	return false
 }
 
 // hostKeyAlgorithms returns the host key algorithms of the keys known for a
@@ -148,7 +188,13 @@ func hostKeyAlgorithms(check ssh.HostKeyCallback, hostname string, remote net.Ad
 		return nil
 	}
 	var algos []string
-	for _, k := range known.keys {
+	authority := false
+	for _, known := range known.keys {
+		if isAuthority(known) {
+			authority = true
+			continue
+		}
+		k := known.Key
 		types := []string{k.Type()}
 		if k.Type() == ssh.KeyAlgoRSA {
 			// An RSA key signs with SHA-2 too.
@@ -159,6 +205,10 @@ func hostKeyAlgorithms(check ssh.HostKeyCallback, hostname string, remote net.Ad
 				algos = append(algos, a)
 			}
 		}
+	}
+	if authority {
+		// A host certificate first: the authority checks it.
+		algos = append(slices.Clone(certAlgorithms), algos...)
 	}
 	return algos
 }

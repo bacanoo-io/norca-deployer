@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"os"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
+	"golang.org/x/crypto/scrypt"
 )
 
 // SavedPlanSchema names the shape of a saved plan.
@@ -72,9 +74,9 @@ type SavedChange struct {
 	Diff   []string `json:"diff,omitempty"`
 }
 
-// stackDigest is the digest of the files of a built stack. The resolved
-// values are left out: they are secrets, and what they change is in the
-// plan of the stack's secrets.
+// stackDigest is the digest of the files and the values of a built stack:
+// a value is as much a part of what was planned as a file (replicas = 3
+// planned is no replicas = 30 applied).
 func stackDigest(s *Stack) string {
 	h := sha256.New()
 
@@ -83,7 +85,80 @@ func stackDigest(s *Stack) string {
 		h.Write(s.Files[name])
 	}
 
+	writeValues(h, s)
+
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// valuesSalt names the use of the digest of the secret values of a stack.
+const valuesSalt = "norca-deployer saved plan values\x00"
+
+// writeValues writes the values of a stack into a digest: the plain ones as
+// they are, those that hold a resolved secret together through scrypt, so
+// that a saved plan, which is passed around, gives no fast way to try
+// guesses at a secret, as a plain hash of it would.
+func writeValues(h hash.Hash, s *Stack) {
+	plain, secret := map[string]any{}, map[string]any{}
+
+	for name, v := range s.Values {
+		if holdsSecret(v, s.Sensitive) {
+			secret[name] = v
+		} else {
+			plain[name] = v
+		}
+	}
+
+	data := canonical(plain)
+	fmt.Fprintf(h, "values\x00%d\x00", len(data))
+	h.Write(data)
+
+	if len(secret) == 0 {
+		return
+	}
+
+	salt := valuesSalt + s.Region + "\x00" + s.Namespace + "\x00" + s.Name
+
+	key, err := scrypt.Key(canonical(secret), []byte(salt), 1<<15, 8, 1, 32)
+	if err != nil {
+		// Only bad parameters fail, and these are fixed.
+		panic(err)
+	}
+
+	fmt.Fprintf(h, "secret values\x00%x\x00", key)
+}
+
+// canonical is the JSON of values, with sorted keys; values that are no
+// JSON (none are, as the decoders give them) in Go syntax, whose maps are
+// sorted too.
+func canonical(v map[string]any) []byte {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Appendf(nil, "%#v", v)
+	}
+
+	return data
+}
+
+// holdsSecret tells whether a value, or a text in it, is a resolved secret.
+func holdsSecret(v any, sensitive []string) bool {
+	switch t := v.(type) {
+	case string:
+		return slices.Contains(sensitive, t)
+	case map[string]any:
+		for _, e := range t {
+			if holdsSecret(e, sensitive) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range t {
+			if holdsSecret(e, sensitive) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // savedStack is the saved form of the plan of a stack.
@@ -276,20 +351,29 @@ func StackDiff(saved, fresh SavedStack) []string {
 	var diffs []string
 
 	if saved.Digest != fresh.Digest {
-		diffs = append(diffs, "the files of the stack "+saved.Stack+" changed")
+		diffs = append(diffs, "the files or values of the stack "+saved.Stack+" changed")
 	}
 
-	if a, b := releaseLines(saved), releaseLines(fresh); !slices.Equal(a, b) {
-		for _, line := range a {
-			if !slices.Contains(b, line) {
-				diffs = append(diffs, fmt.Sprintf("stack %s: %s is no longer planned", saved.Stack, line))
-			}
-		}
+	// A plan that does no more than the saved one is the saved one, less
+	// what an apply of it did already: an interrupted apply is finished
+	// with the same plan. Each of its lines is one of the saved plan, or
+	// a release or a secret the saved plan changed that is unchanged now.
+	allowed := map[string]bool{}
+	for _, line := range releaseLines(saved) {
+		allowed[line] = true
+	}
 
-		for _, line := range b {
-			if !slices.Contains(a, line) {
-				diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
-			}
+	for _, r := range saved.Releases {
+		allowed[releaseLine(r, actionUnchanged)] = true
+	}
+
+	for _, sec := range saved.Secrets {
+		allowed[fmt.Sprintf("secret %s %s", sec.Path, secretKeep)] = true
+	}
+
+	for _, line := range releaseLines(fresh) {
+		if !allowed[line] {
+			diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
 		}
 	}
 
@@ -302,12 +386,7 @@ func releaseLines(s SavedStack) []string {
 
 	for _, r := range s.Releases {
 		rel := r.Release.Namespace + "/" + r.Release.Name
-		module := r.Module.Name
-		if r.Module.Version != "" {
-			module += " " + r.Module.Version
-		}
-
-		lines = append(lines, fmt.Sprintf("release %s %s (module %s)", rel, r.Action, module))
+		lines = append(lines, releaseLine(r, r.Action))
 
 		for _, c := range r.Changes {
 			line := fmt.Sprintf("%s of %s %s in %s", c.Action, c.Kind, c.Name, rel)
@@ -330,6 +409,16 @@ func releaseLines(s SavedStack) []string {
 	slices.Sort(lines)
 
 	return lines
+}
+
+// releaseLine is the line of the release of r with the action.
+func releaseLine(r SavedRelease, action string) string {
+	module := r.Module.Name
+	if r.Module.Version != "" {
+		module += " " + r.Module.Version
+	}
+
+	return fmt.Sprintf("release %s/%s %s (module %s)", r.Release.Namespace, r.Release.Name, action, module)
 }
 
 // ErrStale is a stack whose plan at apply time is not the approved one.

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strconv"
@@ -34,21 +35,29 @@ func ClusterAddress(n *config.NodeConfig) string {
 	return n.Host
 }
 
+// withPort is addr with port when it has none: a host, an IPv6 address
+// (bracketed or not); an address with its port stays.
+func withPort(addr string, port int) string {
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]")
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 // retryJoin writes a server_join block. Servers join each other on the Serf
 // port; clients join the servers on the RPC port.
 func retryJoin(sb *strings.Builder, plan *config.DeploymentPlan, port int, federate bool) {
 	sb.WriteString("  server_join {\n")
 	sb.WriteString("    retry_join = [\n")
 	for i := range plan.Inventory.Masters {
-		addr := fmt.Sprintf("%s:%d", ClusterAddress(&plan.Inventory.Masters[i]), port)
+		addr := net.JoinHostPort(ClusterAddress(&plan.Inventory.Masters[i]), strconv.Itoa(port))
 		sb.WriteString(fmt.Sprintf("      %q,\n", addr))
 	}
 	// Servers of other regions (Serf): joining them federates the regions.
 	if federate && plan.Federation != nil {
 		for _, j := range plan.Federation.Join {
-			if !strings.Contains(j, ":") {
-				j = fmt.Sprintf("%s:%d", j, port)
-			}
+			j = withPort(j, port)
 			sb.WriteString(fmt.Sprintf("      %q,\n", j))
 		}
 	}
@@ -100,6 +109,12 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+addr))
 		sb.WriteString(fmt.Sprintf("  rpc  = %q\n", addr))
 		sb.WriteString(fmt.Sprintf("  serf = %q\n", addr))
+		sb.WriteString("}\n\n")
+	} else if !bindsLoopback(plan.Network.BindAddress) {
+		// The deployer's CLI calls on the node go to 127.0.0.1: HTTP
+		// listens there too; RPC and Serf keep bind_addr.
+		sb.WriteString("addresses {\n")
+		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+plan.Network.BindAddress))
 		sb.WriteString("}\n\n")
 	}
 
@@ -154,8 +169,14 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	if isMaster {
 		sb.WriteString("server {\n")
 		sb.WriteString("  enabled          = true\n")
-		sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", node.ServerSettings.BootstrapExpect))
-		if role := node.ServerSettings.Role; role != "" && role != config.ServerRoleVoter {
+		// Only a voter bootstraps: a standby or observer joins the cluster
+		// the voters elect (Norca refuses a non-voter with
+		// bootstrap_expect = 1, and counts only voters).
+		role := node.ServerSettings.Role
+		if role == "" || role == config.ServerRoleVoter {
+			sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", node.ServerSettings.BootstrapExpect))
+		}
+		if role != "" && role != config.ServerRoleVoter {
 			sb.WriteString(fmt.Sprintf("  role             = %q\n", role))
 		}
 		if node.ServerSettings.RaftMultiplier > 1 {
@@ -522,4 +543,11 @@ func writeRawExecPlugin(sb *strings.Builder, cs *config.ClientSettings) {
 	}
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
+}
+
+// bindsLoopback tells whether an agent bound to addr listens on 127.0.0.1,
+// where the deployer's CLI calls go, already: a wildcard, or 127.0.0.1.
+func bindsLoopback(addr string) bool {
+	ip := net.ParseIP(strings.Trim(addr, "[]"))
+	return ip != nil && (ip.IsUnspecified() || ip.Equal(net.IPv4(127, 0, 0, 1)))
 }

@@ -62,14 +62,28 @@ func dirsStep(dirs []step.Dir) step.Step {
 // hostPackageBinaryStep links the norca binary that a host package
 // installed into the bin directory, when the package put it elsewhere
 // (/usr/bin/norca), and fails when there is none (release.source
-// host-package).
+// host-package). The bin directory's norca must be the package's file: a
+// binary of another source there (the downloaded one of release.source
+// official) would keep running whatever the package updates.
 func hostPackageBinaryStep(bin, pkg string) step.Step {
 	q := connector.ShellQuote
 	return step.Step{
-		Name:  "norca binary",
-		Check: "[ -x " + q(bin) + " ]",
-		Apply: "found=$(command -v norca || true)\n" +
-			"if [ -n \"$found\" ] && [ \"$found\" != " + q(bin) + " ]; then\n" +
+		Name: "norca binary",
+		// package_norca prints the norca binary of the package, as its
+		// package manager lists its files; nothing when none lists it.
+		Functions: "package_norca() {\n" +
+			"  { dpkg -L " + q(pkg) + " 2>/dev/null || rpm -ql " + q(pkg) + " 2>/dev/null ||\n" +
+			"    apk info -qL " + q(pkg) + " 2>/dev/null | sed 's|^|/|' || true; } | grep -E '/s?bin/norca$' | head -n 1\n" +
+			"}",
+		// One condition, no exit: the check runs inside if { ... } of
+		// the executor and of the install script, which an exit would end.
+		Check: "[ -x " + q(bin) + " ] && {\n" +
+			"  p=$(package_norca)\n" +
+			"  [ -z \"$p\" ] || [ " + q(bin) + " -ef \"$p\" ]\n" +
+			"}",
+		Apply: "found=$(package_norca)\n" +
+			"[ -n \"$found\" ] || found=$(command -v norca || true)\n" +
+			"if [ -n \"$found\" ] && ! [ \"$found\" -ef " + q(bin) + " ]; then\n" +
 			"  ln -sf \"$found\" " + q(bin) + "\n" +
 			"  log " + q(bin+" linked to ") + "\"$found\"\n" +
 			"fi\n" +

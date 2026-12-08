@@ -109,7 +109,6 @@ func (e *Executor) Run(ctx context.Context, s *Step) (*Result, error) {
 		}
 		res.Changed = res.Changed || changed
 	}
-	filesChanged := res.Changed
 	if len(s.Remove) > 0 {
 		out, err := e.Conn.ExecuteCommand(RemoveCommand(s))
 		if err != nil {
@@ -123,6 +122,9 @@ func (e *Executor) Run(ctx context.Context, s *Step) (*Result, error) {
 		}
 	}
 
+	// A removed file is a change of the files too, as in the install
+	// script.
+	filesChanged := res.Changed
 	if s.Apply == "" {
 		return e.finish(s, res), nil
 	}

@@ -4,6 +4,7 @@
 package connector
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,5 +115,59 @@ func TestMkdirAllWithBecome(t *testing.T) {
 	}
 	if m := modeOf(t, dir); m != 0o750 {
 		t.Fatalf("mode 0 changed the mode to %o", m)
+	}
+}
+
+// With become, ReadFile of a missing file is os.ErrNotExist, as over SFTP
+// and on the local connector; a failure of sudo is not (doc/errors.md 6.1).
+func TestReadFileWithBecome(t *testing.T) {
+	t.Run("missing and present", func(t *testing.T) {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, shellExec(t))
+		conn := srv.connect(t, true, nil)
+		dir := t.TempDir()
+		if _, err := conn.ReadFile(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing: %v, want os.ErrNotExist", err)
+		}
+		present := filepath.Join(dir, "present")
+		if err := os.WriteFile(present, []byte("LIBVIRTD_ARGS=\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := conn.ReadFile(present); err != nil || string(data) != "LIBVIRTD_ARGS=\n" {
+			t.Fatalf("present: %q, %v", data, err)
+		}
+	})
+
+	t.Run("sudo fails", func(t *testing.T) {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(string, []byte) (string, string, uint32) {
+			return "", "sudo: a password is required\n", 1
+		})
+		conn := srv.connect(t, true, nil)
+		_, err := conn.ReadFile("/etc/default/libvirtd")
+		if err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "a password is required") {
+			t.Fatalf("ReadFile = %v; want the error of sudo", err)
+		}
+	})
+}
+
+// What sudo or the login writes to standard error ("sudo: unable to
+// resolve host x") is no part of an answer that is parsed: ExecuteStdout
+// returns standard output alone, and a failure still says what standard
+// error said (doc/errors.md 1.6).
+func TestExecuteStdoutLeavesStandardErrorOut(t *testing.T) {
+	srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(cmd string, _ []byte) (string, string, uint32) {
+		if strings.Contains(cmd, "fail") {
+			return "", "sudo: unable to resolve host n1\nboom\n", 1
+		}
+		return "active\n", "sudo: unable to resolve host n1\n", 0
+	})
+	conn := srv.connect(t, true, nil)
+	if out, err := ExecuteStdout(conn, "systemctl is-active norca"); err != nil || out != "active\n" {
+		t.Fatalf("ExecuteStdout = %q, %v", out, err)
+	}
+	if out, err := conn.ExecuteCommand("systemctl is-active norca"); err != nil || !strings.Contains(out, "unable to resolve") {
+		t.Fatalf("ExecuteCommand = %q, %v; want standard error with it", out, err)
+	}
+	if _, err := ExecuteStdout(conn, "fail"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("a failure: %v, want the standard error in it", err)
 	}
 }

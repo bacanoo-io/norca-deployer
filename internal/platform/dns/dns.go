@@ -220,8 +220,10 @@ func steps(f *config.ConsulDNSForwarding, initSystem, root string) ([]step.Step,
 		return nil, err
 	}
 	run := step.Step{
-		Name:  StepName,
-		Dirs:  []step.Dir{{Path: path.Dir(ScriptPath), Mode: 0o755}},
+		Name: StepName,
+		// The state directory of the deployer, private as the machine
+		// steps keep it: another mode would flip it on every run.
+		Dirs:  []step.Dir{{Path: path.Dir(ScriptPath), Mode: 0o700}},
 		Files: []step.File{{Path: ScriptPath, Mode: 0o700, Content: []byte(Script())}},
 		Apply: Assignments(vs, " ") + " sh " + ScriptPath,
 		Lines: true,

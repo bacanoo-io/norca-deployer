@@ -95,7 +95,7 @@ failed.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	return cmd
 }
 
@@ -138,7 +138,7 @@ applied stays, a release in progress finishes or is restored as it would be.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	return cmd
 }
 
@@ -205,7 +205,7 @@ shows the releases and asks.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
 	cmd.Flags().StringVar(&namespace, "stack-namespace", "", "The namespace of a written stack whose directory is gone")
 	return cmd
@@ -295,7 +295,7 @@ func newTreeRunsCmd() *cobra.Command {
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	return cmd
 }
 
@@ -359,7 +359,7 @@ applied (drift only; workbook plan shows what an apply would change). With
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when a release drifted")
 	return cmd
 }
@@ -498,7 +498,7 @@ and workbook apply), and the next plan shows it. Without --yes it asks.`,
 
 			for _, r := range refs {
 				ref := gitops.ReleaseRef{Namespace: r.Namespace, Name: r.Release}
-				rev, err := gitops.RollbackRelease(cmd.Context(), runner.Client, ref, s.region.Name, revision)
+				rev, err := runner.Rollback(cmd.Context(), s.stacks[0].Name, ref, s.region.Name, revision)
 				if err != nil {
 					return err
 				}
@@ -508,7 +508,7 @@ and workbook apply), and the next plan shows it. Without --yes it asks.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, false)
 	cmd.Flags().StringVar(&release, "release", "", "Only this release of the stack")
 	cmd.Flags().Uint64Var(&revision, "revision", 0, "The revision to re-apply (default: the one before the deployed one)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Roll back without asking")
@@ -600,7 +600,14 @@ workbook plan right after an import should show no change to them.`,
 		},
 	}
 
-	f.register(cmd, true)
+	// The flags it reads: the startup configuration, the root it writes
+	// to, the region and how it is reached, the kinds.
+	fl := cmd.Flags()
+	fl.StringVar(&f.config, "config", "", "The startup configuration (default: "+tree.ConfigEnv+", then ./"+tree.DefaultConfigFile+" if there)")
+	fl.StringVarP(&f.dir, "dir", "d", "cluster-config", "The root of the workbook the files are written to")
+	fl.StringVar(&f.region, "region", "", "The region whose objects are imported (default: the only region of the startup configuration)")
+	f.registerEndpoint(cmd)
+	fl.StringSliceVar(&f.kinds, "kind", nil, "Only these kinds (kind identifiers and groups); variable, scheduler-config, autopilot-config and kv-entry only when named")
 	cmd.Flags().StringVar(&kvNamespace, "kv-namespace", "default", "The namespace of the Consul KV key space --kind kv-entry imports")
 	cmd.Flags().StringVar(&kvPath, "kv-path", "consul/kv", "The Variables path of the Consul KV key space --kind kv-entry imports")
 	cmd.Flags().StringVar(&kvBackend, "kv-backend", "auto", "The backend of the Consul KV key space --kind kv-entry imports: auto, bus or variables")

@@ -38,7 +38,11 @@ entry "flags/dark-mode" {
 `,
 		"kv/app/tmpl":   "hello ${name} %{if x}",
 		"kv/app/binary": "\xff\xfe",
-		"kv/app/pass":   encryptedPassword + "\n",
+		// A decomposed é: HCL's strings are NFC, so it goes as bytes
+		// (doc/errors.md 4.4).
+		"kv/app/nfd":  "café",
+		"kv/app/nfc":  "café",
+		"kv/app/pass": encryptedPassword + "\n",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +77,8 @@ entry "flags/dark-mode" {
 		"app/tmpl": {`kv_entry "app/tmpl" {`, `namespace = "apps"`, `path = "consul/kv"`, `backend = "variables"`,
 			`value = "hello $${name} %%{if x}"`},
 		"app/binary":      {`value_base64 = "//4="`},
+		"app/nfd":         {`value_base64 = "Y2FmZcyB"`},
+		"app/nfc":         {`value = "café"`},
 		"flags/dark-mode": {`value = "false"`, `flags = 2`, `create_only = true`},
 		"app/pass":        {`value = var.kv_value_1`},
 	} {

@@ -377,6 +377,21 @@ const (
 	triggerWindow = "window"
 )
 
+// triggerWeight orders the triggers of the debounce window: of a pending
+// trigger and a new one, the one that weighs more is the run's. A heal
+// weighs least, gitops sync most.
+func triggerWeight(trigger string) int {
+	switch trigger {
+	case triggerHeal:
+		return 0
+	case triggerPoll:
+		return 1
+	case TriggerManual:
+		return 3
+	}
+	return 2 // webhook, window
+}
+
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
 	r.mu.Lock()
@@ -391,6 +406,24 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	}
 	if event == nil {
 		event = &WebhookEvent{}
+	}
+	if d.pending != nil && triggerWeight(trigger) < triggerWeight(d.trigger) {
+		if trigger == triggerHeal {
+			// The run that waits applies the stack, which heals too; the
+			// heal would apply the last good commit instead.
+			return
+		}
+		// A push or poll after gitops sync: its newer event, run as the
+		// sync (which also runs a Degraded binding).
+		trigger = d.trigger
+		// A lighter event of another branch or tag (a poll of the last
+		// good branch) does not replace the one that waits (a push to
+		// another branch), which would be lost: the poll watches the last
+		// good branch only. Of the same ref, or after an event that names
+		// none (gitops sync), the newer event is run.
+		if eventRef(d.pending) != "" && eventRef(d.pending) != eventRef(event) {
+			event = d.pending
+		}
 	}
 	d.pending, d.trigger = event, trigger
 	if d.timer != nil {
@@ -484,10 +517,14 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	// The status decides whether this run may start: a paused binding, a
 	// failed commit before its retry or a Degraded one do not run.
+	// Without it the run does not start, as the poll does not: it may be
+	// paused. The next poll or push tries again.
 	st, err := r.updateStatus(ctx, &binding, nil)
 	if err != nil {
-		log("WARN", "The binding status was not read; the run goes on", err)
-		st = &BindingStatus{Binding: binding.Name}
+		log("SKIPPED", "The binding status was not read: the run does not start", err)
+		metrics, _ := r.observers()
+		metrics.ran(binding.Name, "skipped", 0)
+		return fmt.Errorf("gitops binding %s: the status was not read, so the run did not start: %w", binding.Name, err)
 	}
 	// Deployments that waited for approval may be decided by now: a
 	// rejected commit is not run again by itself, and the releases that
@@ -604,6 +641,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// pushed without a person, so a stack without a signature is sent to
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
+	named := false
 	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
@@ -611,6 +649,19 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		if e.Stack != "" {
 			entry.Stack = e.Stack
+			// A status that names no stack yet (the first apply) names
+			// it now: gitops cancel and cancel_on_shutdown find the
+			// running operation of the stack there.
+			if !named && !binding.IsTree() {
+				named = true
+				if _, err := r.updateStatus(ctx, &binding, func(cur *BindingStatus) {
+					if cur.Stack == "" && len(cur.Stacks) == 0 {
+						cur.Stack = e.Stack
+					}
+				}); err != nil && !unregistered(ctx) {
+					log("WARN", "The stack was not named in the status", err)
+				}
+			}
 		}
 		if e.Operation != "" {
 			entry.Operation = e.Operation
@@ -632,6 +683,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
+		if st.LastGoodCommit == res.Commit && res.Commit != "" {
+			st.LastGoodRef = followedRef(&binding, opts)
+		}
 		if !windowWait.IsZero() {
 			st.WindowWait = windowWait
 		}
@@ -720,7 +774,7 @@ func (r *Reconciler) heal(ctx context.Context, env *runEnv, b *config.GitOpsBind
 		return nil
 	}
 
-	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackNames())
+	drifted, err := Drifted(ctx, r.apiClient(), b.Region, st.stackRefs(b))
 	if err != nil {
 		return fail(err)
 	}
@@ -972,6 +1026,12 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	var head string
 	err := env.err
 	opts := r.fetchOptions(&env.binding)
+	if pollsAnotherRef(&env.binding) {
+		// The poll follows the tag or branch the filters deployed last.
+		if st, serr := r.updateStatus(ctx, &b, nil); serr == nil {
+			pollRef(opts, st.LastGoodRef)
+		}
+	}
 	switch {
 	case err != nil:
 	case b.IsSource():
@@ -1072,12 +1132,52 @@ func (r *Reconciler) currentHead(ctx context.Context, b *config.GitOpsBinding, e
 	return &now, nil
 }
 
+// pollsAnotherRef tells whether the webhook filters of a binding may
+// deploy a tag or branch other than the one it names: then the good commit
+// may come from another ref than the poll's.
+func pollsAnotherRef(b *config.GitOpsBinding) bool {
+	if b.IsSource() || b.EffectiveRepo().Ref != "" || b.Webhook == nil {
+		return false
+	}
+	return len(b.Webhook.FilterTags) > 0 || len(b.Webhook.FilterBranches) > 0
+}
+
+// followedRef is the tag or branch a successful run fetched, which the poll
+// follows from then on (LastGoodRef); empty for a binding whose filters
+// deploy only what it names.
+func followedRef(b *config.GitOpsBinding, opts *FetchOptions) string {
+	switch {
+	case !pollsAnotherRef(b):
+		return ""
+	case opts.Tag != "":
+		return "refs/tags/" + opts.Tag
+	case opts.Branch != "":
+		return "refs/heads/" + opts.Branch
+	}
+	return ""
+}
+
+// pollRef points the options of a poll at the tag or branch the good
+// commit came from (followedRef), when there is one.
+func pollRef(opts *FetchOptions, ref string) {
+	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		opts.Tag, opts.Branch = tag, ""
+	} else if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		opts.Branch, opts.Tag = branch, ""
+	}
+}
+
 // applyEvent points the options at what an event carries: its branch or
 // tag, and the commit the run takes (the head the poll or currentHead
-// read).
+// read). A binding pinned by ref keeps its ref: the ref is resolved by its
+// own rule (refNames), never as the event names it, so a tag pushed with
+// the name of the branch the ref names, or a branch named after the tag,
+// does not take its place; only the commit is taken.
 func applyEvent(opts *FetchOptions, event *WebhookEvent) {
 	switch {
 	case event == nil:
+	case opts.Ref != "":
+		opts.CommitSHA = event.CommitSHA
 	case event.Tag != "":
 		opts.Tag, opts.Branch, opts.Ref = event.Tag, "", ""
 		opts.CommitSHA = event.CommitSHA
@@ -1159,4 +1259,42 @@ func (r *Reconciler) armStoredWindows(ctx context.Context, names []string) {
 			r.armWindow(name, st.WindowWait)
 		}
 	}
+}
+
+// eventRef is the branch or tag an event names, "" when none. A full ref
+// is the branch or tag it names: the poll of a binding of ref =
+// "refs/heads/main" names the ref as it is written, a push the branch.
+func eventRef(e *WebhookEvent) string {
+	if e == nil {
+		return ""
+	}
+	full := func(r string) string {
+		if t, ok := strings.CutPrefix(r, "refs/tags/"); ok {
+			return "tag " + t
+		}
+		if b, ok := strings.CutPrefix(r, "refs/heads/"); ok {
+			return "branch " + b
+		}
+		return ""
+	}
+	switch {
+	case e.Tag != "":
+		if r := full(e.Tag); r != "" {
+			return r
+		}
+		return "tag " + e.Tag
+	case e.Branch != "":
+		if r := full(e.Branch); r != "" {
+			return r
+		}
+		// Another ref (refs/pull/1/head) is no branch: compared as it is.
+		if strings.HasPrefix(e.Branch, "refs/") {
+			return e.Branch
+		}
+		return "branch " + e.Branch
+	}
+	if r := full(e.Ref); r != "" {
+		return r
+	}
+	return e.Ref
 }

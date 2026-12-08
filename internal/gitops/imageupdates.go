@@ -95,7 +95,8 @@ func SaveImageUpdates(ctx context.Context, client APIClient, b *config.GitOpsBin
 		if err != nil {
 			return fmt.Errorf("deleting the image updates of the binding %s: %w", b.Name, err)
 		}
-		if status != http.StatusOK && status != http.StatusNotFound {
+		// Norca answers 204 No Content; a missing Variable is gone too.
+		if (status < 200 || status > 299) && status != http.StatusNotFound {
 			return fmt.Errorf("deleting the image updates of the binding %s: %w", b.Name, &apiError{Status: status, Body: body})
 		}
 		return nil
@@ -236,16 +237,18 @@ func groupImages(ctx context.Context, g stackGroup, b *config.GitOpsBinding) ([]
 }
 
 // splitImage splits an image reference into its repository and tag; a
-// digest is the tag.
+// digest is the tag when the reference has no tag, and is dropped from a
+// tag pinned to it (repo:tag@sha256:...).
 func splitImage(ref string) (string, string) {
-	if repo, digest, ok := strings.Cut(ref, "@"); ok {
-		return repo, digest
+	name, digest, pinned := strings.Cut(ref, "@")
+	slash := strings.LastIndex(name, "/")
+	if i := strings.LastIndex(name, ":"); i > slash {
+		return name[:i], name[i+1:]
 	}
-	slash := strings.LastIndex(ref, "/")
-	if i := strings.LastIndex(ref, ":"); i > slash {
-		return ref[:i], ref[i+1:]
+	if pinned {
+		return name, digest
 	}
-	return ref, "latest"
+	return name, "latest"
 }
 
 // imageMatches reports whether a running repository is the image of an
@@ -303,7 +306,7 @@ func settleImageUpdates(ctx context.Context, client APIClient, stackClient func(
 	}
 
 	fail := func(u *ImageUpdate, why string) {
-		u.State, u.Failures, u.LastError = ImageFailed, u.Failures+1, clip(why, maxMessageBytes)
+		u.State, u.Failures, u.LastError = ImageFailed, u.Failures+1, clip(redact(why), maxMessageBytes)
 		failed = append(failed, *u)
 	}
 

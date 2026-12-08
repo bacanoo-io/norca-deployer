@@ -125,7 +125,7 @@ func TestSpec_MapsToGitOpsBinding(t *testing.T) {
 	if got := b.MaxFailures(); got != 3 {
 		t.Errorf("max_failures = %d, want 3", got)
 	}
-	if len(b.Policy.AutoApply) != 1 || b.Policy.AutoApply[0] != "job" || len(b.Policy.Heal) != 1 || b.Policy.Heal[0] != "variable" {
+	if b.Policy.AutoApply == nil || len(*b.Policy.AutoApply) != 1 || (*b.Policy.AutoApply)[0] != "job" || len(b.Policy.Heal) != 1 || b.Policy.Heal[0] != "variable" {
 		t.Errorf("auto_apply %v, heal %v", b.Policy.AutoApply, b.Policy.Heal)
 	}
 	if b.Webhook == nil || len(b.Webhook.FilterBranches) != 1 {

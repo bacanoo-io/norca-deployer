@@ -280,3 +280,24 @@ func TestRestartNeverAbortsMigration(t *testing.T) {
 		}
 	}
 }
+
+// Without migration only virtproxyd restarts, but the start of the sockets
+// before it may stop virtqemud: when virsh did not answer, a running
+// virtqemud defers it too (doc/errors.md 6.3).
+func TestRestartUnknownAnswerLooksAtWhatBeforeStops(t *testing.T) {
+	h := restartHost{listFail: true, files: map[string][]byte{}, units: map[string]string{
+		"virtproxyd.service": "inactive", "virtqemud.service": "active",
+	}}
+	tg := restartTarget(libvirtFacts("rocky", "9.6", "amd64"), &h)
+	ran := false
+	var err error
+	out := captureStdout(t, func() {
+		_, err = restartRunner(false).restartLibvirtWith(tg, "start virtqemud.socket", false, func() error { ran = true; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran || h.sent("systemctl restart") || !strings.Contains(out, "cannot determine whether a migration runs") {
+		t.Fatalf("before ran %t, commands %q, output %q", ran, h.cmds, out)
+	}
+}

@@ -4,10 +4,13 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,13 +90,18 @@ inventory:
 
 func bootstrapRunner(t *testing.T, yaml string) (*Runner, *target, *apiRecorder) {
 	t.Helper()
-	dir := t.TempDir()
+	return bootstrapRunnerIn(t, t.TempDir(), "plan.yaml", yaml)
+}
+
+// bootstrapRunnerIn is bootstrapRunner with the plan in dir, as file.
+func bootstrapRunnerIn(t *testing.T, dir, file, yaml string) (*Runner, *target, *apiRecorder) {
+	t.Helper()
 	for name, data := range map[string]string{"bridge.hcl": "node { policy = \"read\" }\n", "ca.pem": "CA-PEM"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	path := filepath.Join(dir, "plan.yaml")
+	path := filepath.Join(dir, file)
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +160,29 @@ func TestBootstrapSecretsCreateOnceAndGenerate(t *testing.T) {
 	}
 	if len(api.calls) != 2 {
 		t.Fatalf("second apply calls: %v", api.calls)
+	}
+}
+
+// The plans of two regions in one directory (doc/multi-region.md) share
+// the deployer's state there: an entry with overwrite that region eu wrote
+// is still written in region us, whose servers do not have it
+// (doc/errors.md 1.5).
+func TestBootstrapSecretsOfTwoRegionsInOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	eu, euFirst, euAPI := bootstrapRunnerIn(t, dir, "eu.yaml", bootstrapPlan)
+	if err := eu.bootstrapSecrets(euFirst, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(euAPI.calls, "PUT /v1/var/nomad/jobs/nats?namespace=default") {
+		t.Fatalf("eu calls: %v", euAPI.calls)
+	}
+
+	us, usFirst, usAPI := bootstrapRunnerIn(t, dir, "us.yaml", strings.Replace(bootstrapPlan, "region: eu", "region: us", 1))
+	if err := us.bootstrapSecrets(usFirst, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(usAPI.calls, "PUT /v1/var/nomad/jobs/nats?namespace=default") {
+		t.Fatalf("region us skipped the Variable region eu wrote: %v", usAPI.calls)
 	}
 }
 
@@ -496,5 +527,34 @@ func TestResolveValueAtForms(t *testing.T) {
 	// Outside secret items "@" means nothing.
 	if got, err := r.resolveValue("@@dm1n", false); err != nil || got != "@@dm1n" {
 		t.Errorf("a value of a binding: got %q, %v", got, err)
+	}
+}
+
+// The first interrupt during the post-cluster phase finishes the step in
+// progress and starts no other: the ACL bootstrap ends, the policies, the
+// secrets, the Rigger stack and GitOps are not written, and the apply ends
+// as interrupted, not as a success (doc/errors.md 1.9).
+func TestPostClusterStopsAfterTheStepInProgress(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := first.conn.(*connector.FakeConnector)
+	answer := conn.Handler
+	conn.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "'acl' 'bootstrap'") {
+			cancel() // Ctrl-C while the ACLs are bootstrapped
+			return `{"SecretID":"` + string(conn.Files[cliStateDir+"/cli.body"]) + `"}`, nil, true
+		}
+		return answer(cmd)
+	}
+
+	err := r.postClusterTasks(ctx, first)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("postClusterTasks = %v, want the interrupt", err)
+	}
+	for _, c := range api.calls {
+		if strings.Contains(c, "/v1/acl/policy/") || strings.Contains(c, "/v1/var/") {
+			t.Fatalf("a step after the interrupt ran: %s (calls %q)", c, api.calls)
+		}
 	}
 }

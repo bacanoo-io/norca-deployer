@@ -589,10 +589,12 @@ func (p *DeploymentPlan) validateAptPackages(apt *AptPackages) error {
 			if strings.ContainsAny(a.Username, " \t\r\n") {
 				return fmt.Errorf("%s: auth.username must not contain whitespace", what)
 			}
-			// The password is written into auth.conf.d as it is: a line
-			// break would add lines (machines) of its own.
-			if strings.ContainsAny(a.Password, "\r\n") {
-				return fmt.Errorf("%s: auth.password must be one line", what)
+			// The password is written into auth.conf.d as it is, which apt
+			// reads as tokens split at whitespace, with no quoting: a space
+			// would cut it, a line break add lines (machines) of its own. An
+			// encrypted one is checked when it is decrypted.
+			if !strings.HasPrefix(strings.TrimSpace(a.Password), "!enc:") && strings.ContainsAny(a.Password, " \t\r\n") {
+				return fmt.Errorf("%s: auth.password must not contain whitespace (apt's auth.conf has no quoting)", what)
 			}
 			// Basic auth over http would travel in clear text (and apt
 			// sends credentials without a scheme to https only).

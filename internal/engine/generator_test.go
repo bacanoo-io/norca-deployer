@@ -200,10 +200,21 @@ func TestGenerateBindAddresses(t *testing.T) {
 		t.Errorf("interface bind missing:\n%s", hcl)
 	}
 
-	// Explicit bind_address keeps the old behavior.
-	hcl = gen(config.NetworkConfig{BindAddress: "0.0.0.0"})
-	if !strings.Contains(hcl, `bind_addr  = "0.0.0.0"`) || strings.Contains(hcl, "addresses {") {
-		t.Errorf("explicit bind_address not used:\n%s", hcl)
+	// A wildcard or loopback bind_address reaches loopback already.
+	for _, bind := range []string{"0.0.0.0", "::", "127.0.0.1"} {
+		hcl = gen(config.NetworkConfig{BindAddress: bind})
+		if !strings.Contains(hcl, `bind_addr  = "`+bind+`"`) || strings.Contains(hcl, "addresses {") {
+			t.Errorf("bind_address %s:\n%s", bind, hcl)
+		}
+	}
+
+	// Any other bind_address: HTTP also on loopback, which the deployer's
+	// CLI calls on the node use (doc/errors.md 1.2).
+	for _, bind := range []string{"10.0.0.5", "{{ GetPrivateIP }}"} {
+		hcl = gen(config.NetworkConfig{BindAddress: bind})
+		if !strings.Contains(hcl, `bind_addr  = "`+bind+`"`) || !strings.Contains(hcl, "addresses {\n  http = \"127.0.0.1 "+bind+"\"\n}") {
+			t.Errorf("bind_address %s does not listen on loopback:\n%s", bind, hcl)
+		}
 	}
 }
 
@@ -349,8 +360,13 @@ func TestGenerateServerRole(t *testing.T) {
 	for i, want := range []string{"", "", `role             = "standby"`} {
 		node := &plan.Inventory.Masters[i]
 		hcl := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), true, GenOptions{})
-		if !strings.Contains(hcl, "bootstrap_expect = 2") {
+		if want == "" && !strings.Contains(hcl, "bootstrap_expect = 2") {
 			t.Errorf("%s: bootstrap_expect is not the 2 voter-role masters:\n%s", node.Hostname, hcl)
+		}
+		// A server that does not vote only joins: Norca refuses one that
+		// expects to bootstrap alone, and counts only the voters.
+		if want != "" && strings.Contains(hcl, "bootstrap_expect") {
+			t.Errorf("%s: a non-voter has bootstrap_expect:\n%s", node.Hostname, hcl)
 		}
 		if want == "" && strings.Contains(hcl, "role ") {
 			t.Errorf("%s: a voter has a role line:\n%s", node.Hostname, hcl)
@@ -382,5 +398,28 @@ func TestGenerateBackupPreferObserver(t *testing.T) {
 	plan.Backup.PreferObserver = true
 	if hcl := gen(); !strings.Contains(hcl, "prefer_observer = true") {
 		t.Errorf("generated config lacks prefer_observer:\n%s", hcl)
+	}
+}
+
+// One voter and an observer: the voter bootstraps alone (bootstrap_expect
+// = 1), the observer has no bootstrap_expect, which Norca would refuse with
+// a non-voting role and 1 (doc/errors.md 1.1).
+func TestGenerateOneVoterAndAnObserver(t *testing.T) {
+	plan := &config.DeploymentPlan{
+		Inventory: config.InventoryConfig{Masters: []config.NodeConfig{
+			{Host: "10.0.0.1", Hostname: "m1"},
+			{Host: "10.0.0.2", Hostname: "m2", ServerSettings: &config.ServerSettings{Role: config.ServerRoleObserver}},
+		}},
+	}
+	plan.SetDefaults()
+	if err := plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	voter, observer := &plan.Inventory.Masters[0], &plan.Inventory.Masters[1]
+	if hcl := GenerateNorcaConfig(voter, plan, storage.ResolveNodePaths(voter, plan), true, GenOptions{}); !strings.Contains(hcl, "bootstrap_expect = 1") {
+		t.Errorf("the voter:\n%s", hcl)
+	}
+	if hcl := GenerateNorcaConfig(observer, plan, storage.ResolveNodePaths(observer, plan), true, GenOptions{}); strings.Contains(hcl, "bootstrap_expect") {
+		t.Errorf("the observer:\n%s", hcl)
 	}
 }

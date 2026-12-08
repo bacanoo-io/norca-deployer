@@ -4,6 +4,8 @@
 package tree
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -33,6 +35,12 @@ const kvVarPrefix = "kv_value_"
 // kvNameUnsafe are the characters of a key a resource name can't hold.
 var kvNameUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
 
+// maxRevisionContent is the bound of the compressed, encoded content of a
+// release revision (Norca structs.MaxReleaseRevisionContentSize, less the
+// variables schemas of the release). The servers check it only when they
+// apply, never in a plan.
+const maxRevisionContent = 256*1024 - 32*1024
+
 // kvResourceName is the resource name of a key: kv-<the key in lower case
 // letters, digits and dashes, cut>-<8 hex digits of its hash>, at most 63
 // characters, so two keys never share a name.
@@ -56,7 +64,10 @@ func kvResourceName(key string) string {
 // moduleDir. An encrypted value is decrypted here and handed to the module
 // as a plain variable, so that it is in no file of the stack.
 func (s *Stack) kvEntries(moduleDir string, kv *KV, r *values.Resolver, byName map[string]string) error {
-	var errs []error
+	var (
+		errs  []error
+		saved [][]byte
+	)
 
 	for _, e := range kv.Entries {
 		target := moduleDir + "/" + kvResourceName(e.Key) + ".kv.hcl"
@@ -84,10 +95,17 @@ func (s *Stack) kvEntries(moduleDir string, kv *KV, r *values.Resolver, byName m
 			}
 
 			body.SetAttributeTraversal("value", hcl.Traversal{hcl.TraverseRoot{Name: "var"}, hcl.TraverseAttr{Name: s.plainVar(plain)}})
-		case utf8.Valid(e.Value):
+			saved = append(saved, []byte(plain))
+		// A text HCL keeps as it is: cty normalizes a string to NFC, which
+		// would store a decomposed text with other bytes.
+		case utf8.Valid(e.Value) && cty.StringVal(string(e.Value)).AsString() == string(e.Value):
 			body.SetAttributeValue("value", cty.StringVal(string(e.Value)))
 		default:
 			body.SetAttributeValue("value_base64", cty.StringVal(base64.StdEncoding.EncodeToString(e.Value)))
+		}
+
+		if !e.Encrypted {
+			saved = append(saved, e.Value)
 		}
 
 		if e.Flags != 0 {
@@ -101,7 +119,46 @@ func (s *Stack) kvEntries(moduleDir string, kv *KV, r *values.Resolver, byName m
 		s.Files[target] = hclwrite.Format(f.Bytes())
 	}
 
+	// The release stores the values as they are: compressed as the servers
+	// compress a revision, they are its least size.
+	if size := revisionContentFloor(saved); size > maxRevisionContent {
+		errs = append(errs, fmt.Errorf("the Consul KV values of the stack %s are %d bytes compressed, and the content of its release can be at most %d: the servers would refuse it when they apply it; keep large values elsewhere",
+			s.Name, size, maxRevisionContent))
+	}
+
 	return errors.Join(errs...)
+}
+
+// revisionContentFloor is the size the values take in the content of a
+// revision at the least: compressed and encoded as Norca encodes a
+// revision (gzip at its best compression, base64). The content holds more
+// than the values, so it is never larger than the real size.
+func revisionContentFloor(values [][]byte) int {
+	total := 0
+	for _, v := range values {
+		total += len(v)
+	}
+
+	if base64.StdEncoding.EncodedLen(total) <= maxRevisionContent {
+		return base64.StdEncoding.EncodedLen(total)
+	}
+
+	var zipped bytes.Buffer
+
+	zw, err := gzip.NewWriterLevel(&zipped, gzip.BestCompression)
+	if err != nil {
+		return 0
+	}
+
+	for _, v := range values {
+		_, _ = zw.Write(v)
+	}
+
+	if zw.Close() != nil {
+		return 0
+	}
+
+	return base64.StdEncoding.EncodedLen(zipped.Len())
 }
 
 // plainVar makes a variable of the stack and of its module for a value

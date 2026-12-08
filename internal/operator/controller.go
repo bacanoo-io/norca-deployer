@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -63,6 +64,8 @@ type controllerConfig struct {
 	// the tokens of the runs go. AgentToken is the operator's own token: it
 	// only reads (the drift checks); its client refuses anything else.
 	AgentAddr, AgentToken string
+	// AgentTLS are the TLS settings of the SDK for an https AgentAddr.
+	AgentTLS *api.TLSConfig
 	// Region is the region of the operator; Namespace the namespace of the
 	// Bindings it serves ("*": every one); WorkbookNamespace the only one
 	// whose Bindings may be workbook bindings.
@@ -148,7 +151,7 @@ var _ controller.Reconciler = (*bindingController)(nil)
 // newBindingController returns the controller of the Bindings; its
 // controller's Run runs it.
 func newBindingController(cfg controllerConfig) (*bindingController, error) {
-	base, hc, err := gitops.AgentEndpoint(cfg.AgentAddr)
+	base, hc, err := agentEndpoint(cfg.AgentAddr, cfg.AgentTLS)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +327,10 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		// Every request counts as new.
 		cur = Status{}
 	}
+	// Whether the spec before this one was invalid is read before the
+	// pause is set: setting it writes the status, and its Degraded no
+	// longer names InvalidSpec.
+	wasInvalid := cur.invalidSpec()
 
 	if spec.ResumeRequest != "" && spec.ResumeRequest != cur.ResumeRequestServed {
 		if _, err := rec.SetPaused(ctx, name, false, ""); err != nil {
@@ -335,8 +342,15 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		return err
 	}
 
+	// A paused binding does not run: the sync it is asked for is served
+	// as skipped, but a changed spec is served only by a run, so while
+	// paused its hash is not recorded, and the unpause runs it.
 	hash := specHash(spec)
-	if hash != cur.SpecHash || (spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed) {
+	changed := hash != cur.SpecHash
+	if spec.Paused {
+		hash, changed = cur.SpecHash, false
+	}
+	if changed || (spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed) {
 		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
 	}
 
@@ -347,7 +361,7 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 
 		// The error of the invalid spec before this one is gone; the run
 		// of this spec says how it goes.
-		if s.invalidSpec() {
+		if s.invalidSpec() || (wasInvalid && s.Phase == gitops.PhaseDegraded && s.LastError == cur.LastError) {
 			s.Phase, s.LastError = "", ""
 		}
 

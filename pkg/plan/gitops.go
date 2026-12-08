@@ -128,8 +128,17 @@ func (t *TreeStage) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// UnmarshalYAML reads the tree block of a binding, which has no keys.
+// UnmarshalYAML reads the tree block of a binding, which has no keys. Its
+// presence makes the binding a workbook binding, so it must be a block (a
+// mapping): `workbook: false` is no "not a workbook".
 func (t *GitOpsTree) UnmarshalYAML(node *yaml.Node) error {
+	n := node
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("gitops binding workbook (line %d): workbook is a block (workbook: {} in YAML), not %q; leave it out for a stack binding", node.Line, node.Value)
+	}
 	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding workbook"); err != nil {
 		return err
 	}
@@ -176,14 +185,19 @@ func (p *DeploymentPlan) validateGitOps() error {
 				return fmt.Errorf("gitops: invalid debounce_duration %q", g.DebounceDuration)
 			}
 		}
-		names := map[string]bool{}
 		for _, b := range g.AllBindings() {
 			if err := validateBinding(&b, seen); err != nil {
 				return err
 			}
-			names[b.Name] = true
 		}
-		if err := validateNotifications(g, names); err != nil {
+	}
+	// The daemon runs the bindings of both blocks with one set of
+	// notifications: a notification may name a binding of either.
+	for _, g := range configs {
+		if g == nil {
+			continue
+		}
+		if err := validateNotifications(g, seen); err != nil {
 			return err
 		}
 	}
@@ -605,11 +619,21 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 			}
 			b.Verify = &v
 		}
-		values, err := resolveTree(b.Values, resolve)
+		// A value resolve changed is a secret: the run redacts it from
+		// the outputs and the plan it reports.
+		var secrets []string
+		values, err := resolveTree(b.Values, func(v string) (string, error) {
+			res, err := resolve(v)
+			if err == nil && res != v && res != "" {
+				secrets = append(secrets, res)
+			}
+			return res, err
+		})
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s values: %w", b.Name, err)
 		}
 		b.Values, _ = values.(map[string]any)
+		b.SecretValues = secrets
 	}
 	return bindings, nil
 }

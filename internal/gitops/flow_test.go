@@ -911,7 +911,7 @@ func TestReconciler_CloseTwice(t *testing.T) {
 
 func TestReconciler_TagEventFetchesTheTag(t *testing.T) {
 	// The commit of the event is the head of the tag its run read.
-	opts := &FetchOptions{Branch: "main", Ref: "x"}
+	opts := &FetchOptions{Branch: "main"}
 	applyEvent(opts, &WebhookEvent{Tag: "v1", CommitSHA: "abc"})
 	if opts.Tag != "v1" || opts.Branch != "" || opts.Ref != "" || opts.CommitSHA != "abc" {
 		t.Fatalf("got %+v", opts)
@@ -920,6 +920,54 @@ func TestReconciler_TagEventFetchesTheTag(t *testing.T) {
 	applyEvent(opts, &WebhookEvent{Branch: "release/v3", CommitSHA: "abc"})
 	if opts.Branch != "release/v3" || opts.CommitSHA != "abc" {
 		t.Fatalf("got %+v", opts)
+	}
+}
+
+// An event never names what a binding pinned by ref fetches: the ref is
+// resolved by its own rule (refNames), so a tag pushed with the name of the
+// branch a ref names, or a branch named refs/tags/<tag>, deploys nothing of
+// its own (doc/errors.md 2.1).
+func TestReconciler_AnEventKeepsTheRefOfABinding(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ref   string
+		event WebhookEvent
+	}{
+		"a tag of the name of the branch": {"master", WebhookEvent{Tag: "master", CommitSHA: "abc"}},
+		"a branch of the name of the tag": {"refs/tags/v1", WebhookEvent{Branch: "refs/tags/v1", CommitSHA: "abc"}},
+		"the tag the ref names":           {"v1", WebhookEvent{Tag: "v1", CommitSHA: "abc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := &FetchOptions{Ref: tc.ref}
+			applyEvent(opts, &tc.event)
+			if opts.Ref != tc.ref || opts.Tag != "" || opts.Branch != "" || opts.CommitSHA != "abc" {
+				t.Fatalf("got %+v", opts)
+			}
+		})
+	}
+}
+
+// The head a webhook run of a binding pinned by ref reads is the one of the
+// ref, not of a tag of the same name that the event pushed.
+func TestReconciler_TheHeadOfARefIsNotTheTagOfAnEvent(t *testing.T) {
+	release, _ := newKey(t, "release")
+	r := newSignedRepo(t, release, release)
+	branch := branchOf(t, r.dir)
+	repo, err := git.PlainOpen(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A tag with the name of the branch, at an older commit.
+	if _, err := repo.CreateTag(branch, plumbing.NewHash(r.signed), nil); err != nil {
+		t.Fatal(err)
+	}
+	opts := &FetchOptions{URL: "file://" + filepath.ToSlash(r.dir), Ref: branch}
+	applyEvent(opts, &WebhookEvent{Tag: branch})
+	head, err := HeadCommit(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head != r.other {
+		t.Fatalf("head %s, want the branch head %s (the tag is at %s)", head, r.other, r.signed)
 	}
 }
 
@@ -1003,5 +1051,72 @@ func TestLimitedTransport(t *testing.T) {
 	}
 	if err := get(); !errors.Is(err, errCloneTooLarge) {
 		t.Fatalf("second answer: %v", err)
+	}
+}
+
+// The debounce window keeps the trigger that weighs most: a push does not
+// make a gitops sync a webhook run (which a Degraded binding does not
+// take), and a heal does not replace a push that waits, which would apply
+// the last good commit instead of the pushed one (doc/errors.md 2.9).
+func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
+	r := NewReconciler(nil, nil, time.Hour)
+	t.Cleanup(func() {
+		for _, d := range r.debouncers {
+			if d.timer != nil {
+				d.timer.Stop()
+			}
+		}
+	})
+	pending := func(name string) (string, string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		d := r.debouncers[name]
+		return d.trigger, d.pending.CommitSHA
+	}
+
+	r.ScheduleTrigger("a", TriggerManual, nil)
+	r.ScheduleTrigger("a", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	if trigger, commit := pending("a"); trigger != TriggerManual || commit != "c2" {
+		t.Errorf("manual, then a push: %s at %q, want manual at the pushed commit", trigger, commit)
+	}
+
+	r.ScheduleTrigger("b", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	r.ScheduleTrigger("b", triggerHeal, &WebhookEvent{Event: "heal", CommitSHA: "c1"})
+	if trigger, commit := pending("b"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a push, then a heal: %s at %q, want the push", trigger, commit)
+	}
+
+	r.ScheduleTrigger("c", triggerPoll, &WebhookEvent{CommitSHA: "c1"})
+	r.ScheduleTrigger("c", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
+	if trigger, commit := pending("c"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a poll, then a push: %s at %q, want the push", trigger, commit)
+	}
+
+	// A poll of the last good branch does not replace a push to another
+	// one that waits: that push would be lost, as the poll watches the
+	// last good branch only. Of the same branch the newer commit wins.
+	r.ScheduleTrigger("d", triggerWebhook, &WebhookEvent{Branch: "release-2", CommitSHA: "c2"})
+	r.ScheduleTrigger("d", triggerPoll, &WebhookEvent{Event: "poll", Branch: "release-1", CommitSHA: "c3"})
+	if trigger, commit := pending("d"); trigger != triggerWebhook || commit != "c2" {
+		t.Errorf("a push to release-2, then a poll of release-1: %s at %q, want the push", trigger, commit)
+	}
+
+	r.ScheduleTrigger("e", triggerWebhook, &WebhookEvent{Branch: "main", CommitSHA: "c2"})
+	r.ScheduleTrigger("e", triggerPoll, &WebhookEvent{Event: "poll", Branch: "main", CommitSHA: "c3"})
+	if trigger, commit := pending("e"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push to main, then a poll of main: %s at %q, want the webhook run at the newer c3", trigger, commit)
+	}
+
+	// A binding of ref = "refs/heads/main": its poll names the ref as it is
+	// written, the push the branch; one branch all the same.
+	r.ScheduleTrigger("f", triggerWebhook, &WebhookEvent{Ref: "refs/heads/main", Branch: "main", CommitSHA: "c2"})
+	r.ScheduleTrigger("f", triggerPoll, &WebhookEvent{Event: "poll", Branch: "refs/heads/main", CommitSHA: "c3"})
+	if trigger, commit := pending("f"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push to main, then a poll of refs/heads/main: %s at %q, want the webhook run at the newer c3", trigger, commit)
+	}
+	r.ScheduleTrigger("g", triggerWebhook, &WebhookEvent{Ref: "refs/tags/v2", Tag: "v2", CommitSHA: "c2"})
+	r.ScheduleTrigger("g", triggerPoll, &WebhookEvent{Event: "poll", Tag: "refs/tags/v2", CommitSHA: "c3"})
+	if trigger, commit := pending("g"); trigger != triggerWebhook || commit != "c3" {
+		t.Errorf("a push of v2, then a poll of refs/tags/v2: %s at %q, want the webhook run at the newer c3", trigger, commit)
 	}
 }

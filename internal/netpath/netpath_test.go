@@ -5,10 +5,15 @@ package netpath
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -197,5 +202,43 @@ func TestIdleTimeoutTransport(t *testing.T) {
 	p, _ := New(&Profile{Name: "corp", Type: TypeHTTP, URL: "http://127.0.0.1:1", IdleTimeout: 40 * time.Second})
 	if got := Transport(p, nil).IdleConnTimeout; got != 30*time.Second {
 		t.Fatalf("idle %s", got)
+	}
+}
+
+// The CA of a proxy that inspects TLS is trusted next to the CA of the
+// cluster: with both, the certificates of the proxy were refused as of an
+// unknown authority (doc/errors.md 5.5).
+func TestTransportTrustsTheProxyCANextToTheClusterCA(t *testing.T) {
+	cluster, clusterTLS := endpoint(t)
+	// A server with a certificate of its own, as the proxy shows.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "proxy"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxied := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	proxied.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	proxied.StartTLS()
+	t.Cleanup(proxied.Close)
+	proxyCA := string(pemEncode(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+	p := Direct()
+	p.Profile = &Profile{Name: "corp", CACertPEM: proxyCA}
+	client := &http.Client{Transport: Transport(p, clusterTLS), Timeout: 10 * time.Second}
+	for name, srv := range map[string]*httptest.Server{"the cluster": cluster, "the proxy's certificate": proxied} {
+		resp, err := client.Get(srv.URL + "/x")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_ = resp.Body.Close()
 	}
 }

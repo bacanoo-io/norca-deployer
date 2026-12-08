@@ -133,6 +133,14 @@ func TestVerify(t *testing.T) {
 		"light tag, signed commit": {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
 		"light tag, unsigned":      {FetchOptions{Tag: "unsigned-tag"}, ""},
 		"ref to a signed tag":      {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
+		// The ref by its full name is the same tag.
+		"full ref to a signed tag": {FetchOptions{Ref: "refs/tags/annotated-signed"}, "tag annotated-signed signed by release"},
+		// The poll, a heal and a rollback pin the commit the ref has: the
+		// tag still signs it.
+		"ref to a signed tag, commit pinned":      {FetchOptions{Ref: "annotated-signed", CommitSHA: r.unsigned}, "tag annotated-signed signed by release"},
+		"full ref to a signed tag, commit pinned": {FetchOptions{Ref: "refs/tags/annotated-signed", CommitSHA: r.unsigned}, "tag annotated-signed signed by release"},
+		// A tag signs only the commit it points at.
+		"ref to a signed tag, other commit pinned": {FetchOptions{Ref: "annotated-signed", CommitSHA: r.other}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts

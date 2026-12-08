@@ -189,7 +189,12 @@ func (s *SSHConnector) SetEscalation(esc Escalation) error {
 // probe of the facts of the node).
 func (s *SSHConnector) ExecuteAsUser(cmd string) (string, error) {
 	stdout, stderr, err := s.exec(cmd, false)
-	return output(stdout, stderr, err)
+	if err != nil {
+		return output(stdout, stderr, err)
+	}
+	// Its standard output only: a warning of a shell rc file on standard
+	// error is no part of the answer the probe reads.
+	return stdout, nil
 }
 
 func parseSigner(pemBytes []byte, passphrase string) (ssh.Signer, error) {
@@ -244,6 +249,15 @@ func (s *SSHConnector) exec(cmd string, escalate bool) (string, string, error) {
 func (s *SSHConnector) ExecuteCommand(cmd string) (string, error) {
 	stdout, stderr, err := s.run(cmd)
 	return output(stdout, stderr, err)
+}
+
+// ExecuteStdout implements StdoutRunner.
+func (s *SSHConnector) ExecuteStdout(cmd string) (string, error) {
+	stdout, stderr, err := s.run(cmd)
+	if err != nil {
+		_, err = output(stdout, stderr, err)
+	}
+	return stdout, err
 }
 
 // output joins stdout and stderr; a failed command's error carries them.
@@ -356,15 +370,30 @@ func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode
 	cmd := fmt.Sprintf("install -D -o root -g root -m %04o %s %s; rc=$?; rm -f %s; exit $rc",
 		mode.Perm(), ShellQuote(tmpPath), ShellQuote(destPath), ShellQuote(tmpPath))
 	if out, err := s.ExecuteCommand(cmd); err != nil {
+		// sudo refused (a password asked for, the command not allowed):
+		// the rm inside it did not run, and the content may be a secret.
+		// The file is the SSH user's own; one the command removed already
+		// is not found, which is no error here.
+		_ = s.sftpClient.Remove(tmpPath)
 		return fmt.Errorf("failed to install remote file (%s): %w (output: %s)", destPath, err, out)
 	}
 	return nil
 }
 
+// absentMarker is what the shell of ReadFile with become prints when the
+// file is missing: the exit status alone does not tell it from a failure of
+// sudo.
+const absentMarker = "norca-deployer: no such file"
+
 func (s *SSHConnector) ReadFile(remotePath string) ([]byte, error) {
 	if s.become {
-		stdout, stderr, err := s.run("cat -- " + ShellQuote(remotePath))
-		if err != nil {
+		q := ShellQuote(remotePath)
+		stdout, stderr, err := s.run("if [ -e " + q + " ]; then cat -- " + q + "; else echo '" + absentMarker + "' >&2; exit 3; fi")
+		switch {
+		case err != nil && strings.Contains(stderr, absentMarker):
+			// A missing file is os.ErrNotExist, as over SFTP.
+			return nil, fmt.Errorf("failed to read remote file (%s): %w", remotePath, os.ErrNotExist)
+		case err != nil:
 			return nil, fmt.Errorf("failed to read remote file (%s): %w (%s)", remotePath, err, strings.TrimSpace(stderr))
 		}
 		return []byte(stdout), nil

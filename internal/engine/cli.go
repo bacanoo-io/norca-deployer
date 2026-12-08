@@ -70,12 +70,46 @@ func (c *remoteCLI) runFileArg(args []string, content []byte) (string, error) {
 }
 
 // exec runs the CLI; body goes to stdin, or with bodyAsArg its file path is
-// the last argument.
+// the last argument. The token is taken out of the output and the error:
+// operator api -verbose prints it with the request headers, also when the
+// request fails, and the connector puts the output into its error.
 func (c *remoteCLI) exec(args []string, body []byte, bodyAsArg bool) (string, error) {
-	env := c.env()
+	var out string
+	var err error
 	if c.isWindows() {
-		return c.runWindows(args, body, bodyAsArg, env)
+		out, err = c.runWindows(args, body, bodyAsArg, c.env())
+	} else {
+		out, err = c.runUnix(args, body, bodyAsArg, c.env())
 	}
+	return redactToken(c.token, out, err)
+}
+
+// redactedToken stands for the token in output and errors.
+const redactedToken = "<redacted>"
+
+// redactToken replaces the token in out and in the text of err.
+func redactToken(token, out string, err error) (string, error) {
+	if token == "" {
+		return out, err
+	}
+	out = strings.ReplaceAll(out, token, redactedToken)
+	if err != nil && strings.Contains(err.Error(), token) {
+		err = &redactedError{msg: strings.ReplaceAll(err.Error(), token, redactedToken), err: err}
+	}
+	return out, err
+}
+
+// redactedError is an error whose text had the token taken out; it still
+// unwraps to the error it replaces.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {
 
 	envFile := cliStateDir + "/cli.env"
 	bodyFile := cliStateDir + "/cli.body"
@@ -92,6 +126,10 @@ func (c *remoteCLI) exec(args []string, body []byte, bodyAsArg bool) (string, er
 	if err := c.conn.CopyFile(bytes.NewReader([]byte(sb.String())), envFile, 0600); err != nil {
 		return "", err
 	}
+	// The CLI writes the verbose lines of operator api (the HTTP status)
+	// to standard error: they are joined to its standard output, and only
+	// that is read, so that what sudo or the login writes to standard
+	// error ("sudo: unable to resolve host x") is no part of the answer.
 	var cmd strings.Builder
 	cmd.WriteString("set -a; . " + connector.ShellQuote(envFile) + "; set +a; " +
 		connector.ShellQuote(c.paths.BinDir+"/norca"))
@@ -110,7 +148,7 @@ func (c *remoteCLI) exec(args []string, body []byte, bodyAsArg bool) (string, er
 		}
 		cleanup += " " + connector.ShellQuote(bodyFile)
 	}
-	return c.conn.ExecuteCommand(cmd.String() + "; rc=$?; " + cleanup + "; exit $rc")
+	return connector.ExecuteStdout(c.conn, cmd.String()+" 2>&1; rc=$?; "+cleanup+"; exit $rc")
 }
 
 func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {
@@ -144,7 +182,12 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 		if bodyAsArg {
 			call += " " + connector.PSQuote(bodyFile)
 		} else {
-			call = "Get-Content -Raw " + connector.PSQuote(bodyFile) + " | " + call
+			// Windows PowerShell 5.1 reads a file without a BOM as ANSI
+			// and writes a pipe to a native program as ASCII: "é" would
+			// reach the CLI as "?". The file is read as UTF-8 and the pipe
+			// written as UTF-8 without a BOM.
+			sb.WriteString("$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ")
+			call = "Get-Content -Raw -Encoding UTF8 " + connector.PSQuote(bodyFile) + " | " + call
 		}
 		cleanup = append(cleanup, connector.PSQuote(bodyFile))
 	}

@@ -212,11 +212,11 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	case look.notApplied():
 		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
 		notifier.Notify(Notification{Event: config.NotifyRejected, Binding: b.Name, Commit: commit,
-			Summary: decided.Error() + ": a new commit or gitops sync submits it again"})
+			Summary: safeError(decided) + ": a new commit or gitops sync submits it again"})
 		r.settleImages(ctx, env, b, commit, decided, log)
 	case decided != nil:
 		log("FAILED", "The approved deployments failed", decided)
-		note := Notification{Event: config.NotifyFailed, Binding: b.Name, Commit: commit, Summary: "the approved deployment failed", Error: decided.Error()}
+		note := Notification{Event: config.NotifyFailed, Binding: b.Name, Commit: commit, Summary: "the approved deployment failed", Error: safeError(decided)}
 		notifier.Notify(note)
 		if degraded {
 			note.Event = config.NotifyDegraded

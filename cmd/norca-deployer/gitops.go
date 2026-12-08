@@ -49,6 +49,9 @@ func (f *clusterFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.insecure, "norca-insecure-skip-tls-verify", false, "Do not verify the certificate of the Norca API")
 }
 
+// clusterFlagNames are the flags clusterFlags.register registers.
+var clusterFlagNames = []string{"server", "norca-token-env", "norca-ca-cert", "norca-client-cert", "norca-client-key", "norca-insecure-skip-tls-verify"}
+
 func (f *clusterFlags) client() (*gitops.HTTPClient, error) {
 	return f.clientOver(nil)
 }
@@ -783,6 +786,8 @@ func newGitOpsCmd() *cobra.Command {
 			var store gitops.StatusStore
 			if client, err := statusCluster.client(); err == nil {
 				store = &gitops.VariableStore{Client: client}
+			} else {
+				fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] The status of the bindings is not shown: no client for the cluster: %v\n", err)
 			}
 
 			bindings := plan.AllGitOpsBindings()
@@ -958,17 +963,13 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			store := &gitops.VariableStore{Client: client}
-			st, err := store.Load(cmd.Context(), binding)
-			if err != nil {
-				return err
-			}
-			if pause {
-				st.Pause(why)
-			} else {
-				st.Resume()
-			}
-			st.Updated = time.Now()
-			if err := store.Save(cmd.Context(), binding, st); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, binding, func(st *gitops.BindingStatus) {
+				if pause {
+					st.Pause(why)
+				} else {
+					st.Resume()
+				}
+			}); err != nil {
 				return err
 			}
 			if pause {
@@ -1003,8 +1004,17 @@ not run (gitops resume first). With --object the Binding object gets a new
 sync_request, which the operator norca-gitops serves.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// With --object the Binding object is changed through the API;
+			// without, the running daemon is asked: the flags of the other
+			// way would do nothing.
 			if object.set() {
+				if err := refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed"); err != nil {
+					return err
+				}
 				return object.sync(cmd, cluster.client)
+			}
+			if err := refuseFlags(cmd, clusterFlagNames, "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
+				return err
 			}
 			base := addr
 			if strings.HasPrefix(base, ":") {
@@ -1159,9 +1169,7 @@ and asks.`,
 			if err := gitops.DestroyStacks(cmd.Context(), runner, b, st); err != nil {
 				return err
 			}
-			st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
-			st.Updated = time.Now()
-			if err := store.Save(cmd.Context(), b, st); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, (*gitops.BindingStatus).Destroyed); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "binding %s destroyed and paused\n", b.Name)
@@ -1188,8 +1196,9 @@ func newGitOpsRollbackCmd() *cobra.Command {
 		Long: `Apply the last good commit of the binding (or --commit): the last applied one when a
 later commit failed, else the one applied before the last. It is verified as a run
 is, and the binding is paused until a new commit arrives, so that the next poll does
-not apply the head again; gitops resume ends the pause at once. A rollback of one
-release is rigger release rollback, or workbook rollback for a workbook.
+not apply the head again; gitops resume ends the pause at once. A binding whose run
+only plans (mode plan-only, a freeze) is not rolled back: the command fails. A
+rollback of one release is rigger release rollback, or workbook rollback for a workbook.
 A Binding object of the operator is rolled back by a revert commit: --object
 is refused.`,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -1244,10 +1253,19 @@ is refused.`,
 			if err != nil {
 				return err
 			}
-			st.Succeeded(res, time.Now())
-			st.Paused, st.PausedHead = true, head
-			st.PauseReason = "rolled back to " + commit + " by gitops rollback: paused until a commit other than " + head
-			if err := store.Save(cmd.Context(), b, st); err != nil {
+			if res.Outcome == gitops.OutcomePlanned {
+				why := "its mode is plan-only"
+				if res.Frozen != "" {
+					why = "the commit is frozen: " + res.Frozen
+				}
+				return fmt.Errorf("binding %s: the rollback to %s only planned (%s): nothing was applied, and the binding is not paused",
+					b.Name, commit, why)
+			}
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, func(st *gitops.BindingStatus) {
+				st.Succeeded(res, time.Now())
+				st.Paused, st.PausedHead = true, head
+				st.PauseReason = "rolled back to " + commit + " by gitops rollback: paused until a commit other than " + head
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "binding %s rolled back to %s and paused until a new commit\n", b.Name, commit)

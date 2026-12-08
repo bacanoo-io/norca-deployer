@@ -308,6 +308,9 @@ CLI needs `write` on the object.
   and CA, and its **placement and proxy**, so it works from a laptop through the bastion of the configuration. The
   flags `--server`, `--norca-token-env`, `--norca-ca-cert`, `--placement` and `--proxy` win over the region block;
   without one, the flags and `NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_CACERT` are used.
+- `gitops sync` and `workbook sync` without `--object` ask the running daemon or watcher (`--addr`): a flag that
+  reaches the API (`--server`, `--norca-*`) is refused there, and with `--object` so are `--addr` and
+  `--api-token-env`.
 
 ```shell
 norca-deployer gitops status --object apps/shop
@@ -327,6 +330,7 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   operator may not have seen yet (the status says `paused` once it has).
 - `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
   it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
+  A spec changed while the Binding is paused (its values, its policy) runs when the pause ends.
 - `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
   run** on it: `resume` first.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies

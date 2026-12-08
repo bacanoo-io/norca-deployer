@@ -4,9 +4,11 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -560,6 +562,12 @@ func TestGitOpsResolvedBindings(t *testing.T) {
 	if nested[0] != "plain-item" || nested[1] != 5 {
 		t.Fatalf("nested %v", nested)
 	}
+	// The values resolve changed are secrets, redacted from what a run
+	// reports (doc/errors.md 2.10).
+	slices.Sort(b.SecretValues)
+	if strings.Join(b.SecretValues, ",") != "plain-item,plain-value" {
+		t.Fatalf("secret values %q", b.SecretValues)
+	}
 	if plan.GitOpsDebounce() != 2*time.Second || plan.GitOpsLogBufferSize() != 9 {
 		t.Fatalf("settings %s %d", plan.GitOpsDebounce(), plan.GitOpsLogBufferSize())
 	}
@@ -713,8 +721,13 @@ func TestGitOpsTreeBinding(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ file, plan, want string }{
-		"a namespace":                   {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "      namespace: apps\n      workbook: {}\n", 1), "a workbook binding has no namespace"},
-		"a key":                         {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		"a namespace": {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "      namespace: apps\n      workbook: {}\n", 1), "a workbook binding has no namespace"},
+		"a key":       {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook:\n        auto_apply: [job]", 1), `unknown key "auto_apply"`},
+		// A value that is no mapping made the binding a workbook binding:
+		// false most of all (doc/errors.md 3.1).
+		"workbook: false":               {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: false", 1), "workbook is a block"},
+		"workbook: true":                {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: true", 1), "workbook is a block"},
+		"workbook: []":                  {"p.yaml", strings.Replace(yaml, "workbook: {}", "workbook: []", 1), "workbook is a block"},
 		"auto_apply of a stack binding": {"p.yaml", strings.Replace(yaml, "      workbook: {}\n", "", 1) + "        auto_apply: [job]\n", "auto_apply is a key of a workbook binding"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -923,5 +936,62 @@ func TestGitOpsGitLabAPIURL(t *testing.T) {
 		if got := b.EffectiveAPIURL(); got != "https://example.com/gitlab/api/v4" {
 			t.Fatalf("%s: api url %q", tc.file, got)
 		}
+	}
+}
+
+// auto_apply: [] (apply no stack) stays itself through a save and a load,
+// and through JSON; left out it applies every stack (doc/errors.md 3.6).
+func TestAutoApplyNoneSurvivesASave(t *testing.T) {
+	for name, auto := range map[string]*[]string{"none": {}, "unset": nil, "jobs": {"job"}} {
+		t.Run(name, func(t *testing.T) {
+			p := validPlan()
+			p.Rigger = &RiggerConfig{GitOps: &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{{
+				Name: "cluster", Tree: &GitOpsTree{},
+				Forgejo: &RepoConfig{URL: "https://git.example/o/r.git"},
+				Policy:  &GitOpsPolicy{Mode: GitOpsModePlanOnly, AutoApply: auto},
+			}}}}
+			path := filepath.Join(t.TempDir(), "plan.yaml")
+			if err := p.SaveToFile(path); err != nil {
+				t.Fatal(err)
+			}
+			back, err := LoadFromFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := back.Rigger.GitOps.Bindings[0].Policy.AutoApply
+			if (got == nil) != (auto == nil) || (got != nil && strings.Join(*got, ",") != strings.Join(*auto, ",")) {
+				t.Fatalf("auto_apply %v after the save, want %v", got, auto)
+			}
+
+			raw, _ := json.Marshal(p.Rigger.GitOps.Bindings[0].Policy)
+			var policy GitOpsPolicy
+			if err := json.Unmarshal(raw, &policy); err != nil || (policy.AutoApply == nil) != (auto == nil) {
+				t.Fatalf("auto_apply %v after JSON (%s)", policy.AutoApply, raw)
+			}
+		})
+	}
+}
+
+// The daemon runs the bindings of rigger.gitops and gitops with one set of
+// notifications: a notification of either block names a binding of the
+// other (doc/errors.md 3.9). An unknown binding is still refused.
+func TestNotificationNamesABindingOfTheOtherBlock(t *testing.T) {
+	binding := func(name string) GitOpsBinding {
+		return GitOpsBinding{Name: name, Namespace: "production", Forgejo: &RepoConfig{URL: "https://git.example/o/" + name + ".git"},
+			Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly}}
+	}
+	plan := func(names ...string) *DeploymentPlan {
+		p := validPlan()
+		p.Rigger = &RiggerConfig{GitOps: &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{binding("platform")}}}
+		p.GitOps = &GitOpsConfig{Enabled: true, Bindings: []GitOpsBinding{binding("shop")},
+			Notifications: []GitOpsNotification{{Name: "chat", URL: "https://chat.example/hook", Bindings: names}}}
+		p.SetDefaults()
+		return p
+	}
+	if err := plan("platform", "shop").Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if err := plan("nope").Validate(); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("err = %v, want the unknown binding", err)
 	}
 }

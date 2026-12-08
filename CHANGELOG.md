@@ -96,6 +96,8 @@ GitHub release.
 
 ### Changed
 
+- The plan key `credentials_file` is gone: it was taken and used nowhere. A plan that sets it is refused as having an
+  unknown key; give the credentials with `!enc:` or `!file:` values where they are used.
 - Building from source needs Go 1.27.4 (`go 1.27.4`), for `norca-deployer` as well as `norca-gitops`.
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window
   brings, on servers that evaluate stacks in a process of their own (Norca with the isolated evaluation of Rigger).
@@ -120,6 +122,329 @@ GitHub release.
 
 ### Fixed
 
+- A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
+  good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
+  or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.
+- An apply whose post-cluster phase fails, or is interrupted between its steps, or that cannot save the installed
+  nodes after a batch of client nodes failed reports both failures. It reported the later one alone, so the clients
+  that were not provisioned went unmentioned.
+- A derivative of Debian or Ubuntu (Linux Mint, Pop!_OS, elementary, LMDE, Kali) gets `libvirt-daemon-lock` only when
+  its repositories have it: its version numbers its own releases, not Debian's, and its release may not have the
+  package. Linux Mint 22 asked for it and failed; a derivative of Debian 13 or Ubuntu 26.04 did not get it, and
+  virtlockd was missing. Debian testing and sid, which have no version, get it the same way; they got none.
+- A decommission finds a server's Raft entry by its RPC address only when Serf no longer names the entry
+  (`(unknown)`). A live server that took the address, such as the replacement on the same machine, was removed
+  from Raft too.
+- `workbook validate --rigger` gives `rigger stack validate` the values it cannot read from the files of the stack (the
+  values of the run, the variables the build made, the values a value form gave) as `RIGGER_VAR_<name>`, typed, with
+  a placeholder in place of each secret, never on disk: a text of a variable without a string, number or bool type
+  quoted, so `"1.2"` stays a text, and a null as a null, as the servers get it (a stack whose string, number or bool
+  variable is null gets a values file of its values, secrets as placeholders, which the environment cannot hold). A
+  list or an object for a string, number or bool variable is an error of the stack: rigger read it as a text. A
+  secret that is the whole value of a number or bool variable gets the placeholder `0` or `false`, once the deployer
+  has checked that the secret converts to that type, a number within rigger's bound of 1000 digits and not infinite,
+  which a stack cannot write; the error names the value, not the secret. A variable without a default that the run gives a value had
+  none; a placeholder for a whole value failed a typed value (`replicas = 3`) or an object that holds a secret; and a
+  values file stopped rigger from validating the stack with each of its own value files.
+- The `norca binary` step of `release.source host-package` answers "not done" on a node whose bin directory has no
+  norca yet. Its check ended the shell instead (`exit 1`), so the apply of a new node failed with "the condition
+  could not be checked", and the install script stopped at the step.
+- `gitops sync` refuses the flags of the API (`--server`, `--norca-*`) without `--object`, where it asks the running
+  daemon, and `--addr` and `--api-token-env` with it, as `workbook sync` does. It ignored them.
+- `workbook plan` has no `--rollback-scope`: it was checked and then ignored, the plan and the saved plan do not hold
+  it. It is a flag of `workbook apply`.
+- `workbook destroy` and `workbook rollback` have no `--kind`, prune, failure or `--format` flags, which they
+  ignored: a destroy uninstalls every release of the stack whatever `--prune` says.
+- `workbook diff` and `workbook runs` have no `--kind`, prune or failure flags, which they ignored.
+- `workbook status` has no `--kind`, prune or failure flags, which it ignored; with `--addr` or `--object` it refuses
+  the flags of the workbook (`-d`, `--stack`, `--namespace`, `--versions`, the values flags), which it ignored too.
+- The registries `sync_registries` names are synced in the region of the run, with a timeout, as a GitOps binding
+  syncs them. A workbook run sent the sync without a region, so the servers it reached synced their own, and waited
+  for it without a limit.
+- `workbook rollback` rolls back with the stack's own token (`tokens` of the region), as an apply of the stack does.
+  It used the default token, which a region of scoped tokens may not give the right.
+- `workbook import`, `test`, `cancel` and `connect test` have only the flags they read. They took every flag of
+  `plan` and ignored most: `workbook import --namespace team-a` imported every namespace. Such a flag is now an
+  unknown flag.
+- `workbook import` writes a namespace, an ACL policy or a Variable whose name is no name of a resource file
+  (`Ops.ReadOnly`) under its label, with the name in a `name` attribute, as roles already were; a quota or a job of
+  such a name, named by its own text, is left out with the reason. They were written under their names, which the
+  workbook then refused.
+- `workbook import` writes the rules of an ACL policy as a heredoc only when it reads back byte for byte. Rules whose
+  lines were all indented, or that had a line of white space only, changed, and the first plan showed a change.
+- `workbook apply plan.json` finishes an interrupted apply of the same plan. What the first apply did plans unchanged
+  now, which was a stale plan, so the saved plan could not be applied any more. A plan that does no more than the
+  saved one passes; a change it did not have is still stale.
+- `workbook import --kind variable` writes a file for each Variable when two paths make one file name (`app/db` and
+  `app-db`; one was lost), leaves out the state of the GitOps bindings (`gitops/<binding>/...`), and reads a path with
+  `?`, `#` or `%` (which failed the whole kind).
+- Over SSH, a file a step removes runs its apply as a written file does, as in the install script of a machine. No
+  step has both yet, so nothing changes today.
+- With firewalld, the deployer no longer turns on masquerading in the trusted zone of the bridge, and removes it where
+  an earlier version did. A zone's masquerade applies to traffic leaving through its interfaces, so every connection
+  into an allocation reached it from the bridge's address; the CNI bridge masquerades the allocations' own traffic.
+- A port of `firewall.extra_ports` reaches a workload in bridge mode where the deployer's nftables table filters the
+  bridge. The table dropped new connections into the bridge from sources outside `ephemeral_cidrs`, so a static port
+  allowed from another network was not reachable. Its sources are let in at that port only.
+- The log of a dnf package installed at an epoch other than 0 names its version (`package p 2:1.0-1`). It was empty.
+- An apt repository password with whitespace is refused, in the plan and after it is decrypted. apt reads its
+  `auth.conf` as tokens with no quoting, so a space cut the password; a decrypted one was not checked for line breaks
+  at all.
+- The stamp of an apt repository without `update_cache` is computed on the host. Its digest also covers the
+  credentials file, and it was on the command line of the step, visible in `ps`.
+- A failed `dnf makecache` or `apk update` after a change of a repository is retried on the next apply, as `apt-get
+  update` is: a digest of the repository files, written after a successful read, is the check. Once the files were in
+  place, the next apply skipped the read.
+- A value of a workbook that starts with `@` can be written `@@` (`"@@daily"` is the text `@daily`), as in the plan.
+  Every such value was taken for a file, so a written stack could not be given one.
+- A stack of the plan's `rigger` section whose `rigger` block has no name is reported as such by the workbook commands.
+  The message read `%!w(<nil>)`.
+- A symbolic link at `kv/_kv.hcl` is refused, as everywhere else in a workbook. Its name starts with `_`, so the
+  check left it out, and the link was followed out of the workbook.
+- `workbook init` refuses a name the workbook does not take (`-d Cluster_Config` without `--name`) before it writes
+  anything. It made a workbook every command then refused.
+- A written stack of a workbook takes the child modules its modules call as siblings (`source = "../helper"` in a
+  `modules.hcl`) from the workbook's `modules/`, and theirs in turn. Only the modules the stack called itself were
+  copied, and the plan failed on the missing child.
+- A file whose name starts with `_` inside a written stack or module of a workbook (`stacks/data/files/_helpers.tpl`)
+  is sent with it. It was left out as a draft, so the stack missed a file that `rigger stack plan` reads.
+- A workbook object whose file name breaks Rigger's rule for names (`Team.Ops.acl.hcl`) or whose block is labelled
+  with another name (`policy "other"` in `x.acl.hcl`) is refused when the workbook is loaded. `validate` passed it,
+  and the plan failed.
+- The Consul KV values of a workbook are refused offline when, compressed as Norca stores a release revision, they
+  exceed its content limit (about 224 KiB). The servers check that limit only when they apply, so `plan` passed and
+  `apply` failed.
+- A release the plan would remove, kept because the binding does not prune, no longer holds its stack (and the stacks
+  after it) for the watcher's own job or for a kind outside `policy.auto_apply`. It changes nothing.
+- A Consul KV value of the workbook whose text is not in Unicode NFC (a decomposed `é`) goes as `value_base64`, so it
+  is stored byte for byte. HCL normalizes its strings, and the value was stored with other bytes.
+- `workbook validate --rigger` gives `rigger stack validate` a value for each variable the build makes (a resolved
+  secret, a decrypted KV value), a placeholder, never the secret. Those variables have no default, so every stack with
+  a value form failed, the shipped example too.
+- A path of the workbook startup configuration that starts with `~/` (`ssh_key_path`, `known_hosts_file`, `tofu_file`,
+  `key_file`, `token_file`, `ca_cert`) is in the home directory. It was joined to the directory of the configuration.
+- A JSON plan or file takes JSON's `\/` escape. It was read through YAML, which does not know it, and failed to load.
+- `network.dynamic_ports` is refused when it holds a port of the agent (`http`, `rpc`, `serf`, the bus ports). A task
+  given such a port could not start.
+- The port range of a libvirt migration that is turned off is no longer checked against the dynamic and Norca ports:
+  it takes none, and a plan with such a block was refused.
+- A GitOps notification may name a binding of the other block (`gitops` and `rigger.gitops`): the daemon runs both
+  with one set of notifications. It was refused as "not in the plan".
+- A value that starts with `!enc:` but is not in the form `secret encrypt` writes (`!enc:v1:aes-gcm:`) is refused,
+  in the gossip key at validation and in every credential the engine decrypts. It was used as written.
+- Two nodes of the inventory are told apart however their addresses are written: the same `cluster_address`, another
+  spelling of one IPv6 address, or a hostname in another case are refused as duplicates. They passed, and the nodes
+  clashed in the cluster.
+- `connection.ssh_key_path` and `connection.known_hosts_file` are relative to the plan, as its other paths. They were
+  read relative to the working directory, so `apply` from another directory did not find them.
+- An IPv6 node address is bracketed before its port in the advertise addresses and the `retry_join` list of the agent
+  configuration, and in `federation.join`. `fd00::10` became `fd00::10:4647`, which is another address.
+- `policy.auto_apply: []` (apply no stack of the workbook) survives a save of the plan and JSON. It was dropped as
+  empty, and read back as unset, which applies every stack.
+- Validation refuses what the Norca agent refuses at its start: a `raft_multiplier` outside 1 to 10, an unknown
+  `log_level`, a `backup.schedule` that is no cron expression (or never comes), and a `path` on an `s3` backup
+  destination. Such a plan was installed and the agent did not start.
+- The path of a bootstrap secret or Variable is checked against Norca's own rule: no `.`, at most 256 characters for a
+  secret and 128 for a Variable. A path Norca refuses passed validation and failed during the apply.
+- `node_pools` refuses the name `default` as it refuses `all`: Norca does not let its own pools change, and refused it
+  only after the install.
+- A text of an HCL plan or file reaches the plan as written. A heredoc that started with a tab or with empty lines
+  failed to load, and leading line breaks could be lost on the way through YAML.
+- A node whose `host` is its `hostname` is no longer refused as a duplicate of itself.
+- `gitops status` warns when it has no client for the cluster (an unreadable CA file) and therefore shows no status
+  of the bindings. It left the status out without a word.
+- `gitops rollback` of a binding whose run only plans (mode `plan-only`, a freeze) fails and leaves the status alone.
+  It said "rolled back … and paused" and paused the binding, though nothing was applied.
+- The GitOps drift check skips a binding while a run of it is under way. The releases being applied were recorded as
+  drifted, and a binding that heals could schedule a heal for them.
+- The GitOps binding status keeps the outputs of a stack up to 16 KiB together, noting one that does not fit with its
+  size. A large output made the status larger than the 64 KiB Norca takes, and the status was no longer written.
+- A commit only planned outside the GitOps change window is applied by a later poll when the run at the opening of
+  the window did not happen (the binding was paused, the daemon down). Its plan made it the good commit, and it was
+  never applied.
+- `gitops rollback`, `gitops destroy` and `gitops pause`/`resume` make their change on the binding status as it is when
+  they write it. They wrote back the status read at their start, so what the daemon recorded meanwhile was lost.
+- A GitOps run that succeeds ends the wait for the change window whatever it found. One at the opening with nothing
+  to apply left the binding "waiting", and a restart of the daemon armed the timer again.
+- `gitops cancel` and `cancel_on_shutdown` cancel the first apply of a stack or published-stack binding too. The status
+  named the stack only after a run succeeded, so during the first apply there was no operation to find.
+- A GitOps run whose Norca operation failed or was cancelled is not retried as transient when the operation's error
+  names a network failure (a job's health check that met a refused connection). It was applied again up to
+  `max_failures`, or without end with 0.
+- The decrypted secrets in the `values` of a GitOps binding are redacted from the outputs a stack or published-stack
+  run reports, as the workbook already did. An output not marked sensitive carried them into the log and the status
+  Variable.
+- The GitOps notifications of a rejected or failed approved deployment, and the error an image update keeps after a
+  failed run, are redacted as the log is. A token or password in them was sent and stored as it was.
+- A GitOps image update recognises a running image pinned to its digest (`repo:tag@sha256:...`). The repository was
+  read as `repo:tag`, so the update never matched and stayed "applying".
+- A node scaling Variable over the 64 KiB Norca takes stops the apply before it is sent, with its size and, for
+  `install: boot`, the size of the install script in it. Norca's refusal came only after the earlier Variable was
+  written.
+- The decommission of a server finds its Raft entry by its RPC address too. A server Serf no longer lists is named
+  "(unknown)" in the Raft configuration, so with autopilot cleanup off it stayed a voter.
+- A node certificate is kept only when its key file holds its key. An issue cut off after the key was written, before
+  the certificate, left a pair the agent could not load, and later applies kept it.
+- The decommission of a client registered twice under its name (an earlier registration left down) drains the node
+  that runs and purges both. The first of the name was taken, which could be the down one.
+- The install script no longer reports `/var/lib/norca-deployer` as changed on every run with Consul DNS forwarding:
+  the DNS step set it to 0755, the machine steps to 0700. Both keep it at 0700.
+- A file copied with sudo or doas whose install fails (a password asked for, the command not allowed) no longer
+  leaves its temporary file, which may hold a secret, in `/tmp` of the node.
+- A libvirt restart whose migration check got no answer from virsh also looks at virtqemud when the start of the
+  sockets before it may stop that daemon. Without migration only virtproxyd was looked at, so virtqemud could be
+  stopped while a migration might run.
+- The removal of the libvirt migration setup keeps the options the operator put into `LIBVIRTD_OPTS` after the first
+  apply. The record kept the line of the first apply, and the removal wrote it back.
+- The libvirt sockets step holds when a socket is inactive while its service runs, the state its apply leaves. Every
+  apply reported a change for it (with an `restorecon` on RHEL and the same notes again).
+- The GitOps operator's run clients take the TLS settings of the SDK (`NORCA_CACERT`, the client certificate, the server
+  name) for an https `NORCA_ADDR`. They had none, so outside the task-API socket every run failed TLS verification.
+- The `ca_cert` of a proxy is trusted next to the CA of the cluster. With both, the proxy CA was left out, and a proxy
+  that inspects TLS was refused as of an unknown authority.
+- The `[TOFU] Trusting host key` notice goes to standard error: on the first contact through an SSH proxy with
+  `host_key_checking = "tofu"` it came before the JSON of `--format json` on standard output.
+- The probe of a node reads the standard output of its command only. A line a shell rc file writes to standard error
+  (a `setlocale` warning) was read as the user id, and the probe failed with "unexpected user id".
+- `workbook plan` and `apply` with `--prune` stop when the releases of removed namespace directories cannot be looked
+  for (a token that may not list every namespace). The failure was a warning, so the releases stayed running and the
+  command ended with 0.
+- `rollback_scope = run` also rolls back the releases the failing stack upgraded before its operation failed or was
+  interrupted. Only the stacks before it were rolled back; the failing stack's own upgrades stayed.
+- `workbook import` writes the schema `version` of an object kind. It was left out, so a kind at version 3 went
+  into the tree at 1, and the servers refused the first apply of `workbook-global`.
+- The libvirt daemon of Ubuntu 26.04 and later gets `libvirt-daemon-lock`, as Debian 13 does: virtlockd is in that
+  package there, which only a Recommends pulls, and apt installs without them, so `virtlockd.socket` was missing.
+- The removal of the libvirt migration setup restarts only the daemons that run (`systemctl try-restart`,
+  `rc-service --ifstarted`), as the uninstall script does. On a node whose daemon unit was removed by hand the
+  restart failed with "Unit not found", and the marker and the record stayed and blocked every later apply.
+- A GitOps Binding whose invalid spec is corrected and paused in one edit no longer keeps the error of the invalid
+  spec: setting the pause wrote the status first, and its Degraded no longer named InvalidSpec, so it stayed.
+- The GitOps operator runs a Binding whose spec changed while it was paused when the pause ends. The change was
+  recorded as served though its run was skipped, so after the unpause nothing ran and the status said InSync.
+- A connection the bastion refuses no longer closes the SSH session of the tunnel: every other connection through
+  it ended with EOF. Only a dial that fails without an answer of the bastion opens the session again.
+- `gitops destroy` of a binding without `region` names the region of the servers in the stack it sends. Rigger read
+  the stack as of `global`, and the servers of any other region refused the destroy. A token without `agent:read`
+  is refused that region (401, 403): the stack then names none, as before, with a note to set `region` on the
+  binding. Any other failure to read it stops the destroy.
+- A GitOps run whose binding status cannot be read does not start, as the poll does not. It went on with an empty
+  status, so a push applied a paused binding when the read failed for a moment.
+- The GitOps debounce window keeps the trigger that weighs most, not the last one: a push no longer turns a waiting
+  `gitops sync` into a push run (which a Degraded binding does not take), and a heal no longer replaces a waiting push,
+  which then applied the last good commit, and, with polling off, never the pushed one.
+- The releases a GitOps operation changed before it was interrupted (the leader changed) are of the run. Only the
+  operation applied after it counted: those releases were not tested nor taken through approval gates, and when
+  nothing was left to do the run ended "in sync", without a notice and without recording the applied commit.
+- `gitops resume` after `gitops destroy` installs the binding again. The destroy kept the last good commit, so the
+  poll found the head good and ran nothing, and the binding showed InSync with its stacks gone.
+- A GitOps run that waited 10 minutes for another operation of its stack is tried again at the next poll. The
+  failure counted as permanent, so the good commit waited for a new one.
+- GitOps takes the `204 No Content` with which Norca answers the delete of a binding's image updates Variable as a
+  success; it reported the delete that succeeded as an error.
+- The credentials of the program (`NORCA_TOKEN`, `NORCA_DEPLOYER_SECRET_KEY`, ...) are refused as `!env:` values in
+  any case of their letters. Windows reads the environment without regard to case, so `!env:norca_token` with
+  `values.env = ["*"]` read the management token into a workbook.
+- An interrupt after a batch of clients failed reports that failure with the interrupt; it reported the interrupt
+  alone.
+- An interrupt while servers added to a running cluster are started checks the servers already started before the
+  apply stops, and clears their restart markers. They were left unchecked, and the next apply restarted them again.
+- The first Ctrl-C in the post-cluster phase stops the apply after the step in progress, with exit code 130. The
+  phase did not look at it: after the message that it stops, the decommission, the secrets, the Rigger stack and
+  GitOps ran, and the apply ended with `[SUCCESS]` and 0. The second Ctrl-C now also ends a local Rigger program.
+- A switch of `release.source` to `host-package` replaces the binary of the former source. The step was satisfied by
+  any executable `bin_dir/norca`, so the downloaded binary stayed, nothing was linked, and the updates of the package
+  had no effect. The `norca` of `bin_dir` must now be the file the package manager lists for the package.
+- A request body sent to the CLI of a Windows first server keeps its non-ASCII characters. Windows PowerShell 5.1
+  read the body file as ANSI and piped it to `norca.exe` as ASCII, so a secret, Variable or ACL policy with `é` or `ü`
+  was stored with `?`, and its recorded digest kept it from being corrected.
+- A node whose sudo or login writes to standard error on every command (`sudo: unable to resolve host x`) no longer
+  looks as if its agent were stopped, and the answers of its API are read without that text. The output joined
+  standard error to standard output, so `systemctl is-active` never read `active` and an apply on a running cluster
+  started all servers at once as a new cluster. The state of the service is now the exit status of
+  `systemctl is-active --quiet`, and the CLI calls read the standard output of the command alone, with the CLI's own
+  verbose lines joined into it.
+- The decommission of a server that runs a client too (`client_settings`) drains the client before the server leaves
+  Raft and purges it after the uninstall. It went by the role alone: the uninstall killed the allocations without a
+  drain, and the node stayed listed as down.
+- `workbook import` keeps the ID of an external service registration. It read the ID of the Consul-compatible API
+  only, so a service applied with `id = "db-primary"` was written without it and the next apply made a second
+  registration; two registrations of one service (`db-1`, `db-2` of `db`) wrote the same file, the second over the
+  first; and a registration a release owns by its ID was imported too. A registration is now written to a file named
+  by its ID, and one whose file another took is listed, not written over.
+- `workbook import` leaves out a job submitted with values of its variables (`norca job run -var ...`, a var file) and
+  lists it with the names of the `-var` variables. It wrote the source without the values, which the next apply
+  submitted as another job, or failed on a variable without a default.
+- A saved workbook plan is stale when a value of a stack changed, not only a file: a plan made with `replicas = 3` was
+  applied with `replicas = 30` (another region value, `!env:`, `@file` or KV value) without a word. The values that
+  hold a secret go into the digest through scrypt, never as a plain hash. Plans saved before this version are stale.
+- An empty `libvirt:` key in a YAML plan is an error. YAML reads it as null, so a block whose presence turns libvirt
+  on meant "no libvirt": nothing was installed, and on hosts set up before, the apply removed the migration setup.
+  `libvirt: {}` is the block with its defaults.
+- `workbook: false` (or any value that is no block) in a YAML or JSON GitOps binding is an error. Its presence made
+  the binding a workbook binding, so `false` meant the opposite of what it says; only `null` left it a stack binding.
+- An attribute given twice in one block of an HCL plan is an error, as a repeated key is in YAML and JSON. The plan
+  kept the last value (`tls_enabled = true`, then `tls_enabled = false`: TLS off; the same with `acl { enabled }`) and
+  joined repeated lists, without a word.
+- SSH host certificates work with `host_key_checking` `strict` and `tofu`. A node known by a `@cert-authority` line
+  was refused as "host key changed": the connection asked for the type of the authority's key as a host key, not
+  for the certificate. With `tofu`, a node that showed a certificate had the certificate recorded, and the next
+  connection to it, and to any other node with a certificate, failed. The connection now asks for a certificate where
+  an authority is known, and `tofu` records the key of a certificate no known authority signed. A key that is refused
+  for another reason than a mismatch is reported as refused, not as changed.
+- The `hosts` section no longer deletes the rest of `/etc/hosts` when its end line was removed by hand. Every line
+  after `# BEGIN norca-deployer` was taken as the section and dropped, the administrator's own lines too, on every
+  apply. Such a file now fails the apply of the node with what to do, and is left as it is.
+- `firewall.default_deny` no longer locks SSH out of a node without `ss` and without IPv6 (Alpine without
+  `iproute2`, `ipv6.disable=1`). The listing of the ports of `sshd` failed there on the missing `/proc/net/tcp6`, and
+  a failed listing gave no port at all, without a warning, so with `connection.mode: local` no SSH rule was made. A
+  missing `tcp6` no longer fails the listing, and a listing that fails assumes port 22 with a warning.
+- `libvirt.migration` works on a node reached as a user with `become` (sudo or doas). Reading a file that is not
+  there failed instead of reading as missing, so the preflight stopped with "the plan does not fit the nodes" on every
+  fresh Debian or Ubuntu node, where `/etc/default/libvirtd` or `/etc/sysconfig/libvirtd` does not exist yet.
+- The plans of several regions in one directory each write their `secrets.bootstrap` entries with `overwrite: true`.
+  The deployer kept the digest of a written entry without its region, so the second region found the first one's
+  digest, printed "unchanged (skipped)" and never wrote the entry to its own servers. The first apply after this
+  change writes such entries once more.
+- A plan of one voter and a standby or observer master starts. Every master got `bootstrap_expect` in its
+  configuration, and Norca refuses a server that does not vote with `bootstrap_expect = 1`, so the agent of the
+  standby or observer stopped at its start and the apply timed out waiting for it. Only the voters get
+  `bootstrap_expect` now; the other servers join.
+- `network.bind_address` with a specific address or template (`10.0.0.5`, `{{ GetPrivateIP }}`) no longer fails every
+  health check of an apply. The deployer calls the agent on the node at `127.0.0.1`, but the agent listened only on
+  the bind address, so a new cluster never got past its first server. HTTP now also listens on `127.0.0.1`, unless the
+  bind address is a wildcard or `127.0.0.1`.
+- A GitOps binding with `filter_tags` or `filter_branches` is polled on the tag or branch its webhook deployed last.
+  The poll followed only the binding's branch, so one poll interval after a webhook deployed the tag `v1`, it deployed
+  the head of the branch in its place, and each later tag the same way. The status keeps the ref as `lastGoodRef`.
+- A value form of the OIDC client secret of an auth method in `config = { ... }` or in a `dynamic "config"` block is
+  refused. Only the `config` block was resolved; the other forms were sent as they are, so the servers got the
+  ciphertext or `"!env:NAME"` as the client secret, without a warning. A client secret in plain text there is taken
+  with a warning, as in the block.
+- Security: a file of `namespaces/<ns>/` whose object names another namespace (`namespace = "prod"` in
+  `namespaces/apps/jobs/api.norca.hcl`) is refused. The servers keep the namespace a job names, so the job landed in
+  `prod` from the stack of `apps`, past the owners of the directory and the watcher's guard of its own job.
+- `workbook apply --replan` without `PLAN_FILE` is a usage error (exit code 2). It planned and applied the workbook
+  as a plain apply, with `--yes` without asking, although `--replan` applies nothing; a plan file left out, or an
+  unquoted empty shell variable, did it. `--max-plan-age` must be positive: 0 or a negative value turned the age check
+  of a saved plan off.
+- The drift check of a GitOps binding looks only at the releases of its own stacks, by namespace and name. It took
+  every release whose stack had the name of one of the binding's stacks, in any namespace: the drift of `staging/web`
+  made the binding of `production/web` Drifted, a heal rolled the other team's release back with the binding's
+  client, and an approval gate of that release made the binding wait for it.
+- Security: a webhook no longer deploys another revision than the `ref` of a binding pinned by `ref`. The run
+  fetched the branch or tag of the event in place of the ref: with `ref = "master"` a push of a tag named `master`
+  deployed the tag's commit, and with `ref = "refs/tags/v1"` a push to a branch named `refs/tags/v1` deployed that
+  branch, past the protection of the real ref, until the next poll. The run now keeps the ref and resolves it as the
+  poll does.
+- A `ref` that names a signed annotated tag is verified by the tag on every path. The poll, a heal and a rollback,
+  which pin the commit, and a `ref` written as `refs/tags/<name>` checked only the signature of the commit, so a
+  binding of a signed tag on an unsigned commit failed its poll and never deployed without `gitops sync`.
+- Security: the management token no longer shows up in an error of the deployer. `operator api -verbose`, which
+  the deployer calls on the nodes, prints the request headers with the token, also when the request fails, and the
+  deployer put that output into its errors: in the terminal or the CI log, and through the API proxy of `run_on:
+  local` into the 502 answer that the rigger program reads. The deployer now replaces the token with `<redacted>` in
+  the output and the errors of every call of the norca CLI on a node.
 - Security: `firewall.ephemeral_cidrs` limits allocations in bridge mode with ufw and firewalld too. Their forward
   rules never did: the client's CNI chain accepts every source into the bridge first, so a mapped port answered every
   network of the node, also with `default_deny`. Where ufw denies incoming traffic, and with firewalld, a node with

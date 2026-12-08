@@ -59,7 +59,7 @@ func ValidEscalation(esc Escalation, password bool) error {
 // then the commands run with the escalation the node has.
 type Escalator interface {
 	// ExecuteAsUser runs a POSIX command as the SSH user, without
-	// escalation.
+	// escalation, and returns its standard output.
 	ExecuteAsUser(cmd string) (string, error)
 	// SetEscalation sets the escalation of the commands that follow; it is
 	// ignored when the connection needs none (the user is root, the plan
@@ -68,12 +68,13 @@ type Escalator interface {
 }
 
 // ExecuteAsUser runs a command without escalation when the connector can,
-// and as usual otherwise (a local or a fake connector).
+// and as usual otherwise (a local or a fake connector). It returns the
+// standard output of the command; a failure has the standard error too.
 func ExecuteAsUser(conn Connector, cmd string) (string, error) {
 	if e, ok := conn.(Escalator); ok {
 		return e.ExecuteAsUser(cmd)
 	}
-	return conn.ExecuteCommand(cmd)
+	return ExecuteStdout(conn, cmd)
 }
 
 // SetEscalation sets the escalation of a connector that has one.

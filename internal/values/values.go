@@ -34,6 +34,9 @@ const (
 	// FilePrefix starts the form "@path", the content of a file below the
 	// values directory.
 	FilePrefix = "@"
+	// EscapedFilePrefix starts a text that starts with "@": "@@daily" is
+	// the text "@daily", no file (as in the plan).
+	EscapedFilePrefix = "@@"
 	// GeneratePrefix starts the form "!generate:name": a random value the
 	// servers create once for the stack (Rigger) and keep.
 	GeneratePrefix = "!generate:"
@@ -90,6 +93,10 @@ func (r *Resolver) Resolve(v string) (string, error) {
 		r = &Resolver{}
 	}
 
+	if text, ok := Literal(v); ok {
+		return text, nil
+	}
+
 	switch {
 	case strings.HasPrefix(strings.TrimSpace(v), crypto.EncryptedPrefix):
 		return r.decrypt(strings.TrimSpace(v))
@@ -104,6 +111,16 @@ func (r *Resolver) Resolve(v string) (string, error) {
 	}
 
 	return v, nil
+}
+
+// Literal reports whether v is an escaped text ("@@daily") and returns the
+// text it stands for ("@daily").
+func Literal(v string) (string, bool) {
+	if !strings.HasPrefix(v, EscapedFilePrefix) {
+		return "", false
+	}
+
+	return v[len(FilePrefix):], true
 }
 
 // ResolveTree resolves every string of a tree of values (maps, lists and
@@ -160,7 +177,7 @@ func (r *Resolver) decrypt(v string) (string, error) {
 // ownCredentials are the environment variables of this program's own
 // credentials: no pattern of values.env reads them into a tree, so a commit
 // can't send them to the servers (where a plan or an output could show
-// them).
+// them). They are refused in any case of their letters.
 var ownCredentials = []string{
 	"NORCA_TOKEN", "NORCA_WORKBOOK_API_TOKEN", "NORCA_GITOPS_API_TOKEN",
 	"NORCA_DEPLOYER_SECRET_KEY", "CONSUL_HTTP_TOKEN", "VAULT_TOKEN",
@@ -171,7 +188,9 @@ func (r *Resolver) env(name string) (string, error) {
 		return "", fmt.Errorf("%q names no environment variable", EnvPrefix)
 	}
 
-	if slices.Contains(ownCredentials, name) {
+	// Without regard to case: Windows reads norca_token as NORCA_TOKEN,
+	// and a workbook reads the same on every system.
+	if slices.ContainsFunc(ownCredentials, func(c string) bool { return strings.EqualFold(c, name) }) {
 		return "", fmt.Errorf("%s%s: a credential of this program is never read into a workbook: %w", EnvPrefix, name, ErrEnvNotAllowed)
 	}
 

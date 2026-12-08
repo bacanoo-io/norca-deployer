@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,15 @@ func TestDecodeHCLErrors(t *testing.T) {
 	}{
 		"unknown key":    {`metadata { nme = "x" }`, `metadata: unknown key "nme"`},
 		"repeated block": {"metadata { name = \"a\" }\nmetadata { name = \"b\" }", "metadata: block given 2 times"},
-		"syntax":         {`metadata {`, ""},
+		// A repeated attribute is an error, as in YAML and JSON: HCL v1
+		// kept the last value, so tls_enabled = false won silently
+		// (doc/errors.md 3.3).
+		"repeated attribute":        {"security {\n  tls_enabled = true\n  tls_enabled = false\n}\n", `security.tls_enabled: given 2 times (lines 2 and 3)`},
+		"repeated nested attribute": {"security {\n  acl {\n    enabled = true\n    enabled = false\n  }\n}\n", `security.acl.enabled: given 2 times (lines 3 and 4)`},
+		"repeated list attribute":   {"tuning {\n  firewall {\n    ephemeral_cidrs = [\"10.0.0.0/8\"]\n    ephemeral_cidrs = [\"10.1.0.0/16\"]\n  }\n}\n", `tuning.firewall.ephemeral_cidrs: given 2 times`},
+		// The same in a plan that is no HCL2 syntax (a shell ${X:-y}).
+		"repeated attribute, HCL v1": {"scripts {\n  name = \"a\"\n  inline = \"echo ${X:-y}\"\n}\nsecurity {\n  tls_enabled = true\n  tls_enabled = false\n}\n", `security.tls_enabled: given 2 times`},
+		"syntax":                     {`metadata {`, ""},
 		// An unquoted number in a string field: HCL reads 0755 as 493 and
 		// 1.10 as 1.1, where YAML keeps the text.
 		"octal mode": {"inventory {\n  clients {\n    host = \"10.0.0.2\"\n    client_settings {\n      custom_host_volumes {\n        name = \"v\"\n        path = \"/v\"\n        mode = 0755\n      }\n    }\n  }\n}\n",
@@ -148,6 +157,16 @@ func TestBootstrapValidation(t *testing.T) {
 		"bad secret path": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "../x", Items: map[string]string{"a": "b"}}}}
 		}, "invalid path"},
+		// Norca's paths have no "." and a length limit (doc/errors.md 3.5).
+		"dot in a secret path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "app/tls.crt", Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
+		"long variable path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Type: SecretTypeVariable, Path: "a/" + strings.Repeat("x", 127), Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
+		"long secret path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "a/" + strings.Repeat("x", 255), Items: map[string]string{"a": "b"}}}}
+		}, "invalid path"},
 		"no items": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Bootstrap: []BootstrapSecret{{Path: "a/b"}}}
 		}, "items are required"},
@@ -214,5 +233,40 @@ namespaces {
 	got = p.EnsuredNamespaces()
 	if len(got) != 2 || got[0].Name != "apps" || got[1].Name != SystemNamespace || got[1].Implicit || got[1].Description != "Operators of the cluster" {
 		t.Fatalf("ensured namespaces with norca-system listed: %+v", got)
+	}
+}
+
+// A text of an HCL plan reaches the plan as written: the YAML it goes
+// through on its way lost or refused some (doc/errors.md 3.4).
+func TestDecodeHCLKeepsTheTexts(t *testing.T) {
+	for name, text := range map[string]string{
+		"a leading tab":         "\tindented\n",
+		"leading empty lines":   "\n\na\n",
+		"no line break at end":  "\n\na",
+		"trailing empty lines":  "a\n\n\n",
+		"spaces at both ends":   "  a  ",
+		"a value form":          "!enc:v1:abc",
+		"a YAML word":           "yes",
+		"a number as text":      "0755",
+		"a tab in a short text": "a\tb",
+	} {
+		t.Run(name, func(t *testing.T) {
+			lit, _ := json.Marshal(text)
+			src := "scripts {\n  name   = \"prep\"\n  phase  = \"pre_install\"\n  inline = " + string(lit) + "\n}\n"
+			var p DeploymentPlan
+			if err := decodeHCL([]byte(src), "plan.hcl", &p); err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Scripts) != 1 || p.Scripts[0].Inline != text {
+				t.Fatalf("inline = %q, want %q", p.Scripts[0].Inline, text)
+			}
+
+			var target struct {
+				Text string `yaml:"text"`
+			}
+			if err := DecodeInto([]byte("text = "+string(lit)+"\n"), FormatHCL, &target); err != nil || target.Text != text {
+				t.Fatalf("DecodeInto: %q, %v", target.Text, err)
+			}
+		})
 	}
 }

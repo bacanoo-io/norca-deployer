@@ -889,3 +889,29 @@ func TestPollOnce_LeavesARunningRun(t *testing.T) {
 		t.Fatalf("%d runs, want 1: the poll took the running run for an interrupted one", n)
 	}
 }
+
+// A binding whose webhook filters deployed a tag is polled on that tag, not
+// on its branch: the poll catches up a lost push of what the binding
+// deployed last, and never puts the head of the branch in place of the tag
+// one poll interval after the tag's run (doc/errors.md 2.15).
+func TestPoll_FollowsTheRefTheFiltersDeployed(t *testing.T) {
+	rec, repo, b, _ := signedFixture(t, time.Hour)
+	b.Webhook = &config.WebhookConfig{SecretKey: "s", Events: []string{"push"}, FilterTags: []string{"plain-*"}}
+	rec.RegisterBinding(b)
+	ctx := t.Context()
+
+	if err := rec.ReconcileBinding(ctx, "b", triggerWebhook, &WebhookEvent{Event: "push", Tag: "plain-tag", CommitSHA: repo.signed}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := rec.Status(ctx, "b")
+	if err != nil || st.LastGoodCommit != repo.signed {
+		t.Fatalf("status %+v, %v", st, err)
+	}
+
+	// The branch is at another commit; the tag has not moved.
+	rec.PollOnce(ctx, "b")
+	st, _ = rec.Status(ctx, "b")
+	if st.LastSeenCommit != repo.signed || st.LastPollError != "" {
+		t.Fatalf("the poll read %s (the branch is at %s, the tag at %s), error %q", st.LastSeenCommit, repo.other, repo.signed, st.LastPollError)
+	}
+}

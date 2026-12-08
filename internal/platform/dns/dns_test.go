@@ -211,3 +211,17 @@ func TestApplyDisabledRemoves(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// The directory of the script is the state directory of the deployer,
+// which the machine steps keep at 0700: a step of its own with 0755 made
+// both report a change on every run of the install script
+// (doc/errors.md 1.12).
+func TestScriptDirIsTheStateDirectory(t *testing.T) {
+	st, err := steps(&config.ConsulDNSForwarding{Enabled: true}, "systemd", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := st[0].Dirs; len(d) != 1 || d[0].Path != "/var/lib/norca-deployer" || d[0].Mode != 0o700 {
+		t.Fatalf("dirs %+v", d)
+	}
+}

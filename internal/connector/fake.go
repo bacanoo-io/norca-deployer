@@ -24,6 +24,10 @@ type FakeConnector struct {
 	// Handler, when set, answers every command first; handled=false falls
 	// through to Failures and Responses.
 	Handler func(cmd string) (out string, err error, handled bool)
+	// Stderr is what the node writes to standard error on every command
+	// (a warning of sudo): ExecuteCommand returns it after the output, as
+	// the real connectors join the two.
+	Stderr string
 }
 
 func NewFakeConnector() *FakeConnector {
@@ -36,6 +40,23 @@ func NewFakeConnector() *FakeConnector {
 }
 
 func (f *FakeConnector) ExecuteCommand(cmd string) (string, error) {
+	out, err := f.stdout(cmd)
+	if f.Stderr != "" {
+		if out != "" {
+			out += "\n"
+		}
+		out += f.Stderr
+	}
+	return out, err
+}
+
+// ExecuteStdout implements StdoutRunner: the answer without Stderr.
+func (f *FakeConnector) ExecuteStdout(cmd string) (string, error) {
+	return f.stdout(cmd)
+}
+
+// stdout is the answer of a command without Stderr.
+func (f *FakeConnector) stdout(cmd string) (string, error) {
 	f.Commands = append(f.Commands, cmd)
 	if f.Handler != nil {
 		if out, err, ok := f.Handler(cmd); ok {

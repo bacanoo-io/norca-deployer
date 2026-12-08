@@ -88,6 +88,22 @@ port 2222
 	}
 }
 
+// The listing fails (a node without tcp6 made cat exit 1, which the
+// command no longer passes on): port 22 is assumed, with a warning, never
+// no port, which left no SSH rule with default_deny (doc/errors.md 7.1).
+func TestDetectSSHPortsWhenTheListingFails(t *testing.T) {
+	if !strings.Contains(sshPortsCommand, "/proc/net/tcp6 2>/dev/null || true") {
+		t.Fatalf("a missing tcp6 fails the command: %s", sshPortsCommand)
+	}
+
+	c := connector.NewFakeConnector()
+	c.Failures["if command -v ss"] = errors.New("Process exited with status 1")
+	ports, warning := detectSSHPorts(c)
+	if len(ports) != 1 || ports[0] != 22 || !strings.Contains(warning, "port 22 is assumed") || !strings.Contains(warning, "status 1") {
+		t.Fatalf("ports %v, warning %q", ports, warning)
+	}
+}
+
 // ufwFake simulates ufw with an existing rule set, on a node without nft.
 func ufwFake(active bool, added string) *connector.FakeConnector {
 	c := connector.NewFakeConnector()

@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -676,5 +677,112 @@ func TestReconciler_NoHealOfARejectionTheBindingNeverSaw(t *testing.T) {
 	r.CheckDrift(t.Context(), b.Name)
 	if !r.active(b.Name) {
 		t.Fatal("a ready drifted release is not healed")
+	}
+}
+
+// unreadableStore is a MemoryStore whose reads fail while fail is set.
+type unreadableStore struct {
+	MemoryStore
+	fail bool
+}
+
+func (s *unreadableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	if s.fail {
+		return nil, errors.New("the Variable of the status: connection refused")
+	}
+	return s.MemoryStore.Load(ctx, b)
+}
+
+// A run whose status cannot be read does not start: the status says
+// whether it may (a paused binding, a failed commit before its retry), as
+// the poll stops too (doc/errors.md 2.14).
+func TestReconciler_UnreadableStatusStopsTheRun(t *testing.T) {
+	f := &fakeNorca{}
+	r := NewReconciler(nil, f, time.Hour)
+	t.Cleanup(r.Close)
+	store := &unreadableStore{}
+	r.SetStore(store)
+	r.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
+	b := *unsignedBinding(t, config.GitOpsModeApply)
+	r.RegisterBinding(b)
+	if err := store.MemoryStore.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Paused: true, PauseReason: "freeze"}); err != nil {
+		t.Fatal(err)
+	}
+
+	store.fail = true
+	err := r.ReconcileBinding(t.Context(), b.Name, triggerWebhook, &WebhookEvent{Branch: "main", CommitSHA: sha})
+	if err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("ReconcileBinding = %v, want the read error", err)
+	}
+	if n := f.count(planCall) + f.count(applyCall); n != 0 {
+		t.Fatalf("the paused binding ran: %v", f.called())
+	}
+}
+
+// What the approval decided reaches a notification without the secrets
+// it may carry, as the run's own failure does (doc/errors.md 2.16).
+func TestReconciler_ApprovalNotificationsAreRedacted(t *testing.T) {
+	for name, answer := range map[string]fakeAnswer{
+		"rejected": releaseAnswer("False", reasonRejected, "Deployment rejected: token=s3cr3t"),
+		"failed":   releaseAnswer("False", "DeploymentFailed", "Failed: password=s3cr3t"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateFixture(t)
+			g.run(t, triggerPoll)
+			g.f.setRelease("cache", answer)
+			g.r.CheckApproval(t.Context(), g.b.Name)
+			g.r.notifier.Wait(t.Context())
+			bodies := g.rc.received()
+			if len(bodies) != 2 {
+				t.Fatalf("notifications %q", bodies)
+			}
+			if strings.Contains(bodies[1], "s3cr3t") {
+				t.Fatalf("the secret is in the notification: %s", bodies[1])
+			}
+		})
+	}
+}
+
+// probeOnApply runs probe when the apply of a stack is sent, then answers
+// as its client does.
+type probeOnApply struct {
+	APIClient
+	probe func()
+}
+
+func (p *probeOnApply) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if method+" "+path == applyCall || strings.HasPrefix(method+" "+path, applyCall+"?") {
+		p.probe()
+	}
+	return p.APIClient.API(ctx, method, path, body)
+}
+
+// The status names the stack of a binding once the run knows it, before
+// its first apply ends: gitops cancel and cancel_on_shutdown find the
+// operation of the stack there (doc/errors.md 2.12).
+func TestReconciler_TheStackIsInTheStatusDuringTheFirstApply(t *testing.T) {
+	f := &fakeNorca{}
+	store := &MemoryStore{}
+	var during string
+	r := NewReconciler(nil, &probeOnApply{APIClient: f, probe: func() {
+		b := *unsignedBinding(t, config.GitOpsModeApply)
+		if st, err := store.Load(context.Background(), &b); err == nil {
+			during = st.Stack
+		}
+	}}, time.Hour)
+	t.Cleanup(r.Close)
+	r.SetStore(store)
+	r.head = func(context.Context, *FetchOptions) (string, error) { return sha, nil }
+	b := *unsignedBinding(t, config.GitOpsModeApply)
+	r.RegisterBinding(b)
+
+	if err := r.ReconcileBinding(t.Context(), b.Name, TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: sha}); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(applyCall) == 0 {
+		t.Fatalf("no apply: %v", f.called())
+	}
+	if during != "demo" {
+		t.Fatalf("the status named the stack %q during the apply", during)
 	}
 }

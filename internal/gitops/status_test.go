@@ -610,3 +610,159 @@ func TestReconciler_Drift(t *testing.T) {
 		}
 	}
 }
+
+// Two namespaces may each have a stack of one name: the drift of a binding
+// is the drift of the releases of its own stack, by namespace and name, not
+// of the stack of that name in another namespace (doc/errors.md 2.4).
+func TestReconciler_DriftOfAStackOfTheSameNameInAnotherNamespace(t *testing.T) {
+	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"theirs": `{"Drifted":true,"Resources":[{"type":"job","name":"theirs","reason":"modified"}]}`,
+	}, releases: `[` +
+		`{"Namespace":"production","Name":"ours","Spec":{"owner":{"kind":"stack","namespace":"production","name":"web"}},"Status":{"revision":3}},` +
+		`{"Namespace":"staging","Name":"theirs","Spec":{"owner":{"kind":"stack","namespace":"staging","name":"web"}},"Status":{"revision":7}}]`}
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, 10*time.Millisecond)
+	r.SetStore(store)
+	t.Cleanup(r.Close)
+
+	b := config.GitOpsBinding{Name: "web", Namespace: "production",
+		Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},
+		Verify:  &config.VerifyConfig{PublicKeys: []string{"key"}},
+		Forgejo: &config.RepoConfig{URL: newTarballServer(t) + "/o/r.git"}}
+	r.RegisterBinding(b)
+	_ = store.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Stack: "web", LastGoodCommit: strings.Repeat("a", 40), Phase: PhaseInSync})
+
+	r.CheckDrift(t.Context(), "web")
+	st, _ := store.Load(t.Context(), &b)
+	if len(st.Drifted) != 0 {
+		t.Fatalf("the drift of another namespace's stack was taken: %+v", st)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := api.rolledBack(); len(got) != 0 {
+		t.Fatalf("another namespace's release was healed: %v", got)
+	}
+}
+
+// After gitops destroy the binding's stacks are gone: resume installs the
+// last commit again, and the binding is not in sync meanwhile. The last
+// applied commit stays, for gitops rollback and the status
+// (doc/errors.md 2.6).
+func TestBindingStatus_DestroyedRunsAgainAfterResume(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Binding: "b", Phase: PhaseInSync, LastSeenCommit: "c1", LastGoodCommit: "c1", LastGoodRef: "refs/heads/main", LastAppliedCommit: "c1"}
+
+	st.Destroyed()
+	if !st.Paused || st.Phase == PhaseInSync || st.LastAppliedCommit != "c1" {
+		t.Fatalf("after Destroyed %+v", st)
+	}
+
+	st.Resume()
+	if !st.NeedsRun("c1", 3, now) {
+		t.Fatalf("resume does not install the commit again: %+v", st)
+	}
+}
+
+// A run that succeeds ends the wait for the change window whatever it
+// found: one at the opening with nothing to apply left the binding
+// "waiting", and a restart armed the timer again (doc/errors.md 2.16).
+// A run outside the window sets the wait again after Succeeded.
+func TestSucceededEndsTheWindowWait(t *testing.T) {
+	now := time.Date(2026, 12, 2, 7, 1, 0, 0, time.UTC)
+	for _, outcome := range []string{OutcomeApplied, OutcomeInSync, OutcomePlanned} {
+		st := &BindingStatus{WindowWait: now.Add(-time.Minute)}
+		st.Succeeded(&Result{Outcome: outcome, Commit: "c1"}, now)
+		if !st.WindowWait.IsZero() {
+			t.Errorf("%s: still waits until %s", outcome, st.WindowWait)
+		}
+	}
+}
+
+// UpdateStatus makes its change on the status as it is when it writes:
+// what the daemon wrote while a command ran (a rollback, a destroy) stays
+// (doc/errors.md 2.16).
+func TestUpdateStatusKeepsWhatWasWrittenMeanwhile(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop"}
+	store := &MemoryStore{}
+	if err := store.Save(t.Context(), b, &BindingStatus{Binding: "shop", LastSeenCommit: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	// The daemon, while the command ran.
+	if err := store.Save(t.Context(), b, &BindingStatus{Binding: "shop", LastSeenCommit: "c2", ConsecutiveFailures: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := UpdateStatus(t.Context(), store, b, (*BindingStatus).Destroyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := store.Load(t.Context(), b)
+	if !saved.Paused || saved.LastSeenCommit != "c2" || saved.ConsecutiveFailures != 2 || st.LastSeenCommit != "c2" {
+		t.Fatalf("saved %+v", saved)
+	}
+}
+
+// A commit planned outside the change window is applied by a poll once
+// the window has opened when the run at the opening did not happen (the
+// binding was paused then, the daemon stopped): its plan made it the
+// good commit, and a poll took it as applied (doc/errors.md 2.16).
+func TestNeedsRunAfterTheWindowOpenedWithoutItsRun(t *testing.T) {
+	opens := time.Date(2026, 12, 2, 7, 0, 0, 0, time.UTC)
+	st := &BindingStatus{Phase: PhaseOutOfSync, LastSeenCommit: "c1", LastGoodCommit: "c1", WindowWait: opens}
+	if st.NeedsRun("c1", 3, opens.Add(-time.Minute)) {
+		t.Fatal("a run before the window opens")
+	}
+	if !st.NeedsRun("c1", 3, opens.Add(time.Hour)) {
+		t.Fatal("no run after the window opened")
+	}
+}
+
+// The status keeps the outputs of a stack within a budget: one output too
+// large for the 64 KiB status Variable is noted, not kept, so the status
+// is still written (doc/errors.md 2.16).
+func TestSucceededKeepsTheOutputsWithinABudget(t *testing.T) {
+	big, _ := json.Marshal(strings.Repeat("x", 70<<10))
+	st := &BindingStatus{}
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "c1", Outputs: map[string]json.RawMessage{
+		"url": json.RawMessage(`"https://shop"`), "manifest": big,
+	}}, time.Now())
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 32<<10 {
+		t.Fatalf("the status is %d bytes", len(raw))
+	}
+	if string(st.Outputs["url"]) != `"https://shop"` {
+		t.Fatalf("url %s", st.Outputs["url"])
+	}
+	var note string
+	if err := json.Unmarshal(st.Outputs["manifest"], &note); err != nil || !strings.Contains(note, "not kept") {
+		t.Fatalf("manifest %.80s", st.Outputs["manifest"])
+	}
+}
+
+// No drift is checked while a run of the binding is under way: the
+// releases it is applying differ from what they last applied, and that
+// would be recorded (and healed) as drift (doc/errors.md 2.16).
+func TestCheckDriftWaitsForTheRun(t *testing.T) {
+	api := &driftAPI{fakeNorca: &fakeNorca{}, drift: map[string]string{
+		"cache": `{"Drifted":true,"Resources":[{"type":"job","name":"cache","reason":"modified"}]}`,
+	}}
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, time.Hour)
+	r.SetStore(store)
+	t.Cleanup(r.Close)
+	b := config.GitOpsBinding{Name: "report", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git"}}
+	r.RegisterBinding(b)
+	_ = store.Save(t.Context(), &b, &BindingStatus{Binding: b.Name, Stack: "demo", LastGoodCommit: strings.Repeat("a", 40), Phase: PhaseApplying})
+
+	r.mu.Lock()
+	r.debouncers[b.Name] = &debouncer{running: true}
+	r.mu.Unlock()
+	r.CheckDrift(t.Context(), b.Name)
+
+	if st, _ := store.Load(t.Context(), &b); len(st.Drifted) != 0 || !st.LastDriftCheck.IsZero() {
+		t.Fatalf("checked during the run: %+v", st)
+	}
+}

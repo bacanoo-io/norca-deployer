@@ -153,7 +153,7 @@ Each repository becomes:
 - **Location:** exactly one of `baseurl` or `metalink`, an `http`/`https` URL; the dnf variables `$releasever` and `$basearch` may be used.
 - **Keys:** exactly one of `key` or `key_file`, an ASCII-armored OpenPGP public key (rpm imports no binary key). Every repository is checked with its key (`gpgcheck=1`); unsigned repositories are not supported.
 - **Credentials:** only in `auth` (the password may be an `!enc:` secret and must be one line). dnf reads them from the repository file, which is then readable by root only. Credentials in the URL are rejected, and so is `auth` with an `http` `baseurl` or `metalink` (credentials need an `https` repository). A repository with credentials cannot be used by the install script of a scaled machine at boot (see [node scaling machines](node-scaling-machines.md)).
-- When the key or the file of a repository changed, `dnf makecache --repo=norca-<name>` reads its metadata, so a wrong URL or key fails at that step.
+- When the key or the file of a repository changed, `dnf makecache --repo=norca-<name>` reads its metadata, so a wrong URL or key fails at that step; and again on the next apply until it has read them (a digest in `/var/lib/norca-deployer/dnf-index/`), so a failed read is retried.
 - The files of the deployer's repositories that the plan no longer gives a node (`norca-*.repo` and their keys) are removed from it, so a dropped repository does not stay enabled; also when the node gets nothing else from `host_packages`.
 
 ## dnf packages
@@ -213,7 +213,7 @@ The repositories become:
 - **Keys:** apk finds the key of a signed index by the name the signature carries, so a key keeps its own name: `key_file` is installed under its file name, and an inline `key` needs `key_name` (e.g. `packager-6165ee59.rsa.pub`, the name of the key that signed the index). The key is an RSA public key in PEM (`BEGIN PUBLIC KEY`), as apk keys are. Without a key the repository must be signed by a key apk has already (the keys of Alpine). Two different keys under one name are refused.
 - **No credentials.** apk reads credentials only from the URL in its repositories files, which every user of the node can read, so `auth` and a user in the `url` are refused. Reach a private repository through local `.apk` files (`file`, below) or a proxy that adds the credentials.
 - **Tagged repositories:** `tagged: true` writes the repository as `@norca-<name>`. apk takes a package from it only when the package names it (`repository: <name>` in `install`), so it cannot replace a package of Alpine.
-- When a key or the repositories file changed, `apk update` reads the indexes, so a wrong URL or key fails at that step.
+- When a key or the repositories file changed, `apk update` reads the indexes, so a wrong URL or key fails at that step; and again on the next apply until it has read them (a digest in `/var/lib/norca-deployer/apk-index/`), so a failed read is retried.
 - **Dropped repositories:** the repositories file is written whole. The deployer records the keys it installed (`/var/lib/norca-deployer/apk-keys`) and removes the key of a repository the plan no longer gives the node, unless a package owns it (the keys of Alpine stay). This happens also when the node gets nothing else from `host_packages`.
 - A package of a tagged repository the plan dropped stays in `/etc/apk/world` as `name@norca-<name>`, and apk refuses every change while a tag of the world has no repository. The node stops with a message that names the tag: keep the repository, or remove its packages (`apk del`) first.
 
@@ -242,7 +242,7 @@ host_packages:
 
 ## Norca as a host package
 
-With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything.
+With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything. The `norca` of `bin_dir` is then the package's file (`dpkg -L`, `rpm -ql` or `apk info -L` name it): when the package puts it elsewhere, such as `/usr/bin/norca`, it is linked there, and a binary of another source in its place (the downloaded one of `official`) is replaced by the link.
 
 ## Scripts
 

@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // The kinds of the plain files of a tree, by the extension of their names
@@ -286,8 +289,49 @@ func (t *Tree) addNamespaced(fsys fs.FS, p string, parts []string, namespaces ma
 		return err
 	}
 
+	if err := ownNamespace(f, name); err != nil {
+		return err
+	}
+
 	t.warnDir(f, parts[2:])
 	ns.Files = append(ns.Files, f)
+
+	return nil
+}
+
+// ownNamespace refuses a file of namespaces/<ns>/ whose object names
+// another namespace: the directory decides the namespace, and the servers
+// keep the namespace a job names, so the object would land in another
+// namespace, past the owners of the directory. A namespace attribute must
+// be the directory's name, written as a plain string. A file that does not
+// parse is left to the build, which names the syntax error.
+func ownNamespace(f File, ns string) error {
+	file, diags := hclsyntax.ParseConfig(f.Data, f.Path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil
+	}
+
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+
+	for _, b := range body.Blocks {
+		a := b.Body.Attributes["namespace"]
+		if a == nil {
+			continue
+		}
+
+		if got := literal(a); got != ns {
+			what := fmt.Sprintf("namespace %q", got)
+			if got == "" {
+				what = "a namespace that is not a plain string"
+			}
+
+			return fmt.Errorf("%s:%d: %s in a file of namespaces/%s/: the directory is the namespace of its objects; leave the attribute out, or move the file to the directory of its namespace",
+				f.Path, a.SrcRange.Start.Line, what, ns)
+		}
+	}
 
 	return nil
 }
@@ -304,6 +348,8 @@ func plainFile(fsys fs.FS, p string, allowed []string) (File, error) {
 		return File{}, fmt.Errorf("%s: a %s does not belong in %s/", p, kind, strings.SplitN(p, "/", 2)[0])
 	case name == "":
 		return File{}, fmt.Errorf("%s: the file name before the extension is the name of the object", p)
+	case !objectName.MatchString(name):
+		return File{}, fmt.Errorf("%s: the name of the object %q: lower case letters, digits, - and _, starting with a letter or digit, at most 63 characters (the rule of Rigger)", p, name)
 	}
 
 	data, err := fs.ReadFile(fsys, p)
@@ -311,7 +357,32 @@ func plainFile(fsys fs.FS, p string, allowed []string) (File, error) {
 		return File{}, err
 	}
 
-	return File{Path: p, Kind: kind, Name: name, Data: data}, nil
+	f := File{Path: p, Kind: kind, Name: name, Data: data}
+	if err := ownLabel(f); err != nil {
+		return File{}, err
+	}
+
+	return f, nil
+}
+
+// objectName is the rule of the name of an object, the part of its file
+// name before the extension (Rigger's resource names).
+var objectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// ownLabel refuses a file whose block is labelled with another name than
+// the file's: Rigger names a resource by its file and refuses the plan of
+// such a one. The kinds that exist once in a region have no label. A file
+// that does not parse is left to the build, which names the syntax error.
+func ownLabel(f File) error {
+	if f.Kind == KindSchedulerConfig || f.Kind == KindAutopilotConfig {
+		return nil
+	}
+
+	if label, _ := blockOf(f, ""); label != "" && label != f.Name {
+		return fmt.Errorf("%s: the block is labelled %q; the name of the object is that of its file, %q", f.Path, label, f.Name)
+	}
+
+	return nil
 }
 
 // kindOf returns the kind of a file name and the name before its extension;
@@ -361,7 +432,12 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 		}
 
 		base := d.Name()
-		if ignored(base) {
+		if ignored(base) && !writtenFile(p) {
+			// kv/_kv.hcl is read all the same: a link is refused there too.
+			if p == kvControl && d.Type()&fs.ModeSymlink != 0 {
+				errs = append(errs, fmt.Errorf("%s: a symbolic link (the workbook has none)", p))
+			}
+
 			if slices.Contains(reservedFiles, base) {
 				errs = append(errs, fmt.Errorf("%s: %s is reserved and not supported yet", p, base))
 			}
@@ -414,6 +490,17 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 // snippets start with _ or . (design §4, naming rules).
 func ignored(base string) bool {
 	return strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".")
+}
+
+// writtenFile reports whether p, a file or directory whose name starts
+// with _, is inside the directory of a written stack or module: one of its
+// files (a template helper, a script), as rigger reads them, not a draft. The stack and
+// module directories themselves are drafts with a leading _ as elsewhere.
+func writtenFile(p string) bool {
+	parts := strings.Split(p, "/")
+
+	return len(parts) >= 3 && (parts[0] == "stacks" || parts[0] == "modules") &&
+		strings.HasPrefix(parts[len(parts)-1], "_")
 }
 
 // windowsReserved are the device names Windows refuses as file names, with

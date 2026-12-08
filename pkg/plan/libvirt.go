@@ -223,6 +223,10 @@ func (p *DeploymentPlan) validateLibvirtMigration(c *LibvirtConfig) []error {
 	if (m.CACertPath == "") != (m.CAKeyPath == "") {
 		errs = append(errs, errors.New("libvirt.migration: ca_cert_path and ca_key_path go together"))
 	}
+	// Turned off, migration takes no ports.
+	if !c.MigrationOn() {
+		return errs
+	}
 	return append(errs, p.validateLibvirtPorts(c)...)
 }
 
@@ -241,11 +245,25 @@ func (p *DeploymentPlan) validateLibvirtPorts(c *LibvirtConfig) []error {
 		errs = append(errs, fmt.Errorf("libvirt.migration: the ports %d-%d overlaps the dynamic ports %d-%d (network.dynamic_ports)",
 			lo, hi, dlo, dhi))
 	}
-	bus, busCluster := p.Network.Ports.BusPorts()
-	type namedPort struct {
-		name string
-		port int
+	for _, np := range p.norcaPorts() {
+		if np.port >= lo && np.port <= hi {
+			errs = append(errs, fmt.Errorf("libvirt.migration: the ports %d-%d overlaps the Norca port %d (network.ports.%s)",
+				lo, hi, np.port, np.name))
+		}
 	}
+	return errs
+}
+
+// namedPort is a port of the Norca agent with its key under network.ports.
+type namedPort struct {
+	name string
+	port int
+}
+
+// norcaPorts are the ports the Norca agent listens on. The leaf node port
+// has a listener only with bus.leafnodes, as in validatePorts.
+func (p *DeploymentPlan) norcaPorts() []namedPort {
+	bus, busCluster := p.Network.Ports.BusPorts()
 	ports := []namedPort{
 		{"http", p.Network.Ports.HTTP},
 		{"rpc", p.Network.Ports.RPC},
@@ -253,18 +271,10 @@ func (p *DeploymentPlan) validateLibvirtPorts(c *LibvirtConfig) []error {
 		{"bus", bus},
 		{"bus_cluster", busCluster},
 	}
-	// The leaf node port has a listener only with bus.leafnodes, as in
-	// validatePorts.
 	if p.Bus != nil && p.Bus.LeafNodes {
 		ports = append(ports, namedPort{"bus_leafnode", p.Network.Ports.BusLeafNodePort()})
 	}
-	for _, np := range ports {
-		if np.port >= lo && np.port <= hi {
-			errs = append(errs, fmt.Errorf("libvirt.migration: the ports %d-%d overlaps the Norca port %d (network.ports.%s)",
-				lo, hi, np.port, np.name))
-		}
-	}
-	return errs
+	return ports
 }
 
 // libvirtInventory returns the masters and clients in inventory order.

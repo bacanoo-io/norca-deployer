@@ -58,7 +58,7 @@ func TestLoad_Warnings(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["global/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "x" {}`)}
+	fsys["global/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "developer" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -239,5 +239,50 @@ func TestLoad_GlobalKinds(t *testing.T) {
 		if got[p] != want {
 			t.Errorf("%s = %q, want %q", p, got[p], want)
 		}
+	}
+}
+
+// The directory decides the namespace of a file of namespaces/<ns>/: a
+// namespace attribute that names another one is refused, else the object
+// would land in that namespace, past the owners of the directory
+// (doc/errors.md 4.9).
+func TestLoad_ANamespaceOtherThanTheDirectory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, path, data, want string
+	}{
+		{name: "a job of another namespace", path: "namespaces/apps/jobs/api.norca.hcl",
+			data: "job \"api\" {\n  namespace = \"prod\"\n}\n", want: `namespace "prod" in a file of namespaces/apps/`},
+		{name: "a volume of another namespace", path: "namespaces/apps/volumes/data.volume.hcl",
+			data: "volume \"data\" {\n  namespace = \"prod\"\n}\n", want: `namespace "prod" in a file of namespaces/apps/`},
+		{name: "a namespace that is no literal", path: "namespaces/apps/jobs/api.norca.hcl",
+			data: "job \"api\" {\n  namespace = \"${\"pr\"}od\"\n}\n", want: "namespaces/apps/"},
+		{name: "the namespace of the directory", path: "namespaces/apps/jobs/api.norca.hcl",
+			data: "job \"api\" {\n  namespace = \"apps\"\n}\n"},
+		{name: "no namespace", path: "namespaces/apps/jobs/api.norca.hcl",
+			data: "job \"api\" {}\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := sampleTree()
+			fsys[tt.path] = &fstest.MapFile{Data: []byte(tt.data)}
+
+			_, err := Load(fsys)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Load error %v, want one with %q", err, tt.want)
+			}
+		})
 	}
 }

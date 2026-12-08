@@ -71,7 +71,7 @@ func ResolveSource(ctx context.Context, client APIClient, b *config.GitOpsBindin
 // sync_registries names it (the servers sync no registry by themselves).
 func (r *Reconciler) sourceHead(ctx context.Context, client APIClient, b *config.GitOpsBinding) (string, error) {
 	if slices.Contains(b.SyncRegistries, b.RegistryName()) {
-		if err := syncRegistry(ctx, client, b.RegistryName(), b.Region); err != nil {
+		if err := SyncRegistry(ctx, client, b.RegistryName(), b.Region); err != nil {
 			return "", err
 		}
 	}
@@ -104,6 +104,7 @@ func (r *Runner) runSource(ctx context.Context, b *config.GitOpsBinding, opts *F
 
 	return r.syncAndTest(ctx, b, &StackRun{
 		Binding:   b.Name,
+		Sensitive: b.SecretValues,
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Source:    v.Address,

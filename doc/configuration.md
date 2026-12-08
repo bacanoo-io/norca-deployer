@@ -15,7 +15,7 @@ Complete examples: [single-node.yaml](../examples/nodes/single-node.yaml), [clus
 | `inline: \|` block text | `inline = <<EOT ... EOT` heredoc |
 | `extra: \|` text of a content key | `extra { ... }` block, or `extra = <<EOT ... EOT` |
 
-An unknown key or a block repeated where only one is allowed is an error. A YAML plan is one document: a second one (after `---`) is an error.
+An unknown key, a block repeated where only one is allowed, and an attribute given twice in one block (`tls_enabled = true`, then `tls_enabled = false`) are errors. A YAML plan is one document: a second one (after `---`) is an error.
 
 ## Content and reference keys
 
@@ -142,8 +142,8 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `bind_address` | | Listen address: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`); empty: the cluster address of each node (HTTP also `127.0.0.1`) |
-| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Allocation port range; the firewall opens the same range |
+| `bind_address` | | Listen address: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`); empty: the cluster address of each node; HTTP also listens on `127.0.0.1` unless the address is a wildcard or `127.0.0.1` |
+| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Allocation port range; the firewall opens the same range. It must not hold a port of the agent (`network.ports`) |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Agent ports |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers (NATS embedded in Norca): consumers, and the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus, written and opened with `bus.leafnodes` |
@@ -196,12 +196,12 @@ Built-in snapshots of the server state, written to the server block of `norca.hc
 | Key | Description |
 | --- | --- |
 | `enabled` | Turn backups on |
-| `schedule` | Cron expression |
+| `schedule` | Cron expression (UTC), checked as Norca parses it |
 | `prefer_observer` | The leader asks an observer server (`server_settings.role: observer`) to take the backups; the leader takes them when no observer can. A `directory` destination must then be shared storage on every server |
 | `destination.name` | Destination name (required) |
 | `destination.type` | `s3` (default) or `directory` |
 | `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | S3 settings; `bucket` is required for `s3` |
-| `destination.path` | Absolute directory on the servers for `directory` |
+| `destination.path` | Absolute directory on the servers for `directory`; refused for `s3` |
 | `encryption.recipients` | age recipients; at least one (Norca encrypts every backup) |
 | `retention.keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly` | Snapshots to keep |
 
@@ -292,7 +292,7 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 | --- | --- | --- |
 | `update_cache` | `true` | Refresh the package index before installing (`apt-get update`; `dnf install --refresh`; `apk add -U`) |
 | `lock_timeout` | `300` | Wait for the lock of the package manager (apt, apk) or for the other dnf, yum and rpm processes (dnf) in seconds |
-| `apt.repositories[]` | | `name`, `uri`, `suite`, `components`, `architectures`, `key` or `key_file`, `roles`, `pin_priority`, `pin_packages`, `pin_release`, `auth.username`, `auth.password` (an `https` `uri` only) |
+| `apt.repositories[]` | | `name`, `uri`, `suite`, `components`, `architectures`, `key` or `key_file`, `roles`, `pin_priority`, `pin_packages`, `pin_release`, `auth.username`, `auth.password` (an `https` `uri` only; no whitespace, which apt's `auth.conf` cannot hold) |
 | `apt.install[]` | | `name`, `version` (Debian version), `hold`, `file` (`.deb`), `sha256`, `roles`, `hosts` |
 | `dnf.repositories[]` | | `name`, `baseurl` or `metalink`, `key` or `key_file` (ASCII-armored), `priority` (1-99), `include`, `exclude`, `auth.username`, `auth.password` (an `https` location only), `roles` |
 | `dnf.install[]` | | `name`, `version` (`[epoch:]version-release`), `hold` (versionlock), `file` (`.rpm`), `sha256`, `roles`, `hosts` |
@@ -529,7 +529,7 @@ turns the Consul integration off: no advertising, no joining through Consul; `co
 is done by the install script of the machine). It needs `security.tls_enabled` and `metadata.region`. Without a
 node CA the bootstrap is not written and `apply` says so (a warning); any other error of the
 bootstrap Variable (an unreadable node CA key, a failed download for the install script of
-`install: boot`) fails the `apply`:
+`install: boot`, a Variable over the 64 KiB Norca takes) fails the `apply`, before anything is written:
 
 ```shell
 norca-deployer pki issue-node-ca -c cluster.yaml --region eu
@@ -597,7 +597,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `mode` | `ssh` | `ssh` or `local` (the operator machine itself) |
 | `ssh_user` | | SSH user |
 | `ssh_port` | `22` | SSH port |
-| `ssh_key_path` | | Private key file (`~` is expanded) |
+| `ssh_key_path` | | Private key file, relative to the plan (`~` is expanded) |
 | `ssh_private_key` | | Private key inline (may be `!enc:`) |
 | `ssh_key_passphrase` | | Key passphrase (may be `!enc:`) |
 | `ssh_password` | | Password (may be `!enc:`) |
@@ -605,7 +605,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `become_method` | detected | `sudo` or `doas`; without it `sudo` when the node has it, else `doas` |
 | `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
-| `known_hosts_file` | | Known hosts file for `strict` |
+| `known_hosts_file` | | Known hosts file for `strict`, relative to the plan (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
 
 ### server_settings
 
@@ -613,8 +613,8 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `role` | `voter` | Role of the server in the Raft cluster: `voter`, `standby` (gets a vote only when a voter fails, with [`autopilot.target_voters`](#autopilot)) or `observer` (never votes); see [Server roles](server-roles.md) |
 | `bootstrap_expect` | number of masters with the role `voter` | Must equal the number of masters with the role `voter` |
-| `raft_multiplier` | `1` | Raft timing multiplier |
-| `log_level` | `INFO` | Agent log level |
+| `raft_multiplier` | `1` | Raft timing multiplier, `1` to `10` |
+| `log_level` | `INFO` | Agent log level: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`, in any case |
 | `extra` | | HCL appended inside the server block (an `extra { ... }` block in HCL) |
 
 ### client_settings
@@ -643,6 +643,6 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 
 | Key | Description |
 | --- | --- |
-| `name` | Pool name (not `all`) |
+| `name` | Pool name (not `all` or `default`: Norca does not let its own pools change) |
 | `description` | Description |
 | `meta` | Pool meta |

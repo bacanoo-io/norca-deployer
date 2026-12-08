@@ -6,11 +6,14 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -74,52 +77,79 @@ func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) 
 		return err
 	}
 	defer n.close()
-	id, err := nodeID(cli, d.Hostname)
+	ids, err := r.drainClient(cli, d)
 	if err != nil {
 		return err
-	}
-	if id != "" {
-		if err := r.drain(cli, id, d); err != nil {
-			return err
-		}
-		// Drained allocations keep their network (the pause container of
-		// bridge mode) until the client garbage-collects them; collect them
-		// now, before the agent is stopped.
-		if status, out, err := cli.api("GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
-			fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
-		}
 	}
 	// The agent is stopped before the purge, or it would register again.
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
-	if id != "" {
+	return purgeClient(cli, d, ids)
+}
+
+// drainClient drains the client of node d and collects its allocations
+// before its agent is stopped. It returns the IDs of the nodes of its name
+// (an earlier registration too), none when it is not registered; the one
+// that is not down is drained.
+func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode) ([]string, error) {
+	id, ids, err := nodeIDs(cli, d.Hostname)
+	if err != nil || id == "" {
+		return ids, err
+	}
+	if err := r.drain(cli, id, d); err != nil {
+		return nil, err
+	}
+	// Drained allocations keep their network (the pause container of
+	// bridge mode) until the client garbage-collects them; collect them
+	// now, before the agent is stopped.
+	if status, out, err := cli.api("GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
+		fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
+	}
+	return ids, nil
+}
+
+// purgeClient removes the client nodes ids from the cluster, after the
+// agent was stopped; none is a node that was not registered.
+func purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error {
+	if len(ids) == 0 {
+		fmt.Printf("    %s is not registered in the cluster\n", d.Hostname)
+		return nil
+	}
+	for _, id := range ids {
 		if status, out, err := cli.api("POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
 		}
-		fmt.Printf("    [OK] %s purged from the cluster\n", d.Hostname)
-	} else {
-		fmt.Printf("    %s is not registered in the cluster\n", d.Hostname)
 	}
+	fmt.Printf("    [OK] %s purged from the cluster\n", d.Hostname)
 	return nil
 }
 
-// nodeID returns the ID of the client node with the given name, or "".
-func nodeID(cli *remoteCLI, name string) (string, error) {
+// nodeIDs returns the IDs of the client nodes with the given name, the
+// one that is not down first, and that one, "" when every one is down or
+// there is none. A node that registered again (a new node ID) leaves its
+// earlier registration down under the same name.
+func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error) {
 	status, out, err := cli.api("GET", "/v1/nodes", nil)
 	if err != nil || status != 200 {
-		return "", apiError("list nodes", status, out, err)
+		return "", nil, apiError("list nodes", status, out, err)
 	}
-	var nodes []struct{ ID, Name string }
+	var nodes []struct{ ID, Name, Status string }
 	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
-		return "", fmt.Errorf("list nodes: %w", err)
+		return "", nil, fmt.Errorf("list nodes: %w", err)
 	}
 	for _, n := range nodes {
-		if n.Name == name {
-			return n.ID, nil
+		if n.Name != name {
+			continue
 		}
+		if live == "" && n.Status != "down" {
+			live = n.ID
+			ids = append([]string{n.ID}, ids...)
+			continue
+		}
+		ids = append(ids, n.ID)
 	}
-	return "", nil
+	return live, ids, nil
 }
 
 // drain drains a client and waits until the drain is complete: the node then
@@ -184,8 +214,18 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	defer n.close()
 
+	// A server that runs a client too is drained first, as a client is:
+	// the uninstall would otherwise kill its allocations, and it would stay
+	// listed as a down node.
+	var clientIDs []string
+	if d.ClientSettings != nil {
+		if clientIDs, err = r.drainClient(cli, d); err != nil {
+			return err
+		}
+	}
+
 	member := d.Hostname + "." + r.plan.Metadata.Region
-	peers, err := raftPeers(cli, d, member)
+	peers, err := r.raftPeers(cli, d, member)
 	if err != nil {
 		return err
 	}
@@ -216,6 +256,11 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	if err := r.uninstall(n, d); err != nil {
 		return err
+	}
+	if d.ClientSettings != nil {
+		if err := purgeClient(cli, d, clientIDs); err != nil {
+			return err
+		}
 	}
 	// Serf would otherwise list the server as failed (or left) for a long
 	// time.
@@ -336,8 +381,10 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 }
 
 // raftPeers returns the entries of the Raft configuration (asked through
-// the first server, which forwards to the leader) that are the server d.
-func raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
+// the first server, which forwards to the leader) that are the server d:
+// by its Serf name, or by its RPC address, as the configuration lists a
+// server Serf no longer knows ("(unknown)").
+func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
 	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
 	if err != nil || status != 200 {
 		return nil, apiError("raft configuration", status, out, err)
@@ -346,14 +393,28 @@ func raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raf
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
+	// The address it advertised, when the plan names it (not an interface
+	// template, resolved on the node).
+	var rpc string
+	if addr := discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)); addr != "" && !strings.Contains(addr, "{{") {
+		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
+	}
 	var res []raftServer
 	for _, s := range cfg.Servers {
-		if s.Node == member || s.Node == d.Hostname {
+		// By its address only an entry Serf no longer names: a server
+		// Serf names is another one, though it took the address (the
+		// replacement on the same machine).
+		unnamed := s.Node == "" || s.Node == unknownRaftNode
+		if s.Node == member || s.Node == d.Hostname || (unnamed && rpc != "" && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}
 	return res, nil
 }
+
+// unknownRaftNode is the node name of a Raft entry whose server Serf no
+// longer knows.
+const unknownRaftNode = "(unknown)"
 
 // leaveOnInterrupt is what decommission adds to the norca.hcl of a leaving
 // server.
@@ -397,7 +458,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 // Other servers of the same apply may still be peers, so the count of the
 // plan is no measure here.
 func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) error {
-	peers, err := raftPeers(cli, d, member)
+	peers, err := r.raftPeers(cli, d, member)
 	if err != nil || len(peers) == 0 {
 		return err
 	}
@@ -412,7 +473,7 @@ func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, mem
 // waitRaftGone waits until the Raft configuration no longer lists d.
 func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, member string) error {
 	return r.waitFor(d.Hostname+" gone from the raft configuration", func() (bool, string) {
-		peers, err := raftPeers(cli, d, member)
+		peers, err := r.raftPeers(cli, d, member)
 		switch {
 		case err != nil:
 			return false, err.Error()

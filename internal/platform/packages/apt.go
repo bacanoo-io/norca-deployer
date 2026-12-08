@@ -9,8 +9,6 @@
 package packages
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/url"
 	"path"
@@ -34,6 +32,11 @@ const (
 	// AptIndexDir holds, per repository, the digest of its files whose
 	// indexes apt-get update read last (without update_cache).
 	AptIndexDir = "/var/lib/norca-deployer/apt-index"
+	// DnfIndexDir holds, per repository, the digest of its files whose
+	// metadata dnf makecache read last; ApkIndexDir that of the
+	// repositories file and keys whose indexes apk update read last.
+	DnfIndexDir = "/var/lib/norca-deployer/dnf-index"
+	ApkIndexDir = "/var/lib/norca-deployer/apk-index"
 
 	// DefaultLockTimeout is the dpkg lock wait in seconds without host_packages.lock_timeout.
 	DefaultLockTimeout = 300
@@ -74,6 +77,11 @@ type Context struct {
 	// installed, but never held, released or pinned, and one held by hand
 	// is left at its version.
 	Added []string
+	// Optional are packages of Added that are installed only when the
+	// repositories of the node have them (apt): a package a release of a
+	// derivative may lack. They need no candidate, and a missing one is no
+	// error.
+	Optional []string
 }
 
 // Candidate is a package that must have a candidate, and the repository it
@@ -142,15 +150,28 @@ func aptCandidateCheck(cands []Candidate, added []string) string {
 // stays at its version: the VM hosts get no unplanned upgrade of qemu or
 // libvirt, and the versions of the migration peers do not drift. The
 // names are those of the table, without shell characters.
-func aptAdded(names []string) string {
-	quoted := make([]string, len(names))
-	for i, n := range names {
-		quoted[i] = connector.ShellQuote(n)
+func aptAdded(names, optional []string) string {
+	var required, maybe []string
+	for _, n := range names {
+		if slices.Contains(optional, n) {
+			maybe = append(maybe, connector.ShellQuote(n))
+		} else {
+			required = append(required, connector.ShellQuote(n))
+		}
 	}
-	return "apt_added=\nfor apt_p in " + strings.Join(quoted, " ") + "; do\n" +
-		"  if ! apt_has \"$apt_p\" ''; then\n" +
-		"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n" +
-		"# shellcheck disable=SC2086 # one word per package\n"
+	out := "apt_added=\n"
+	if len(required) > 0 {
+		out += "for apt_p in " + strings.Join(required, " ") + "; do\n" +
+			"  if ! apt_has \"$apt_p\" ''; then\n" +
+			"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n"
+	}
+	if len(maybe) > 0 {
+		// An optional package only when apt has it.
+		out += "for apt_p in " + strings.Join(maybe, " ") + "; do\n" +
+			"  if ! apt_has \"$apt_p\" '' && apt_candidate \"$apt_p\"; then\n" +
+			"    apt_added=\"$apt_added $apt_p\"\n  fi\ndone\n"
+	}
+	return out + "# shellcheck disable=SC2086 # one word per package\n"
 }
 
 // aptMarkManualStep marks the packages of the libvirt block (Added) that
@@ -380,6 +401,12 @@ apt_has() {
   [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
 }
 
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+
 # deb_field FILE FIELD prints a field of a .deb file.
 deb_field() {
   dpkg-deb -f "$1" "$2" 2>/dev/null
@@ -469,12 +496,8 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// again until an update has read these files (a stamp of their
 			// digest, written after the update), so that a failed update
 			// is not forgotten once the files are in place.
-			stamp := q(path.Join(AptIndexDir, sel.Repositories[i].Name))
-			digest := q(filesDigest(s.Files))
-			s.Dirs = append(s.Dirs, step.Dir{Path: AptIndexDir, Mode: 0o700})
-			s.Check = fmt.Sprintf(`[ "$(cat %s 2>/dev/null)" = %s ]`, stamp, digest)
-			s.Apply = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\nprintf '%%s\\n' %s >%s\nlog %s", lockTimeout,
-				digest, stamp, q("repository "+sel.Repositories[i].Name+": indexes read"))
+			stampIndexes(&s, AptIndexDir, sel.Repositories[i].Name, fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d", lockTimeout),
+				"repository "+sel.Repositories[i].Name+": indexes read")
 		}
 		steps = append(steps, s)
 	}
@@ -489,6 +512,12 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		if slices.Contains(c.Added, p.Name) {
 			// Installed only when missing: chosen at run time (aptAdded).
 			added = append(added, p.Name)
+			if slices.Contains(c.Optional, p.Name) {
+				// Only when apt has it.
+				has = append(has, "{ apt_has "+q(p.Name)+" '' || ! apt_candidate "+q(p.Name)+"; }")
+				expect = append(expect, "if apt_has "+q(p.Name)+" '' || apt_candidate "+q(p.Name)+"; then expect_package "+q(p.Name)+" ''; fi")
+				continue
+			}
 			has = append(has, "apt_has "+q(p.Name)+" ''")
 			expect = append(expect, "expect_package "+q(p.Name)+" ''")
 			continue
@@ -553,9 +582,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		switch {
 		case len(added) > 0 && len(targets) == 0:
 			// Only added packages: no install when none is missing.
-			install = aptAdded(added) + "[ -z \"$apt_added\" ] || " + install + " $apt_added"
+			install = aptAdded(added, c.Optional) + "[ -z \"$apt_added\" ] || " + install + " $apt_added"
 		case len(added) > 0:
-			install = aptAdded(added) + install + " $apt_added"
+			install = aptAdded(added, c.Optional) + install + " $apt_added"
 		}
 		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install}
 		if hp.UpdateCache != nil && !*hp.UpdateCache {
@@ -632,6 +661,10 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 			return step.Step{}, fmt.Errorf("repository %q: auth.password: %w", repo.Name, err)
 		}
 	}
+	// apt reads auth.conf as tokens split at whitespace, with no quoting.
+	if strings.ContainsAny(password, " \t\r\n") {
+		return step.Step{}, fmt.Errorf("repository %q: auth.password must not contain whitespace (apt's auth.conf has no quoting)", repo.Name)
+	}
 	s.Secret = true
 	s.Name = "apt repository " + repo.Name + " (with credentials)"
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
@@ -639,14 +672,23 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 	return s, nil
 }
 
-// filesDigest is the SHA-256 of the paths and contents of files, hex.
-func filesDigest(files []step.File) string {
-	h := sha256.New()
-	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%d\x00", f.Path, len(f.Content))
-		h.Write(f.Content)
+// stampIndexes makes s, a step that writes the files of repositories,
+// read their indexes with read whenever the files changed and again until
+// a read succeeded: the check compares a digest of the files as the host
+// has them with the stamp dir/name, which the apply writes after read. A
+// failed read is so not forgotten once the files are in place. The digest
+// is computed on the host, so it is on no command line.
+func stampIndexes(s *step.Step, dir, name, read, done string) {
+	q := connector.ShellQuote
+	paths := make([]string, 0, len(s.Files))
+	for _, f := range s.Files {
+		paths = append(paths, q(f.Path))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	stamp := q(path.Join(dir, name))
+	digest := "cat -- " + strings.Join(paths, " ") + " 2>/dev/null | sha256sum"
+	s.Dirs = append(s.Dirs, step.Dir{Path: dir, Mode: 0o700})
+	s.Check = `[ "$(` + digest + `)" = "$(cat ` + stamp + ` 2>/dev/null)" ]`
+	s.Apply = read + "\n" + digest + " >" + stamp + "\nlog " + q(done)
 }
 
 // aptDroppedRepositoriesStep removes the files of the deployer's

@@ -142,8 +142,10 @@ func (Systemd) Stop(conn connector.Connector) error {
 
 // IsRunning implements Manager.
 func (Systemd) IsRunning(conn connector.Connector) bool {
-	out, err := conn.ExecuteCommand("systemctl is-active " + Name)
-	return err == nil && strings.TrimSpace(out) == "active"
+	// The exit status, not the output: a warning of sudo on standard
+	// error would make "active" another text.
+	_, err := conn.ExecuteCommand("systemctl is-active --quiet " + Name)
+	return err == nil
 }
 
 // WindowsImagePath is the quoted service command line; the quotes keep paths

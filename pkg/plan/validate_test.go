@@ -210,3 +210,98 @@ inventory:
 		t.Fatalf("unreachable with purge_data: %v", err)
 	}
 }
+
+// A node whose host is its hostname is no duplicate of itself; two nodes
+// of one name still are (doc/errors.md 3.2).
+func TestValidateHostEqualToItsHostname(t *testing.T) {
+	p := validPlan()
+	p.Inventory.Masters = []NodeConfig{{Host: "node1.example.com", Hostname: "node1.example.com", ClusterAddress: "10.0.0.1"}}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("rejected: %v", err)
+	}
+
+	p.Inventory.Clients = []NodeConfig{{Host: "10.0.0.9", Hostname: "node1.example.com"}}
+	p.SetDefaults()
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "is also used by master[0]") {
+		t.Fatalf("err = %v, want the duplicate", err)
+	}
+}
+
+// What the Norca agent refuses at its start is refused before the install
+// (doc/errors.md 3.5).
+func TestValidateWhatTheAgentRefuses(t *testing.T) {
+	backup := func() *BackupConfig {
+		return &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "b"},
+			Encryption: BackupEncryptionConfig{Recipients: []string{"age1x"}}}
+	}
+	for name, tc := range map[string]struct {
+		mod  func(*DeploymentPlan)
+		want string
+	}{
+		"raft_multiplier": {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{RaftMultiplier: 100} }, "raft_multiplier"},
+		"log_level":       {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "verbose"} }, "log_level"},
+		"backup schedule": {func(p *DeploymentPlan) { p.Backup = backup(); p.Backup.Schedule = "every day" }, "backup.schedule"},
+		"backup s3 path": {func(p *DeploymentPlan) {
+			p.Backup = backup()
+			p.Backup.Destination.Path = "/srv/backups"
+		}, "backup.destination.path"},
+	} {
+		p := validPlan()
+		tc.mod(p)
+		p.SetDefaults()
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+
+	// What the agent takes stays: a log level in any case, a cron schedule.
+	p := validPlan()
+	p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "debug", RaftMultiplier: 5}
+	p.Backup = backup()
+	p.Backup.Schedule = "0 3 * * *"
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}
+
+// Two nodes are told apart however their addresses are written: the same
+// cluster_address, another spelling of one IPv6 address, a hostname in
+// another case (doc/errors.md 3.9).
+func TestValidateDuplicateNodesInAnyWriting(t *testing.T) {
+	for name, nodes := range map[string][]NodeConfig{
+		"cluster_address": {{Host: "h1.example", Hostname: "s1", ClusterAddress: "10.0.0.5"}, {Host: "h2.example", Hostname: "s2", ClusterAddress: "10.0.0.5"}},
+		"IPv6 spellings":  {{Host: "fd00::1", Hostname: "s1"}, {Host: "fd00:0:0::1", Hostname: "s2"}},
+		"hostname case":   {{Host: "10.0.0.1", Hostname: "Node1"}, {Host: "10.0.0.2", Hostname: "node1"}},
+	} {
+		p := validPlan()
+		p.Inventory.Masters = nodes
+		p.SetDefaults()
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "is also used by") {
+			t.Errorf("%s: got %v, want the duplicate", name, err)
+		}
+	}
+	// A node whose cluster address is its host is no duplicate of itself.
+	p := validPlan()
+	p.Inventory.Masters = []NodeConfig{{Host: "10.0.0.1", Hostname: "s1", ClusterAddress: "10.0.0.1"}}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}
+
+// A gossip key that starts like an encrypted value but is not one in the
+// form the deployer decrypts is refused: it went into the agent
+// configuration as written (doc/errors.md 3.9).
+func TestValidateGossipKeyOfAnotherEncryptedForm(t *testing.T) {
+	p := validPlan()
+	p.Security.GossipEncryptionKey = "!enc:v1:AAAA"
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "gossip_encryption_key") {
+		t.Fatalf("err = %v", err)
+	}
+	p.Security.GossipEncryptionKey = "!enc:v1:aes-gcm:AAAA"
+	if err := p.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+}

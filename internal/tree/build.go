@@ -362,6 +362,10 @@ func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
 		if c := b.Body().FirstMatchingBlock("config", nil); c != nil {
 			cfg = c.Body()
 		}
+
+		if err := s.authConfigElsewhere(f.Path, r, b.Body()); err != nil {
+			return nil, err
+		}
 	}
 
 	if cfg == nil {
@@ -453,15 +457,95 @@ func (s *Stack) secretsAttribute(path string, r *values.Resolver, attr *hclwrite
 			continue
 		}
 
-		raw := e.AsString()
+		hint := fmt.Sprintf("write the secrets of a CSI volume as a block (secrets { %s = ... })", name)
+		if err := s.unresolvedSecret(path, r, "secrets."+name, e.AsString(), hint); err != nil {
+			return err
+		}
+	}
 
-		resolved, err := r.Resolve(raw)
-		if values.IsGenerated(raw) || err != nil || resolved != raw {
-			return fmt.Errorf("%s: secrets.%s: write the secrets of a CSI volume as a block (secrets { %s = ... }) to give a value form", path, name, name)
+	return nil
+}
+
+// authConfigElsewhere checks the client secret of an auth method written
+// where the deployer does not resolve it, as an object attribute (config =
+// { ... }) or in a dynamic "config" block: both are sent as they are, so a
+// value form would reach the servers as its own text (the ciphertext, or
+// "!env:NAME", as the client secret). It is refused; a text in plain text
+// is taken with a warning. An expression that is no literal is left to the
+// module.
+func (s *Stack) authConfigElsewhere(path string, r *values.Resolver, auth *hclwrite.Body) error {
+	const hint = "write the config of an auth method as a block (config { " + oidcClientSecret + " = ... })"
+
+	if attr := auth.GetAttribute("config"); attr != nil {
+		if v, ok := literalValue(path, attr); ok {
+			if e, ok := elementOf(v, oidcClientSecret); ok && !e.IsNull() && e.Type() == cty.String {
+				if err := s.unresolvedSecret(path, r, oidcClientSecret, e.AsString(), hint); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	for _, d := range auth.Blocks() {
+		if d.Type() != "dynamic" || len(d.Labels()) != 1 || d.Labels()[0] != "config" {
+			continue
 		}
 
-		s.warnings = append(s.warnings, fmt.Sprintf("%s: the secrets.%s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", path, name))
+		content := d.Body().FirstMatchingBlock("content", nil)
+		if content == nil {
+			continue
+		}
+
+		if attr := content.Body().GetAttribute(oidcClientSecret); attr != nil {
+			if v, ok := literalValue(path, attr); ok && v.Type() == cty.String {
+				if err := s.unresolvedSecret(path, r, oidcClientSecret, v.AsString(), hint); err != nil {
+					return err
+				}
+			}
+		}
 	}
+
+	return nil
+}
+
+// literalValue is the value of an attribute when it is a literal, wholly
+// known and not null.
+func literalValue(path string, attr *hclwrite.Attribute) (cty.Value, bool) {
+	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), path, hcl.InitialPos)
+	if diags.HasErrors() {
+		return cty.NilVal, false
+	}
+
+	v, diags := expr.Value(nil)
+	if diags.HasErrors() || !v.IsWhollyKnown() || v.IsNull() {
+		return cty.NilVal, false
+	}
+
+	return v, true
+}
+
+// elementOf is the element key of an object or a map value.
+func elementOf(v cty.Value, key string) (cty.Value, bool) {
+	switch {
+	case v.Type().IsObjectType() && v.Type().HasAttribute(key):
+		return v.GetAttr(key), true
+	case v.Type().IsMapType() && v.HasIndex(cty.StringVal(key)).True():
+		return v.Index(cty.StringVal(key)), true
+	}
+
+	return cty.NilVal, false
+}
+
+// unresolvedSecret checks a secret written where it is sent as it is: a
+// value form (or a generated value) is refused with hint, which says where
+// to write it to give one; a text in plain text is taken with a warning.
+func (s *Stack) unresolvedSecret(path string, r *values.Resolver, label, raw, hint string) error {
+	resolved, err := r.Resolve(raw)
+	if values.IsGenerated(raw) || err != nil || resolved != raw {
+		return fmt.Errorf("%s: %s: %s to give a value form", path, label, hint)
+	}
+
+	s.warnings = append(s.warnings, fmt.Sprintf("%s: the %s is in plain text in the workbook; give it as \"!env:NAME\", \"@file\" or an encrypted value", path, label))
 
 	return nil
 }

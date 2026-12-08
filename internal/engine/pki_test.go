@@ -716,3 +716,47 @@ func TestCheckClusterCA(t *testing.T) {
 		})
 	}
 }
+
+// A certificate whose key file holds another key (an issue cut off after
+// the key was written, before the certificate) is issued again: the agent
+// could not load the pair (doc/errors.md 1.13).
+func TestLeafWithAKeyOfAnotherCertificateIsReissued(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	certPath, keyPath := caValidFor(t, t.TempDir(), 3*365*24*time.Hour)
+	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
+	plan.Security.PKI.SPIFFE = nil
+	r := NewRunner(plan, nil)
+	captureStdout(t, func() {
+		if err := r.initPKI(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	node := &plan.Inventory.Clients[0]
+	conn := connector.NewFakeConnector()
+	tg := &target{node: node, paths: storage.ResolveNodePaths(node, plan), conn: conn}
+	captureStdout(t, func() {
+		if _, err := r.provisionCertificates(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// The key of a later issue, whose certificate was not written.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Files["/etc/norca.d/tls/client-key.pem"] = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+
+	var changed bool
+	captureStdout(t, func() { changed, err = r.provisionCertificates(tg) })
+	if err != nil || !changed {
+		t.Fatalf("changed=%t err=%v, want the pair issued again", changed, err)
+	}
+	if _, err := tls.X509KeyPair(conn.Files["/etc/norca.d/tls/client.pem"], conn.Files["/etc/norca.d/tls/client-key.pem"]); err != nil {
+		t.Fatalf("the pair: %v", err)
+	}
+}

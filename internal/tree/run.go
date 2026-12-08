@@ -280,15 +280,10 @@ func (r *Runner) stacks(stack string, plan bool) (*gitops.Runner, error) {
 
 // SyncRegistries has the servers sync the registries in order before the
 // plans (gitops-rigger-design.md 5.10); a sync that fails stops the run.
-func (r *Runner) SyncRegistries(ctx context.Context, names []string) error {
+func (r *Runner) SyncRegistries(ctx context.Context, region string, names []string) error {
 	for _, name := range names {
-		status, body, err := r.Client.API(ctx, "PUT", "/v1/rigger/registry/"+url.PathEscape(name)+"/sync", nil)
-		if err != nil {
-			return fmt.Errorf("syncing the registry %s: %w", name, err)
-		}
-
-		if status/100 != 2 {
-			return fmt.Errorf("syncing the registry %s: HTTP %d: %s", name, status, strings.TrimSpace(body))
+		if err := gitops.SyncRegistry(ctx, r.Client, name, region); err != nil {
+			return err
 		}
 	}
 
@@ -420,7 +415,18 @@ func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, 
 
 		res, err := runner.Sync(ctx, r.run(ctx, runner.Client, s, false))
 		if err != nil {
-			return out, r.failed(ctx, redact(err, s), changed)
+			err = redact(err, s)
+			// A failed or interrupted operation leaves no result, but may
+			// have changed releases of the stack before it ended: those
+			// whose revision rose are of this run too.
+			if r.RollbackRun {
+				mine, serr := changedSince(ctx, runner, r.run(ctx, runner.Client, s, true), before, s.Region)
+				if serr != nil {
+					err = errors.Join(err, fmt.Errorf("%w: the releases the stack changed were not read: %w", ErrRestoreFailed, redact(serr, s)))
+				}
+				changed = append(changed, mine...)
+			}
+			return out, r.failed(ctx, err, changed)
 		}
 
 		mine := applied(res, before, runner.Client, s.Region)
@@ -503,4 +509,16 @@ func redact(err error, s *Stack) error {
 	}
 
 	return errors.New(text)
+}
+
+// Rollback re-applies a revision of a release of the stack (the one
+// before the deployed one when revision is 0), with the stack's client,
+// and returns the revision the release is at now.
+func (r *Runner) Rollback(ctx context.Context, stack string, ref gitops.ReleaseRef, region string, revision uint64) (uint64, error) {
+	runner, err := r.stacks(stack, false)
+	if err != nil {
+		return 0, err
+	}
+
+	return gitops.RollbackRelease(ctx, runner.Client, ref, region, revision)
 }

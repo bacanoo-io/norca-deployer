@@ -111,6 +111,15 @@ type fakeNorca struct {
 	// one that does not succeed.
 	ends    []string
 	opError string
+	// region answers GET /v1/agent/self: the region of the servers; ""
+	// is global.
+	region string
+	// agentStatus, when not 0, answers GET /v1/agent/self with that
+	// status: 403 to a token without agent:read, 502 behind a proxy.
+	agentStatus int
+	// stopped are the outcomes of an operation that does not succeed;
+	// nil: the release cache failed.
+	stopped []map[string]any
 	// logs and objects answer the n-th read (from 0) of the log and of the
 	// object of an operation; nil, or a nil answer, is the default.
 	logs    func(ctx context.Context, n int) *fakeAnswer
@@ -172,6 +181,14 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		if f.info != nil {
 			a = *f.info
 		}
+	case method == http.MethodGet && u.Path == "/v1/agent/self" && f.agentStatus != 0:
+		a = fakeAnswer{status: f.agentStatus, body: http.StatusText(f.agentStatus)}
+	case method == http.MethodGet && u.Path == "/v1/agent/self":
+		region := f.region
+		if region == "" {
+			region = "global"
+		}
+		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
@@ -309,6 +326,9 @@ func (f *fakeNorca) object(name string) fakeAnswer {
 	if f.end(name) != opSucceeded {
 		status["error"] = f.opError
 		status["outcomes"] = []map[string]any{{"namespace": "production", "release": "cache", "action": "install", "failed": true}}
+		if f.stopped != nil {
+			status["outcomes"] = f.stopped
+		}
 	}
 	body, _ := json.Marshal(map[string]any{
 		"Group": "rigger.norca.io", "Kind": "Operation", "Namespace": "production", "Name": name,

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -127,7 +128,7 @@ func TestRemoveWhenBlockDropped(t *testing.T) {
 		t.Errorf("the record stays: %+v", h.record(t))
 	}
 	cmds := strings.Join(h.Commands, "\n")
-	if !strings.Contains(cmds, "systemctl disable --now 'libvirtd-tls.socket'") || len(h.CommandsWithPrefix("systemctl restart 'libvirtd.service'")) != 1 {
+	if !strings.Contains(cmds, "systemctl disable --now 'libvirtd-tls.socket'") || len(h.CommandsWithPrefix("systemctl try-restart 'libvirtd.service'")) != 1 {
 		t.Errorf("commands:\n%s", cmds)
 	}
 	for _, bad := range []string{"apt-get remove", "purge", "rm -rf /etc/libvirt", "libvirt-guests"} {
@@ -174,11 +175,11 @@ func TestRemovalStartsSocketsInItsRestart(t *testing.T) {
 	cmds := strings.Join(h.Commands, "\n")
 	sockets := strings.Index(cmds, "systemctl start 'libvirtd.socket'")
 	off := strings.Index(cmds, "systemctl disable --now 'libvirtd-tls.socket'")
-	restart := strings.Index(cmds, "systemctl restart 'libvirtd.service'")
+	restart := strings.Index(cmds, "systemctl try-restart 'libvirtd.service'")
 	if sockets < 0 || off < sockets || restart < off || len(h.inactive) != 0 {
 		t.Fatalf("sockets %d, listener off %d, restart %d, inactive %q:\n%s", sockets, off, restart, h.inactive, cmds)
 	}
-	if n := len(h.CommandsWithPrefix("systemctl restart ")); n != 1 {
+	if n := len(h.CommandsWithPrefix("systemctl try-restart ")); n != 1 {
 		t.Errorf("%d restarts", n)
 	}
 	if !strings.Contains(out, "(start libvirtd.socket; migration setup removed)") {
@@ -278,7 +279,7 @@ func TestRemovalDefersWhileMigrating(t *testing.T) {
 	})
 	cmds := strings.Join(h.Commands, "\n")
 	// The daemon step disables libvirt-guests; the TLS unit stays.
-	if strings.Contains(cmds, "systemctl restart") || strings.Contains(cmds, "disable --now 'libvirtd-tls.socket'") || strings.Contains(cmds, "systemctl stop") {
+	if strings.Contains(cmds, "restart") || strings.Contains(cmds, "disable --now 'libvirtd-tls.socket'") || strings.Contains(cmds, "systemctl stop") {
 		t.Fatalf("stopped or restarted during a migration:\n%s", cmds)
 	}
 	if _, ok := h.Files[libvirt.RestartMarker]; !ok {
@@ -320,10 +321,10 @@ func TestRemovalDefersWhileMigrating(t *testing.T) {
 		}
 	})
 	cmds = strings.Join(h.Commands, "\n")
-	if !strings.Contains(cmds, "systemctl disable --now 'libvirtd-tls.socket'") || len(h.CommandsWithPrefix("systemctl restart ")) != 1 {
+	if !strings.Contains(cmds, "systemctl disable --now 'libvirtd-tls.socket'") || len(h.CommandsWithPrefix("systemctl try-restart ")) != 1 {
 		t.Fatalf("commands:\n%s", cmds)
 	}
-	if i, j := strings.Index(cmds, "systemctl disable --now"), strings.Index(cmds, "systemctl restart"); i > j {
+	if i, j := strings.Index(cmds, "systemctl disable --now"), strings.Index(cmds, "systemctl try-restart"); i > j {
 		t.Errorf("the listener stops after the restart:\n%s", cmds)
 	}
 	for _, f := range rec.Files {
@@ -506,10 +507,34 @@ func TestRemoveOpenRC(t *testing.T) {
 		t.Errorf("conf.d:\n%s\nwant:\n%s", got, orig)
 	}
 	cmds := strings.Join(h.Commands, "\n")
-	if strings.Contains(cmds, "systemctl") || !strings.Contains(cmds, "rc-service 'libvirtd' restart") {
+	if strings.Contains(cmds, "systemctl") || !strings.Contains(cmds, "rc-service --ifstarted 'libvirtd' restart") {
 		t.Errorf("commands:\n%s", cmds)
 	}
 	if _, ok := h.Files[libvirt.RecordPath]; ok {
 		t.Errorf("the record stays: %+v", h.record(t))
+	}
+}
+
+// The removal finishes on a node whose daemon unit is gone (the package
+// removed by hand): it restarts the daemon only if it runs, as the
+// uninstall script does, so "Unit not found" leaves no marker and no
+// record that block every later apply (doc/errors.md 6.2).
+func TestRemovalFinishesWithoutTheDaemonUnit(t *testing.T) {
+	r, tg, h, _ := installedMigHost(t)
+	h.Failures["systemctl restart "] = errors.New("Failed to restart libvirtd.service: Unit libvirtd.service not found.")
+	dropBlock(t, r, tg)
+	captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, ok := h.Files[libvirt.RecordPath]; ok {
+		t.Errorf("the record stays")
+	}
+	if _, ok := h.Files[libvirt.RestartMarker]; ok {
+		t.Errorf("the restart marker stays")
+	}
+	if n := len(h.CommandsWithPrefix("systemctl try-restart 'libvirtd.service'")); n != 1 {
+		t.Errorf("%d try-restarts:\n%s", n, strings.Join(h.Commands, "\n"))
 	}
 }

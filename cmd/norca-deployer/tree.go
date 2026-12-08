@@ -99,14 +99,45 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 
 	f.registerEndpoint(cmd)
 	fl.StringSliceVar(&f.kinds, "kind", nil, "Only stacks whose plans change these kinds (kind identifiers and groups); others are blocked")
-	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
-	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
+	f.registerNarrow(cmd)
 	fl.BoolVar(&f.guards.Prune, "prune", false, "Allow deletes: a resource a release no longer has, a release the stack no longer has")
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
 	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume or a Consul KV key, with --prune")
-	fl.StringVar(&f.format, "format", "text", "The output: text or json")
+	f.registerFormat(cmd)
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
-	fl.StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// registerRollbackScope registers --rollback-scope, of workbook apply:
+// what is rolled back after a failure is no part of a plan.
+func (f *treeFlags) registerRollbackScope(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.rollbackScope, "rollback-scope", "", "release (default) or run: also roll back what the run applied before a failure (limits.rollback_scope)")
+}
+
+// registerReach registers the flags of a workbook command that reads the
+// stacks of the workbook and reaches the region, but plans and applies
+// nothing (workbook status, diff, runs, test, cancel, destroy, rollback):
+// no --kind, prune or failure
+// flags, which it would ignore. withFormat adds --format.
+func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
+	f.register(cmd, false)
+	f.registerEndpoint(cmd)
+	f.registerNarrow(cmd)
+
+	if withFormat {
+		f.registerFormat(cmd)
+	}
+}
+
+// registerNarrow registers --stack and --namespace.
+func (f *treeFlags) registerNarrow(cmd *cobra.Command) {
+	fl := cmd.Flags()
+	fl.StringSliceVar(&f.onlyStacks, "stack", nil, "Only these stacks (whole stacks, in the order of the workbook)")
+	fl.StringSliceVar(&f.onlyNamespaces, "namespace", nil, "Only the stacks of these namespace directories (workbook-ns-<ns>)")
+}
+
+// registerFormat registers --format.
+func (f *treeFlags) registerFormat(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.format, "format", "text", "The output: text or json")
 }
 
 // registerEndpoint registers the flags of how the API of the region is
@@ -684,10 +715,21 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 			if f.format != "text" && f.format != "json" {
 				return usageError{fmt.Errorf("--format %q: text or json", f.format)}
 			}
+			// --object reads the Binding object, reached through the region
+			// block; --addr asks the running watcher. Neither reads the
+			// workbook, so its flags would do nothing there.
+			workbookFlags := []string{"dir", "key-file", "values-dir", "values-env", "deploy-plan", "stack", "namespace", "versions"}
 			if object.set() {
+				if err := refuseFlags(cmd, workbookFlags, "has no effect with --object: the Binding object is read"); err != nil {
+					return err
+				}
 				return object.status(cmd, f.objectClient, f.format)
 			}
 			if watch.addr != "" {
+				if err := refuseFlags(cmd, slices.Concat([]string{"config", "region"}, workbookFlags, endpointFlags),
+					"has no effect with --addr: the running watcher is asked"); err != nil {
+					return err
+				}
 				return watchStatus(cmd, &watch, f.format)
 			}
 
@@ -752,7 +794,7 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 		},
 	}
 
-	f.register(cmd, true)
+	f.registerReach(cmd, true)
 	watch.register(cmd, false)
 	object.register(cmd)
 	cmd.Flags().BoolVar(&versions, "versions", false, "Also show the versions of the servers against the requires block of the workbook")
@@ -841,6 +883,15 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 (exit code 3). Each stack's apply checks its plan against the saved one again.`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// --replan applies nothing; without the saved plan it would
+			// be a plain apply.
+			if replan && len(args) == 0 {
+				return usageError{errors.New("--replan needs PLAN_FILE, the plan saved by workbook plan --out")}
+			}
+			if maxAge <= 0 {
+				return usageError{fmt.Errorf("--max-plan-age must be positive, not %s", maxAge)}
+			}
+
 			s, plans, runner, err := treePlan(cmd, &f)
 			if err != nil {
 				return err
@@ -894,6 +945,7 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 	}
 
 	f.register(cmd, true)
+	f.registerRollbackScope(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-versions", false, "Apply although the servers of the region run different major.minor versions")
@@ -997,7 +1049,7 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 		return nil, nil, nil, err
 	}
 
-	if err := runner.SyncRegistries(cmd.Context(), s.cfg.SyncRegistries); err != nil {
+	if err := runner.SyncRegistries(cmd.Context(), s.region.Name, s.cfg.SyncRegistries); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1008,7 +1060,12 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 	switch {
 	case !f.narrowed():
 		orphans, err := runner.Orphans(cmd.Context(), s.stacks, s.region.Name)
-		if err != nil {
+		switch {
+		case err != nil && f.guards.Prune:
+			// --prune asks for their removal: without the search a run
+			// would end well and leave them running.
+			return nil, nil, nil, fmt.Errorf("--prune: the releases of removed namespace directories were not looked for: %w", err)
+		case err != nil:
 			fmt.Fprintf(stderr, "[WARN] the releases of removed namespace directories were not looked for: %v\n", err)
 		}
 		s.stacks = tree.WithOrphans(s.stacks, orphans, s.region.Name)

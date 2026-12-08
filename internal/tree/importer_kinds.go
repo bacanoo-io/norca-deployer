@@ -168,15 +168,17 @@ func (im *Importer) customObjects(ctx context.Context, out *Imported, owned map[
 	return nil
 }
 
-// externalRegistration is an external service as the servers list it.
+// externalRegistration is an external service as the servers list it. ID
+// is the ID of the registration (the name when none was given), which a
+// release names it by.
 type externalRegistration struct {
-	ServiceName, Namespace, Datacenter, Address string
-	Port                                        int
-	Tags                                        []string
-	Meta                                        map[string]string
-	External                                    *struct {
-		Kind, LocalID string
-		CheckedBy     *struct {
+	ID, ServiceName, Namespace, Datacenter, Address string
+	Port                                            int
+	Tags                                            []string
+	Meta                                            map[string]string
+	External                                        *struct {
+		Kind      string
+		CheckedBy *struct {
 			NodePool    string
 			Datacenters []string
 		}
@@ -193,13 +195,21 @@ func (im *Importer) externalServices(ctx context.Context, out *Imported, owned m
 
 	for _, reg := range list {
 		name, ns, ext := reg.ServiceName, reg.Namespace, reg.External
-		label := resourceLabel(name)
+		if reg.ID == "" {
+			reg.ID = name
+		}
+
+		// A registration is named by its ID: one service may have several
+		// (db-1 and db-2 of db), each its own file.
+		id := reg.ID
+		label := resourceLabel(id)
+		path := "namespaces/" + ns + "/services/" + id + ".external.hcl"
 
 		switch {
 		case ext == nil:
 			continue
-		case owned[KindExternalService+"/"+ns+"/"+name]:
-			out.skip("external-service %s/%s: a release owns it", ns, name)
+		case owned[KindExternalService+"/"+ns+"/"+id]:
+			out.skip("external-service %s/%s: a release owns it", ns, id)
 
 			continue
 		case ext.Kind == "alias":
@@ -210,8 +220,12 @@ func (im *Importer) externalServices(ctx context.Context, out *Imported, owned m
 			out.skip("external-service %s/%s: the namespace is no name of a namespace directory", ns, name)
 
 			continue
-		case label != name:
-			out.skip("external-service %s/%s: the name is no name of a resource file (lower case letters, digits, - and _): write it by hand", ns, name)
+		case label != id || resourceLabel(name) != name:
+			out.skip("external-service %s/%s: the name or the ID is no name of a resource file (lower case letters, digits, - and _): write it by hand", ns, id)
+
+			continue
+		case out.Files[path] != nil:
+			out.skip("external-service %s/%s: another registration has the file %s: write it by hand", ns, id, path)
 
 			continue
 		}
@@ -221,7 +235,7 @@ func (im *Importer) externalServices(ctx context.Context, out *Imported, owned m
 			return err
 		}
 
-		out.Files["namespaces/"+ns+"/services/"+name+".external.hcl"] = data
+		out.Files[path] = data
 	}
 
 	return nil
@@ -246,6 +260,11 @@ func renderObjectKind(label string, k map[string]any) ([]byte, error) {
 		body.SetAttributeValue("replicated", cty.True)
 	}
 	body.SetAttributeValue("schema", cty.StringVal(str("Schema")))
+	// The schema version: the servers refuse a kind at a lower one than
+	// they hold, and the attribute left out is 1.
+	if v, _ := k["Version"].(float64); v > 1 {
+		body.SetAttributeValue("version", cty.NumberIntVal(int64(v)))
+	}
 
 	setAttrs := func(b *hclwrite.Body, m map[string]any) error {
 		for _, key := range slices.Sorted(maps.Keys(m)) {

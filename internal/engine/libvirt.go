@@ -40,34 +40,39 @@ func (r *Runner) libvirtSelects(t *target) bool {
 
 // libvirtPackages merges the packages of the libvirt block into the
 // selection of host_packages of a node it selects, and returns the
-// packages that must have a candidate and the names the block added. A
+// packages that must have a candidate, the names the block added and those
+// of them that are optional (packages.Context.Optional). A
 // name host_packages has keeps its entry (version, hold, repository,
 // file) and its candidate names no repository: host_packages may take it
 // from its own. The block adds the others without a version; their hold
 // stays the operator's (packages.Context.Added).
-func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (*packages.Selection, []packages.Candidate, []string) {
+func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (merged *packages.Selection, cands []packages.Candidate, added, optional []string) {
 	if !r.libvirtSelects(t) {
-		return sel, nil, nil
+		return sel, nil, nil, nil
 	}
 	table := libvirt.Packages(t.facts, libvirt.OptionsOf(r.plan.Libvirt))
 	if len(table) == 0 {
-		return sel, nil, nil
+		return sel, nil, nil, nil
 	}
-	merged := *sel
-	merged.Packages = slices.Clone(sel.Packages)
-	cands := make([]packages.Candidate, 0, len(table))
-	var added []string
+	m := *sel
+	m.Packages = slices.Clone(sel.Packages)
+	cands = make([]packages.Candidate, 0, len(table))
 	for _, p := range table {
 		repo := p.Repository
 		if sel.Installs(p.Name) {
 			repo = ""
 		} else {
-			merged.Packages = append(merged.Packages, config.HostPackage{Name: p.Name})
+			m.Packages = append(m.Packages, config.HostPackage{Name: p.Name})
 			added = append(added, p.Name)
+			if p.Optional {
+				// Installed when the node's repositories have it.
+				optional = append(optional, p.Name)
+				continue
+			}
 		}
 		cands = append(cands, packages.Candidate{Name: p.Name, Repository: repo})
 	}
-	return &merged, cands, added
+	return &m, cands, added, optional
 }
 
 // checkLibvirtFacts is the static preflight of the libvirt block on a node
@@ -738,6 +743,14 @@ func (r *Runner) restartLibvirt(t *target, reason string) error {
 // stops the TLS listener there). restarted is false when the restart was
 // deferred.
 func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before func() error) (restarted bool, err error) {
+	return r.restartLibvirtAs(t, reason, qemu, before, false)
+}
+
+// restartLibvirtAs is restartLibvirtWith; ifRunning restarts only the
+// daemons that run (systemctl try-restart, rc-service --ifstarted), as the
+// removal does: a daemon unit removed by hand ("Unit not found") does not
+// keep the marker and the record on the node.
+func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before func() error, ifRunning bool) (restarted bool, err error) {
 	p, err := libvirt.ProfileFor(t.facts)
 	if err != nil {
 		return false, err
@@ -762,7 +775,14 @@ func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before 
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
 		return false, nil
 	}
-	if unknown && !libvirtDaemonDown(t, p, units) {
+	// What before does may stop the daemon a migration runs through
+	// (virtqemud, for the start of its socket) although the restart
+	// leaves it out: then it is looked at too.
+	down := units
+	if before != nil {
+		down = libvirt.RestartUnits(p, true)
+	}
+	if unknown && !libvirtDaemonDown(t, p, down) {
 		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
 		return false, nil
 	}
@@ -776,8 +796,14 @@ func (r *Runner) restartLibvirtWith(t *target, reason string, qemu bool, before 
 		quoted[i] = connector.ShellQuote(u)
 	}
 	cmd := "systemctl restart " + strings.Join(quoted, " ")
+	if ifRunning {
+		cmd = "systemctl try-restart " + strings.Join(quoted, " ")
+	}
 	if p.OpenRC {
 		cmd = "rc-service " + quoted[0] + " restart"
+		if ifRunning {
+			cmd = "rc-service --ifstarted " + quoted[0] + " restart"
+		}
 	}
 	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
 		return false, fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
@@ -1471,7 +1497,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 			return nil
 		})
 		restarts = true
-		done, err := r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
+		done, err := r.restartLibvirtAs(t, strings.Join(reasons, "; "), true, before, true)
 		if err != nil || !done {
 			return true, err
 		}

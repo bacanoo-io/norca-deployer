@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -213,6 +214,16 @@ type fakeAPI struct {
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool // nodes without a norca.hcl
 	slowStart     map[string]bool
+	clientNode    string // the name of the client node n2; "" is w2
+	// staleNode lists before n2 a node n1 of the same name that is down:
+	// an earlier registration of the node.
+	staleNode bool
+	// notInSerf are servers Serf no longer lists: the Raft configuration
+	// names them "(unknown)", with their RPC address.
+	notInSerf map[string]bool
+	// raftAddress is the RPC address of a server Serf lists, by its
+	// name, for the Raft configuration; else addr-<name>.
+	raftAddress map[string]string
 }
 
 // quorum reports whether a majority of the Raft voters runs (under mu).
@@ -309,7 +320,17 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 		switch {
 		case strings.Contains(cmd, "'/v1/nodes'"):
-			return ok(`[{"ID":"n2","Name":"w2"}]`)
+			name := cmp.Or(a.clientNode, "w2")
+			if a.staleNode {
+				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"down"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			}
+			return ok(`[{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+		case strings.Contains(cmd, "/v1/node/n1/purge"):
+			a.events = append(a.events, "purge n1")
+			return ok(`{}`)
+		case strings.Contains(cmd, "/v1/node/n1"):
+			a.events = append(a.events, "n1: "+cmd)
+			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/node/n2/drain"):
 			a.events = append(a.events, "drain")
 			return ok(`{}`)
@@ -325,7 +346,15 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"):
 			var servers []string
 			for _, s := range a.servers {
-				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"addr-%s"}`, s, s, s))
+				if a.notInSerf[s] {
+					servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"(unknown)","Address":"10.9.0.%s:4647"}`, s, s[len(s)-1:]))
+					continue
+				}
+				addr := "addr-" + s
+				if a.raftAddress[s] != "" {
+					addr = a.raftAddress[s]
+				}
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"%s"}`, s, s, addr))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/autopilot/health"):
@@ -425,6 +454,24 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 	}
 }
 
+// A node registered twice under its name (an earlier registration, down)
+// drains the one that runs, and both are purged: /v1/nodes is ordered by
+// ID, and the first of the name was taken (doc/errors.md 1.13).
+func TestDecommissionClientRegisteredTwice(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
+	api := &fakeAPI{staleNode: true}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge, purge n1" {
+		t.Fatalf("events: %s", got)
+	}
+}
+
 // Nothing of the agent outlives the uninstall: the unit has KillMode=process,
 // so what its stop leaves in the cgroup of the unit (executors, logmon,
 // docker_logger) is killed before the unit goes, and after the containers
@@ -482,6 +529,26 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
 		t.Fatal("data removed without purge_data")
+	}
+}
+
+// A server that runs a client too (client_settings) is drained like a
+// client before it leaves Raft, and purged after the uninstall: its
+// allocations move away, and it does not stay listed as a down node
+// (doc/errors.md 1.4).
+func TestDecommissionServerWithAClientDrainsAndPurges(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
+	inst.Nodes["s3"].Node.ClientSettings = &config.ClientSettings{}
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
+	api := &fakeAPI{servers: []string{"s1", "s3"}, clientNode: "s3"}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(api.events, ", ")
+	if got != "connect s3, drain, drain-status, gc, restart s3, stop s3, left s3, uninstall s3, purge, force-leave" {
+		t.Fatalf("events: %s", got)
 	}
 }
 
@@ -680,6 +747,41 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 				t.Fatal("the node was forgotten")
 			}
 		})
+	}
+}
+
+// A server gone for good that Serf no longer lists is named "(unknown)"
+// in the Raft configuration: it is found by its RPC address and removed
+// (doc/errors.md 1.13).
+func TestUnreachableServerNotInSerfLeavesRaft(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master"})
+	plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: "s3", Unreachable: true})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, unreachable: map[string]bool{"s3": true}, notInSerf: map[string]bool{"s3": true}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2" {
+		t.Fatalf("raft peers %s, events %s", got, strings.Join(api.events, ", "))
+	}
+}
+
+// A live server that took the address of the decommissioned one (its
+// replacement on the same machine) is another server: its Raft entry is
+// kept. Only an entry Serf no longer names is found by the address.
+func TestDecommissionKeepsTheServerAtTheSameAddress(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s2": "master", "s3": "master", "s4": "master"})
+	plan := planWith([]string{"s1", "s2", "s4"}, nil, config.DecommissionNode{Hostname: "s3", Unreachable: true})
+	api := &fakeAPI{servers: []string{"s1", "s2", "s3", "s4"}, unreachable: map[string]bool{"s3": true},
+		raftAddress: map[string]string{"s4": "10.9.0.3:4647"}}
+	r, first, _ := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(api.servers, ","); got != "s1,s2,s4" {
+		t.Fatalf("raft peers %s, events %s", got, strings.Join(api.events, ", "))
 	}
 }
 

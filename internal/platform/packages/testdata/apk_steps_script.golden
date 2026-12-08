@@ -58,6 +58,7 @@ done
 step_changed=0
 ensure_dir '/etc/apk/keys' 0755
 ensure_dir '/etc/apk/repositories.d' 0755
+ensure_dir '/var/lib/norca-deployer/apk-index' 0700
 put_file '/etc/apk/keys/packager-6b0763be.rsa.pub' 0644 <<'NORCA_EOF'
 -----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAutQkua2CAig4VFSJ7v54
@@ -82,9 +83,10 @@ https://dl-cdn.alpinelinux.org/alpine/v3.22/community
 NORCA_EOF
 [ "$wrote" = 0 ] || step_changed=1
 if [ "$step_changed" = 1 ] || ! {
-true
+[ "$(cat -- '/etc/apk/keys/packager-6b0763be.rsa.pub' '/etc/apk/repositories.d/norca.list' 2>/dev/null | sha256sum)" = "$(cat '/var/lib/norca-deployer/apk-index/repositories' 2>/dev/null)" ]
 }; then
 apk --wait 300 update >/dev/null
+cat -- '/etc/apk/keys/packager-6b0763be.rsa.pub' '/etc/apk/repositories.d/norca.list' 2>/dev/null | sha256sum >'/var/lib/norca-deployer/apk-index/repositories'
 log 'repositories: indexes read'
   changed=1
 fi

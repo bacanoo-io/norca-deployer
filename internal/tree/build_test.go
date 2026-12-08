@@ -286,10 +286,41 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 		}
 	})
 
+	// The config as an object attribute or a dynamic block is sent as it
+	// is: a value form in it would reach the servers as its own text (the
+	// ciphertext or "!env:NAME" as the client secret), so it is refused
+	// (doc/errors.md 4.2).
+	for name, data := range map[string]string{
+		"a value form in the config attribute":        "auth_method \"okta\" {\n  type   = \"OIDC\"\n  config = {\n    oidc_client_secret = \"" + encryptedPassword + "\"\n  }\n}\n",
+		"an environment form in the config attribute": "auth_method \"okta\" {\n  type   = \"OIDC\"\n  config = { oidc_client_secret = \"!env:OKTA_SECRET\" }\n}\n",
+		"a value form in a dynamic config":            "auth_method \"okta\" {\n  type = \"OIDC\"\n  dynamic \"config\" {\n    for_each = [1]\n    content {\n      oidc_client_secret = \"!env:OKTA_SECRET\"\n    }\n  }\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, _, err := build(t, []byte(data)); err == nil || !strings.Contains(err.Error(), "write the config of an auth method as a block") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+
+	t.Run("plain text in the config attribute", func(t *testing.T) {
+		t.Parallel()
+
+		tr, _, err := build(t, []byte("auth_method \"okta\" {\n  type   = \"OIDC\"\n  config = { oidc_client_secret = \"plain\" }\n}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "oidc_client_secret is in plain text") {
+			t.Fatalf("warnings %v", tr.Warnings)
+		}
+	})
+
 	t.Run("no secret", func(t *testing.T) {
 		t.Parallel()
 
-		data := []byte("auth_method \"jwt\" {\n  type = \"JWT\"\n}\n")
+		data := []byte("auth_method \"okta\" {\n  type = \"JWT\"\n}\n")
 
 		tr, stacks, err := build(t, data)
 		if err != nil || len(tr.Warnings) != 0 {

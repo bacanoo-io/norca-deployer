@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,32 +58,101 @@ func clientCertificate(t *testing.T) (cert *x509.Certificate, certPEM, keyPEM []
 
 // mutualTLSServer is an API that verifies its clients against the
 // certificate given, as a cluster with security.verify_https_client does.
-// It returns its address and the PEM of its own CA.
-func mutualTLSServer(t *testing.T, clientCA *x509.Certificate) (string, string) {
+// It returns its address, the PEM of its own CA, and the dialer that
+// reaches it: it listens in memory, not on a port, so a program that
+// intercepts the TLS of the machine (the HTTPS scanning of a virus
+// scanner re-signs connections to 127.0.0.1 with its own CA) cannot come
+// between the client and it.
+func mutualTLSServer(t *testing.T, clientCA *x509.Certificate) (string, string, func(context.Context, string, string) (net.Conn, error)) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("{}"))
 	}))
+	l := newPipeListener()
+	_ = srv.Listener.Close()
+	srv.Listener = l
 	pool := x509.NewCertPool()
 	pool.AddCert(clientCA)
 	srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return srv.URL, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	return srv.URL, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})), l.dial
+}
+
+// pipeListener is a listener in memory: dial hands it one end of a
+// net.Pipe.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+// Addr is the address of the URL of the server: the name its certificate
+// (the one of httptest) is valid for.
+func (l *pipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
+}
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// overPipe has the transport of c dial dial: the TLS of the client is
+// still the one NewHTTPClient and UseClientCertificate made.
+func overPipe(t *testing.T, c *HTTPClient, dial func(context.Context, string, string) (net.Conn, error)) {
+	t.Helper()
+	tr, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the client has no *http.Transport: %T", c.HTTP.Transport)
+	}
+	tr.DialContext = dial
+	tr.Proxy = nil
 }
 
 // A cluster that verifies its clients takes the client of gitops run and
 // the daemon when it presents a certificate (review G6.2).
 func TestHTTPClient_PresentsAClientCertificate(t *testing.T) {
 	ca, certPEM, keyPEM := clientCertificate(t)
-	addr, serverCA := mutualTLSServer(t, ca)
+	addr, serverCA, dial := mutualTLSServer(t, ca)
 
 	without, err := NewHTTPClient(addr, "", serverCA, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := without.API(t.Context(), http.MethodGet, "/v1/agent/self", nil); err == nil {
-		t.Fatal("the server must refuse a client without a certificate")
+	overPipe(t, without, dial)
+	// The server refuses it: the error is not the client's own check of
+	// the server (which a program that re-signs the connection fails).
+	// Over a pipe, which has no buffer, the server's alert may be lost
+	// to its close, so the error is not matched by its text.
+	_, _, err = without.API(t.Context(), http.MethodGet, "/v1/agent/self", nil)
+	if verr, ok := errors.AsType[*tls.CertificateVerificationError](err); err == nil || ok {
+		t.Fatalf("the server must refuse a client without a certificate: %v (the client's check: %v)", err, verr)
 	}
 
 	c, err := NewHTTPClient(addr, "", serverCA, false)
@@ -92,6 +162,7 @@ func TestHTTPClient_PresentsAClientCertificate(t *testing.T) {
 	if err := c.UseClientCertificate(certPEM, keyPEM); err != nil {
 		t.Fatal(err)
 	}
+	overPipe(t, c, dial)
 	if code, _, err := c.API(t.Context(), http.MethodGet, "/v1/agent/self", nil); err != nil || code != http.StatusOK {
 		t.Fatalf("code %d, %v", code, err)
 	}

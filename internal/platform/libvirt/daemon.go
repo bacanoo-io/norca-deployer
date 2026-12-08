@@ -53,7 +53,10 @@ func DaemonSteps(p *Profile, c *config.LibvirtConfig) []step.Step {
 		apply := []string{"systemctl enable " + quoteAll(p.Sockets)}
 		for _, s := range p.Sockets {
 			q := connector.ShellQuote(s)
-			check = append(check, "systemctl is-enabled --quiet "+q+" && systemctl is-active --quiet "+q)
+			// A socket whose service runs stays inactive (the apply does
+			// not start it): that is the state the step leaves.
+			check = append(check, "systemctl is-enabled --quiet "+q+" && { systemctl is-active --quiet "+q+" || systemctl is-active --quiet "+
+				connector.ShellQuote(socketService(s))+"; }")
 			apply = append(apply, "systemctl is-active --quiet "+q+" || systemctl is-active --quiet "+
 				connector.ShellQuote(socketService(s))+" || systemctl start "+q+" || warn "+
 				connector.ShellQuote("libvirt: "+s+" did not start here"))

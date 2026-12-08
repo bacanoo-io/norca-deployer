@@ -79,20 +79,6 @@ type HealDecider interface {
 // release drifted.
 const triggerHeal = "heal"
 
-// stackNames are the stacks of a binding as its last good run left them.
-func (st *BindingStatus) stackNames() []string {
-	if st.Stack != "" {
-		return []string{st.Stack}
-	}
-
-	names := make([]string, 0, len(st.Stacks))
-	for _, s := range st.Stacks {
-		names = append(names, s.Stack)
-	}
-
-	return names
-}
-
 // releaseOwners is a release with its owner, as the list of releases
 // answers it.
 type releaseOwners struct {
@@ -128,8 +114,10 @@ func (rel *releaseOwners) awaitingApproval() bool {
 }
 
 // Drifted asks the servers for the drift of the releases the stacks own
-// (GET /v1/release/<name>/drift checks a release at once).
-func Drifted(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, error) {
+// (GET /v1/release/<name>/drift checks a release at once). The stacks are
+// {namespace, name} pairs (stackRefs): two namespaces may each have a stack
+// of one name.
+func Drifted(ctx context.Context, client APIClient, region string, stacks [][2]string) ([]DriftedRelease, error) {
 	drifted, _, err := driftAndGateCandidates(ctx, client, region, stacks)
 	return drifted, err
 }
@@ -139,7 +127,7 @@ func Drifted(ctx context.Context, client APIClient, region string, stacks []stri
 // AwaitingApproval, and the drifted ones (a rejected gate drifts: the job
 // went back). The list may lag the gate, so the caller reads each of them
 // (laterGates).
-func driftAndGateCandidates(ctx context.Context, client APIClient, region string, stacks []string) ([]DriftedRelease, []GatedRelease, error) {
+func driftAndGateCandidates(ctx context.Context, client APIClient, region string, stacks [][2]string) ([]DriftedRelease, []GatedRelease, error) {
 	if len(stacks) == 0 {
 		return nil, nil, nil
 	}
@@ -161,7 +149,7 @@ func driftAndGateCandidates(ctx context.Context, client APIClient, region string
 
 	for _, rel := range releases {
 		o := rel.Spec.Owner
-		if o == nil || o.Kind != "stack" || !slices.Contains(stacks, o.Name) {
+		if o == nil || o.Kind != "stack" || !slices.Contains(stacks, [2]string{o.Namespace, o.Name}) {
 			continue
 		}
 
@@ -280,6 +268,12 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		r.logger.Log(e)
 	}
 
+	// A run under way changes the releases: what it applies is no drift.
+	// The next check, after it, looks again.
+	if r.active(name) {
+		return
+	}
+
 	st, err := r.updateStatus(ctx, &b, nil)
 	if err != nil {
 		logEntry("WARN", "The binding status was not read", err)
@@ -288,7 +282,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	// The drift check looks at the deployments that wait for approval too,
 	// before it decides on a heal.
-	if len(st.AwaitingApproval) > 0 && !r.active(name) {
+	if len(st.AwaitingApproval) > 0 {
 		if env := r.prepare(ctx, b); env.err == nil && !unregistered(ctx) {
 			r.checkApproval(ctx, env, st, triggerApproval)
 			if cur, err := r.updateStatus(ctx, &b, nil); err == nil {
@@ -297,7 +291,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		}
 	}
 
-	drifted, candidates, err := driftAndGateCandidates(ctx, r.apiClient(), b.Region, st.stackNames())
+	drifted, candidates, err := driftAndGateCandidates(ctx, r.apiClient(), b.Region, st.stackRefs(&b))
 	if err != nil {
 		if !unregistered(ctx) {
 			logEntry("WARN", "The drift was not read", err)
@@ -594,6 +588,28 @@ func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 	return out, nil
 }
 
+// serversRegion is the region of the servers the client asks
+// (GET /v1/agent/self).
+func serversRegion(ctx context.Context, client APIClient) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := client.API(ctx, http.MethodGet, "/v1/agent/self", nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", &apiError{Status: status, Body: body}
+	}
+	var self struct {
+		Config struct{ Region string } `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(body), &self); err != nil || self.Config.Region == "" {
+		return "", fmt.Errorf("GET /v1/agent/self names no region: %s", body)
+	}
+	return self.Config.Region, nil
+}
+
 // DestroyStacks uninstalls every release the stacks of a binding own
 // through the servers' stack destroy (5.10, gitops destroy), the stacks of
 // a tree binding in reverse order. A stack is sent with its rigger block
@@ -604,13 +620,34 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
 	}
 
-	for _, ref := range slices.Backward(refs) {
-		var region string
-		if b.Region != "" {
-			region = fmt.Sprintf("  region    = %q\n", b.Region)
+	// A stack without a region is of global for Rigger, which the servers
+	// of another region refuse: the stack names the binding's region, else
+	// the one of the servers. A token without agent:read is refused that:
+	// the stack then names none, which is right in the global region. Any
+	// other failure stops the destroy, which would send the stack as of
+	// global to the servers of another region.
+	region := b.Region
+	if region == "" {
+		var err error
+		region, err = serversRegion(ctx, r.Client)
+		apiErr, isAPI := errors.AsType[*apiError](err)
+		switch {
+		case err == nil:
+		case isAPI && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusUnauthorized):
+			r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("the region of the servers was not read (%v): the stacks name none, "+
+				"which is global; set region on the binding for another region", err)})
+		default:
+			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
 		}
+	}
 
-		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n%s}\n", ref[1], ref[0], region)
+	regionLine := ""
+	if region != "" {
+		regionLine = fmt.Sprintf("  region    = %q\n", region)
+	}
+
+	for _, ref := range slices.Backward(refs) {
+		stackHCL := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = %q\n%s}\n", ref[1], ref[0], regionLine)
 		run := &StackRun{
 			Binding: b.Name, Label: "gitops binding " + b.Name + ": stack " + ref[1],
 			Namespace: ref[0], Region: b.Region, Files: map[string][]byte{"stack.hcl": []byte(stackHCL)},

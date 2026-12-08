@@ -85,6 +85,10 @@ stacks with ` + "`norca-deployer workbook plan`" + ` and ` + "`workbook apply`" 
 // .gitattributes and .gitignore. It refuses a directory that has a
 // workbook.hcl already, and never overwrites a file.
 func Init(dir, name string) ([]string, error) {
+	if !treeName.MatchString(name) {
+		return nil, fmt.Errorf("the workbook name %q: lower case letters, digits and -, at most 63 (it defaults to the name of the directory; give --name)", name)
+	}
+
 	for _, m := range []string{manifestHCL, manifestYAML, manifestYML} {
 		if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
 			return nil, fmt.Errorf("%s has a %s already", dir, m)

@@ -34,3 +34,11 @@ func TestResolveAdvertiseAddress(t *testing.T) {
 		}
 	}
 }
+
+// An IPv6 cluster address is bracketed before its port: "fd00::10:4647"
+// is another address (doc/errors.md 3.7).
+func TestResolveAdvertiseAddressIPv6(t *testing.T) {
+	if got := ResolveAdvertiseAddress(&config.NetworkConfig{}, "fd00::10", 4647); got != "[fd00::10]:4647" {
+		t.Fatalf("got %s", got)
+	}
+}

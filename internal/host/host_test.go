@@ -326,6 +326,15 @@ func TestProbe(t *testing.T) {
 		t.Fatalf("String = %q", got)
 	}
 
+	// A line a shell rc file of the user writes to standard error is no
+	// part of the facts (doc/errors.md 5.5).
+	noisy := connector.NewFakeConnector()
+	noisy.Responses[ProbeCommand] = probeOutput(t, "ubuntu-24.04", "x86_64", "systemd", debianTools, "1000")
+	noisy.Stderr = "bash: warning: setlocale: LC_ALL: cannot change locale (de_DE.UTF-8)"
+	if f, _, err := Probe(noisy, &config.NodeConfig{Platform: "linux"}); err != nil || f.IsRoot || f.OSID != "ubuntu" {
+		t.Fatalf("a probe with standard error: %+v, %v", f, err)
+	}
+
 	win := connector.NewFakeConnector()
 	f, _, err = Probe(win, &config.NodeConfig{Platform: "windows", Arch: "amd64"})
 	if err != nil || f.Family != FamilyWindows || len(win.Commands) != 0 {

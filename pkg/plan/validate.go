@@ -6,9 +6,13 @@ package plan
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
 const (
@@ -88,10 +92,10 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		for _, key := range []string{n.Host, n.Hostname} {
-			if key == "" {
-				continue
-			}
+		if err := validateServerSettings(n.ServerSettings); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		for _, key := range nodeKeys(n) {
 			if prev, ok := seen[key]; ok {
 				return fmt.Errorf("%s: %q is also used by %s", what, key, prev)
 			}
@@ -193,7 +197,9 @@ func (p *DeploymentPlan) validateCluster() error {
 
 	// Gossip key
 	switch k := p.Security.GossipEncryptionKey; {
-	case k == "", k == GossipAutoGenerate, strings.HasPrefix(k, "!enc:"):
+	case k == "", k == GossipAutoGenerate, strings.HasPrefix(k, crypto.EncryptedPrefix):
+	case strings.HasPrefix(k, "!enc:"):
+		return fmt.Errorf("security.gossip_encryption_key is not in the form %s... that norca-deployer secret encrypt writes", crypto.EncryptedPrefix)
 	default:
 		raw, err := base64.StdEncoding.DecodeString(k)
 		if err != nil || (len(raw) != 16 && len(raw) != 24 && len(raw) != 32) {
@@ -356,4 +362,43 @@ func validateHostFacts(n *NodeConfig) error {
 		return fmt.Errorf("host_facts.init %q must be systemd or openrc", hf.Init)
 	}
 	return nil
+}
+
+// agentLogLevels are the log levels the Norca agent takes, in any case.
+var agentLogLevels = []string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF"}
+
+// validateServerSettings refuses what the Norca agent refuses at its start:
+// a raft_multiplier outside 1 to 10, an unknown log level.
+func validateServerSettings(s *ServerSettings) error {
+	if s == nil {
+		return nil
+	}
+	if s.RaftMultiplier != 0 && (s.RaftMultiplier < 1 || s.RaftMultiplier > 10) {
+		return fmt.Errorf("server_settings.raft_multiplier %d must be 1 to 10", s.RaftMultiplier)
+	}
+	if s.LogLevel != "" && !slices.Contains(agentLogLevels, strings.ToUpper(s.LogLevel)) {
+		return fmt.Errorf("server_settings.log_level %q must be one of %s", s.LogLevel, strings.Join(agentLogLevels, ", "))
+	}
+	return nil
+}
+
+// nodeKeys are what tells a node apart: its host, hostname and cluster
+// address, an IP address in one spelling and a name in lower case (DNS
+// names have no case), each once (a host that is the hostname is one key).
+func nodeKeys(n *NodeConfig) []string {
+	var keys []string
+	for _, k := range []string{n.Host, n.Hostname, n.ClusterAddress} {
+		if k == "" {
+			continue
+		}
+		if ip := net.ParseIP(k); ip != nil {
+			k = ip.String()
+		} else {
+			k = strings.ToLower(k)
+		}
+		if !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
