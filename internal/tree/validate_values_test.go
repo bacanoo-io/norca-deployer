@@ -299,3 +299,27 @@ variable "on" {
 		}
 	}
 }
+
+// rigger refuses a number of more than 1000 digits after it converts a
+// value (MaxNumberDigits), and the servers do so with the secret; one that
+// is infinite has no digits to write. The check of a secret number does as
+// they do.
+func TestRiggerValidateCommandChecksTheDigitsOfASecretNumber(t *testing.T) {
+	decl := []byte(`variable "n" {
+  type      = number
+  sensitive = true
+}
+`)
+	digits := func(n int) string { return "1" + strings.Repeat("0", n-1) }
+	for secret, ok := range map[string]bool{
+		"8080": true, digits(1000): true, "0." + strings.Repeat("0", 998) + "1": true,
+		digits(1001): false, "1e2000": false, "1e-2000": false, "Inf": false, "-inf": false,
+	} {
+		s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+			Values: map[string]any{"n": secret}, Sensitive: []string{secret}}
+		_, _, err := riggerValidateCommand(t.TempDir(), s)
+		if (err == nil) != ok {
+			t.Errorf("%.20s…: err = %v, want accepted %t", secret, err, ok)
+		}
+	}
+}

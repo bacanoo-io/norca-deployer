@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,16 +214,41 @@ func typedPlaceholder(typ string) string {
 
 // convertsTo reports whether the text of a secret converts to the type typ
 // of its variable (number, bool; any other type takes a text), as rigger
-// converts a value; the error does not hold the text.
+// converts a value: a number within its bound of digits too; the error
+// does not hold the text.
 func convertsTo(text, typ string) error {
 	want := map[string]cty.Type{"number": cty.Number, "bool": cty.Bool}[typ]
 	if want == cty.NilType {
 		return nil
 	}
-	if _, err := convert.Convert(cty.StringVal(text), want); err != nil {
+	v, err := convert.Convert(cty.StringVal(text), want)
+	if err != nil {
 		return fmt.Errorf("the secret is no %s", typ)
 	}
+	if want == cty.Number && !riggerWritesNumber(v.AsBigFloat()) {
+		return fmt.Errorf("the secret is a number of more than %d digits or infinite, which rigger does not take", riggerMaxDigits)
+	}
 	return nil
+}
+
+// riggerMaxDigits is the most digits of a number rigger takes
+// (syntax.MaxNumberDigits of rigger).
+const riggerMaxDigits = 1000
+
+// riggerWritesNumber reports whether rigger takes the number n, as its
+// syntax.NumberText does: a finite number of at most riggerMaxDigits
+// digits, the exponent read first (2^3322 is over 10^1000, 2^-3326 under
+// 10^-1001), so that a number far over the bound is not written. rigger
+// takes an infinite value, but cannot write one where the stack uses it.
+func riggerWritesNumber(n *big.Float) bool {
+	if n.IsInf() {
+		return false
+	}
+	if exp := n.MantExp(nil); exp > riggerMaxDigits*3322/1000 || exp < -(riggerMaxDigits+1)*3322/1000-1 {
+		return false
+	}
+	whole, fraction, _ := strings.Cut(strings.TrimPrefix(n.Text('f', -1), "-"), ".")
+	return len(strings.TrimLeft(whole, "0"))+len(fraction) <= riggerMaxDigits
 }
 
 // riggerValuesFile writes the values of the stack name, as the servers get
