@@ -96,7 +96,8 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 
 		args, env, err := riggerValidateCommand(dir, s)
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = env
@@ -151,8 +152,17 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 		}
 		given[name] = placeholdSecrets(v, s.Sensitive)
 	}
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		switch given[name].(type) {
+		case map[string]any, []any:
+			// rigger would read its text as a text; the servers refuse it.
+			if typ := primitive[name]; typ != "" {
+				return nil, nil, fmt.Errorf("stack %s: value %s: a list or an object for a variable of type %s", s.Name, name, typ)
+			}
+		}
+	}
 	for name, v := range given {
-		if v == nil && primitive[name] {
+		if v == nil && primitive[name] != "" {
 			// rigger reads any text of a string, number or bool variable
 			// as that text: a null goes in a values file of the values.
 			path, err := riggerValuesFile(dir, s.Name, given)
@@ -166,7 +176,7 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 		if fv, ok := inFile[name]; ok && reflect.DeepEqual(fv, s.Values[name]) {
 			continue
 		}
-		text, err := riggerVarText(given[name], primitive[name])
+		text, err := riggerVarText(given[name], primitive[name] != "")
 		if err != nil {
 			return nil, nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
 		}
@@ -220,9 +230,9 @@ func riggerVarText(v any, primitive bool) (string, error) {
 
 // primitiveVariables are the variables a stack declares (in the files of
 // its directory) of the type string, number or bool, which rigger reads
-// from the environment as a text.
-func primitiveVariables(files map[string][]byte) map[string]bool {
-	out := map[string]bool{}
+// from the environment as a text, with their type.
+func primitiveVariables(files map[string][]byte) map[string]string {
+	out := map[string]string{}
 	for name, data := range files {
 		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".hcl") {
 			continue
@@ -240,7 +250,7 @@ func primitiveVariables(files map[string][]byte) map[string]bool {
 				continue
 			}
 			if root := hcl.ExprAsKeyword(b.Body.Attributes["type"].Expr); root == "string" || root == "number" || root == "bool" {
-				out[b.Labels[0]] = true
+				out[b.Labels[0]] = root
 			}
 		}
 	}

@@ -213,3 +213,21 @@ variable "password" {
 		t.Fatalf("a secret on disk:\n%s", data)
 	}
 }
+
+// rigger reads any text of a string, number or bool variable as that
+// text, so a list or an object given to one passed validate, and the
+// servers, which get the JSON value, refuse it: the deployer names it.
+func TestRiggerValidateCommandRefusesACollectionForAPrimitive(t *testing.T) {
+	decl := []byte(`variable "tag" {
+  type = string
+}
+variable "tags" {}
+`)
+	for _, v := range []any{[]any{"a"}, map[string]any{"a": 1}} {
+		s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl}, Values: map[string]any{"tag": v, "tags": v}}
+		_, _, err := riggerValidateCommand(t.TempDir(), s)
+		if err == nil || !strings.Contains(err.Error(), "value tag") || !strings.Contains(err.Error(), "string") {
+			t.Errorf("%v: err = %v, want the value of tag refused", v, err)
+		}
+	}
+}

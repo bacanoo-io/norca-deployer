@@ -139,7 +139,8 @@ GitHub release.
   values of the run, the variables the build made, the values a value form gave) as `RIGGER_VAR_<name>`, typed, with
   a placeholder in place of each secret, never on disk: a text of a variable without a string, number or bool type
   quoted, so `"1.2"` stays a text, and a null as a null, as the servers get it (a stack whose string, number or bool
-  variable is null gets a values file of its values, secrets as placeholders, which the environment cannot hold). A variable without a default that the run gives a value had
+  variable is null gets a values file of its values, secrets as placeholders, which the environment cannot hold). A
+  list or an object for a string, number or bool variable is an error of the stack: rigger read it as a text. A variable without a default that the run gives a value had
   none; a placeholder for a whole value failed a typed value (`replicas = 3`) or an object that holds a secret; and a
   values file stopped rigger from validating the stack with each of its own value files.
 - The `norca binary` step of `release.source host-package` answers "not done" on a node whose bin directory has no
