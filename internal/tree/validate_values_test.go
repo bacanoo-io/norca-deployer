@@ -323,3 +323,24 @@ func TestRiggerValidateCommandChecksTheDigitsOfASecretNumber(t *testing.T) {
 		}
 	}
 }
+
+// rigger takes an infinite number and fails only where a stack writes it;
+// one over the bound of digits it refuses: the errors say which.
+func TestRiggerValidateCommandSaysWhyASecretNumberIsRefused(t *testing.T) {
+	decl := []byte(`variable "n" {
+  type      = number
+  sensitive = true
+}
+`)
+	for secret, want := range map[string]string{"Inf": "infinite", "1e2000": "1000 digits"} {
+		s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+			Values: map[string]any{"n": secret}, Sensitive: []string{secret}}
+		_, _, err := riggerValidateCommand(t.TempDir(), s)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", secret, err, want)
+		}
+		if err != nil && secret == "Inf" && strings.Contains(err.Error(), "does not take") {
+			t.Errorf("Inf: %v: rigger takes an infinite number", err)
+		}
+	}
+}

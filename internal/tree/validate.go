@@ -225,8 +225,15 @@ func convertsTo(text, typ string) error {
 	if err != nil {
 		return fmt.Errorf("the secret is no %s", typ)
 	}
-	if want == cty.Number && !riggerWritesNumber(v.AsBigFloat()) {
-		return fmt.Errorf("the secret is a number of more than %d digits or infinite, which rigger does not take", riggerMaxDigits)
+	if want != cty.Number {
+		return nil
+	}
+	switch n := v.AsBigFloat(); {
+	case n.IsInf():
+		// rigger takes it, but fails where the stack writes it.
+		return errors.New("the secret is an infinite number, which a stack cannot write")
+	case !riggerWritesNumber(n):
+		return fmt.Errorf("the secret is a number of more than %d digits, which rigger does not take", riggerMaxDigits)
 	}
 	return nil
 }
@@ -235,11 +242,12 @@ func convertsTo(text, typ string) error {
 // (syntax.MaxNumberDigits of rigger).
 const riggerMaxDigits = 1000
 
-// riggerWritesNumber reports whether rigger takes the number n, as its
-// syntax.NumberText does: a finite number of at most riggerMaxDigits
-// digits, the exponent read first (2^3322 is over 10^1000, 2^-3326 under
-// 10^-1001), so that a number far over the bound is not written. rigger
-// takes an infinite value, but cannot write one where the stack uses it.
+// riggerWritesNumber reports whether rigger takes and writes the number n,
+// as its syntax.NumberText does: a finite number of at most
+// riggerMaxDigits digits, the exponent read first (2^3322 is over 10^1000,
+// 2^-3326 under 10^-1001), so that a number far over the bound is not
+// written. rigger takes an infinite value, but cannot write one where a
+// stack writes it: it is refused here too.
 func riggerWritesNumber(n *big.Float) bool {
 	if n.IsInf() {
 		return false
