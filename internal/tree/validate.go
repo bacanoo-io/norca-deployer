@@ -123,8 +123,11 @@ const placeholderValue = "workbook-validate-placeholder"
 // and the values a value form gave. Without -f rigger puts them over each
 // value file of the stack (values/, examples/) and validates the stack
 // with each, as the servers plan it. A value as values/default.vars.hcl
-// has it is not given: rigger reads it there. A secret is a placeholder,
-// in place, so a value keeps its type; none reaches rigger.
+// has it is not given: rigger reads it there. A null is given as null,
+// as the servers get it; for a string, number or bool variable, which
+// the environment cannot hold a null for, the stack gets a values file of
+// all its values instead (riggerValuesFile). A secret is a placeholder,
+// in place, so a value keeps its type; none reaches rigger or the disk.
 func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error) {
 	args = []string{"stack", "validate", filepath.Join(dir, s.Name)}
 	// The variables of the shell of the deployer are not those of the run.
@@ -141,26 +144,52 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 	}
 	built := slices.Concat(s.stackVars, s.plainVars)
 	primitive := primitiveVariables(s.Files)
-	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
-		v := s.Values[name]
-		if fv, ok := inFile[name]; ok && reflect.DeepEqual(fv, v) {
-			continue
-		}
-		if v == nil {
-			// No value: rigger takes the default or the value file. A
-			// null cannot be written for a string, number or bool.
-			continue
-		}
+	given := make(map[string]any, len(s.Values))
+	for name, v := range s.Values {
 		if slices.Contains(built, name) {
 			v = placeholderValue
 		}
-		text, err := riggerVarText(placeholdSecrets(v, s.Sensitive), primitive[name])
+		given[name] = placeholdSecrets(v, s.Sensitive)
+	}
+	for name, v := range given {
+		if v == nil && primitive[name] {
+			// rigger reads any text of a string, number or bool variable
+			// as that text: a null goes in a values file of the values.
+			path, err := riggerValuesFile(dir, s.Name, given)
+			if err != nil {
+				return nil, nil, fmt.Errorf("stack %s: %w", s.Name, err)
+			}
+			return append(args, "--values", path), env, nil
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if fv, ok := inFile[name]; ok && reflect.DeepEqual(fv, s.Values[name]) {
+			continue
+		}
+		text, err := riggerVarText(given[name], primitive[name])
 		if err != nil {
 			return nil, nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
 		}
 		env = append(env, riggerVarPrefix+name+"="+text)
 	}
 	return args, env, nil
+}
+
+// riggerValuesFile writes the values of the stack name, as the servers get
+// them (the secrets placeholders), to a values file next to its directory
+// under dir, for a null that the environment cannot hold. rigger then
+// validates the stack with these values only, not with each value file.
+func riggerValuesFile(dir, name string, given map[string]any) (string, error) {
+	f := hclwrite.NewEmptyFile()
+	for _, k := range slices.Sorted(maps.Keys(given)) {
+		cv, err := ctyOf(given[k])
+		if err != nil {
+			return "", fmt.Errorf("value %s: %w", k, err)
+		}
+		f.Body().SetAttributeValue(k, cv)
+	}
+	path := filepath.Join(dir, name+".vars.hcl")
+	return path, os.WriteFile(path, f.Bytes(), 0o600)
 }
 
 // riggerVarPrefix starts the name of a variable of the environment that

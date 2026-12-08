@@ -4,6 +4,7 @@
 package tree
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -124,9 +125,7 @@ variable "db" {
 // number or bool variable as it is, that of another variable (without a
 // type, any, a list, an object) as HCL. A text for a variable without a
 // type is given quoted, or rigger reads "1.2" as a number and "true" as a
-// bool; a number is written as HCL writes it (1000000, not 1e+06); a null
-// is not given, so rigger takes the default or the value file, as for no
-// value.
+// bool; a number is written as HCL writes it (1000000, not 1e+06).
 func TestRiggerValidateCommandGivesValuesAsRiggerReadsThem(t *testing.T) {
 	decl := []byte(`variable "tag" {}
 variable "name" {
@@ -141,7 +140,7 @@ variable "flag" {
 }
 `)
 	s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
-		Values: map[string]any{"tag": "1.2", "name": "1.2", "num": nil, "big": float64(1e6), "flag": true}}
+		Values: map[string]any{"tag": "1.2", "name": "1.2", "num": 4, "big": float64(1e6), "flag": true}}
 
 	_, env, err := riggerValidateCommand(t.TempDir(), s)
 	if err != nil {
@@ -152,7 +151,65 @@ variable "flag" {
 			t.Errorf("RIGGER_VAR_%s = %q, %t; want %q", name, v, ok, want)
 		}
 	}
-	if v, ok := envOf(env, "num"); ok {
-		t.Errorf("RIGGER_VAR_num = %q: a null is not given", v)
+	if v, _ := envOf(env, "num"); v != "4" {
+		t.Errorf("RIGGER_VAR_num = %q, want 4", v)
+	}
+}
+
+// A null is given as the servers get it, as a null: rigger takes a null it
+// is given, not the default. The environment holds a null for a variable
+// that is no string, number or bool; for one that is, rigger reads any text
+// as that text, so the stack gets a values file of the values the servers
+// get (the secrets placeholders), in place of the environment.
+func TestRiggerValidateCommandGivesANull(t *testing.T) {
+	decl := []byte(`variable "zones" {}
+variable "t" {
+  type = string
+}
+variable "image" {
+  type = string
+}
+variable "password" {
+  type      = string
+  sensitive = true
+}
+`)
+	s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+		Values: map[string]any{"zones": nil, "image": "x"}}
+	args, env, err := riggerValidateCommand(t.TempDir(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := envOf(env, "zones"); !ok || v != "null" || slices.Contains(args, "--values") {
+		t.Errorf("RIGGER_VAR_zones = %q, %t (args %q); want null in the environment", v, ok, args)
+	}
+
+	s.Values = map[string]any{"zones": nil, "t": nil, "image": "x", "password": "s3cr3t"}
+	s.Sensitive = []string{"s3cr3t"}
+	args, env, err = riggerValidateCommand(t.TempDir(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args, "--values")
+	if i < 0 {
+		t.Fatalf("args %q: want a values file for the null of t", args)
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "RIGGER_VAR_") {
+			t.Errorf("%s in the environment beside the values file", kv)
+		}
+	}
+	data, err := os.ReadFile(args[i+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := nospace(string(data))
+	for _, want := range []string{"t=null", "zones=null", `image="x"`, `password="` + placeholderValue + `"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in the values file:\n%s", want, data)
+		}
+	}
+	if strings.Contains(string(data), "s3cr3t") {
+		t.Fatalf("a secret on disk:\n%s", data)
 	}
 }
