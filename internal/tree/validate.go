@@ -147,8 +147,10 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 	primitive := primitiveVariables(s.Files)
 	given := make(map[string]any, len(s.Values))
 	for name, v := range s.Values {
-		if slices.Contains(built, name) {
-			v = placeholderValue
+		text, isText := v.(string)
+		if slices.Contains(built, name) || isText && slices.Contains(s.Sensitive, text) {
+			// The whole value: a placeholder of the type of the variable.
+			v = typedPlaceholder(primitive[name])
 		}
 		given[name] = placeholdSecrets(v, s.Sensitive)
 	}
@@ -183,6 +185,21 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 		env = append(env, riggerVarPrefix+name+"="+text)
 	}
 	return args, env, nil
+}
+
+// typedPlaceholder is the placeholder of a secret that is the whole value
+// of a variable of the type typ ("" when it is no string, number or
+// bool): 0 for a number, false for a bool, the text placeholder else. A
+// secret in a list or an object is the text placeholder: the types of
+// its parts are not known here.
+func typedPlaceholder(typ string) string {
+	switch typ {
+	case "number":
+		return "0"
+	case "bool":
+		return "false"
+	}
+	return placeholderValue
 }
 
 // riggerValuesFile writes the values of the stack name, as the servers get

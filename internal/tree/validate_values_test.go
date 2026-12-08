@@ -231,3 +231,35 @@ variable "tags" {}
 		}
 	}
 }
+
+// A secret that is the whole value of a number or bool variable (port =
+// "!env:PORT") gets a placeholder of its type, 0 or false: the text
+// placeholder failed "must be a number". A secret of a string variable
+// keeps the text placeholder.
+func TestRiggerValidateCommandGivesAPlaceholderOfTheType(t *testing.T) {
+	decl := []byte(`variable "port" {
+  type      = number
+  sensitive = true
+}
+variable "on" {
+  type      = bool
+  sensitive = true
+}
+variable "password" {
+  type      = string
+  sensitive = true
+}
+`)
+	s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+		Values:    map[string]any{"port": "8080", "on": "true", "password": "s3cr3t"},
+		Sensitive: []string{"8080", "true", "s3cr3t"}}
+	_, env, err := riggerValidateCommand(t.TempDir(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"port": "0", "on": "false", "password": placeholderValue} {
+		if v, _ := envOf(env, name); v != want {
+			t.Errorf("RIGGER_VAR_%s = %q, want %q", name, v, want)
+		}
+	}
+}
