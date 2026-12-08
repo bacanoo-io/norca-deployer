@@ -131,7 +131,7 @@ GitHub release.
 - A derivative of Debian or Ubuntu (Linux Mint, Pop!_OS, elementary, LMDE, Kali) gets `libvirt-daemon-lock` only when
   its repositories have it: its version numbers its own releases, not Debian's, and its release may not have the
   package. Linux Mint 22 asked for it and failed; a derivative of Debian 13 or Ubuntu 26.04 did not get it, and
-  virtlockd was missing.
+  virtlockd was missing. Debian testing and sid, which have no version, get it the same way; they got none.
 - A decommission finds a server's Raft entry by its RPC address only when Serf no longer names the entry
   (`(unknown)`). A live server that took the address, such as the replacement on the same machine, was removed
   from Raft too.

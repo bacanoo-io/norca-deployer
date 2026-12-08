@@ -202,10 +202,12 @@ func Packages(f *host.Facts, o Options) []Package {
 			// libvirt-daemon-system (25.04 and 25.10 are not known). A
 			// derivative numbers its own releases (Linux Mint 22 is of
 			// Ubuntu 24.04): its version says nothing of the package, which
-			// it gets when its repositories have it (LMDE 7, Kali).
+			// it gets when its repositories have it (LMDE 7, Kali), as a
+			// release without a version does (Debian testing and sid have
+			// no VERSION_ID).
 			v, ok := parseVersion(f.OSVersion)
 			switch {
-			case f.OSID != "debian" && !ubuntu:
+			case f.OSID != "debian" && !ubuntu || !ok:
 				out = append(out, Package{Name: "libvirt-daemon-lock", Repository: "main", Optional: true})
 			case ok && (f.OSID == "debian" && v.major >= 13 || ubuntu && v.major >= 26):
 				out = append(out, pk("main", "libvirt-daemon-lock")...)

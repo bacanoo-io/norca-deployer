@@ -268,3 +268,21 @@ func TestPackagesDaemonLockOfADerivative(t *testing.T) {
 		}
 	}
 }
+
+// Debian testing and sid have no VERSION_ID: the release is not known, and
+// libvirt-daemon-lock is optional, installed when the repositories have
+// it, as on a derivative. Debian 12 and Ubuntu 24.04 still get none.
+func TestPackagesDaemonLockOfAnUnknownRelease(t *testing.T) {
+	for _, id := range []string{"debian", "ubuntu"} {
+		pkgs := Packages(facts(id, ""), all)
+		i := slices.IndexFunc(pkgs, func(p Package) bool { return p.Name == "libvirt-daemon-lock" })
+		if i < 0 || !pkgs[i].Optional {
+			t.Errorf("%s without a version: libvirt-daemon-lock not optional: %+v", id, pkgs)
+		}
+	}
+	for _, f := range []*host.Facts{facts("debian", "12"), facts("ubuntu", "24.04")} {
+		if slices.Contains(names(Packages(f, all)), "libvirt-daemon-lock") {
+			t.Errorf("%s %s: libvirt-daemon-lock", f.OSID, f.OSVersion)
+		}
+	}
+}
