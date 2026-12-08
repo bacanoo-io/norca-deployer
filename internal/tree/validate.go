@@ -140,15 +140,21 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 		}
 	}
 	built := slices.Concat(s.stackVars, s.plainVars)
+	primitive := primitiveVariables(s.Files)
 	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
 		v := s.Values[name]
 		if fv, ok := inFile[name]; ok && reflect.DeepEqual(fv, v) {
 			continue
 		}
+		if v == nil {
+			// No value: rigger takes the default or the value file. A
+			// null cannot be written for a string, number or bool.
+			continue
+		}
 		if slices.Contains(built, name) {
 			v = placeholderValue
 		}
-		text, err := riggerVarText(placeholdSecrets(v, s.Sensitive))
+		text, err := riggerVarText(placeholdSecrets(v, s.Sensitive), primitive[name])
 		if err != nil {
 			return nil, nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
 		}
@@ -162,20 +168,54 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 const riggerVarPrefix = "RIGGER_VAR_"
 
 // riggerVarText is a value as rigger reads it from RIGGER_VAR_<name>, as
-// it reads --var: a text, a number or a bool as written (rigger converts it
-// to the type of the variable), a list or an object as an HCL expression.
-func riggerVarText(v any) (string, error) {
-	switch t := v.(type) {
-	case string:
+// it reads --var: for a string, number or bool variable (primitive) the
+// text as it is, which rigger converts to the type of the variable; for
+// another (without a type, any, a list, an object) an HCL expression, from
+// which rigger guesses the type when there is none: a text is quoted, or
+// "1.2" would be a number and "true" a bool. A number is written as HCL
+// writes it (1000000, not 1e+06).
+func riggerVarText(v any, primitive bool) (string, error) {
+	if t, ok := v.(string); ok && primitive {
 		return t, nil
-	case map[string]any, []any:
-		cv, err := ctyOf(t)
-		if err != nil {
-			return "", err
-		}
-		return string(hclwrite.TokensForValue(cv).Bytes()), nil
 	}
-	return fmt.Sprint(v), nil
+	cv, err := ctyOf(v)
+	if err != nil {
+		return "", err
+	}
+	if primitive && cv.Type().IsPrimitiveType() && !cv.IsNull() {
+		// A number or a bool for a primitive variable: its text.
+		return strings.Trim(string(hclwrite.TokensForValue(cv).Bytes()), `"`), nil
+	}
+	return string(hclwrite.TokensForValue(cv).Bytes()), nil
+}
+
+// primitiveVariables are the variables a stack declares (in the files of
+// its directory) of the type string, number or bool, which rigger reads
+// from the environment as a text.
+func primitiveVariables(files map[string][]byte) map[string]bool {
+	out := map[string]bool{}
+	for name, data := range files {
+		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".hcl") {
+			continue
+		}
+		f, diags := hclsyntax.ParseConfig(data, name, hcl.InitialPos)
+		if diags.HasErrors() {
+			continue
+		}
+		body, ok := f.Body.(*hclsyntax.Body)
+		if !ok {
+			continue
+		}
+		for _, b := range body.Blocks {
+			if b.Type != "variable" || len(b.Labels) != 1 || b.Body.Attributes["type"] == nil {
+				continue
+			}
+			if root := hcl.ExprAsKeyword(b.Body.Attributes["type"].Expr); root == "string" || root == "number" || root == "bool" {
+				out[b.Labels[0]] = true
+			}
+		}
+	}
+	return out
 }
 
 // placeholdSecrets returns v with each text that is a secret replaced by

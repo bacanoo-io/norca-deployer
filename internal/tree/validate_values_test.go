@@ -35,7 +35,16 @@ func nospace(s string) string { return strings.Join(strings.Fields(s), "") }
 // stack with each of its value files, as without values.
 func TestRiggerValidateCommandGivesTheGeneratedVariables(t *testing.T) {
 	t.Setenv("RIGGER_VAR_stray", "of the shell")
-	s := &Stack{Name: "platform", Values: map[string]any{"workbook_secret_1": "s3cr3t", "kv_value_1": "plain"},
+	decl := []byte(`variable "workbook_secret_1" {
+  type      = string
+  sensitive = true
+}
+variable "kv_value_1" {
+  type = string
+}
+`)
+	s := &Stack{Name: "platform", Files: map[string][]byte{"secrets.hcl": decl},
+		Values:    map[string]any{"workbook_secret_1": "s3cr3t", "kv_value_1": "plain"},
 		Sensitive: []string{"s3cr3t"}, stackVars: []string{"workbook_secret_1"}, plainVars: []string{"kv_value_1"}}
 
 	args, env, err := riggerValidateCommand(t.TempDir(), s)
@@ -75,7 +84,18 @@ func TestRiggerValidateCommandGivesTheValuesRiggerCannotRead(t *testing.T) {
 	vals["image_tag"] = "1.3" // of the run
 	vals["db"] = map[string]any{"user": "app", "password": "s3cr3t"}
 	vals["zones"] = []any{"a", "b"} // of the run
-	s := &Stack{Name: "app", Files: map[string][]byte{defaultValuesFile: file}, Values: vals, Sensitive: []string{"s3cr3t"}}
+	decl := []byte(`variable "replicas" {
+  type = number
+}
+variable "image_tag" {
+  type = string
+}
+variable "zones" {}
+variable "db" {
+  sensitive = true
+}
+`)
+	s := &Stack{Name: "app", Files: map[string][]byte{defaultValuesFile: file, "variables.hcl": decl}, Values: vals, Sensitive: []string{"s3cr3t"}}
 
 	_, env, err := riggerValidateCommand(t.TempDir(), s)
 	if err != nil {
@@ -97,5 +117,42 @@ func TestRiggerValidateCommandGivesTheValuesRiggerCannotRead(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(env, "\n"), "s3cr3t") {
 		t.Fatal("a secret in the environment of rigger")
+	}
+}
+
+// rigger reads RIGGER_VAR_<name> as it reads --var: the text of a string,
+// number or bool variable as it is, that of another variable (without a
+// type, any, a list, an object) as HCL. A text for a variable without a
+// type is given quoted, or rigger reads "1.2" as a number and "true" as a
+// bool; a number is written as HCL writes it (1000000, not 1e+06); a null
+// is not given, so rigger takes the default or the value file, as for no
+// value.
+func TestRiggerValidateCommandGivesValuesAsRiggerReadsThem(t *testing.T) {
+	decl := []byte(`variable "tag" {}
+variable "name" {
+  type = string
+}
+variable "num" {
+  type = number
+}
+variable "big" {}
+variable "flag" {
+  type = bool
+}
+`)
+	s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+		Values: map[string]any{"tag": "1.2", "name": "1.2", "num": nil, "big": float64(1e6), "flag": true}}
+
+	_, env, err := riggerValidateCommand(t.TempDir(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"tag": `"1.2"`, "name": "1.2", "big": "1000000", "flag": "true"} {
+		if v, ok := envOf(env, name); !ok || v != want {
+			t.Errorf("RIGGER_VAR_%s = %q, %t; want %q", name, v, ok, want)
+		}
+	}
+	if v, ok := envOf(env, "num"); ok {
+		t.Errorf("RIGGER_VAR_num = %q: a null is not given", v)
 	}
 }
