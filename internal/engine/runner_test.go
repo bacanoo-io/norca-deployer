@@ -811,3 +811,27 @@ func TestPostClusterFailedKeepsTheClientFailure(t *testing.T) {
 		t.Fatalf("without a client failure: %v", err)
 	}
 }
+
+// A failure to save the installed nodes after a client batch failed keeps
+// the failure of the clients: the later one must not hide it.
+func TestRecordClientsKeepsTheClientFailure(t *testing.T) {
+	r, client, _ := bootstrapRunner(t, bootstrapPlan)
+	var err error
+	if r.installed, err = r.store.LoadInstalled("eu"); err != nil {
+		t.Fatal(err)
+	}
+	// The list cannot be written: a directory has its name.
+	if err := os.MkdirAll(r.store.Path("nodes-eu.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	client.isMaster, client.settled = false, true
+	clientErr := errors.New("client w3: install failed")
+
+	err = r.recordClients([]*target{client}, clientErr)
+	if !errors.Is(err, clientErr) || !strings.Contains(err.Error(), "failed to save the installed nodes") {
+		t.Fatalf("%v: want the client failure and the failure to save", err)
+	}
+	if err := r.recordClients([]*target{client}, nil); err == nil || strings.Contains(err.Error(), "client node provisioning failed") {
+		t.Fatalf("without a client failure: %v", err)
+	}
+}

@@ -289,7 +289,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 		fmt.Printf("==> [4/5] Provisioning Client (Worker) nodes (%d nodes)...\n", len(clients))
 		r.prepareAll(ctx, clients)
 		clientErr = r.restartClients(ctx, clients)
-		if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+		if err := r.recordClients(clients, clientErr); err != nil {
 			return err
 		}
 	} else {
@@ -1356,13 +1356,27 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 	return token, nil
 }
 
+// recordClients records the clients that were installed, also when a batch
+// failed (clientErr); a failure to save keeps that of the clients.
+func (r *Runner) recordClients(clients []*target, clientErr error) error {
+	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+		return withClientFailure(err, clientErr)
+	}
+	return nil
+}
+
 // postClusterFailed is the end of an apply whose post-cluster phase failed
 // (an interrupt between its steps too), with the failure of the clients
-// when a batch failed: the later failure must not hide it.
+// when a batch failed.
 func postClusterFailed(err, clientErr error) error {
-	out := fmt.Errorf("post-cluster tasks failed: %w", err)
-	if clientErr != nil {
-		out = errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), out)
+	return withClientFailure(fmt.Errorf("post-cluster tasks failed: %w", err), clientErr)
+}
+
+// withClientFailure joins the failure of the clients, when a batch failed,
+// to a later failure err: the later failure must not hide it.
+func withClientFailure(err, clientErr error) error {
+	if clientErr == nil {
+		return err
 	}
-	return out
+	return errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), err)
 }

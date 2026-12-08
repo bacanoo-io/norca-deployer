@@ -125,9 +125,9 @@ GitHub release.
 - A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
   good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
   or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.
-- An apply whose post-cluster phase fails, or is interrupted between its steps, after a batch of client nodes failed
-  reports both failures. It reported the post-cluster one alone, so the clients that were not provisioned went
-  unmentioned.
+- An apply whose post-cluster phase fails, or is interrupted between its steps, or that cannot save the installed
+  nodes after a batch of client nodes failed reports both failures. It reported the later one alone, so the clients
+  that were not provisioned went unmentioned.
 - A derivative of Debian or Ubuntu (Linux Mint, Pop!_OS, elementary, LMDE, Kali) gets `libvirt-daemon-lock` only when
   its repositories have it: its version numbers its own releases, not Debian's, and its release may not have the
   package. Linux Mint 22 asked for it and failed; a derivative of Debian 13 or Ubuntu 26.04 did not get it, and
