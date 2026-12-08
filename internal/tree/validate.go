@@ -111,15 +111,17 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	return errors.Join(errs...)
 }
 
-// placeholderValue is the value rigger stack validate is given for a
-// variable the build made: a resolved secret or a decrypted KV value,
-// which never goes to disk.
+// placeholderValue is the value rigger stack validate is given in place of
+// a secret: a variable the build made (a resolved secret, a decrypted KV
+// value) or a text a value form gave, as a whole value or inside one. A
+// number or bool variable gets 0 or false instead (typedPlaceholder). No
+// secret goes to rigger or to disk.
 const placeholderValue = "workbook-validate-placeholder"
 
 // riggerValidateCommand is the command line and the environment of rigger
 // stack validate for the stack s written under dir. The values rigger
 // cannot read from the files of the stack go in its environment
-// (RIGGER_VAR_<name>), never in a file: the values of the run, the
+// (RIGGER_VAR_<name>): the values of the run, the
 // variables the build made (the resolved secrets, the decrypted KV values)
 // and the values a value form gave. Without -f rigger puts them over each
 // value file of the stack (values/, examples/) and validates the stack
