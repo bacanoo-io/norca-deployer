@@ -20,6 +20,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // CheckSyntax parses every HCL file of the built stacks: a file that is no
@@ -151,7 +153,12 @@ func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error)
 	for name, v := range s.Values {
 		text, isText := v.(string)
 		if slices.Contains(built, name) || isText && slices.Contains(s.Sensitive, text) {
-			// The whole value: a placeholder of the type of the variable.
+			// The whole value: a placeholder of the type of the variable,
+			// which rigger converts whatever the secret is. The secret is
+			// checked here as rigger would convert it, and not named.
+			if err := convertsTo(text, primitive[name]); err != nil {
+				return nil, nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
+			}
 			v = typedPlaceholder(primitive[name])
 		}
 		given[name] = placeholdSecrets(v, s.Sensitive)
@@ -202,6 +209,20 @@ func typedPlaceholder(typ string) string {
 		return "false"
 	}
 	return placeholderValue
+}
+
+// convertsTo reports whether the text of a secret converts to the type typ
+// of its variable (number, bool; any other type takes a text), as rigger
+// converts a value; the error does not hold the text.
+func convertsTo(text, typ string) error {
+	want := map[string]cty.Type{"number": cty.Number, "bool": cty.Bool}[typ]
+	if want == cty.NilType {
+		return nil
+	}
+	if _, err := convert.Convert(cty.StringVal(text), want); err != nil {
+		return fmt.Errorf("the secret is no %s", typ)
+	}
+	return nil
 }
 
 // riggerValuesFile writes the values of the stack name, as the servers get

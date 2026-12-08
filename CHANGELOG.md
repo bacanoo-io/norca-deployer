@@ -141,7 +141,8 @@ GitHub release.
   quoted, so `"1.2"` stays a text, and a null as a null, as the servers get it (a stack whose string, number or bool
   variable is null gets a values file of its values, secrets as placeholders, which the environment cannot hold). A
   list or an object for a string, number or bool variable is an error of the stack: rigger read it as a text. A
-  secret that is the whole value of a number or bool variable gets the placeholder `0` or `false`. A variable without a default that the run gives a value had
+  secret that is the whole value of a number or bool variable gets the placeholder `0` or `false`, once the deployer
+  has checked that the secret converts to that type; the error names the value, not the secret. A variable without a default that the run gives a value had
   none; a placeholder for a whole value failed a typed value (`replicas = 3`) or an object that holds a secret; and a
   values file stopped rigger from validating the stack with each of its own value files.
 - The `norca binary` step of `release.source host-package` answers "not done" on a node whose bin directory has no

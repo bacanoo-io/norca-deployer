@@ -263,3 +263,39 @@ variable "password" {
 		}
 	}
 }
+
+// The placeholder of a secret number or bool would pass any text, so the
+// deployer checks the secret itself, as rigger converts it, and names the
+// value without the secret: PORT=abc failed only on the servers.
+func TestRiggerValidateCommandChecksASecretOfAType(t *testing.T) {
+	decl := []byte(`variable "port" {
+  type      = number
+  sensitive = true
+}
+variable "on" {
+  type      = bool
+  sensitive = true
+}
+`)
+	for _, tc := range []struct {
+		port, on string
+		bad      string
+	}{
+		{port: "8080", on: "true"},
+		{port: "1.5e3", on: "false"},
+		{port: "abc", on: "true", bad: "port"},
+		{port: "8080", on: "yes", bad: "on"},
+	} {
+		s := &Stack{Name: "app", Files: map[string][]byte{"variables.hcl": decl},
+			Values: map[string]any{"port": tc.port, "on": tc.on}, Sensitive: []string{tc.port, tc.on}}
+		_, _, err := riggerValidateCommand(t.TempDir(), s)
+		switch {
+		case tc.bad == "" && err != nil:
+			t.Errorf("%s, %s: %v", tc.port, tc.on, err)
+		case tc.bad != "" && (err == nil || !strings.Contains(err.Error(), "value "+tc.bad)):
+			t.Errorf("%s, %s: err = %v, want value %s refused", tc.port, tc.on, err, tc.bad)
+		case err != nil && (strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "yes")):
+			t.Errorf("the secret in the error: %v", err)
+		}
+	}
+}
