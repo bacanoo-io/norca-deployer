@@ -12,13 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
-	"github.com/zclconf/go-cty/cty"
 )
 
 // CheckSyntax parses every HCL file of the built stacks: a file that is no
@@ -66,7 +67,7 @@ func WriteStacks(out string, stacks []*Stack) error {
 
 // RiggerValidate runs the installed rigger program (rigger stack validate)
 // on each stack, written to a temporary directory (design G23), with the
-// values of the stack (riggerValidateArgs): the variables the build made
+// values of the stack (riggerValidateCommand): the variables the build made
 // and a value that holds a secret get placeholders.
 func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	if rigger == "" {
@@ -93,11 +94,12 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 	for _, s := range stacks {
 		var out bytes.Buffer
 
-		args, err := riggerValidateArgs(dir, s)
+		args, env, err := riggerValidateCommand(dir, s)
 		if err != nil {
 			return err
 		}
 		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = env
 		cmd.Stdout, cmd.Stderr = &out, &out
 
 		if err := cmd.Run(); err != nil {
@@ -113,35 +115,89 @@ func RiggerValidate(ctx context.Context, rigger string, stacks []*Stack) error {
 // which never goes to disk.
 const placeholderValue = "workbook-validate-placeholder"
 
-// riggerValidateArgs are the arguments of rigger stack validate for the
-// stack s written under dir, with a values file next to the stack: the
-// stack's own values as they are, typed, so that a variable without a
-// default that the run gives a value has one, and a validation rule sees
-// what the servers will. The variables the build made (the resolved
-// secrets, the decrypted KV values) and a value that holds a secret get a
-// placeholder: no secret goes to disk.
-func riggerValidateArgs(dir string, s *Stack) ([]string, error) {
-	args := []string{"stack", "validate", filepath.Join(dir, s.Name)}
-	if len(s.Values) == 0 {
-		return args, nil
+// riggerValidateCommand is the command line and the environment of rigger
+// stack validate for the stack s written under dir. The values rigger
+// cannot read from the files of the stack go in its environment
+// (RIGGER_VAR_<name>), never in a file: the values of the run, the
+// variables the build made (the resolved secrets, the decrypted KV values)
+// and the values a value form gave. Without -f rigger puts them over each
+// value file of the stack (values/, examples/) and validates the stack
+// with each, as the servers plan it. A value as values/default.vars.hcl
+// has it is not given: rigger reads it there. A secret is a placeholder,
+// in place, so a value keeps its type; none reaches rigger.
+func riggerValidateCommand(dir string, s *Stack) (args, env []string, err error) {
+	args = []string{"stack", "validate", filepath.Join(dir, s.Name)}
+	// The variables of the shell of the deployer are not those of the run.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, riggerVarPrefix) {
+			env = append(env, kv)
+		}
+	}
+	var inFile map[string]any
+	if data, ok := s.Files[defaultValuesFile]; ok {
+		if inFile, err = values.ParseVars(data, defaultValuesFile); err != nil {
+			return nil, nil, fmt.Errorf("stack %s: %w", s.Name, err)
+		}
 	}
 	built := slices.Concat(s.stackVars, s.plainVars)
-	f := hclwrite.NewEmptyFile()
 	for _, name := range slices.Sorted(maps.Keys(s.Values)) {
 		v := s.Values[name]
-		if slices.Contains(built, name) || holdsSecret(v, s.Sensitive) {
-			f.Body().SetAttributeValue(name, cty.StringVal(placeholderValue))
+		if fv, ok := inFile[name]; ok && reflect.DeepEqual(fv, v) {
 			continue
 		}
-		cv, err := ctyOf(v)
-		if err != nil {
-			return nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
+		if slices.Contains(built, name) {
+			v = placeholderValue
 		}
-		f.Body().SetAttributeValue(name, cv)
+		text, err := riggerVarText(placeholdSecrets(v, s.Sensitive))
+		if err != nil {
+			return nil, nil, fmt.Errorf("stack %s: value %s: %w", s.Name, name, err)
+		}
+		env = append(env, riggerVarPrefix+name+"="+text)
 	}
-	path := filepath.Join(dir, s.Name+".vars.hcl")
-	if err := os.WriteFile(path, f.Bytes(), 0o600); err != nil {
-		return nil, err
+	return args, env, nil
+}
+
+// riggerVarPrefix starts the name of a variable of the environment that
+// gives rigger the value of the variable <name> of a stack.
+const riggerVarPrefix = "RIGGER_VAR_"
+
+// riggerVarText is a value as rigger reads it from RIGGER_VAR_<name>, as
+// it reads --var: a text, a number or a bool as written (rigger converts it
+// to the type of the variable), a list or an object as an HCL expression.
+func riggerVarText(v any) (string, error) {
+	switch t := v.(type) {
+	case string:
+		return t, nil
+	case map[string]any, []any:
+		cv, err := ctyOf(t)
+		if err != nil {
+			return "", err
+		}
+		return string(hclwrite.TokensForValue(cv).Bytes()), nil
 	}
-	return append(args, "--values", path), nil
+	return fmt.Sprint(v), nil
+}
+
+// placeholdSecrets returns v with each text that is a secret replaced by
+// the placeholder, at any depth.
+func placeholdSecrets(v any, secrets []string) any {
+	switch t := v.(type) {
+	case string:
+		if slices.Contains(secrets, t) {
+			return placeholderValue
+		}
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = placeholdSecrets(e, secrets)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = placeholdSecrets(e, secrets)
+		}
+		return out
+	}
+	return v
 }

@@ -4,77 +4,98 @@
 package tree
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 )
+
+// envOf returns the value of RIGGER_VAR_<name> in env, and whether it is
+// there.
+func envOf(env []string, name string) (string, bool) {
+	var v string
+	found := false
+	for _, kv := range env {
+		if rest, ok := strings.CutPrefix(kv, "RIGGER_VAR_"+name+"="); ok {
+			v, found = rest, true
+		}
+	}
+	return v, found
+}
+
+// nospace drops the white space of s.
+func nospace(s string) string { return strings.Join(strings.Fields(s), "") }
 
 // rigger stack validate is given a value for each variable the build
 // made (a resolved secret, a decrypted KV value): they have no default,
 // and without a value the validation failed. The values are placeholders,
-// never the secrets (doc/errors.md 4.3).
-func TestRiggerValidateArgsGiveTheGeneratedVariables(t *testing.T) {
-	dir := t.TempDir()
+// never the secrets (doc/errors.md 4.3). They go in the environment of
+// rigger (RIGGER_VAR_<name>), not in a file: rigger then validates the
+// stack with each of its value files, as without values.
+func TestRiggerValidateCommandGivesTheGeneratedVariables(t *testing.T) {
+	t.Setenv("RIGGER_VAR_stray", "of the shell")
 	s := &Stack{Name: "platform", Values: map[string]any{"workbook_secret_1": "s3cr3t", "kv_value_1": "plain"},
-		stackVars: []string{"workbook_secret_1"}, plainVars: []string{"kv_value_1"}}
+		Sensitive: []string{"s3cr3t"}, stackVars: []string{"workbook_secret_1"}, plainVars: []string{"kv_value_1"}}
 
-	args, err := riggerValidateArgs(dir, s)
+	args, env, err := riggerValidateCommand(t.TempDir(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.Index(args, "--values")
-	if args[0] != "stack" || args[1] != "validate" || i < 0 || i+1 >= len(args) {
+	if args[0] != "stack" || args[1] != "validate" || slices.Contains(args, "--values") {
 		t.Fatalf("args %q", args)
 	}
-	data, err := os.ReadFile(args[i+1])
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, name := range []string{"workbook_secret_1", "kv_value_1"} {
-		if !strings.Contains(string(data), name) {
-			t.Errorf("no value for %s:\n%s", name, data)
+		if v, ok := envOf(env, name); !ok || v != placeholderValue {
+			t.Errorf("RIGGER_VAR_%s = %q, %t; want the placeholder", name, v, ok)
 		}
 	}
-	if strings.Contains(string(data), "s3cr3t") {
-		t.Fatalf("a secret on disk:\n%s", data)
+	if strings.Contains(strings.Join(env, "\n"), "s3cr3t") {
+		t.Fatal("a secret in the environment of rigger")
 	}
-	if filepath.Dir(args[i+1]) == filepath.Join(dir, s.Name) {
-		t.Fatalf("the values file is in the stack directory: %s", args[i+1])
+	// The servers see no variable of the shell of the deployer.
+	if _, ok := envOf(env, "stray"); ok {
+		t.Error("RIGGER_VAR_stray of the shell reaches rigger")
+	}
+	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), "PATH=") }) {
+		t.Error("the environment of rigger lost PATH")
 	}
 }
 
-// A written stack's variable without a default may get its value from
-// the run (a binding's values): rigger stack validate is given the stack's
-// own values as they are, typed, so that a missing value and a validation
-// rule see what the servers will; a value a value form read (sensitive)
-// is a placeholder, never the secret.
-func TestRiggerValidateArgsGiveTheStacksOwnValues(t *testing.T) {
-	dir := t.TempDir()
-	s := &Stack{Name: "app",
-		Values:    map[string]any{"replicas": 3, "image_tag": "1.2", "password": "s3cr3t", "workbook_secret_1": "other"},
-		Sensitive: []string{"s3cr3t", "other"}, stackVars: []string{"workbook_secret_1"}}
+// A written stack: rigger reads values/default.vars.hcl itself, so a value
+// as it is there is not given again. A value of the run, or one a value
+// form gave, is given as it is, typed; in a value that holds a secret only
+// the secret is a placeholder, so an object stays an object.
+func TestRiggerValidateCommandGivesTheValuesRiggerCannotRead(t *testing.T) {
+	file := []byte("replicas = 3\nimage_tag = \"1.2\"\ndb = { user = \"app\", password = \"!enc:x\" }\n")
+	vals, err := values.ParseVars(file, "default.vars.hcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals["image_tag"] = "1.3" // of the run
+	vals["db"] = map[string]any{"user": "app", "password": "s3cr3t"}
+	vals["zones"] = []any{"a", "b"} // of the run
+	s := &Stack{Name: "app", Files: map[string][]byte{defaultValuesFile: file}, Values: vals, Sensitive: []string{"s3cr3t"}}
 
-	args, err := riggerValidateArgs(dir, s)
+	_, env, err := riggerValidateCommand(t.TempDir(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.Index(args, "--values")
-	if i < 0 {
-		t.Fatalf("args %q", args)
+	if v, ok := envOf(env, "replicas"); ok {
+		t.Errorf("RIGGER_VAR_replicas = %q: rigger reads it from the file", v)
 	}
-	data, err := os.ReadFile(args[i+1])
-	if err != nil {
-		t.Fatal(err)
+	if v, _ := envOf(env, "image_tag"); v != "1.3" {
+		t.Errorf("RIGGER_VAR_image_tag = %q, want 1.3", v)
 	}
-	got := squash(string(data))
-	for _, want := range []string{`replicas = 3`, `image_tag = "1.2"`, `password = "` + placeholderValue + `"`, `workbook_secret_1 = "` + placeholderValue + `"`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("no %s in the values file:\n%s", want, data)
-		}
+	if v, _ := envOf(env, "zones"); nospace(v) != `["a","b"]` {
+		t.Errorf("RIGGER_VAR_zones = %q, want a list", v)
 	}
-	if strings.Contains(string(data), "s3cr3t") || strings.Contains(string(data), "other") {
-		t.Fatalf("a secret on disk:\n%s", data)
+	db, _ := envOf(env, "db")
+	if got := nospace(db); !strings.Contains(got, `password="`+placeholderValue+`"`) || !strings.Contains(got, `user="app"`) ||
+		!strings.HasPrefix(got, "{") {
+		t.Errorf("RIGGER_VAR_db = %q, want the object with the password a placeholder", db)
+	}
+	if strings.Contains(strings.Join(env, "\n"), "s3cr3t") {
+		t.Fatal("a secret in the environment of rigger")
 	}
 }

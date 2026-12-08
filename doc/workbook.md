@@ -491,7 +491,7 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | Command | What it does |
 | --- | --- |
 | `workbook init [-d DIR]` | writes `workbook.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
-| `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack with its values, the variables of resolved values and the values that hold a secret given placeholders (never the secrets) |
+| `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack, with each of its value files and the values of the run over them (`RIGGER_VAR_<name>`); the variables of resolved values and the secrets are placeholders (never the secrets) |
 | `workbook build --out DIR` | writes the stacks the workbook is applied as, to read or to validate |
 | `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
 | `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
