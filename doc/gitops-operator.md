@@ -341,7 +341,13 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
 - `norca-deployer gitops sync --object norca-system/federation --prune-guarded` sets a new
   `spec.prune_guarded_request` instead: the operator runs the Binding once with prune-guarded, and the servers delete
   and change the resources its runs hold (the status lists them in `held`). Only `gitops sync` with `--object`
-  takes the flag; a Binding without a `federation` source is refused, and nothing is written.
+  takes the flag; a Binding without a `federation` source is refused, and nothing is written. **A paused Binding
+  takes the request without running**: it is recorded as served, and nothing is deleted, so ask again after
+  `resume`.
+- **A failed run does not keep the request it served**, a sync or a prune-guarded one: the operator records a
+  request as served when it takes it, before the run ends. The retries and the later runs run as if it had not
+  been asked, so a first package stays planned (`OutOfSync`) and what the release holds stays in `held`. Ask again
+  with a new `gitops sync` (with `--prune-guarded` for the held changes).
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
   the new head.
 
@@ -380,7 +386,8 @@ make. `takesOver` is what a plan that was not applied would take over, for examp
 `norca-system/base: an apply takes over resources no release owns: namespace/team`; the message of `Ready` repeats
 it while the Binding is `OutOfSync`. `pruneGuardedRequestServed` is the `prune_guarded_request` the last run that
 took one served: the run records it when it starts, so a request whose run never started (the operator stopped
-before) is served by the next operator.
+before) is served by the next operator. A run that cannot write that record runs without prune-guarded, logs a
+warning and leaves the request unserved, so a later run serves it.
 
 ## What differs from the watcher
 

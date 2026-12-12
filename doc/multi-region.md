@@ -200,7 +200,7 @@ A run without `adopt` refuses a plan that takes over resources: set `adopt = tru
 norca-deployer gitops sync --object norca-system/federation --prune-guarded
 ```
 
-The command gives the Binding a new `prune_guarded_request`, and the operator runs the binding once with prune-guarded: the servers delete and change what the release held, and `held` empties. The next runs hold again. Only the Binding `norca-system/federation` takes `--prune-guarded`. The run records the request as served (`pruneGuardedRequestServed`) when it starts, so an operator that stops before the run leaves it to the next one.
+The command gives the Binding a new `prune_guarded_request`, and the operator runs the binding once with prune-guarded: the servers delete and change what the release held, and `held` empties. The next runs hold again. Only the Binding `norca-system/federation` takes `--prune-guarded`. The run records the request as served (`pruneGuardedRequestServed`) when it starts, so an operator that stops before the run leaves it to the next one; a run that cannot write the record goes on without prune-guarded and leaves the request to a later run. A run that fails after it started does not keep the request, and a paused Binding takes it without running: ask again (see the [operator's commands](gitops-operator.md)).
 
 > [!IMPORTANT]
 > **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/gitops/federation/token` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.

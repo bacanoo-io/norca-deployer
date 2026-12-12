@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/fedverify"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -147,6 +148,148 @@ type treeDecider struct{ treeApplierFunc }
 
 func (treeDecider) HealAllowed(*config.GitOpsBinding, []DriftedRelease) (bool, error) {
 	return true, nil
+}
+
+// fedReconciler is a reconciler of norca-gitops on api with the federation
+// binding b registered, its status in store.
+func fedReconciler(t *testing.T, api APIClient, b *config.GitOpsBinding, store StatusStore, logger *RingLogger) *Reconciler {
+	t.Helper()
+
+	r := NewReconciler(logger, api, time.Millisecond)
+	r.SetStore(store)
+	r.SetFederationVerifier(fedverify.Verify)
+	t.Cleanup(r.Close)
+	r.RegisterBinding(*b)
+
+	return r
+}
+
+// fedApplies are the PruneGuarded switches of the applies api got, in their
+// order.
+func fedApplies(api *fakeNorca) []bool {
+	var out []bool
+	for _, req := range api.asked() {
+		if strings.HasPrefix(req.Path, "/v1/rigger/stack/apply") {
+			out = append(out, req.PruneGuarded)
+		}
+	}
+
+	return out
+}
+
+// served waits until the status in store names the prune-guarded request
+// served and the binding is idle.
+func served(t *testing.T, r *Reconciler, store StatusStore, b *config.GitOpsBinding, request string) {
+	t.Helper()
+
+	waitFor(t, func() bool {
+		st, err := store.Load(t.Context(), b)
+		return err == nil && st.PruneGuardedRequestServed == request
+	})
+	waitIdle(t, r, b.Name)
+}
+
+// A prune-guarded request a run took is not taken again, also before the
+// status shows it served (norca-gitops may see the spec again first):
+// ScheduleRequest drops it and schedules nothing when nothing else is asked,
+// a sync asked with it runs without PruneGuarded, and a new request is taken.
+func TestReconciler_ScheduleRequestTakesAPruneGuardedRequestOnce(t *testing.T) {
+	key := newFedKey(t)
+	api := fedNorca(signedPackage(t, key, 1, 1, fedStackFiles("a"), ""))
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+	r := fedReconciler(t, api, b, store, nil)
+
+	p1 := RunRequest{PruneGuarded: true, PruneGuardedRequest: "p1"}
+	if !r.ScheduleRequest(b.Name, p1) {
+		t.Fatal("p1 was not scheduled")
+	}
+	served(t, r, store, b, "p1")
+
+	if r.ScheduleRequest(b.Name, p1) || r.active(b.Name) {
+		t.Fatal("p1 was taken twice")
+	}
+
+	if !r.ScheduleRequest(b.Name, RunRequest{Apply: true, PruneGuarded: true, PruneGuardedRequest: "p1"}) {
+		t.Fatal("the sync was not scheduled")
+	}
+	waitFor(t, func() bool { return len(fedApplies(api)) == 2 })
+	waitIdle(t, r, b.Name)
+
+	if !r.ScheduleRequest(b.Name, RunRequest{PruneGuarded: true, PruneGuardedRequest: "p2"}) {
+		t.Fatal("p2 was not scheduled")
+	}
+	served(t, r, store, b, "p2")
+
+	if got := fedApplies(api); !slices.Equal(got, []bool{true, false, true}) {
+		t.Fatalf("PruneGuarded of the applies %v; want p1's, the sync's without it, p2's", got)
+	}
+}
+
+// refusingStore is a status store whose writes of a served prune-guarded
+// request fail while refuse is set.
+type refusingStore struct {
+	StatusStore
+	refuse atomic.Bool
+}
+
+func (s *refusingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	if s.refuse.Load() && st.PruneGuardedRequestServed != "" {
+		return errors.New("the status store is unavailable")
+	}
+
+	return s.StatusStore.Save(ctx, b, st)
+}
+
+// A run that cannot record its prune-guarded request as served does not
+// prune: it runs without PruneGuarded (the sync asked with it still
+// applies), says so in the log, leaves the request unserved and lets
+// ScheduleRequest take it again, so that a later run serves it.
+func TestReconciler_PruneGuardedServedWriteFails(t *testing.T) {
+	key := newFedKey(t)
+	pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+	api := fedNorca(pkg)
+	b := federationBinding(false, key.publicPEM)
+	store := &refusingStore{StatusStore: &MemoryStore{}}
+	store.refuse.Store(true)
+	logger := NewRingLogger(100)
+	r := fedReconciler(t, api, b, store, logger)
+
+	p1 := RunRequest{Apply: true, PruneGuarded: true, PruneGuardedRequest: "p1"}
+	if !r.ScheduleRequest(b.Name, p1) {
+		t.Fatal("p1 was not scheduled")
+	}
+	waitFor(t, func() bool {
+		st, err := store.Load(t.Context(), b)
+		return err == nil && st.LastAppliedCommit == revisionOf(pkg)
+	})
+	waitIdle(t, r, b.Name)
+
+	st, err := store.Load(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.PruneGuardedRequestServed != "" || st.Phase != PhaseInSync {
+		t.Fatalf("status %+v; want p1 unserved, InSync", st)
+	}
+	if got := fedApplies(api); !slices.Equal(got, []bool{false}) {
+		t.Fatalf("PruneGuarded of the applies %v; want one apply without it", got)
+	}
+	if !slices.ContainsFunc(logger.All(), func(e LogEntry) bool {
+		return e.Phase == "WARN" && strings.Contains(e.Details, "prune-guarded") && strings.Contains(e.Error, "p1")
+	}) {
+		t.Fatalf("no warning of the unrecorded request in %+v", logger.All())
+	}
+
+	store.refuse.Store(false)
+	if !r.ScheduleRequest(b.Name, p1) {
+		t.Fatal("p1 was not taken again")
+	}
+	served(t, r, store, b, "p1")
+
+	if got := fedApplies(api); !slices.Equal(got, []bool{false, true}) {
+		t.Fatalf("PruneGuarded of the applies %v; want the second with it", got)
+	}
 }
 
 // A rollback can't restore the write-only secrets of a CSI volume or an

@@ -81,7 +81,8 @@ type debouncer struct {
 	// the requests of the triggers it coalesces add up.
 	request RunRequest
 	// taken is the last prune-guarded request a run took: ScheduleRequest
-	// does not take it again while the run has not recorded it yet.
+	// does not take it again while the run has not recorded it yet. A run
+	// that cannot record it clears it (servePruneGuarded).
 	taken   string
 	waiting bool // the timer is set
 	running bool
@@ -428,7 +429,8 @@ type RunRequest struct {
 	// delete and change the resources a federation run holds otherwise.
 	// It applies, as Apply does. PruneGuardedRequest names the request (the
 	// prune_guarded_request of the Binding object): the run records it in
-	// the status as served when it starts.
+	// the status as served when it starts, and runs without PruneGuarded
+	// when it cannot.
 	PruneGuarded        bool
 	PruneGuardedRequest string
 }
@@ -592,11 +594,11 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 
 	// The run serves the prune-guarded request it took, also when it does
 	// not start (a paused binding): the status says so from now on. A
-	// restart before this write serves it again.
-	if req.PruneGuardedRequest != "" {
-		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
-			st.PruneGuardedRequestServed = req.PruneGuardedRequest
-		})
+	// restart before this write serves it again. A run that cannot record
+	// it does not prune: a request served without the record would be
+	// served again by the next operator.
+	if req.PruneGuardedRequest != "" && !r.servePruneGuarded(ctx, &binding, req.PruneGuardedRequest, log) {
+		req.PruneGuarded, req.PruneGuardedRequest = false, ""
 	}
 
 	// A webhook is a trigger only: the run takes the head of the branch or
@@ -1055,6 +1057,36 @@ func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.Gi
 		notifier.Notify(Notification{Event: config.NotifyImageFailed, Binding: b.Name, Commit: commit,
 			Summary: "the image update " + u.String() + " failed", Error: u.LastError})
 	}
+}
+
+// servePruneGuarded records the prune-guarded request as served in the
+// status of the binding, and reports whether it did. When the status is not
+// written, it says so in the log and gives the request back to
+// ScheduleRequest, which takes it again when norca-gitops asks for it: the
+// run goes on without it.
+func (r *Reconciler) servePruneGuarded(ctx context.Context, b *config.GitOpsBinding, request string, log func(phase, details string, err error)) bool {
+	if unregistered(ctx) {
+		// The binding is gone: nothing runs for it.
+		return false
+	}
+
+	_, err := r.updateStatus(context.WithoutCancel(ctx), b, func(st *BindingStatus) {
+		st.PruneGuardedRequestServed = request
+	})
+	if err == nil {
+		return true
+	}
+
+	log("WARN", "The prune-guarded request was not recorded as served: the run goes on without prune-guarded, and a later run serves the request",
+		fmt.Errorf("prune_guarded_request %q: %w", request, err))
+
+	r.mu.Lock()
+	if d := r.debouncers[b.Name]; d != nil && d.taken == request {
+		d.taken = ""
+	}
+	r.mu.Unlock()
+
+	return false
 }
 
 // saveStatus changes the status of a binding; a status that can't be kept

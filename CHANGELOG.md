@@ -51,7 +51,9 @@ GitHub release.
   `InSync`, and `Ready` names them. `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
   writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
   source), and the operator runs it once with prune-guarded, so that the servers make the held changes. The run
-  records the request in `pruneGuardedRequestServed` when it starts. `gitops status` shows `Held:` and `Takeover:`
+  records the request in `pruneGuardedRequestServed` when it starts; a run that cannot write that record goes on
+  without prune-guarded, logs a warning and leaves the request to a later run. A failed run does not keep the
+  request, and a paused Binding takes it without running: ask again. `gitops status` shows `Held:` and `Takeover:`
   rows.
 - `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
   `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
