@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -174,6 +175,184 @@ func createFederationBindingToken(cli *remoteCLI) (secret, accessor string, err 
 		return "", "", fmt.Errorf("make the token %s: the answer has no secret and accessor ID", config.FederationBindingName)
 	}
 	return token.SecretID, token.AccessorID, nil
+}
+
+// The configuration binding of the region: the Binding object federation of
+// norca-system, of the operator norca-gitops.
+const (
+	federationBindingObjectGroup = "gitops.norca.io"
+	federationBindingObjectKind  = "Binding"
+	federationBindingObjectLabel = "Binding " + config.SystemNamespace + "/" + config.FederationBinding
+)
+
+// writesFederationBinding reports whether apply writes the configuration
+// binding: in the regional mode, when the plan gives trusted keys.
+func (r *Runner) writesFederationBinding() bool {
+	return r.plan.FederationMode() && len(r.plan.Federation.TrustedKeys) > 0
+}
+
+// deployFederationBinding writes the configuration binding of the region
+// (applyFederationBindingObject) with the management token.
+func (r *Runner) deployFederationBinding(first *target, token string) error {
+	if !r.writesFederationBinding() {
+		return nil
+	}
+	if token == "" {
+		fmt.Printf("    [WARN] No management token: the configuration binding (%s) is not written\n", federationBindingObjectLabel)
+		return nil
+	}
+	return r.applyFederationBindingObject(first.cli(r, token))
+}
+
+// applyFederationBindingObject writes the configuration binding of the
+// region, the Binding federation of norca-system, when the plan gives
+// trusted keys (otherwise it does nothing): its federation.trusted_keys are
+// the keys of the files of federation.trusted_keys, its policy.mode is
+// federation.apply_mode, its tokens.default is the secret apply stores the
+// binding's token in, and federation.adopt is set to true when the plan's
+// adopt is true. These keys alone are the plan's: the rest of the object
+// (the requests sync_request and prune_guarded_request, the other keys of
+// the spec, the labels) is kept as it is, and so is adopt when the plan's is
+// false, so that a person may set it on the object. A Binding whose keys
+// already are the plan's is not written.
+//
+// The write is a check-and-set on the object as read (a new one must not
+// exist yet). A write that loses it reads the object again and is made once
+// more; a second loss is an error.
+func (r *Runner) applyFederationBindingObject(cli *remoteCLI) error {
+	if !r.writesFederationBinding() {
+		return nil
+	}
+	keys, err := r.plan.FederationTrustedKeys()
+	if err != nil {
+		return err
+	}
+	for attempt := 0; ; attempt++ {
+		obj, index, err := readFederationBindingObject(cli)
+		if err != nil {
+			return err
+		}
+		created := obj == nil
+		if created {
+			obj = map[string]any{
+				"Group":     federationBindingObjectGroup,
+				"Kind":      federationBindingObjectKind,
+				"Namespace": config.SystemNamespace,
+				"Name":      config.FederationBinding,
+			}
+		}
+		spec, _ := obj["Spec"].(map[string]any)
+		if spec == nil {
+			spec = map[string]any{}
+		}
+		changed, err := r.setFederationBindingSpec(spec, keys)
+		if err != nil {
+			return err
+		}
+		if !created && !changed {
+			fmt.Printf("    Configuration binding (%s) unchanged (skipped)\n", federationBindingObjectLabel)
+			return nil
+		}
+		obj["Spec"] = spec
+		data, err := json.Marshal(obj)
+		if err != nil {
+			return fmt.Errorf("the %s: %w", federationBindingObjectLabel, err)
+		}
+		q := url.Values{"namespace": {config.SystemNamespace}, "cas": {strconv.FormatUint(index, 10)}}
+		status, out, err := cli.api("PUT", federationBindingObjectPath()+"?"+q.Encode(), data)
+		switch {
+		case err != nil:
+			return apiError("write the "+federationBindingObjectLabel, status, out, err)
+		case status == 200:
+			fmt.Printf("    [OK] Configuration binding (%s) written\n", federationBindingObjectLabel)
+			return nil
+		case status == 409 && attempt == 0:
+			continue
+		case status == 409:
+			return fmt.Errorf("write the %s: another writer changed it twice while apply wrote it; run apply again", federationBindingObjectLabel)
+		case status == 404:
+			return apiError("write the "+federationBindingObjectLabel+" (the kind "+federationBindingObjectGroup+"/"+federationBindingObjectKind+
+				" is registered by the module norca/norca-gitops: install it with a release of the plan's rigger stack)", status, out, nil)
+		default:
+			return apiError("write the "+federationBindingObjectLabel, status, out, nil)
+		}
+	}
+}
+
+// setFederationBindingSpec sets the keys of the plan in spec, the spec of
+// the Binding as read, and reports whether that changed it. A spec with a
+// source other than federation is an error: the operator takes one source.
+func (r *Runner) setFederationBindingSpec(spec map[string]any, keys []string) (bool, error) {
+	for _, source := range []string{"repository", "published", "workbook"} {
+		if _, ok := spec[source]; ok {
+			return false, fmt.Errorf("the %s has the source %s: the configuration binding takes only the federation source; remove %s from the object, or the object, and apply again",
+				federationBindingObjectLabel, source, source)
+		}
+	}
+	before, err := json.Marshal(spec)
+	if err != nil {
+		return false, fmt.Errorf("the %s: %w", federationBindingObjectLabel, err)
+	}
+
+	fed := specBlock(spec, "federation")
+	fed["trusted_keys"] = keys
+	if r.plan.Federation.Adopt {
+		fed["adopt"] = true
+	}
+	specBlock(spec, "policy")["mode"] = r.plan.FederationApplyMode()
+	specBlock(spec, "tokens")["default"] = config.FederationTokenSecret
+
+	after, err := json.Marshal(spec)
+	if err != nil {
+		return false, fmt.Errorf("the %s: %w", federationBindingObjectLabel, err)
+	}
+	return string(before) != string(after), nil
+}
+
+// specBlock returns the block key of spec, put there empty when spec has
+// none (or a value that is no block).
+func specBlock(spec map[string]any, key string) map[string]any {
+	block, ok := spec[key].(map[string]any)
+	if !ok {
+		block = map[string]any{}
+		spec[key] = block
+	}
+	return block
+}
+
+// federationBindingObjectPath is the API path of the configuration
+// binding, without the query.
+func federationBindingObjectPath() string {
+	return "/v1/object/" + federationBindingObjectGroup + "/" + federationBindingObjectKind + "/" + config.FederationBinding
+}
+
+// readFederationBindingObject reads the configuration binding as the API
+// answers it, its numbers kept as they were written, and its modify index;
+// nil when there is none.
+func readFederationBindingObject(cli *remoteCLI) (map[string]any, uint64, error) {
+	q := url.Values{"namespace": {config.SystemNamespace}}
+	status, out, err := cli.api("GET", federationBindingObjectPath()+"?"+q.Encode(), nil)
+	switch {
+	case err != nil:
+		return nil, 0, apiError("read the "+federationBindingObjectLabel, status, out, err)
+	case status == 404:
+		return nil, 0, nil
+	case status != 200:
+		return nil, 0, apiError("read the "+federationBindingObjectLabel, status, out, nil)
+	}
+	dec := json.NewDecoder(strings.NewReader(out))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, 0, fmt.Errorf("read the %s: the answer is no object: %s", federationBindingObjectLabel, strings.TrimSpace(out))
+	}
+	var index uint64
+	if n, ok := obj["ModifyIndex"].(json.Number); ok {
+		if index, err = strconv.ParseUint(n.String(), 10, 64); err != nil {
+			return nil, 0, fmt.Errorf("read the %s: ModifyIndex %s: %w", federationBindingObjectLabel, n, err)
+		}
+	}
+	return obj, index, nil
 }
 
 // writeFederationBindingToken writes token into the item token of the secret

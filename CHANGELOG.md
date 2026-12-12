@@ -53,6 +53,15 @@ GitHub release.
   source), and the operator runs it once with prune-guarded, so that the servers make the held changes. The run
   records the request in `pruneGuardedRequestServed` when it starts. `gitops status` shows `Held:` and `Takeover:`
   rows.
+- `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
+  `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
+  configuration binding, the Binding `norca-system/federation`, after the Rigger stack (whose release of
+  `norca/norca-gitops` registers the kind). It sets the trusted keys, `policy.mode`, `tokens.default` and, when the
+  plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests, the other
+  keys and an `adopt = true` set on it. An unchanged Binding is not written; without trusted keys none is.
+  `validate` names a key file that does not read or holds anything but one such key. The federation example trusts
+  `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
+  `Binding:` (its phase, or `none`), `Applied:`, `Error:` and one `Held:` line per held resource.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

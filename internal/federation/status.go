@@ -17,11 +17,19 @@ import (
 // Status prints the state of the federation as the region of a holds it:
 // the region and whether it is the origin or a mirror, the origin, the
 // regions (sorted), the pointer (digest and object) or "none", the pair the
-// next publish takes, and one "warning:" line for each warning of the server.
+// next publish takes, the configuration binding of the region (its phase,
+// the revision it applied last, its last error and one "Held:" line for
+// each resource it holds; "none" without a Binding object), and one
+// "warning:" line for each warning of the server.
 func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	cur, _, err := a.Current((&api.QueryOptions{}).WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("reading the state of the federation: %w", err)
+	}
+
+	binding, err := a.Binding(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the configuration binding %s/%s: %w", bindingNamespace, bindingName, err)
 	}
 
 	var b strings.Builder
@@ -47,6 +55,8 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 		fmt.Fprintf(&b, "Next:    %d.%d\n", cur.Next.Epoch, cur.Next.Version)
 	}
 
+	writeBinding(&b, binding)
+
 	for _, warning := range cur.Warnings {
 		fmt.Fprintf(&b, "warning: %s\n", warning)
 	}
@@ -54,6 +64,35 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	_, err = io.WriteString(w, b.String())
 
 	return err
+}
+
+// writeBinding writes the lines of the configuration binding of Status.
+func writeBinding(b *strings.Builder, v *BindingView) {
+	switch {
+	case v == nil:
+		b.WriteString("Binding: none\n")
+
+		return
+	case v.Phase == "":
+		b.WriteString("Binding: no status yet (norca-gitops has not run it)\n")
+	default:
+		fmt.Fprintf(b, "Binding: %s\n", v.Phase)
+	}
+
+	applied := v.LastAppliedCommit
+	if applied == "" {
+		applied = "none"
+	}
+
+	fmt.Fprintf(b, "Applied: %s\n", applied)
+
+	if v.LastError != "" {
+		fmt.Fprintf(b, "Error:   %s\n", v.LastError)
+	}
+
+	for _, held := range v.Held {
+		fmt.Fprintf(b, "Held:    %s\n", held)
+	}
 }
 
 // History prints the published versions as the API returns them, newest

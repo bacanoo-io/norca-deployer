@@ -4,8 +4,12 @@
 package federation
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	rigger "github.com/bacanoo-io/norca/rigger"
@@ -13,29 +17,102 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
-// FederationAPI is what the program asks of the federation endpoints of the
-// Norca API: the state of the federation in a region, a publish, the
-// history of the versions and the origin check. The api.Federation client
-// is one.
+// FederationAPI is what the program asks of the Norca API of a region: the
+// state of the federation, a publish, the history of the versions, the
+// origin check and the configuration binding of the region. Client is one.
 type FederationAPI interface {
 	Current(q *api.QueryOptions) (*api.FederationCurrent, *api.QueryMeta, error)
 	Publish(req *api.FederationPublishRequest, q *api.WriteOptions) (*api.FederationPublishResponse, *api.WriteMeta, error)
 	History(q *api.QueryOptions) ([]*api.FederationHistoryItem, *api.QueryMeta, error)
 	OriginCheck(q *api.WriteOptions) (*api.FederationOriginCheck, *api.WriteMeta, error)
+	// Binding reads the configuration binding of the region; nil when
+	// there is no Binding object.
+	Binding(ctx context.Context) (*BindingView, error)
 }
 
-var _ FederationAPI = (*api.Federation)(nil)
+var _ FederationAPI = (*Client)(nil)
 
-// NewAPI returns the federation endpoints of the Norca API configured as
-// the norca command configures its client: NORCA_ADDR, NORCA_TOKEN,
-// NORCA_REGION and the TLS variables of the environment.
-func NewAPI() (*api.Federation, error) {
-	client, err := api.NewClient(api.DefaultConfig())
+// The configuration binding of a region: the Binding object federation of
+// norca-system, of the operator norca-gitops.
+const (
+	bindingGroup     = "gitops.norca.io"
+	bindingKind      = "Binding"
+	bindingName      = "federation"
+	bindingNamespace = "norca-system"
+)
+
+// BindingView is what status shows of the configuration binding of a
+// region: the fields of its status under the keys the operator writes them
+// with.
+type BindingView struct {
+	// Phase is the phase of the binding; empty while the operator has
+	// written no status.
+	Phase string `json:"phase"`
+	// LastAppliedCommit is the revision of the package applied last,
+	// e<epoch>.v<version>-<12 hex digits of the digest>.
+	LastAppliedCommit string `json:"lastAppliedCommit"`
+	// LastError is the error of the last run that failed.
+	LastError string `json:"lastError"`
+	// Held are the resources the binding holds, "<kind>/<namespace>/<name>:
+	// <reason>".
+	Held []string `json:"held"`
+}
+
+// Client is the federation endpoints of the Norca API and the read of the
+// region's configuration binding.
+type Client struct {
+	*api.Federation
+
+	objects *api.Objects
+}
+
+// NewAPI returns the client configured as the norca command configures its
+// own: NORCA_ADDR, NORCA_TOKEN, NORCA_REGION and the TLS variables of the
+// environment.
+func NewAPI() (*Client, error) {
+	return NewClient(api.DefaultConfig())
+}
+
+// NewClient returns the client of cfg.
+func NewClient(cfg *api.Config) (*Client, error) {
+	client, err := api.NewClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("Norca API: %w", err)
 	}
 
-	return client.Federation(), nil
+	return &Client{Federation: client.Federation(), objects: client.Objects()}, nil
+}
+
+// Binding reads the Binding object federation of norca-system; nil, and no
+// error, when there is none.
+func (c *Client) Binding(ctx context.Context) (*BindingView, error) {
+	q := (&api.QueryOptions{Namespace: bindingNamespace}).WithContext(ctx)
+
+	obj, _, err := c.objects.Get(bindingGroup, bindingKind, bindingName, q)
+	if err != nil {
+		if respErr, ok := errors.AsType[api.UnexpectedResponseError](err); ok && respErr.StatusCode() == http.StatusNotFound {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	view := &BindingView{}
+
+	if len(obj.Status) == 0 {
+		return view, nil
+	}
+
+	raw, err := json.Marshal(obj.Status)
+	if err != nil {
+		return nil, fmt.Errorf("the status: %w", err)
+	}
+
+	if err := json.Unmarshal(raw, view); err != nil {
+		return nil, fmt.Errorf("the status: %w", err)
+	}
+
+	return view, nil
 }
 
 // NewEngine returns the Rigger engine a configuration package is vendored

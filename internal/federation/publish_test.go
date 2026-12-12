@@ -4,6 +4,7 @@
 package federation_test
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -154,6 +155,10 @@ func (f *fakeAPI) History(*api.QueryOptions) ([]*api.FederationHistoryItem, *api
 
 func (f *fakeAPI) OriginCheck(*api.WriteOptions) (*api.FederationOriginCheck, *api.WriteMeta, error) {
 	return nil, nil, errors.New("OriginCheck is not used by a publish")
+}
+
+func (f *fakeAPI) Binding(context.Context) (*federation.BindingView, error) {
+	return nil, errors.New("Binding is not used by a publish")
 }
 
 // publish publishes the stack of dir with key through fake.

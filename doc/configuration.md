@@ -256,8 +256,13 @@ bus:
 | `weight` | Weight of this region, 0 or more |
 | `allowed_kinds` | Object kinds, beyond the built-in ones, that the package may carry into this region; a built-in kind counts only in its own group, so a built-in kind name in another group (for example `example.io/Tenant`) must be listed here too, by its bare name (`Tenant`): an entry is a kind name and allows that name in every group |
 | `cidrs` | Networks of the other regions (CIDRs or addresses). They may reach Serf WAN (`ports.serf`), RPC (`ports.rpc`) and the bus leaf port (`ports.bus_leafnode`) of the servers, and nothing else; `cluster_cidrs` stays as it is. Empty with `tuning.apply_firewall_rules`: `validate` warns, because a firewall that denies by default then keeps the regions apart |
+| `trusted_keys` | Files, relative to the plan, each with one PEM public key of a publisher (ECDSA, the `.pub` file of `rigger key generate`): the configuration package must be signed by one of them. **With them `apply` writes the configuration binding of the region**, the Binding `federation` of `norca-system`, after the Rigger stack; without them it writes none. A file that does not read, or holds anything but one such key, is an error that names it |
+| `apply_mode` | Policy mode of the configuration binding: `apply` (the default), every package after the first applies by itself; `plan-only`, every package stops at its plan. Needs `trusted_keys` |
+| `adopt` | `true` writes `adopt = true` into the configuration binding: the package may take over resources of the region that no release owns. `false` (the default) leaves the binding's `adopt` as it is, so one set on the object stays. Needs `trusted_keys` |
 
 The regional mode needs, in every plan: `security.tls_enabled`, `security.acl.enabled` and `security.pki.spiffe.trust_domain` written out (not derived from `metadata.name`), the same in every region. **`security.verify_server_hostname` defaults to `true` in this mode**; a written `false` is accepted with a warning. A plan with `join` also needs `security.pki.ca_cert_path` and `ca_key_path`: without them the region would generate a CA of its own, which the other regions do not trust.
+
+`trusted_keys`, `apply_mode` and `adopt` belong to the regional mode: `validate` refuses them without `origin`. `apply` sets only these keys of the binding (and `tokens.default`) and keeps the rest of the object, the `sync_request` and `prune_guarded_request` of a person included; a binding whose keys already match is not written. The binding's kind is registered by the module `norca/norca-gitops`, which the plan's [`rigger`](#rigger) stack installs.
 
 See [Multi-region](multi-region.md).
 

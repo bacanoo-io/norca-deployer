@@ -90,6 +90,8 @@ federation:
     - 10.8.0.0/16
   join:
     - 10.8.0.10
+  trusted_keys:
+    - federation.pub
 ```
 
 Each plan of the directory checks:
@@ -99,7 +101,8 @@ Each plan of the directory checks:
 - `security.pki.spiffe.trust_domain` is written out, not derived;
 - `weight` is 0 or more;
 - every plan, the origin's too, names the shared CA certificate with `security.pki.ca_cert_path` (a region must not generate a CA of its own, which the other regions would not trust);
-- `security.verify_server_hostname` is `true` unless the plan writes `false`, which only warns.
+- `security.verify_server_hostname` is `true` unless the plan writes `false`, which only warns;
+- each file of `trusted_keys` holds one ECDSA public key in PEM (the `.pub` file of `rigger key generate`), `apply_mode` is `apply` or `plan-only`, and `apply_mode` and `adopt` come with `trusted_keys`. The error names the file that does not read or holds anything else.
 
 `validate` and `apply` also read the other plans of the directory (`*.yaml`, `*.yml`, `*.hcl`) that have `federation.origin`, and **refuse the plan when they disagree** on the `origin`, the set of `regions`, the `trust_domain` or the content of the CA certificate file, and **when two of them keep their management tokens in one file** (`security.acl.management_token_output`). The error names the plan files. A region of `regions` that has no plan in the directory is only a warning. A plan in the directory that is in the regional mode and does not load is an error that names its file; a file that is no plan of the federation is left alone.
 
@@ -110,6 +113,7 @@ What `apply` does in this mode:
 - The servers' `norca.hcl` gets a `federation` block in `server` with `origin`, `regions`, `labels`, `weight` and `allowed_kinds`, and the bus leaf port (`ports.bus_leafnode`), on which the regions link their buses. It has no `authoritative_region` and no `acl.replication_token`.
 - Every region bootstraps its own ACLs and writes its own policies, node pools and namespaces. **Each region's management token is in a file of its own:** `security.acl.management_token_output` defaults to `.norca-deployer/management-token-<region>` in this mode (the `.pending` file of the bootstrap follows it). A management token is valid in one region only, so a region never bootstraps with another region's token.
 - After the namespaces, `apply` makes what the configuration binding of the region uses: the ACL policy `federation-binding`, a **management token** named `federation-binding`, and the secret `norca-system/gitops/federation/token` that holds it in its item `token`. The token is made once: while the secret holds a token the cluster accepts, a later `apply` makes nothing. When the cluster refuses the stored token (it was deleted, or the cluster was set up anew), `apply` makes a new one and overwrites the secret. The token is never printed. Name no policy of `security.acl.policies` `federation-binding`, and put no secret of `secrets.bootstrap` at `norca-system/gitops/federation/token`: `validate` refuses both.
+- **With `trusted_keys`, `apply` writes the configuration binding** (below) after the Rigger stack, whose release of `norca/norca-gitops` registers the kind of the Binding and runs the operator. Without `trusted_keys` it writes no Binding, and the binding is yours to write.
 
 **The configuration binding applies the package.** It is the Binding `federation` of `norca-gitops` in the namespace `norca-system`, with a `federation` source in place of a repository:
 
@@ -137,6 +141,42 @@ spec {
 - **A federation Binding names no region:** the package applies in the region of the servers. `norca-gitops` does not fill in its own region for it, as it does for the other Bindings, and a `region` the Binding names is refused, even the local one.
 - Any other name or namespace, a second source, or a key that does not parse is refused.
 
+**`apply` writes this Binding from the plan** when `federation.trusted_keys` names the key files:
+
+```hcl
+federation {
+  origin       = "eu"
+  regions      = ["eu", "us", "ap"]
+  trusted_keys = ["federation.pub"]  # Files, relative to the plan; one key each.
+  apply_mode   = "apply"              # Or "plan-only": the policy mode of the Binding.
+  adopt        = false                # true writes adopt = true into the Binding.
+}
+
+rigger {
+  sync_registries = ["global"]
+
+  stack {
+    rigger {
+      name      = "operators"
+      namespace = "norca-system"
+      region    = "eu"
+    }
+
+    module "norca-gitops" {
+      source  = "norca/norca-gitops"
+      version = "~> 0.2"
+    }
+  }
+}
+```
+
+- The plan owns four keys of the Binding: `federation.trusted_keys` (the keys of the files), `policy.mode` (`apply_mode`, default `apply`), `tokens.default` (`gitops/federation/token`, the secret `apply` stores the token in) and `federation.adopt` when the plan sets `adopt = true`.
+- **Everything else on the object is kept:** `sync_request`, `prune_guarded_request`, the other keys of the spec and the labels. `apply` never writes a request, so it never starts a run of its own.
+- **`adopt = false` in the plan (the default) leaves the Binding's `adopt` as it is**, so an `adopt = true` set on the object, as the review of the first package may ask for, stays until you remove it from the object. `adopt = true` in the plan writes `true` on every `apply`.
+- The write is a check-and-set on the object as read. An `apply` whose keys already are on the object writes nothing.
+- The release of `norca/norca-gitops` serves every namespace by default (its variable `namespace` is `*`). Its ACL policy grants the Bindings, their secrets and the federation only in the namespaces it serves, so a release of yours that sets `namespace` must keep `norca-system` (or `*`).
+- A cluster where the kind is not registered (no release of `norca/norca-gitops`) fails the step with an error that says so. A Binding `federation` with a `repository`, `published` or `workbook` source is not written: remove that source, or the object, first.
+
 What a run of the binding does:
 
 - **The poll reads the pointer** of the region of the servers, and a pointer of another package starts a run. The revision of the binding is `e<epoch>.v<version>-<the first 12 hex digits of the digest>`, for example `e1.v4-3f9a0c21b7d4`.
@@ -151,7 +191,7 @@ What a run of the binding does:
 norca-deployer gitops sync --object norca-system/federation
 ```
 
-A run without `adopt` refuses a plan that takes over resources: set `adopt = true` in the `federation` block of the Binding before the sync, or remove the resources the package would take. After the first apply each new package of the pointer applies by itself. With the policy `mode = "plan-only"` every package stops at its plan, and each `norca-deployer gitops sync --object norca-system/federation` applies the package of the pointer. A Binding written with a `sync_request` already applies its first package at once: the request is a person's, as the sync is.
+A run without `adopt` refuses a plan that takes over resources: set `adopt = true` in the `federation` block of the Binding before the sync (or `federation.adopt = true` in the plan, then `apply`), or remove the resources the package would take. After the first apply each new package of the pointer applies by itself. With the policy `mode = "plan-only"` (`federation.apply_mode = "plan-only"` in the plan) every package stops at its plan, and each `norca-deployer gitops sync --object norca-system/federation` applies the package of the pointer. A Binding written with a `sync_request` already applies its first package at once: the request is a person's, as the sync is.
 
 **A region holds the changes that would stop work.** A federation run does not delete a node pool or a namespace, does not delete or change a resource whose deletion stops running work, and does not lower the bounds of a NodeGroup below its size: the release keeps the resource as it is and the run goes on. The status of the binding lists what is held in `held`, one entry per resource, `<kind>/<namespace>/<name>: <reason>` (`<kind>/<name>: <reason>` for a node pool or a namespace). While a release holds resources and its plan has nothing else to do, the binding is `InSync`, with the held resources in its status and in the `Ready` condition. After a run that only planned (the first package, or the mode `plan-only`), `held` lists the holds the apply of the plan would make. When the work has moved, a person makes the changes:
 
@@ -177,3 +217,19 @@ The command gives the Binding a new `prune_guarded_request`, and the operator ru
 - `publish` sends the package to the origin: use a token of the origin, such as its management token.
 - `status -region <r>` and `history` ask one region: use that region's token in `NORCA_TOKEN`, for example `NORCA_TOKEN=$(cat .norca-deployer/management-token-us-east)` (the file is encrypted when a master key exists).
 - `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. Each file is read as plain text: when the deployer has a master key its token files are encrypted, and each region's token has to be put into a file of its own first. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.
+
+`status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: none`:
+
+```
+Region:  us (mirror)
+Origin:  eu
+Regions: ap, eu, us
+Pointer: 1.3
+  digest sha256:3f9a0c21b7d4...
+  object 1.3-sha256:3f9a0c21b7d4...
+Next:    1.4
+Binding: OutOfSync
+Applied: e1.v2-8be41f07c2a9
+Error:   ...
+Held:    namespace/team: namespace
+```

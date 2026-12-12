@@ -64,7 +64,34 @@ federation {
   # of the servers.
   cidrs = ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]
 
+  # The public key the packages are signed with (federation.pub of
+  # rigger key generate, next to the plans). With it apply writes the
+  # configuration binding of the region, the Binding federation of
+  # norca-system, which applies the package.
+  trusted_keys = ["federation.pub"]
+
   # The first region has no one to join; the other plans join this server.
+}
+
+# The operator norca-gitops runs the configuration binding. Its module
+# registers the kind of the Binding, so apply writes the binding after the
+# stack. It serves every namespace (namespace = "*", the default),
+# norca-system included.
+rigger {
+  sync_registries = ["global"]
+
+  stack {
+    rigger {
+      name      = "operators"
+      namespace = "norca-system"
+      region    = "eu"
+    }
+
+    module "norca-gitops" {
+      source  = "norca/norca-gitops"
+      version = "~> 0.2"
+    }
+  }
 }
 
 inventory {

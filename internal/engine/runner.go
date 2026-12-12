@@ -1107,9 +1107,9 @@ func (r *Runner) resolveReplicationToken() error {
 
 // postClusterTasks bootstraps ACLs, writes what the plan has for the running
 // cluster (policies, node pools, namespaces, the token of the configuration
-// binding of the regional mode, secrets, the node scaling Variables) and
-// applies the Rigger stack and the GitOps bindings, all through the first
-// server.
+// binding of the regional mode, secrets, the node scaling Variables),
+// applies the Rigger stack, writes the configuration binding of the regional
+// mode and runs the GitOps bindings, all through the first server.
 //
 // The first interrupt (ctx) lets the step in progress finish and starts no
 // other.
@@ -1132,6 +1132,9 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 		{"the secrets", r.bootstrapSecrets},
 		{"the node scaling Variables", r.publishNodeScaling},
 		{"the Rigger stack", r.deployRigger},
+		// After the Rigger stack: its release of norca/norca-gitops
+		// registers the kind of the binding.
+		{"the configuration binding", r.deployFederationBinding},
 		{"the GitOps bindings", r.deployGitOps},
 		{"the workbook", r.deployTree},
 	} {

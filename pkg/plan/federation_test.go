@@ -4,8 +4,15 @@
 package plan
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -151,6 +158,141 @@ func TestValidateFederationRegional(t *testing.T) {
 	p.baseDir = "regions"
 	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "regions") {
 		t.Fatalf("the error does not name the directory of the plan: %v", err)
+	}
+}
+
+// pemBlock encodes der as a PEM block of type kind.
+func pemBlock(kind string, der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
+}
+
+// newPublicKeyPEM is a new ECDSA P-256 public key in PEM, the form of the
+// keys the configuration package is signed with.
+func newPublicKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pemBlock("PUBLIC KEY", der)
+}
+
+// The keys of the configuration binding: trusted_keys are files of PEM
+// public keys, read relative to the plan, each holding one ECDSA key;
+// apply_mode is apply or plan-only. A file that does not read or does not
+// hold such a key is an error naming the file; apply_mode and adopt without
+// trusted_keys, and any of them outside the regional mode, are refused.
+func TestFederationBindingKeys(t *testing.T) {
+	dir := t.TempDir()
+	keyA, keyB := newPublicKeyPEM(t), newPublicKeyPEM(t)
+	writeFile(t, dir, "keys/a.pub", keyA)
+	// Line ends of Windows and space around the key read as the same key.
+	writeFile(t, dir, "keys/b.pub", "\n"+strings.ReplaceAll(keyB, "\n", "\r\n")+"\r\n")
+	writeFile(t, dir, "keys/garbage.pub", "not a key\n")
+	writeFile(t, dir, "keys/two.pub", keyA+keyB)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaDER, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "keys/rsa.pub", pemBlock("PUBLIC KEY", rsaDER))
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privDER, err := x509.MarshalECPrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "keys/private.key", pemBlock("EC PRIVATE KEY", privDER))
+
+	cases := map[string]struct {
+		mutate func(f *Federation)
+		err    string
+	}{
+		"no binding keys":        {func(*Federation) {}, ""},
+		"trusted keys":           {func(f *Federation) { f.TrustedKeys = []string{"keys/a.pub", "keys/b.pub"} }, ""},
+		"plan-only and adopt":    {func(f *Federation) { f.TrustedKeys, f.ApplyMode, f.Adopt = []string{"keys/a.pub"}, "plan-only", true }, ""},
+		"apply":                  {func(f *Federation) { f.TrustedKeys, f.ApplyMode = []string{"keys/a.pub"}, "apply" }, ""},
+		"key file missing":       {func(f *Federation) { f.TrustedKeys = []string{"keys/a.pub", "keys/none.pub"} }, "federation.trusted_keys[1] keys/none.pub"},
+		"key file of no key":     {func(f *Federation) { f.TrustedKeys = []string{"keys/garbage.pub"} }, "keys/garbage.pub"},
+		"two keys in one file":   {func(f *Federation) { f.TrustedKeys = []string{"keys/two.pub"} }, "keys/two.pub"},
+		"rsa key":                {func(f *Federation) { f.TrustedKeys = []string{"keys/rsa.pub"} }, "keys/rsa.pub"},
+		"private key":            {func(f *Federation) { f.TrustedKeys = []string{"keys/private.key"} }, "keys/private.key"},
+		"empty file name":        {func(f *Federation) { f.TrustedKeys = []string{""} }, "federation.trusted_keys[0]"},
+		"unknown apply mode":     {func(f *Federation) { f.TrustedKeys, f.ApplyMode = []string{"keys/a.pub"}, "x" }, `federation.apply_mode "x"`},
+		"apply mode without key": {func(f *Federation) { f.ApplyMode = "plan-only" }, "federation.apply_mode"},
+		"adopt without key":      {func(f *Federation) { f.Adopt = true }, "federation.adopt"},
+		"outside the mode": {func(f *Federation) {
+			f.Origin, f.AuthoritativeRegion, f.TrustedKeys = "", "eu", []string{"keys/a.pub"}
+		}, "federation.origin"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := fedPlan()
+			p.baseDir = dir
+			tc.mutate(p.Federation)
+			err := p.Validate()
+			switch {
+			case tc.err == "" && err != nil:
+				t.Fatalf("valid plan rejected: %v", err)
+			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+				t.Fatalf("err %v, want %q", err, tc.err)
+			}
+		})
+	}
+
+	// The keys as the binding gets them: each one PEM block, in the order
+	// of the plan, the same whatever the line ends of the file.
+	p := fedPlan()
+	p.baseDir = dir
+	p.Federation.TrustedKeys = []string{"keys/b.pub", "keys/a.pub"}
+	keys, err := p.FederationTrustedKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keys, []string{keyB, keyA}) {
+		t.Fatalf("keys %q, want %q", keys, []string{keyB, keyA})
+	}
+	if got := p.FederationApplyMode(); got != GitOpsModeApply {
+		t.Fatalf("default apply mode %q", got)
+	}
+	p.Federation.ApplyMode = GitOpsModePlanOnly
+	if got := p.FederationApplyMode(); got != GitOpsModePlanOnly {
+		t.Fatalf("apply mode %q", got)
+	}
+
+	// HCL takes the keys as well.
+	hclText := `
+metadata { region = "eu" }
+inventory { masters { host = "10.0.0.1" } }
+security {
+  tls_enabled = true
+  acl { enabled = true }
+  pki { spiffe { enabled = true
+ trust_domain = "fed.example.com" } }
+}
+federation {
+  origin       = "eu"
+  regions      = ["eu", "us"]
+  trusted_keys = ["keys/a.pub"]
+  apply_mode   = "plan-only"
+  adopt        = true
+}
+`
+	p, err = Parse([]byte(hclText), FormatHCL, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := p.Federation; !slices.Equal(f.TrustedKeys, []string{"keys/a.pub"}) || f.ApplyMode != "plan-only" || !f.Adopt {
+		t.Fatalf("hcl binding keys: %+v", f)
 	}
 }
 

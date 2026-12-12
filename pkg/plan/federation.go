@@ -5,6 +5,9 @@ package plan
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -71,9 +74,13 @@ func (p *DeploymentPlan) defaultManagementTokenOutput() string {
 }
 
 // validateRegionalFederation checks the federation block of the regional
-// mode; a plan outside it has nothing to check here.
+// mode; a plan outside it may only not set the keys of the configuration
+// binding.
 func (p *DeploymentPlan) validateRegionalFederation() error {
 	if !p.FederationMode() {
+		if f := p.Federation; f != nil && (len(f.TrustedKeys) > 0 || f.ApplyMode != "" || f.Adopt) {
+			return errors.New("federation.trusted_keys, apply_mode and adopt configure the configuration binding of the regional mode: they need federation.origin")
+		}
 		return nil
 	}
 	f := p.Federation
@@ -134,6 +141,9 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 			}
 		}
 	}
+	if err := p.validateFederationBinding(); err != nil {
+		return err
+	}
 	if len(f.Join) > 0 && (p.Security.PKI.CACertPath == "") {
 		// Without its own CA the deployer would generate one, and the
 		// regions would not trust each other.
@@ -144,6 +154,81 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 		return fmt.Errorf("federation.join needs security.pki.ca_cert_path (and ca_key_path): without them this region generates its own CA, which the other regions do not trust; put the CA of the federation next to the plan, in %s", dir)
 	}
 	return nil
+}
+
+// validateFederationBinding checks the keys of the configuration binding:
+// apply_mode is apply or plan-only, apply_mode and adopt come with
+// trusted_keys, and every file of trusted_keys reads as one key.
+func (p *DeploymentPlan) validateFederationBinding() error {
+	f := p.Federation
+	switch f.ApplyMode {
+	case "", GitOpsModeApply, GitOpsModePlanOnly:
+	default:
+		return fmt.Errorf("federation.apply_mode %q is not %s or %s", f.ApplyMode, GitOpsModeApply, GitOpsModePlanOnly)
+	}
+	if len(f.TrustedKeys) == 0 && (f.ApplyMode != "" || f.Adopt) {
+		return errors.New("federation.apply_mode and federation.adopt need federation.trusted_keys: without them apply writes no configuration binding")
+	}
+	_, err := p.FederationTrustedKeys()
+	return err
+}
+
+// FederationTrustedKeys reads the files of federation.trusted_keys, in their
+// order: the PEM public keys the configuration binding trusts, each encoded
+// anew, so that the binding gets the same text whatever the line ends of the
+// file. A file must hold one ECDSA public key in PEM (a PUBLIC KEY block),
+// the keys packages are signed with, and nothing else; the error of a file
+// that does not read or holds anything else names it.
+func (p *DeploymentPlan) FederationTrustedKeys() ([]string, error) {
+	if p.Federation == nil {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(p.Federation.TrustedKeys))
+	for i, file := range p.Federation.TrustedKeys {
+		key, err := p.readTrustedKey(file)
+		if err != nil {
+			return nil, fmt.Errorf("federation.trusted_keys[%d] %s: %w", i, file, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// readTrustedKey reads one file of federation.trusted_keys.
+func (p *DeploymentPlan) readTrustedKey(file string) (string, error) {
+	if file == "" {
+		return "", errors.New("no file named")
+	}
+	data, err := os.ReadFile(p.ResolveLocalPath(file))
+	if err != nil {
+		return "", err
+	}
+	block, rest := pem.Decode(data)
+	switch {
+	case block == nil:
+		return "", errors.New("no PEM block")
+	case block.Type != "PUBLIC KEY":
+		return "", fmt.Errorf("a PEM block of %s, not a PUBLIC KEY", block.Type)
+	case len(bytes.TrimSpace(rest)) != 0:
+		return "", errors.New("more than one key: give each key a file of its own")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := pub.(*ecdsa.PublicKey); !ok {
+		return "", fmt.Errorf("a %T, not an ECDSA public key", pub)
+	}
+	return string(pem.EncodeToMemory(block)), nil
+}
+
+// FederationApplyMode is the policy mode of the configuration binding:
+// federation.apply_mode, apply when not set.
+func (p *DeploymentPlan) FederationApplyMode() string {
+	if p.Federation == nil || p.Federation.ApplyMode == "" {
+		return GitOpsModeApply
+	}
+	return p.Federation.ApplyMode
 }
 
 // federationWarnings are the findings about the federation block that do not

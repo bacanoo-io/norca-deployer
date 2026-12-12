@@ -68,8 +68,10 @@ without values and with each regions/<region>.vars.hcl, signs it for the next
 version of the federation, and publishes it in the origin region.
 
 status shows the pointer of the federation as a region holds it (-region: that
-region, with the token in use); history lists the published versions, newest
-first.
+region, with the token in use) and the configuration binding of the region,
+the Binding federation of norca-system: its phase, the revision it applied
+last, its last error and the resources it holds ("Binding: none" without
+one); history lists the published versions, newest first.
 
 origin check asks each region it has a token file for (-region-token, the file
 holds the token; at least that of -to) for its pointer, and warns when -to does
@@ -297,10 +299,10 @@ func parseOriginCheck(args []string, stderr io.Writer) (*originCheckFlags, error
 	return f, nil
 }
 
-// regionAPI returns the federation endpoints of region, configured as
-// federation.NewAPI configures them but for the region of every request and,
-// when token is not empty, the token.
-func regionAPI(region, token string) (*api.Federation, error) {
+// regionAPI returns the client of region, configured as federation.NewAPI
+// configures it but for the region of every request and, when token is not
+// empty, the token.
+func regionAPI(region, token string) (*federation.Client, error) {
 	cfg := api.DefaultConfig()
 	cfg.Region = region
 
@@ -308,23 +310,23 @@ func regionAPI(region, token string) (*api.Federation, error) {
 		cfg.SecretID = token
 	}
 
-	client, err := api.NewClient(cfg)
+	client, err := federation.NewClient(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("Norca API for region %s: %w", region, err)
+		return nil, fmt.Errorf("region %s: %w", region, err)
 	}
 
-	return client.Federation(), nil
+	return client, nil
 }
 
-// runStatus prints the state of the federation, of the region of -region
-// when given.
+// runStatus prints the state of the federation and the configuration
+// binding, of the region of -region when given.
 func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	region, err := parseStatus(args, stderr)
 	if err != nil {
 		return err
 	}
 
-	var fed *api.Federation
+	var fed *federation.Client
 
 	if region == "" {
 		fed, err = federation.NewAPI()

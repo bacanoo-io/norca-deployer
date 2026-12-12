@@ -75,6 +75,30 @@ func writeTestCA(t *testing.T, dir string) {
 	write("ca.key", "EC PRIVATE KEY", keyDER)
 }
 
+// writeTestSigningKey writes the public key the packages are signed with as
+// federation.pub under dir, and returns it. The example ships none: the
+// signing key of a federation is the operator's.
+func writeTestSigningKey(t *testing.T, dir string) string {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	if err := os.WriteFile(filepath.Join(dir, "federation.pub"), []byte(pub), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return pub
+}
+
 // TestFederationExample_Renders loads the three plans of the example from a
 // copy that has a generated CA, checks that they agree, that the servers get
 // the federation block of origin eu, and that the package passes the check
@@ -90,6 +114,7 @@ func TestFederationExample_Renders(t *testing.T) {
 	}
 
 	writeTestCA(t, dir)
+	pub := writeTestSigningKey(t, dir)
 
 	regions := []string{"eu", "us", "ap"}
 	allowed := map[string][]string{}
@@ -117,6 +142,33 @@ func TestFederationExample_Renders(t *testing.T) {
 			}
 
 			allowed[region] = p.Federation.AllowedKinds
+
+			// The configuration binding trusts the signing key, and the
+			// operator that runs it is a release of the plan's stack, in
+			// norca-system of the region.
+			keys, err := p.FederationTrustedKeys()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(keys) != 1 || keys[0] != pub {
+				t.Errorf("trusted keys %q, want the signing key", keys)
+			}
+
+			if p.FederationApplyMode() != config.GitOpsModeApply || p.Federation.Adopt {
+				t.Errorf("apply mode %q, adopt %v", p.FederationApplyMode(), p.Federation.Adopt)
+			}
+
+			stack := ""
+			if p.Rigger != nil {
+				stack = p.Rigger.Stack
+			}
+
+			for _, want := range []string{`source  = "norca/norca-gitops"`, `namespace = "norca-system"`, `region    = "` + region + `"`} {
+				if !strings.Contains(stack, want) {
+					t.Errorf("the stack of the plan lacks %s:\n%s", want, stack)
+				}
+			}
 
 			for i := range p.Inventory.Masters {
 				node := &p.Inventory.Masters[i]

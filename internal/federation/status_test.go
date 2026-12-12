@@ -5,7 +5,9 @@ package federation_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +21,19 @@ const (
 	digestB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// readAPI is a FederationAPI that answers Current, History and OriginCheck
-// with the values it holds.
+// readAPI is a FederationAPI that answers Current, History, OriginCheck and
+// Binding with the values it holds.
 type readAPI struct {
-	current *api.FederationCurrent
-	history []*api.FederationHistoryItem
-	check   *api.FederationOriginCheck
-	err     error
+	current    *api.FederationCurrent
+	history    []*api.FederationHistoryItem
+	check      *api.FederationOriginCheck
+	binding    *federation.BindingView
+	bindingErr error
+	err        error
+}
+
+func (r *readAPI) Binding(context.Context) (*federation.BindingView, error) {
+	return r.binding, r.bindingErr
 }
 
 func (r *readAPI) Current(*api.QueryOptions) (*api.FederationCurrent, *api.QueryMeta, error) {
@@ -59,7 +67,7 @@ func TestStatus(t *testing.T) {
 				Pointer: &api.FederationPointer{Epoch: 1, Version: 5, Digest: digestA, Object: "1.5-" + digestA},
 				Next:    api.FederationPair{Epoch: 1, Version: 6},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\nBinding: none\n",
 		},
 		{
 			name: "mirror without a pointer",
@@ -67,7 +75,7 @@ func TestStatus(t *testing.T) {
 				Region: "us", Origin: "eu", Regions: []string{"eu", "us"}, Mirror: true,
 				Next: api.FederationPair{Epoch: 1, Version: 1},
 			},
-			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\n",
+			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\nBinding: none\n",
 		},
 		{
 			name: "next pair overflows",
@@ -75,7 +83,7 @@ func TestStatus(t *testing.T) {
 				Region: "eu", Origin: "eu", Regions: []string{"eu"},
 				Warnings: []string{"no version can be published: the next pair would overflow"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nwarning: no version can be published: the next pair would overflow\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nBinding: none\nwarning: no version can be published: the next pair would overflow\n",
 		},
 		{
 			name: "with warnings",
@@ -84,7 +92,7 @@ func TestStatus(t *testing.T) {
 				Next:     api.FederationPair{Epoch: 2, Version: 1},
 				Warnings: []string{"the pointer does not validate", "second"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    2.1\nwarning: the pointer does not validate\nwarning: second\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    2.1\nBinding: none\nwarning: the pointer does not validate\nwarning: second\n",
 		},
 	}
 
@@ -111,6 +119,84 @@ func TestStatus_Error(t *testing.T) {
 	err := federation.Status(t.Context(), &readAPI{err: errors.New("down")}, &bytes.Buffer{})
 	if err == nil {
 		t.Fatal("no error")
+	}
+}
+
+// Status also shows the configuration binding of the region: its phase, the
+// revision it applied last, its last error and each resource it holds.
+func TestStatus_ShowsBinding(t *testing.T) {
+	t.Parallel()
+
+	cur := &api.FederationCurrent{
+		Region: "us", Origin: "eu", Regions: []string{"eu", "us"}, Mirror: true,
+		Pointer: &api.FederationPointer{Epoch: 1, Version: 3, Digest: digestA, Object: "1.3-" + digestA},
+		Next:    api.FederationPair{Epoch: 1, Version: 4},
+	}
+	head := "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: 1.3\n  digest " + digestA + "\n  object 1.3-" + digestA + "\nNext:    1.4\n"
+
+	tests := []struct {
+		name    string
+		binding *federation.BindingView
+		want    string
+	}{
+		{
+			name: "out of sync with an error and held resources",
+			binding: &federation.BindingView{
+				Phase:             "OutOfSync",
+				LastAppliedCommit: "e1.v2-aaaaaaaaaaaa",
+				LastError:         "the package of e1.v3-aaaaaaaaaaaa is not signed by a trusted key",
+				Held:              []string{"namespace/team: namespace", "NodeGroup/default/web: lowers the bounds of the NodeGroup below its size"},
+			},
+			want: head + "Binding: OutOfSync\nApplied: e1.v2-aaaaaaaaaaaa\n" +
+				"Error:   the package of e1.v3-aaaaaaaaaaaa is not signed by a trusted key\n" +
+				"Held:    namespace/team: namespace\nHeld:    NodeGroup/default/web: lowers the bounds of the NodeGroup below its size\n",
+		},
+		{
+			name:    "in sync",
+			binding: &federation.BindingView{Phase: "InSync", LastAppliedCommit: "e1.v3-aaaaaaaaaaaa"},
+			want:    head + "Binding: InSync\nApplied: e1.v3-aaaaaaaaaaaa\n",
+		},
+		{
+			name:    "no status yet",
+			binding: &federation.BindingView{},
+			want:    head + "Binding: no status yet (norca-gitops has not run it)\nApplied: none\n",
+		},
+		{
+			name: "no object",
+			want: head + "Binding: none\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			if err := federation.Status(t.Context(), &readAPI{current: cur, binding: tt.binding}, &out); err != nil {
+				t.Fatal(err)
+			}
+
+			if out.String() != tt.want {
+				t.Errorf("output:\n%s\nwant:\n%s", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+// A Binding that can't be read is an error, and nothing is printed.
+func TestStatus_BindingError(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	err := federation.Status(t.Context(), &readAPI{current: &api.FederationCurrent{Region: "eu"}, bindingErr: errors.New("permission denied")}, &out)
+	if err == nil || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "norca-system/federation") {
+		t.Fatalf("err %v", err)
+	}
+
+	if out.Len() != 0 {
+		t.Fatalf("output %q", out.String())
 	}
 }
 

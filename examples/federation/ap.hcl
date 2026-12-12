@@ -58,7 +58,26 @@ federation {
 
   cidrs = ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]
 
+  trusted_keys = ["federation.pub"]
+
   join = ["192.0.2.10"]  # The server of the origin.
+}
+
+rigger {
+  sync_registries = ["global"]
+
+  stack {
+    rigger {
+      name      = "operators"
+      namespace = "norca-system"
+      region    = "ap"
+    }
+
+    module "norca-gitops" {
+      source  = "norca/norca-gitops"
+      version = "~> 0.2"
+    }
+  }
 }
 
 inventory {

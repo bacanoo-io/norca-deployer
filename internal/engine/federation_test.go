@@ -5,9 +5,15 @@ package engine
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,9 +107,13 @@ func TestFederationFirewallRules(t *testing.T) {
 // federation.
 const fedSecretPath = "/v1/secret/gitops/federation/token?namespace=norca-system"
 
+// fedBindingPath is the Binding object federation of norca-system, as the
+// API is asked.
+const fedBindingPath = "/v1/object/gitops.norca.io/Binding/federation"
+
 // fedCluster answers the first server of a region of the regional mode: the
-// ACL bootstrap, the token check, the ACL policies and tokens, and the
-// secret of the binding's token.
+// ACL bootstrap, the token check, the ACL policies and tokens, the secret of
+// the binding's token and the Binding object federation.
 type fedCluster struct {
 	conn   *connector.FakeConnector
 	calls  []string
@@ -118,6 +128,62 @@ type fedCluster struct {
 	// echoes the request.
 	failSecretWrite bool
 	created         int
+
+	// binding is the Binding object federation of norca-system as stored
+	// (nil: none), at the modify index bindingIndex.
+	binding      map[string]any
+	bindingIndex uint64
+	// bindingRaces is the number of Binding writes that lose the
+	// check-and-set to a writer of the spec, who adds a label.
+	bindingRaces int
+	// noBindingKind answers the Binding writes as a cluster where the kind
+	// is not registered.
+	noBindingKind bool
+}
+
+// answerBinding answers the read and the check-and-set write of the Binding
+// object federation of norca-system.
+func (c *fedCluster) answerBinding(method, path, body string) string {
+	u, err := url.Parse(path)
+	if err != nil || u.Query().Get("namespace") != "norca-system" {
+		return "< HTTP/1.1 404 Not Found\nobject not found"
+	}
+	switch method {
+	case "GET":
+		if c.binding == nil {
+			return "< HTTP/1.1 404 Not Found\nobject not found"
+		}
+		data, _ := json.Marshal(c.binding)
+		return "< HTTP/1.1 200 OK\n" + string(data)
+	case "PUT":
+		if c.noBindingKind {
+			return "< HTTP/1.1 404 Not Found\nobject kind \"gitops.norca.io/Binding\" not found"
+		}
+		if u.Query().Get("cas") != fmt.Sprint(c.bindingIndex) {
+			return "< HTTP/1.1 409 Conflict\nCAS mismatch"
+		}
+		if c.bindingRaces > 0 {
+			c.bindingRaces--
+			c.bindingIndex++
+			c.binding["ModifyIndex"] = c.bindingIndex
+			c.binding["Labels"] = map[string]any{"team": "ops"}
+			return "< HTTP/1.1 409 Conflict\nCAS mismatch"
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(body), &obj); err != nil {
+			return "< HTTP/1.1 400 Bad Request\n" + err.Error()
+		}
+		delete(obj, "Status") // a write of the spec leaves the status
+		if c.binding != nil {
+			obj["Status"] = c.binding["Status"]
+		}
+		c.bindingIndex++
+		obj["ModifyIndex"] = c.bindingIndex
+		c.binding = obj
+		data, _ := json.Marshal(obj)
+		return "< HTTP/1.1 200 OK\n" + string(data)
+	}
+	return "< HTTP/1.1 405 Method Not Allowed\n"
 }
 
 func newFedCluster() *fedCluster {
@@ -154,6 +220,8 @@ func (c *fedCluster) answer(cmd string) (string, error, bool) {
 	switch {
 	case m[1] == "GET" && strings.HasPrefix(m[2], "/v1/namespace/"):
 		return "< HTTP/1.1 404 Not Found\nnamespace not found", nil, true
+	case strings.HasPrefix(m[2], fedBindingPath+"?"):
+		return c.answerBinding(m[1], m[2], body), nil, true
 	case call == "GET "+fedSecretPath:
 		if c.secret == nil {
 			return "< HTTP/1.1 404 Not Found\nsecret not found", nil, true
@@ -359,6 +427,256 @@ func TestFederationBindingTokenSkipped(t *testing.T) {
 	})
 	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") {
 		t.Fatalf("without a management token: calls %q, output %q", cluster.calls, out)
+	}
+}
+
+// fedBindingRunner is fedRunner whose plan trusts the key of keys/fed.pub,
+// returned as PEM: apply writes the Binding federation.
+func fedBindingRunner(t *testing.T) (*Runner, *target, *fedCluster, string) {
+	t.Helper()
+	r, first, cluster := fedRunner(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	path := filepath.Join(r.plan.BaseDir(), "keys", "fed.pub")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(keyPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.plan.Federation.TrustedKeys = []string{"keys/fed.pub"}
+	return r, first, cluster, keyPEM
+}
+
+// writeBindingObject runs applyFederationBindingObject with the management
+// token, its output captured.
+func writeBindingObject(t *testing.T, r *Runner, first *target) (string, error) {
+	t.Helper()
+	var err error
+	out := captureStdout(t, func() { err = r.applyFederationBindingObject(first.cli(r, mgmtToken)) })
+	return out, err
+}
+
+// bindingSpecJSON is the spec of the stored Binding as JSON, its keys
+// sorted.
+func bindingSpecJSON(t *testing.T, c *fedCluster) string {
+	t.Helper()
+	data, err := json.Marshal(c.binding["Spec"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The first apply creates the Binding federation of norca-system with the
+// trusted keys of the plan, the mode apply and the token secret the deployer
+// stores; an apply that changes nothing writes nothing.
+func TestFederationBindingObjectWritten(t *testing.T) {
+	r, first, cluster, key := fedBindingRunner(t)
+	out, err := writeBindingObject(t, r, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := []string{
+		"GET " + fedBindingPath + "?namespace=norca-system",
+		"PUT " + fedBindingPath + "?cas=0&namespace=norca-system",
+	}
+	if !slices.Equal(cluster.calls, wantCalls) {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(cluster.calls, "\n"), strings.Join(wantCalls, "\n"))
+	}
+	for k, v := range map[string]string{"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation"} {
+		if cluster.binding[k] != v {
+			t.Errorf("%s %v, want %q", k, cluster.binding[k], v)
+		}
+	}
+	keyJSON, _ := json.Marshal(key)
+	want := `{"federation":{"trusted_keys":[` + string(keyJSON) + `]},"policy":{"mode":"apply"},"tokens":{"default":"gitops/federation/token"}}`
+	if got := bindingSpecJSON(t, cluster); got != want {
+		t.Fatalf("spec:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(out, "[OK]") || !strings.Contains(out, "norca-system/federation") {
+		t.Fatalf("output %q", out)
+	}
+
+	// Unchanged: read, not written.
+	cluster.calls = nil
+	out, err = writeBindingObject(t, r, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cluster.calls, wantCalls[:1]) {
+		t.Fatalf("second apply calls %q", cluster.calls)
+	}
+	if !strings.Contains(out, "unchanged") {
+		t.Fatalf("second apply output %q", out)
+	}
+}
+
+// A write sets only the keys of the plan: the trusted keys, the policy mode
+// and the token secret. The requests (sync_request, prune_guarded_request),
+// the other keys of the spec, the labels and an adopt = true a person set
+// are kept; the plan's adopt = true is written, its false leaves adopt as
+// it is. A Binding the person changed only in kept keys is not written.
+func TestFederationBindingObjectKeepsTheObject(t *testing.T) {
+	r, first, cluster, key := fedBindingRunner(t)
+	cluster.bindingIndex = 7
+	cluster.binding = map[string]any{
+		"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation",
+		"Labels": map[string]any{"owner": "platform"},
+		"Spec": map[string]any{
+			"federation":            map[string]any{"trusted_keys": []any{"old key"}, "adopt": true},
+			"policy":                map[string]any{"mode": "apply", "prune": true, "max_failures": 5},
+			"tokens":                map[string]any{"default": "gitops/federation/token"},
+			"sync_request":          "2026-12-12T10:00:00Z",
+			"prune_guarded_request": "2026-12-12T11:00:00Z",
+			"paused":                false,
+		},
+		"Status":      map[string]any{"phase": "InSync"},
+		"ModifyIndex": 7,
+	}
+	r.plan.Federation.ApplyMode = config.GitOpsModePlanOnly
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cluster.calls, []string{
+		"GET " + fedBindingPath + "?namespace=norca-system",
+		"PUT " + fedBindingPath + "?cas=7&namespace=norca-system",
+	}) {
+		t.Fatalf("calls %q", cluster.calls)
+	}
+	keyJSON, _ := json.Marshal(key)
+	want := `{"federation":{"adopt":true,"trusted_keys":[` + string(keyJSON) + `]},` +
+		`"paused":false,"policy":{"max_failures":5,"mode":"plan-only","prune":true},` +
+		`"prune_guarded_request":"2026-12-12T11:00:00Z","sync_request":"2026-12-12T10:00:00Z",` +
+		`"tokens":{"default":"gitops/federation/token"}}`
+	if got := bindingSpecJSON(t, cluster); got != want {
+		t.Fatalf("spec:\n%s\nwant:\n%s", got, want)
+	}
+	if labels, _ := cluster.binding["Labels"].(map[string]any); labels["owner"] != "platform" {
+		t.Fatalf("labels %v", cluster.binding["Labels"])
+	}
+
+	// A person sets a new sync_request and turns adopt off: the next apply
+	// writes nothing.
+	spec := cluster.binding["Spec"].(map[string]any)
+	spec["sync_request"] = "2026-12-12T12:00:00Z"
+	spec["federation"].(map[string]any)["adopt"] = false
+	cluster.calls = nil
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	if len(cluster.calls) != 1 {
+		t.Fatalf("calls after a person's change %q", cluster.calls)
+	}
+
+	// adopt = true in the plan is written over the person's false.
+	r.plan.Federation.Adopt = true
+	cluster.calls = nil
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	spec = cluster.binding["Spec"].(map[string]any)
+	if adopt := spec["federation"].(map[string]any)["adopt"]; adopt != true || spec["sync_request"] != "2026-12-12T12:00:00Z" || len(cluster.calls) != 2 {
+		t.Fatalf("adopt %v, sync_request %v, calls %q", adopt, spec["sync_request"], cluster.calls)
+	}
+}
+
+// A write that loses the check-and-set reads the object again and writes
+// over what the other writer left; a second loss is an error.
+func TestFederationBindingObjectConflict(t *testing.T) {
+	r, first, cluster, _ := fedBindingRunner(t)
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	r.plan.Federation.ApplyMode = config.GitOpsModePlanOnly
+	cluster.bindingRaces = 1
+	cluster.calls = nil
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.count("GET ") != 2 || cluster.count("PUT ") != 2 {
+		t.Fatalf("calls %q", cluster.calls)
+	}
+	labels, _ := cluster.binding["Labels"].(map[string]any)
+	policy, _ := cluster.binding["Spec"].(map[string]any)["policy"].(map[string]any)
+	if labels["team"] != "ops" || policy["mode"] != "plan-only" {
+		t.Fatalf("labels %v, policy %v", labels, policy)
+	}
+
+	r.plan.Federation.ApplyMode = config.GitOpsModeApply
+	cluster.bindingRaces = 2
+	if _, err := writeBindingObject(t, r, first); err == nil || !strings.Contains(err.Error(), "norca-system/federation") {
+		t.Fatalf("two lost writes: %v", err)
+	}
+}
+
+// Without trusted keys, or outside the regional mode, nothing is read or
+// written: the plan leaves the Binding to whoever writes it.
+func TestFederationBindingObjectNotWritten(t *testing.T) {
+	r, first, cluster, _ := fedBindingRunner(t)
+	r.plan.Federation.TrustedKeys = nil
+	if _, err := writeBindingObject(t, r, first); err != nil || len(cluster.calls) != 0 {
+		t.Fatalf("no trusted keys: err %v, calls %q", err, cluster.calls)
+	}
+	out := captureStdout(t, func() {
+		if err := r.deployFederationBinding(first, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(cluster.calls) != 0 || out != "" {
+		t.Fatalf("no trusted keys, no token: calls %q, output %q", cluster.calls, out)
+	}
+
+	r, first, cluster, _ = fedBindingRunner(t)
+	r.plan.Federation.Origin = ""
+	if _, err := writeBindingObject(t, r, first); err != nil || len(cluster.calls) != 0 {
+		t.Fatalf("outside the mode: err %v, calls %q", err, cluster.calls)
+	}
+
+	// Without the management token the step warns.
+	r, first, cluster, _ = fedBindingRunner(t)
+	out = captureStdout(t, func() {
+		if err := r.deployFederationBinding(first, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") {
+		t.Fatalf("without a management token: calls %q, output %q", cluster.calls, out)
+	}
+}
+
+// A cluster without the kind (no release of norca/norca-gitops) is an error
+// that names the module; a Binding federation with another source is not
+// written.
+func TestFederationBindingObjectRefused(t *testing.T) {
+	r, first, cluster, _ := fedBindingRunner(t)
+	cluster.noBindingKind = true
+	if _, err := writeBindingObject(t, r, first); err == nil || !strings.Contains(err.Error(), "norca/norca-gitops") {
+		t.Fatalf("no kind: %v", err)
+	}
+
+	r, first, cluster, _ = fedBindingRunner(t)
+	cluster.binding = map[string]any{
+		"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation",
+		"Spec": map[string]any{"repository": map[string]any{"url": "https://git.example.com/ops.git"}},
+	}
+	_, err := writeBindingObject(t, r, first)
+	if err == nil || !strings.Contains(err.Error(), "repository") || cluster.count("PUT ") != 0 {
+		t.Fatalf("another source: err %v, calls %q", err, cluster.calls)
+	}
+
+	// A key file that went away since validate is an error naming it.
+	r, first, _, _ = fedBindingRunner(t)
+	r.plan.Federation.TrustedKeys = []string{"keys/gone.pub"}
+	if _, err := writeBindingObject(t, r, first); err == nil || !strings.Contains(err.Error(), "keys/gone.pub") {
+		t.Fatalf("missing key file: %v", err)
 	}
 }
 

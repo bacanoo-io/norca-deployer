@@ -412,6 +412,19 @@ type Federation struct {
 	// RPC and the bus leaf port of the servers of this region. cluster_cidrs
 	// is left as it is.
 	CIDRs []string `yaml:"cidrs,omitempty" json:"cidrs,omitempty"`
+
+	// TrustedKeys are files, relative to the plan, each with the PEM public
+	// key of a publisher: the configuration package must be signed by one of
+	// them. With them apply writes the region's configuration binding (the
+	// Binding federation of norca-system); without them it writes none.
+	TrustedKeys []string `yaml:"trusted_keys,omitempty" json:"trusted_keys,omitempty"`
+	// ApplyMode is the policy mode of the configuration binding: apply (the
+	// default) or plan-only.
+	ApplyMode string `yaml:"apply_mode,omitempty" json:"apply_mode,omitempty"`
+	// Adopt lets the package take over resources of the region that no
+	// release owns. true is written into the binding; false leaves the
+	// binding's adopt as it is, so that a person may set it there.
+	Adopt bool `yaml:"adopt,omitempty" json:"adopt,omitempty"`
 }
 
 // UpgradeConfig controls the rolling restart of changed nodes.
