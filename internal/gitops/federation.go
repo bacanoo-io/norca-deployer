@@ -246,9 +246,12 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
+	// A read of the package that fails is retried: the pointer of a region
+	// can come before the package, which the servers mirror on their own,
+	// and the servers then answer that they have no such package.
 	envelope, err := fetchFederationPackage(ctx, r.Client, p.Object)
 	if err != nil {
-		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w", b.Name, what, err)
+		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w: %w", b.Name, what, ErrRetryLater, err)
 	}
 
 	// The signature is made for the pair the package was published as, that

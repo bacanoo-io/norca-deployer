@@ -190,6 +190,13 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 	c.preparer = &Preparer{Secrets: cfg.Secrets, AgentAddr: cfg.AgentAddr, HTTP: hc, Specs: c.spec, Self: cfg.Self, Deployer: cfg.Version,
 		Fence: func(ctx context.Context) error { return c.leading(ctx) }}
 
+	sources := []controller.Source{&loopSource{c: c}}
+	// The Binding federation lives in norca-system: an operator that serves
+	// it watches the events of the pointer.
+	if cfg.Namespace == "*" || cfg.Namespace == config.SystemNamespace {
+		sources = append(sources, federationEvents(c))
+	}
+
 	c.ctrl, err = controller.New(cfg.Backend, c, controller.Options{
 		Name:           controllerName,
 		Kind:           Kind,
@@ -197,7 +204,7 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		Namespace:      cfg.Namespace,
 		Workers:        cfg.Workers,
 		ResyncPeriod:   cfg.Resync,
-		Sources:        []controller.Source{&loopSource{c: c}},
+		Sources:        sources,
 		LeaderElection: cfg.LeaderElection,
 		Metrics:        cfg.Metrics,
 		Logger:         logger,

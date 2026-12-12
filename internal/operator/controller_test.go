@@ -134,6 +134,9 @@ type testCluster struct {
 	opPhase string
 	// vars are the Variables the agent answers, by their path.
 	vars map[string]string
+	// federation answers GET /v1/federation/current; "" is not found. No
+	// package of the federation is found.
+	federation string
 }
 
 func newTestCluster(t *testing.T, region string) *testCluster {
@@ -160,7 +163,7 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.requests = append(c.requests, clusterRequest{Method: r.Method, Path: r.URL.Path, Namespace: ns, Region: q.Get("region"), Token: r.Header.Get("X-Nomad-Token")})
 	plan, ok := c.plans[ns]
-	refuse, hold, region, onPlan, opPhase := c.refuse, c.hold, c.region, c.onPlan, c.opPhase
+	refuse, hold, region, onPlan, opPhase, federation := c.refuse, c.hold, c.region, c.onPlan, c.opPhase, c.federation
 	variable, isVar := c.vars[strings.TrimPrefix(r.URL.Path, "/v1/var/")]
 	c.mu.Unlock()
 
@@ -190,6 +193,8 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"`+region+`","norca_vsn":"0.4.0"}}]}`)
 	case p == "/v1/releases":
 		_, _ = io.WriteString(w, "[]")
+	case p == "/v1/federation/current" && federation != "":
+		_, _ = io.WriteString(w, federation)
 	case p == "/v1/rigger/stack/plan" && refuse != 0:
 		http.Error(w, "the stack is refused", refuse)
 	case p == "/v1/rigger/stack/plan":
