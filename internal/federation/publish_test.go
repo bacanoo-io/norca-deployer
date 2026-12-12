@@ -393,6 +393,38 @@ func TestPublish_NotOrigin(t *testing.T) {
 	}
 }
 
+func TestPublish_ZeroNext(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeAPI(api.FederationPair{})
+	fake.current.Warnings = []string{"no version can be published: the next pair would overflow", "second"}
+
+	_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: writeStack(t, fedStack("", nil))})
+	if err == nil || !strings.Contains(err.Error(), "would overflow") || !strings.Contains(err.Error(), "second") {
+		t.Errorf("Publish with the zero next pair: %v, want an error with the server's warnings", err)
+	}
+
+	if len(fake.published) != 0 {
+		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+func TestPublish_ReturnsCurrentWarnings(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 2})
+	fake.current.Warnings = []string{"a warning of current"}
+
+	resp, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: writeStack(t, fedStack("", nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"a warning of current", "a warning of the server"}; !slices.Equal(resp.Warnings, want) {
+		t.Errorf("warnings %q, want %q", resp.Warnings, want)
+	}
+}
+
 func TestPublish_WrongPassword(t *testing.T) {
 	t.Parallel()
 

@@ -91,6 +91,17 @@ func TestOriginCheck(t *testing.T) {
 				"warning: eu holds 1.9, below the highest pointer 2.1 (us); the origin would lose versions\n",
 		},
 		{
+			name: "warnings of the regions are printed", to: "ap",
+			apis: map[string]federation.FederationAPI{
+				"ap": checkAPI("ap", 1, 5, true),
+				"eu": &readAPI{check: &api.FederationOriginCheck{
+					Region: "eu", Pointer: &api.FederationPointer{Epoch: 1, Version: 5, Digest: digestA, Object: "o"},
+					Warnings: []string{"the next pair would overflow"},
+				}},
+			},
+			want: "ap: 1.5 mirror\neu: 1.5 origin\nwarning: eu: the next pair would overflow\n",
+		},
+		{
 			name: "no region gives its pointer", to: "us", wantWarn: true,
 			apis: map[string]federation.FederationAPI{
 				"eu": &readAPI{err: errors.New("down")},

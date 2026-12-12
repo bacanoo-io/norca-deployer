@@ -20,6 +20,10 @@ import (
 // or "<region>: error: <error>" (a region that is down, or one that refused
 // its token). A region that answers with an error does not fail the check.
 //
+// The warnings of a region's answer follow its line as "warning: <region>:
+// <text>". They do not set warn by themselves: the answer has no stable
+// marker for a next pair that would overflow.
+//
 // It reports warn, and prints a "warning:" line, when moving the origin to
 // region to would lose published versions or cannot be judged:
 //   - to holds a pointer below the highest pair among the answers (epoch
@@ -65,6 +69,10 @@ func OriginCheck(ctx context.Context, to string, apis map[string]FederationAPI, 
 			}
 		} else {
 			fmt.Fprintf(&b, "%s: no pointer %s\n", region, role)
+		}
+
+		for _, w := range res.Warnings {
+			fmt.Fprintf(&b, "warning: %s: %s\n", region, w)
 		}
 	}
 

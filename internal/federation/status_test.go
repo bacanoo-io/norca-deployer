@@ -70,6 +70,14 @@ func TestStatus(t *testing.T) {
 			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\n",
 		},
 		{
+			name: "next pair overflows",
+			cur: &api.FederationCurrent{
+				Region: "eu", Origin: "eu", Regions: []string{"eu"},
+				Warnings: []string{"no version can be published: the next pair would overflow"},
+			},
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nwarning: no version can be published: the next pair would overflow\n",
+		},
+		{
 			name: "with warnings",
 			cur: &api.FederationCurrent{
 				Region: "eu", Origin: "eu", Regions: []string{"eu"},

@@ -41,7 +41,11 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 		b.WriteString("Pointer: none\n")
 	}
 
-	fmt.Fprintf(&b, "Next:    %d.%d\n", cur.Next.Epoch, cur.Next.Version)
+	if cur.Next == (api.FederationPair{}) {
+		b.WriteString("Next:    none\n")
+	} else {
+		fmt.Fprintf(&b, "Next:    %d.%d\n", cur.Next.Epoch, cur.Next.Version)
+	}
 
 	for _, warning := range cur.Warnings {
 		fmt.Fprintf(&b, "warning: %s\n", warning)

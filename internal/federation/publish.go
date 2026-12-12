@@ -133,7 +133,10 @@ func (e *DiagnosticsError) Error() string {
 //     (fedpackage.Write), at most fedpackage.MaxBytes.
 //  7. It sends the envelope with the pair, the digest, the public key and
 //     o.Message (Publish), and returns the answer: the pointer written and
-//     the warnings of the servers.
+//     the warnings of the servers (those of Current first).
+//
+// Step 4 also refuses when the server reports the zero pair as the next one:
+// no version can be published, and the error carries the server's warnings.
 func (p *Publisher) Publish(ctx context.Context, o PublishOptions) (*api.FederationPublishResponse, error) {
 	key, err := sign.ParsePrivateKey(o.KeyPEM, o.KeyPassword)
 	if err != nil {
@@ -175,6 +178,13 @@ func (p *Publisher) Publish(ctx context.Context, o PublishOptions) (*api.Federat
 			cur.Region, cur.Origin, cur.Origin)
 	}
 
+	// The server answers the zero pair when the next pair would overflow; a
+	// real pair has an epoch and a version of at least 1.
+	if cur.Next == (api.FederationPair{}) {
+		return nil, fmt.Errorf("the federation cannot take a new version: the server reports no next pair (%s)",
+			strings.Join(cur.Warnings, "; "))
+	}
+
 	digest, err := st.Digest()
 	if err != nil {
 		return nil, fmt.Errorf("the digest of the vendored stack: %w", err)
@@ -207,6 +217,9 @@ func (p *Publisher) Publish(ctx context.Context, o PublishOptions) (*api.Federat
 	if err != nil {
 		return nil, fmt.Errorf("publishing %d.%d: %w", cur.Next.Epoch, cur.Next.Version, err)
 	}
+
+	// The warnings of the state read before the publish come first.
+	resp.Warnings = append(slices.Clone(cur.Warnings), resp.Warnings...)
 
 	return resp, nil
 }
