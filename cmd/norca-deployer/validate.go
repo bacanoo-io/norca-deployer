@@ -32,6 +32,14 @@ func newValidateCmd() *cobra.Command {
 			}
 			// What only the facts of the nodes decide: apply checks it.
 			warnings := plan.Warnings()
+			dirWarnings, err := config.FederationDirectoryWarnings(configFile, plan)
+			if err != nil {
+				if *format == formatJSON {
+					_ = writeJSON(out, validateResult{Error: err.Error()})
+				}
+				return fmt.Errorf("invalid configuration: %w", err)
+			}
+			warnings = append(warnings, dirWarnings...)
 			if *format == formatJSON {
 				return writeJSON(out, validateResult{
 					Valid: true, Cluster: plan.Metadata.Name, Region: plan.Metadata.Region,

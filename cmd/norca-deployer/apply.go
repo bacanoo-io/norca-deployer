@@ -24,6 +24,15 @@ func newApplyCmd() *cobra.Command {
 				return fmt.Errorf("failed to load configuration: %w", err)
 			}
 
+			// The plans of the federation in this directory must agree.
+			dirWarnings, err := config.FederationDirectoryWarnings(configFile, plan)
+			if err != nil {
+				return fmt.Errorf("invalid configuration: %w", err)
+			}
+			for _, w := range dirWarnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
+			}
+
 			// The first interrupt finishes the node being restarted and stops;
 			// the second cuts what is in progress.
 			sig, release := notifyInterrupts()

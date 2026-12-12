@@ -62,3 +62,48 @@ federation:
 2. Apply the replica regions. They start as new clusters and join the authoritative region.
 
 Check the result with `norca operator api /v1/regions` on any server: it lists every region.
+
+## Regional mode
+
+In the regional mode **every region is its own cluster**: one region, the **origin**, publishes the configuration package, and the other regions mirror it. Regions do not replicate ACLs, so there is no authoritative region and no replication token. Setting `federation.origin` turns the mode on.
+
+```yaml
+metadata:
+  region: us-east
+security:
+  tls_enabled: true
+  acl:
+    enabled: true
+  pki:
+    ca_cert_path: certs/ca.pem
+    ca_key_path: certs/ca.key
+    spiffe:
+      enabled: true
+      trust_domain: fed.example.com
+federation:
+  origin: eu-central
+  regions: [eu-central, us-east, ap-south]
+  weight: 1
+  labels:
+    tier: primary
+  cidrs:
+    - 10.8.0.0/16
+  join:
+    - 10.8.0.10
+```
+
+Each plan of the directory checks:
+
+- `regions` holds the `origin` and the region of the plan, each once;
+- `security.tls_enabled` and `security.acl.enabled` are on;
+- `security.pki.spiffe.trust_domain` is written out, not derived;
+- `weight` is 0 or more;
+- a plan with `join` names its CA with `security.pki.ca_cert_path`;
+- `security.verify_server_hostname` is `true` unless the plan writes `false`, which only warns.
+
+`validate` and `apply` also read the other plans of the directory (`*.yaml`, `*.yml`, `*.hcl`) that have `federation.origin`, and **refuse the plan when they disagree** on the `origin`, the set of `regions`, the `trust_domain` or the content of the CA certificate file. The error names the plan files. A region of `regions` that has no plan in the directory is only a warning. A plan in the directory that is in the regional mode and does not load is an error that names its file; a file that is no plan of the federation is left alone.
+
+`cidrs` opens Serf WAN, RPC and the bus leaf port on the servers to the networks of the other regions, with `apply_firewall_rules`.
+
+> [!NOTE]
+> `join` addresses and the CA are as in the [replica regions](#replica-regions): the regions share one CA, so keep it in a directory all plans reach.

@@ -67,6 +67,11 @@ type DeploymentPlan struct {
 	// hasPacksKey notes that the loaded plan has the packs key, the section
 	// of the pack manager Norca no longer has. Validate refuses such a plan.
 	hasPacksKey bool
+
+	// verifyHostnameWritten notes that the loaded plan wrote
+	// security.verify_server_hostname, so that a written false can be told
+	// from the absent key, which is true in the regional mode.
+	verifyHostnameWritten bool
 }
 
 // AllGitOpsBindings returns the GitOps bindings of rigger.gitops and of the
@@ -377,13 +382,36 @@ const (
 // Federation joins the servers of this plan (one region) to the servers of
 // other regions. ACLs are bootstrapped in the authoritative region only; the
 // other regions replicate them with a management token of that region.
+//
+// With Origin set the plan is in the regional mode instead: every region is
+// its own cluster, the origin region publishes the configuration package and
+// the other regions mirror it. AuthoritativeRegion and ReplicationTokenFile
+// belong to the older mode.
 type Federation struct {
-	AuthoritativeRegion string `yaml:"authoritative_region" json:"authoritative_region"`
+	AuthoritativeRegion string `yaml:"authoritative_region,omitempty" json:"authoritative_region,omitempty"`
 	// Join lists server addresses of other regions (host or host:serf_port).
 	Join []string `yaml:"join,omitempty" json:"join,omitempty"`
 	// ReplicationTokenFile is the management token file of the
 	// authoritative region (its security.acl.management_token_output).
 	ReplicationTokenFile string `yaml:"replication_token_file,omitempty" json:"replication_token_file,omitempty"`
+
+	// Origin is the region that publishes the configuration package; setting
+	// it turns the regional mode on.
+	Origin string `yaml:"origin,omitempty" json:"origin,omitempty"`
+	// Regions lists every region of the federation, the origin and this
+	// region included. All plans of a directory name the same set.
+	Regions []string `yaml:"regions,omitempty" json:"regions,omitempty"`
+	// Labels are the labels of this region.
+	Labels map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	// Weight is the weight of this region (0 or more).
+	Weight int `yaml:"weight,omitempty" json:"weight,omitempty"`
+	// AllowedKinds lists the object kinds, beyond the built-in ones, that
+	// the package may carry into this region.
+	AllowedKinds []string `yaml:"allowed_kinds,omitempty" json:"allowed_kinds,omitempty"`
+	// CIDRs are the networks of the other regions: they may reach Serf WAN,
+	// RPC and the bus leaf port of the servers of this region. cluster_cidrs
+	// is left as it is.
+	CIDRs []string `yaml:"cidrs,omitempty" json:"cidrs,omitempty"`
 }
 
 // UpgradeConfig controls the rolling restart of changed nodes.

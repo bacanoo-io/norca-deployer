@@ -121,6 +121,12 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 			// (its keys commented out) as "no libvirt", which removes it
 			// from hosts set up before.
 			return fmt.Errorf("libvirt (line %d): empty; write libvirt: {} for libvirt with its defaults, or leave the key out", kv.key.Line)
+		case kv.key.Value == "security":
+			for _, sec := range mappingPairs(kv.value) {
+				if sec.key.Value == "verify_server_hostname" {
+					p.verifyHostnameWritten = true
+				}
+			}
 		}
 	}
 
@@ -215,6 +221,12 @@ func (p *DeploymentPlan) SetDefaults() {
 	}
 	if p.Upgrade.HealthTimeout <= 0 {
 		p.Upgrade.HealthTimeout = 180
+	}
+
+	// The regional mode verifies the server hostnames unless the plan says
+	// otherwise.
+	if p.FederationMode() && !p.verifyHostnameWritten {
+		p.Security.VerifyServerHostname = true
 	}
 
 	if p.Security.ACL != nil && p.Security.ACL.ManagementTokenOutput == "" {
@@ -447,6 +459,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	// What only the servers decide: a binding run asks them.
+	res = append(res, p.federationWarnings()...)
 	return append(res, p.gitOpsWarnings()...)
 }
 

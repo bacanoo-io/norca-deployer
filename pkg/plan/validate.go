@@ -212,13 +212,16 @@ func (p *DeploymentPlan) validateCluster() error {
 
 	// Federation
 	if f := p.Federation; f != nil {
-		if f.AuthoritativeRegion == "" {
+		if f.AuthoritativeRegion == "" && !p.FederationMode() {
 			return fmt.Errorf("federation.authoritative_region is required")
 		}
 		for i, j := range f.Join {
 			if strings.TrimSpace(j) == "" || strings.ContainsAny(j, " \t\"") {
 				return fmt.Errorf("federation.join[%d] %q is invalid", i, j)
 			}
+		}
+		if err := p.validateRegionalFederation(); err != nil {
+			return err
 		}
 		if !p.IsReplicaRegion() && f.ReplicationTokenFile != "" {
 			return fmt.Errorf("federation.replication_token_file is for replica regions: region %q is the authoritative region, its servers get its own management token",

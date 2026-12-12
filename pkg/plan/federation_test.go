@@ -4,6 +4,8 @@
 package plan
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,4 +38,371 @@ func TestValidateFederationReplicationTokenFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fedPlan is a valid plan of the regional mode for the region "eu", whose
+// federation is eu and us.
+func fedPlan() *DeploymentPlan {
+	p := validPlan()
+	p.Metadata.Region = "eu"
+	p.Security.TLSEnabled = true
+	p.Security.ACL = &ACLConfig{Enabled: true, AutoBootstrap: true}
+	p.Security.PKI = &PKIConfig{SPIFFE: &SPIFFEConfig{Enabled: true, TrustDomain: "fed.example.com"}}
+	p.Federation = &Federation{Origin: "eu", Regions: []string{"eu", "us"}}
+	p.SetDefaults()
+	return p
+}
+
+func TestFederationMode(t *testing.T) {
+	p := validPlan()
+	if p.FederationMode() {
+		t.Fatal("a plan without federation is in federation mode")
+	}
+	p.Federation = &Federation{AuthoritativeRegion: "eu"}
+	if p.FederationMode() {
+		t.Fatal("authoritative_region alone is the older mode")
+	}
+	p.Federation.Origin = "eu"
+	if !p.FederationMode() {
+		t.Fatal("origin set, no federation mode")
+	}
+}
+
+func TestValidateFederationRegional(t *testing.T) {
+	if err := fedPlan().Validate(); err != nil {
+		t.Fatalf("valid plan rejected: %v", err)
+	}
+	cases := map[string]struct {
+		mutate func(p *DeploymentPlan)
+		err    string
+	}{
+		"authoritative region of another": {func(p *DeploymentPlan) { p.Federation.AuthoritativeRegion = "us" }, "authoritative_region"},
+		"authoritative region own":        {func(p *DeploymentPlan) { p.Federation.AuthoritativeRegion = "eu" }, ""},
+		"origin missing from regions":     {func(p *DeploymentPlan) { p.Federation.Regions = []string{"eu", "us"}; p.Federation.Origin = "ap" }, "regions must hold the origin"},
+		"own region missing":              {func(p *DeploymentPlan) { p.Federation.Regions = []string{"us"}; p.Federation.Origin = "us" }, "regions must hold the region of the plan"},
+		"region repeated":                 {func(p *DeploymentPlan) { p.Federation.Regions = []string{"eu", "us", "us"} }, "more than once"},
+		"tls off":                         {func(p *DeploymentPlan) { p.Security.TLSEnabled = false }, "tls_enabled"},
+		"acl off":                         {func(p *DeploymentPlan) { p.Security.ACL.Enabled = false }, "acl.enabled"},
+		"no acl block":                    {func(p *DeploymentPlan) { p.Security.ACL = nil }, "acl.enabled"},
+		"no trust domain":                 {func(p *DeploymentPlan) { p.Security.PKI.SPIFFE.TrustDomain = "" }, "trust_domain"},
+		"no spiffe":                       {func(p *DeploymentPlan) { p.Security.PKI = nil }, "trust_domain"},
+		"derived trust domain": {func(p *DeploymentPlan) {
+			p.Security.PKI.SPIFFE.TrustDomain = ""
+			p.SetDefaults()
+		}, "trust_domain"},
+		"negative weight": {func(p *DeploymentPlan) { p.Federation.Weight = -1 }, "weight"},
+		"join without ca": {func(p *DeploymentPlan) {
+			p.Federation.Join = []string{"10.0.0.9"}
+			p.baseDir = "regions"
+		}, "ca_cert_path"},
+		"join with ca": {func(p *DeploymentPlan) {
+			p.Federation.Join = []string{"10.0.0.9"}
+			p.Security.PKI.CACertPath, p.Security.PKI.CAKeyPath = "certs/ca.pem", "certs/ca.key"
+		}, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := fedPlan()
+			tc.mutate(p)
+			err := p.Validate()
+			switch {
+			case tc.err == "" && err != nil:
+				t.Fatalf("valid plan rejected: %v", err)
+			case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+				t.Fatalf("err %v, want %q", err, tc.err)
+			}
+		})
+	}
+
+	p := fedPlan()
+	p.Federation.Join = []string{"10.0.0.9"}
+	p.baseDir = "regions"
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "regions") {
+		t.Fatalf("the error does not name the directory of the plan: %v", err)
+	}
+}
+
+func TestFederationVerifyServerHostname(t *testing.T) {
+	text := func(verify string) string {
+		return fedPlanText("eu", "eu", "certs/ca.pem", verify)
+	}
+	hasWarning := func(p *DeploymentPlan) bool {
+		for _, w := range p.Warnings() {
+			if strings.Contains(w, "verify_server_hostname") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Not written: true in federation mode, no warning.
+	p, err := Parse([]byte(text("")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Security.VerifyServerHostname || hasWarning(p) {
+		t.Fatalf("not written: verify %v, warning %v; want true, none", p.Security.VerifyServerHostname, hasWarning(p))
+	}
+
+	// Written false: stays false, and warns.
+	p, err = Parse([]byte(text("verify_server_hostname: false")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Security.VerifyServerHostname || !hasWarning(p) {
+		t.Fatalf("written false: verify %v, warning %v; want false, a warning", p.Security.VerifyServerHostname, hasWarning(p))
+	}
+
+	// Written true: no warning.
+	p, err = Parse([]byte(text("verify_server_hostname: true")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Security.VerifyServerHostname || hasWarning(p) {
+		t.Fatal("written true: want true and no warning")
+	}
+
+	// HCL records the key as well.
+	hclText := `
+metadata { region = "eu" }
+inventory { masters { host = "10.0.0.1" } }
+security {
+  tls_enabled = true
+  verify_server_hostname = false
+  acl { enabled = true }
+  pki { spiffe { enabled = true
+ trust_domain = "fed.example.com" } }
+}
+federation {
+  origin = "eu"
+  regions = ["eu", "us"]
+  weight = 2
+  allowed_kinds = ["Foo"]
+  cidrs = ["10.1.0.0/16"]
+  labels = { tier = "a" }
+}
+`
+	p, err = Parse([]byte(hclText), FormatHCL, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Security.VerifyServerHostname || !hasWarning(p) {
+		t.Fatal("hcl written false: want false and a warning")
+	}
+	if f := p.Federation; f.Weight != 2 || f.Labels["tier"] != "a" || len(f.AllowedKinds) != 1 || len(f.CIDRs) != 1 {
+		t.Fatalf("hcl federation keys: %+v", f)
+	}
+
+	// Without federation mode the default stays false and nothing warns.
+	q, err := Parse([]byte("inventory:\n  masters:\n    - host: 10.0.0.1\n"), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Security.VerifyServerHostname || hasWarning(q) {
+		t.Fatal("a plan without federation mode changed")
+	}
+}
+
+// fedPlanText is a plan of the regional mode as YAML; verify is a line of
+// the security block ("" for none).
+func fedPlanText(region, origin, caCert, verify string) string {
+	var b strings.Builder
+	b.WriteString("metadata:\n  region: " + region + "\n")
+	b.WriteString("inventory:\n  masters:\n    - host: 10.0.0.1\n")
+	b.WriteString("security:\n  tls_enabled: true\n")
+	if verify != "" {
+		b.WriteString("  " + verify + "\n")
+	}
+	b.WriteString("  acl:\n    enabled: true\n  pki:\n")
+	if caCert != "" {
+		b.WriteString("    ca_cert_path: " + caCert + "\n    ca_key_path: " + strings.TrimSuffix(caCert, ".pem") + ".key\n")
+	}
+	b.WriteString("    spiffe:\n      enabled: true\n      trust_domain: fed.example.com\n")
+	b.WriteString("federation:\n  origin: " + origin + "\n  regions: [eu, us, ap]\n")
+	return b.String()
+}
+
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCheckFederationDirectory(t *testing.T) {
+	cert := "CERT-A"
+	write3 := func(t *testing.T) string {
+		dir := t.TempDir()
+		writeFile(t, dir, "certs/ca.pem", cert)
+		writeFile(t, dir, "certs/ca.key", "KEY")
+		for _, r := range []string{"eu", "us", "ap"} {
+			writeFile(t, dir, r+".yaml", fedPlanText(r, "eu", "certs/ca.pem", ""))
+		}
+		return dir
+	}
+	load := func(t *testing.T, dir, name string) (string, *DeploymentPlan) {
+		path := filepath.Join(dir, name)
+		p, err := LoadFromFile(path)
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		return path, p
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		dir := write3(t)
+		path, p := load(t, dir, "eu.yaml")
+		if err := CheckFederationDirectory(path, p); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("not federation mode", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeFile(t, dir, "a.yaml", "inventory:\n  masters:\n    - host: 10.0.0.1\n")
+		p, err := LoadFromFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckFederationDirectory(path, p); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("other origin", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us.yaml", fedPlanText("us", "us", "certs/ca.pem", ""))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "origin") || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("other regions", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "ap.yaml", strings.Replace(fedPlanText("ap", "eu", "certs/ca.pem", ""), "[eu, us, ap]", "[eu, ap]", 1))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "regions") || !strings.Contains(err.Error(), "ap.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("other trust domain", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us.yaml", strings.Replace(fedPlanText("us", "eu", "certs/ca.pem", ""), "fed.example.com", "other.example.com", 1))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "trust_domain") || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("other ca content", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us/ca.pem", "CERT-B")
+		writeFile(t, dir, "us/ca.key", "KEY")
+		writeFile(t, dir, "us.yaml", fedPlanText("us", "eu", "us/ca.pem", ""))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "CA certificate") || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("no ca", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us.yaml", fedPlanText("us", "eu", "", ""))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "ca_cert_path") || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("unreadable ca", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us.yaml", fedPlanText("us", "eu", "certs/none.pem", ""))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("a plan that does not load", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "us.yaml", fedPlanText("us", "eu", "certs/ca.pem", "")+"bogus_key: 1\n")
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "us.yaml") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("a file that is no federation plan is left alone", func(t *testing.T) {
+		dir := write3(t)
+		writeFile(t, dir, "notes.yaml", "just: [some, notes]\n")
+		writeFile(t, dir, "plain.yml", "inventory:\n  masters:\n    - host: 10.0.0.2\n")
+		path, p := load(t, dir, "eu.yaml")
+		if err := CheckFederationDirectory(path, p); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("hcl plan of the directory", func(t *testing.T) {
+		dir := write3(t)
+		if err := os.Remove(filepath.Join(dir, "ap.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "ap.hcl", `
+metadata { region = "ap" }
+inventory { masters { host = "10.0.0.3" } }
+security {
+  tls_enabled = true
+  acl { enabled = true }
+  pki {
+    ca_cert_path = "certs/ca.pem"
+    ca_key_path = "certs/ca.key"
+    spiffe {
+      enabled = true
+      trust_domain = "other.example.com"
+    }
+  }
+}
+federation {
+  origin = "eu"
+  regions = ["eu", "us", "ap"]
+}
+`)
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "ap.hcl") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("a region without a plan only warns", func(t *testing.T) {
+		dir := write3(t)
+		if err := os.Remove(filepath.Join(dir, "ap.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		path, p := load(t, dir, "eu.yaml")
+		warnings, err := FederationDirectoryWarnings(path, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "ap") {
+			t.Fatalf("warnings %v", warnings)
+		}
+		if err := CheckFederationDirectory(path, p); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
