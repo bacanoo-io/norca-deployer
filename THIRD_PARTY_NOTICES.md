@@ -25,9 +25,9 @@ amd64 and arm64).
 | [github.com/go-git/gcfg/v2](#go-github-com-go-git-gcfg-v2-v2-0-2) | v2.0.2 | BSD-3-Clause |
 | [github.com/go-git/go-billy/v6](#go-github-com-go-git-go-billy-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
 | [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
-| [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-6-0) | v0.6.0 | BSD-3-Clause |
+| [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-7-0) | v0.7.0 | BSD-3-Clause |
 | [github.com/hashicorp/cronexpr](#go-github-com-hashicorp-cronexpr-v1-1-2) | v1.1.2 | Apache-2.0 |
-| [github.com/hashicorp/hcl](#go-github-com-hashicorp-hcl-v1-0-0) | v1.0.0 | MPL-2.0 |
+| [github.com/hashicorp/hcl](#go-github-com-hashicorp-hcl-v1-0-1-0-20201016140508-a07e7d50bbee) | v1.0.1-0.20201016140508-a07e7d50bbee | MPL-2.0 |
 | [github.com/hashicorp/hcl/v2](#go-github-com-hashicorp-hcl-v2-v2-25-0) | v2.25.0 | MPL-2.0 |
 | [github.com/inconshreveable/mousetrap](#go-github-com-inconshreveable-mousetrap-v1-1-0) | v1.1.0 | Apache-2.0 |
 | [github.com/kevinburke/ssh_config](#go-github-com-kevinburke-ssh-config-v1-6-0) | v1.6.0 | MIT |
@@ -38,7 +38,7 @@ amd64 and arm64).
 | [github.com/pkg/sftp](#go-github-com-pkg-sftp-v1-13-13) | v1.13.13 | BSD-2-Clause |
 | [github.com/sergi/go-diff](#go-github-com-sergi-go-diff-v1-4-0) | v1.4.0 | MIT |
 | [github.com/spf13/cobra](#go-github-com-spf13-cobra-v1-10-2) | v1.10.2 | Apache-2.0 |
-| [github.com/spf13/pflag](#go-github-com-spf13-pflag-v1-0-9) | v1.0.9 | BSD-3-Clause |
+| [github.com/spf13/pflag](#go-github-com-spf13-pflag-v1-0-10) | v1.0.10 | BSD-3-Clause |
 | [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-20-0) | v1.20.0 | MIT |
 | [golang.org/x/crypto](#go-golang-org-x-crypto-v0-59-0) | v0.59.0 | BSD-3-Clause |
 | [golang.org/x/net](#go-golang-org-x-net-v0-63-0) | v0.63.0 | BSD-3-Clause |
@@ -1162,9 +1162,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-google-go-cmp-v0-6-0"></a>
+<a id="go-github-com-google-go-cmp-v0-7-0"></a>
 
-### github.com/google/go-cmp v0.6.0
+### github.com/google/go-cmp v0.7.0
 
 #### LICENSE
 
@@ -1408,9 +1408,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-hashicorp-hcl-v1-0-0"></a>
+<a id="go-github-com-hashicorp-hcl-v1-0-1-0-20201016140508-a07e7d50bbee"></a>
 
-### github.com/hashicorp/hcl v1.0.0
+### github.com/hashicorp/hcl v1.0.1-0.20201016140508-a07e7d50bbee
 
 #### LICENSE
 
@@ -3117,9 +3117,9 @@ Apache License
       of your accepting any such warranty or additional liability.
 ```
 
-<a id="go-github-com-spf13-pflag-v1-0-9"></a>
+<a id="go-github-com-spf13-pflag-v1-0-10"></a>
 
-### github.com/spf13/pflag v1.0.9
+### github.com/spf13/pflag v1.0.10
 
 #### LICENSE
 

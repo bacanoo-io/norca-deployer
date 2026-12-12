@@ -25,14 +25,14 @@ The list covers the modules linked into the binaries on every release platform (
 | [github.com/go-git/gcfg/v2](#go-github-com-go-git-gcfg-v2-v2-0-2) | v2.0.2 | BSD-3-Clause |
 | [github.com/go-git/go-billy/v6](#go-github-com-go-git-go-billy-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
 | [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
-| [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-6-0) | v0.6.0 | BSD-3-Clause |
-| [github.com/gorilla/websocket](#go-github-com-gorilla-websocket-v1-5-0) | v1.5.0 | BSD-2-Clause |
+| [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-7-0) | v0.7.0 | BSD-3-Clause |
+| [github.com/gorilla/websocket](#go-github-com-gorilla-websocket-v1-5-3) | v1.5.3 | BSD-2-Clause |
 | [github.com/hashicorp/cronexpr](#go-github-com-hashicorp-cronexpr-v1-1-2) | v1.1.2 | Apache-2.0 |
-| [github.com/hashicorp/errwrap](#go-github-com-hashicorp-errwrap-v1-0-0) | v1.0.0 | MPL-2.0 |
+| [github.com/hashicorp/errwrap](#go-github-com-hashicorp-errwrap-v1-1-0) | v1.1.0 | MPL-2.0 |
 | [github.com/hashicorp/go-cleanhttp](#go-github-com-hashicorp-go-cleanhttp-v0-5-2) | v0.5.2 | MPL-2.0 |
 | [github.com/hashicorp/go-multierror](#go-github-com-hashicorp-go-multierror-v1-1-1) | v1.1.1 | MPL-2.0 |
 | [github.com/hashicorp/go-rootcerts](#go-github-com-hashicorp-go-rootcerts-v1-0-2) | v1.0.2 | MPL-2.0 |
-| [github.com/hashicorp/hcl](#go-github-com-hashicorp-hcl-v1-0-0) | v1.0.0 | MPL-2.0 |
+| [github.com/hashicorp/hcl](#go-github-com-hashicorp-hcl-v1-0-1-0-20201016140508-a07e7d50bbee) | v1.0.1-0.20201016140508-a07e7d50bbee | MPL-2.0 |
 | [github.com/hashicorp/hcl/v2](#go-github-com-hashicorp-hcl-v2-v2-25-0) | v2.25.0 | MPL-2.0 |
 | [github.com/kevinburke/ssh_config](#go-github-com-kevinburke-ssh-config-v1-6-0) | v1.6.0 | MIT |
 | [github.com/kr/fs](#go-github-com-kr-fs-v0-1-0) | v0.1.0 | BSD-3-Clause |
@@ -43,7 +43,7 @@ The list covers the modules linked into the binaries on every release platform (
 | [github.com/sergi/go-diff](#go-github-com-sergi-go-diff-v1-4-0) | v1.4.0 | MIT |
 | [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-20-0) | v1.20.0 | MIT |
 | [golang.org/x/crypto](#go-golang-org-x-crypto-v0-59-0) | v0.59.0 | BSD-3-Clause |
-| [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20230728194245-b0cb94b80691) | v0.0.0-20230728194245-b0cb94b80691 | BSD-3-Clause |
+| [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20240823005443-9b4947da3948) | v0.0.0-20240823005443-9b4947da3948 | BSD-3-Clause |
 | [golang.org/x/net](#go-golang-org-x-net-v0-63-0) | v0.63.0 | BSD-3-Clause |
 | [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause |
 | [golang.org/x/sys](#go-golang-org-x-sys-v0-50-0) | v0.50.0 | BSD-3-Clause |
@@ -2013,9 +2013,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-google-go-cmp-v0-6-0"></a>
+<a id="go-github-com-google-go-cmp-v0-7-0"></a>
 
-### github.com/google/go-cmp v0.6.0
+### github.com/google/go-cmp v0.7.0
 
 #### LICENSE
 
@@ -2049,9 +2049,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-gorilla-websocket-v1-5-0"></a>
+<a id="go-github-com-gorilla-websocket-v1-5-3"></a>
 
-### github.com/gorilla/websocket v1.5.0
+### github.com/gorilla/websocket v1.5.3
 
 #### LICENSE
 
@@ -2290,9 +2290,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-hashicorp-errwrap-v1-0-0"></a>
+<a id="go-github-com-hashicorp-errwrap-v1-1-0"></a>
 
-### github.com/hashicorp/errwrap v1.0.0
+### github.com/hashicorp/errwrap v1.1.0
 
 #### LICENSE
 
@@ -3756,9 +3756,9 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
       the Mozilla Public License, v. 2.0.
 ```
 
-<a id="go-github-com-hashicorp-hcl-v1-0-0"></a>
+<a id="go-github-com-hashicorp-hcl-v1-0-1-0-20201016140508-a07e7d50bbee"></a>
 
-### github.com/hashicorp/hcl v1.0.0
+### github.com/hashicorp/hcl v1.0.1-0.20201016140508-a07e7d50bbee
 
 #### LICENSE
 
@@ -4958,14 +4958,14 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-exp-v0-0-0-20230728194245-b0cb94b80691"></a>
+<a id="go-golang-org-x-exp-v0-0-0-20240823005443-9b4947da3948"></a>
 
-### golang.org/x/exp v0.0.0-20230728194245-b0cb94b80691
+### golang.org/x/exp v0.0.0-20240823005443-9b4947da3948
 
 #### LICENSE
 
 ```text
-Copyright (c) 2009 The Go Authors. All rights reserved.
+Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -4977,7 +4977,7 @@ notice, this list of conditions and the following disclaimer.
 copyright notice, this list of conditions and the following disclaimer
 in the documentation and/or other materials provided with the
 distribution.
-   * Neither the name of Google Inc. nor the names of its
+   * Neither the name of Google LLC nor the names of its
 contributors may be used to endorse or promote products derived from
 this software without specific prior written permission.
 
