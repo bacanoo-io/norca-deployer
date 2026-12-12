@@ -5,6 +5,9 @@
 // federation of Norca regions (package federation).
 //
 //	norca-federation publish <dir> -key <file> [-message <text>] [-allowed-kind <k>]... [-vendor-out <dir>]
+//	norca-federation status [-region <r>]
+//	norca-federation history
+//	norca-federation origin check -to <r> -region-token <r>=<file>...
 //	norca-federation version
 //
 // The Norca API is read from the environment as the norca command reads it
@@ -30,6 +33,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 
 	"github.com/bacanoo-io/norca-deployer/internal/federation"
@@ -54,11 +58,24 @@ const (
 // usage is the help of the program.
 const usage = `Usage:
   norca-federation publish <dir> -key <file> [-message <text>] [-allowed-kind <k>]... [-vendor-out <dir>]
+  norca-federation status [-region <r>]
+  norca-federation history
+  norca-federation origin check -to <r> -region-token <r>=<file>...
   norca-federation version
 
 publish vendors the stack of <dir>, checks it as a configuration package
 without values and with each regions/<region>.vars.hcl, signs it for the next
 version of the federation, and publishes it in the origin region.
+
+status shows the pointer of the federation as a region holds it (-region: that
+region, with the token in use); history lists the published versions, newest
+first.
+
+origin check asks each region it has a token file for (-region-token, the file
+holds the token; at least that of -to) for its pointer, and warns when -to does
+not hold the highest one, holds none, did not answer, or no region answered.
+A region that does not answer is printed as unreachable. The exit code is 1
+when there is a warning.
 `
 
 // errUsage marks an error of the command line.
@@ -85,6 +102,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "publish":
 		err = runPublish(ctx, args[1:], stdout, stderr)
+	case "status":
+		err = runStatus(ctx, args[1:], stdout, stderr)
+	case "history":
+		err = runHistory(ctx, args[1:], stdout, stderr)
+	case "origin":
+		err = runOrigin(ctx, args[1:], stdout, stderr)
 	case "version", "-version", "--version":
 		_, err = fmt.Fprintln(stdout, version)
 	case "help", "-h", "-help", "--help":
@@ -96,6 +119,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
+	case errors.Is(err, errWarning):
+		return exitFailure
 	case errors.Is(err, errUsage):
 		_, _ = fmt.Fprintf(stderr, "norca-federation: %v\n\n%s", strings.TrimPrefix(err.Error(), errUsage.Error()+": "), usage)
 
@@ -177,6 +202,200 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		positional = append(positional, rest[0])
 		args = rest[1:]
 	}
+}
+
+// parseStatus reads the command line of status: the optional -region.
+func parseStatus(args []string, stderr io.Writer) (region string, err error) {
+	fs := flag.NewFlagSet("norca-federation status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&region, "region", "", "ask this region (the request goes to it with the token in use) instead of the region of the environment")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return "", err
+		}
+
+		return "", fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	if fs.NArg() != 0 {
+		return "", fmt.Errorf("%w: status takes no arguments, got %d", errUsage, fs.NArg())
+	}
+
+	return region, nil
+}
+
+// parseNoArgs checks that a command that takes only flags-less input got none.
+func parseNoArgs(name string, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("norca-federation "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%w: %s takes no arguments, got %d", errUsage, name, fs.NArg())
+	}
+
+	return nil
+}
+
+// originCheckFlags are the flags of origin check: the region that would
+// become the origin, and the token file of each region to ask.
+type originCheckFlags struct {
+	to     string
+	tokens map[string]string
+}
+
+// parseOriginCheck reads the command line of origin check: -to and one
+// -region-token <region>=<file> for each region to ask, the one of -to
+// included.
+func parseOriginCheck(args []string, stderr io.Writer) (*originCheckFlags, error) {
+	f := &originCheckFlags{tokens: map[string]string{}}
+
+	fs := flag.NewFlagSet("norca-federation origin check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&f.to, "to", "", "the region that is to become the origin")
+	fs.Func("region-token", "<region>=<file>: the file with the token for that region (repeatable)", func(s string) error {
+		region, file, ok := strings.Cut(s, "=")
+		if !ok || region == "" || file == "" {
+			return fmt.Errorf("%q is not <region>=<file>", s)
+		}
+
+		if _, dup := f.tokens[region]; dup {
+			return fmt.Errorf("region %s has two token files", region)
+		}
+
+		f.tokens[region] = file
+
+		return nil
+	})
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, err
+		}
+
+		return nil, fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	switch {
+	case fs.NArg() != 0:
+		return nil, fmt.Errorf("%w: origin check takes no arguments, got %d", errUsage, fs.NArg())
+	case f.to == "":
+		return nil, fmt.Errorf("%w: origin check needs -to", errUsage)
+	case f.tokens[f.to] == "":
+		return nil, fmt.Errorf("%w: origin check needs -region-token %s=<file>", errUsage, f.to)
+	}
+
+	return f, nil
+}
+
+// regionAPI returns the federation endpoints of region, configured as
+// federation.NewAPI configures them but for the region of every request and,
+// when token is not empty, the token.
+func regionAPI(region, token string) (*api.Federation, error) {
+	cfg := api.DefaultConfig()
+	cfg.Region = region
+
+	if token != "" {
+		cfg.SecretID = token
+	}
+
+	client, err := api.NewClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("Norca API for region %s: %w", region, err)
+	}
+
+	return client.Federation(), nil
+}
+
+// runStatus prints the state of the federation, of the region of -region
+// when given.
+func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	region, err := parseStatus(args, stderr)
+	if err != nil {
+		return err
+	}
+
+	var fed *api.Federation
+
+	if region == "" {
+		fed, err = federation.NewAPI()
+	} else {
+		fed, err = regionAPI(region, "")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return federation.Status(ctx, fed, stdout)
+}
+
+// runHistory prints the history of the versions.
+func runHistory(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if err := parseNoArgs("history", args, stderr); err != nil {
+		return err
+	}
+
+	fed, err := federation.NewAPI()
+	if err != nil {
+		return err
+	}
+
+	return federation.History(ctx, fed, stdout)
+}
+
+// errWarning is returned by origin check when it printed a warning; the
+// exit code is 1 and nothing more is printed.
+var errWarning = errors.New("origin check warned")
+
+// runOrigin runs the subcommands of origin: only check.
+func runOrigin(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "check" {
+		return fmt.Errorf("%w: origin takes the subcommand check", errUsage)
+	}
+
+	f, err := parseOriginCheck(args[1:], stderr)
+	if err != nil {
+		return err
+	}
+
+	apis := make(map[string]federation.FederationAPI, len(f.tokens))
+
+	for region, file := range f.tokens {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("the token of region %s: %w", region, err)
+		}
+
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return fmt.Errorf("the token file of region %s is empty", region)
+		}
+
+		apis[region], err = regionAPI(region, token)
+		if err != nil {
+			return err
+		}
+	}
+
+	warn, err := federation.OriginCheck(ctx, f.to, apis, stdout)
+	if err != nil {
+		return err
+	}
+
+	if warn {
+		return errWarning
+	}
+
+	return nil
 }
 
 // runPublish publishes the stack of the command line and prints the

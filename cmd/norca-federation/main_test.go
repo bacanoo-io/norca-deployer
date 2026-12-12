@@ -29,6 +29,14 @@ func TestRun_CommandLine(t *testing.T) {
 		{name: "publish without a key", args: []string{"publish", "stack"}, wantCode: exitUsage, wantErr: "needs -key"},
 		{name: "publish with an unknown flag", args: []string{"publish", "stack", "-sign"}, wantCode: exitUsage, wantErr: "-sign"},
 		{name: "publish -h", args: []string{"publish", "-h"}, wantCode: 0},
+		{name: "status with an argument", args: []string{"status", "eu"}, wantCode: exitUsage, wantErr: "takes no arguments"},
+		{name: "status with an unknown flag", args: []string{"status", "-all"}, wantCode: exitUsage, wantErr: "-all"},
+		{name: "history with an argument", args: []string{"history", "x"}, wantCode: exitUsage, wantErr: "takes no arguments"},
+		{name: "origin without check", args: []string{"origin"}, wantCode: exitUsage, wantErr: "subcommand check"},
+		{name: "origin check without -to", args: []string{"origin", "check"}, wantCode: exitUsage, wantErr: "needs -to"},
+		{name: "origin check without the token of -to", args: []string{"origin", "check", "-to", "us", "-region-token", "eu=t"}, wantCode: exitUsage, wantErr: "-region-token us="},
+		{name: "origin check with a bad token flag", args: []string{"origin", "check", "-to", "us", "-region-token", "us"}, wantCode: exitUsage, wantErr: "<region>=<file>"},
+		{name: "origin check with a missing token file", args: []string{"origin", "check", "-to", "us", "-region-token", "us=no-such-token"}, wantCode: exitFailure, wantErr: "the token of region us"},
 		{name: "publish with a missing key file", args: []string{"publish", "stack", "-key", "no-such-key.pem"}, wantCode: exitFailure, wantErr: "the signing key"},
 	}
 
@@ -89,5 +97,22 @@ func TestParsePublish(t *testing.T) {
 				t.Errorf("parsePublish = %+v, want %+v", *got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseOriginCheck(t *testing.T) {
+	t.Parallel()
+
+	got, err := parseOriginCheck([]string{"-to", "us", "-region-token", "eu=/t/eu", "-region-token", "us=/t/us"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.to != "us" || got.tokens["eu"] != "/t/eu" || got.tokens["us"] != "/t/us" || len(got.tokens) != 2 {
+		t.Errorf("parseOriginCheck = %+v", *got)
+	}
+
+	if _, err := parseOriginCheck([]string{"-to", "us", "-region-token", "us=a", "-region-token", "us=b"}, io.Discard); err == nil {
+		t.Error("two token files for one region: no error")
 	}
 }
