@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/controller"
+	riggersign "github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"gopkg.in/yaml.v3"
 
@@ -46,10 +47,11 @@ var SchemaJSON []byte
 // namespace, below gitops/<name>/ or gitops/shared/ (CheckSecretRef); the
 // values are read per run, never kept in the spec.
 type BindingSpec struct {
-	// Repository and Published are the source of the binding, exactly one
-	// of them.
+	// Repository, Published and Federation are the source of the binding,
+	// exactly one of them.
 	Repository *RepositorySpec `json:"repository,omitempty"`
 	Published  *PublishedSpec  `json:"published,omitempty"`
+	Federation *FederationSpec `json:"federation,omitempty"`
 
 	// Workbook, present (as {}), makes the binding a workbook binding: its
 	// subpath is the root of a workbook, and the binding writes into the
@@ -144,6 +146,19 @@ type PublishedSpec struct {
 	Registry string `json:"registry,omitempty"`
 }
 
+// FederationSpec makes the binding the configuration binding of the region:
+// it applies the configuration package of the federation, which the servers
+// of the region mirror. Only the Binding federation of norca-system takes
+// it; the package brings the values of each region.
+type FederationSpec struct {
+	// TrustedKeys are PEM public keys, public data: the package must be
+	// signed for its pair by one of them.
+	TrustedKeys []string `json:"trusted_keys"`
+	// Adopt lets the package take over resources of the region that no
+	// release owns.
+	Adopt bool `json:"adopt,omitempty"`
+}
+
 // TokensSpec names the secrets of the Norca tokens of the runs.
 type TokensSpec struct {
 	// Default is the token of every stack without a scoped one.
@@ -200,19 +215,33 @@ func BindingName(namespace, name string) string {
 // Validate checks the spec of the Binding namespace/name for an operator of
 // localRegion whose workbook bindings live in workbookNamespace: exactly one
 // source, a workbook only in workbookNamespace, the region empty or local,
-// every secret below the Binding's own prefix or the shared one, the keys of
-// policy and limits known, and the mapped binding as the daemon checks its
-// bindings (config.ValidateGitOpsBinding).
+// a federation source only as the Binding federation of norca-system
+// (checkFederation), every secret below the Binding's own prefix or the
+// shared one, the keys of policy and limits known, and the mapped binding as
+// the daemon checks its bindings (config.ValidateGitOpsBinding).
 func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace string) error {
+	sources := 0
+	for _, set := range []bool{s.Repository != nil, s.Published != nil, s.Federation != nil} {
+		if set {
+			sources++
+		}
+	}
+
 	switch {
-	case (s.Repository == nil) == (s.Published == nil):
-		return errors.New("a Binding has exactly one source: repository or published")
+	case sources != 1:
+		return errors.New("a Binding has exactly one source: repository, published or federation")
 	case s.Published != nil && s.Published.Source == "":
 		return errors.New("published.source is required: <namespace>/<name> or <name> of a registry")
 	case s.Workbook != nil && namespace != workbookNamespace:
 		return fmt.Errorf("workbook bindings only in %s: a workbook binding writes into many namespaces", workbookNamespace)
 	case s.Region != "" && s.Region != localRegion:
 		return fmt.Errorf("region %q is not the local region %q: norca-gitops serves its own region", s.Region, localRegion)
+	}
+
+	if s.Federation != nil {
+		if err := s.checkFederation(namespace, name); err != nil {
+			return err
+		}
 	}
 
 	if err := s.checkSecretRefs(name); err != nil {
@@ -249,6 +278,37 @@ func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace s
 	}
 
 	return config.ValidateGitOpsBinding(&b)
+}
+
+// checkFederation checks a federation source: it is the configuration
+// binding of the region, the Binding federation of norca-system, whose
+// token secret the deployer writes. The package brings the values of each
+// region and applies in the region of the servers, so the Binding sets no
+// values and no region. Each trusted key is a PEM public key.
+func (s *BindingSpec) checkFederation(namespace, name string) error {
+	switch {
+	case namespace != config.SystemNamespace || name != config.FederationBinding:
+		return fmt.Errorf("a federation Binding is named %s in %s, the configuration binding of the region; this one is %s/%s",
+			config.FederationBinding, config.SystemNamespace, namespace, name)
+	case s.Region != "":
+		return errors.New("region: a federation Binding takes no region: the package applies in the region of the servers")
+	case s.Values != nil:
+		return errors.New("values: a federation Binding takes no values: the package has the values file of each region")
+	case s.ValuesSecret != "":
+		return errors.New("values_secret: a federation Binding takes no values: the package has the values file of each region")
+	case s.KeySecret != "":
+		return errors.New("key_secret: a federation Binding takes no values: the package has the values file of each region")
+	case len(s.Federation.TrustedKeys) == 0:
+		return errors.New("federation.trusted_keys needs at least one PEM public key")
+	}
+
+	for i, key := range s.Federation.TrustedKeys {
+		if _, err := riggersign.ParsePublicKey([]byte(key)); err != nil {
+			return fmt.Errorf("federation.trusted_keys[%d]: %w", i, err)
+		}
+	}
+
+	return nil
 }
 
 // secretRef is a secret reference of the spec and the key it is given at.
@@ -406,6 +466,10 @@ func (s *BindingSpec) GitOpsBinding(namespace, name string) (config.GitOpsBindin
 
 	if p := s.Published; p != nil {
 		b.Source, b.Version, b.Registry = p.Source, p.Version, p.Registry
+	}
+
+	if f := s.Federation; f != nil {
+		b.Federation = &config.GitOpsFederation{TrustedKeys: slices.Clone(f.TrustedKeys), Adopt: f.Adopt}
 	}
 
 	if r := s.Repository; r != nil {

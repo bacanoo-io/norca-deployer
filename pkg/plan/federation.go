@@ -18,13 +18,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// FederationBindingName names what apply makes in the regional mode for the
-// region's configuration binding: its ACL policy and token, and the secret
-// in the namespace norca-system that holds the token.
+// FederationBindingName names the ACL policy and the token that apply makes
+// in the regional mode for the region's configuration binding.
 const FederationBindingName = "federation-binding"
 
+// FederationBinding is the name of the configuration binding of a region:
+// the Binding object of norca-gitops, in the namespace SystemNamespace, that
+// applies the configuration package of the federation.
+const FederationBinding = "federation"
+
+// FederationTokenSecret is the path of the secret, in the namespace
+// SystemNamespace, that holds the token the configuration binding applies
+// with (item SecretTokenItem). It is below gitops/<name of the Binding>/,
+// where a Binding names its secrets.
+const FederationTokenSecret = "gitops/" + FederationBinding + "/token"
+
 // SecretTokenItem is the item of a Norca secret that holds a token of the
-// Norca API: the secret of the configuration binding (FederationBindingName)
+// Norca API: the secret of the configuration binding (FederationTokenSecret)
 // and the token secrets a Binding of the operator names. It lives here, in
 // a package without Norca imports, so that the norca-deployer binary can
 // write the binding's secret without linking the Norca API client.
@@ -110,8 +120,8 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 			if ns == "" {
 				ns = "default"
 			}
-			if b.Type != SecretTypeVariable && ns == SystemNamespace && b.Path == FederationBindingName {
-				return fmt.Errorf("secrets.bootstrap[%d] (%s): the secret %s/%s holds the token apply makes for the configuration binding in the regional mode; use another path", i, b.Path, SystemNamespace, FederationBindingName)
+			if b.Type != SecretTypeVariable && ns == SystemNamespace && b.Path == FederationTokenSecret {
+				return fmt.Errorf("secrets.bootstrap[%d] (%s): the secret %s/%s holds the token apply makes for the configuration binding in the regional mode; use another path", i, b.Path, SystemNamespace, FederationTokenSecret)
 			}
 		}
 	}

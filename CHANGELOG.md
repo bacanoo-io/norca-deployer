@@ -25,9 +25,14 @@ GitHub release.
   `norca.hcl` gets the `federation` block and the bus leaf port. With `apply_firewall_rules`, Serf WAN, RPC and the
   bus leaf port of the servers are opened to `federation.cidrs` (empty: `validate` warns). After the namespaces,
   `apply` makes the ACL policy `federation-binding`, a management token for the region's configuration binding and
-  the secret `norca-system/federation-binding` that holds it; a plan secret at that path is refused. The records of
-  what `apply` wrote (policies, node pools, namespaces) name the region, so plans of several regions share one
-  directory. See [multi-region](doc/multi-region.md#regional-mode).
+  the secret `norca-system/gitops/federation/token` that holds it; a plan secret at that path is refused. The
+  records of what `apply` wrote (policies, node pools, namespaces) name the region, so plans of several regions share
+  one directory. See [multi-region](doc/multi-region.md#regional-mode).
+- A Binding of `norca-gitops` takes a third source, `federation` (`trusted_keys`, the PEM public keys the package
+  must be signed with, and `adopt`): the configuration binding of a region, which applies the configuration package
+  of the federation with the token in `norca-system/gitops/federation/token`. Only the Binding `federation` of
+  `norca-system` takes it, without `values`, `values_secret`, `key_secret` or `region`; a key that does not parse is
+  refused. See [multi-region](doc/multi-region.md#regional-mode).
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

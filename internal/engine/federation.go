@@ -39,12 +39,13 @@ quota {
 
 // federationBindingLabel names the secret of the binding's token in the
 // output and in errors.
-const federationBindingLabel = "secret " + config.SystemNamespace + "/" + config.FederationBindingName
+const federationBindingLabel = "secret " + config.SystemNamespace + "/" + config.FederationTokenSecret
 
 // applyFederationBinding makes, in the regional mode, what the region's
 // configuration binding needs: the ACL policy federation-binding, a token
-// named federation-binding and the secret norca-system/federation-binding
-// that holds the token in its item token.
+// named federation-binding and the secret norca-system/gitops/federation/token
+// that holds the token in its item token. The secret is below the secrets of
+// the Binding federation, whose tokens.default names it.
 //
 // The token is a management token. The binding applies the package as a
 // release, and the release writes the namespaces and the ACL policies,
@@ -133,7 +134,7 @@ func (r *Runner) applyFederationBindingPolicy(cli *remoteCLI) error {
 // federationBindingSecretPath is the API path of the secret of the binding's
 // token.
 func federationBindingSecretPath() string {
-	return "/v1/secret/" + config.FederationBindingName + "?" + url.Values{"namespace": {config.SystemNamespace}}.Encode()
+	return "/v1/secret/" + config.FederationTokenSecret + "?" + url.Values{"namespace": {config.SystemNamespace}}.Encode()
 }
 
 // readFederationBindingToken returns the token the secret of the binding

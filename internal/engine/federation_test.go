@@ -96,8 +96,10 @@ func TestFederationFirewallRules(t *testing.T) {
 	}
 }
 
-// fedSecretPath is the secret of the binding's token, as the API is asked.
-const fedSecretPath = "/v1/secret/federation-binding?namespace=norca-system"
+// fedSecretPath is the secret of the binding's token, as the API is asked:
+// norca-system/gitops/federation/token, below the secrets of the Binding
+// federation.
+const fedSecretPath = "/v1/secret/gitops/federation/token?namespace=norca-system"
 
 // fedCluster answers the first server of a region of the regional mode: the
 // ACL bootstrap, the token check, the ACL policies and tokens, and the
@@ -109,7 +111,8 @@ type fedCluster struct {
 	// valid are the tokens the cluster accepts, by secret, with their
 	// accessor ("" for the management token).
 	valid map[string]string
-	// secret holds the items of norca-system/federation-binding; nil: none.
+	// secret holds the items of norca-system/gitops/federation/token; nil:
+	// none.
 	secret map[string]string
 	// failSecretWrite answers the write of the secret with an error that
 	// echoes the request.
@@ -155,7 +158,7 @@ func (c *fedCluster) answer(cmd string) (string, error, bool) {
 		if c.secret == nil {
 			return "< HTTP/1.1 404 Not Found\nsecret not found", nil, true
 		}
-		data, _ := json.Marshal(map[string]any{"Secret": map[string]any{"Path": "federation-binding"}, "Version": 1, "Items": c.secret})
+		data, _ := json.Marshal(map[string]any{"Secret": map[string]any{"Path": "gitops/federation/token"}, "Version": 1, "Items": c.secret})
 		return "< HTTP/1.1 200 OK\n" + string(data), nil, true
 	case call == "POST /v1/acl/token":
 		c.created++
@@ -209,8 +212,8 @@ func fedRunner(t *testing.T) (*Runner, *target, *fedCluster) {
 const mgmtToken = "11111111-1111-4111-8111-111111111111"
 
 // The first apply creates the policy, a management token named
-// federation-binding and the secret norca-system/federation-binding with
-// it; the next apply creates none of them while the cluster accepts the
+// federation-binding and the secret norca-system/gitops/federation/token
+// with it; the next apply creates none of them while the cluster accepts the
 // stored token, and no token reaches the output.
 func TestFederationBindingTokenCreatedOnce(t *testing.T) {
 	r, first, cluster := fedRunner(t)

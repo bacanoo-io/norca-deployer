@@ -109,17 +109,23 @@ func TestValidateFederationRegional(t *testing.T) {
 		// there would overwrite it on every apply.
 		"secret of the binding": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
-				{Type: SecretTypeSecret, Namespace: SystemNamespace, Path: FederationBindingName, Items: map[string]string{"token": "x"}},
+				{Type: SecretTypeSecret, Namespace: SystemNamespace, Path: "gitops/federation/token", Items: map[string]string{"token": "x"}},
 			}}
-		}, "secrets.bootstrap[0] (federation-binding)"},
+		}, "secrets.bootstrap[0] (gitops/federation/token)"},
 		"variable at the binding's path": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
-				{Type: SecretTypeVariable, Namespace: SystemNamespace, Path: FederationBindingName, Items: map[string]string{"a": "x"}},
+				{Type: SecretTypeVariable, Namespace: SystemNamespace, Path: "gitops/federation/token", Items: map[string]string{"a": "x"}},
 			}}
 		}, ""},
-		"binding's name in another namespace": {func(p *DeploymentPlan) {
+		"binding's path in another namespace": {func(p *DeploymentPlan) {
 			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
-				{Type: SecretTypeSecret, Namespace: "default", Path: FederationBindingName, Items: map[string]string{"token": "x"}},
+				{Type: SecretTypeSecret, Namespace: "default", Path: "gitops/federation/token", Items: map[string]string{"token": "x"}},
+			}}
+		}, ""},
+		// The token no longer lives at the name of the policy.
+		"secret at the policy's name": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
+				{Type: SecretTypeSecret, Namespace: SystemNamespace, Path: FederationBindingName, Items: map[string]string{"token": "x"}},
 			}}
 		}, ""},
 		// The federation listens on the leaf port even without

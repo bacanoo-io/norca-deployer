@@ -58,7 +58,7 @@ The regions must trust each other, so they share one CA. The example ships none:
    Each command asks one region with the token in `NORCA_TOKEN`, and a token is valid in its own region only: to see region `us`, run `norca-federation status -region us` with the management token of `us`. `norca-federation origin check -to <r>` takes one `-region-token <region>=<file>` per region, each with that region's token.
 
 > [!NOTE]
-> The configuration binding of each region is what applies the package (in a later release), with a management token. `apply` already makes that token once and stores it in the secret `norca-system/federation-binding`, in its item `token`. Each region has its own token, because each region bootstraps its own ACLs; no token leaves its region.
+> The configuration binding of each region, the Binding `federation` of `norca-gitops` in `norca-system`, is what applies the package, with a management token. `apply` makes that token once and stores it in the secret `norca-system/gitops/federation/token`, in its item `token`. Each region has its own token, because each region bootstraps its own ACLs; no token leaves its region.
 
 > [!NOTE]
 > A package renders configuration only: no job, no secret, no generated value. A region file changes values; it cannot make something exist in one region and not in the others.

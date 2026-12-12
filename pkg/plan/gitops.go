@@ -302,6 +302,12 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 			blocks++
 		}
 	}
+	if b.IsFederation() {
+		if err := validateFederationBinding(b, blocks); err != nil {
+			return err
+		}
+		return validatePolicy(b)
+	}
 	if b.IsSource() {
 		if err := validateSourceBinding(b, blocks); err != nil {
 			return err
@@ -404,6 +410,43 @@ func validateSourceBinding(b *GitOpsBinding, blocks int) error {
 		return fmt.Errorf("gitops binding %s: a workbook binding has a repository, not a source", b.Name)
 	case strings.ContainsAny(b.Version, "\n\r"):
 		return fmt.Errorf("gitops binding %s: version %q is not a constraint", b.Name, b.Version)
+	}
+	switch b.Mode() {
+	case GitOpsModePlanOnly, GitOpsModeApply:
+	default:
+		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
+	}
+	return nil
+}
+
+// validateFederationBinding checks a federation binding: it applies the
+// configuration package of the federation, which the servers of the region
+// mirror and which the trusted keys must have signed, so it has no other
+// source, no repository, no webhook or verify block of a forge, no values
+// files and no tree.
+func validateFederationBinding(b *GitOpsBinding, blocks int) error {
+	switch {
+	case b.IsSource():
+		return fmt.Errorf("gitops binding %s: a binding has exactly one source: federation or source", b.Name)
+	case b.Version != "" || b.Registry != "":
+		return fmt.Errorf("gitops binding %s: version and registry are keys of a binding of a published stack, which has a source", b.Name)
+	case blocks > 0 || b.Provider != "":
+		return fmt.Errorf("gitops binding %s: a federation binding has no repository: the servers of the region mirror the package", b.Name)
+	case b.IsTree():
+		return fmt.Errorf("gitops binding %s: a federation binding is no workbook binding: the package is one stack", b.Name)
+	case b.Webhook != nil:
+		return fmt.Errorf("gitops binding %s: a federation binding has no webhook: the events of the federation run it", b.Name)
+	case b.Verify.Active():
+		return fmt.Errorf("gitops binding %s: a federation binding has no verify block: the package is checked against federation.trusted_keys", b.Name)
+	case len(b.ValuesFiles) > 0:
+		return fmt.Errorf("gitops binding %s: a federation binding takes no values_files: the package has the values file of each region", b.Name)
+	case len(b.Federation.TrustedKeys) == 0:
+		return fmt.Errorf("gitops binding %s: federation.trusted_keys needs at least one public key", b.Name)
+	}
+	for i, key := range b.Federation.TrustedKeys {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("gitops binding %s: federation.trusted_keys[%d] is empty", b.Name, i)
+		}
 	}
 	switch b.Mode() {
 	case GitOpsModePlanOnly, GitOpsModeApply:

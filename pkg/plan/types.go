@@ -780,6 +780,23 @@ type GitOpsBinding struct {
 	// tree of norca-deployer workbook (workbook.hcl), and a run applies every stack
 	// of the tree in order (platform-management-design.md §11).
 	Tree *GitOpsTree `yaml:"workbook,omitempty" json:"workbook,omitempty"`
+
+	// Federation makes the binding the configuration binding of a region: it
+	// applies the signed configuration package of the federation, which the
+	// servers of the region mirror, in place of a repository or a published
+	// stack. Only norca-gitops makes such a binding, from the spec of its
+	// Binding object federation; a plan or a workbook has no such key.
+	Federation *GitOpsFederation `yaml:"-" json:"-"`
+}
+
+// GitOpsFederation is the federation source of a binding.
+type GitOpsFederation struct {
+	// TrustedKeys are the PEM public keys one of which must have signed the
+	// package for its pair (epoch and version).
+	TrustedKeys []string
+	// Adopt lets the package take over resources of the region that no
+	// release owns.
+	Adopt bool
 }
 
 // GitOpsTree is the tree block of a binding. It has no keys: what the tree
@@ -944,6 +961,10 @@ const DefaultGitOpsRegistry = "global"
 
 // IsSource reports whether the binding is one of a published stack.
 func (b *GitOpsBinding) IsSource() bool { return b.Source != "" }
+
+// IsFederation reports whether the binding applies the configuration package
+// of the federation.
+func (b *GitOpsBinding) IsFederation() bool { return b.Federation != nil }
 
 // RegistryName returns the registry of a published stack.
 func (b *GitOpsBinding) RegistryName() string {

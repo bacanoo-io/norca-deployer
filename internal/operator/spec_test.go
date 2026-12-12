@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	riggersign "github.com/bacanoo-io/norca/rigger/sign"
+
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -215,6 +217,159 @@ func TestSpec_MapsPublishedBinding(t *testing.T) {
 	}
 	if err := s.Validate("team-a", "nats", "", "norca-system"); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+// federationKeyPEM is the PEM of a new ECDSA public key, as trusted_keys
+// holds it.
+func federationKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := riggersign.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := riggersign.MarshalPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pub)
+}
+
+// federationSpec is the spec of the Binding federation of norca-system with
+// one trusted key.
+func federationSpec(t *testing.T) *BindingSpec {
+	t.Helper()
+	return &BindingSpec{
+		Federation: &FederationSpec{TrustedKeys: []string{federationKeyPEM(t)}},
+		Tokens:     &TokensSpec{Default: "gitops/federation/token"},
+	}
+}
+
+func TestSpec_MapsFederationBinding(t *testing.T) {
+	s := federationSpec(t)
+	s.Federation.Adopt = true
+	s.Policy = map[string]any{"mode": "plan-only"}
+
+	b, err := s.GitOpsBinding("norca-system", "federation")
+	if err != nil {
+		t.Fatalf("GitOpsBinding: %v", err)
+	}
+
+	if !b.IsFederation() || b.IsSource() || b.IsTree() {
+		t.Fatalf("federation %v, source %v, tree %v: want a federation binding only", b.IsFederation(), b.IsSource(), b.IsTree())
+	}
+	if _, repo := b.RepoBlock(); repo != nil {
+		t.Errorf("a federation binding has no repository block: %+v", repo)
+	}
+	if b.Name != "norca-system.federation" || b.Namespace != "norca-system" {
+		t.Errorf("name %q, namespace %q", b.Name, b.Namespace)
+	}
+	if !slices.Equal(b.Federation.TrustedKeys, s.Federation.TrustedKeys) || !b.Federation.Adopt {
+		t.Errorf("federation = %+v", b.Federation)
+	}
+	if !b.PlanOnly() {
+		t.Errorf("policy = %+v, want plan-only", b.Policy)
+	}
+
+	// The binding shares no slice with the spec.
+	b.Federation.TrustedKeys[0] = "changed"
+	if s.Federation.TrustedKeys[0] == "changed" {
+		t.Error("the binding shares trusted_keys with the spec")
+	}
+}
+
+func TestBindingSpec_Federation(t *testing.T) {
+	tests := []struct {
+		name      string
+		namespace string
+		binding   string
+		edit      func(s *BindingSpec)
+		wantErr   string
+	}{
+		{name: "the federation binding"},
+		{name: "adopt and plan-only",
+			edit: func(s *BindingSpec) { s.Federation.Adopt, s.Policy = true, map[string]any{"mode": "plan-only"} }},
+		{name: "two trusted keys",
+			edit: func(s *BindingSpec) { s.Federation.TrustedKeys = append(s.Federation.TrustedKeys, federationKeyPEM(t)) }},
+		{name: "a repository too",
+			edit:    func(s *BindingSpec) { s.Repository = &RepositorySpec{URL: "https://git.example.com/acme/fed.git"} },
+			wantErr: "exactly one source"},
+		{name: "a published stack too",
+			edit:    func(s *BindingSpec) { s.Published = &PublishedSpec{Source: "norca/fed"} },
+			wantErr: "exactly one source"},
+		{name: "another name", binding: "fed",
+			edit:    func(s *BindingSpec) { s.Tokens.Default = "gitops/fed/token" },
+			wantErr: "named federation"},
+		{name: "another namespace", namespace: "team-a",
+			wantErr: "named federation in norca-system"},
+		{name: "no trusted key",
+			edit:    func(s *BindingSpec) { s.Federation.TrustedKeys = nil },
+			wantErr: "federation.trusted_keys"},
+		{name: "a key that does not parse",
+			edit:    func(s *BindingSpec) { s.Federation.TrustedKeys = append(s.Federation.TrustedKeys, "not a key") },
+			wantErr: "federation.trusted_keys[1]"},
+		{name: "a PGP key",
+			edit:    func(s *BindingSpec) { s.Federation.TrustedKeys[0] = "-----BEGIN PGP PUBLIC KEY BLOCK-----..." },
+			wantErr: "federation.trusted_keys[0]"},
+		{name: "a scoped token",
+			edit: func(s *BindingSpec) {
+				s.Tokens.Scoped = []ScopedTokenSpec{{Name: "x", Secret: "gitops/federation/x", Stacks: []string{"a"}}}
+			},
+			wantErr: "tokens.scoped"},
+		{name: "a plan token",
+			edit:    func(s *BindingSpec) { s.Tokens.Plan = "gitops/federation/read" },
+			wantErr: "tokens.plan"},
+		{name: "values",
+			edit:    func(s *BindingSpec) { s.Values = map[string]any{"replicas": 3} },
+			wantErr: "values"},
+		{name: "values secret",
+			edit:    func(s *BindingSpec) { s.ValuesSecret = "gitops/federation/values" },
+			wantErr: "values_secret"},
+		{name: "key secret",
+			edit:    func(s *BindingSpec) { s.KeySecret = "gitops/federation/key" },
+			wantErr: "key_secret"},
+		{name: "the local region",
+			edit:    func(s *BindingSpec) { s.Region = "eu-1" },
+			wantErr: "region"},
+		{name: "a workbook",
+			edit:    func(s *BindingSpec) { s.Workbook = &struct{}{} },
+			wantErr: "workbook"},
+		{name: "a verify block",
+			edit:    func(s *BindingSpec) { s.Verify = &VerifySpec{PublicKeys: []string{"KEY"}} },
+			wantErr: "verify"},
+		{name: "a webhook",
+			edit:    func(s *BindingSpec) { s.Webhook = &WebhookSpec{Secret: "gitops/federation/webhook"} },
+			wantErr: "webhook"},
+		{name: "a token of another binding",
+			edit:    func(s *BindingSpec) { s.Tokens.Default = "gitops/platform/token" },
+			wantErr: "tokens.default"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := federationSpec(t)
+			if tt.edit != nil {
+				tt.edit(s)
+			}
+			namespace, name := "norca-system", "federation"
+			if tt.namespace != "" {
+				namespace = tt.namespace
+			}
+			if tt.binding != "" {
+				name = tt.binding
+			}
+
+			err := s.Validate(namespace, name, "eu-1", "norca-system")
+
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("Validate: %v", err)
+			case tt.wantErr != "" && err == nil:
+				t.Fatalf("Validate passed, want an error with %q", tt.wantErr)
+			case tt.wantErr != "" && !strings.Contains(err.Error(), tt.wantErr):
+				t.Fatalf("Validate: %v, want an error with %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

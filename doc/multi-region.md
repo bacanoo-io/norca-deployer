@@ -109,10 +109,33 @@ What `apply` does in this mode:
 
 - The servers' `norca.hcl` gets a `federation` block in `server` with `origin`, `regions`, `labels`, `weight` and `allowed_kinds`, and the bus leaf port (`ports.bus_leafnode`), on which the regions link their buses. It has no `authoritative_region` and no `acl.replication_token`.
 - Every region bootstraps its own ACLs and writes its own policies, node pools and namespaces. **Each region's management token is in a file of its own:** `security.acl.management_token_output` defaults to `.norca-deployer/management-token-<region>` in this mode (the `.pending` file of the bootstrap follows it). A management token is valid in one region only, so a region never bootstraps with another region's token.
-- After the namespaces, `apply` makes what the configuration binding of the region uses: the ACL policy `federation-binding`, a **management token** named `federation-binding`, and the secret `norca-system/federation-binding` that holds it in its item `token`. The binding applies the package as a release (in a later release of Norca; today the regions only mirror the package), and a release writes namespaces and ACL objects only with a management token. The token is made once: while the secret holds a token the cluster accepts, a later `apply` makes nothing. When the cluster refuses the stored token (it was deleted, or the cluster was set up anew), `apply` makes a new one and overwrites the secret. The token is never printed. Name no policy of `security.acl.policies` `federation-binding`, and put no secret of `secrets.bootstrap` at `norca-system/federation-binding`: `validate` refuses both.
+- After the namespaces, `apply` makes what the configuration binding of the region uses: the ACL policy `federation-binding`, a **management token** named `federation-binding`, and the secret `norca-system/gitops/federation/token` that holds it in its item `token`. The token is made once: while the secret holds a token the cluster accepts, a later `apply` makes nothing. When the cluster refuses the stored token (it was deleted, or the cluster was set up anew), `apply` makes a new one and overwrites the secret. The token is never printed. Name no policy of `security.acl.policies` `federation-binding`, and put no secret of `secrets.bootstrap` at `norca-system/gitops/federation/token`: `validate` refuses both.
+
+**The configuration binding applies the package.** It is the Binding `federation` of `norca-gitops` in the namespace `norca-system`, with a `federation` source in place of a repository:
+
+```hcl
+kind      = "gitops.norca.io/Binding"
+name      = "federation"
+namespace = "norca-system"
+
+spec {
+  federation {
+    trusted_keys = ["-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n"]
+  }
+
+  tokens {
+    default = "gitops/federation/token"
+  }
+}
+```
+
+- `trusted_keys` are the PEM public keys of the publishers; the package must be signed by one of them.
+- `adopt = true` lets the package take over resources of the region that no release owns.
+- The binding applies the package as a release, and a release writes namespaces and ACL objects only with a management token: hence the token above.
+- The package brings the values of each region (`regions/<region>.vars.hcl`), so a federation Binding takes no `values`, `values_secret`, `key_secret` or `region`. Any other name or namespace, a second source, or a key that does not parse is refused.
 
 > [!IMPORTANT]
-> **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/federation-binding` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.
+> **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/gitops/federation/token` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.
 
 > [!NOTE]
 > `join` addresses and the CA are as in the [replica regions](#replica-regions): the regions share one CA, so keep it in a directory all plans reach.

@@ -73,7 +73,7 @@ cluster, the plans, applies, heals and the markers of the image updates, goes wi
 
 ## A Binding
 
-A Binding has **exactly one source**, `repository` or `published`, and is written like any object:
+A Binding has **exactly one source**, `repository`, `published` or `federation`, and is written like any object:
 
 ```hcl
 kind      = "gitops.norca.io/Binding"
@@ -168,6 +168,7 @@ spec {
 | --- | --- |
 | `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential |
 | `published` | A published stack of a registry instead of a repository: `source`, `version`, `registry`, as [a published stack](gitops.md#a-published-stack) |
+| `federation` | The configuration package of a federation instead of a repository: `trusted_keys` (PEM public keys) and `adopt`. Only the Binding `federation` of `norca-system`, without `values`, `values_secret`, `key_secret` or `region`: see the [regional mode](multi-region.md#regional-mode) |
 | `workbook` | `{}` makes the Binding a workbook Binding (the workbook namespace only) |
 | `region` | Empty or the region of the operator; another one is refused |
 | `values` | Plain values of the variables of the stack or workbook |
