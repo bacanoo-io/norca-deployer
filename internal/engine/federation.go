@@ -114,7 +114,7 @@ func (r *Runner) applyFederationBindingPolicy(cli *remoteCLI) error {
 		"Rules":       federationBindingRules,
 	}
 	d := digest(body)
-	prev, save := r.marker("acl-policies", name)
+	prev, save := r.regionMarker("acl-policies", name)
 	if prev == d {
 		fmt.Printf("    ACL policy %s unchanged (skipped)\n", name)
 		return nil

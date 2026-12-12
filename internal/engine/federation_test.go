@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -354,6 +356,71 @@ func TestFederationBindingTokenSkipped(t *testing.T) {
 	})
 	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") {
 		t.Fatalf("without a management token: calls %q, output %q", cluster.calls, out)
+	}
+}
+
+// The plans of two regions share one directory, and so the deployer's
+// state: each region writes its policies (the binding's too), node pools and
+// namespaces into its own cluster, whatever the other region wrote before,
+// and a changed rule reaches both.
+func TestFederationRegionsShareTheStateDirectory(t *testing.T) {
+	dir := t.TempDir()
+	plan := strings.Replace(fedRegionPlan, "inventory:",
+		"node_pools:\n  - {name: gpu, description: GPU nodes}\nnamespaces:\n  - {name: apps, description: Applications}\ninventory:", 1)
+	type region struct {
+		r       *Runner
+		first   *target
+		cluster *fedCluster
+	}
+	regions := map[string]*region{}
+	for _, name := range []string{"eu", "us"} {
+		r, first, _ := bootstrapRunnerIn(t, dir, name+".yaml", strings.Replace(plan, "region: us", "region: "+name, 1))
+		cluster := newFedCluster()
+		cluster.valid[mgmtToken] = ""
+		first.conn = cluster.conn
+		regions[name] = &region{r: r, first: first, cluster: cluster}
+	}
+	apply := func(name string) []string {
+		t.Helper()
+		g := regions[name]
+		g.cluster.calls = nil
+		for _, step := range []func(*target, string) error{
+			g.r.applyACLPolicies, g.r.applyNodePools, g.r.applyNamespaces, g.r.applyFederationBinding,
+		} {
+			if err := step(g.first, mgmtToken); err != nil {
+				t.Fatalf("region %s: %v", name, err)
+			}
+		}
+		return g.cluster.calls
+	}
+	wants := []string{
+		"POST /v1/acl/policy/audit",
+		"POST /v1/acl/policy/federation-binding",
+		"PUT /v1/node/pools",
+		"PUT /v1/namespace/apps?cas=0",
+		"PUT /v1/namespace/norca-system?cas=0",
+	}
+	for _, name := range []string{"eu", "us"} {
+		calls := apply(name)
+		for _, want := range wants {
+			if !slices.Contains(calls, want) {
+				t.Fatalf("region %s skipped %q after the other region wrote it: calls %q", name, want, calls)
+			}
+		}
+	}
+
+	// A changed rule: both regions write the policy again.
+	if err := os.WriteFile(filepath.Join(dir, "bridge.hcl"), []byte("node { policy = \"write\" }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"eu", "us"} {
+		calls := apply(name)
+		if !slices.Contains(calls, "POST /v1/acl/policy/audit") {
+			t.Fatalf("region %s skipped the changed policy: calls %q", name, calls)
+		}
+		if slices.Contains(calls, "POST /v1/acl/policy/federation-binding") || slices.Contains(calls, "PUT /v1/node/pools") {
+			t.Fatalf("region %s wrote an unchanged object again: calls %q", name, calls)
+		}
 	}
 }
 

@@ -82,6 +82,15 @@ func (r *Runner) marker(kind, key string) (string, func(string)) {
 	}
 }
 
+// regionMarker is marker for an object every region writes into its own
+// cluster: the key holds the region of the plan. The plans of several
+// regions may share a directory, and so the deployer's state
+// (doc/multi-region.md): what one region wrote must not skip the write in
+// another.
+func (r *Runner) regionMarker(kind, name string) (string, func(string)) {
+	return r.marker(kind, r.plan.Metadata.Region+"|"+name)
+}
+
 func digest(v any) string {
 	data, _ := json.Marshal(v)
 	sum := sha256.Sum256(data)
@@ -115,7 +124,7 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 			body["JobACL"] = map[string]string{"Namespace": j.Namespace, "JobID": j.JobID, "Group": j.Group, "Task": j.Task}
 		}
 		d := digest(body)
-		prev, save := r.marker("acl-policies", pol.Name)
+		prev, save := r.regionMarker("acl-policies", pol.Name)
 		if prev == d {
 			fmt.Printf("    ACL policy %s unchanged (skipped)\n", pol.Name)
 			continue
@@ -231,7 +240,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 	for _, np := range pools {
 		body := map[string]any{"Name": np.Name, "Description": np.Description, "Meta": np.Meta}
 		d := digest(body)
-		prev, save := r.marker("node-pools", np.Name)
+		prev, save := r.regionMarker("node-pools", np.Name)
 		if prev == d {
 			fmt.Printf("    Node pool %s unchanged (skipped)\n", np.Name)
 			continue
@@ -271,7 +280,7 @@ func (r *Runner) applyNamespaces(first *target, token string) error {
 	cli := first.cli(r, token)
 	for _, ns := range namespaces {
 		d := digest(map[string]any{"Name": ns.Name, "Description": ns.Description, "Meta": ns.Meta, "Implicit": ns.Implicit})
-		prev, save := r.marker("namespaces", ns.Name)
+		prev, save := r.regionMarker("namespaces", ns.Name)
 		if prev == d {
 			fmt.Printf("    Namespace %s unchanged (skipped)\n", ns.Name)
 			continue
