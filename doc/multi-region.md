@@ -176,7 +176,7 @@ rigger {
 - **`adopt = false` in the plan (the default) leaves the Binding's `adopt` as it is**, so an `adopt = true` set on the object, as the review of the first package may ask for, stays until you remove it from the object. `adopt = true` in the plan writes `true` on every `apply`.
 - The write is a check-and-set on the object as read: when another writer changed the object since, `apply` reads it again and writes again, up to five times. An `apply` whose keys already are on the object writes nothing.
 - The release of `norca/norca-gitops` serves every namespace by default (its variable `namespace` is `*`). Its ACL policy grants the Bindings, their secrets and the federation only in the namespaces it serves, so a release of yours that sets `namespace` must keep `norca-system` (or `*`).
-- A cluster where the kind is not registered (no release of `norca/norca-gitops`) fails the step with an error that says so. A Binding `federation` with a `repository`, `published` or `workbook` source is not written: remove that source, or the object, first.
+- A cluster where the kind is not registered (no release of `norca/norca-gitops`) fails the step with an error that says so; `validate` warns when the plan's `rigger` stack has no module of it. A Binding `federation` with a `repository`, `published` or `workbook` source is not written: remove that source, or the object, first.
 
 What a run of the binding does:
 

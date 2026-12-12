@@ -64,7 +64,8 @@ GitHub release.
   the other keys and an `adopt = true` set on it. A write that loses the check-and-set reads the Binding again and
   writes again, up to five times; a Binding read without a numeric `ModifyIndex` is an error, and a source key whose
   value is null is no second source. An unchanged Binding is not written; without trusted keys none is.
-  `validate` names a key file that does not read or holds anything but one such key. The federation example trusts
+  `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
+  `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
   `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:` and one `Held:` line per held resource; a
   Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another

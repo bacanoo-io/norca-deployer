@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -407,6 +408,58 @@ func TestFederationCIDRsWarning(t *testing.T) {
 	p.Federation.Origin = ""
 	if warns(p) {
 		t.Fatal("a warning outside the regional mode")
+	}
+}
+
+// With trusted keys apply writes the configuration binding, whose kind a
+// release of norca/norca-gitops registers: validate warns when the rigger
+// stack of the plan, written in the plan or in stack_dir, has no module of
+// it. A module of it (of the global registry or of a named one) does not
+// warn, nor does a plan without trusted keys or a stack that does not read.
+func TestFederationGitOpsModuleWarning(t *testing.T) {
+	const gitopsModule = "module \"gitops\" {\n  source  = \"%s\"\n  version = \"~> 0.2\"\n}\n"
+	stack := func(modules ...string) string {
+		text := "rigger {\n  name      = \"operators\"\n  namespace = \"norca-system\"\n}\n"
+		for _, m := range modules {
+			text += m
+		}
+		return text
+	}
+	redis := "module \"cache\" {\n  source  = \"norca/redis\"\n  version = \"0.1.0\"\n}\n"
+	commented := "# module \"gitops\" {\n#   source = \"norca/norca-gitops\"\n# }\n"
+
+	dir := t.TempDir()
+	writeFile(t, dir, "ops/stack.hcl", stack(redis, fmt.Sprintf(gitopsModule, "norca/norca-gitops")))
+	writeFile(t, dir, "plain/stack.hcl", stack(redis))
+
+	for name, tc := range map[string]struct {
+		trusted bool
+		rigger  *RiggerConfig
+		warns   bool
+	}{
+		"no rigger section":            {trusted: true, warns: true},
+		"stack without the module":     {trusted: true, rigger: &RiggerConfig{Stack: stack(redis, commented)}, warns: true},
+		"stack with the module":        {trusted: true, rigger: &RiggerConfig{Stack: stack(fmt.Sprintf(gitopsModule, "norca/norca-gitops"))}},
+		"module of a named registry":   {trusted: true, rigger: &RiggerConfig{Stack: stack(fmt.Sprintf(gitopsModule, "ops/norca-gitops"))}},
+		"stack_dir with the module":    {trusted: true, rigger: &RiggerConfig{StackDir: "ops"}},
+		"stack_dir without the module": {trusted: true, rigger: &RiggerConfig{StackDir: "plain"}, warns: true},
+		"stack_dir that does not read": {trusted: true, rigger: &RiggerConfig{StackDir: "none"}},
+		"stack that does not parse":    {trusted: true, rigger: &RiggerConfig{Stack: "module \"x\" {\n"}},
+		"no trusted keys":              {rigger: &RiggerConfig{Stack: stack(redis)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fedPlan()
+			p.baseDir = dir
+			p.Rigger = tc.rigger
+			if tc.trusted {
+				p.Federation.TrustedKeys = []string{"keys/a.pub"}
+			}
+
+			warned := slices.ContainsFunc(p.Warnings(), func(w string) bool { return strings.Contains(w, "norca/norca-gitops") })
+			if warned != tc.warns {
+				t.Fatalf("warned %v, want %v: %q", warned, tc.warns, p.Warnings())
+			}
+		})
 	}
 }
 

@@ -244,8 +244,15 @@ func (p *DeploymentPlan) federationWarnings() []string {
 	if p.Tuning.ApplyFirewallRules && len(p.Federation.CIDRs) == 0 {
 		res = append(res, "federation.cidrs is empty while tuning.apply_firewall_rules is on: apply opens the Serf WAN, RPC and bus leaf ports to no network of the other regions, so where the firewall denies by default (firewalld, or tuning.firewall.default_deny) the regions cannot reach each other; list the networks of the other regions' servers in federation.cidrs")
 	}
+	if len(p.Federation.TrustedKeys) > 0 && p.riggerStackLacks(gitOpsModule) {
+		res = append(res, "federation.trusted_keys is set but the rigger stack of the plan has no module of norca/"+gitOpsModule+": apply writes the configuration binding after the stack, and only a release of that module registers its kind gitops.norca.io/Binding and runs it; add the module to the rigger stack, or the step fails on a cluster where no release of it runs")
+	}
 	return res
 }
+
+// gitOpsModule is the registry module whose release is norca-gitops: it
+// registers the kind of the configuration binding and runs the binding.
+const gitOpsModule = "norca-gitops"
 
 // CheckFederationDirectory checks that the plans of the directory of planPath
 // that are in the regional mode agree with self (the loaded plan of planPath):

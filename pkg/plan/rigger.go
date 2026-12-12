@@ -7,11 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 	"gopkg.in/yaml.v3"
 )
 
@@ -91,6 +97,52 @@ func (r *RiggerConfig) onlyGitOps() bool {
 	return r.GitOps != nil && !r.HasStack() &&
 		len(r.Values) == 0 && len(r.Vars) == 0 && !r.Prune && !r.PassNodes && r.Binary == "" && len(r.SyncRegistries) == 0 &&
 		r.RunsOnServer() && r.Embedded()
+}
+
+// riggerStackLacks reports whether the rigger stack of the plan has no
+// module of the registry module name: a module block whose source ends in
+// it (norca/<name> of the global registry, <registry>/<name>, a repository
+// path). A plan without a stack lacks it. A stack that does not read or
+// parse is not judged: apply reports it.
+func (p *DeploymentPlan) riggerStackLacks(name string) bool {
+	r := p.Rigger
+	if r == nil || !r.HasStack() {
+		return true
+	}
+
+	src := []byte(r.Stack)
+	if r.StackDir != "" {
+		data, err := os.ReadFile(filepath.Join(p.ResolveLocalPath(r.StackDir), "stack.hcl"))
+		if err != nil {
+			return false
+		}
+		src = data
+	}
+
+	file, diags := hclsyntax.ParseConfig(src, "stack.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return false
+	}
+
+	for _, b := range body.Blocks {
+		attr, ok := b.Body.Attributes["source"]
+		if b.Type != "module" || !ok {
+			continue
+		}
+		v, diags := attr.Expr.Value(nil)
+		if diags.HasErrors() || !v.IsKnown() || v.IsNull() || !v.Type().Equals(cty.String) {
+			continue
+		}
+		if path.Base(v.AsString()) == name {
+			return false
+		}
+	}
+
+	return true
 }
 
 // RunsOnServer reports whether norca rigger on the first server applies the
