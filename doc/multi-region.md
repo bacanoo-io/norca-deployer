@@ -140,7 +140,8 @@ spec {
 What a run of the binding does:
 
 - **The poll reads the pointer** of the region of the servers, and a pointer of another package starts a run. The revision of the binding is `e<epoch>.v<version>-<the first 12 hex digits of the digest>`, for example `e1.v4-3f9a0c21b7d4`.
-- **The run fetches the package the pointer names and verifies it** before it sends anything: a signature by one of the `trusted_keys` must sign the digest of the pointer for the pair `<epoch>.<version>`, and the stack of the package must have that digest. A package that fails either check is not applied, and the run fails with the reason.
+- **The run fetches the package the pointer names and verifies it** before it sends anything: a signature by one of the `trusted_keys` must sign the digest of the pointer for the pair `<epoch>.<version>` the package was published as, and the stack of the package must have that digest. A package that fails either check is not applied, and the run fails with the reason.
+- **A promotion of a new origin raises the epoch of the pointer** over the same package (pointer `3.5` over the package published as `1.5`): the revision and the order take the pair of the pointer, the signature is still checked for the pair the package was published as. When the region already applied that package, the run verifies it and records the new revision without applying anything.
 - **A package whose pair is not above the applied one is refused**, and so is another package of the applied pair: a region never goes back to an older package. The applied package itself may run again.
 - The servers apply the stack as a federation run of their region, with the values of `regions/<region>.vars.hcl`, or without values when the package has no file of the region.
 

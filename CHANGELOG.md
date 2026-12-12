@@ -33,9 +33,11 @@ GitHub release.
   of the federation with the token in `norca-system/gitops/federation/token`. Only the Binding `federation` of
   `norca-system` takes it, with `tokens.default` and without `values`, `values_secret`, `key_secret` or `region` (the
   operator fills in no region for it); a key that does not parse is refused. Its poll reads the pointer of the
-  region; a run fetches the package, verifies that a trusted key signed its digest for its pair and that the stack has
-  that digest, refuses a pair that is not above the applied one, and has the servers apply it as a federation run of
-  their region with `regions/<region>.vars.hcl`. Its revision is `e<epoch>.v<version>-<12 hex digits>`. See
+  region; a run fetches the package, verifies that a trusted key signed its digest for the pair it was published as and
+  that the stack has that digest, refuses a pair that is not above the applied one, and has the servers apply it as a
+  federation run of their region with `regions/<region>.vars.hcl`. Its revision is
+  `e<epoch>.v<version>-<12 hex digits>` of the pointer; after a promotion raised the epoch over the package already
+  applied, the run records the new revision and applies nothing. See
   [multi-region](doc/multi-region.md#regional-mode).
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with

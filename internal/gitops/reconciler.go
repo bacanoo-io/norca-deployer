@@ -1126,7 +1126,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 // stackKey names the stack directory of a binding and where it goes.
 func stackKey(b *config.GitOpsBinding) string {
 	if b.IsFederation() {
-		return strings.Join([]string{b.Namespace, "federation"}, "/")
+		return strings.Join([]string{b.Namespace, federationStack}, "/")
 	}
 	if b.IsSource() {
 		return strings.Join([]string{b.Region, b.Namespace, "source", b.RegistryName(), b.Source}, "/")

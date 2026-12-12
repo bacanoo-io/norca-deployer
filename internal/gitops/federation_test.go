@@ -232,11 +232,21 @@ func TestFederationHead(t *testing.T) {
 		t.Fatalf("head %q, %v; want %q", head, err, revisionOf(pkg))
 	}
 
+	// A promotion raises the epoch of the pointer over the same object.
+	raised := pkg
+	raised.pointer.Epoch = 3
+	if head, err := r.federationHead(t.Context(), fedNorca(raised), b); err != nil || head != revisionOf(raised) || !strings.HasPrefix(head, "e3.v2-") {
+		t.Fatalf("head %q, %v; want %q", head, err, revisionOf(raised))
+	}
+
 	for name, change := range map[string]func(*federationPointer){
-		"object of another pair":  func(p *federationPointer) { p.Version = 3 },
-		"object of another epoch": func(p *federationPointer) { p.Object = "0" + p.Object },
-		"digest without sha256":   func(p *federationPointer) { p.Digest = strings.TrimPrefix(p.Digest, "sha256:") },
-		"version 0":               func(p *federationPointer) { p.Version, p.Object = 0, "1.0-"+p.Digest },
+		"object of another version":  func(p *federationPointer) { p.Version = 3 },
+		"object with a leading zero": func(p *federationPointer) { p.Object = "0" + p.Object },
+		"object above the epoch":     func(p *federationPointer) { p.Object = "2" + strings.TrimPrefix(p.Object, "1") },
+		"object of another digest":   func(p *federationPointer) { p.Object = "1.2-sha256:" + strings.Repeat("0", 64) },
+		"object of epoch 0":          func(p *federationPointer) { p.Object = "0" + strings.TrimPrefix(p.Object, "1") },
+		"digest without sha256":      func(p *federationPointer) { p.Digest = strings.TrimPrefix(p.Digest, "sha256:") },
+		"version 0":                  func(p *federationPointer) { p.Version, p.Object = 0, "1.0-"+p.Digest },
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := fedNorca(pkg)
@@ -505,6 +515,116 @@ func TestFederationRun_FailoverRerun(t *testing.T) {
 	if st.LastGoodCommit != revisionOf(pkg) || st.PreviousAppliedCommit != revisionOf(before) || st.LastPollError != "" {
 		t.Fatalf("status %+v", st)
 	}
+}
+
+// A promotion of a new origin writes the pointer again at a raised epoch
+// over the same object (pointer 3.5, object 1.5): the signature is checked
+// for the pair of the object, the revision and the order take the pair of
+// the pointer, and the package the region applied is only recorded under its
+// new pair.
+func TestFederationRun_Promotion(t *testing.T) {
+	key := newFedKey(t)
+
+	// raise is the package as a promotion to the epoch leaves it.
+	raise := func(p fedPackage, epoch uint64) fedPackage {
+		p.pointer.Epoch = epoch
+		return p
+	}
+
+	pkg := signedPackage(t, key, 1, 5, fedStackFiles("a"), "")
+	promoted := raise(pkg, 3)
+
+	t.Run("applies the package at the raised pair", func(t *testing.T) {
+		api := fedNorca(promoted)
+		b := federationBinding(false, key.publicPEM)
+
+		res, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != OutcomeApplied || res.Commit != revisionOf(promoted) || !strings.HasPrefix(res.Commit, "e3.v5-") {
+			t.Fatalf("result %+v; want applied at %s", res, revisionOf(promoted))
+		}
+		for _, req := range api.asked() {
+			if req.FederationObject != pkg.pointer.Object || !strings.HasPrefix(req.FederationObject, "1.5-") {
+				t.Fatalf("%s applies the object %q", req.Path, req.FederationObject)
+			}
+		}
+	})
+
+	t.Run("records the applied package", func(t *testing.T) {
+		api := fedNorca(promoted)
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		if err := store.Save(t.Context(), b, &BindingStatus{Binding: b.Name, Phase: PhaseInSync,
+			LastSeenCommit: revisionOf(pkg), LastAppliedCommit: revisionOf(pkg), LastGoodCommit: revisionOf(pkg)}); err != nil {
+			t.Fatal(err)
+		}
+		r := NewReconciler(nil, api, time.Millisecond)
+		r.SetStore(store)
+		r.SetFederationVerifier(fedverify.Verify)
+		t.Cleanup(r.Close)
+		r.RegisterBinding(*b)
+
+		r.PollOnce(t.Context(), b.Name)
+		waitFor(t, func() bool {
+			st, _ := store.Load(t.Context(), b)
+			return st.LastAppliedCommit == revisionOf(promoted)
+		})
+
+		st, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Phase != PhaseInSync || st.LastGoodCommit != revisionOf(promoted) || st.LastError != "" {
+			t.Fatalf("status %+v", st)
+		}
+		// Verified, and nothing sent.
+		if n := api.count("GET /v1/federation/package/"); n != 1 {
+			t.Fatalf("the package was fetched %d times", n)
+		}
+		sentNothing(t, api, true)
+
+		// The next poll finds the new revision recorded.
+		r.PollOnce(t.Context(), b.Name)
+		time.Sleep(50 * time.Millisecond)
+		if n := api.count("GET /v1/federation/package/"); n != 1 {
+			t.Fatalf("the package was fetched %d times after the second poll", n)
+		}
+	})
+
+	t.Run("a lower pair after the promotion", func(t *testing.T) {
+		older := signedPackage(t, key, 2, 9, fedStackFiles("older"), "")
+		api := fedNorca(older)
+		b := federationBinding(false, key.publicPEM)
+		runner := federationRunner(api)
+		runner.Applied = revisionOf(promoted)
+
+		if _, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "not greater than the applied pair") {
+			t.Fatalf("err %v", err)
+		}
+		sentNothing(t, api, false)
+	})
+
+	t.Run("signed for the raised pair", func(t *testing.T) {
+		api := fedNorca(raise(signedPackage(t, key, 1, 5, fedStackFiles("a"), "3.5"), 3))
+		b := federationBinding(false, key.publicPEM)
+
+		if _, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "no signature") {
+			t.Fatalf("err %v", err)
+		}
+		sentNothing(t, api, true)
+	})
+
+	t.Run("an object above the epoch of the pointer", func(t *testing.T) {
+		api := fedNorca(raise(signedPackage(t, key, 3, 5, fedStackFiles("a"), ""), 1))
+		b := federationBinding(false, key.publicPEM)
+
+		if _, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "at an epoch of at most 1") {
+			t.Fatalf("err %v", err)
+		}
+		sentNothing(t, api, false)
+	})
 }
 
 func TestBindingSource_Federation(t *testing.T) {

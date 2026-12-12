@@ -31,6 +31,9 @@ const (
 	federationCurrentPath = "/v1/federation/current"
 	federationPackagePath = "/v1/federation/package/"
 
+	// federationStack is the stack of a federation run, in norca-system.
+	federationStack = "federation"
+
 	// federationRegionsDir holds the values file of each region at the root
 	// of a package's stack: regions/<region>.vars.hcl. A region without one
 	// runs the stack without values.
@@ -63,7 +66,14 @@ var (
 type FederationVerifier func(ctx context.Context, envelope []byte, epoch, version uint64, digest string, trustedKeys []string) (map[string][]byte, error)
 
 // federationPointer names the package the federation runs, as GET
-// /v1/federation/current answers it.
+// /v1/federation/current answers it. The pointer is trusted transport: only
+// the servers of the origin write it, and a region mirrors it. What protects
+// the content is the signature of the package, made for the pair the package
+// was published as: the pair of its object. A promotion of a new origin
+// writes the pointer again at a raised epoch over the same object (pointer
+// 3.5, object 1.5-<digest>), so the pair of the pointer orders the runs and
+// names the revision, and the pair of the object is the one the signature
+// is checked for.
 type federationPointer struct {
 	Epoch   uint64 `json:"epoch"`
 	Version uint64 `json:"version"`
@@ -82,20 +92,55 @@ type federationCurrent struct {
 	Warnings []string
 }
 
-// check refuses a pointer whose pair is not the pair of its object: the
-// signature is checked for the pair of the pointer, so its object must be the
-// package published as that pair, with its digest.
+// check checks a pointer as the servers validate one: a pair of at least
+// 1.1, a sha256 digest, and an object "<epoch>.<version>-<digest>" of the
+// pointer's version and digest whose epoch is at most the pointer's (a
+// promotion raises the pointer's epoch only).
 func (p *federationPointer) check() error {
-	switch {
-	case p.Epoch < 1 || p.Version < 1:
+	if p.Epoch < 1 || p.Version < 1 {
 		return fmt.Errorf("the pointer of the federation names the pair %d.%d: an epoch and a version start at 1", p.Epoch, p.Version)
-	case !federationDigestRe.MatchString(p.Digest):
+	}
+
+	if !federationDigestRe.MatchString(p.Digest) {
 		return fmt.Errorf("the pointer of the federation names the digest %q, not sha256 and 64 lowercase hex digits", p.Digest)
-	case p.Object != fmt.Sprintf("%d.%d-%s", p.Epoch, p.Version, p.Digest):
-		return fmt.Errorf("the pointer of the federation names the object %q, not the package %d.%d of the digest %s", p.Object, p.Epoch, p.Version, p.Digest)
+	}
+
+	epoch, version, digest, ok := parseFederationObject(p.Object)
+	if !ok || version != p.Version || digest != p.Digest || epoch < 1 || epoch > p.Epoch {
+		return fmt.Errorf("the pointer %d.%d of the federation names the object %q, not a package of version %d, of the digest %s, at an epoch of at most %d",
+			p.Epoch, p.Version, p.Object, p.Version, p.Digest, p.Epoch)
 	}
 
 	return nil
+}
+
+// objectEpoch is the epoch of the object of a checked pointer: the epoch the
+// package was published, and signed, at.
+func (p *federationPointer) objectEpoch() uint64 {
+	epoch, _, _, _ := parseFederationObject(p.Object)
+	return epoch
+}
+
+// parseFederationObject splits an object name "<epoch>.<version>-<digest>"
+// at the first dash; the epoch and the version have no leading zeros.
+func parseFederationObject(name string) (epoch, version uint64, digest string, ok bool) {
+	pair, digest, found := strings.Cut(name, "-")
+	e, v, dot := strings.Cut(pair, ".")
+	if !found || !dot {
+		return 0, 0, "", false
+	}
+
+	epoch, eok := canonicalUint(e)
+	version, vok := canonicalUint(v)
+
+	return epoch, version, digest, eok && vok
+}
+
+// canonicalUint parses a decimal number written without sign or leading
+// zero.
+func canonicalUint(s string) (uint64, bool) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	return n, err == nil && strconv.FormatUint(n, 10) == s
 }
 
 // revision is the revision of a binding that applies the package.
@@ -169,7 +214,10 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 // runFederation is a run of a federation binding. It reads the pointer of
 // the servers' region, refuses a package whose pair is not above the one the
 // binding applied (Runner.Applied) unless it is that package, fetches the
-// package, has it verified (Runner.Federation), and has the servers plan and
+// package, and has it verified (Runner.Federation) for the pair of its
+// object. The package the binding applied, under the raised pair of a
+// promotion, is only recorded (Result.Recorded). Any other it has the servers
+// plan and
 // apply its stack as a federation run: the stack federation of norca-system,
 // in their region, with the values file of that region and the package
 // object it applies. A signature vouches for the stack, so the servers are
@@ -204,12 +252,26 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w", b.Name, what, err)
 	}
 
-	files, err := r.Federation(ctx, envelope, p.Epoch, p.Version, p.Digest, b.Federation.TrustedKeys)
+	// The signature is made for the pair the package was published as, that
+	// of its object; a promotion may have raised the pointer's epoch since.
+	objectEpoch := p.objectEpoch()
+
+	files, err := r.Federation(ctx, envelope, objectEpoch, p.Version, p.Digest, b.Federation.TrustedKeys)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %s is refused: %w", b.Name, what, err)
 	}
 
-	r.report(Event{Phase: PhaseVerify, Commit: rev, Details: what + " is signed by a trusted key for its pair and has the digest of the pointer"})
+	r.report(Event{Phase: PhaseVerify, Commit: rev,
+		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d and has the digest of the pointer", what, objectEpoch, p.Version)})
+
+	// A promotion wrote the pointer again over the package the region
+	// applied: its new pair is recorded, and nothing is sent.
+	if sameFederationPackage(rev, r.Applied) {
+		r.report(Event{Phase: PhasePlan, Commit: rev,
+			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
+
+		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true}, nil
+	}
 
 	if err := r.syncRegistries(ctx, b); err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
@@ -248,6 +310,20 @@ func checkFederationOrder(rev string, p *federationPointer, applied string) erro
 
 	return fmt.Errorf("the package %d.%d of the pointer (%s) is not greater than the applied pair %d.%d (%s): it is not applied",
 		p.Epoch, p.Version, rev, epoch, version, applied)
+}
+
+// sameFederationPackage reports whether the revision rev names, under
+// another pair, the package of the applied revision: the same digest (its
+// first 12 hex digits, which the revisions keep).
+func sameFederationPackage(rev, applied string) bool {
+	if _, _, ok := ParseFederationRevision(applied); !ok || rev == applied {
+		return false
+	}
+
+	_, revHex, _ := strings.Cut(rev, "-")
+	_, appliedHex, _ := strings.Cut(applied, "-")
+
+	return revHex == appliedHex
 }
 
 // fetchFederationPackage reads the envelope of a package object from the

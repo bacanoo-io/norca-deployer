@@ -328,6 +328,10 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		}
 	case OutcomeInSync:
 		st.Phase = PhaseInSync
+		if res.Recorded && res.Commit != "" {
+			// The applied package under its new pair.
+			st.LastAppliedCommit = res.Commit
+		}
 	case OutcomePlanned:
 		st.Phase = PhaseOutOfSync
 	}

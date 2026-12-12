@@ -126,6 +126,10 @@ type Result struct {
 	// Gated are the releases the run applied whose deployments wait for
 	// approval: the binding is AwaitingApproval until they are decided.
 	Gated []GatedRelease `json:"gated,omitempty"`
+	// Recorded says that the run applied nothing because Commit names the
+	// applied package under another pair (a federation run after a
+	// promotion): Commit becomes the applied revision.
+	Recorded bool `json:"recorded,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
