@@ -5,9 +5,13 @@ package gitops
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -687,6 +691,156 @@ func TestFederationRun_Promotion(t *testing.T) {
 		}
 		sentNothing(t, api, false)
 	})
+}
+
+// fedPlanAnswer is the answer of a plan of the stack federation of
+// norca-system with one release, ns, of the action and the members of its
+// plan.
+func fedPlanAnswer(t *testing.T, action string, members map[string]any) fakeAnswer {
+	t.Helper()
+
+	rp := map[string]any{
+		"release": map[string]string{"namespace": config.SystemNamespace, "name": "ns"},
+		"action":  action,
+		"module":  map[string]string{"name": "ns", "version": "1.0.0"},
+	}
+	maps.Copy(rp, members)
+
+	body, err := json.Marshal(map[string]any{"Plan": map[string]any{"stack": "federation", "region": "eu", "releases": []any{rp}, "outputs": []any{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return fakeAnswer{status: http.StatusOK, body: string(body)}
+}
+
+// A federation run without adopt does not apply a plan that takes over
+// resources no release owns: the error says what it takes over and names the
+// adopt of the Binding. A run that only plans keeps what the apply would take
+// over in its result; one with adopt applies it.
+func TestFederationRun_TakeOver(t *testing.T) {
+	key := newFedKey(t)
+	pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+
+	for _, tc := range []struct {
+		name, takesOver, text string
+	}{
+		{name: "resources", takesOver: "resources no release owns: namespace/team",
+			text: "the release norca-system/ns takes over resources no release owns: namespace/team"},
+		{name: "a release and resources", takesOver: "the stack norca-system/old; resources no release owns: namespace/team",
+			text: "the release norca-system/ns takes it over from the stack norca-system/old and takes over resources no release owns: namespace/team"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := fedPlanAnswer(t, "install", map[string]any{"takes_over": tc.takesOver})
+
+			api := fedNorca(pkg)
+			api.plans = []fakeAnswer{plan}
+			_, err := federationRunner(api).Run(t.Context(), federationBinding(false, key.publicPEM), FetchOptionsFor(federationBinding(false, key.publicPEM)), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.text) || !strings.Contains(err.Error(), "federation.adopt") ||
+				strings.Contains(err.Error(), "rigger stack apply") {
+				t.Fatalf("err %v", err)
+			}
+			if n := api.count(applyCall); n != 0 {
+				t.Fatalf("%d applies", n)
+			}
+
+			api = fedNorca(pkg)
+			api.plans = []fakeAnswer{plan}
+			b := federationBinding(false, key.publicPEM).WithMode(config.GitOpsModePlanOnly)
+			res, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err != nil || res.Outcome != OutcomePlanned || res.TakesOver != strings.TrimPrefix(tc.text, "the release ") {
+				t.Fatalf("plan only: %+v, %v", res, err)
+			}
+
+			api = fedNorca(pkg)
+			api.plans = []fakeAnswer{plan}
+			b = federationBinding(true, key.publicPEM)
+			res, err = federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err != nil || res.Outcome != OutcomeApplied || res.TakesOver != "" || api.count(applyCall) != 1 {
+				t.Fatalf("with adopt: %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+// A release whose plan changes nothing but what it holds, for the reasons it
+// holds it, is no change of a federation run without PruneGuarded: the run is
+// in sync, applies nothing, and names what is held. A plan that holds a new
+// resource, or a run with PruneGuarded, applies.
+func TestFederationRun_HeldOnly(t *testing.T) {
+	key := newFedKey(t)
+	pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+
+	const held = "namespace/team: namespace"
+
+	heldDelete := map[string]any{"kind": "namespace", "name": "team", "action": "delete", "held": true, "held_reason": "namespace"}
+	heldVar := map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "delete", "held": true, "held_reason": "deleting it stops work"}
+
+	for _, tc := range []struct {
+		name         string
+		action       string
+		members      map[string]any
+		mode         string
+		prune        bool
+		pruneGuarded bool
+		outcome      string
+		held         []string
+	}{
+		{name: "an upgrade that only holds", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+			outcome: OutcomeInSync, held: []string{held}},
+		{name: "an upgrade that only holds, plan only", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+			mode: config.GitOpsModePlanOnly, outcome: OutcomeInSync, held: []string{held}},
+		{name: "a remove that only holds", action: "remove", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+			prune: true, outcome: OutcomeInSync, held: []string{held}},
+		{name: "a resource of a namespace held", action: "upgrade", members: map[string]any{"changes": []any{heldVar},
+			"held": []string{"variable/norca-system/v: deleting it stops work"}},
+			outcome: OutcomeInSync, held: []string{"variable/norca-system/v: deleting it stops work"}},
+		{name: "a new hold", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}},
+			outcome: OutcomeApplied, held: []string{held}},
+		{name: "a hold and a change", action: "upgrade", members: map[string]any{"held": []string{held},
+			"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}}},
+			outcome: OutcomeApplied, held: []string{held}},
+		{name: "a hold for another reason", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{"namespace/team: node pool"}},
+			outcome: OutcomeApplied, held: []string{held}},
+		{name: "prune-guarded", action: "upgrade", pruneGuarded: true,
+			members: map[string]any{"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held}},
+			outcome: OutcomeApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := fedNorca(pkg)
+			api.plans = []fakeAnswer{fedPlanAnswer(t, tc.action, tc.members)}
+
+			b := federationBinding(false, key.publicPEM)
+			b.Policy.Prune = tc.prune
+			if tc.mode != "" {
+				b = b.WithMode(tc.mode)
+			}
+
+			runner := federationRunner(api)
+			runner.PruneGuarded = tc.pruneGuarded
+
+			res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome != tc.outcome || !slices.Equal(res.Held, tc.held) {
+				t.Fatalf("result %+v; want %s, held %v", res, tc.outcome, tc.held)
+			}
+
+			applies := 0
+			if tc.outcome == OutcomeApplied {
+				applies = 1
+			}
+			if n := api.count(applyCall); n != applies {
+				t.Fatalf("%d applies, want %d", n, applies)
+			}
+			for _, req := range api.asked() {
+				if req.PruneGuarded != tc.pruneGuarded || !req.Federation {
+					t.Fatalf("%s: request %+v", req.Path, req)
+				}
+			}
+		})
+	}
 }
 
 func TestBindingSource_Federation(t *testing.T) {

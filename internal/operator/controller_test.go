@@ -5,11 +5,13 @@ package operator
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,16 +22,21 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 	"github.com/bacanoo-io/norca/norca/controller/fake"
+	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/fedpackage"
+	riggersign "github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // operatorToken is the operator's own token in the tests: no run applies
@@ -108,9 +115,13 @@ func stackFiles(namespace, version string) map[string]string {
 		"module \"cache\" {\n  source  = \"norca/redis\"\n  version = \"" + version + "\"\n}\n"}
 }
 
-// clusterRequest is a request the fake agent got.
+// clusterRequest is a request the fake agent got, with the switches of the
+// body of a plan or an apply.
 type clusterRequest struct {
 	Method, Path, Namespace, Region, Token string
+
+	Adopt, Federation, PruneGuarded bool
+	FederationObject                string
 }
 
 // testCluster is the API of the local agent as the runs of the tests see
@@ -134,9 +145,11 @@ type testCluster struct {
 	opPhase string
 	// vars are the Variables the agent answers, by their path.
 	vars map[string]string
-	// federation answers GET /v1/federation/current; "" is not found. No
-	// package of the federation is found.
+	// federation answers GET /v1/federation/current; "" is not found.
+	// packages answer GET /v1/federation/package/<object> by object; an
+	// object without one is not found.
 	federation string
+	packages   map[string][]byte
 }
 
 func newTestCluster(t *testing.T, region string) *testCluster {
@@ -160,11 +173,21 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ns := q.Get("namespace")
 
+	req := clusterRequest{Method: r.Method, Path: r.URL.Path, Namespace: ns, Region: q.Get("region"), Token: r.Header.Get("X-Nomad-Token")}
+	if r.URL.Path == "/v1/rigger/stack/plan" || r.URL.Path == "/v1/rigger/stack/apply" {
+		// The members of a stack request are named as the fields.
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
 	c.mu.Lock()
-	c.requests = append(c.requests, clusterRequest{Method: r.Method, Path: r.URL.Path, Namespace: ns, Region: q.Get("region"), Token: r.Header.Get("X-Nomad-Token")})
+	c.requests = append(c.requests, req)
 	plan, ok := c.plans[ns]
 	refuse, hold, region, onPlan, opPhase, federation := c.refuse, c.hold, c.region, c.onPlan, c.opPhase, c.federation
 	variable, isVar := c.vars[strings.TrimPrefix(r.URL.Path, "/v1/var/")]
+	envelope, isPackage := c.packages[strings.TrimPrefix(r.URL.Path, "/v1/federation/package/")]
 	c.mu.Unlock()
 
 	if !ok {
@@ -195,6 +218,8 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "[]")
 	case p == "/v1/federation/current" && federation != "":
 		_, _ = io.WriteString(w, federation)
+	case strings.HasPrefix(p, "/v1/federation/package/") && isPackage:
+		_, _ = w.Write(envelope)
 	case p == "/v1/rigger/stack/plan" && refuse != 0:
 		http.Error(w, "the stack is refused", refuse)
 	case p == "/v1/rigger/stack/plan":
@@ -1358,5 +1383,337 @@ func TestReconcile_InvalidSpecCorrectedAndPaused(t *testing.T) {
 	st, _ := statusOf(t, backend, "team-a", "web")
 	if st.Phase == gitops.PhaseDegraded || st.LastError != "" || st.IsTrue(controller.ConditionDegraded) {
 		t.Fatalf("the corrected binding keeps the error of the invalid spec: phase %s, %q", st.Phase, st.LastError)
+	}
+}
+
+// fedSigner is a publisher of the federation in the tests: its key signs the
+// packages, and the Binding federation trusts its public key.
+type fedSigner struct {
+	key       *ecdsa.PrivateKey
+	publicPEM string
+}
+
+func newFedSigner(t *testing.T) fedSigner {
+	t.Helper()
+
+	key, err := riggersign.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub, err := riggersign.MarshalPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return fedSigner{key: key, publicPEM: string(pub)}
+}
+
+// publish makes the package epoch.version of the federation, the stack
+// federation of norca-system whose comment is note, signed for its pair, and
+// has the fake agent serve it and name it in its pointer. It returns the
+// revision of a binding that applies it.
+func (c *testCluster) publish(t *testing.T, s fedSigner, epoch, version uint64, note string) string {
+	t.Helper()
+
+	files := fstest.MapFS{
+		"stack.hcl": {Data: []byte("# " + note + "\nrigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\n" +
+			"module \"ns\" {\n  source = \"./modules/ns\"\n}\n")},
+		"modules/ns/metadata.hcl":       {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/ns/team.namespace.hcl": {Data: []byte("namespace \"team\" {\n  description = \"the team\"\n}\n")},
+	}
+
+	eng, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	st, diags := eng.LoadStack(t.Context(), files, ".")
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	digest, err := st.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archive, err := st.Archive()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sig, err := riggersign.Sign(s.key, digest, "federation", fmt.Sprintf("%d.%d", epoch, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envelope, err := fedpackage.Write(archive, []riggersign.Signature{sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, rev := fedCurrent(t, epoch, version, digest)
+
+	c.set(func(c *testCluster) {
+		if c.packages == nil {
+			c.packages = map[string][]byte{}
+		}
+		c.packages[fmt.Sprintf("%d.%d-%s", epoch, version, digest)] = envelope
+		c.federation = body
+	})
+
+	return rev
+}
+
+// fedRunDoc is the spec of the Binding federation that trusts the signer,
+// with the policy (no poll, no drift check, so that only the spec, the events
+// and the test run it), adopt, and more members of the spec.
+func fedRunDoc(t *testing.T, s fedSigner, mode string, adopt bool, more map[string]any) string {
+	t.Helper()
+
+	spec := map[string]any{
+		"federation": map[string]any{"trusted_keys": []string{s.publicPEM}, "adopt": adopt},
+		"tokens":     map[string]any{"default": config.FederationTokenSecret},
+		"policy":     map[string]any{"mode": mode, "poll_interval": config.GitOpsPollOff, "drift_interval": "off"},
+	}
+	maps.Copy(spec, more)
+
+	doc, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(doc)
+}
+
+// fedPlan is the answer of a plan of the stack federation of norca-system in
+// eu-1 with one release, ns, of the action and the members of its plan.
+func fedPlan(t *testing.T, action string, members map[string]any) string {
+	t.Helper()
+
+	rp := map[string]any{
+		"release": map[string]string{"namespace": config.SystemNamespace, "name": "ns"},
+		"action":  action,
+		"module":  map[string]string{"name": "ns", "version": "1.0.0"},
+	}
+	maps.Copy(rp, members)
+
+	raw, err := json.Marshal(map[string]any{"Plan": map[string]any{
+		"stack": config.FederationBinding, "region": "eu-1", "releases": []any{rp}, "outputs": []any{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
+}
+
+// fedApplies are the applies the fake agent got.
+func (c *testCluster) fedApplies() []clusterRequest {
+	return c.asked("/v1/rigger/stack/apply")
+}
+
+// The first run of a new federation Binding only plans, under mode apply
+// too: the Binding is OutOfSync and its status names what the apply would
+// take over. A sync applies it, with the adopt of the spec, and the next
+// package of the pointer applies by itself.
+func TestFederationBinding_FirstRunPlans(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	h := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	h.start()
+
+	signer := newFedSigner(t)
+	first := h.cluster.publish(t, signer, 1, 1, "first")
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "install", map[string]any{
+		"takes_over": "resources no release owns: namespace/team",
+		"changes":    []any{map[string]any{"kind": "namespace", "name": "team", "action": "update"}},
+	}))
+
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModeApply, true, nil))
+
+	st := waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the first package planned", func(s Status) bool {
+		return s.LastGoodCommit == first && s.Phase == gitops.PhaseOutOfSync
+	})
+	h.settled("norca-system.federation")
+
+	if st.LastAppliedCommit != "" || len(h.cluster.fedApplies()) != 0 {
+		t.Fatalf("the first run applied: applied %q, applies %+v", st.LastAppliedCommit, h.cluster.fedApplies())
+	}
+	if !strings.Contains(st.TakesOver, "norca-system/ns takes over resources no release owns: namespace/team") {
+		t.Fatalf("takes over %q", st.TakesOver)
+	}
+	if ready := st.Condition(controller.ConditionReady); ready == nil || !strings.Contains(ready.Message, "namespace/team") {
+		t.Fatalf("Ready %+v", ready)
+	}
+
+	// A sync applies it, with adopt from the spec.
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding,
+		fedRunDoc(t, signer, config.GitOpsModeApply, true, map[string]any{"sync_request": "s1"}))
+
+	st = waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the first package applied", func(s Status) bool {
+		return s.LastAppliedCommit == first && s.Phase == gitops.PhaseInSync && s.SyncRequestServed == "s1"
+	})
+
+	applies := h.cluster.fedApplies()
+	if len(applies) != 1 || !applies[0].Adopt || !applies[0].Federation || applies[0].PruneGuarded || applies[0].Token != fedToken {
+		t.Fatalf("applies %+v", applies)
+	}
+	if st.TakesOver != "" {
+		t.Fatalf("takes over %q after the apply", st.TakesOver)
+	}
+
+	// The next package applies by itself.
+	h.settled("norca-system.federation")
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "update"}},
+	}))
+	second := h.cluster.publish(t, signer, 1, 2, "second")
+	h.c.pollFederation(t.Context())
+
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the second package applied", func(s Status) bool {
+		return s.LastAppliedCommit == second && s.Phase == gitops.PhaseInSync
+	})
+
+	if n := len(h.cluster.fedApplies()); n != 2 {
+		t.Fatalf("%d applies, want 2", n)
+	}
+}
+
+// Under mode plan-only every package stops at its plan; a sync applies the
+// one the pointer names, and the next one stops at its plan again.
+func TestFederationBinding_PlanOnlyMode(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	h := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	h.start()
+
+	signer := newFedSigner(t)
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "install", nil))
+	first := h.cluster.publish(t, signer, 1, 1, "first")
+
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModePlanOnly, false, nil))
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the first package planned", func(s Status) bool {
+		return s.LastGoodCommit == first && s.Phase == gitops.PhaseOutOfSync
+	})
+	h.settled("norca-system.federation")
+
+	second := h.cluster.publish(t, signer, 1, 2, "second")
+	h.c.pollFederation(t.Context())
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the second package planned", func(s Status) bool {
+		return s.LastGoodCommit == second && s.Phase == gitops.PhaseOutOfSync
+	})
+	h.settled("norca-system.federation")
+
+	if n := len(h.cluster.fedApplies()); n != 0 {
+		t.Fatalf("%d applies before the sync", n)
+	}
+
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding,
+		fedRunDoc(t, signer, config.GitOpsModePlanOnly, false, map[string]any{"sync_request": "s1"}))
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the second package applied", func(s Status) bool {
+		return s.LastAppliedCommit == second && s.Phase == gitops.PhaseInSync
+	})
+	h.settled("norca-system.federation")
+
+	third := h.cluster.publish(t, signer, 1, 3, "third")
+	h.c.pollFederation(t.Context())
+	st := waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the third package planned", func(s Status) bool {
+		return s.LastGoodCommit == third && s.Phase == gitops.PhaseOutOfSync
+	})
+	h.settled("norca-system.federation")
+
+	if n := len(h.cluster.fedApplies()); n != 1 || st.LastAppliedCommit != second {
+		t.Fatalf("%d applies, applied %q; want one apply, of %q", n, st.LastAppliedCommit, second)
+	}
+}
+
+// An apply whose plan holds a resource reports it in Held. A later run whose
+// plan has nothing but what the release holds is InSync, with Held, and
+// applies nothing. A prune-guarded request runs once with PruneGuarded, and
+// Held empties.
+func TestFederationBinding_PruneGuarded(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	h := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	h.start()
+
+	const name, held = "norca-system.federation", "namespace/team: namespace"
+
+	signer := newFedSigner(t)
+	heldDelete := map[string]any{"kind": "namespace", "name": "team", "action": "delete", "held": true, "held_reason": "namespace"}
+
+	// The package drops the namespace team, which jobs still use, and changes
+	// a variable: the apply holds the delete and changes the variable.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
+	}))
+	rev := h.cluster.publish(t, signer, 1, 1, "first")
+
+	// run writes the spec with the requests and waits for the end of the run
+	// they start.
+	run := func(what string, before Status, requests map[string]any) Status {
+		t.Helper()
+
+		putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModeApply, false, requests))
+		st := waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, what, func(s Status) bool {
+			return s.LastRun.After(before.LastRun)
+		})
+		h.settled(name)
+
+		return st
+	}
+
+	st := run("the apply", Status{}, map[string]any{"sync_request": "s1"})
+	if st.LastAppliedCommit != rev || st.Phase != gitops.PhaseInSync || !slices.Equal(st.Held, []string{held}) {
+		t.Fatalf("status %+v; want %s applied, InSync, %q held", st, rev, held)
+	}
+	if ready := st.Condition(controller.ConditionReady); ready == nil || !strings.Contains(ready.Message, "--prune-guarded") {
+		t.Fatalf("Ready %+v", ready)
+	}
+
+	// The release holds the namespace now: every plan shows it, and nothing
+	// else is to do. The run applies nothing and is InSync.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{heldDelete}, "held": []string{held},
+	}))
+
+	st = run("the run of the held plan", st, map[string]any{"sync_request": "s2"})
+	if n := len(h.cluster.fedApplies()); n != 1 || st.Phase != gitops.PhaseInSync || !slices.Equal(st.Held, []string{held}) {
+		t.Fatalf("%d applies, status %+v; want one apply, InSync and %q held", n, st, held)
+	}
+
+	// --prune-guarded: one run with PruneGuarded, which the servers plan
+	// without holding the delete.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held},
+	}))
+
+	st = run("the prune-guarded run", st, map[string]any{"sync_request": "s2", "prune_guarded_request": "p1"})
+	if st.PruneGuardedRequestServed != "p1" || st.Phase != gitops.PhaseInSync || len(st.Held) != 0 {
+		t.Fatalf("status %+v; want p1 served, InSync, nothing held", st)
+	}
+
+	applies := h.cluster.fedApplies()
+	if len(applies) != 2 || applies[0].PruneGuarded || !applies[1].PruneGuarded || !applies[1].Federation {
+		t.Fatalf("applies %+v: want two, PruneGuarded only on the second", applies)
+	}
+
+	// The request is served once: the next sync of a change applies without
+	// PruneGuarded.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
+	}))
+
+	run("the next sync", st, map[string]any{"sync_request": "s3", "prune_guarded_request": "p1"})
+
+	applies = h.cluster.fedApplies()
+	if len(applies) != 3 || applies[2].PruneGuarded {
+		t.Fatalf("applies %+v: want a third without PruneGuarded", applies)
 	}
 }

@@ -877,7 +877,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 	for _, row := range []struct{ name, value string }{
 		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
-		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)},
+		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)}, {"Takeover", st.TakesOver},
 	} {
 		if row.value != "" {
 			fmt.Fprintf(out, "    %-9s %s\n", row.name+":", row.value)
@@ -896,6 +896,9 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 			line += ": " + s.Reason
 		}
 		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
+	}
+	for _, h := range st.Held {
+		fmt.Fprintf(out, "    %-9s %s (gitops sync --prune-guarded makes the change)\n", "Held:", h)
 	}
 	writeApprovalRows(out, st)
 	for _, d := range st.Drifted {
@@ -992,6 +995,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 func newGitOpsSyncCmd() *cobra.Command {
 	var (
 		addr, apiTokenEnv string
+		pruneGuarded      bool
 		cluster           clusterFlags
 		object            objectFlag
 	)
@@ -1001,7 +1005,15 @@ func newGitOpsSyncCmd() *cobra.Command {
 		Long: `Have the running GitOps daemon run a binding now, as a push would. It runs a
 Degraded binding and a failed commit before its retry; a paused binding does
 not run (gitops resume first). With --object the Binding object gets a new
-sync_request, which the operator norca-gitops serves.`,
+sync_request, which the operator norca-gitops serves: a federation Binding
+applies the package of its pointer then, its first one and while its policy
+only plans too.
+
+--prune-guarded (with --object, of the Binding norca-system/federation only)
+gives the Binding a new prune_guarded_request instead: the operator runs it
+once with prune-guarded, and the servers delete and change the resources its
+runs hold because that stops work (a node pool, a namespace, a NodeGroup
+whose bounds fall below its size).`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With --object the Binding object is changed through the API;
@@ -1011,9 +1023,9 @@ sync_request, which the operator norca-gitops serves.`,
 				if err := refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed"); err != nil {
 					return err
 				}
-				return object.sync(cmd, cluster.client)
+				return object.sync(cmd, cluster.client, pruneGuarded)
 			}
-			if err := refuseFlags(cmd, clusterFlagNames, "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
+			if err := refuseFlags(cmd, append([]string{"prune-guarded"}, clusterFlagNames...), "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
 				return err
 			}
 			base := addr
@@ -1045,6 +1057,7 @@ sync_request, which the operator norca-gitops serves.`,
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
 	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
+	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false, "With --object of a federation Binding: run it once deleting and changing the resources its runs hold")
 	cluster.register(cmd)
 	object.register(cmd)
 	return cmd

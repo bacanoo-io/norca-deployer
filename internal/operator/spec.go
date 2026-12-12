@@ -99,6 +99,10 @@ type BindingSpec struct {
 	// max_failures runs again (design 6b, point 2).
 	SyncRequest   string `json:"sync_request,omitempty"`
 	ResumeRequest string `json:"resume_request,omitempty"`
+	// A new value of PruneGuardedRequest runs a federation Binding once with
+	// PruneGuarded: the servers delete and change the resources its runs
+	// hold (gitops sync --prune-guarded).
+	PruneGuardedRequest string `json:"prune_guarded_request,omitempty"`
 }
 
 // RepositorySpec is the Git repository of a binding.
@@ -216,7 +220,7 @@ func BindingName(namespace, name string) string {
 // localRegion whose workbook bindings live in workbookNamespace: exactly one
 // source, a workbook only in workbookNamespace, the region empty or local,
 // a federation source only as the Binding federation of norca-system
-// (checkFederation), every secret below the Binding's own prefix or the
+// (checkFederation), prune_guarded_request only with it, every secret below the Binding's own prefix or the
 // shared one, the keys of policy and limits known, and the mapped binding as
 // the daemon checks its bindings (config.ValidateGitOpsBinding).
 func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace string) error {
@@ -236,6 +240,8 @@ func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace s
 		return fmt.Errorf("workbook bindings only in %s: a workbook binding writes into many namespaces", workbookNamespace)
 	case s.Region != "" && s.Region != localRegion:
 		return fmt.Errorf("region %q is not the local region %q: norca-gitops serves its own region", s.Region, localRegion)
+	case s.PruneGuardedRequest != "" && s.Federation == nil:
+		return errors.New("prune_guarded_request is a request of a federation Binding: only its runs hold resources")
 	}
 
 	if s.Federation != nil {

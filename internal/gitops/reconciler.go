@@ -77,7 +77,10 @@ type debouncer struct {
 	timer   *time.Timer
 	pending *WebhookEvent
 	trigger string // what the pending event came from
-	waiting bool   // the timer is set
+	// request is what a person asked of the pending run (ScheduleRequest);
+	// the requests of the triggers it coalesces add up.
+	request RunRequest
+	waiting bool // the timer is set
 	running bool
 	cancel  context.CancelCauseFunc // cancels the run under way
 	done    chan struct{}           // closed when the last run ended
@@ -410,8 +413,38 @@ func triggerWeight(trigger string) int {
 	return 2 // webhook, window
 }
 
+// RunRequest is what a person asked of a run beside starting it: norca-gitops
+// serves the requests of a Binding's spec with it. Only a federation binding
+// acts on it.
+type RunRequest struct {
+	// Apply has a federation binding apply the package of its pointer: its
+	// first package, which it only plans otherwise, and any package while
+	// its policy only plans.
+	Apply bool
+	// PruneGuarded has a federation run apply with PruneGuarded: the servers
+	// delete and change the resources a federation run holds otherwise.
+	// It applies, as Apply does.
+	PruneGuarded bool
+}
+
+// merged is the request of a run that serves both r and o.
+func (r RunRequest) merged(o RunRequest) RunRequest {
+	return RunRequest{Apply: r.Apply || o.Apply, PruneGuarded: r.PruneGuarded || o.PruneGuarded}
+}
+
+// ScheduleRequest runs a binding by hand (TriggerManual) for the request.
+// The request is not lost to a trigger that comes while it waits: the run
+// serves both.
+func (r *Reconciler) ScheduleRequest(name string, req RunRequest) {
+	r.schedule(name, TriggerManual, nil, req)
+}
+
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
+	r.schedule(name, trigger, event, RunRequest{})
+}
+
+func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent, req RunRequest) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -444,6 +477,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 		}
 	}
 	d.pending, d.trigger = event, trigger
+	d.request = d.request.merged(req)
 	if d.timer != nil {
 		d.timer.Stop()
 	}
@@ -458,8 +492,8 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		r.mu.Unlock()
 		return
 	}
-	event, trigger := d.pending, d.trigger
-	d.pending, d.running = nil, true
+	event, trigger, req := d.pending, d.trigger, d.request
+	d.pending, d.request, d.running = nil, RunRequest{}, true
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -472,7 +506,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer close(done)
 		defer cancel(nil)
 		// The outcome is in the log and the status.
-		_ = r.ReconcileBinding(runCtx, name, trigger, event)
+		_ = r.reconcile(runCtx, name, trigger, event, req)
 
 		r.mu.Lock()
 		d.running, d.cancel = false, nil
@@ -489,6 +523,11 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 // branch or tag at the commit the poll saw, or, for a webhook, at the head
 // they have when the run starts.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
+	return r.reconcile(ctx, bindingName, trigger, event, RunRequest{})
+}
+
+// reconcile is ReconcileBinding with what a person asked of the run.
+func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger string, event *WebhookEvent, req RunRequest) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
 	r.mu.Unlock()
@@ -660,6 +699,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
 		}
 		applied, appliedDigest = cur.LastAppliedCommit, cur.LastAppliedDigest
+		binding = federationMode(&binding, applied, req, log)
 	}
 
 	opts := r.fetchOptions(&binding)
@@ -702,6 +742,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		log(e.Phase, e.Details, nil)
 	}}
+	// Only a federation run holds resources, so only it prunes them.
+	runner.PruneGuarded = binding.IsFederation() && req.PruneGuarded
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)

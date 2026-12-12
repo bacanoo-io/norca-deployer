@@ -249,6 +249,52 @@ func TestGitOpsSync_ObjectMakesANewRequest(t *testing.T) {
 	}
 }
 
+// --prune-guarded writes a new spec.prune_guarded_request of a federation
+// Binding with the check-and-set, and nothing else of the spec. A Binding
+// without a federation source is not written, and the flag needs --object.
+func TestGitOpsSync_PruneGuardedFlag(t *testing.T) {
+	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
+	c, server := newObjectCluster(t, map[string]any{"federation": federation, "sync_request": "s1", "prune_guarded_request": "2020-01-01T00:00:00Z"}, nil)
+	c.obj["Namespace"], c.obj["Name"] = "norca-system", "federation"
+
+	code, stdout, stderr := execute(t, "gitops", "sync", "--object", "norca-system/federation", "--prune-guarded", "--server", server)
+	if code != exitOK || !strings.Contains(stdout, "norca-system/federation") {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	spec := c.lastSpec(t)
+	requireRFC3339(t, spec["prune_guarded_request"])
+	if spec["prune_guarded_request"] == "2020-01-01T00:00:00Z" {
+		t.Fatal("prune_guarded_request is not new")
+	}
+	if spec["sync_request"] != "s1" || spec["federation"] == nil {
+		t.Fatalf("the rest of the spec changed: %v", spec)
+	}
+	c.mu.Lock()
+	write := c.queries[len(c.queries)-1]
+	c.mu.Unlock()
+	if want := "PUT /v1/object/gitops.norca.io/Binding/federation?cas=7&namespace=norca-system"; write != want {
+		t.Fatalf("write %q, want %q", write, want)
+	}
+
+	// A Binding of a repository holds nothing.
+	c, server = newObjectCluster(t, map[string]any{"repository": map[string]any{"url": "u"}}, nil)
+	code, _, stderr = execute(t, "gitops", "sync", "--object", "apps/shop", "--prune-guarded", "--server", server)
+	if code == exitOK || !strings.Contains(stderr, "has no federation source") {
+		t.Fatalf("a repository Binding: code %d stderr %s", code, stderr)
+	}
+	c.mu.Lock()
+	puts := len(c.puts)
+	c.mu.Unlock()
+	if puts != 0 {
+		t.Fatalf("%d writes to a Binding without a federation source", puts)
+	}
+
+	// The running daemon has no federation binding.
+	if code, _, stderr := execute(t, "gitops", "sync", "platform", "--prune-guarded"); code != exitUsage || !strings.Contains(stderr, "--prune-guarded needs --object") {
+		t.Fatalf("without --object: code %d stderr %s", code, stderr)
+	}
+}
+
 func TestGitOpsObject_ConflictIsRetriedOnceThenReported(t *testing.T) {
 	c, server := newObjectCluster(t, map[string]any{}, nil)
 

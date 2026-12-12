@@ -114,6 +114,19 @@ type BindingStatus struct {
 	// the heal would submit the failed version for approval again.
 	FailedApprovalCommit string `json:"failedApprovalCommit,omitempty"`
 
+	// Held are the resources a federation binding holds after its last run
+	// that planned or applied: their deletion or change stops work, so the
+	// run left them as they are, "<kind>/<namespace>/<name>: <reason>"
+	// ("<kind>/<name>: <reason>" for a kind of the whole cluster). They need
+	// a person: gitops sync --prune-guarded makes the changes. A binding whose
+	// plan holds them and has nothing else to do is InSync.
+	Held []string `json:"held,omitempty"`
+	// TakesOver is what the last plan, which was not applied, takes over:
+	// each release and what it takes over, "; " between them. A federation
+	// binding plans its first package without applying it, so that a person
+	// sees it before an apply with adopt takes it over.
+	TakesOver string `json:"takesOver,omitempty"`
+
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
 	// PausedHead, when set, ends the pause with a commit other than it: a
@@ -312,6 +325,11 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	}
 	st.Frozen = res.Frozen
 	st.Stacks = res.Stacks
+	// A run that only recorded a package planned nothing: what the region
+	// holds is as it was.
+	if !res.Recorded {
+		st.Held, st.TakesOver = res.Held, res.TakesOver
+	}
 	if res.Stacks == nil && res.Stack != "" {
 		st.Stack = res.Stack
 	}

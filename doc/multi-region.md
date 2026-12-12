@@ -145,6 +145,22 @@ What a run of the binding does:
 - **A package whose pair is not above the applied one is refused**, and so is another package of the applied pair: a region never goes back to an older package. The applied package itself may run again.
 - The servers apply the stack as a federation run of their region, with the values of `regions/<region>.vars.hcl`, or without values when the package has no file of the region.
 
+**The first package is only planned.** While the binding has applied no package, a run plans the package and does not apply it, under the mode `apply` too: the Binding is `OutOfSync`, and its status names what the apply would change. When a release of the package would take over resources of the region that no release owns (resources made before the federation, by hand or by `apply`), the status shows them in `takesOver`, for example `norca-system/base takes over resources no release owns: namespace/team`, and the `Ready` condition repeats it. Review it, then apply the package:
+
+```sh
+norca-deployer gitops sync --object norca-system/federation
+```
+
+A run without `adopt` refuses a plan that takes over resources: set `adopt = true` in the `federation` block of the Binding before the sync, or remove the resources the package would take. After the first apply each new package of the pointer applies by itself. With the policy `mode = "plan-only"` every package stops at its plan, and each `gitops sync` applies the package of the pointer.
+
+**A region holds the changes that would stop work.** A federation run does not delete a node pool or a namespace, does not delete or change a resource whose deletion stops running work, and does not lower the bounds of a NodeGroup below its size: the release keeps the resource as it is and the run goes on. The status of the binding lists what is held in `held`, one entry per resource, `<kind>/<namespace>/<name>: <reason>` (`<kind>/<name>: <reason>` for a node pool or a namespace). While a release holds resources and its plan has nothing else to do, the binding is `InSync`, with the held resources in its status and in the `Ready` condition. When the work has moved, a person makes the changes:
+
+```sh
+norca-deployer gitops sync --object norca-system/federation --prune-guarded
+```
+
+`--prune-guarded` gives the Binding a new `prune_guarded_request`, and the operator runs the binding once with prune-guarded: the servers delete and change what the release held, and `held` empties. The next runs hold again. Only the Binding `norca-system/federation` takes the flag.
+
 > [!IMPORTANT]
 > **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/gitops/federation/token` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.
 
@@ -152,7 +168,7 @@ What a run of the binding does:
 > `join` addresses and the CA are as in the [replica regions](#replica-regions): the regions share one CA, so keep it in a directory all plans reach.
 
 > [!NOTE]
-> **Deleting a namespace or a node pool currently fails in this mode.** The delete asks every region whether the namespace or the pool is still in use there, with the caller's token, and each region accepts only its own tokens. A later release lifts this limit.
+> **In this mode a region decides the delete of a namespace or a node pool from its own jobs and nodes.** It asks no other region, as each region accepts only its own tokens: a namespace or a node pool still in use in another region is that region's to keep.
 
 ### The `norca-federation` program
 

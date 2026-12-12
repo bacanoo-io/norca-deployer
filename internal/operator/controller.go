@@ -330,8 +330,8 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 
 // keep acts on the requests of the spec of a registered binding and records
 // what it served: a new resume request clears the failures, the pause is set
-// as the spec says, and a changed spec or a new sync request runs the
-// binding.
+// as the spec says, and a changed spec, a new sync request or a new
+// prune-guarded request runs the binding.
 func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, obj *controller.Object, spec *BindingSpec, name string) error {
 	var cur Status
 	if obj.DecodeStatus(&cur) != nil {
@@ -361,7 +361,20 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	if spec.Paused {
 		hash, changed = cur.SpecHash, false
 	}
-	if changed || (spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed) {
+
+	// A sync or prune-guarded request is a person's: it applies the package
+	// of a federation binding, which a run of a changed spec only plans
+	// before the first apply. Validate took prune_guarded_request only of
+	// a federation Binding.
+	req := gitops.RunRequest{
+		Apply:        spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed,
+		PruneGuarded: spec.PruneGuardedRequest != "" && spec.PruneGuardedRequest != cur.PruneGuardedRequestServed,
+	}
+
+	switch {
+	case req.Apply || req.PruneGuarded:
+		rec.ScheduleRequest(name, req)
+	case changed:
 		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
 	}
 
@@ -369,6 +382,7 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		s.Observe(obj)
 		s.Binding = name
 		s.SpecHash, s.SyncRequestServed, s.ResumeRequestServed = hash, spec.SyncRequest, spec.ResumeRequest
+		s.PruneGuardedRequestServed = spec.PruneGuardedRequest
 
 		// The error of the invalid spec before this one is gone; the run
 		// of this spec says how it goes.
@@ -652,6 +666,7 @@ func (notLeading) Is(target error) bool { return target == gitops.ErrNotLeader }
 func specHash(s *BindingSpec) string {
 	settings := *s
 	settings.Paused, settings.PauseReason, settings.SyncRequest, settings.ResumeRequest = false, "", "", ""
+	settings.PruneGuardedRequest = ""
 
 	data, err := json.Marshal(&settings)
 	if err != nil {

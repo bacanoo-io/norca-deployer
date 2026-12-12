@@ -120,14 +120,16 @@ func (a objectAPI) put(ctx context.Context, ref objectRef, obj *bindingObject) e
 
 // update reads the object, changes its spec and writes it back with the
 // check-and-set. A conflict reads it again and retries once; then it is
-// reported.
-func (a objectAPI) update(ctx context.Context, ref objectRef, change func(spec map[string]any)) error {
+// reported. A change that fails writes nothing.
+func (a objectAPI) update(ctx context.Context, ref objectRef, change func(spec map[string]any) error) error {
 	for attempt := 0; ; attempt++ {
 		obj, err := a.get(ctx, ref)
 		if err != nil {
 			return err
 		}
-		change(obj.spec)
+		if err := change(obj.spec); err != nil {
+			return err
+		}
 		err = a.put(ctx, ref, obj)
 		if !errors.Is(err, errObjectConflict) {
 			return err
@@ -230,7 +232,7 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if err != nil {
 		return err
 	}
-	err = api.update(cmd.Context(), ref, func(spec map[string]any) {
+	err = api.update(cmd.Context(), ref, func(spec map[string]any) error {
 		if pause {
 			spec["paused"] = true
 			if why != "" {
@@ -238,11 +240,12 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 			} else {
 				delete(spec, "pause_reason")
 			}
-			return
+			return nil
 		}
 		spec["paused"] = false
 		spec["pause_reason"] = ""
 		spec["resume_request"] = requestTime()
+		return nil
 	})
 	if err != nil {
 		return err
@@ -257,16 +260,31 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 }
 
 // sync sets a new spec.sync_request, which has the operator run the binding.
-func (f *objectFlag) sync(cmd *cobra.Command, newClient clusterClient) error {
+// With pruneGuarded it sets a new spec.prune_guarded_request instead, which
+// has the operator run a federation binding once with prune-guarded; a
+// Binding without a federation source holds nothing, and is not written.
+func (f *objectFlag) sync(cmd *cobra.Command, newClient clusterClient, pruneGuarded bool) error {
 	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
 	}
-	err = api.update(cmd.Context(), ref, func(spec map[string]any) {
-		spec["sync_request"] = requestTime()
+	err = api.update(cmd.Context(), ref, func(spec map[string]any) error {
+		if !pruneGuarded {
+			spec["sync_request"] = requestTime()
+			return nil
+		}
+		if _, ok := spec["federation"]; !ok {
+			return fmt.Errorf("--prune-guarded: the Binding object %s has no federation source: only the runs of a federation binding hold resources", ref)
+		}
+		spec["prune_guarded_request"] = requestTime()
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if pruneGuarded {
+		fmt.Fprintf(cmd.OutOrStdout(), "Binding object %s scheduled to make the changes it holds; its status shows the run\n", ref)
+		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Binding object %s scheduled; its status shows the run\n", ref)
 	return nil

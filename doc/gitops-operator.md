@@ -185,6 +185,7 @@ spec {
 | `notifications[]` | `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events`: outgoing webhooks of the Binding's events |
 | `paused`, `pause_reason` | Stop the runs, and say why: [below](#the-cli) |
 | `sync_request`, `resume_request` | A new value runs the Binding once, or clears its failures: the CLI sets them to the time |
+| `prune_guarded_request` | Only the federation Binding: a new value runs it once with prune-guarded, so the servers make the changes its runs hold (`gitops sync --prune-guarded`) |
 
 **The schema and the rules of the kind refuse a bad spec when it is written** (a secret outside its prefix, two
 sources); the operator checks it again and shows a spec it cannot run as `Degraded` in the status of the object.
@@ -333,7 +334,13 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
   A spec changed while the Binding is paused (its values, its policy) runs when the pause ends.
 - `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
-  run** on it: `resume` first.
+  run** on it: `resume` first. The federation Binding applies the package of its pointer on a sync: its first
+  package, which a run only plans, and every package when its policy only plans (see the
+  [regional mode](multi-region.md#regional-mode)).
+- `sync --prune-guarded` (`gitops` only, with `--object` of the Binding `norca-system/federation`) sets a new
+  `spec.prune_guarded_request` instead: the operator runs the Binding once with prune-guarded, and the servers delete
+  and change the resources its runs hold (the status lists them in `held`). A Binding without a `federation` source
+  is refused, and nothing is written.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
   the new head.
 
@@ -364,6 +371,12 @@ A Binding whose deployments wait for an operator's [approval](gitops.md#status-r
 wait), not `Progressing`, not `Degraded`. The status names them in `awaitingApproval`, and `rejectedCommit` the
 commit a rejection, or a deployment a newer version replaced, left `OutOfSync` (`rejectedReason` `Rejected` or
 `Superseded`).
+
+The federation Binding has two more fields. `held` lists the resources its runs hold because their deletion or
+change stops work, `<kind>/<namespace>/<name>: <reason>`; a Binding whose plan has nothing else to do is `InSync`,
+and the message of `Ready` names them. `takesOver` is what a plan that was not applied would take over, for example
+`norca-system/base takes over resources no release owns: namespace/team`; the message of `Ready` repeats it while
+the Binding is `OutOfSync`. `pruneGuardedRequestServed` is the `prune_guarded_request` the operator acted on.
 
 ## What differs from the watcher
 

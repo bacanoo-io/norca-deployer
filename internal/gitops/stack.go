@@ -133,6 +133,15 @@ type Result struct {
 	// Digest is the digest of the package a federation run applied or
 	// recorded, whole: the revision keeps only 12 hex digits of it.
 	Digest string `json:"digest,omitempty"`
+	// Held are the resources a federation run holds, as its last plan
+	// shows them (ResourceChange.Held): "<kind>/<namespace>/<name>:
+	// <reason>", "<kind>/<name>: <reason>" for a kind of the whole cluster.
+	// A run with PruneGuarded holds none.
+	Held []string `json:"held,omitempty"`
+	// TakesOver is what the apply of a plan that was not applied
+	// (OutcomePlanned) would take over: each release and what it takes over
+	// (ReleasePlan.TakesOver), "; " between them.
+	TakesOver string `json:"takes_over,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
@@ -366,9 +375,18 @@ type (
 		// Changes are the changes per resource of an upgrade, as the
 		// servers' dry run answers them; an install has none.
 		Changes []ResourceChange `json:"changes"`
-		// TakesOver says whose the release is when an apply would take it
-		// over.
+		// TakesOver says what an apply would take over: whose the release
+		// is, when it is another's ("the stack <namespace>/<name>", "the
+		// package manager <name>"), and of a federation run the resources
+		// that exist and that no release owns ("resources no release owns:
+		// <kind>/<namespace>/<name>, ..."), "; " between the two.
 		TakesOver string `json:"takes_over"`
+		// Held are the resources the current revision of the release holds
+		// ("<kind>/<namespace>/<name>: <reason>"): a federation run held
+		// their deletion or change, and only a run with PruneGuarded makes
+		// it. A release that holds resources is planned as an upgrade on
+		// every run while it holds them.
+		Held []string `json:"held,omitempty"`
 		// Warnings are what the servers' dry run said of the release
 		// (a configuration that leaves it and keeps its values, a quota
 		// still in use, ...).
@@ -384,9 +402,17 @@ type (
 	// ResourceChange is the change of one resource of a release: create,
 	// update or delete.
 	ResourceChange struct {
-		Kind   string `json:"kind"`
-		Name   string `json:"name"`
-		Action string `json:"action"`
+		Kind string `json:"kind"`
+		// Namespace is the namespace of the resource; empty for a kind of
+		// the whole cluster.
+		Namespace string `json:"namespace,omitempty"`
+		Name      string `json:"name"`
+		Action    string `json:"action"`
+		// Held says that a federation run holds the change back, HeldReason
+		// why: the deletion or the change stops work. The resource stays as
+		// it is until a run with PruneGuarded makes the change.
+		Held       bool   `json:"held,omitempty"`
+		HeldReason string `json:"held_reason,omitempty"`
 		// Error is why the servers would refuse the change; Diff the
 		// lines of a job's diff. Servers before Rigger's G27 send neither.
 		Error string   `json:"error,omitempty"`
@@ -544,6 +570,10 @@ type Runner struct {
 	// (BindingStatus.LastAppliedDigest), "" when the status has none.
 	Applied       string
 	AppliedDigest string
+	// PruneGuarded has a federation run delete and change what it holds
+	// otherwise (StackRun.PruneGuarded): gitops sync --prune-guarded, never
+	// a policy.
+	PruneGuarded bool
 
 	// isolation asks the servers of each region once for all the runs of
 	// the runner (apply runs every binding of a plan with one).
@@ -983,6 +1013,10 @@ type stackSync struct {
 	conflictSince time.Time
 	// lastPlan is the plan as it was reported last.
 	lastPlan string
+	// held and takesOver are what the last plan holds and takes over
+	// (Result.Held, Result.TakesOver).
+	held      []string
+	takesOver string
 }
 
 // errorf is an error of the run: it names the binding, the stack, the
@@ -1014,8 +1048,16 @@ func (s *stackSync) report(phase, format string, args ...any) {
 	})
 }
 
+// result is the result of the run with the outcome. What the last plan holds
+// is held after an apply too; what it takes over only while it is not
+// applied.
 func (s *stackSync) result(outcome string) *Result {
-	return &Result{Outcome: outcome, Stack: s.stack, Commit: s.run.Commit, Operation: s.operation}
+	res := &Result{Outcome: outcome, Stack: s.stack, Commit: s.run.Commit, Operation: s.operation, Held: slices.Clone(s.held)}
+	if outcome == OutcomePlanned {
+		res.TakesOver = s.takesOver
+	}
+
+	return res
 }
 
 func (s *stackSync) do(ctx context.Context) (*Result, error) {
@@ -1053,10 +1095,9 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			return s.result(OutcomePlanned), nil
 		}
 		// The servers refuse such an apply; the plan says it without a try.
-		for _, rp := range plan.Plan.Releases {
-			if rp.TakesOver != "" && !s.run.Adopt {
-				return nil, s.errorf("the release %s/%s is of %s: a binding takes over no release (apply the stack once with rigger stack apply -adopt)",
-					rp.Release.Namespace, rp.Release.Name, rp.TakesOver)
+		for i := range plan.Plan.Releases {
+			if rp := &plan.Plan.Releases[i]; rp.TakesOver != "" && !s.run.Adopt {
+				return nil, s.errorf("%s", s.takeOverRefused(rp))
 			}
 		}
 		if s.run.Check != nil {
@@ -1391,24 +1432,36 @@ func (s *stackSync) ended(ctx context.Context, name string) (*operation, error) 
 
 // reportPlan reports a plan, once while it stays the same, and returns
 // whether an apply would change something: a release to install, upgrade
-// or, with prune, remove; a secret to write; a value to generate.
+// or, with prune, remove; a secret to write; a value to generate. A release
+// of a federation run without PruneGuarded whose plan changes nothing but
+// what it already holds is no change: the servers' apply leaves it as it is,
+// and its plan shows it on every run while it holds. It keeps what the plan
+// holds and takes over for the result.
 func (s *stackSync) reportPlan(resp *stackPlanResponse) bool {
 	plan := resp.Plan
 	counts := map[string]int{}
-	var lines []string
+	var lines, held, takesOver []string
 	changes := false
 
-	for _, rp := range plan.Releases {
+	for k := range plan.Releases {
+		rp := &plan.Releases[k]
 		counts[rp.Action]++
 		line := fmt.Sprintf("%s %s/%s", rp.Action, rp.Release.Namespace, rp.Release.Name)
+		if rp.Action != actionRemove || s.run.Prune {
+			held = append(held, rp.heldChanges()...)
+		}
 		switch {
 		case rp.TakesOver != "":
-			// An apply would make the release the stack's.
-			line += fmt.Sprintf(": module %s %s (takes it over from %s)", rp.Module.Name, rp.Module.Version, rp.TakesOver)
+			// An apply would make the release, or resources, the stack's.
+			line += fmt.Sprintf(": module %s %s (%s)", rp.Module.Name, rp.Module.Version, takesOverText(rp.TakesOver))
+			takesOver = append(takesOver, fmt.Sprintf("%s/%s %s", rp.Release.Namespace, rp.Release.Name, takesOverText(rp.TakesOver)))
 		case rp.Action == actionUnchanged || rp.Action == actionDisabled:
 			continue
 		case rp.Action == actionRemove && !s.run.Prune:
 			lines = append(lines, line+": the stack no longer has it; it stays, as prune is off")
+			continue
+		case s.holds() && rp.onlyHeld():
+			lines = append(lines, line+": nothing to apply but the changes it holds (gitops sync --prune-guarded makes them): "+strings.Join(rp.Held, ", "))
 			continue
 		case rp.Action == actionRemove:
 			line += ": the stack no longer has it"
@@ -1422,10 +1475,15 @@ func (s *stackSync) reportPlan(resp *stackPlanResponse) bool {
 				break
 			}
 			line += fmt.Sprintf("; %s %s: %s", c.Kind, c.Name, c.Action)
+			if c.Held {
+				line += " (held: " + c.HeldReason + ")"
+			}
 		}
 		lines = append(lines, line)
 		changes = true
 	}
+	slices.Sort(held)
+	s.held, s.takesOver = slices.Compact(held), strings.Join(takesOver, "; ")
 	for _, sp := range plan.Secrets {
 		if sp.Action != secretKeep {
 			lines = append(lines, fmt.Sprintf("secret %q: %s", sp.Path, sp.Action))
@@ -1457,6 +1515,93 @@ func (s *stackSync) reportPlan(resp *stackPlanResponse) bool {
 		}
 	}
 	return changes
+}
+
+// holds reports whether the servers hold back the changes of the run that
+// stop work: a federation run without PruneGuarded.
+func (s *stackSync) holds() bool {
+	return s.run.Federation && !s.run.PruneGuarded
+}
+
+// heldName is a held change as the status of a release names what it holds:
+// "<kind>/<namespace>/<name>: <reason>", "<kind>/<name>: <reason>" for a
+// kind of the whole cluster.
+func (c *ResourceChange) heldName() string {
+	name := c.Kind + "/" + c.Name
+	if c.Namespace != "" {
+		name = c.Kind + "/" + c.Namespace + "/" + c.Name
+	}
+
+	return name + ": " + c.HeldReason
+}
+
+// heldChanges are the changes of the plan of a release that the servers
+// hold back, by heldName.
+func (rp *ReleasePlan) heldChanges() []string {
+	var out []string
+
+	for i := range rp.Changes {
+		if rp.Changes[i].Held {
+			out = append(out, rp.Changes[i].heldName())
+		}
+	}
+
+	return out
+}
+
+// onlyHeld reports whether the plan of a release changes nothing but what
+// its current revision holds, for the same reasons (Held): a federation run
+// without PruneGuarded leaves such a release as it is, as the servers'
+// apply does.
+func (rp *ReleasePlan) onlyHeld() bool {
+	got := rp.heldChanges()
+	if len(got) == 0 || len(got) != len(rp.Changes) || len(got) != len(rp.Held) {
+		return false
+	}
+
+	want := slices.Clone(rp.Held)
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	return slices.Equal(got, want)
+}
+
+// unownedPrefix starts the part of ReleasePlan.TakesOver that names the
+// resources no release owns, which a federation run takes over.
+const unownedPrefix = "resources no release owns: "
+
+// takesOverText says what an apply takes over, of ReleasePlan.TakesOver:
+// "takes it over from <owner>" for a release that is another's, "takes
+// over resources no release owns: <resources>", or both.
+func takesOverText(takesOver string) string {
+	var parts []string
+
+	for part := range strings.SplitSeq(takesOver, "; ") {
+		switch {
+		case strings.HasPrefix(part, unownedPrefix):
+			parts = append(parts, "takes over "+part)
+		case part != "":
+			parts = append(parts, "takes it over from "+part)
+		}
+	}
+
+	return strings.Join(parts, " and ")
+}
+
+// takeOverRefused is why a run without adopt does not apply a plan that takes
+// over what rp names. A binding takes over a release only once a person
+// applied the stack with adopt; a federation binding takes over with the
+// adopt of its spec.
+func (s *stackSync) takeOverRefused(rp *ReleasePlan) string {
+	if s.run.Federation {
+		return fmt.Sprintf("the release %s/%s %s: a federation run takes nothing over without adopt "+
+			"(set federation.adopt = true in the Binding %[4]s/%[5]s and run gitops sync --object %[4]s/%[5]s; or remove what it takes over)",
+			rp.Release.Namespace, rp.Release.Name, takesOverText(rp.TakesOver), config.SystemNamespace, config.FederationBinding)
+	}
+
+	return fmt.Sprintf("the release %s/%s is of %s: a binding takes over no release (apply the stack once with rigger stack apply -adopt)",
+		rp.Release.Namespace, rp.Release.Name, rp.TakesOver)
 }
 
 // outcomeLine is what an operation did to a release; nothing for a release

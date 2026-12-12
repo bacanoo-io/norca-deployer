@@ -632,3 +632,23 @@ func TestPlanResolverUnusableMasterKey(t *testing.T) {
 		t.Fatalf("err = %v, want the error of the master key", err)
 	}
 }
+
+// The status of a federation binding shows what it holds and what its plan
+// takes over.
+func TestWriteStatusRows_HeldAndTakeover(t *testing.T) {
+	var out strings.Builder
+	writeStatusRows(&out, &gitops.BindingStatus{
+		Phase:     gitops.PhaseInSync,
+		Held:      []string{"namespace/team: namespace"},
+		TakesOver: "norca-system/ns takes over resources no release owns: namespace/team",
+	})
+
+	for _, want := range []string{
+		"Held:     namespace/team: namespace (gitops sync --prune-guarded makes the change)",
+		"Takeover: norca-system/ns takes over resources no release owns: namespace/team",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("no %q in\n%s", want, out.String())
+		}
+	}
+}

@@ -291,6 +291,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		PlanOnly:         b.PlanOnly(),
 		Commit:           rev,
 		Federation:       true,
+		PruneGuarded:     r.PruneGuarded,
 		FederationObject: p.Object,
 	})
 	if res != nil {
@@ -298,6 +299,27 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	}
 
 	return res, err
+}
+
+// federationMode is the binding as a federation run runs it. A binding that
+// applied no package yet only plans, whatever its policy says: the plan
+// shows what the package would take over (BindingStatus.TakesOver) before
+// anything of the region changes, and a person applies it with gitops sync.
+// A run a person asked to apply (RunRequest) applies, also while the policy
+// only plans. Every other run follows the policy.
+func federationMode(b *config.GitOpsBinding, applied string, req RunRequest, log func(phase, details string, err error)) config.GitOpsBinding {
+	asked := req.Apply || req.PruneGuarded
+
+	switch {
+	case asked && b.PlanOnly():
+		log("TRIGGER", "gitops sync applies the package, though the policy of the binding only plans", nil)
+		return *b.WithMode(config.GitOpsModeApply)
+	case !asked && applied == "" && !b.PlanOnly():
+		log("TRIGGER", "The binding applied no package yet: its first run only plans, and gitops sync applies it", nil)
+		return *b.WithMode(config.GitOpsModePlanOnly)
+	}
+
+	return *b
 }
 
 // checkFederationOrder refuses the package of the pointer p, of the revision

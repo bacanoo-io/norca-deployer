@@ -333,7 +333,7 @@ block of the startup configuration (--config, --region) and its placement.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
-				return object.sync(cmd, conn.objectClient)
+				return object.sync(cmd, conn.objectClient, false)
 			}
 			// Without --object the running watcher is asked: the cluster is
 			// not reached.

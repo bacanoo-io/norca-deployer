@@ -33,9 +33,12 @@ type Status struct {
 	SpecHash string `json:"specHash,omitempty"`
 	// SyncRequestServed and ResumeRequestServed are the values of
 	// sync_request and resume_request the operator acted on: a new value is
-	// a new request.
+	// a new request; PruneGuardedRequestServed likewise.
 	SyncRequestServed   string `json:"syncRequestServed,omitempty"`
 	ResumeRequestServed string `json:"resumeRequestServed,omitempty"`
+	// PruneGuardedRequestServed is the value of prune_guarded_request the
+	// operator acted on.
+	PruneGuardedRequestServed string `json:"pruneGuardedRequestServed,omitempty"`
 }
 
 // ObjectStatusStore keeps the status of each binding in its Binding object
@@ -304,10 +307,16 @@ func (s *Status) setConditions(now time.Time) {
 	switch s.Phase {
 	case gitops.PhaseInSync:
 		ready.Status = controller.ConditionTrue
+		if len(s.Held) > 0 {
+			ready.Message = "held for a person (gitops sync --prune-guarded): " + strings.Join(s.Held, ", ")
+		}
 	case gitops.PhaseApplying:
 		progressing.Status = controller.ConditionTrue
 	case gitops.PhaseOutOfSync:
 		ready.Message = "the last run left changes to apply"
+		if s.TakesOver != "" {
+			ready.Message += "; " + s.TakesOver
+		}
 		if s.RejectedCommit != "" {
 			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was " + s.RejectedText() + "; a new commit or a sync submits it again"
 		}

@@ -146,7 +146,8 @@
         "paused":         {"type": "boolean", "description": "Stops the runs of the binding"},
         "pause_reason":   {"type": "string"},
         "sync_request":   {"type": "string", "description": "A new value runs the binding once"},
-        "resume_request": {"type": "string", "description": "A new value clears the failures of the binding"}
+        "resume_request": {"type": "string", "description": "A new value clears the failures of the binding"},
+        "prune_guarded_request": {"type": "string", "description": "A new value runs a federation binding once with prune-guarded: the servers delete and change what its runs hold"}
       }
     },
     "status": {
@@ -163,7 +164,8 @@
         "pauseReason":         {"type": "string"},
         "specHash":            {"type": "string", "description": "The hash of the spec the binding runs with, without paused, pause_reason and the requests"},
         "syncRequestServed":   {"type": "string", "description": "The value of sync_request the operator acted on"},
-        "resumeRequestServed": {"type": "string", "description": "The value of resume_request the operator acted on"}
+        "resumeRequestServed": {"type": "string", "description": "The value of resume_request the operator acted on"},
+        "pruneGuardedRequestServed": {"type": "string", "description": "The value of prune_guarded_request the operator acted on"}
       }
     }
   }
