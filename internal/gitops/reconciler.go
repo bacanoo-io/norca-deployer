@@ -42,6 +42,9 @@ type Reconciler struct {
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
 	// tree runs the tree bindings.
 	tree TreeApplier
+	// federation verifies the packages of a federation binding; nil: such a
+	// binding fails its runs (norca-gitops sets it).
+	federation FederationVerifier
 	// noPoll turns the polls off; the drift checks go on.
 	noPoll bool
 	// metrics and notifier record and announce what the bindings do; nil
@@ -123,6 +126,21 @@ func (r *Reconciler) SetTreeApplier(t TreeApplier) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.tree = t
+}
+
+// SetFederationVerifier sets what verifies the packages of a federation
+// binding. Call it before the first run.
+func (r *Reconciler) SetFederationVerifier(v FederationVerifier) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.federation = v
+}
+
+// federationVerifier is what verifies the packages of a federation binding.
+func (r *Reconciler) federationVerifier() FederationVerifier {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.federation
 }
 
 // apiClient is the client of the cluster.
@@ -507,7 +525,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,
 	// so a replayed or redelivered old push deploys nothing old.
-	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
+	if trigger == triggerWebhook && event != nil && !binding.IsSource() && !binding.IsFederation() && env.err == nil {
 		var err error
 		if event, err = r.currentHead(ctx, &binding, event); err != nil {
 			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
@@ -632,8 +650,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 
 	opts := r.fetchOptions(&binding)
 	applyEvent(opts, event)
-	if binding.IsSource() && event != nil {
-		// The version the poll or a heal saw: the run applies that one.
+	if (binding.IsSource() || binding.IsFederation()) && event != nil {
+		// The version the poll or a heal saw: the run applies that one. A
+		// federation run applies the package of the pointer as it reads it,
+		// which may be newer.
 		opts.CommitSHA = event.CommitSHA
 	}
 
@@ -642,7 +662,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
 	named := false
-	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Federation: r.federationVerifier(), Applied: st.LastAppliedCommit, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
@@ -1034,6 +1054,8 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	}
 	switch {
 	case err != nil:
+	case b.IsFederation():
+		head, err = r.federationHead(ctx, env.client, &env.binding)
 	case b.IsSource():
 		head, err = r.sourceHead(ctx, env.client, &env.binding)
 	default:
@@ -1103,6 +1125,9 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 
 // stackKey names the stack directory of a binding and where it goes.
 func stackKey(b *config.GitOpsBinding) string {
+	if b.IsFederation() {
+		return strings.Join([]string{b.Namespace, "federation"}, "/")
+	}
 	if b.IsSource() {
 		return strings.Join([]string{b.Region, b.Namespace, "source", b.RegistryName(), b.Source}, "/")
 	}

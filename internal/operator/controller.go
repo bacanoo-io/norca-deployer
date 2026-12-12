@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 
+	"github.com/bacanoo-io/norca-deployer/internal/fedverify"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -537,6 +538,9 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 	rec.SetPreparer(c.prepare)
 	rec.SetMetrics(c.metrics)
 	rec.SetNotifier(c.notifier)
+	// The Binding federation applies the packages of the federation once
+	// they are verified against its trusted keys.
+	rec.SetFederationVerifier(fedverify.Verify)
 	// A Binding created or changed during the term gets its loops, at its
 	// intervals, when its reconcile registers it.
 	rec.SetLoopsOnRegister(true)

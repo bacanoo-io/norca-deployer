@@ -252,6 +252,10 @@ type StackRun struct {
 	Version string
 	// Values are the values of the variables of the stack.
 	Values map[string]any
+	// ValuesFile are the values of the variables as a values file (HCL),
+	// sent as it is: the values file of a region in a federation package. A
+	// run has Values or ValuesFile, not both.
+	ValuesFile string
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool
 	// PlanOnly stops after the plan.
@@ -273,6 +277,14 @@ type StackRun struct {
 	// signature vouches for its files, so they are sent only to servers
 	// that evaluate stacks in a process of their own (Runner.Run sets it).
 	Isolation *IsolationCheck
+	// Federation makes the run a federation run of the servers' region: the
+	// stack federation of norca-system, which names no region.
+	// FederationObject names the package object it applies,
+	// <epoch>.<version>-<digest>; PruneGuarded lets its prune remove what
+	// the servers hold back because removing it stops work.
+	Federation       bool
+	PruneGuarded     bool
+	FederationObject string
 }
 
 // label is what the errors of the run name it by.
@@ -283,15 +295,20 @@ func (run *StackRun) label() string {
 	return "gitops binding " + run.Binding
 }
 
-// stackRequest is the body of a plan and of an apply.
+// stackRequest is the body of a plan and of an apply (RiggerStackRequest of
+// Norca, whose members have the names of the fields).
 type stackRequest struct {
-	Source     string          `json:",omitempty"`
-	Version    string          `json:",omitempty"`
-	Files      []byte          `json:",omitempty"`
-	ValuesJSON json.RawMessage `json:",omitempty"`
-	Prune      bool
-	Adopt      bool    `json:",omitempty"`
-	Origin     *Origin `json:",omitempty"`
+	Source           string          `json:",omitempty"`
+	Version          string          `json:",omitempty"`
+	Files            []byte          `json:",omitempty"`
+	Values           string          `json:",omitempty"`
+	ValuesJSON       json.RawMessage `json:",omitempty"`
+	Prune            bool
+	Adopt            bool    `json:",omitempty"`
+	Origin           *Origin `json:",omitempty"`
+	Federation       bool    `json:",omitempty"`
+	PruneGuarded     bool    `json:",omitempty"`
+	FederationObject string  `json:",omitempty"`
 }
 
 // The answers of the servers, as far as a run reads them.
@@ -510,6 +527,13 @@ type Runner struct {
 	// to plan it only to servers that evaluate stacks in a process of their
 	// own, as a run that applies does.
 	Unattended bool
+	// Federation verifies the packages of a federation binding; without it
+	// such a binding does not run (norca-gitops sets it).
+	Federation FederationVerifier
+	// Applied is the revision the binding applied last
+	// (BindingStatus.LastAppliedCommit): a federation run applies no package
+	// whose pair is not above its pair, but for that package itself.
+	Applied string
 
 	// isolation asks the servers of each region once for all the runs of
 	// the runner (apply runs every binding of a plan with one).
@@ -547,7 +571,12 @@ const treeManifest = "workbook.hcl"
 // apply it (Sync). The secrets of the binding are resolved; opts are its
 // fetch options, as an event or a flag changed them.
 func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
-	if b.IsSource() {
+	switch {
+	case b.IsFederation():
+		// The package brings the values of each region: a federation binding
+		// has none.
+		return r.runFederation(ctx, b, opts)
+	case b.IsSource():
 		return r.runSource(ctx, b, opts, values)
 	}
 
@@ -901,7 +930,14 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 		}
 	}
 
-	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
+	if run.ValuesFile != "" && len(run.Values) > 0 {
+		return nil, s.errorf("values: a run sends a values file or values, not both")
+	}
+
+	req := stackRequest{
+		Source: run.Source, Version: run.Version, Values: run.ValuesFile, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin,
+		Federation: run.Federation, PruneGuarded: run.PruneGuarded, FederationObject: run.FederationObject,
+	}
 	if run.Source == "" {
 		archive, err := StackArchive(run.Files)
 		if err != nil {

@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// A federation binding applies the configuration package of the federation
+// of regions. The origin publishes the packages, signed for their pair
+// (epoch and version); the servers of each region mirror them, and the
+// pointer of their region names the one the federation runs. A poll reads
+// the pointer only (federationHead). A run fetches the package the pointer
+// names, has it verified against the trusted keys of the binding
+// (FederationVerifier), and has the servers apply its stack as a federation
+// run of their own region, with the values file of that region. The
+// revision of the binding is the pair of the package and the start of its
+// digest: e<epoch>.v<version>-<12 hex digits>.
+
+const (
+	federationCurrentPath = "/v1/federation/current"
+	federationPackagePath = "/v1/federation/package/"
+
+	// federationRegionsDir holds the values file of each region at the root
+	// of a package's stack: regions/<region>.vars.hcl. A region without one
+	// runs the stack without values.
+	federationRegionsDir   = "regions/"
+	federationValuesSuffix = ".vars.hcl"
+
+	// digestPrefix starts the digest of a package; the revision takes
+	// revisionHexDigits hex digits after it.
+	digestPrefix      = "sha256:"
+	revisionHexDigits = 12
+)
+
+var (
+	// federationDigestRe is the digest of a package: sha256 and 64 lowercase
+	// hex digits.
+	federationDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// federationRevisionRe is a revision of a federation binding, its epoch
+	// and version without leading zeros.
+	federationRevisionRe = regexp.MustCompile(`^e(0|[1-9][0-9]*)\.v(0|[1-9][0-9]*)-[0-9a-f]{12}$`)
+)
+
+// FederationVerifier checks the envelope of a package of the federation
+// before anything of it is used, and returns the files of its stack by their
+// paths: a signature by one of trustedKeys (PEM public keys) must sign digest
+// for the module federation and the version "<epoch>.<version>", and the
+// stack of the envelope, at the root of its files, must have that digest.
+// norca-gitops sets it (fedverify.Verify), as only it runs federation
+// bindings: the verification needs Rigger, which the norca-deployer binary
+// does not carry.
+type FederationVerifier func(ctx context.Context, envelope []byte, epoch, version uint64, digest string, trustedKeys []string) (map[string][]byte, error)
+
+// federationPointer names the package the federation runs, as GET
+// /v1/federation/current answers it.
+type federationPointer struct {
+	Epoch   uint64 `json:"epoch"`
+	Version uint64 `json:"version"`
+	// Digest is "sha256:" and 64 lowercase hex digits.
+	Digest string `json:"digest"`
+	// Object is the name of the package object, "<epoch>.<version>-<digest>".
+	Object string `json:"object"`
+}
+
+// federationCurrent is the part of GET /v1/federation/current a binding
+// reads: the region of the servers, the pointer (nil when there is none or
+// it does not validate) and the warnings.
+type federationCurrent struct {
+	Region   string
+	Pointer  *federationPointer
+	Warnings []string
+}
+
+// check refuses a pointer whose pair is not the pair of its object: the
+// signature is checked for the pair of the pointer, so its object must be the
+// package published as that pair, with its digest.
+func (p *federationPointer) check() error {
+	switch {
+	case p.Epoch < 1 || p.Version < 1:
+		return fmt.Errorf("the pointer of the federation names the pair %d.%d: an epoch and a version start at 1", p.Epoch, p.Version)
+	case !federationDigestRe.MatchString(p.Digest):
+		return fmt.Errorf("the pointer of the federation names the digest %q, not sha256 and 64 lowercase hex digits", p.Digest)
+	case p.Object != fmt.Sprintf("%d.%d-%s", p.Epoch, p.Version, p.Digest):
+		return fmt.Errorf("the pointer of the federation names the object %q, not the package %d.%d of the digest %s", p.Object, p.Epoch, p.Version, p.Digest)
+	}
+
+	return nil
+}
+
+// revision is the revision of a binding that applies the package.
+func (p *federationPointer) revision() string {
+	return fmt.Sprintf("e%d.v%d-%s", p.Epoch, p.Version, strings.TrimPrefix(p.Digest, digestPrefix)[:revisionHexDigits])
+}
+
+// ParseFederationRevision returns the pair of a revision of a federation
+// binding, e<epoch>.v<version>-<12 hex digits>; ok is false for any other
+// text.
+func ParseFederationRevision(rev string) (epoch, version uint64, ok bool) {
+	m := federationRevisionRe.FindStringSubmatch(rev)
+	if m == nil {
+		return 0, 0, false
+	}
+
+	epoch, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+
+	version, err = strconv.ParseUint(m[2], 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+
+	return epoch, version, true
+}
+
+// readFederationCurrent reads the pointer of the region of the servers the
+// client asks, and their region; a region without a valid pointer has no
+// package to run.
+func readFederationCurrent(ctx context.Context, client APIClient) (*federationCurrent, error) {
+	var cur federationCurrent
+	if err := getAPI(ctx, client, federationCurrentPath, &cur); err != nil {
+		return nil, fmt.Errorf("reading the pointer of the federation: %w", err)
+	}
+
+	// The region names the values file of the package.
+	if cur.Region == "" || cur.Region == "." || cur.Region == ".." || strings.ContainsAny(cur.Region, `/\`) {
+		return nil, fmt.Errorf("reading the pointer of the federation: the servers name the region %q", cur.Region)
+	}
+
+	if cur.Pointer == nil {
+		why := ""
+		if len(cur.Warnings) > 0 {
+			why = " (" + strings.Join(cur.Warnings, "; ") + ")"
+		}
+
+		return nil, fmt.Errorf("the federation has no package to run in region %s: no valid pointer%s", cur.Region, why)
+	}
+
+	if err := cur.Pointer.check(); err != nil {
+		return nil, err
+	}
+
+	return &cur, nil
+}
+
+// federationHead is what a poll of a federation binding sees: the revision
+// of the package the pointer of the servers' region names.
+func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *config.GitOpsBinding) (string, error) {
+	cur, err := readFederationCurrent(ctx, client)
+	if err != nil {
+		return "", fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
+	return cur.Pointer.revision(), nil
+}
+
+// runFederation is a run of a federation binding. It reads the pointer of
+// the servers' region, refuses a package whose pair is not above the one the
+// binding applied (Runner.Applied) unless it is that package, fetches the
+// package, has it verified (Runner.Federation), and has the servers plan and
+// apply its stack as a federation run: the stack federation of norca-system,
+// in their region, with the values file of that region and the package
+// object it applies. A signature vouches for the stack, so the servers are
+// not asked how they evaluate it.
+func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (*Result, error) {
+	if r.Federation == nil {
+		return nil, fmt.Errorf("gitops binding %s: a federation binding is run by norca-gitops, which verifies its packages", b.Name)
+	}
+
+	cur, err := readFederationCurrent(ctx, r.Client)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
+	p := cur.Pointer
+	rev := p.revision()
+	what := fmt.Sprintf("the package %d.%d of the federation", p.Epoch, p.Version)
+	details := fmt.Sprintf("region %s runs %s (%s)", cur.Region, what, p.Digest)
+
+	if opts.CommitSHA != "" && opts.CommitSHA != rev {
+		details += "; the pointer named " + opts.CommitSHA + " when the run was started"
+	}
+
+	r.report(Event{Phase: PhaseFetch, Commit: rev, Details: details})
+
+	if err := checkFederationOrder(rev, p, r.Applied); err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
+	envelope, err := fetchFederationPackage(ctx, r.Client, p.Object)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w", b.Name, what, err)
+	}
+
+	files, err := r.Federation(ctx, envelope, p.Epoch, p.Version, p.Digest, b.Federation.TrustedKeys)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %s is refused: %w", b.Name, what, err)
+	}
+
+	r.report(Event{Phase: PhaseVerify, Commit: rev, Details: what + " is signed by a trusted key for its pair and has the digest of the pointer"})
+
+	if err := r.syncRegistries(ctx, b); err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
+	return r.syncAndTest(ctx, b, &StackRun{
+		Binding:          b.Name,
+		Sensitive:        b.SecretValues,
+		Namespace:        b.Namespace,
+		Region:           cur.Region,
+		Files:            files,
+		ValuesFile:       string(files[federationRegionsDir+cur.Region+federationValuesSuffix]),
+		Adopt:            r.Adopt || b.Federation.Adopt,
+		Prune:            b.Prune(),
+		PlanOnly:         b.PlanOnly(),
+		Commit:           rev,
+		Federation:       true,
+		FederationObject: p.Object,
+	})
+}
+
+// checkFederationOrder refuses the package of the pointer p, of the revision
+// rev, unless its pair is above the pair of the applied revision, or it is
+// the applied package: a package of a lower pair, or another package of the
+// same pair, would set the region back. A binding that applied nothing, or
+// whose applied revision is not one of a package, has no pair to compare.
+func checkFederationOrder(rev string, p *federationPointer, applied string) error {
+	epoch, version, ok := ParseFederationRevision(applied)
+	if !ok || rev == applied {
+		return nil
+	}
+
+	if p.Epoch > epoch || (p.Epoch == epoch && p.Version > version) {
+		return nil
+	}
+
+	return fmt.Errorf("the package %d.%d of the pointer (%s) is not greater than the applied pair %d.%d (%s): it is not applied",
+		p.Epoch, p.Version, rev, epoch, version, applied)
+}
+
+// fetchFederationPackage reads the envelope of a package object from the
+// servers.
+func fetchFederationPackage(ctx context.Context, client APIClient, object string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	status, body, err := client.API(ctx, http.MethodGet, federationPackagePath+url.PathEscape(object), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if status != http.StatusOK {
+		return nil, &apiError{Status: status, Body: body}
+	}
+
+	if body == "" {
+		return nil, errors.New("the servers answered an empty package")
+	}
+
+	return []byte(body), nil
+}

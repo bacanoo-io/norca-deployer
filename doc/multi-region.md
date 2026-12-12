@@ -137,6 +137,13 @@ spec {
 - **A federation Binding names no region:** the package applies in the region of the servers. `norca-gitops` does not fill in its own region for it, as it does for the other Bindings, and a `region` the Binding names is refused, even the local one.
 - Any other name or namespace, a second source, or a key that does not parse is refused.
 
+What a run of the binding does:
+
+- **The poll reads the pointer** of the region of the servers, and a pointer of another package starts a run. The revision of the binding is `e<epoch>.v<version>-<the first 12 hex digits of the digest>`, for example `e1.v4-3f9a0c21b7d4`.
+- **The run fetches the package the pointer names and verifies it** before it sends anything: a signature by one of the `trusted_keys` must sign the digest of the pointer for the pair `<epoch>.<version>`, and the stack of the package must have that digest. A package that fails either check is not applied, and the run fails with the reason.
+- **A package whose pair is not above the applied one is refused**, and so is another package of the applied pair: a region never goes back to an older package. The applied package itself may run again.
+- The servers apply the stack as a federation run of their region, with the values of `regions/<region>.vars.hcl`, or without values when the package has no file of the region.
+
 > [!IMPORTANT]
 > **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/gitops/federation/token` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.
 

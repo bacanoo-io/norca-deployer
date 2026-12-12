@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package fedverify verifies a configuration package of the federation of
+// regions before norca-gitops applies it (gitops.FederationVerifier). It is a
+// package of its own because it needs Rigger, which the norca-deployer
+// binary does not carry: only norca-gitops imports it.
+package fedverify
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"strings"
+
+	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/fedpackage"
+	"github.com/bacanoo-io/norca/rigger/sign"
+)
+
+// signedModule is the module a signature of a package names; its version is
+// "<epoch>.<version>" of the pair the package was published as, so that a
+// signature never counts for another pair.
+const signedModule = "federation"
+
+// The bounds of the files of a stack archive, as Rigger bounds them: the
+// size of the tar and the number of files.
+const (
+	maxStackBytes = 64 << 20
+	maxStackFiles = 4096
+)
+
+// Verify checks the envelope of the package epoch.version against the
+// digest of its pointer and returns the files of its stack by their paths.
+// In this order:
+//
+//  1. Each trusted key is a PEM public key, and there is one at least.
+//  2. The envelope reads (fedpackage.Read).
+//  3. A signature by one of the trusted keys signs digest for the module
+//     federation and the version "<epoch>.<version>". This comes before the
+//     stack is loaded: nothing of the stack is parsed that no trusted key
+//     vouches for.
+//  4. The stack loads at the root of the files of its archive, and has the
+//     digest.
+//
+// The files are those the digest covers: the archive's, without the files
+// whose path has an element that starts with a dot (the manifest of the
+// archive among them), which neither the digest nor Rigger reads.
+func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest string, trustedKeys []string) (map[string][]byte, error) {
+	keys, err := parseKeys(trustedKeys)
+	if err != nil {
+		return nil, err
+	}
+
+	archive, sigs, err := fedpackage.Read(envelope)
+	if err != nil {
+		return nil, err
+	}
+
+	pair := fmt.Sprintf("%d.%d", epoch, version)
+	if len(sign.VerifyStatement(digest, signedModule, pair, sigs, keys)) == 0 {
+		return nil, fmt.Errorf("no signature by a trusted key signs the digest %s for the version %s (%d signatures in the package)",
+			digest, pair, len(sigs))
+	}
+
+	if err := checkDigest(ctx, archive, digest); err != nil {
+		return nil, err
+	}
+
+	return stackFiles(archive)
+}
+
+// parseKeys parses the trusted keys.
+func parseKeys(texts []string) ([]sign.PublicKey, error) {
+	if len(texts) == 0 {
+		return nil, errors.New("no trusted key: federation.trusted_keys names none")
+	}
+
+	keys := make([]sign.PublicKey, 0, len(texts))
+	for i, text := range texts {
+		key, err := sign.ParsePublicKey([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("federation.trusted_keys[%d]: %w", i, err)
+		}
+
+		keys = append(keys, key)
+	}
+
+	return keys, nil
+}
+
+// checkDigest loads the stack of the archive, which must be at the root of
+// its files, and compares its digest with digest.
+func checkDigest(ctx context.Context, archive []byte, digest string) error {
+	eng, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		return err
+	}
+	defer eng.Close()
+
+	st, diags := eng.LoadStackFiles(ctx, archive)
+	if diags.HasErrors() {
+		return fmt.Errorf("the stack of the package does not load: %w", diags)
+	}
+
+	if dir := st.Dir(); dir != "." {
+		return fmt.Errorf("the stack of the package is in the directory %s, not at the root of its files", dir)
+	}
+
+	got, err := st.Digest()
+	if err != nil {
+		return fmt.Errorf("the digest of the stack of the package: %w", err)
+	}
+
+	if got != digest {
+		return fmt.Errorf("the stack of the package has the digest %s, not %s, which the pointer names and the signature signs", got, digest)
+	}
+
+	return nil
+}
+
+// stackFiles reads the files of a stack archive (a gzip compressed tar) that
+// Rigger loaded: its regular files by their paths, without those whose path
+// has an element that starts with a dot.
+func stackFiles(archive []byte) (map[string][]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return nil, fmt.Errorf("the stack archive of the package: %w", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(io.LimitReader(gz, maxStackBytes+1))
+	files := map[string][]byte{}
+	entries := 0
+
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("the stack archive of the package: %w", err)
+		}
+
+		if entries++; entries > maxStackFiles+1 {
+			return nil, fmt.Errorf("the stack archive of the package has more than %d files", maxStackFiles)
+		}
+
+		if h.Typeflag != tar.TypeReg || !fs.ValidPath(h.Name) {
+			return nil, fmt.Errorf("the entry %q of the stack archive of the package is not a file of a stack", h.Name)
+		}
+
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, fmt.Errorf("the stack archive of the package: %s: %w", h.Name, err)
+		}
+
+		if hidden(h.Name) {
+			continue
+		}
+
+		if _, dup := files[h.Name]; dup {
+			return nil, fmt.Errorf("the stack archive of the package has %q twice", h.Name)
+		}
+
+		files[h.Name] = data
+	}
+
+	return files, nil
+}
+
+// hidden reports whether an element of the path starts with a dot.
+func hidden(name string) bool {
+	for element := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(element, ".") {
+			return true
+		}
+	}
+
+	return false
+}

@@ -118,9 +118,13 @@ func (r *Runner) runSource(ctx context.Context, b *config.GitOpsBinding, opts *F
 }
 
 // BindingSource is where a binding takes its stack from, for a listing:
-// the published stack and its constraint, or the repository URL without
-// its credentials.
+// the package of the federation, the published stack and its constraint, or
+// the repository URL without its credentials.
 func BindingSource(b *config.GitOpsBinding) string {
+	if b.IsFederation() {
+		return fmt.Sprintf("the federation package (%d trusted keys)", len(b.Federation.TrustedKeys))
+	}
+
 	if !b.IsSource() {
 		return SanitizeURL(b.EffectiveRepo().URL)
 	}

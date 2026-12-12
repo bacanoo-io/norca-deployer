@@ -87,6 +87,12 @@ type fakeRequest struct {
 	ValuesJSON json.RawMessage
 	Prune      bool
 	Origin     map[string]string
+	// The members of a federation run: the values file of the region, the
+	// package object and the switches (Adopt() reads adopt).
+	Values           string
+	Federation       bool
+	PruneGuarded     bool
+	FederationObject string
 }
 
 // fakeNorca answers the stacks API of the servers by a script, and records
@@ -134,6 +140,13 @@ type fakeNorca struct {
 	// setRelease and setDeployment change them under the lock.
 	releases    map[string]fakeAnswer
 	deployments map[string]fakeAnswer
+
+	// pointer is the pointer GET /v1/federation/current answers, with region
+	// as the region of the servers; nil answers none. packages answer GET
+	// /v1/federation/package/<object> by object; an object without one is
+	// not found.
+	pointer  *federationPointer
+	packages map[string][]byte
 }
 
 // setRelease sets the answer of GET /v1/release/<name>.
@@ -189,6 +202,18 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 			region = "global"
 		}
 		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
+	case method == http.MethodGet && u.Path == "/v1/federation/current":
+		body, err := json.Marshal(map[string]any{"Region": f.region, "Origin": "us", "Regions": []string{"eu", "us"}, "Pointer": f.pointer})
+		if err != nil {
+			return 0, "", err
+		}
+		a = fakeAnswer{status: http.StatusOK, body: string(body)}
+	case method == http.MethodGet && strings.HasPrefix(u.Path, "/v1/federation/package/"):
+		envelope, ok := f.packages[strings.TrimPrefix(u.Path, "/v1/federation/package/")]
+		if !ok {
+			return http.StatusNotFound, "federation package not found", nil
+		}
+		a = fakeAnswer{status: http.StatusOK, body: string(envelope)}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
