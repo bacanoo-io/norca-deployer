@@ -1,0 +1,3 @@
+# The CA of the federation and the keys are the operator's: never commit them.
+certs/
+*.key
