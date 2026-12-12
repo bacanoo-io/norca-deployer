@@ -250,7 +250,6 @@ bus:
 | `authoritative_region` | Region that owns the ACLs (required unless `origin` is set; with `origin`, empty or the own region) |
 | `join` | Servers of other regions: `host` or `host:serf_port` |
 | `replication_token_file` | Management token of the authoritative region; required in a replica region with ACLs, refused in the authoritative region (its servers get its own management token as `acl.replication_token`) |
-
 | `origin` | Region that publishes the configuration package. **Setting it turns the regional mode on**: every region is its own cluster and the other regions mirror the origin |
 | `regions` | Every region of the federation, the origin and this region included, without repeats. All plans of a directory list the same set |
 | `labels` | Labels of this region (a map of strings) |
