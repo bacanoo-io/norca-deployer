@@ -56,9 +56,10 @@ GitHub release.
 - `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
   `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
   configuration binding, the Binding `norca-system/federation`, after the Rigger stack (whose release of
-  `norca/norca-gitops` registers the kind). It sets the trusted keys, `policy.mode`, `tokens.default` and, when the
-  plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests, the other
-  keys and an `adopt = true` set on it. An unchanged Binding is not written; without trusted keys none is.
+  `norca/norca-gitops` registers the kind). It sets the trusted keys, `policy.mode`, `policy.prune = true` (a package
+  that drops a module removes its release; what stops work stays held until `--prune-guarded`), `tokens.default`
+  and, when the plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests,
+  the other keys and an `adopt = true` set on it. An unchanged Binding is not written; without trusted keys none is.
   `validate` names a key file that does not read or holds anything but one such key. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
   `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:` and one `Held:` line per held resource; a

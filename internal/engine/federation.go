@@ -208,8 +208,9 @@ func (r *Runner) deployFederationBinding(first *target, token string) error {
 // region, the Binding federation of norca-system, when the plan gives
 // trusted keys (otherwise it does nothing): its federation.trusted_keys are
 // the keys of the files of federation.trusted_keys, its policy.mode is
-// federation.apply_mode, its tokens.default is the secret apply stores the
-// binding's token in, and federation.adopt is set to true when the plan's
+// federation.apply_mode, its policy.prune is true (a package that drops a
+// module removes its release), its tokens.default is the secret apply stores
+// the binding's token in, and federation.adopt is set to true when the plan's
 // adopt is true. These keys alone are the plan's: the rest of the object
 // (the requests sync_request and prune_guarded_request, the other keys of
 // the spec, the labels) is kept as it is, and so is adopt when the plan's is
@@ -299,7 +300,11 @@ func (r *Runner) setFederationBindingSpec(spec map[string]any, keys []string) (b
 	if r.plan.Federation.Adopt {
 		fed["adopt"] = true
 	}
-	specBlock(spec, "policy")["mode"] = r.plan.FederationApplyMode()
+	policy := specBlock(spec, "policy")
+	policy["mode"] = r.plan.FederationApplyMode()
+	// A package that drops a module removes its release; the deletions
+	// that stop work stay held until --prune-guarded.
+	policy["prune"] = true
 	specBlock(spec, "tokens")["default"] = config.FederationTokenSecret
 
 	after, err := json.Marshal(spec)

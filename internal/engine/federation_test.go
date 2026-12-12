@@ -476,8 +476,8 @@ func bindingSpecJSON(t *testing.T, c *fedCluster) string {
 }
 
 // The first apply creates the Binding federation of norca-system with the
-// trusted keys of the plan, the mode apply and the token secret the deployer
-// stores; an apply that changes nothing writes nothing.
+// trusted keys of the plan, the mode apply, prune and the token secret the
+// deployer stores; an apply that changes nothing writes nothing.
 func TestFederationBindingObjectWritten(t *testing.T) {
 	r, first, cluster, key := fedBindingRunner(t)
 	out, err := writeBindingObject(t, r, first)
@@ -497,7 +497,7 @@ func TestFederationBindingObjectWritten(t *testing.T) {
 		}
 	}
 	keyJSON, _ := json.Marshal(key)
-	want := `{"federation":{"trusted_keys":[` + string(keyJSON) + `]},"policy":{"mode":"apply"},"tokens":{"default":"gitops/federation/token"}}`
+	want := `{"federation":{"trusted_keys":[` + string(keyJSON) + `]},"policy":{"mode":"apply","prune":true},"tokens":{"default":"gitops/federation/token"}}`
 	if got := bindingSpecJSON(t, cluster); got != want {
 		t.Fatalf("spec:\n%s\nwant:\n%s", got, want)
 	}
@@ -519,11 +519,12 @@ func TestFederationBindingObjectWritten(t *testing.T) {
 	}
 }
 
-// A write sets only the keys of the plan: the trusted keys, the policy mode
-// and the token secret. The requests (sync_request, prune_guarded_request),
-// the other keys of the spec, the labels and an adopt = true a person set
-// are kept; the plan's adopt = true is written, its false leaves adopt as
-// it is. A Binding the person changed only in kept keys is not written.
+// A write sets only the keys of the plan: the trusted keys, the policy mode,
+// prune (true over a person's false) and the token secret. The requests
+// (sync_request, prune_guarded_request), the other keys of the spec, the
+// labels and an adopt = true a person set are kept; the plan's adopt = true
+// is written, its false leaves adopt as it is. A Binding the person changed
+// only in kept keys is not written.
 func TestFederationBindingObjectKeepsTheObject(t *testing.T) {
 	r, first, cluster, key := fedBindingRunner(t)
 	cluster.bindingIndex = 7
@@ -532,7 +533,7 @@ func TestFederationBindingObjectKeepsTheObject(t *testing.T) {
 		"Labels": map[string]any{"owner": "platform"},
 		"Spec": map[string]any{
 			"federation":            map[string]any{"trusted_keys": []any{"old key"}, "adopt": true},
-			"policy":                map[string]any{"mode": "apply", "prune": true, "max_failures": 5},
+			"policy":                map[string]any{"mode": "apply", "prune": false, "max_failures": 5},
 			"tokens":                map[string]any{"default": "gitops/federation/token"},
 			"sync_request":          "2026-12-12T10:00:00Z",
 			"prune_guarded_request": "2026-12-12T11:00:00Z",

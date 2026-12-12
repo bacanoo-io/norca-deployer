@@ -170,7 +170,8 @@ rigger {
 }
 ```
 
-- The plan owns four keys of the Binding: `federation.trusted_keys` (the keys of the files), `policy.mode` (`apply_mode`, default `apply`), `tokens.default` (`gitops/federation/token`, the secret `apply` stores the token in) and `federation.adopt` when the plan sets `adopt = true`.
+- The plan owns five keys of the Binding: `federation.trusted_keys` (the keys of the files), `policy.mode` (`apply_mode`, default `apply`), `policy.prune` (always `true`), `tokens.default` (`gitops/federation/token`, the secret `apply` stores the token in) and `federation.adopt` when the plan sets `adopt = true`.
+- **`policy.prune = true` removes the release of a module the package no longer has.** The removal deletes the rest of the release, but what would stop work stays held as in every federation run (a node pool, a namespace, a resource whose deletion stops running work) until `--prune-guarded` (below).
 - **Everything else on the object is kept:** `sync_request`, `prune_guarded_request`, the other keys of the spec and the labels. `apply` never writes a request, so it never starts a run of its own.
 - **`adopt = false` in the plan (the default) leaves the Binding's `adopt` as it is**, so an `adopt = true` set on the object, as the review of the first package may ask for, stays until you remove it from the object. `adopt = true` in the plan writes `true` on every `apply`.
 - The write is a check-and-set on the object as read. An `apply` whose keys already are on the object writes nothing.

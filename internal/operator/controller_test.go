@@ -120,8 +120,8 @@ func stackFiles(namespace, version string) map[string]string {
 type clusterRequest struct {
 	Method, Path, Namespace, Region, Token string
 
-	Adopt, Federation, PruneGuarded bool
-	FederationObject                string
+	Prune, Adopt, Federation, PruneGuarded bool
+	FederationObject                       string
 }
 
 // testCluster is the API of the local agent as the runs of the tests see
@@ -1715,6 +1715,78 @@ func TestFederationBinding_PruneGuarded(t *testing.T) {
 	applies = h.cluster.fedApplies()
 	if len(applies) != 3 || applies[2].PruneGuarded {
 		t.Fatalf("applies %+v: want a third without PruneGuarded", applies)
+	}
+}
+
+// A package that drops a module removes its release, as the Binding the
+// deployer writes has policy.prune: the apply deletes what the release may
+// lose and holds what stops work. While only the held deletion is left the
+// binding is InSync with it in Held; a prune-guarded request removes it.
+func TestFederationBinding_RemovedReleaseHeld(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	h := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	h.start()
+
+	const name, held = "norca-system.federation", "namespace/team: namespace"
+
+	signer := newFedSigner(t)
+	heldDelete := map[string]any{"kind": "namespace", "name": "team", "action": "delete", "held": true, "held_reason": "namespace"}
+	policy := map[string]any{"mode": config.GitOpsModeApply, "prune": true, "poll_interval": config.GitOpsPollOff, "drift_interval": "off"}
+
+	// The package no longer has the module of the release ns: its removal
+	// deletes the job web and holds the namespace team, which jobs still use.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "remove", map[string]any{
+		"changes": []any{map[string]any{"kind": "job", "namespace": "team", "name": "web", "action": "delete"}, heldDelete},
+	}))
+	rev := h.cluster.publish(t, signer, 1, 1, "first")
+
+	run := func(what string, before Status, requests map[string]any) Status {
+		t.Helper()
+
+		requests["policy"] = policy
+		putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModeApply, false, requests))
+		st := waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, what, func(s Status) bool {
+			return s.LastRun.After(before.LastRun)
+		})
+		h.settled(name)
+
+		return st
+	}
+
+	st := run("the apply of the removal", Status{}, map[string]any{"sync_request": "s1"})
+	if st.LastAppliedCommit != rev || st.Phase != gitops.PhaseInSync || !slices.Equal(st.Held, []string{held}) {
+		t.Fatalf("status %+v; want %s applied, InSync, %q held", st, rev, held)
+	}
+	applies := h.cluster.fedApplies()
+	if len(applies) != 1 || !applies[0].Prune || applies[0].PruneGuarded {
+		t.Fatalf("applies %+v: want one, with Prune, without PruneGuarded", applies)
+	}
+
+	// Only the held deletion is left: the run applies nothing.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "remove", map[string]any{
+		"changes": []any{heldDelete}, "held": []string{held},
+	}))
+
+	st = run("the run of the held removal", st, map[string]any{"sync_request": "s2"})
+	if n := len(h.cluster.fedApplies()); n != 1 || st.Phase != gitops.PhaseInSync || !slices.Equal(st.Held, []string{held}) {
+		t.Fatalf("%d applies, status %+v; want one apply, InSync and %q held", n, st, held)
+	}
+
+	// --prune-guarded: the servers plan the removal without holding.
+	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "remove", map[string]any{
+		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held},
+	}))
+
+	st = run("the prune-guarded run", st, map[string]any{"sync_request": "s2", "prune_guarded_request": "p1"})
+	if st.PruneGuardedRequestServed != "p1" || st.Phase != gitops.PhaseInSync || len(st.Held) != 0 {
+		t.Fatalf("status %+v; want p1 served, InSync, nothing held", st)
+	}
+
+	applies = h.cluster.fedApplies()
+	if len(applies) != 2 || !applies[1].Prune || !applies[1].PruneGuarded {
+		t.Fatalf("applies %+v: want a second with Prune and PruneGuarded", applies)
 	}
 }
 
