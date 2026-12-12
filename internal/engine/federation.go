@@ -183,6 +183,10 @@ const (
 	federationBindingObjectGroup = "gitops.norca.io"
 	federationBindingObjectKind  = "Binding"
 	federationBindingObjectLabel = "Binding " + config.SystemNamespace + "/" + config.FederationBinding
+
+	// maxBindingWriteAttempts bounds the writes of the Binding that lose the
+	// check-and-set to another writer, each after a fresh read.
+	maxBindingWriteAttempts = 5
 )
 
 // writesFederationBinding reports whether apply writes the configuration
@@ -218,8 +222,9 @@ func (r *Runner) deployFederationBinding(first *target, token string) error {
 // already are the plan's is not written.
 //
 // The write is a check-and-set on the object as read (a new one must not
-// exist yet). A write that loses it reads the object again and is made once
-// more; a second loss is an error.
+// exist yet). A write that loses it reads the object again and is made
+// again, up to maxBindingWriteAttempts writes; when every one loses, it is
+// an error.
 func (r *Runner) applyFederationBindingObject(cli *remoteCLI) error {
 	if !r.writesFederationBinding() {
 		return nil
@@ -228,7 +233,7 @@ func (r *Runner) applyFederationBindingObject(cli *remoteCLI) error {
 	if err != nil {
 		return err
 	}
-	for attempt := 0; ; attempt++ {
+	for range maxBindingWriteAttempts {
 		obj, index, err := readFederationBindingObject(cli)
 		if err != nil {
 			return err
@@ -267,10 +272,9 @@ func (r *Runner) applyFederationBindingObject(cli *remoteCLI) error {
 		case status == 200:
 			fmt.Printf("    [OK] Configuration binding (%s) written\n", federationBindingObjectLabel)
 			return nil
-		case status == 409 && attempt == 0:
-			continue
 		case status == 409:
-			return fmt.Errorf("write the %s: another writer changed it twice while apply wrote it; run apply again", federationBindingObjectLabel)
+			// Another writer changed it since the read: read it again.
+			continue
 		case status == 404:
 			return apiError("write the "+federationBindingObjectLabel+" (the kind "+federationBindingObjectGroup+"/"+federationBindingObjectKind+
 				" is registered by the module norca/norca-gitops: install it with a release of the plan's rigger stack)", status, out, nil)
@@ -278,14 +282,17 @@ func (r *Runner) applyFederationBindingObject(cli *remoteCLI) error {
 			return apiError("write the "+federationBindingObjectLabel, status, out, nil)
 		}
 	}
+	return fmt.Errorf("write the %s: another writer changed it each of the %d times apply wrote it; run apply again",
+		federationBindingObjectLabel, maxBindingWriteAttempts)
 }
 
 // setFederationBindingSpec sets the keys of the plan in spec, the spec of
 // the Binding as read, and reports whether that changed it. A spec with a
-// source other than federation is an error: the operator takes one source.
+// source other than federation is an error: the operator takes one source. A
+// source key whose value is null names no source.
 func (r *Runner) setFederationBindingSpec(spec map[string]any, keys []string) (bool, error) {
 	for _, source := range []string{"repository", "published", "workbook"} {
-		if _, ok := spec[source]; ok {
+		if spec[source] != nil {
 			return false, fmt.Errorf("the %s has the source %s: the configuration binding takes only the federation source; remove %s from the object, or the object, and apply again",
 				federationBindingObjectLabel, source, source)
 		}
@@ -333,7 +340,8 @@ func federationBindingObjectPath() string {
 
 // readFederationBindingObject reads the configuration binding as the API
 // answers it, its numbers kept as they were written, and its modify index;
-// nil when there is none.
+// nil when there is none. An object without a numeric ModifyIndex is an
+// error: the check-and-set of the write needs it.
 func readFederationBindingObject(cli *remoteCLI) (map[string]any, uint64, error) {
 	q := url.Values{"namespace": {config.SystemNamespace}}
 	status, out, err := cli.api("GET", federationBindingObjectPath()+"?"+q.Encode(), nil)
@@ -351,11 +359,13 @@ func readFederationBindingObject(cli *remoteCLI) (map[string]any, uint64, error)
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return nil, 0, fmt.Errorf("read the %s: the answer is no object: %s", federationBindingObjectLabel, strings.TrimSpace(out))
 	}
-	var index uint64
-	if n, ok := obj["ModifyIndex"].(json.Number); ok {
-		if index, err = strconv.ParseUint(n.String(), 10, 64); err != nil {
-			return nil, 0, fmt.Errorf("read the %s: ModifyIndex %s: %w", federationBindingObjectLabel, n, err)
-		}
+	n, ok := obj["ModifyIndex"].(json.Number)
+	if !ok {
+		return nil, 0, fmt.Errorf("read the %s: the answer has no numeric ModifyIndex", federationBindingObjectLabel)
+	}
+	index, err := strconv.ParseUint(n.String(), 10, 64)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the %s: ModifyIndex %s: %w", federationBindingObjectLabel, n, err)
 	}
 	return obj, index, nil
 }

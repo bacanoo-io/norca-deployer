@@ -174,7 +174,7 @@ rigger {
 - **`policy.prune = true` removes the release of a module the package no longer has.** The removal deletes the rest of the release, but what would stop work stays held as in every federation run (a node pool, a namespace, a resource whose deletion stops running work) until `--prune-guarded` (below).
 - **Everything else on the object is kept:** `sync_request`, `prune_guarded_request`, the other keys of the spec and the labels. `apply` never writes a request, so it never starts a run of its own.
 - **`adopt = false` in the plan (the default) leaves the Binding's `adopt` as it is**, so an `adopt = true` set on the object, as the review of the first package may ask for, stays until you remove it from the object. `adopt = true` in the plan writes `true` on every `apply`.
-- The write is a check-and-set on the object as read. An `apply` whose keys already are on the object writes nothing.
+- The write is a check-and-set on the object as read: when another writer changed the object since, `apply` reads it again and writes again, up to five times. An `apply` whose keys already are on the object writes nothing.
 - The release of `norca/norca-gitops` serves every namespace by default (its variable `namespace` is `*`). Its ACL policy grants the Bindings, their secrets and the federation only in the namespaces it serves, so a release of yours that sets `namespace` must keep `norca-system` (or `*`).
 - A cluster where the kind is not registered (no release of `norca/norca-gitops`) fails the step with an error that says so. A Binding `federation` with a `repository`, `published` or `workbook` source is not written: remove that source, or the object, first.
 
@@ -219,7 +219,7 @@ The command gives the Binding a new `prune_guarded_request`, and the operator ru
 - `status -region <r>` and `history` ask one region: use that region's token in `NORCA_TOKEN`, for example `NORCA_TOKEN=$(cat .norca-deployer/management-token-us-east)` (the file is encrypted when a master key exists).
 - `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. Each file is read as plain text: when the deployer has a master key its token files are encrypted, and each region's token has to be put into a file of its own first. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.
 
-`status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: not written yet`. A Binding that cannot be read does not fail the command: its one line says why, for example `Binding: this token cannot read objects in norca-system (the Binding norca-system/federation)`, and the state of the federation is printed as always:
+`status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: not written yet`. A Binding that cannot be read does not fail the command: its one line says why, for example `Binding: this token may not read gitops.norca.io/Binding objects in norca-system (the Binding norca-system/federation)`, and the state of the federation is printed as always:
 
 ```
 Region:  us (mirror)

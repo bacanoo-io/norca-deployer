@@ -590,7 +590,8 @@ func TestFederationBindingObjectKeepsTheObject(t *testing.T) {
 }
 
 // A write that loses the check-and-set reads the object again and writes
-// over what the other writer left; a second loss is an error.
+// over what the other writer left, up to five writes; when all five lose,
+// it is an error.
 func TestFederationBindingObjectConflict(t *testing.T) {
 	r, first, cluster, _ := fedBindingRunner(t)
 	if _, err := writeBindingObject(t, r, first); err != nil {
@@ -611,10 +612,26 @@ func TestFederationBindingObjectConflict(t *testing.T) {
 		t.Fatalf("labels %v, policy %v", labels, policy)
 	}
 
+	// Four lost writes: the fifth, after a fresh read, is made.
 	r.plan.Federation.ApplyMode = config.GitOpsModeApply
-	cluster.bindingRaces = 2
-	if _, err := writeBindingObject(t, r, first); err == nil || !strings.Contains(err.Error(), "norca-system/federation") {
-		t.Fatalf("two lost writes: %v", err)
+	cluster.bindingRaces = 4
+	cluster.calls = nil
+	if _, err := writeBindingObject(t, r, first); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.count("GET ") != 5 || cluster.count("PUT ") != 5 {
+		t.Fatalf("calls %q", cluster.calls)
+	}
+
+	r.plan.Federation.ApplyMode = config.GitOpsModePlanOnly
+	cluster.bindingRaces = 5
+	cluster.calls = nil
+	_, err := writeBindingObject(t, r, first)
+	if err == nil || !strings.Contains(err.Error(), "norca-system/federation") || !strings.Contains(err.Error(), "5 times") {
+		t.Fatalf("five lost writes: %v", err)
+	}
+	if cluster.count("GET ") != 5 || cluster.count("PUT ") != 5 {
+		t.Fatalf("calls %q", cluster.calls)
 	}
 }
 
@@ -655,7 +672,8 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 
 // A cluster without the kind (no release of norca/norca-gitops) is an error
 // that names the module; a Binding federation with another source is not
-// written.
+// written (a source key that is null names none), and neither is one read
+// without a numeric ModifyIndex.
 func TestFederationBindingObjectRefused(t *testing.T) {
 	r, first, cluster, _ := fedBindingRunner(t)
 	cluster.noBindingKind = true
@@ -663,14 +681,36 @@ func TestFederationBindingObjectRefused(t *testing.T) {
 		t.Fatalf("no kind: %v", err)
 	}
 
-	r, first, cluster, _ = fedBindingRunner(t)
-	cluster.binding = map[string]any{
-		"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation",
-		"Spec": map[string]any{"repository": map[string]any{"url": "https://git.example.com/ops.git"}},
+	stored := func(spec map[string]any, index any) map[string]any {
+		obj := map[string]any{"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation", "Spec": spec}
+		if index != nil {
+			obj["ModifyIndex"] = index
+		}
+		return obj
 	}
+
+	r, first, cluster, _ = fedBindingRunner(t)
+	cluster.bindingIndex = 3
+	cluster.binding = stored(map[string]any{"repository": map[string]any{"url": "https://git.example.com/ops.git"}}, 3)
 	_, err := writeBindingObject(t, r, first)
 	if err == nil || !strings.Contains(err.Error(), "repository") || cluster.count("PUT ") != 0 {
 		t.Fatalf("another source: err %v, calls %q", err, cluster.calls)
+	}
+
+	r, first, cluster, _ = fedBindingRunner(t)
+	cluster.bindingIndex = 3
+	cluster.binding = stored(map[string]any{"repository": nil, "published": nil}, 3)
+	if _, err := writeBindingObject(t, r, first); err != nil || cluster.count("PUT ") != 1 {
+		t.Fatalf("null sources: err %v, calls %q", err, cluster.calls)
+	}
+
+	for name, index := range map[string]any{"no ModifyIndex": nil, "a string ModifyIndex": "3"} {
+		r, first, cluster, _ = fedBindingRunner(t)
+		cluster.binding = stored(map[string]any{}, index)
+		_, err = writeBindingObject(t, r, first)
+		if err == nil || !strings.Contains(err.Error(), "ModifyIndex") || cluster.count("PUT ") != 0 {
+			t.Fatalf("%s: err %v, calls %q", name, err, cluster.calls)
+		}
 	}
 
 	// A key file that went away since validate is an error naming it.

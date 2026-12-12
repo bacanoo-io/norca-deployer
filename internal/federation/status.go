@@ -24,8 +24,9 @@ import (
 // one "warning:" line for each warning of the server.
 //
 // A Binding that cannot be read is no error of Status: its one "Binding:"
-// line says why (the token may not read objects in norca-system, or the
-// error), and the state of the federation is printed as always.
+// line says why (the token may not read gitops.norca.io/Binding objects in
+// norca-system, or the error), and the state of the federation is printed
+// as always.
 func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	cur, _, err := a.Current((&api.QueryOptions{}).WithContext(ctx))
 	if err != nil {

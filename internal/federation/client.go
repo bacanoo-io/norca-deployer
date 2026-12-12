@@ -85,7 +85,7 @@ func NewClient(cfg *api.Config) (*Client, error) {
 
 // ErrBindingForbidden is the answer to a read of the configuration binding
 // that the token may not make.
-var ErrBindingForbidden = errors.New("this token cannot read objects in " + bindingNamespace)
+var ErrBindingForbidden = errors.New("this token may not read " + bindingGroup + "/" + bindingKind + " objects in " + bindingNamespace)
 
 // Binding reads the Binding object federation of norca-system; nil, and no
 // error, when there is none. A read the token may not make is an error that

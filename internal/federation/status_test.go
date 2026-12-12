@@ -204,7 +204,7 @@ func TestStatus_BindingError(t *testing.T) {
 		{
 			name: "forbidden",
 			err:  fmt.Errorf("%w: Unexpected response code: 403 (Permission denied)", federation.ErrBindingForbidden),
-			want: "Binding: this token cannot read objects in norca-system (the Binding norca-system/federation)\n",
+			want: "Binding: this token may not read gitops.norca.io/Binding objects in norca-system (the Binding norca-system/federation)\n",
 		},
 		{
 			name: "another error",

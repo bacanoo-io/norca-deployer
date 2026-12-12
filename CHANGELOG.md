@@ -59,12 +59,14 @@ GitHub release.
   `norca/norca-gitops` registers the kind). It sets the trusted keys, `policy.mode`, `policy.prune = true` (a package
   that drops a module removes its release; what stops work stays held until `--prune-guarded`), `tokens.default`
   and, when the plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests,
-  the other keys and an `adopt = true` set on it. An unchanged Binding is not written; without trusted keys none is.
+  the other keys and an `adopt = true` set on it. A write that loses the check-and-set reads the Binding again and
+  writes again, up to five times; a Binding read without a numeric `ModifyIndex` is an error, and a source key whose
+  value is null is no second source. An unchanged Binding is not written; without trusted keys none is.
   `validate` names a key file that does not read or holds anything but one such key. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
   `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:` and one `Held:` line per held resource; a
-  Binding that cannot be read (the token may not read objects in `norca-system`, or another error) is one `Binding:`
-  line that says why, and does not fail the command.
+  Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another
+  error) is one `Binding:` line that says why, and does not fail the command.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

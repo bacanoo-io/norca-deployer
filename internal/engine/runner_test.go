@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -809,6 +810,25 @@ func TestPostClusterFailedKeepsTheClientFailure(t *testing.T) {
 	}
 	if err := postClusterFailed(post, nil); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "post-cluster tasks failed") {
 		t.Fatalf("without a client failure: %v", err)
+	}
+}
+
+// The configuration binding is written after the Rigger stack, whose release
+// of norca/norca-gitops registers its kind, and its token after the
+// namespaces, as the secret is in norca-system.
+func TestPostClusterStepsOrder(t *testing.T) {
+	var names []string
+	for _, s := range (&Runner{}).postClusterSteps() {
+		names = append(names, s.name)
+	}
+	for _, order := range [][2]string{
+		{"the Rigger stack", "the configuration binding"},
+		{"the namespaces", "the configuration binding token"},
+	} {
+		before, after := slices.Index(names, order[0]), slices.Index(names, order[1])
+		if before < 0 || after <= before {
+			t.Errorf("%q comes before %q in %q", order[1], order[0], names)
+		}
 	}
 }
 
