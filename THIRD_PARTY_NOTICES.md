@@ -40,8 +40,8 @@ amd64 and arm64).
 | [github.com/spf13/cobra](#go-github-com-spf13-cobra-v1-10-2) | v1.10.2 | Apache-2.0 |
 | [github.com/spf13/pflag](#go-github-com-spf13-pflag-v1-0-10) | v1.0.10 | BSD-3-Clause |
 | [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-20-0) | v1.20.0 | MIT |
-| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-59-0) | v0.59.0 | BSD-3-Clause |
-| [golang.org/x/net](#go-golang-org-x-net-v0-63-0) | v0.63.0 | BSD-3-Clause |
+| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-60-0) | v0.60.0 | BSD-3-Clause |
+| [golang.org/x/net](#go-golang-org-x-net-v0-64-0) | v0.64.0 | BSD-3-Clause |
 | [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause |
 | [golang.org/x/sys](#go-golang-org-x-sys-v0-50-0) | v0.50.0 | BSD-3-Clause |
 | [golang.org/x/text](#go-golang-org-x-text-v0-44-0) | v0.44.0 | BSD-3-Clause |
@@ -3184,9 +3184,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="go-golang-org-x-crypto-v0-59-0"></a>
+<a id="go-golang-org-x-crypto-v0-60-0"></a>
 
-### golang.org/x/crypto v0.59.0
+### golang.org/x/crypto v0.60.0
 
 #### LICENSE
 
@@ -3220,9 +3220,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-net-v0-63-0"></a>
+<a id="go-golang-org-x-net-v0-64-0"></a>
 
-### golang.org/x/net v0.63.0
+### golang.org/x/net v0.64.0
 
 #### LICENSE
 
