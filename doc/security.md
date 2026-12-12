@@ -122,6 +122,11 @@ With `security.acl.enabled: true` the agents run with ACLs. With `auto_bootstrap
 
 The stored token is never set aside or replaced. Each run asks the cluster whether it accepts it; only the answer "ACL token not found" counts as a refusal, and a cluster that cannot answer stops the run after `upgrade.health_timeout` seconds instead. With `auto_bootstrap: true`, a cluster whose ACLs were never bootstrapped (the nodes were set up anew) is bootstrapped with the stored token, so the token stays the same, and so does the replication token of a federation. A cluster bootstrapped with another token stops the run: put its management token into the file (see "State of an earlier cluster" in [How apply works](how-apply-works.md)).
 
+In the [regional mode](multi-region.md#regional-mode) of a federation, `apply` also makes a second management token, `federation-binding`, for the configuration binding of the region, and stores it in the secret `norca-system/federation-binding`.
+
+> [!IMPORTANT]
+> **In the regional mode, secret read on the namespace `norca-system` equals full management of the region.** Whoever can read the secret `norca-system/federation-binding` holds a management token. Grant secret read on `norca-system` to no one who should not have management.
+
 If the cluster was bootstrapped earlier but the token file is missing, `apply` warns and skips the tasks that need the token (ACL policies, node pools, namespaces, the configuration binding token, secrets, node scaling Variables, the Rigger stack, GitOps bindings); it cannot bootstrap a second time.
 
 ## Secrets in the plan

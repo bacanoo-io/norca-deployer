@@ -105,6 +105,23 @@ func TestValidateFederationRegional(t *testing.T) {
 		"policy of the binding": {func(p *DeploymentPlan) {
 			p.Security.ACL.Policies = []ACLPolicyConfig{{Name: FederationBindingName, Rules: `node { policy = "read" }`}}
 		}, "federation-binding"},
+		// apply writes the binding's token into that secret; a plan secret
+		// there would overwrite it on every apply.
+		"secret of the binding": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
+				{Type: SecretTypeSecret, Namespace: SystemNamespace, Path: FederationBindingName, Items: map[string]string{"token": "x"}},
+			}}
+		}, "secrets.bootstrap[0] (federation-binding)"},
+		"variable at the binding's path": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
+				{Type: SecretTypeVariable, Namespace: SystemNamespace, Path: FederationBindingName, Items: map[string]string{"a": "x"}},
+			}}
+		}, ""},
+		"binding's name in another namespace": {func(p *DeploymentPlan) {
+			p.Secrets = &SecretsConfig{Store: SecretStoreBuiltin, Bootstrap: []BootstrapSecret{
+				{Type: SecretTypeSecret, Namespace: "default", Path: FederationBindingName, Items: map[string]string{"token": "x"}},
+			}}
+		}, ""},
 		// The federation listens on the leaf port even without
 		// bus.leafnodes: it must be a port of its own.
 		"leaf port of another service": {func(p *DeploymentPlan) { p.Network.Ports.BusLeafNode = p.Network.Ports.HTTP }, "bus_leafnode"},

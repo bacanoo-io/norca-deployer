@@ -100,6 +100,20 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 			return fmt.Errorf("security.acl.policies: the policy %q is the one apply makes for the configuration binding in the regional mode; name yours otherwise", pol.Name)
 		}
 	}
+	if s := p.Secrets; s != nil {
+		// apply keeps the binding's token in this secret; a plan secret
+		// there would overwrite it on every apply, and the next apply would
+		// make another management token.
+		for i, b := range s.Bootstrap {
+			ns := b.Namespace
+			if ns == "" {
+				ns = "default"
+			}
+			if b.Type != SecretTypeVariable && ns == SystemNamespace && b.Path == FederationBindingName {
+				return fmt.Errorf("secrets.bootstrap[%d] (%s): the secret %s/%s holds the token apply makes for the configuration binding in the regional mode; use another path", i, b.Path, SystemNamespace, FederationBindingName)
+			}
+		}
+	}
 	if len(f.Join) > 0 && (p.Security.PKI.CACertPath == "") {
 		// Without its own CA the deployer would generate one, and the
 		// regions would not trust each other.
