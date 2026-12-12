@@ -83,15 +83,25 @@ func NewClient(cfg *api.Config) (*Client, error) {
 	return &Client{Federation: client.Federation(), objects: client.Objects()}, nil
 }
 
+// ErrBindingForbidden is the answer to a read of the configuration binding
+// that the token may not make.
+var ErrBindingForbidden = errors.New("this token cannot read objects in " + bindingNamespace)
+
 // Binding reads the Binding object federation of norca-system; nil, and no
-// error, when there is none.
+// error, when there is none. A read the token may not make is an error that
+// wraps ErrBindingForbidden.
 func (c *Client) Binding(ctx context.Context) (*BindingView, error) {
 	q := (&api.QueryOptions{Namespace: bindingNamespace}).WithContext(ctx)
 
 	obj, _, err := c.objects.Get(bindingGroup, bindingKind, bindingName, q)
 	if err != nil {
-		if respErr, ok := errors.AsType[api.UnexpectedResponseError](err); ok && respErr.StatusCode() == http.StatusNotFound {
-			return nil, nil
+		if respErr, ok := errors.AsType[api.UnexpectedResponseError](err); ok {
+			switch respErr.StatusCode() {
+			case http.StatusNotFound:
+				return nil, nil
+			case http.StatusForbidden:
+				return nil, fmt.Errorf("%w: %w", ErrBindingForbidden, err)
+			}
 		}
 
 		return nil, err

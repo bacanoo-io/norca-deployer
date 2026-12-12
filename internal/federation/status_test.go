@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"testing"
 	"time"
 
@@ -67,7 +67,7 @@ func TestStatus(t *testing.T) {
 				Pointer: &api.FederationPointer{Epoch: 1, Version: 5, Digest: digestA, Object: "1.5-" + digestA},
 				Next:    api.FederationPair{Epoch: 1, Version: 6},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\nBinding: none\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\nBinding: not written yet\n",
 		},
 		{
 			name: "mirror without a pointer",
@@ -75,7 +75,7 @@ func TestStatus(t *testing.T) {
 				Region: "us", Origin: "eu", Regions: []string{"eu", "us"}, Mirror: true,
 				Next: api.FederationPair{Epoch: 1, Version: 1},
 			},
-			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\nBinding: none\n",
+			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\nBinding: not written yet\n",
 		},
 		{
 			name: "next pair overflows",
@@ -83,7 +83,7 @@ func TestStatus(t *testing.T) {
 				Region: "eu", Origin: "eu", Regions: []string{"eu"},
 				Warnings: []string{"no version can be published: the next pair would overflow"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nBinding: none\nwarning: no version can be published: the next pair would overflow\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nBinding: not written yet\nwarning: no version can be published: the next pair would overflow\n",
 		},
 		{
 			name: "with warnings",
@@ -92,7 +92,7 @@ func TestStatus(t *testing.T) {
 				Next:     api.FederationPair{Epoch: 2, Version: 1},
 				Warnings: []string{"the pointer does not validate", "second"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    2.1\nBinding: none\nwarning: the pointer does not validate\nwarning: second\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    2.1\nBinding: not written yet\nwarning: the pointer does not validate\nwarning: second\n",
 		},
 	}
 
@@ -163,7 +163,7 @@ func TestStatus_ShowsBinding(t *testing.T) {
 		},
 		{
 			name: "no object",
-			want: head + "Binding: none\n",
+			want: head + "Binding: not written yet\n",
 		},
 	}
 
@@ -184,19 +184,49 @@ func TestStatus_ShowsBinding(t *testing.T) {
 	}
 }
 
-// A Binding that can't be read is an error, and nothing is printed.
+// A Binding that can't be read is one "Binding:" line that says why; the
+// rest of the status is printed as always, and Status does not fail.
 func TestStatus_BindingError(t *testing.T) {
 	t.Parallel()
 
-	var out bytes.Buffer
+	cur := &api.FederationCurrent{
+		Region: "eu", Origin: "eu", Regions: []string{"eu"},
+		Next:     api.FederationPair{Epoch: 1, Version: 1},
+		Warnings: []string{"a warning"},
+	}
+	head := "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    1.1\n"
 
-	err := federation.Status(t.Context(), &readAPI{current: &api.FederationCurrent{Region: "eu"}, bindingErr: errors.New("permission denied")}, &out)
-	if err == nil || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "norca-system/federation") {
-		t.Fatalf("err %v", err)
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "forbidden",
+			err:  fmt.Errorf("%w: Unexpected response code: 403 (Permission denied)", federation.ErrBindingForbidden),
+			want: "Binding: this token cannot read objects in norca-system (the Binding norca-system/federation)\n",
+		},
+		{
+			name: "another error",
+			err:  errors.New("Unexpected response code: 500 (the store\nis down)"),
+			want: "Binding: cannot be read: Unexpected response code: 500 (the store is down)\n",
+		},
 	}
 
-	if out.Len() != 0 {
-		t.Fatalf("output %q", out.String())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			if err := federation.Status(t.Context(), &readAPI{current: cur, bindingErr: tt.err}, &out); err != nil {
+				t.Fatal(err)
+			}
+
+			if want := head + tt.want + "warning: a warning\n"; out.String() != want {
+				t.Errorf("output:\n%s\nwant:\n%s", out.String(), want)
+			}
+		})
 	}
 }
 

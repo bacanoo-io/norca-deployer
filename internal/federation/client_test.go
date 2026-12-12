@@ -5,6 +5,7 @@ package federation_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -94,7 +95,8 @@ func TestClient_Binding(t *testing.T) {
 	}
 }
 
-// No Binding object is no binding, and no error; any other answer is one.
+// No Binding object is no binding, and no error; a refusal of the token is
+// ErrBindingForbidden; any other answer is an error.
 func TestClient_BindingMissing(t *testing.T) {
 	t.Parallel()
 
@@ -103,7 +105,13 @@ func TestClient_BindingMissing(t *testing.T) {
 		t.Fatalf("missing object: %+v, %v", got, err)
 	}
 
-	if got, err := bindingServer(t, nil, http.StatusForbidden).Binding(t.Context()); err == nil {
-		t.Fatalf("forbidden: %+v, no error", got)
+	got, err = bindingServer(t, nil, http.StatusForbidden).Binding(t.Context())
+	if !errors.Is(err, federation.ErrBindingForbidden) || got != nil {
+		t.Fatalf("forbidden: %+v, %v", got, err)
+	}
+
+	got, err = bindingServer(t, nil, http.StatusInternalServerError).Binding(t.Context())
+	if err == nil || errors.Is(err, federation.ErrBindingForbidden) || got != nil {
+		t.Fatalf("server error: %+v, %v", got, err)
 	}
 }

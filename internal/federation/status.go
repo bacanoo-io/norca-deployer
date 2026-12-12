@@ -5,6 +5,7 @@ package federation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -19,18 +20,19 @@ import (
 // regions (sorted), the pointer (digest and object) or "none", the pair the
 // next publish takes, the configuration binding of the region (its phase,
 // the revision it applied last, its last error and one "Held:" line for
-// each resource it holds; "none" without a Binding object), and one
-// "warning:" line for each warning of the server.
+// each resource it holds; "not written yet" without a Binding object), and
+// one "warning:" line for each warning of the server.
+//
+// A Binding that cannot be read is no error of Status: its one "Binding:"
+// line says why (the token may not read objects in norca-system, or the
+// error), and the state of the federation is printed as always.
 func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	cur, _, err := a.Current((&api.QueryOptions{}).WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("reading the state of the federation: %w", err)
 	}
 
-	binding, err := a.Binding(ctx)
-	if err != nil {
-		return fmt.Errorf("reading the configuration binding %s/%s: %w", bindingNamespace, bindingName, err)
-	}
+	binding, bindingErr := a.Binding(ctx)
 
 	var b strings.Builder
 
@@ -55,7 +57,7 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 		fmt.Fprintf(&b, "Next:    %d.%d\n", cur.Next.Epoch, cur.Next.Version)
 	}
 
-	writeBinding(&b, binding)
+	writeBinding(&b, binding, bindingErr)
 
 	for _, warning := range cur.Warnings {
 		fmt.Fprintf(&b, "warning: %s\n", warning)
@@ -66,11 +68,20 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	return err
 }
 
-// writeBinding writes the lines of the configuration binding of Status.
-func writeBinding(b *strings.Builder, v *BindingView) {
+// writeBinding writes the lines of the configuration binding of Status: v
+// as read, or the one line of err when it could not be read.
+func writeBinding(b *strings.Builder, v *BindingView, err error) {
 	switch {
+	case errors.Is(err, ErrBindingForbidden):
+		fmt.Fprintf(b, "Binding: %s (the Binding %s/%s)\n", ErrBindingForbidden, bindingNamespace, bindingName)
+
+		return
+	case err != nil:
+		fmt.Fprintf(b, "Binding: cannot be read: %s\n", strings.Join(strings.Fields(err.Error()), " "))
+
+		return
 	case v == nil:
-		b.WriteString("Binding: none\n")
+		b.WriteString("Binding: not written yet\n")
 
 		return
 	case v.Phase == "":

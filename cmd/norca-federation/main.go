@@ -70,8 +70,10 @@ version of the federation, and publishes it in the origin region.
 status shows the pointer of the federation as a region holds it (-region: that
 region, with the token in use) and the configuration binding of the region,
 the Binding federation of norca-system: its phase, the revision it applied
-last, its last error and the resources it holds ("Binding: none" without
-one); history lists the published versions, newest first.
+last, its last error and the resources it holds ("Binding: not written yet"
+without one; a Binding the token may not read is one "Binding:" line that
+says so, and the rest is printed as always); history lists the published
+versions, newest first.
 
 origin check asks each region it has a token file for (-region-token, the file
 holds the token; at least that of -to) for its pointer, and warns when -to does

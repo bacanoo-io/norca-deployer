@@ -61,7 +61,9 @@ GitHub release.
   keys and an `adopt = true` set on it. An unchanged Binding is not written; without trusted keys none is.
   `validate` names a key file that does not read or holds anything but one such key. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
-  `Binding:` (its phase, or `none`), `Applied:`, `Error:` and one `Held:` line per held resource.
+  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:` and one `Held:` line per held resource; a
+  Binding that cannot be read (the token may not read objects in `norca-system`, or another error) is one `Binding:`
+  line that says why, and does not fail the command.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

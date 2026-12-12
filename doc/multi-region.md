@@ -218,7 +218,7 @@ The command gives the Binding a new `prune_guarded_request`, and the operator ru
 - `status -region <r>` and `history` ask one region: use that region's token in `NORCA_TOKEN`, for example `NORCA_TOKEN=$(cat .norca-deployer/management-token-us-east)` (the file is encrypted when a master key exists).
 - `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. Each file is read as plain text: when the deployer has a master key its token files are encrypted, and each region's token has to be put into a file of its own first. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.
 
-`status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: none`:
+`status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: not written yet`. A Binding that cannot be read does not fail the command: its one line says why, for example `Binding: this token cannot read objects in norca-system (the Binding norca-system/federation)`, and the state of the federation is printed as always:
 
 ```
 Region:  us (mirror)
