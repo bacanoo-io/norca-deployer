@@ -73,9 +73,10 @@ first.
 
 origin check asks each region it has a token file for (-region-token, the file
 holds the token; at least that of -to) for its pointer, and warns when -to does
-not hold the highest one, holds none, did not answer, or no region answered.
-A region that does not answer is printed as unreachable. The exit code is 1
-when there is a warning.
+not hold the highest one, holds none, answered with an error, or no region gave
+its pointer. A region whose answer is an error (it is down, or it refused the
+token: a token is valid in its own region only) is printed as "error:" with
+the error. The exit code is 1 when there is a warning.
 `
 
 // errUsage marks an error of the command line.

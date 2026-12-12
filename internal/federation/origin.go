@@ -17,16 +17,16 @@ import (
 // OriginCheck asks every region of apis (by region name, each with its own
 // client and token) for its pointer and prints, in region order, each answer
 // as "<region>: <epoch>.<version> origin|mirror", "<region>: no pointer ..."
-// or "<region>: unreachable: <error>". A region that does not answer does not
-// fail the check.
+// or "<region>: error: <error>" (a region that is down, or one that refused
+// its token). A region that answers with an error does not fail the check.
 //
 // It reports warn, and prints a "warning:" line, when moving the origin to
 // region to would lose published versions or cannot be judged:
 //   - to holds a pointer below the highest pair among the answers (epoch
 //     first, then version), naming the regions that hold the highest;
 //   - to holds no pointer;
-//   - to did not answer;
-//   - no region answered at all.
+//   - to answered with an error;
+//   - no region gave its pointer.
 //
 // It returns an error when to has no client in apis.
 func OriginCheck(ctx context.Context, to string, apis map[string]FederationAPI, w io.Writer) (warn bool, err error) {
@@ -44,7 +44,7 @@ func OriginCheck(ctx context.Context, to string, apis map[string]FederationAPI, 
 	for _, region := range slices.Sorted(maps.Keys(apis)) {
 		res, _, err := apis[region].OriginCheck((&api.WriteOptions{}).WithContext(ctx))
 		if err != nil {
-			fmt.Fprintf(&b, "%s: unreachable: %v\n", region, err)
+			fmt.Fprintf(&b, "%s: error: %v\n", region, err)
 
 			continue
 		}
@@ -76,9 +76,9 @@ func OriginCheck(ctx context.Context, to string, apis map[string]FederationAPI, 
 
 	switch res, ok := answers[to]; {
 	case !answered:
-		warning("no region answered")
+		warning("no region gave its pointer")
 	case !ok:
-		warning("%s did not answer, so its pointer is unknown", to)
+		warning("%s answered with an error, so its pointer is unknown", to)
 	case res.Pointer == nil:
 		warning("%s holds no pointer", to)
 	case pairLess(api.FederationPair{Epoch: res.Pointer.Epoch, Version: res.Pointer.Version}, highest):

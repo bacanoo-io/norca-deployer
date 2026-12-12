@@ -129,10 +129,17 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 // federationWarnings are the findings about the federation block that do not
 // refuse the plan.
 func (p *DeploymentPlan) federationWarnings() []string {
-	if p.FederationMode() && p.verifyHostnameWritten && !p.Security.VerifyServerHostname {
-		return []string{"security.verify_server_hostname is false in the regional mode: the servers of the regions do not check the names in each other's certificates (the default is true)"}
+	if !p.FederationMode() {
+		return nil
 	}
-	return nil
+	var res []string
+	if p.verifyHostnameWritten && !p.Security.VerifyServerHostname {
+		res = append(res, "security.verify_server_hostname is false in the regional mode: the servers of the regions do not check the names in each other's certificates (the default is true)")
+	}
+	if p.Tuning.ApplyFirewallRules && len(p.Federation.CIDRs) == 0 {
+		res = append(res, "federation.cidrs is empty while tuning.apply_firewall_rules is on: apply opens the Serf WAN, RPC and bus leaf ports to no network of the other regions, so where the firewall denies by default (firewalld, or tuning.firewall.default_deny) the regions cannot reach each other; list the networks of the other regions' servers in federation.cidrs")
+	}
+	return res
 }
 
 // CheckFederationDirectory checks that the plans of the directory of planPath

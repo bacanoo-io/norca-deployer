@@ -229,6 +229,39 @@ federation {
 	}
 }
 
+// With firewall rules and no federation.cidrs, apply opens the federation's
+// ports to no network of the other regions: validate warns. With cidrs, with
+// no firewall rules, and outside the mode it does not.
+func TestFederationCIDRsWarning(t *testing.T) {
+	warns := func(p *DeploymentPlan) bool {
+		for _, w := range p.Warnings() {
+			if strings.Contains(w, "federation.cidrs") {
+				return true
+			}
+		}
+		return false
+	}
+	p := fedPlan()
+	p.Tuning.ApplyFirewallRules = true
+	if !warns(p) {
+		t.Fatalf("no warning about the empty federation.cidrs: %q", p.Warnings())
+	}
+	p.Federation.CIDRs = []string{"10.9.0.0/16"}
+	if warns(p) {
+		t.Fatal("a warning with federation.cidrs set")
+	}
+	p.Federation.CIDRs = nil
+	p.Tuning.ApplyFirewallRules = false
+	if warns(p) {
+		t.Fatal("a warning without firewall rules")
+	}
+	p.Tuning.ApplyFirewallRules = true
+	p.Federation.Origin = ""
+	if warns(p) {
+		t.Fatal("a warning outside the regional mode")
+	}
+}
+
 // In the regional mode the management token of each region has a file of
 // its own by default: the plans share the directory, and a region must not
 // find (and bootstrap with) the token of another. Outside the mode, and when

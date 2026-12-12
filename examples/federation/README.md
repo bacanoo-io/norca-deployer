@@ -46,6 +46,8 @@ The regions must trust each other, so they share one CA. The example ships none:
 
    The command checks the package for every region (once without values and once with each `regions/<region>.vars.hcl`), signs it, and sends it to `eu`; the other regions mirror it.
 
+   **For now the regions mirror the pointer to the package, and nothing applies it:** the namespace `team` and the policy of the package do not appear in any region yet. Applying the package in each region, by its configuration binding, comes in a later release. `norca-federation status` shows what is there now: the region and its role (origin or mirror), the origin, the regions, the pointer (its version, digest and object) and the version the next publish takes.
+
 4. Look at the state of the federation:
 
    ```
@@ -56,7 +58,7 @@ The regions must trust each other, so they share one CA. The example ships none:
    Each command asks one region with the token in `NORCA_TOKEN`, and a token is valid in its own region only: to see region `us`, run `norca-federation status -region us` with the management token of `us`. `norca-federation origin check -to <r>` takes one `-region-token <region>=<file>` per region, each with that region's token.
 
 > [!NOTE]
-> The configuration binding of each region applies the package with a management token. `apply` makes that token once and stores it in the secret `norca-system/federation-binding`, in its item `token`. Each region has its own token, because each region bootstraps its own ACLs; no token leaves its region.
+> The configuration binding of each region is what applies the package (in a later release), with a management token. `apply` already makes that token once and stores it in the secret `norca-system/federation-binding`, in its item `token`. Each region has its own token, because each region bootstraps its own ACLs; no token leaves its region.
 
 > [!NOTE]
 > A package renders configuration only: no job, no secret, no generated value. A region file changes values; it cannot make something exist in one region and not in the others.

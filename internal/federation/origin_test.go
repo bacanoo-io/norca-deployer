@@ -47,13 +47,23 @@ func TestOriginCheck(t *testing.T) {
 			want: "ap: 1.5 mirror\neu: 1.5 origin\nus: 1.3 mirror\n",
 		},
 		{
-			name: "unreachable region is not a warning",
+			name: "region with an error is not a warning",
 			to:   "ap",
 			apis: map[string]federation.FederationAPI{
 				"ap": checkAPI("ap", 1, 5, true),
 				"us": &readAPI{err: errors.New("connection refused")},
 			},
-			want: "ap: 1.5 mirror\nus: unreachable: connection refused\n",
+			want: "ap: 1.5 mirror\nus: error: connection refused\n",
+		},
+		{
+			// A token of another region is refused, not unreachable.
+			name: "refused token is an error, not unreachable",
+			to:   "ap",
+			apis: map[string]federation.FederationAPI{
+				"ap": checkAPI("ap", 1, 5, true),
+				"eu": &readAPI{err: errors.New("Unexpected response code: 403 (ACL token not found)")},
+			},
+			want: "ap: 1.5 mirror\neu: error: Unexpected response code: 403 (ACL token not found)\n",
 		},
 		{
 			name: "to holds no pointer", to: "us", wantWarn: true,
@@ -64,12 +74,12 @@ func TestOriginCheck(t *testing.T) {
 			want: "eu: 1.5 origin\nus: no pointer mirror\nwarning: us holds no pointer\n",
 		},
 		{
-			name: "to is unreachable", to: "us", wantWarn: true,
+			name: "to answers with an error", to: "us", wantWarn: true,
 			apis: map[string]federation.FederationAPI{
 				"eu": checkAPI("eu", 1, 5, false),
 				"us": &readAPI{err: errors.New("timeout")},
 			},
-			want: "eu: 1.5 origin\nus: unreachable: timeout\nwarning: us did not answer, so its pointer is unknown\n",
+			want: "eu: 1.5 origin\nus: error: timeout\nwarning: us answered with an error, so its pointer is unknown\n",
 		},
 		{
 			name: "epoch outranks version", to: "eu", wantWarn: true,
@@ -81,12 +91,12 @@ func TestOriginCheck(t *testing.T) {
 				"warning: eu holds 1.9, below the highest pointer 2.1 (us); the origin would lose versions\n",
 		},
 		{
-			name: "nobody answers", to: "us", wantWarn: true,
+			name: "no region gives its pointer", to: "us", wantWarn: true,
 			apis: map[string]federation.FederationAPI{
 				"eu": &readAPI{err: errors.New("down")},
 				"us": &readAPI{err: errors.New("down")},
 			},
-			want: "eu: unreachable: down\nus: unreachable: down\nwarning: no region answered\n",
+			want: "eu: error: down\nus: error: down\nwarning: no region gave its pointer\n",
 		},
 	}
 

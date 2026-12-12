@@ -1291,6 +1291,12 @@ var earlierClusterRecords = []string{"acl-policies", "secrets", "node-pools", "n
 // running (the nodes may have been set up anew) and before an ACL bootstrap.
 // For a cluster that has them (one that was only stopped) everything is
 // written again, which changes nothing.
+//
+// The records are those of the state directory, which the plans of a
+// federation's regions share: a bootstrap in one region sets aside the
+// records of every region too. That costs one redundant rewrite in each
+// other region at its next apply (the objects are there, so the writes
+// change nothing), and it never skips a write a region needs.
 func (r *Runner) forgetEarlierCluster() error {
 	var moved []string
 	for _, kind := range earlierClusterRecords {

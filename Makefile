@@ -19,6 +19,10 @@ build-all:
 	GOOS=linux   GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-linux-arm64 ./cmd/norca-deployer
 	GOOS=darwin  GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-darwin-arm64 ./cmd/norca-deployer
 	GOOS=windows GOARCH=amd64 $(GO) build $(LDFLAGS) -o bin/$(BINARY)-windows-amd64.exe ./cmd/norca-deployer
+	GOOS=linux   GOARCH=amd64 $(GO) build $(LDFLAGS) -o bin/norca-federation-linux-amd64 ./cmd/norca-federation
+	GOOS=linux   GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/norca-federation-linux-arm64 ./cmd/norca-federation
+	GOOS=darwin  GOARCH=arm64 $(GO) build $(LDFLAGS) -o bin/norca-federation-darwin-arm64 ./cmd/norca-federation
+	GOOS=windows GOARCH=amd64 $(GO) build $(LDFLAGS) -o bin/norca-federation-windows-amd64.exe ./cmd/norca-federation
 
 ## notices: Write the THIRD_PARTY_NOTICES files (the licenses of the modules in each program)
 notices:

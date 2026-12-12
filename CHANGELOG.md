@@ -13,6 +13,21 @@ GitHub release.
   signs its digest for the next version of the federation (the key's password in `NORCA_FEDERATION_KEY_PASSWORD`),
   and sends it to the origin region through the Norca API (`NORCA_ADDR`, `NORCA_TOKEN`). `-vendor-out` also writes
   the vendored stack for review. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`).
+- `norca-federation status [-region <r>]` shows the state of the federation as a region holds it (its role, the
+  origin, the regions, the pointer and the next version), `norca-federation history` lists the published versions,
+  newest first, and `norca-federation origin check -to <r> -region-token <r>=<file>...` asks each region for its
+  pointer and warns when moving the origin to `<r>` would lose versions or cannot be judged; a region whose answer is
+  an error is printed as `error:`. Every command needs the token of the region it asks.
+- The regional mode of a federation: `federation.origin` turns it on, with `regions`, `labels`, `weight`,
+  `allowed_kinds` and `cidrs`. Every region is its own cluster that bootstraps its own ACLs, and keeps its management
+  token in a file of its own (`.norca-deployer/management-token-<region>` by default). `validate` checks the block
+  and compares the plans of the directory (origin, regions, trust domain, CA content, token files). The servers'
+  `norca.hcl` gets the `federation` block and the bus leaf port. With `apply_firewall_rules`, Serf WAN, RPC and the
+  bus leaf port of the servers are opened to `federation.cidrs` (empty: `validate` warns). After the namespaces,
+  `apply` makes the ACL policy `federation-binding`, a management token for the region's configuration binding and
+  the secret `norca-system/federation-binding` that holds it; a plan secret at that path is refused. The records of
+  what `apply` wrote (policies, node pools, namespaces) name the region, so plans of several regions share one
+  directory. See [multi-region](doc/multi-region.md#regional-mode).
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and
