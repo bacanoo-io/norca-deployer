@@ -98,7 +98,7 @@ Each plan of the directory checks:
 - `security.tls_enabled` and `security.acl.enabled` are on;
 - `security.pki.spiffe.trust_domain` is written out, not derived;
 - `weight` is 0 or more;
-- a plan with `join` names its CA with `security.pki.ca_cert_path`;
+- every plan, the origin's too, names the shared CA certificate with `security.pki.ca_cert_path` (a region must not generate a CA of its own, which the other regions would not trust);
 - `security.verify_server_hostname` is `true` unless the plan writes `false`, which only warns.
 
 `validate` and `apply` also read the other plans of the directory (`*.yaml`, `*.yml`, `*.hcl`) that have `federation.origin`, and **refuse the plan when they disagree** on the `origin`, the set of `regions`, the `trust_domain` or the content of the CA certificate file, and **when two of them keep their management tokens in one file** (`security.acl.management_token_output`). The error names the plan files. A region of `regions` that has no plan in the directory is only a warning. A plan in the directory that is in the regional mode and does not load is an error that names its file; a file that is no plan of the federation is left alone.
@@ -126,4 +126,4 @@ What `apply` does in this mode:
 
 - `publish` sends the package to the origin: use a token of the origin, such as its management token.
 - `status -region <r>` and `history` ask one region: use that region's token in `NORCA_TOKEN`, for example `NORCA_TOKEN=$(cat .norca-deployer/management-token-us-east)` (the file is encrypted when a master key exists).
-- `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.
+- `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. Each file is read as plain text: when the deployer has a master key its token files are encrypted, and each region's token has to be put into a file of its own first. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.

@@ -89,6 +89,7 @@ Complete plans with a comment on every setting are in [examples/](examples):
 | [multi-datacenter.yaml](examples/nodes/multi-datacenter.yaml) / [multi-datacenter.hcl](examples/nodes/multi-datacenter.hcl) | One region over three datacenters: a server per datacenter, the event stream on the system bus with 3 replicas, NATS with one server per datacenter for the applications |
 | [add-node.yaml](examples/nodes/add-node.yaml) | Adding a client to a running cluster (only the new node is installed) |
 | [decommission-node.yaml](examples/nodes/decommission-node.yaml) | Removing clients and servers: drain, Raft removal, uninstall |
+| [federation/](examples/federation/) | Three regions in the regional federation mode, one plan each, and a configuration package for `norca-federation publish` |
 | [local-dev.yaml](examples/nodes/local-dev.yaml) | Development node on the machine running the deployer (`connection.mode: local`, run with `sudo`): loopback only, no TLS or ACLs, docker/exec/raw_exec, optional local Norca build |
 | [cluster.yaml](examples/nodes/cluster.yaml) / [cluster.hcl](examples/nodes/cluster.hcl) | 3 servers, 2 Linux clients with Docker from the Docker APT repository, 1 Windows client; custom paths, firewall and sysctl tuning, PKI and SPIFFE, backups, scripts, host volumes; Redis and NATS for the applications as a Rigger stack of modules of the global registry (generated secrets, an ACL policy for event readers), a namespace; Norca from a .deb and federation as comments |
 
