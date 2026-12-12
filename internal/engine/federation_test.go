@@ -360,9 +360,11 @@ func TestFederationBindingTokenSkipped(t *testing.T) {
 }
 
 // The plans of two regions share one directory, and so the deployer's
-// state: each region writes its policies (the binding's too), node pools and
-// namespaces into its own cluster, whatever the other region wrote before,
-// and a changed rule reaches both.
+// state: each region bootstraps its ACLs with a management token of its own,
+// kept in a file of its own (a token is valid in one region only, and one
+// region's token must not be root in another), and writes its policies (the
+// binding's too), node pools and namespaces into its own cluster, whatever
+// the other region wrote before, and a changed rule reaches both.
 func TestFederationRegionsShareTheStateDirectory(t *testing.T) {
 	dir := t.TempDir()
 	plan := strings.Replace(fedRegionPlan, "inventory:",
@@ -371,14 +373,36 @@ func TestFederationRegionsShareTheStateDirectory(t *testing.T) {
 		r       *Runner
 		first   *target
 		cluster *fedCluster
+		token   string
 	}
 	regions := map[string]*region{}
 	for _, name := range []string{"eu", "us"} {
 		r, first, _ := bootstrapRunnerIn(t, dir, name+".yaml", strings.Replace(plan, "region: us", "region: "+name, 1))
 		cluster := newFedCluster()
-		cluster.valid[mgmtToken] = ""
 		first.conn = cluster.conn
-		regions[name] = &region{r: r, first: first, cluster: cluster}
+		var token string
+		captureStdout(t, func() {
+			var err error
+			if token, err = r.aclBootstrap(first); err != nil {
+				t.Fatalf("region %s: %v", name, err)
+			}
+		})
+		if token == "" || cluster.count("acl bootstrap") != 1 {
+			t.Fatalf("region %s did not bootstrap: token %q, calls %q", name, token, cluster.calls)
+		}
+		regions[name] = &region{r: r, first: first, cluster: cluster, token: token}
+	}
+	eu, us := regions["eu"], regions["us"]
+	if eu.token == us.token {
+		t.Fatal("the regions eu and us bootstrapped with the same management token")
+	}
+	if _, ok := us.cluster.valid[eu.token]; ok {
+		t.Fatal("the cluster of us accepts the management token of eu")
+	}
+	euPath := eu.r.plan.ResolveLocalPath(eu.r.plan.Security.ACL.ManagementTokenOutput)
+	usPath := us.r.plan.ResolveLocalPath(us.r.plan.Security.ACL.ManagementTokenOutput)
+	if euPath == usPath || filepath.Dir(euPath) != filepath.Dir(usPath) {
+		t.Fatalf("token files %s and %s: want two files in the one state directory", euPath, usPath)
 	}
 	apply := func(name string) []string {
 		t.Helper()
@@ -387,7 +411,7 @@ func TestFederationRegionsShareTheStateDirectory(t *testing.T) {
 		for _, step := range []func(*target, string) error{
 			g.r.applyACLPolicies, g.r.applyNodePools, g.r.applyNamespaces, g.r.applyFederationBinding,
 		} {
-			if err := step(g.first, mgmtToken); err != nil {
+			if err := step(g.first, g.token); err != nil {
 				t.Fatalf("region %s: %v", name, err)
 			}
 		}

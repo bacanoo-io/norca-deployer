@@ -36,9 +36,9 @@ The regions must trust each other, so they share one CA. The example ships none:
    norca-deployer apply -c examples/federation/ap.hcl
    ```
 
-   Each `apply` bootstraps the ACLs of its own region, writes its policies, node pools and namespaces, and opens the Serf WAN, RPC and bus leaf ports to `federation.cidrs`. The `us` and `ap` plans join the server of `eu`.
+   Each `apply` bootstraps the ACLs of its own region, writes its policies, node pools and namespaces, and opens the Serf WAN, RPC and bus leaf ports to `federation.cidrs`. The `us` and `ap` plans join the server of `eu`. **Each region's management token is in a file of its own:** `.norca-deployer/management-token-eu`, `-us` and `-ap` (encrypted when a master key exists).
 
-3. Publish the package to the origin, with a management token of `eu` (`NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_REGION=eu` in the environment):
+3. Publish the package to the origin, with the management token of `eu` (`NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_REGION=eu` in the environment):
 
    ```
    norca-federation publish examples/federation/package -key federation.key -message "first package"
@@ -52,6 +52,8 @@ The regions must trust each other, so they share one CA. The example ships none:
    norca-federation status
    norca-federation history
    ```
+
+   Each command asks one region with the token in `NORCA_TOKEN`, and a token is valid in its own region only: to see region `us`, run `norca-federation status -region us` with the management token of `us`. `norca-federation origin check -to <r>` takes one `-region-token <region>=<file>` per region, each with that region's token.
 
 > [!NOTE]
 > The configuration binding of each region applies the package with a management token. `apply` makes that token once and stores it in the secret `norca-system/federation-binding`, in its item `token`. Each region has its own token, because each region bootstraps its own ACLs; no token leaves its region.

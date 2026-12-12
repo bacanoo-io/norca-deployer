@@ -107,7 +107,7 @@ A node whose agent is not running is always started. A node is recorded in the l
 | `certs/client-pool.pem` | Reusable client certificate (`pki.generate_worker_pool_cert`) |
 | `certs/cli.pem` | Operator certificate (`security.verify_https_client`) |
 | `.norca-deployer/gossip.key` | Gossip key (`AUTO_GENERATE`) |
-| `.norca-deployer/management-token` | ACL management token (`management-token.pending`: the secret chosen for the bootstrap, until the token is stored) |
+| `.norca-deployer/management-token` | ACL management token (`management-token.pending`: the secret chosen for the bootstrap, until the token is stored); in the regional mode of a federation `management-token-<region>`, one per region |
 | `.norca-deployer/nodes-<region>.json` | Installed nodes with role, node definition, release and state (encrypted when a master key exists) |
 | `.norca-deployer/known_hosts` | Host keys trusted on first use |
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |

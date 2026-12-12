@@ -36,6 +36,20 @@ func (p *DeploymentPlan) FederationMode() bool {
 	return p.Federation != nil && p.Federation.Origin != ""
 }
 
+// defaultManagementTokenOutput is the default of
+// security.acl.management_token_output. In the regional mode every region
+// keeps its management token in a file of its own
+// (.norca-deployer/management-token-<region>): the plans of the federation
+// share one directory, a management token is valid in one region only, and
+// a region that found another region's token would bootstrap its ACLs with
+// it, so that one secret would be root in every region.
+func (p *DeploymentPlan) defaultManagementTokenOutput() string {
+	if p.FederationMode() {
+		return StateDirName + "/management-token-" + p.Metadata.Region
+	}
+	return StateDirName + "/management-token"
+}
+
 // validateRegionalFederation checks the federation block of the regional
 // mode; a plan outside it has nothing to check here.
 func (p *DeploymentPlan) validateRegionalFederation() error {
@@ -110,10 +124,12 @@ func (p *DeploymentPlan) federationWarnings() []string {
 // CheckFederationDirectory checks that the plans of the directory of planPath
 // that are in the regional mode agree with self (the loaded plan of planPath):
 // the same origin, the same set of regions, the same trust domain and a CA
-// certificate file of the same content. The errors name the plan files that
-// disagree. A plan of the directory that is in the regional mode and does not
-// load is an error that names its file. A plan that is not in the regional
-// mode is left alone, as is a file that is no plan.
+// certificate file of the same content, and each region its own file of the
+// management token (security.acl.management_token_output). The errors name
+// the plan files that disagree. A plan of the directory that is in the
+// regional mode and does not load is an error that names its file. A plan
+// that is not in the regional mode is left alone, as is a file that is no
+// plan.
 func CheckFederationDirectory(planPath string, self *DeploymentPlan) error {
 	_, err := FederationDirectoryWarnings(planPath, self)
 	return err
@@ -166,11 +182,18 @@ func FederationDirectoryWarnings(planPath string, self *DeploymentPlan) ([]strin
 		return nil, fmt.Errorf("federation: %s: %w", selfName, err)
 	}
 	byRegion := map[string]string{}
+	byTokenFile := map[string]string{}
 	for _, m := range members {
 		if prev, ok := byRegion[m.plan.Metadata.Region]; ok {
 			return nil, fmt.Errorf("federation: %s and %s are both the plan of region %q", prev, m.name, m.plan.Metadata.Region)
 		}
 		byRegion[m.plan.Metadata.Region] = m.name
+		if file := managementTokenFile(m.plan); file != "" {
+			if prev, ok := byTokenFile[file]; ok {
+				return nil, fmt.Errorf("federation: %s and %s keep their management tokens in one file (security.acl.management_token_output %s): a management token is valid in one region only, and the second region would bootstrap its ACLs with the first one's token; give each region a file of its own (the default does)", prev, m.name, file)
+			}
+			byTokenFile[file] = m.name
+		}
 		if m.plan == self {
 			continue
 		}
@@ -200,6 +223,21 @@ func FederationDirectoryWarnings(planPath string, self *DeploymentPlan) ([]strin
 		}
 	}
 	return warnings, nil
+}
+
+// managementTokenFile is the file of the plan's management token, absolute
+// and cleaned so that two plans compare by the file they name, or "" when
+// the plan has no ACL block.
+func managementTokenFile(p *DeploymentPlan) string {
+	a := p.Security.ACL
+	if a == nil || a.ManagementTokenOutput == "" {
+		return ""
+	}
+	path := p.ResolveLocalPath(a.ManagementTokenOutput)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return filepath.Clean(path)
 }
 
 // federationCA reads the CA certificate file the plan names, with its line

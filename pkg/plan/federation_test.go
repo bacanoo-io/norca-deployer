@@ -212,6 +212,36 @@ federation {
 	}
 }
 
+// In the regional mode the management token of each region has a file of
+// its own by default: the plans share the directory, and a region must not
+// find (and bootstrap with) the token of another. Outside the mode, and when
+// the plan names the file, the default does not apply.
+func TestFederationManagementTokenOutput(t *testing.T) {
+	parse := func(t *testing.T, text string) *DeploymentPlan {
+		t.Helper()
+		p, err := Parse([]byte(text), FormatYAML, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	eu := parse(t, fedPlanText("eu", "eu", "", "")).Security.ACL.ManagementTokenOutput
+	us := parse(t, fedPlanText("us", "eu", "", "")).Security.ACL.ManagementTokenOutput
+	if eu != StateDirName+"/management-token-eu" || us != StateDirName+"/management-token-us" {
+		t.Fatalf("defaults %q and %q, want one file per region", eu, us)
+	}
+
+	plain := parse(t, "metadata:\n  region: eu\ninventory:\n  masters:\n    - host: 10.0.0.1\nsecurity:\n  acl:\n    enabled: true\n")
+	if got := plain.Security.ACL.ManagementTokenOutput; got != StateDirName+"/management-token" {
+		t.Fatalf("default outside the mode %q", got)
+	}
+
+	named := parse(t, strings.Replace(fedPlanText("us", "eu", "", ""), "    enabled: true\n", "    enabled: true\n    management_token_output: us.token\n", 1))
+	if got := named.Security.ACL.ManagementTokenOutput; got != "us.token" {
+		t.Fatalf("named file %q", got)
+	}
+}
+
 // fedPlanText is a plan of the regional mode as YAML; verify is a line of
 // the security block ("" for none).
 func fedPlanText(region, origin, caCert, verify string) string {
@@ -393,6 +423,24 @@ federation {
 		path, p := load(t, dir, "eu.yaml")
 		err := CheckFederationDirectory(path, p)
 		if err == nil || !strings.Contains(err.Error(), "ap.hcl") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	// Two regions that keep their management tokens in one file would
+	// bootstrap the second with the first one's token.
+	t.Run("a shared management token file", func(t *testing.T) {
+		dir := write3(t)
+		shared := func(region string) string {
+			return strings.Replace(fedPlanText(region, "eu", "certs/ca.pem", ""),
+				"    enabled: true\n", "    enabled: true\n    management_token_output: tokens/../.norca-deployer/mgmt\n", 1)
+		}
+		writeFile(t, dir, "eu.yaml", shared("eu"))
+		writeFile(t, dir, "us.yaml", strings.Replace(shared("us"), "tokens/../", "", 1))
+		path, p := load(t, dir, "eu.yaml")
+		err := CheckFederationDirectory(path, p)
+		if err == nil || !strings.Contains(err.Error(), "management_token_output") ||
+			!strings.Contains(err.Error(), "eu.yaml") || !strings.Contains(err.Error(), "us.yaml") {
 			t.Fatalf("got %v", err)
 		}
 	})

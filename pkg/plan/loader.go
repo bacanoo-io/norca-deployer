@@ -230,7 +230,7 @@ func (p *DeploymentPlan) SetDefaults() {
 	}
 
 	if p.Security.ACL != nil && p.Security.ACL.ManagementTokenOutput == "" {
-		p.Security.ACL.ManagementTokenOutput = StateDirName + "/management-token"
+		p.Security.ACL.ManagementTokenOutput = p.defaultManagementTokenOutput()
 	}
 	if s := p.Security.PKI; s != nil && s.SPIFFE != nil && s.SPIFFE.Enabled && s.SPIFFE.TrustDomain == "" {
 		s.SPIFFE.TrustDomain = strings.ToLower(p.Metadata.Name) + ".norca"

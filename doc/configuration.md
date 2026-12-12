@@ -171,7 +171,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `pki.distrusted_ca_files` | | PEM files of CA certificates the servers no longer trust (a node CA whose key was lost); see [security](security.md#shutting-out-a-node-ca) |
 | `acl.enabled` | `false` | Enable ACLs |
 | `acl.auto_bootstrap` | `false` | Bootstrap once and store the token |
-| `acl.management_token_output` | `.norca-deployer/management-token` | Token file |
+| `acl.management_token_output` | `.norca-deployer/management-token` (regional mode: `.norca-deployer/management-token-<region>`) | Token file; in the [regional mode](multi-region.md#regional-mode) each region needs a file of its own |
 | `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
