@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/operator"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // fedRegionPlan is a plan of the regional mode for the region us, whose
@@ -249,7 +249,7 @@ func TestFederationBindingTokenCreatedOnce(t *testing.T) {
 	if token.Name != "federation-binding" || token.Type != "management" || len(token.Policies) != 0 {
 		t.Fatalf("token request %+v", token)
 	}
-	stored := cluster.secret[operator.TokenItem]
+	stored := cluster.secret[config.SecretTokenItem]
 	if stored != "00000000-0000-4000-8000-000000000001" || len(cluster.secret) != 1 {
 		t.Fatalf("secret items %v", cluster.secret)
 	}
@@ -277,7 +277,7 @@ func TestFederationBindingTokenCreatedOnce(t *testing.T) {
 	if !slices.Equal(cluster.calls, []string{"GET " + fedSecretPath}) {
 		t.Fatalf("second apply calls: %q", cluster.calls)
 	}
-	if cluster.created != 1 || cluster.secret[operator.TokenItem] != stored {
+	if cluster.created != 1 || cluster.secret[config.SecretTokenItem] != stored {
 		t.Fatalf("second apply made a token: created %d, secret %v", cluster.created, cluster.secret)
 	}
 	if strings.Contains(out, stored) {
@@ -293,14 +293,14 @@ func TestFederationBindingTokenRejectedIsReplaced(t *testing.T) {
 	if err := r.applyFederationBinding(first, mgmtToken); err != nil {
 		t.Fatal(err)
 	}
-	old := cluster.secret[operator.TokenItem]
+	old := cluster.secret[config.SecretTokenItem]
 	delete(cluster.valid, old)
 
 	cluster.calls = nil
 	if err := r.applyFederationBinding(first, mgmtToken); err != nil {
 		t.Fatal(err)
 	}
-	renewed := cluster.secret[operator.TokenItem]
+	renewed := cluster.secret[config.SecretTokenItem]
 	if cluster.created != 2 || renewed == old || renewed == "" {
 		t.Fatalf("created %d, secret %q (old %q)", cluster.created, renewed, old)
 	}
@@ -316,7 +316,7 @@ func TestFederationBindingTokenRejectedIsReplaced(t *testing.T) {
 	if err := r.applyFederationBinding(first, mgmtToken); err != nil {
 		t.Fatal(err)
 	}
-	if cluster.created != 3 || cluster.secret[operator.TokenItem] == "" {
+	if cluster.created != 3 || cluster.secret[config.SecretTokenItem] == "" {
 		t.Fatalf("created %d, secret %v", cluster.created, cluster.secret)
 	}
 }
@@ -462,7 +462,7 @@ func TestFederationRegionBootstrapsItsOwnACLs(t *testing.T) {
 	if bootstrap >= policy || namespace >= token {
 		t.Fatalf("order of the calls: %q", cluster.calls)
 	}
-	if cluster.secret[operator.TokenItem] == "" {
+	if cluster.secret[config.SecretTokenItem] == "" {
 		t.Fatalf("no binding token stored: %v", cluster.secret)
 	}
 }

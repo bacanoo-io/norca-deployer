@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/bacanoo-io/norca-deployer/internal/operator"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -154,7 +153,7 @@ func readFederationBindingToken(cli *remoteCLI) (string, error) {
 		// The answer holds the token: it is not quoted.
 		return "", fmt.Errorf("read the %s: the answer is no secret", federationBindingLabel)
 	}
-	return strings.TrimSpace(secret.Items[operator.TokenItem]), nil
+	return strings.TrimSpace(secret.Items[config.SecretTokenItem]), nil
 }
 
 // createFederationBindingToken makes the management token federation-binding
@@ -179,7 +178,7 @@ func createFederationBindingToken(cli *remoteCLI) (secret, accessor string, err 
 // writeFederationBindingToken writes token into the item token of the secret
 // of the binding, over what it holds.
 func writeFederationBindingToken(cli *remoteCLI, token string) error {
-	data, err := json.Marshal(map[string]any{"Items": map[string]string{operator.TokenItem: token}})
+	data, err := json.Marshal(map[string]any{"Items": map[string]string{config.SecretTokenItem: token}})
 	if err != nil {
 		return fmt.Errorf("write the %s: %w", federationBindingLabel, err)
 	}

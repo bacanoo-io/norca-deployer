@@ -22,6 +22,13 @@ import (
 // in the namespace norca-system that holds the token.
 const FederationBindingName = "federation-binding"
 
+// SecretTokenItem is the item of a Norca secret that holds a token of the
+// Norca API: the secret of the configuration binding (FederationBindingName)
+// and the token secrets a Binding of the operator names. It lives here, in
+// a package without Norca imports, so that the norca-deployer binary can
+// write the binding's secret without linking the Norca API client.
+const SecretTokenItem = "token"
+
 // FederationMode reports whether the plan is in the regional mode of the
 // federation: every region is its own cluster, the origin region publishes
 // the configuration package and the other regions mirror it.

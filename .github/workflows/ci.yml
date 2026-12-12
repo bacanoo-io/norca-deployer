@@ -59,7 +59,9 @@ jobs:
         run: go vet ./...
 
       # norca-deployer never carries the Norca API client or the controller
-      # SDK: only norca-gitops (internal/operator) imports them.
+      # SDK: only norca-gitops (internal/operator) and norca-federation
+      # (internal/federation) import them. Names both sides share, such as
+      # the token item of a secret, live in pkg/plan.
       - name: norca-deployer imports no Norca package
         run: |
           deps="$(go list -deps ./cmd/norca-deployer)"
