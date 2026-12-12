@@ -45,6 +45,10 @@ type BindingStatus struct {
 
 	LastSeenCommit    string `json:"lastSeenCommit,omitempty"`
 	LastAppliedCommit string `json:"lastAppliedCommit,omitempty"`
+	// LastAppliedDigest is the whole digest of the package a federation
+	// binding applied last, as LastAppliedCommit names it; its revision keeps
+	// only 12 hex digits of it. Empty for other bindings.
+	LastAppliedDigest string `json:"lastAppliedDigest,omitempty"`
 	// LastApplied is when a commit was last applied.
 	LastApplied time.Time `json:"lastApplied,omitzero"`
 	// PreviousAppliedCommit is the commit applied before the last one:
@@ -322,6 +326,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 			st.PreviousAppliedCommit = st.LastAppliedCommit
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
+		st.LastAppliedDigest = res.Digest
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
 			st.Outputs = keptOutputs(res.Outputs)
@@ -330,7 +335,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Phase = PhaseInSync
 		if res.Recorded && res.Commit != "" {
 			// The applied package under its new pair.
-			st.LastAppliedCommit = res.Commit
+			st.LastAppliedCommit, st.LastAppliedDigest = res.Commit, res.Digest
 		}
 	case OutcomePlanned:
 		st.Phase = PhaseOutOfSync

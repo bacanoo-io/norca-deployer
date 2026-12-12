@@ -648,6 +648,20 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		return r.heal(ctx, env, &binding, phase, start, log)
 	}
 
+	// A federation run compares the package with the one applied last: a
+	// run that held the lock before this one may have applied or recorded
+	// one since the status was read above.
+	applied, appliedDigest := st.LastAppliedCommit, st.LastAppliedDigest
+	if binding.IsFederation() {
+		cur, err := r.updateStatus(ctx, &binding, nil)
+		if err != nil {
+			log("SKIPPED", "The binding status was not read again under the lock of its stack: the run does not start", err)
+			metrics.ran(binding.Name, "skipped", 0)
+			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
+		}
+		applied, appliedDigest = cur.LastAppliedCommit, cur.LastAppliedDigest
+	}
+
 	opts := r.fetchOptions(&binding)
 	applyEvent(opts, event)
 	if (binding.IsSource() || binding.IsFederation()) && event != nil {
@@ -662,7 +676,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
 	named := false
-	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Federation: r.federationVerifier(), Applied: st.LastAppliedCommit, Report: func(e Event) {
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Federation: r.federationVerifier(), Applied: applied, AppliedDigest: appliedDigest, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit

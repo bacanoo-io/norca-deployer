@@ -130,6 +130,9 @@ type Result struct {
 	// applied package under another pair (a federation run after a
 	// promotion): Commit becomes the applied revision.
 	Recorded bool `json:"recorded,omitempty"`
+	// Digest is the digest of the package a federation run applied or
+	// recorded, whole: the revision keeps only 12 hex digits of it.
+	Digest string `json:"digest,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
@@ -537,7 +540,10 @@ type Runner struct {
 	// Applied is the revision the binding applied last
 	// (BindingStatus.LastAppliedCommit): a federation run applies no package
 	// whose pair is not above its pair, but for that package itself.
-	Applied string
+	// AppliedDigest is the whole digest of that package
+	// (BindingStatus.LastAppliedDigest), "" when the status has none.
+	Applied       string
+	AppliedDigest string
 
 	// isolation asks the servers of each region once for all the runs of
 	// the runner (apply runs every binding of a plan with one).

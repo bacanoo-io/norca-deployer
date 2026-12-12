@@ -495,10 +495,11 @@ func TestFederationRun_FailoverRerun(t *testing.T) {
 		st, _ := store.Load(t.Context(), b)
 		return st.Phase == PhaseInSync && st.LastAppliedCommit == revisionOf(pkg)
 	})
+	waitIdle(t, r, b.Name)
 
 	// The next poll finds the revision applied.
 	r.PollOnce(t.Context(), b.Name)
-	time.Sleep(50 * time.Millisecond)
+	waitIdle(t, r, b.Name)
 	if n := api.count(applyCall); n != 1 {
 		t.Fatalf("%d applies", n)
 	}
@@ -512,9 +513,18 @@ func TestFederationRun_FailoverRerun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.LastGoodCommit != revisionOf(pkg) || st.PreviousAppliedCommit != revisionOf(before) || st.LastPollError != "" {
+	if st.LastGoodCommit != revisionOf(pkg) || st.PreviousAppliedCommit != revisionOf(before) || st.LastPollError != "" ||
+		st.LastAppliedDigest != pkg.pointer.Digest {
 		t.Fatalf("status %+v", st)
 	}
+}
+
+// waitIdle waits until the binding has no run in progress or scheduled: a
+// run a poll scheduled is over.
+func waitIdle(t *testing.T, r *Reconciler, name string) {
+	t.Helper()
+
+	waitFor(t, func() bool { return !r.active(name) })
 }
 
 // A promotion of a new origin writes the pointer again at a raised epoch
@@ -557,7 +567,8 @@ func TestFederationRun_Promotion(t *testing.T) {
 		b := federationBinding(false, key.publicPEM)
 		store := &MemoryStore{}
 		if err := store.Save(t.Context(), b, &BindingStatus{Binding: b.Name, Phase: PhaseInSync,
-			LastSeenCommit: revisionOf(pkg), LastAppliedCommit: revisionOf(pkg), LastGoodCommit: revisionOf(pkg)}); err != nil {
+			LastSeenCommit: revisionOf(pkg), LastAppliedCommit: revisionOf(pkg), LastAppliedDigest: pkg.pointer.Digest,
+			LastGoodCommit: revisionOf(pkg)}); err != nil {
 			t.Fatal(err)
 		}
 		r := NewReconciler(nil, api, time.Millisecond)
@@ -576,7 +587,8 @@ func TestFederationRun_Promotion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Phase != PhaseInSync || st.LastGoodCommit != revisionOf(promoted) || st.LastError != "" {
+		if st.Phase != PhaseInSync || st.LastGoodCommit != revisionOf(promoted) || st.LastError != "" ||
+			st.LastAppliedDigest != pkg.pointer.Digest {
 			t.Fatalf("status %+v", st)
 		}
 		// Verified, and nothing sent.
@@ -584,14 +596,64 @@ func TestFederationRun_Promotion(t *testing.T) {
 			t.Fatalf("the package was fetched %d times", n)
 		}
 		sentNothing(t, api, true)
+		waitIdle(t, r, b.Name)
 
 		// The next poll finds the new revision recorded.
 		r.PollOnce(t.Context(), b.Name)
-		time.Sleep(50 * time.Millisecond)
+		waitIdle(t, r, b.Name)
 		if n := api.count("GET /v1/federation/package/"); n != 1 {
 			t.Fatalf("the package was fetched %d times after the second poll", n)
 		}
 	})
+
+	// Only the whole digest and the version of the applied package make the
+	// run a record: the revision keeps 12 hex digits of the digest.
+	hex := strings.TrimPrefix(pkg.pointer.Digest, "sha256:")
+	last := "0"
+	if hex[63] == '0' {
+		last = "1"
+	}
+	sameHead := "sha256:" + hex[:63] + last // the same 12 hex digits
+
+	for _, tc := range []struct {
+		name          string
+		applied       string
+		appliedDigest string
+		record        bool
+	}{
+		{"the same digest and version at a raised epoch", revisionOf(pkg), pkg.pointer.Digest, true},
+		{"the same 12 hex digits of another digest", revisionOf(pkg), sameHead, false},
+		{"the same digest at another version", fmt.Sprintf("e1.v4-%s", hex[:12]), pkg.pointer.Digest, false},
+		{"a status without the whole digest", revisionOf(pkg), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := fedNorca(promoted)
+			b := federationBinding(false, key.publicPEM)
+			runner := federationRunner(api)
+			runner.Applied, runner.AppliedDigest = tc.applied, tc.appliedDigest
+
+			res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Commit != revisionOf(promoted) || res.Digest != pkg.pointer.Digest {
+				t.Fatalf("result %+v; want %s of %s", res, revisionOf(promoted), pkg.pointer.Digest)
+			}
+
+			if tc.record {
+				if res.Outcome != OutcomeInSync || !res.Recorded {
+					t.Fatalf("result %+v; want recorded", res)
+				}
+				sentNothing(t, api, true)
+
+				return
+			}
+
+			if res.Outcome != OutcomeApplied || res.Recorded || api.count(applyCall) != 1 {
+				t.Fatalf("result %+v after %v; want applied once", res, api.called())
+			}
+		})
+	}
 
 	t.Run("a lower pair after the promotion", func(t *testing.T) {
 		older := signedPackage(t, key, 2, 9, fedStackFiles("older"), "")

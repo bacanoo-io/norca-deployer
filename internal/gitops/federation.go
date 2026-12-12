@@ -215,13 +215,12 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 // the servers' region, refuses a package whose pair is not above the one the
 // binding applied (Runner.Applied) unless it is that package, fetches the
 // package, and has it verified (Runner.Federation) for the pair of its
-// object. The package the binding applied, under the raised pair of a
-// promotion, is only recorded (Result.Recorded). Any other it has the servers
-// plan and
-// apply its stack as a federation run: the stack federation of norca-system,
-// in their region, with the values file of that region and the package
-// object it applies. A signature vouches for the stack, so the servers are
-// not asked how they evaluate it.
+// object. The package the binding applied, under the raised epoch of a
+// promotion, is only recorded (Result.Recorded). Any other package the
+// servers plan and apply as a federation run: the stack federation of
+// norca-system, in their region, with the values file of that region and
+// the package object it applies. A signature vouches for the stack, so the
+// servers are not asked how they evaluate it.
 func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (*Result, error) {
 	if r.Federation == nil {
 		return nil, fmt.Errorf("gitops binding %s: a federation binding is run by norca-gitops, which verifies its packages", b.Name)
@@ -266,18 +265,18 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 
 	// A promotion wrote the pointer again over the package the region
 	// applied: its new pair is recorded, and nothing is sent.
-	if sameFederationPackage(rev, r.Applied) {
+	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest) {
 		r.report(Event{Phase: PhasePlan, Commit: rev,
 			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
 
-		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true}, nil
+		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest}, nil
 	}
 
 	if err := r.syncRegistries(ctx, b); err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
-	return r.syncAndTest(ctx, b, &StackRun{
+	res, err := r.syncAndTest(ctx, b, &StackRun{
 		Binding:          b.Name,
 		Sensitive:        b.SecretValues,
 		Namespace:        b.Namespace,
@@ -291,6 +290,11 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		Federation:       true,
 		FederationObject: p.Object,
 	})
+	if res != nil {
+		res.Digest = p.Digest
+	}
+
+	return res, err
 }
 
 // checkFederationOrder refuses the package of the pointer p, of the revision
@@ -312,18 +316,18 @@ func checkFederationOrder(rev string, p *federationPointer, applied string) erro
 		p.Epoch, p.Version, rev, epoch, version, applied)
 }
 
-// sameFederationPackage reports whether the revision rev names, under
-// another pair, the package of the applied revision: the same digest (its
-// first 12 hex digits, which the revisions keep).
-func sameFederationPackage(rev, applied string) bool {
-	if _, _, ok := ParseFederationRevision(applied); !ok || rev == applied {
+// promotedFederationPackage reports whether the pointer p, of the revision
+// rev, names the applied package (the revision applied, whose whole digest
+// is appliedDigest) at the epoch a promotion raised: the same whole digest,
+// the same version, a higher epoch. A status without the whole digest (one
+// written before it was kept) says nothing: the package is applied again.
+func promotedFederationPackage(p *federationPointer, rev, applied, appliedDigest string) bool {
+	epoch, version, ok := ParseFederationRevision(applied)
+	if !ok || rev == applied || appliedDigest == "" {
 		return false
 	}
 
-	_, revHex, _ := strings.Cut(rev, "-")
-	_, appliedHex, _ := strings.Cut(applied, "-")
-
-	return revHex == appliedHex
+	return p.Digest == appliedDigest && p.Version == version && p.Epoch > epoch
 }
 
 // fetchFederationPackage reads the envelope of a package object from the
