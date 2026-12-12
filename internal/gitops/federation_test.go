@@ -787,27 +787,32 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 		outcome      string
 		held         []string
 	}{
-		{name: "an upgrade that only holds", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+		{name: "an upgrade that only holds", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}, "holding": true},
 			outcome: OutcomeInSync, held: []string{held}},
-		{name: "an upgrade that only holds, plan only", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+		{name: "an upgrade that only holds, plan only", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}, "holding": true},
 			mode: config.GitOpsModePlanOnly, outcome: OutcomeInSync, held: []string{held}},
 		{name: "a remove that only holds", action: "remove", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
 			prune: true, outcome: OutcomeInSync, held: []string{held}},
 		{name: "a resource of a namespace held", action: "upgrade", members: map[string]any{"changes": []any{heldVar},
-			"held": []string{"variable/norca-system/v: deleting it stops work"}},
+			"held": []string{"variable/norca-system/v: deleting it stops work"}, "holding": true},
 			outcome: OutcomeInSync, held: []string{"variable/norca-system/v: deleting it stops work"}},
+		// A new module version of a holding release whose resources stay as
+		// they are: the servers plan an upgrade of new content, not
+		// Holding, and it is applied.
+		{name: "a new version whose resources stay", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
+			outcome: OutcomeApplied, held: []string{held}},
 		{name: "a new hold", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}},
 			outcome: OutcomeApplied, held: []string{held}},
-		{name: "a hold and a change", action: "upgrade", members: map[string]any{"held": []string{held},
+		{name: "a hold and a change", action: "upgrade", members: map[string]any{"held": []string{held}, "holding": true,
 			"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}}},
 			outcome: OutcomeApplied, held: []string{held}},
-		{name: "a hold and a drift to heal", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held},
+		{name: "a hold and a drift to heal", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}, "holding": true,
 			"drift": []any{map[string]any{"kind": "job", "name": "web", "detail": "modified"}}},
 			outcome: OutcomeApplied, held: []string{held}},
-		{name: "a hold for another reason", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{"namespace/team: node pool"}},
+		{name: "a hold for another reason", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{"namespace/team: node pool"}, "holding": true},
 			outcome: OutcomeApplied, held: []string{held}},
 		{name: "prune-guarded", action: "upgrade", pruneGuarded: true,
-			members: map[string]any{"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held}},
+			members: map[string]any{"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held}, "holding": true},
 			outcome: OutcomeApplied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

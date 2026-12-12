@@ -387,10 +387,10 @@ type (
 		// it. A release that holds resources is planned as an upgrade on
 		// every run while it holds them.
 		Held []string `json:"held,omitempty"`
-		// Holding says that the servers plan the release as an upgrade
-		// only because its revision holds resources (Held): a federation
-		// run without PruneGuarded leaves it as it is. Servers that do not
-		// send it leave the deployer to judge the plan (onlyHeld).
+		// Holding says that the servers plan the release as an upgrade of
+		// the content of its current revision because that revision holds
+		// resources (Held). It is set also when the plan changes more than
+		// what is held; onlyHeld decides with the changes.
 		Holding bool `json:"holding,omitempty"`
 		// Warnings are what the servers' dry run said of the release
 		// (a configuration that leaves it and keeps its values, a quota
@@ -1559,8 +1559,15 @@ func (rp *ReleasePlan) heldChanges() []string {
 // onlyHeld reports whether the plan of a release changes nothing but what
 // its current revision holds, for the same reasons (Held), and heals no
 // drift: a federation run without PruneGuarded leaves such a release as it
-// is, as the servers' apply does.
+// is, as the servers' apply does. An upgrade counts only when the servers
+// planned it because it holds (Holding): an upgrade of new content whose
+// resources stay as they are (a new module version) is applied. A removed
+// release has no Holding; its changes decide.
 func (rp *ReleasePlan) onlyHeld() bool {
+	if rp.Action != actionRemove && !rp.Holding {
+		return false
+	}
+
 	got := rp.heldChanges()
 	if len(got) == 0 || len(got) != len(rp.Changes) || len(got) != len(rp.Held) || len(rp.Drift) != 0 {
 		return false

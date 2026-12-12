@@ -1680,7 +1680,7 @@ func TestFederationBinding_PruneGuarded(t *testing.T) {
 	// The release holds the namespace now: every plan shows it, and nothing
 	// else is to do. The run applies nothing and is InSync.
 	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
-		"changes": []any{heldDelete}, "held": []string{held},
+		"changes": []any{heldDelete}, "held": []string{held}, "holding": true,
 	}))
 
 	st = run("the run of the held plan", st, map[string]any{"sync_request": "s2"})
