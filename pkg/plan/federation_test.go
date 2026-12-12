@@ -99,6 +99,15 @@ func TestValidateFederationRegional(t *testing.T) {
 			p.Federation.Join = []string{"10.0.0.9"}
 			p.Security.PKI.CACertPath, p.Security.PKI.CAKeyPath = "certs/ca.pem", "certs/ca.key"
 		}, ""},
+		"cidrs and an address": {func(p *DeploymentPlan) { p.Federation.CIDRs = []string{"10.9.0.0/16", "198.51.100.7", "2001:db8::/32"} }, ""},
+		"cidr not one":         {func(p *DeploymentPlan) { p.Federation.CIDRs = []string{"10.9.0.0/33"} }, "federation.cidrs"},
+		"cidr of a shell":      {func(p *DeploymentPlan) { p.Federation.CIDRs = []string{"10.9.0.0/16; reboot"} }, "federation.cidrs"},
+		"policy of the binding": {func(p *DeploymentPlan) {
+			p.Security.ACL.Policies = []ACLPolicyConfig{{Name: FederationBindingName, Rules: `node { policy = "read" }`}}
+		}, "federation-binding"},
+		// The federation listens on the leaf port even without
+		// bus.leafnodes: it must be a port of its own.
+		"leaf port of another service": {func(p *DeploymentPlan) { p.Network.Ports.BusLeafNode = p.Network.Ports.HTTP }, "bus_leafnode"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

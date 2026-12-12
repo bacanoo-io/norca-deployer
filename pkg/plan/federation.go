@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,11 @@ import (
 	"github.com/hashicorp/hcl"
 	"gopkg.in/yaml.v3"
 )
+
+// FederationBindingName names what apply makes in the regional mode for the
+// region's configuration binding: its ACL policy and token, and the secret
+// in the namespace norca-system that holds the token.
+const FederationBindingName = "federation-binding"
 
 // FederationMode reports whether the plan is in the regional mode of the
 // federation: every region is its own cluster, the origin region publishes
@@ -62,6 +68,16 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 	}
 	if f.Weight < 0 {
 		return fmt.Errorf("federation.weight %d must be 0 or more", f.Weight)
+	}
+	for _, c := range f.CIDRs {
+		if _, _, err := net.ParseCIDR(c); err != nil && net.ParseIP(c) == nil {
+			return fmt.Errorf("federation.cidrs: %q is not a CIDR or an IP address", c)
+		}
+	}
+	for _, pol := range p.Security.ACL.Policies {
+		if pol.Name == FederationBindingName {
+			return fmt.Errorf("security.acl.policies: the policy %q is the one apply makes for the configuration binding in the regional mode; name yours otherwise", pol.Name)
+		}
 	}
 	if len(f.Join) > 0 && (p.Security.PKI.CACertPath == "") {
 		// Without its own CA the deployer would generate one, and the

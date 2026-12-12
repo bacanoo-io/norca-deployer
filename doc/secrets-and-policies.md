@@ -1,6 +1,6 @@
 # Bootstrap Secrets and ACL Policies
 
-After the cluster is up, `apply` can create the ACL policies, the namespaces, the secrets and the Variables that the jobs of the cluster need, before it applies the Rigger stack and the GitOps bindings, whose releases read them. The order in the post-cluster stage is: ACL bootstrap, decommission, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings.
+After the cluster is up, `apply` can create the ACL policies, the namespaces, the secrets and the Variables that the jobs of the cluster need, before it applies the Rigger stack and the GitOps bindings, whose releases read them. The order in the post-cluster stage is: ACL bootstrap, decommission, ACL policies, node pools, namespaces, the configuration binding token (in the [regional mode](multi-region.md#regional-mode)), secrets, node scaling Variables, the Rigger stack, GitOps bindings.
 
 ## Namespaces
 

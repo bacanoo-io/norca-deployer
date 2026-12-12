@@ -261,7 +261,7 @@ type namedPort struct {
 }
 
 // norcaPorts are the ports the Norca agent listens on. The leaf node port
-// has a listener only with bus.leafnodes, as in validatePorts.
+// has a listener only with LeafNodeListener, as in validatePorts.
 func (p *DeploymentPlan) norcaPorts() []namedPort {
 	bus, busCluster := p.Network.Ports.BusPorts()
 	ports := []namedPort{
@@ -271,7 +271,7 @@ func (p *DeploymentPlan) norcaPorts() []namedPort {
 		{"bus", bus},
 		{"bus_cluster", busCluster},
 	}
-	if p.Bus != nil && p.Bus.LeafNodes {
+	if p.LeafNodeListener() {
 		ports = append(ports, namedPort{"bus_leafnode", p.Network.Ports.BusLeafNodePort()})
 	}
 	return ports

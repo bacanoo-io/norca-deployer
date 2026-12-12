@@ -105,5 +105,11 @@ Each plan of the directory checks:
 
 `cidrs` opens Serf WAN, RPC and the bus leaf port on the servers to the networks of the other regions, with `apply_firewall_rules`.
 
+What `apply` does in this mode:
+
+- The servers' `norca.hcl` gets a `federation` block in `server` with `origin`, `regions`, `labels`, `weight` and `allowed_kinds`, and the bus leaf port (`ports.bus_leafnode`), on which the regions link their buses. It has no `authoritative_region` and no `acl.replication_token`.
+- Every region bootstraps its own ACLs and writes its own policies, node pools and namespaces.
+- After the namespaces, `apply` makes what the configuration binding of the region uses: the ACL policy `federation-binding`, a **management token** named `federation-binding`, and the secret `norca-system/federation-binding` that holds it in its item `token`. The binding applies the package as a release, and a release writes namespaces and ACL objects only with a management token. The token is made once: while the secret holds a token the cluster accepts, a later `apply` makes nothing. When the cluster refuses the stored token (it was deleted, or the cluster was set up anew), `apply` makes a new one and overwrites the secret. The token is never printed. Name no policy of `security.acl.policies` `federation-binding`: `validate` refuses it.
+
 > [!NOTE]
 > `join` addresses and the CA are as in the [replica regions](#replica-regions): the regions share one CA, so keep it in a directory all plans reach.

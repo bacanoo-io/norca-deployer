@@ -22,6 +22,13 @@ type BusConfig struct {
 	LeafNodes bool `yaml:"leafnodes,omitempty" json:"leafnodes,omitempty"`
 }
 
+// LeafNodeListener reports whether the servers listen on the leaf node port
+// of the bus (network.ports.bus_leafnode): with bus.leafnodes, and in the
+// regional mode of the federation, whose regions link their buses there.
+func (p *DeploymentPlan) LeafNodeListener() bool {
+	return (p.Bus != nil && p.Bus.LeafNodes) || p.FederationMode()
+}
+
 // Empty reports whether the block sets nothing: no block is written then.
 func (b *BusConfig) Empty() bool {
 	return b == nil || b.ConsulKVMaxBytes == "" && !b.LeafNodes

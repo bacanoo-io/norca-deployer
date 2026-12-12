@@ -78,7 +78,7 @@ func (p *DeploymentPlan) validateSPIFFE() error {
 
 // validatePorts checks the ports of network.ports: each 1 to 65535 (0 of
 // the bus ports is the default), and no two services of the agent on one
-// port (the leaf node port only when bus.leafnodes uses it).
+// port (the leaf node port only when a listener uses it, LeafNodeListener).
 func (p *DeploymentPlan) validatePorts() error {
 	ports := p.Network.Ports
 	bus, cluster := ports.BusPorts()
@@ -98,7 +98,7 @@ func (p *DeploymentPlan) validatePorts() error {
 		if port.set < 0 || port.set > maxPort {
 			return fmt.Errorf("network.ports.%s: %d is not a port (1-%d)", port.key, port.set, maxPort)
 		}
-		if port.key == "bus_leafnode" && (p.Bus == nil || !p.Bus.LeafNodes) {
+		if port.key == "bus_leafnode" && !p.LeafNodeListener() {
 			continue
 		}
 		if other, ok := used[port.value]; ok {

@@ -1058,9 +1058,12 @@ func resolveSecretWith(vault *crypto.Vault, val string) (string, error) {
 // Before the first bootstrap that token does not exist yet: a secret is
 // chosen, written to the servers' configuration and given to the bootstrap
 // later, so the servers start with it and need no second restart.
+//
+// The regions of the regional mode do not replicate ACLs and know no token
+// of another region: their servers get no replication token.
 func (r *Runner) resolveReplicationToken() error {
 	acl := r.plan.Security.ACL
-	if r.plan.Federation == nil || acl == nil || !acl.Enabled {
+	if r.plan.Federation == nil || r.plan.FederationMode() || acl == nil || !acl.Enabled {
 		return nil
 	}
 	if r.plan.IsReplicaRegion() {
@@ -1103,9 +1106,10 @@ func (r *Runner) resolveReplicationToken() error {
 }
 
 // postClusterTasks bootstraps ACLs, writes what the plan has for the running
-// cluster (policies, node pools, namespaces, secrets, the node scaling
-// Variables) and applies the Rigger stack and the GitOps bindings, all
-// through the first server.
+// cluster (policies, node pools, namespaces, the token of the configuration
+// binding of the regional mode, secrets, the node scaling Variables) and
+// applies the Rigger stack and the GitOps bindings, all through the first
+// server.
 //
 // The first interrupt (ctx) lets the step in progress finish and starts no
 // other.
@@ -1123,6 +1127,8 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 		{"the ACL policies", r.applyACLPolicies},
 		{"the node pools", r.applyNodePools},
 		{"the namespaces", r.applyNamespaces},
+		// After the namespaces: its secret is in norca-system.
+		{"the configuration binding token", r.applyFederationBinding},
 		{"the secrets", r.bootstrapSecrets},
 		{"the node scaling Variables", r.publishNodeScaling},
 		{"the Rigger stack", r.deployRigger},
@@ -1206,10 +1212,10 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	if accepted {
 		return r.storeManagementToken(tokenPath, r.bootstrapSecret)
 	}
-	if r.plan.Federation != nil {
+	if r.plan.Federation != nil && !r.plan.FederationMode() {
 		fmt.Printf("    [WARN] ACLs were bootstrapped before with another token: the servers' acl.replication_token is not valid; put the management token into %s and apply again\n", tokenPath)
 	}
-	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
+	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (ACL policies, node pools, namespaces, the configuration binding token, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
 	return "", nil
 }
 

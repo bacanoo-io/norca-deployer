@@ -5,6 +5,7 @@ package firewall
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -796,6 +797,73 @@ func TestRulesBusLeafNodePort(t *testing.T) {
 	s = Spec{Ports: p, Client: true, LeafNodes: true, ClusterCIDRs: []string{"10.8.0.0/24"}}
 	if got := ids(s); strings.Contains(got, "4652") {
 		t.Fatalf("client rules %s", got)
+	}
+}
+
+// The other regions of a federation reach RPC, Serf (tcp and udp) and the
+// bus leaf port of the servers, from their own sources only; the cluster
+// sources keep their rules, a client opens nothing to them, and a rule the
+// cluster sources hold already is not written twice.
+func TestRulesFederationCIDRs(t *testing.T) {
+	p := ports
+	p.Bus, p.BusCluster, p.BusLeafNode = 4649, 4650, 4652
+	ids := func(s Spec) []string {
+		var out []string
+		for _, r := range s.Rules() {
+			out = append(out, r.ID())
+		}
+		return out
+	}
+	s := Spec{Ports: p, Server: true, ClusterCIDRs: []string{"10.8.0.0/24"}, APICIDRs: []string{"192.0.2.0/24"},
+		FederationCIDRs: []string{"10.9.0.0/16", "198.51.100.7"}}
+	got := ids(s)
+	var federation []string
+	for _, id := range got {
+		if strings.HasSuffix(id, ":10.9.0.0/16") || strings.HasSuffix(id, ":198.51.100.7") {
+			federation = append(federation, id)
+		}
+	}
+	want := []string{
+		"norca:4647/tcp:10.9.0.0/16", "norca:4647/tcp:198.51.100.7",
+		"norca:4648/tcp:10.9.0.0/16", "norca:4648/tcp:198.51.100.7",
+		"norca:4648/udp:10.9.0.0/16", "norca:4648/udp:198.51.100.7",
+		"norca:4652/tcp:10.9.0.0/16", "norca:4652/tcp:198.51.100.7",
+	}
+	if strings.Join(federation, " ") != strings.Join(want, " ") {
+		t.Fatalf("federation rules:\n got  %v\n want %v", federation, want)
+	}
+	for _, keep := range []string{"norca:4647/tcp:10.8.0.0/24", "norca:4648/udp:10.8.0.0/24", "norca:4646/tcp:192.0.2.0/24"} {
+		if !slices.Contains(got, keep) {
+			t.Fatalf("rules %v lack %s", got, keep)
+		}
+	}
+
+	// A source of the cluster that is also one of the federation: one rule.
+	s.FederationCIDRs = []string{"10.8.0.0/24"}
+	seen := map[string]bool{}
+	for _, id := range ids(s) {
+		if seen[id] {
+			t.Fatalf("rule %s twice", id)
+		}
+		seen[id] = true
+	}
+	if !seen["norca:4652/tcp:10.8.0.0/24"] {
+		t.Fatalf("no leaf rule for the federation source: %v", ids(s))
+	}
+
+	// A client, and a server without federation sources, open nothing to
+	// them.
+	s = Spec{Ports: p, Client: true, ClusterCIDRs: []string{"10.8.0.0/24"}, FederationCIDRs: []string{"10.9.0.0/16"}}
+	for _, id := range ids(s) {
+		if strings.HasSuffix(id, ":10.9.0.0/16") {
+			t.Fatalf("client rule %s", id)
+		}
+	}
+	s = Spec{Ports: p, Server: true, ClusterCIDRs: []string{"10.8.0.0/24"}}
+	for _, id := range ids(s) {
+		if strings.HasPrefix(id, "norca:4652/") {
+			t.Fatalf("leaf rule without federation sources or leaf nodes: %s", id)
+		}
 	}
 }
 

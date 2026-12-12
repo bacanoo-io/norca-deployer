@@ -15,6 +15,19 @@ import (
 // tuning.firewall. Only a failed default_deny fails the node; other problems
 // are warnings.
 func (r *Runner) configureFirewall(t *target) error {
+	res, err := firewall.Configure(t.conn, r.firewallSpec(t))
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	for _, w := range res.Warnings {
+		fmt.Printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
+	}
+	return nil
+}
+
+// firewallSpec is what the node t needs from the firewall: the ports of its
+// roles from the sources of tuning.firewall.
+func (r *Runner) firewallSpec(t *target) firewall.Spec {
 	fw := r.plan.Tuning.Firewall
 	if fw == nil {
 		fw = &config.FirewallConfig{}
@@ -38,6 +51,11 @@ func (r *Runner) configureFirewall(t *target) error {
 		EphemeralCIDRs: fw.EphemeralCIDRs,
 		DefaultDeny:    fw.DefaultDeny,
 		HostDNSSources: t.hostDNSSources,
+	}
+	// The other regions of the regional mode reach Serf WAN, RPC and the
+	// bus leaf port of the servers.
+	if r.plan.FederationMode() {
+		spec.FederationCIDRs = r.plan.Federation.CIDRs
 	}
 	spec.DynamicMin, spec.DynamicMax = r.plan.DynamicPortRange()
 	role := config.RoleClient
@@ -74,12 +92,5 @@ func (r *Runner) configureFirewall(t *target) error {
 	if t.node.Connection.Mode != "local" {
 		spec.SSHPorts = []int{t.node.Connection.SSHPort}
 	}
-	res, err := firewall.Configure(t.conn, spec)
-	if err != nil {
-		return fmt.Errorf("firewall: %w", err)
-	}
-	for _, w := range res.Warnings {
-		fmt.Printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
-	}
-	return nil
+	return spec
 }

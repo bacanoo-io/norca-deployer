@@ -4,8 +4,13 @@
 package engine
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	hclv1 "github.com/hashicorp/hcl"
 
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -323,6 +328,180 @@ func TestWriteConsulToken(t *testing.T) {
 	writeConsul(&sb, nil, "c0ffee")
 	if strings.Contains(sb.String(), "token") {
 		t.Errorf("consul block without plan.consul has a token:\n%s", sb.String())
+	}
+}
+
+// genPlan is a plan of the region us with a server and a client, and the
+// federation block f.
+func genPlan(f *config.Federation) *config.DeploymentPlan {
+	plan := &config.DeploymentPlan{
+		Metadata: config.MetadataConfig{Name: "prod", Region: "us"},
+		Inventory: config.InventoryConfig{
+			Masters: []config.NodeConfig{{Host: "10.0.0.1", Hostname: "m1"}},
+			Clients: []config.NodeConfig{{Host: "10.0.0.3", Hostname: "c1"}},
+		},
+		Federation: f,
+	}
+	plan.SetDefaults()
+	return plan
+}
+
+// fedGenPlan is genPlan in the regional mode.
+func fedGenPlan() *config.DeploymentPlan {
+	return genPlan(&config.Federation{
+		Origin:       "eu",
+		Regions:      []string{"eu", "us", "ap"},
+		Labels:       map[string]string{"zone.name": "a", "tier": "gold"},
+		Weight:       100,
+		AllowedKinds: []string{"Custom", "Other"},
+		CIDRs:        []string{"10.9.0.0/16"},
+	})
+}
+
+// agentFederation is the federation block of the server block as the agent
+// decodes it (HCL 1, the keys of Norca's FederationConfig).
+type agentFederation struct {
+	Origin       string            `hcl:"origin"`
+	Regions      []string          `hcl:"regions"`
+	Labels       map[string]string `hcl:"labels"`
+	Weight       int               `hcl:"weight"`
+	AllowedKinds []string          `hcl:"allowed_kinds"`
+}
+
+// decodeAgentFederation decodes the federation block of the server block of
+// a generated configuration; nil when there is none.
+func decodeAgentFederation(t *testing.T, text string) *agentFederation {
+	t.Helper()
+	var parsed struct {
+		Server *struct {
+			Federation *agentFederation `hcl:"federation"`
+		} `hcl:"server"`
+	}
+	if err := hclv1.Decode(&parsed, text); err != nil {
+		t.Fatalf("the agent can't parse the configuration: %v\n%s", err, text)
+	}
+	if parsed.Server == nil {
+		return nil
+	}
+	return parsed.Server.Federation
+}
+
+// A server of the regional mode gets the federation block with each key and
+// no authoritative_region; its bus leaf port is written, as the federation
+// listens on it. A client gets no federation block.
+func TestGenerateFederationBlock(t *testing.T) {
+	plan := fedGenPlan()
+	node := &plan.Inventory.Masters[0]
+	gen := func() string {
+		return GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), true, GenOptions{})
+	}
+
+	hcl := gen()
+	want := "\n  federation {\n" +
+		"    origin        = \"eu\"\n" +
+		"    regions       = [\"eu\", \"us\", \"ap\"]\n" +
+		"    labels        = {\n" +
+		"      \"tier\"      = \"gold\"\n" +
+		"      \"zone.name\" = \"a\"\n" +
+		"    }\n" +
+		"    weight        = 100\n" +
+		"    allowed_kinds = [\"Custom\", \"Other\"]\n" +
+		"  }\n"
+	server := hcl[strings.Index(hcl, "server {"):]
+	server = server[:strings.Index(server, "\n}\n")+1]
+	if !strings.Contains(server, want) {
+		t.Errorf("the server block lacks the federation block %q:\n%s", want, hcl)
+	}
+	for _, unwanted := range []string{"authoritative_region", "cidrs"} {
+		if strings.Contains(hcl, unwanted) {
+			t.Errorf("the server configuration has %q in the regional mode:\n%s", unwanted, hcl)
+		}
+	}
+	if !strings.Contains(hcl, "  bus_leafnode = 4652\n") {
+		t.Errorf("the server configuration lacks the bus leaf port:\n%s", hcl)
+	}
+	got := decodeAgentFederation(t, hcl)
+	wantDecoded := &agentFederation{
+		Origin: "eu", Regions: []string{"eu", "us", "ap"}, Labels: map[string]string{"tier": "gold", "zone.name": "a"},
+		Weight: 100, AllowedKinds: []string{"Custom", "Other"},
+	}
+	if !reflect.DeepEqual(got, wantDecoded) {
+		t.Errorf("the agent reads the block as %+v, want %+v", got, wantDecoded)
+	}
+
+	// The own region as authoritative_region is valid in the mode, and
+	// still not written: the regions do not replicate ACLs.
+	plan.Federation.AuthoritativeRegion = "us"
+	if hcl := gen(); strings.Contains(hcl, "authoritative_region") {
+		t.Errorf("authoritative_region written in the regional mode:\n%s", hcl)
+	}
+
+	// Without labels, weight and allowed kinds every key is still written,
+	// empty.
+	plan.Federation.Labels, plan.Federation.Weight, plan.Federation.AllowedKinds = nil, 0, nil
+	hcl = gen()
+	for _, line := range []string{"    labels        = {}\n", "    weight        = 0\n", "    allowed_kinds = []\n"} {
+		if !strings.Contains(hcl, line) {
+			t.Errorf("the federation block lacks %q:\n%s", line, hcl)
+		}
+	}
+	got = decodeAgentFederation(t, hcl)
+	if got == nil || got.Origin != "eu" || len(got.Labels) != 0 || got.Weight != 0 || len(got.AllowedKinds) != 0 {
+		t.Errorf("the agent reads the empty keys as %+v", got)
+	}
+
+	client := &plan.Inventory.Clients[0]
+	hcl = GenerateNorcaConfig(client, plan, storage.ResolveNodePaths(client, plan), false, GenOptions{})
+	if strings.Contains(hcl, "federation") {
+		t.Errorf("the client configuration has a federation block:\n%s", hcl)
+	}
+}
+
+// goldenUpdate rewrites the golden files of the generator from the current
+// output (NORCA_DEPLOYER_UPDATE_GOLDEN=1).
+var goldenUpdate = os.Getenv("NORCA_DEPLOYER_UPDATE_GOLDEN") == "1"
+
+// A plan outside the regional mode renders exactly as before the mode: the
+// older federation (authoritative_region) and a plan without federation,
+// for a server and a client.
+func TestGenerateOutsideFederationModeUnchanged(t *testing.T) {
+	older := func() *config.DeploymentPlan {
+		plan := genPlan(&config.Federation{AuthoritativeRegion: "eu", Join: []string{"10.1.0.5"}})
+		plan.Security.ACL = &config.ACLConfig{Enabled: true}
+		return plan
+	}
+	plain := func() *config.DeploymentPlan { return genPlan(nil) }
+	for name, mk := range map[string]func() *config.DeploymentPlan{"older-federation": older, "no-federation": plain} {
+		for _, master := range []bool{true, false} {
+			file := name + "-client.hcl"
+			if master {
+				file = name + "-server.hcl"
+			}
+			t.Run(file, func(t *testing.T) {
+				plan := mk()
+				node := &plan.Inventory.Clients[0]
+				if master {
+					node = &plan.Inventory.Masters[0]
+				}
+				got := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), master, GenOptions{ReplicationToken: "repl"})
+				path := filepath.Join("testdata", "generator", file)
+				if goldenUpdate {
+					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != string(want) {
+					t.Errorf("the configuration changed:\n--- got\n%s\n--- want\n%s", got, want)
+				}
+			})
+		}
 	}
 }
 

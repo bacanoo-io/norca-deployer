@@ -32,7 +32,8 @@ type Ports struct {
 	Bus, BusCluster int
 
 	// BusLeafNode is the port of the leaf nodes of the bus. It is opened
-	// only with Spec.LeafNodes; without it a rule the deployer made for the
+	// only with Spec.LeafNodes (to LeafNodeCIDRs) and to
+	// Spec.FederationCIDRs; without them a rule the deployer made for the
 	// port earlier is removed.
 	BusLeafNode int
 }
@@ -85,6 +86,12 @@ type Spec struct {
 	// listener of the bus is on.
 	LeafNodes      bool
 	EphemeralCIDRs []string // allocation ports; default ClusterCIDRs
+
+	// FederationCIDRs are the networks of the other regions of a
+	// federation: they reach RPC, Serf (tcp and udp) and Ports.BusLeafNode
+	// of the servers. Empty opens nothing to them; ClusterCIDRs keep their
+	// own rules.
+	FederationCIDRs []string
 
 	// DefaultDeny denies incoming traffic by default: the policy drop of
 	// the nftables table, or ufw enabled with deny incoming (firewalld
@@ -188,6 +195,7 @@ func (s Spec) Rules() []Rule {
 			}
 			add(strconv.Itoa(s.Ports.BusLeafNode), "tcp", leaf, false)
 		}
+		rules = append(rules, s.federationRules(rules)...)
 	}
 	if s.Client && s.OpenEphemeral {
 		eph := s.EphemeralCIDRs
@@ -207,6 +215,40 @@ func (s Spec) Rules() []Rule {
 	if len(s.HostDNSSources) > 0 {
 		add("53", "udp", s.HostDNSSources, false)
 		add("53", "tcp", s.HostDNSSources, false)
+	}
+	return rules
+}
+
+// federationRules are the rules of a server for FederationCIDRs: RPC, Serf
+// (tcp and udp) and the bus leaf port, each source once. A rule that is in
+// have already (a source of the cluster that is also one of the federation)
+// is not added again.
+func (s Spec) federationRules(have []Rule) []Rule {
+	if len(s.FederationCIDRs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(have))
+	for _, r := range have {
+		seen[r.ID()] = true
+	}
+	type port struct {
+		port  int
+		proto string
+	}
+	ports := []port{{s.Ports.RPC, "tcp"}, {s.Ports.Serf, "tcp"}, {s.Ports.Serf, "udp"}, {s.Ports.BusLeafNode, "tcp"}}
+	var rules []Rule
+	for _, p := range ports {
+		if p.port == 0 {
+			continue
+		}
+		for _, src := range s.FederationCIDRs {
+			r := Rule{Port: strconv.Itoa(p.port), Proto: p.proto, Source: src}
+			if seen[r.ID()] {
+				continue
+			}
+			seen[r.ID()] = true
+			rules = append(rules, r)
+		}
 	}
 	return rules
 }
