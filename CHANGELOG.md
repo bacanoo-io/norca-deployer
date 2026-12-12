@@ -31,8 +31,9 @@ GitHub release.
 - A Binding of `norca-gitops` takes a third source, `federation` (`trusted_keys`, the PEM public keys the package
   must be signed with, and `adopt`): the configuration binding of a region, which applies the configuration package
   of the federation with the token in `norca-system/gitops/federation/token`. Only the Binding `federation` of
-  `norca-system` takes it, without `values`, `values_secret`, `key_secret` or `region`; a key that does not parse is
-  refused. See [multi-region](doc/multi-region.md#regional-mode).
+  `norca-system` takes it, with `tokens.default` and without `values`, `values_secret`, `key_secret` or `region` (the
+  operator fills in no region for it); a key that does not parse is refused. See
+  [multi-region](doc/multi-region.md#regional-mode).
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

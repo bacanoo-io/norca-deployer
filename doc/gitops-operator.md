@@ -168,9 +168,9 @@ spec {
 | --- | --- |
 | `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential |
 | `published` | A published stack of a registry instead of a repository: `source`, `version`, `registry`, as [a published stack](gitops.md#a-published-stack) |
-| `federation` | The configuration package of a federation instead of a repository: `trusted_keys` (PEM public keys) and `adopt`. Only the Binding `federation` of `norca-system`, without `values`, `values_secret`, `key_secret` or `region`: see the [regional mode](multi-region.md#regional-mode) |
+| `federation` | The configuration package of a federation instead of a repository: `trusted_keys` (PEM public keys) and `adopt`. Only the Binding `federation` of `norca-system`, with `tokens.default` and without `values`, `values_secret`, `key_secret` or `region`: see the [regional mode](multi-region.md#regional-mode) |
 | `workbook` | `{}` makes the Binding a workbook Binding (the workbook namespace only) |
-| `region` | Empty or the region of the operator; another one is refused |
+| `region` | Empty or the region of the operator; another one is refused. A federation Binding names no region: the operator fills in none for it, and refuses one it names |
 | `values` | Plain values of the variables of the stack or workbook |
 | `values_secret` | A secret whose every item is a value too (for sensitive ones); an item that is also in `values` is refused |
 | `key_secret` | The secret with the master key of the `!enc:` values |

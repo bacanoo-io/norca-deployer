@@ -349,13 +349,20 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 	// A binding without verify is taken: whether the servers evaluate
 	// stacks in a process of their own is asked when it runs
 	// (GitOpsVerifyWarning).
-	switch b.Mode() {
-	case GitOpsModePlanOnly, GitOpsModeApply:
-	default:
-		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
+	if err := validateMode(b); err != nil {
+		return err
 	}
 
 	return validatePolicy(b)
+}
+
+// validateMode refuses a policy mode other than apply and plan-only.
+func validateMode(b *GitOpsBinding) error {
+	switch b.Mode() {
+	case GitOpsModePlanOnly, GitOpsModeApply:
+		return nil
+	}
+	return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
 }
 
 // GitOpsVerifyWarning warns of the rule a binding without a verify block is
@@ -411,12 +418,7 @@ func validateSourceBinding(b *GitOpsBinding, blocks int) error {
 	case strings.ContainsAny(b.Version, "\n\r"):
 		return fmt.Errorf("gitops binding %s: version %q is not a constraint", b.Name, b.Version)
 	}
-	switch b.Mode() {
-	case GitOpsModePlanOnly, GitOpsModeApply:
-	default:
-		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
-	}
-	return nil
+	return validateMode(b)
 }
 
 // validateFederationBinding checks a federation binding: it applies the
@@ -448,12 +450,7 @@ func validateFederationBinding(b *GitOpsBinding, blocks int) error {
 			return fmt.Errorf("gitops binding %s: federation.trusted_keys[%d] is empty", b.Name, i)
 		}
 	}
-	switch b.Mode() {
-	case GitOpsModePlanOnly, GitOpsModeApply:
-	default:
-		return fmt.Errorf("gitops binding %s: policy mode %q is not %s or %s", b.Name, b.Mode(), GitOpsModeApply, GitOpsModePlanOnly)
-	}
-	return nil
+	return validateMode(b)
 }
 
 // validatePolicy checks the policy of a binding.

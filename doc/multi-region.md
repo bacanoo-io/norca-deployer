@@ -132,7 +132,10 @@ spec {
 - `trusted_keys` are the PEM public keys of the publishers; the package must be signed by one of them.
 - `adopt = true` lets the package take over resources of the region that no release owns.
 - The binding applies the package as a release, and a release writes namespaces and ACL objects only with a management token: hence the token above.
-- The package brings the values of each region (`regions/<region>.vars.hcl`), so a federation Binding takes no `values`, `values_secret`, `key_secret` or `region`. Any other name or namespace, a second source, or a key that does not parse is refused.
+- `tokens.default` is required: it names the secret of the token the binding applies with.
+- The package brings the values of each region (`regions/<region>.vars.hcl`), so a federation Binding takes no `values`, `values_secret` or `key_secret`.
+- **A federation Binding names no region:** the package applies in the region of the servers. `norca-gitops` does not fill in its own region for it, as it does for the other Bindings, and a `region` the Binding names is refused, even the local one.
+- Any other name or namespace, a second source, or a key that does not parse is refused.
 
 > [!IMPORTANT]
 > **Reading the secrets of the namespace `norca-system` is full management of the region.** The secret `norca-system/gitops/federation/token` holds a management token, so whoever can read it can do anything in that region. Grant secret read on `norca-system` to no one who should not have management.

@@ -531,6 +531,44 @@ func TestReconcile_InvalidSpec(t *testing.T) {
 	}
 }
 
+// A federation Binding names no region, and the operator puts in none for
+// it as it does for the other Bindings: the object as the controller reads
+// it is valid and registers, with no region. Paused, so that nothing runs.
+func TestReconcile_FederationBindingRegisters(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	h := newHarness(t, backend, "norca-system", map[string]map[string]string{"gitops/federation/token": {"token": "fed-token"}})
+	h.start()
+
+	doc, err := json.Marshal(map[string]any{
+		"federation":   map[string]any{"trusted_keys": []string{federationKeyPEM(t)}},
+		"tokens":       map[string]any{"default": "gitops/federation/token"},
+		"policy":       map[string]any{"poll_interval": "1h", "drift_interval": "off"},
+		"paused":       true,
+		"pause_reason": "no run in this test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBinding(t, backend, "norca-system", "federation", string(doc))
+
+	st := waitStatus(t, backend, "norca-system", "federation", "the federation binding registered and paused", func(s Status) bool {
+		return s.Paused
+	})
+	if st.IsTrue(controller.ConditionDegraded) || st.LastError != "" {
+		t.Fatalf("status %+v", st)
+	}
+
+	spec, key, ok := h.c.spec("norca-system.federation")
+	if !ok || key.Namespace != "norca-system" || key.Name != "federation" {
+		t.Fatalf("not registered: %v %v", ok, key)
+	}
+	if spec.Federation == nil || spec.Region != "" {
+		t.Fatalf("registered spec: federation %+v, region %q", spec.Federation, spec.Region)
+	}
+}
+
 // Without -allow-file-urls, a Binding whose repository is on the operator's
 // host (a file:// URL or a local path) is Degraded and reads nothing: no
 // secret, no repository, no request to the servers.

@@ -282,9 +282,10 @@ func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace s
 
 // checkFederation checks a federation source: it is the configuration
 // binding of the region, the Binding federation of norca-system, whose
-// token secret the deployer writes. The package brings the values of each
-// region and applies in the region of the servers, so the Binding sets no
-// values and no region. Each trusted key is a PEM public key.
+// token secret the deployer writes, so tokens.default is required. The
+// package brings the values of each region and applies in the region of the
+// servers, so the Binding sets no values and no region (the controller puts
+// in none for it). Each trusted key is a PEM public key.
 func (s *BindingSpec) checkFederation(namespace, name string) error {
 	switch {
 	case namespace != config.SystemNamespace || name != config.FederationBinding:
@@ -298,6 +299,8 @@ func (s *BindingSpec) checkFederation(namespace, name string) error {
 		return errors.New("values_secret: a federation Binding takes no values: the package has the values file of each region")
 	case s.KeySecret != "":
 		return errors.New("key_secret: a federation Binding takes no values: the package has the values file of each region")
+	case s.Tokens == nil || s.Tokens.Default == "":
+		return errors.New("tokens.default is required: a federation Binding applies with a management token (the deployer stores one in gitops/federation/token)")
 	case len(s.Federation.TrustedKeys) == 0:
 		return errors.New("federation.trusted_keys needs at least one PEM public key")
 	}

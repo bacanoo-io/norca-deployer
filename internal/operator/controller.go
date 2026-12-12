@@ -288,8 +288,9 @@ func (c *bindingController) Reconcile(ctx context.Context, key controller.Object
 }
 
 // binding reads the spec of a Binding, the operator's region in place of an
-// empty one, checks it (a repository on the operator's host only with
-// -allow-file-urls), and maps it onto the binding of the reconciler.
+// empty one (a federation Binding keeps none), checks it (a repository on the
+// operator's host only with -allow-file-urls), and maps it onto the binding
+// of the reconciler.
 func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, config.GitOpsBinding, error) {
 	var spec BindingSpec
 	if err := obj.DecodeSpec(&spec); err != nil {
@@ -297,7 +298,9 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 	}
 
 	// The tree of a workbook binding is built for its region: the local one.
-	if spec.Region == "" {
+	// A federation Binding names no region: the package applies in the
+	// region of the servers, and checkFederation refuses a region.
+	if spec.Region == "" && spec.Federation == nil {
 		spec.Region = c.region
 	}
 
