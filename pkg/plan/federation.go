@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -210,10 +211,11 @@ func FederationDirectoryWarnings(planPath string, self *DeploymentPlan) ([]strin
 		}
 		byRegion[m.plan.Metadata.Region] = m.name
 		if file := managementTokenFile(m.plan); file != "" {
-			if prev, ok := byTokenFile[file]; ok {
+			key := tokenFileKey(runtime.GOOS, file)
+			if prev, ok := byTokenFile[key]; ok {
 				return nil, fmt.Errorf("federation: %s and %s keep their management tokens in one file (security.acl.management_token_output %s): a management token is valid in one region only, and the second region would bootstrap its ACLs with the first one's token; give each region a file of its own (the default does)", prev, m.name, file)
 			}
-			byTokenFile[file] = m.name
+			byTokenFile[key] = m.name
 		}
 		if m.plan == self {
 			continue
@@ -259,6 +261,16 @@ func managementTokenFile(p *DeploymentPlan) string {
 		path = abs
 	}
 	return filepath.Clean(path)
+}
+
+// tokenFileKey is the key under which two token files compare as one. The
+// file systems of Windows and macOS ignore case by default, so there
+// `Mgmt` and `mgmt` name one file.
+func tokenFileKey(goos, file string) string {
+	if goos == "windows" || goos == "darwin" {
+		return strings.ToLower(file)
+	}
+	return file
 }
 
 // federationCA reads the CA certificate file the plan names, with its line

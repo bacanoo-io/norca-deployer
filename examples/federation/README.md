@@ -3,7 +3,7 @@
 Three regions in the regional mode: `eu` is the origin, which publishes the configuration package, and `us` and `ap` mirror it. Every region is its own cluster with its own Raft quorum, its own ACLs and its own token.
 
 - `eu.hcl`, `us.hcl`, `ap.hcl`: the plan of each region. They differ only in the region, the addresses and the `join` list. Keep them in one directory: `validate` and `apply` compare each plan with the others there.
-- `package/`: the configuration package, a Rigger stack with one local module that makes the namespace `team` and an ACL policy. `regions/us.vars.hcl` holds the values of region `us`; the regions without a file install the package with the defaults.
+- `package/`: the configuration package, a Rigger stack with one local module that makes the namespace `team` and an ACL policy. `regions/us.vars.hcl` holds the values of region `us`; a region without a file takes the defaults when it applies the package (in a later release; today the regions only mirror it).
 
 The addresses are from the documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24); replace them with yours. The documentation of the keys is in [doc/multi-region.md](../../doc/multi-region.md).
 

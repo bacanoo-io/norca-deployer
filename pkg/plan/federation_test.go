@@ -513,3 +513,20 @@ federation {
 		}
 	})
 }
+
+func TestTokenFileKey(t *testing.T) {
+	cases := []struct {
+		goos, a, b string
+		same       bool
+	}{
+		{"linux", "/p/.norca-deployer/Mgmt", "/p/.norca-deployer/mgmt", false},
+		{"windows", `C:\p\.norca-deployer\Mgmt`, `c:\p\.norca-deployer\mgmt`, true},
+		{"darwin", "/p/.norca-deployer/Mgmt", "/p/.norca-deployer/mgmt", true},
+		{"windows", `C:\p\a`, `C:\p\b`, false},
+	}
+	for _, c := range cases {
+		if got := tokenFileKey(c.goos, c.a) == tokenFileKey(c.goos, c.b); got != c.same {
+			t.Errorf("%s: %q and %q compare as one file: %v, want %v", c.goos, c.a, c.b, got, c.same)
+		}
+	}
+}
