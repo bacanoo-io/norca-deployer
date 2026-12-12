@@ -80,6 +80,9 @@ type debouncer struct {
 	// request is what a person asked of the pending run (ScheduleRequest);
 	// the requests of the triggers it coalesces add up.
 	request RunRequest
+	// taken is the last prune-guarded request a run took: ScheduleRequest
+	// does not take it again while the run has not recorded it yet.
+	taken   string
 	waiting bool // the timer is set
 	running bool
 	cancel  context.CancelCauseFunc // cancels the run under way
@@ -423,20 +426,43 @@ type RunRequest struct {
 	Apply bool
 	// PruneGuarded has a federation run apply with PruneGuarded: the servers
 	// delete and change the resources a federation run holds otherwise.
-	// It applies, as Apply does.
-	PruneGuarded bool
+	// It applies, as Apply does. PruneGuardedRequest names the request (the
+	// prune_guarded_request of the Binding object): the run records it in
+	// the status as served when it starts.
+	PruneGuarded        bool
+	PruneGuardedRequest string
 }
 
-// merged is the request of a run that serves both r and o.
+// merged is the request of a run that serves both r and o; the later
+// prune-guarded request names it.
 func (r RunRequest) merged(o RunRequest) RunRequest {
-	return RunRequest{Apply: r.Apply || o.Apply, PruneGuarded: r.PruneGuarded || o.PruneGuarded}
+	m := RunRequest{Apply: r.Apply || o.Apply, PruneGuarded: r.PruneGuarded || o.PruneGuarded, PruneGuardedRequest: r.PruneGuardedRequest}
+	if o.PruneGuardedRequest != "" {
+		m.PruneGuardedRequest = o.PruneGuardedRequest
+	}
+
+	return m
 }
 
 // ScheduleRequest runs a binding by hand (TriggerManual) for the request.
 // The request is not lost to a trigger that comes while it waits: the run
-// serves both.
-func (r *Reconciler) ScheduleRequest(name string, req RunRequest) {
+// serves both. A prune-guarded request a run of this reconciler already took
+// is not taken again, also before that run recorded it: ScheduleRequest
+// reports false when nothing of the request is left, and schedules nothing.
+func (r *Reconciler) ScheduleRequest(name string, req RunRequest) bool {
+	r.mu.Lock()
+	if d := r.debouncers[name]; d != nil && req.PruneGuardedRequest != "" && req.PruneGuardedRequest == d.taken {
+		req.PruneGuarded, req.PruneGuardedRequest = false, ""
+	}
+	r.mu.Unlock()
+
+	if !req.Apply && !req.PruneGuarded {
+		return false
+	}
+
 	r.schedule(name, TriggerManual, nil, req)
+
+	return true
 }
 
 // ScheduleTrigger is Schedule with the name of what the event came from.
@@ -494,6 +520,9 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 	}
 	event, trigger, req := d.pending, d.trigger, d.request
 	d.pending, d.request, d.running = nil, RunRequest{}, true
+	if req.PruneGuardedRequest != "" {
+		d.taken = req.PruneGuardedRequest
+	}
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -560,6 +589,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// of its events, as this run has them.
 	env := r.prepare(ctx, binding)
 	binding = env.binding
+
+	// The run serves the prune-guarded request it took, also when it does
+	// not start (a paused binding): the status says so from now on. A
+	// restart before this write serves it again.
+	if req.PruneGuardedRequest != "" {
+		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+			st.PruneGuardedRequestServed = req.PruneGuardedRequest
+		})
+	}
 
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,

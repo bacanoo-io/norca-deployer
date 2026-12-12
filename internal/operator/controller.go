@@ -365,16 +365,15 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	// A sync or prune-guarded request is a person's: it applies the package
 	// of a federation binding, which a run of a changed spec only plans
 	// before the first apply. Validate took prune_guarded_request only of
-	// a federation Binding.
-	req := gitops.RunRequest{
-		Apply:        spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed,
-		PruneGuarded: spec.PruneGuardedRequest != "" && spec.PruneGuardedRequest != cur.PruneGuardedRequestServed,
+	// a federation Binding. The run records the prune-guarded request as
+	// served when it takes it, so a restart before the run serves it again.
+	req := gitops.RunRequest{Apply: spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed}
+	if spec.PruneGuardedRequest != "" && spec.PruneGuardedRequest != cur.PruneGuardedRequestServed {
+		req.PruneGuarded, req.PruneGuardedRequest = true, spec.PruneGuardedRequest
 	}
 
-	switch {
-	case req.Apply || req.PruneGuarded:
-		rec.ScheduleRequest(name, req)
-	case changed:
+	scheduled := (req.Apply || req.PruneGuarded) && rec.ScheduleRequest(name, req)
+	if !scheduled && changed {
 		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
 	}
 
@@ -382,7 +381,6 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		s.Observe(obj)
 		s.Binding = name
 		s.SpecHash, s.SyncRequestServed, s.ResumeRequestServed = hash, spec.SyncRequest, spec.ResumeRequest
-		s.PruneGuardedRequestServed = spec.PruneGuardedRequest
 
 		// The error of the invalid spec before this one is gone; the run
 		// of this spec says how it goes.

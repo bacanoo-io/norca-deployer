@@ -1543,7 +1543,7 @@ func TestFederationBinding_FirstRunPlans(t *testing.T) {
 	if st.LastAppliedCommit != "" || len(h.cluster.fedApplies()) != 0 {
 		t.Fatalf("the first run applied: applied %q, applies %+v", st.LastAppliedCommit, h.cluster.fedApplies())
 	}
-	if !strings.Contains(st.TakesOver, "norca-system/ns takes over resources no release owns: namespace/team") {
+	if st.TakesOver != "norca-system/ns: an apply takes over resources no release owns: namespace/team" {
 		t.Fatalf("takes over %q", st.TakesOver)
 	}
 	if ready := st.Condition(controller.ConditionReady); ready == nil || !strings.Contains(ready.Message, "namespace/team") {
@@ -1715,5 +1715,93 @@ func TestFederationBinding_PruneGuarded(t *testing.T) {
 	applies = h.cluster.fedApplies()
 	if len(applies) != 3 || applies[2].PruneGuarded {
 		t.Fatalf("applies %+v: want a third without PruneGuarded", applies)
+	}
+}
+
+// A prune-guarded request is served by the run that takes it: an operator
+// that stops before the run leaves it unserved, and the next operator runs
+// the binding with PruneGuarded.
+func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
+	t.Parallel()
+
+	const name = "norca-system.federation"
+
+	backend := fake.New()
+	signer := newFedSigner(t)
+
+	// The first operator sees the requests, but its run would start only
+	// after an hour: it stops before.
+	first := newHarness(t, backend, config.SystemNamespace, fedSecrets(), func(c *controllerConfig) { c.Debounce = time.Hour })
+	stop := first.start()
+
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding,
+		fedRunDoc(t, signer, config.GitOpsModeApply, false, map[string]any{"sync_request": "s1", "prune_guarded_request": "p1"}))
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the requests seen", func(s Status) bool {
+		return s.SyncRequestServed == "s1"
+	})
+	stop()
+
+	st, _ := statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
+	if st.PruneGuardedRequestServed != "" || !st.LastRun.IsZero() {
+		t.Fatalf("status %+v: the request is served before its run", st)
+	}
+
+	second := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	second.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
+		"changes": []any{map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
+	}))
+	rev := second.cluster.publish(t, signer, 1, 1, "first")
+	second.start()
+
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the prune-guarded run", func(s Status) bool {
+		return s.PruneGuardedRequestServed == "p1" && s.LastAppliedCommit == rev
+	})
+	second.settled(name)
+
+	if applies := second.cluster.fedApplies(); len(applies) != 1 || !applies[0].PruneGuarded {
+		t.Fatalf("applies %+v: want one, with PruneGuarded", applies)
+	}
+}
+
+// An operator that starts again before the sync of the first package still
+// only plans: the next package of the pointer stops at its plan too.
+func TestFederationBinding_FirstRunPlansAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	const name = "norca-system.federation"
+
+	backend := fake.New()
+	signer := newFedSigner(t)
+
+	first := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	first.cluster.setPlan(config.SystemNamespace, fedPlan(t, "install", nil))
+	rev1 := first.cluster.publish(t, signer, 1, 1, "first")
+	stop := first.start()
+
+	putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModeApply, false, nil))
+	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the first package planned", func(s Status) bool {
+		return s.LastGoodCommit == rev1 && s.Phase == gitops.PhaseOutOfSync
+	})
+	first.settled(name)
+	stop()
+
+	second := newHarness(t, backend, config.SystemNamespace, fedSecrets())
+	second.cluster.setPlan(config.SystemNamespace, fedPlan(t, "install", nil))
+	rev2 := second.cluster.publish(t, signer, 1, 2, "second")
+	second.start()
+
+	// The poll of the new operator finds the next package once the binding
+	// is registered.
+	waitFor(t, "the second package planned", func() bool {
+		second.c.pollFederation(t.Context())
+		st, _ := statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
+
+		return st.LastGoodCommit == rev2 && st.Phase == gitops.PhaseOutOfSync
+	})
+	second.settled(name)
+
+	st, _ := statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
+	if n := len(first.cluster.fedApplies()) + len(second.cluster.fedApplies()); n != 0 || st.LastAppliedCommit != "" {
+		t.Fatalf("%d applies, applied %q: the restarted operator applied before a sync", n, st.LastAppliedCommit)
 	}
 }

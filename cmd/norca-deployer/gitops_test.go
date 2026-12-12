@@ -640,12 +640,12 @@ func TestWriteStatusRows_HeldAndTakeover(t *testing.T) {
 	writeStatusRows(&out, &gitops.BindingStatus{
 		Phase:     gitops.PhaseInSync,
 		Held:      []string{"namespace/team: namespace"},
-		TakesOver: "norca-system/ns takes over resources no release owns: namespace/team",
+		TakesOver: "norca-system/ns: an apply takes over resources no release owns: namespace/team",
 	})
 
 	for _, want := range []string{
-		"Held:     namespace/team: namespace (gitops sync --prune-guarded makes the change)",
-		"Takeover: norca-system/ns takes over resources no release owns: namespace/team",
+		"Held:     namespace/team: namespace (norca-deployer gitops sync --object norca-system/federation --prune-guarded makes the change)",
+		"Takeover: norca-system/ns: an apply takes over resources no release owns: namespace/team",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("no %q in\n%s", want, out.String())

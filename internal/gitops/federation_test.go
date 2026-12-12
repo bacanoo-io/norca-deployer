@@ -726,9 +726,9 @@ func TestFederationRun_TakeOver(t *testing.T) {
 		name, takesOver, text string
 	}{
 		{name: "resources", takesOver: "resources no release owns: namespace/team",
-			text: "the release norca-system/ns takes over resources no release owns: namespace/team"},
+			text: "an apply takes over resources no release owns: namespace/team"},
 		{name: "a release and resources", takesOver: "the stack norca-system/old; resources no release owns: namespace/team",
-			text: "the release norca-system/ns takes it over from the stack norca-system/old and takes over resources no release owns: namespace/team"},
+			text: "an apply takes it over from the stack norca-system/old and takes over resources no release owns: namespace/team"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := fedPlanAnswer(t, "install", map[string]any{"takes_over": tc.takesOver})
@@ -736,7 +736,8 @@ func TestFederationRun_TakeOver(t *testing.T) {
 			api := fedNorca(pkg)
 			api.plans = []fakeAnswer{plan}
 			_, err := federationRunner(api).Run(t.Context(), federationBinding(false, key.publicPEM), FetchOptionsFor(federationBinding(false, key.publicPEM)), nil)
-			if err == nil || !strings.Contains(err.Error(), tc.text) || !strings.Contains(err.Error(), "federation.adopt") ||
+			if err == nil || !strings.Contains(err.Error(), "the release norca-system/ns ("+tc.text+"): ") ||
+				!strings.Contains(err.Error(), "federation.adopt") || !strings.Contains(err.Error(), config.FederationSyncCommand) ||
 				strings.Contains(err.Error(), "rigger stack apply") {
 				t.Fatalf("err %v", err)
 			}
@@ -748,7 +749,7 @@ func TestFederationRun_TakeOver(t *testing.T) {
 			api.plans = []fakeAnswer{plan}
 			b := federationBinding(false, key.publicPEM).WithMode(config.GitOpsModePlanOnly)
 			res, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
-			if err != nil || res.Outcome != OutcomePlanned || res.TakesOver != strings.TrimPrefix(tc.text, "the release ") {
+			if err != nil || res.Outcome != OutcomePlanned || res.TakesOver != "norca-system/ns: "+tc.text {
 				t.Fatalf("plan only: %+v, %v", res, err)
 			}
 
@@ -799,6 +800,9 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 			outcome: OutcomeApplied, held: []string{held}},
 		{name: "a hold and a change", action: "upgrade", members: map[string]any{"held": []string{held},
 			"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}}},
+			outcome: OutcomeApplied, held: []string{held}},
+		{name: "a hold and a drift to heal", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held},
+			"drift": []any{map[string]any{"kind": "job", "name": "web", "detail": "modified"}}},
 			outcome: OutcomeApplied, held: []string{held}},
 		{name: "a hold for another reason", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{"namespace/team: node pool"}},
 			outcome: OutcomeApplied, held: []string{held}},

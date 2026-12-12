@@ -898,7 +898,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
 	}
 	for _, h := range st.Held {
-		fmt.Fprintf(out, "    %-9s %s (gitops sync --prune-guarded makes the change)\n", "Held:", h)
+		fmt.Fprintf(out, "    %-9s %s (%s makes the change)\n", "Held:", h, config.FederationPruneCommand)
 	}
 	writeApprovalRows(out, st)
 	for _, d := range st.Drifted {
@@ -1009,11 +1009,13 @@ sync_request, which the operator norca-gitops serves: a federation Binding
 applies the package of its pointer then, its first one and while its policy
 only plans too.
 
---prune-guarded (with --object, of the Binding norca-system/federation only)
-gives the Binding a new prune_guarded_request instead: the operator runs it
-once with prune-guarded, and the servers delete and change the resources its
-runs hold because that stops work (a node pool, a namespace, a NodeGroup
-whose bounds fall below its size).`,
+  norca-deployer gitops sync --object norca-system/federation --prune-guarded
+
+gives the federation Binding a new prune_guarded_request instead: the
+operator runs it once with prune-guarded, and the servers delete and change
+the resources its runs hold because that stops work (a node pool, a
+namespace, a NodeGroup whose bounds fall below its size). Only a Binding with
+a federation source takes --prune-guarded.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With --object the Binding object is changed through the API;

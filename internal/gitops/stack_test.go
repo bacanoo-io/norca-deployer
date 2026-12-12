@@ -151,7 +151,8 @@ func TestSync_PlanOnlyLogsThePlanAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Outcome != OutcomePlanned || res.Stack != "demo" {
+	// Only a federation run keeps what it would take over in its result.
+	if res.Outcome != OutcomePlanned || res.Stack != "demo" || res.TakesOver != "" {
 		t.Errorf("result %+v", res)
 	}
 	if calls := f.called(); len(calls) != 1 || !strings.HasPrefix(calls[0], planCall) {
@@ -162,7 +163,7 @@ func TestSync_PlanOnlyLogsThePlanAndStops(t *testing.T) {
 		"plan of the stack demo (region eu): 1 install, 1 unchanged, 2 upgrade",
 		"install production/cache: module redis 0.1.0",
 		"upgrade production/web: module redis 0.1.0; Job web: update",
-		"takes it over from the stack production/other",
+		"(an apply takes it over from the stack production/other)",
 		`secret "rigger/stacks/demo/generated": create`,
 		"generates db_password",
 		"warning: the module cache is deprecated",

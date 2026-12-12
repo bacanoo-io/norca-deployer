@@ -126,6 +126,12 @@ type BindingStatus struct {
 	// binding plans its first package without applying it, so that a person
 	// sees it before an apply with adopt takes it over.
 	TakesOver string `json:"takesOver,omitempty"`
+	// PruneGuardedRequestServed is the prune-guarded request
+	// (RunRequest.PruneGuardedRequest, the prune_guarded_request of a
+	// Binding object) the last run that took one served. The run records
+	// it when it starts, so a request whose run never started is served
+	// again after a restart.
+	PruneGuardedRequestServed string `json:"pruneGuardedRequestServed,omitempty"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`

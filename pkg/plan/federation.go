@@ -27,6 +27,15 @@ const FederationBindingName = "federation-binding"
 // applies the configuration package of the federation.
 const FederationBinding = "federation"
 
+// FederationSyncCommand applies the package of the configuration binding:
+// its first package, which a run only plans, and any package while its
+// policy only plans. FederationPruneCommand runs it once with prune-guarded,
+// so that the servers make the changes its runs hold.
+const (
+	FederationSyncCommand  = "norca-deployer gitops sync --object " + SystemNamespace + "/" + FederationBinding
+	FederationPruneCommand = FederationSyncCommand + " --prune-guarded"
+)
+
 // FederationTokenSecret is the path of the secret, in the namespace
 // SystemNamespace, that holds the token the configuration binding applies
 // with (item SecretTokenItem). It is below gitops/<name of the Binding>/,

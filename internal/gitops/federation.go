@@ -312,10 +312,10 @@ func federationMode(b *config.GitOpsBinding, applied string, req RunRequest, log
 
 	switch {
 	case asked && b.PlanOnly():
-		log("TRIGGER", "gitops sync applies the package, though the policy of the binding only plans", nil)
+		log("TRIGGER", "A person asked to apply the package ("+config.FederationSyncCommand+"), though the policy of the binding only plans", nil)
 		return *b.WithMode(config.GitOpsModeApply)
 	case !asked && applied == "" && !b.PlanOnly():
-		log("TRIGGER", "The binding applied no package yet: its first run only plans, and gitops sync applies it", nil)
+		log("TRIGGER", "The binding applied no package yet: its first run only plans, and "+config.FederationSyncCommand+" applies it", nil)
 		return *b.WithMode(config.GitOpsModePlanOnly)
 	}
 

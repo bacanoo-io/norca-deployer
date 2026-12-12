@@ -39,6 +39,20 @@ GitHub release.
   `e<epoch>.v<version>-<12 hex digits>` of the pointer; after a promotion raised the epoch over the package already
   applied, the run records the new revision and applies nothing. See
   [multi-region](doc/multi-region.md#regional-mode).
+- The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
+  `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as
+  `norca-system/base: an apply takes over resources no release owns: namespace/team`.
+  `norca-deployer gitops sync --object norca-system/federation` applies it, with the `adopt` of the Binding; then
+  each package of the pointer applies by itself, and under the mode `plan-only` each sync applies the package of the
+  pointer. A Binding written with a `sync_request` applies its first package at once. A federation run without
+  `adopt` that would take resources over fails with what it takes over and names `federation.adopt` of the Binding.
+- The status of the federation Binding lists in `held` the resources its runs hold because deleting or changing them
+  stops work (`<kind>/<namespace>/<name>: <reason>`); a Binding whose plan holds them and has nothing else to do is
+  `InSync`, and `Ready` names them. `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
+  writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
+  source), and the operator runs it once with prune-guarded, so that the servers make the held changes. The run
+  records the request in `pruneGuardedRequestServed` when it starts. `gitops status` shows `Held:` and `Takeover:`
+  rows.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

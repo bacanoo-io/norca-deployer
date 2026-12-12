@@ -220,9 +220,10 @@ func BindingName(namespace, name string) string {
 // localRegion whose workbook bindings live in workbookNamespace: exactly one
 // source, a workbook only in workbookNamespace, the region empty or local,
 // a federation source only as the Binding federation of norca-system
-// (checkFederation), prune_guarded_request only with it, every secret below the Binding's own prefix or the
-// shared one, the keys of policy and limits known, and the mapped binding as
-// the daemon checks its bindings (config.ValidateGitOpsBinding).
+// (checkFederation), prune_guarded_request only with it, every secret
+// below the Binding's own prefix or the shared one, the keys of policy and
+// limits known, and the mapped binding as the daemon checks its bindings
+// (config.ValidateGitOpsBinding).
 func (s *BindingSpec) Validate(namespace, name, localRegion, workbookNamespace string) error {
 	sources := 0
 	for _, set := range []bool{s.Repository != nil, s.Published != nil, s.Federation != nil} {
