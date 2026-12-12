@@ -59,3 +59,7 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/tools v0.52.0 // indirect
 )
+
+replace github.com/hashicorp/hcl/v2 => github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1
+
+replace github.com/zclconf/go-cty => github.com/bacanoo-io/go-cty v1.20.0
