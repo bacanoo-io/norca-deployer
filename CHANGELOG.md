@@ -7,6 +7,12 @@ GitHub release.
 
 ### Added
 
+- `norca-federation publish <dir> -key <file>` publishes the configuration package of a federation of regions: it
+  vendors the stack (every module and part of a source copied into it), checks it as a configuration package without
+  values and with each `regions/<region>.vars.hcl` (`-allowed-kind` for the object kinds the federation allows),
+  signs its digest for the next version of the federation (the key's password in `NORCA_FEDERATION_KEY_PASSWORD`),
+  and sends it to the origin region through the Norca API (`NORCA_ADDR`, `NORCA_TOKEN`). `-vendor-out` also writes
+  the vendored stack for review. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`).
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and

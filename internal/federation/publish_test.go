@@ -1,0 +1,443 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package federation_test
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/bacanoo-io/norca/norca/api"
+	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/fedpackage"
+	"github.com/bacanoo-io/norca/rigger/sign"
+
+	"github.com/bacanoo-io/norca-deployer/internal/federation"
+)
+
+// keyPassword is the password of the signing keys of the tests.
+const keyPassword = "test password"
+
+// fedStack is a configuration package at the root of its files: the release
+// ns of the local module that makes the namespace team, the module web of
+// one job, which only the module blocks of extra use, and the files of more.
+func fedStack(extra string, more map[string]string) fstest.MapFS {
+	files := fstest.MapFS{
+		"stack.hcl": {Data: []byte("rigger {\n  name      = \"fed\"\n  namespace = \"default\"\n}\n\n" +
+			"module \"ns\" {\n  source = \"./modules/ns\"\n}\n" + extra)},
+		"modules/ns/metadata.hcl":       {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/ns/team.namespace.hcl": {Data: []byte("namespace \"team\" {\n  description = \"the team\"\n}\n")},
+		"modules/web/metadata.hcl":      {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+  datacenters = ["dc1"]
+
+  group "web" {
+    task "web" {
+      driver = "mock_driver"
+    }
+  }
+}
+`)},
+	}
+	for name, text := range more {
+		files[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+
+	return files
+}
+
+// workerStack is fedStack with the release worker of the module web, which
+// the variable enable_worker turns on, and the region files of regions
+// (region name to the text of its file).
+func workerStack(regions map[string]string) fstest.MapFS {
+	more := map[string]string{"variables.hcl": "variable \"enable_worker\" {\n  default = false\n}\n"}
+	for region, text := range regions {
+		more["regions/"+region+".vars.hcl"] = text
+	}
+
+	return fedStack("\nmodule \"worker\" {\n  source  = \"./modules/web\"\n  enabled = var.enable_worker\n}\n", more)
+}
+
+// writeStack writes the files into a new directory and returns it.
+func writeStack(t *testing.T, files fstest.MapFS) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, files); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
+// testKey is a signing key of the tests: its encrypted PEM and the PEM of
+// its public key.
+type testKey struct {
+	pem       []byte
+	publicPEM string
+}
+
+func newTestKey(t *testing.T) testKey {
+	t.Helper()
+
+	key, err := sign.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text, err := sign.MarshalPrivateKey(key, []byte(keyPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub, err := sign.MarshalPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return testKey{pem: text, publicPEM: string(pub)}
+}
+
+func newEngine(t *testing.T) *rigger.Engine {
+	t.Helper()
+
+	eng, err := federation.NewEngine(slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return eng
+}
+
+// fakeAPI is the federation endpoints of a region that is the origin, whose
+// next pair is next. It records the publishes.
+type fakeAPI struct {
+	current   api.FederationCurrent
+	published []*api.FederationPublishRequest
+}
+
+func newFakeAPI(next api.FederationPair) *fakeAPI {
+	return &fakeAPI{current: api.FederationCurrent{
+		Region: "us", Origin: "us", Regions: []string{"eu", "us"}, Next: next,
+	}}
+}
+
+func (f *fakeAPI) Current(*api.QueryOptions) (*api.FederationCurrent, *api.QueryMeta, error) {
+	c := f.current
+
+	return &c, &api.QueryMeta{}, nil
+}
+
+func (f *fakeAPI) Publish(req *api.FederationPublishRequest, _ *api.WriteOptions) (*api.FederationPublishResponse, *api.WriteMeta, error) {
+	f.published = append(f.published, req)
+
+	return &api.FederationPublishResponse{
+		Pointer: api.FederationPointer{
+			Epoch: req.Epoch, Version: req.Version, Digest: req.Digest,
+			Object: fmt.Sprintf("%d.%d-%s", req.Epoch, req.Version, req.Digest),
+		},
+		Warnings: []string{"a warning of the server"},
+	}, &api.WriteMeta{}, nil
+}
+
+func (f *fakeAPI) History(*api.QueryOptions) ([]*api.FederationHistoryItem, *api.QueryMeta, error) {
+	return nil, nil, errors.New("History is not used by a publish")
+}
+
+func (f *fakeAPI) OriginCheck(*api.WriteOptions) (*api.FederationOriginCheck, *api.WriteMeta, error) {
+	return nil, nil, errors.New("OriginCheck is not used by a publish")
+}
+
+// publish publishes the stack of dir with key through fake.
+func publish(t *testing.T, fake *fakeAPI, key testKey, o federation.PublishOptions) (*api.FederationPublishResponse, error) {
+	t.Helper()
+
+	o.KeyPEM, o.KeyPassword = key.pem, []byte(keyPassword)
+	p := &federation.Publisher{Engine: newEngine(t), API: fake}
+
+	return p.Publish(t.Context(), o)
+}
+
+// vendoredDigest is the digest of the stack of dir vendored and loaded from
+// the vendored files, at their root.
+func vendoredDigest(t *testing.T, dir string) string {
+	t.Helper()
+
+	eng := newEngine(t)
+
+	v, diags := eng.VendorStack(t.Context(), os.DirFS(dir), ".")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files := fstest.MapFS{}
+	for name, data := range v.Files {
+		files[name] = &fstest.MapFile{Data: data}
+	}
+
+	st, diags := eng.LoadStack(t.Context(), files, ".")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	digest, err := st.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return digest
+}
+
+func TestPublish_SendsNextPair(t *testing.T) {
+	t.Parallel()
+
+	dir := writeStack(t, fedStack("", nil))
+	key := newTestKey(t)
+	fake := newFakeAPI(api.FederationPair{Epoch: 2, Version: 7})
+
+	resp, err := publish(t, fake, key, federation.PublishOptions{Dir: dir, Message: "the team namespace"})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	if len(fake.published) != 1 {
+		t.Fatalf("%d publishes, want 1", len(fake.published))
+	}
+
+	req := fake.published[0]
+	if req.Epoch != 2 || req.Version != 7 {
+		t.Errorf("published as %d.%d, want 2.7", req.Epoch, req.Version)
+	}
+
+	if req.Message != "the team namespace" {
+		t.Errorf("message %q, want %q", req.Message, "the team namespace")
+	}
+
+	if !slices.Equal(req.PublicKeys, []string{key.publicPEM}) {
+		t.Errorf("public keys %q, want the key's", req.PublicKeys)
+	}
+
+	if want := vendoredDigest(t, dir); req.Digest != want {
+		t.Errorf("digest %s, want the vendored stack's %s", req.Digest, want)
+	}
+
+	// The server's view: the envelope's stack loads at the root of its
+	// files with the digest of the request, and the signature signs that
+	// digest for the pair 2.7 and no other.
+	archive, sigs, err := fedpackage.Read(req.Package)
+	if err != nil {
+		t.Fatalf("fedpackage.Read: %v", err)
+	}
+
+	st, diags := newEngine(t).LoadStackFiles(t.Context(), archive)
+	if diags.HasErrors() {
+		t.Fatalf("LoadStackFiles: %v", diags)
+	}
+
+	if st.Dir() != "." {
+		t.Errorf("the stack of the package is in %q, want the root", st.Dir())
+	}
+
+	if digest, err := st.Digest(); err != nil || digest != req.Digest {
+		t.Errorf("the stack of the package has the digest %s (%v), want %s", digest, err, req.Digest)
+	}
+
+	pub, err := sign.ParsePublicKey([]byte(key.publicPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if signers := sign.VerifyStatement(req.Digest, "federation", "2.7", sigs, []sign.PublicKey{pub}); !slices.Equal(signers, []string{pub.ID}) {
+		t.Errorf("signers for 2.7: %q, want %q", signers, pub.ID)
+	}
+
+	if signers := sign.VerifyStatement(req.Digest, "federation", "2.6", sigs, []sign.PublicKey{pub}); len(signers) != 0 {
+		t.Errorf("signers for 2.6: %q, want none", signers)
+	}
+
+	if resp.Pointer.Epoch != 2 || resp.Pointer.Version != 7 || resp.Pointer.Digest != req.Digest {
+		t.Errorf("pointer %+v, want 2.7 with the digest of the request", resp.Pointer)
+	}
+}
+
+func TestPublish_RegionFileRefused(t *testing.T) {
+	t.Parallel()
+
+	dir := writeStack(t, workerStack(map[string]string{
+		"eu": "enable_worker = false\n",
+		"us": "enable_worker = true\n",
+	}))
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+
+	_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: dir})
+	if err == nil {
+		t.Fatal("Publish of a package whose region file turns on a job: no error")
+	}
+
+	t.Logf("the refusal: %v", err)
+
+	if !strings.Contains(err.Error(), "region us") || strings.Contains(err.Error(), "region eu") {
+		t.Errorf("error %q, want one that names the region us only", err)
+	}
+
+	if len(fake.published) != 0 {
+		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+func TestPublish_DigestCoversRegionFiles(t *testing.T) {
+	t.Parallel()
+
+	digest := func(euFile string) string {
+		dir := writeStack(t, workerStack(map[string]string{"eu": euFile, "us": "enable_worker = false\n"}))
+		fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+
+		if _, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: dir}); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+
+		if len(fake.published) != 1 {
+			t.Fatalf("%d publishes, want 1", len(fake.published))
+		}
+
+		return fake.published[0].Digest
+	}
+
+	before := digest("enable_worker = false\n")
+	after := digest("enable_worker = false\n# eu keeps the worker off\n")
+
+	if before == after {
+		t.Errorf("the digest %s did not change with the file of the region eu", before)
+	}
+}
+
+func TestPublish_TooLarge(t *testing.T) {
+	t.Parallel()
+
+	// Random bytes do not compress: 18 files of 512 KiB make an archive of
+	// some 9 MiB, above the 8 MiB of an envelope.
+	more := map[string]string{}
+
+	for i := range 18 {
+		data := make([]byte, 512<<10)
+		if _, err := rand.Read(data); err != nil {
+			t.Fatal(err)
+		}
+
+		more[fmt.Sprintf("files/blob-%02d.bin", i)] = string(data)
+	}
+
+	dir := writeStack(t, fedStack("", more))
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+
+	_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: dir})
+	if !errors.Is(err, fedpackage.ErrPackage) {
+		t.Errorf("Publish of a package above %d bytes: %v, want %v", fedpackage.MaxBytes, err, fedpackage.ErrPackage)
+	}
+
+	if len(fake.published) != 0 {
+		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+func TestPublish_AllowedKinds(t *testing.T) {
+	t.Parallel()
+
+	stack := fedStack("\nmodule \"dns\" {\n  source = \"./modules/dns\"\n}\n", map[string]string{
+		"modules/dns/metadata.hcl":   "module {\n  name    = \"dns\"\n  version = \"1.0.0\"\n}\n",
+		"modules/dns/www.object.hcl": "object \"www\" {\n  kind = \"example.io/DNSRecord\"\n  spec = { target = \"10.0.0.1\" }\n}\n",
+	})
+	dir := writeStack(t, stack)
+	key := newTestKey(t)
+
+	refused := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+	if _, err := publish(t, refused, key, federation.PublishOptions{Dir: dir}); err == nil || !strings.Contains(err.Error(), "DNSRecord") {
+		t.Errorf("Publish of an object of a kind not allowed: %v, want an error that names DNSRecord", err)
+	}
+
+	if len(refused.published) != 0 {
+		t.Errorf("%d publishes of the refused package, want none", len(refused.published))
+	}
+
+	allowed := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+	if _, err := publish(t, allowed, key, federation.PublishOptions{Dir: dir, AllowedKinds: []string{"DNSRecord"}}); err != nil {
+		t.Errorf("Publish with DNSRecord allowed: %v", err)
+	}
+
+	if len(allowed.published) != 1 {
+		t.Errorf("%d publishes with DNSRecord allowed, want 1", len(allowed.published))
+	}
+}
+
+func TestPublish_NotOrigin(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 3})
+	fake.current.Region = "eu"
+
+	_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: writeStack(t, fedStack("", nil))})
+	if err == nil || !strings.Contains(err.Error(), "origin us") {
+		t.Errorf("Publish in a region that is not the origin: %v, want an error that names the origin us", err)
+	}
+
+	if len(fake.published) != 0 {
+		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+func TestPublish_WrongPassword(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+	p := &federation.Publisher{Engine: newEngine(t), API: fake}
+
+	_, err := p.Publish(t.Context(), federation.PublishOptions{
+		Dir: writeStack(t, fedStack("", nil)), KeyPEM: newTestKey(t).pem, KeyPassword: []byte("not the password"),
+	})
+	if !errors.Is(err, sign.ErrPassword) {
+		t.Errorf("Publish with the wrong password: %v, want %v", err, sign.ErrPassword)
+	}
+
+	if len(fake.published) != 0 {
+		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+func TestPublish_VendorOut(t *testing.T) {
+	t.Parallel()
+
+	dir := writeStack(t, workerStack(map[string]string{"eu": "enable_worker = false\n"}))
+	out := filepath.Join(t.TempDir(), "vendored")
+	fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+
+	if _, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: dir, VendorOut: out}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	// The directory written is the stack published: the same digest.
+	if got, want := vendoredDigest(t, out), fake.published[0].Digest; got != want {
+		t.Errorf("the stack of -vendor-out has the digest %s, want the published %s", got, want)
+	}
+
+	if _, err := os.Stat(filepath.Join(out, "regions", "eu.vars.hcl")); err != nil {
+		t.Errorf("the region file in -vendor-out: %v", err)
+	}
+
+	// A directory that holds files already is not written into.
+	again := newFakeAPI(api.FederationPair{Epoch: 1, Version: 2})
+	if _, err := publish(t, again, newTestKey(t), federation.PublishOptions{Dir: dir, VendorOut: out}); err == nil {
+		t.Error("Publish into a -vendor-out that is not empty: no error")
+	}
+
+	if len(again.published) != 0 {
+		t.Errorf("%d publishes with a -vendor-out that is not empty, want none", len(again.published))
+	}
+}
