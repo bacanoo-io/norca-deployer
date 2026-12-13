@@ -19,9 +19,11 @@ import (
 // the region and whether it is the origin or a mirror, the origin, the
 // regions (sorted), the pointer (digest and object) or "none", the pair the
 // next publish takes, the configuration binding of the region (its phase,
-// the revision it applied last, its last error, an "Older:" line when it
-// only planned the package of the pointer because that one is older than
-// the applied one, and one "Held:" line for each resource it holds; "not
+// the revision it applied last, its last error, a "Waiting:" line while its
+// runs wait for a package the region does not hold yet, an "Older:" line
+// when it only planned the package of the pointer because that one is older
+// than the applied one, a "Request:" line for a request that ended without
+// what it asked for, and one "Held:" line for each resource it holds; "not
 // written yet" without a Binding object), and
 // one "warning:" line for each warning of the server.
 //
@@ -104,8 +106,21 @@ func writeBinding(b *strings.Builder, v *BindingView, err error) {
 		fmt.Fprintf(b, "Error:   %s\n", v.LastError)
 	}
 
+	if v.Waits > 0 {
+		since := ""
+		if !v.WaitSince.IsZero() {
+			since = " since " + v.WaitSince.UTC().Format(time.RFC3339)
+		}
+
+		fmt.Fprintf(b, "Waiting: %d runs waited for the package%s\n", v.Waits, since)
+	}
+
 	if v.Older != "" {
 		fmt.Fprintf(b, "Older:   %s\n", v.Older)
+	}
+
+	if v.RequestEnded != "" {
+		fmt.Fprintf(b, "Request: %s\n", v.RequestEnded)
 	}
 
 	for _, held := range v.Held {

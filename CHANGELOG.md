@@ -42,7 +42,8 @@ GitHub release.
   applied, the run records the new revision and reads and applies nothing. A pointer that reaches a region before
   its package (the servers answer 404, or cannot be reached or use their streams) is retried with the backoff until
   the package is there: the waits are counted in `waits`, not in `consecutiveFailures`, so they never make the
-  Binding `Degraded`; a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
+  Binding `Degraded`, and `waitSince`, the `Ready` message and the `Waiting:` row of `gitops status` and of
+  `norca-federation status` say how many runs waited and since when; a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
   that was published as a pair that is not above the pair the applied package was published as (the status keeps
   the object of the applied package in `lastAppliedObject`) is never applied by a run of its own, whatever the pair
   of its pointer: the run only plans it, `older` in the status (the `Ready` condition, the `Older:` row of
@@ -77,7 +78,12 @@ GitHub release.
   first package of the federation Binding, and prune what it holds, as the first run would have. A request is served
   (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded or failed without a retry; a pause ends the
   pending ones. A run prunes only for a prune-guarded request the status holds as pending; a request that cannot be
-  recorded starts no run.
+  recorded starts no run. A request of the federation Binding is for the package the status showed when it was
+  asked (`syncRequestCommit`, `pruneGuardedRequestCommit`; with no pointer seen yet, the pointer of the first run
+  that reads one): a run of another package neither applies nor prunes for it and ends it, and `requestEnded` (the
+  `Ready` message, the `Request:` row of `gitops status` and of `norca-federation status`) says to ask again. A run
+  that only records a promotion leaves a prune-guarded request pending and the Binding is run again for it. A
+  pending request removed from the spec, or set back to the served value, is dropped and not served.
 - `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
   `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
   configuration binding, the Binding `norca-system/federation`, after the Rigger stack (whose release of
@@ -98,7 +104,7 @@ GitHub release.
   `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
   `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
-  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Older:` and one `Held:` line per held resource; a
+  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Waiting:`, `Older:`, `Request:` and one `Held:` line per held resource; a
   Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another
   error) is one `Binding:` line that says why, and does not fail the command.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI

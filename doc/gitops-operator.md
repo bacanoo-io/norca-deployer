@@ -351,11 +351,21 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded, when a run failed and is not retried (a
   refused package, a plan the servers refuse, a Binding that became `Degraded`): fix the cause and ask again. A
   pause ends the pending requests too. A request the operator cannot record starts no run; its reconcile is made
-  again.
-- **A failed run does not keep the request it served**, a sync or a prune-guarded one: the operator records a
-  request as served when it takes it, before the run ends. The retries and the later runs run as if it had not
-  been asked, so a first package stays planned (`OutOfSync`) and what the release holds stays in `held`. Ask again
-  with a new `gitops sync` (with `--prune-guarded` for the held changes).
+  again. A request that is pending while only a heal runs gets a run of its own after the heal.
+- **A request of the federation Binding is for the package the status showed when it was asked**, the revision in
+  `lastSeenCommit` at that moment (`syncRequestCommit`, `pruneGuardedRequestCommit`): you decided on that
+  package, its plan and what it holds. When the status showed no pointer yet, the request is for the pointer of the
+  first run that reads one, and for no later one. A run that reads another pointer (the request waited for a
+  package the region did not hold, and the origin published again) is an ordinary run: it applies as the policy
+  says, prunes nothing that is held, and ends the request without what it asked for. `requestEnded` in the
+  status, the message of `Ready` and the `Request:` row of `gitops status` then say so with both revisions, for
+  example `prune_guarded_request "p1" was asked for e1.v2-47ae989adcb7, and the pointer names e1.v3-0c1f6b2a9d11
+  now: it ended without an apply or a prune for it; look at the status of this package and ask again`. A run that
+  only records a promotion prunes nothing: a prune-guarded request asked for that revision stays pending, and the
+  operator runs the Binding again for it.
+- **A request you take back is dropped.** Removing `sync_request` or `prune_guarded_request` from the spec, or
+  setting it back to the served value, while it is pending drops it from the status: it is not served, and the
+  retries and later runs do not carry it. A run that already started with it is not stopped.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
   the new head.
 
@@ -396,8 +406,13 @@ it while the Binding is `OutOfSync`. `lastAppliedObject` is the object of the ap
 was published; `older` says that the last run only planned the package of the pointer because it was published as a
 pair that is not above that one (see the [regional mode](multi-region.md#regional-mode)). `syncRequestPending` and `pruneGuardedRequestPending` are the requests no run
 has ended yet, `syncRequestServed` and `pruneGuardedRequestServed` the last ones a run ended ([above](#the-cli)). A
-run prunes what is held only for a `prune_guarded_request` the status holds as pending. A run that ended but could
-not write its status leaves the request pending, so the next run makes the held changes again if any are left.
+run prunes what is held only for a `prune_guarded_request` the status holds as pending, and only for the package
+it was asked for (`pruneGuardedRequestCommit`; `syncRequestCommit` is that of the sync, and
+`syncRequestOlderCommit` the older package the status showed when the sync was taken). A run that ended but could
+not write its status leaves the request pending, so the next run of that package makes the held changes again if
+any are left; when the pointer names another package by then, the request ends (`requestEnded`). `waits` and
+`waitSince` are the runs that waited for a package the region does not hold yet, and since when; the messages of
+`Ready` and `Progressing` repeat them (`... (6 runs waited since 2026-12-13T10:00:00Z)`).
 
 ## What differs from the watcher
 

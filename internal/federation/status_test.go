@@ -157,6 +157,14 @@ func TestStatus_ShowsBinding(t *testing.T) {
 			want:    head + "Binding: InSync\nApplied: e1.v3-aaaaaaaaaaaa\n",
 		},
 		{
+			name: "a wait for the package, and a request that ended",
+			binding: &federation.BindingView{Phase: "Failed", LastAppliedCommit: "e1.v2-aaaaaaaaaaaa", LastError: "fetching the package",
+				Waits: 6, WaitSince: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC), RequestEnded: "sync_request \"s1\" was asked for e1.v2: ask again"},
+			want: head + "Binding: Failed\nApplied: e1.v2-aaaaaaaaaaaa\nError:   fetching the package\n" +
+				"Waiting: 6 runs waited for the package since 2026-12-13T10:00:00Z\n" +
+				"Request: sync_request \"s1\" was asked for e1.v2: ask again\n",
+		},
+		{
 			name: "a package older than the applied one",
 			binding: &federation.BindingView{Phase: "OutOfSync", LastAppliedCommit: "e1.v9-bbbbbbbbbbbb",
 				Older: "the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9"},

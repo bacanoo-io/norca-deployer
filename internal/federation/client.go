@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	rigger "github.com/bacanoo-io/norca/rigger"
@@ -57,6 +58,14 @@ type BindingView struct {
 	// as it was published as a pair that is not above the one of the applied
 	// package, and names both pairs.
 	Older string `json:"older"`
+	// Waits counts the runs in a row that waited for the package of the
+	// pointer, which the region did not hold yet, and WaitSince is when the
+	// first of them ran.
+	Waits     int       `json:"waits"`
+	WaitSince time.Time `json:"waitSince"`
+	// RequestEnded says why the last sync or prune-guarded request ended
+	// without what it asked for.
+	RequestEnded string `json:"requestEnded"`
 	// Held are the resources the binding holds, "<kind>/<namespace>/<name>:
 	// <reason>".
 	Held []string `json:"held"`

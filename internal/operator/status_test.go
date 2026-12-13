@@ -462,3 +462,28 @@ func TestStatus_ReadyNamesAnOlderPackage(t *testing.T) {
 		}
 	}
 }
+
+// The Ready condition says how long a binding has waited for a package, and
+// that a request ended without what it asked for.
+func TestStatus_ReadyNamesTheWaitAndAnEndedRequest(t *testing.T) {
+	t.Parallel()
+
+	since := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	s := Status{BindingStatus: gitops.BindingStatus{Phase: gitops.PhaseFailed, LastError: "fetching the package", Retryable: true,
+		Waits: 4, WaitSince: since, RequestEnded: "sync_request \"s1\" ended: ask again"}}
+	s.setConditions(time.Now())
+
+	want := "fetching the package (4 runs waited since 2026-12-13T10:00:00Z); sync_request \"s1\" ended: ask again"
+	if ready := s.Condition(controller.ConditionReady); ready == nil || ready.Message != want {
+		t.Fatalf("Ready %+v; want the message %q", ready, want)
+	}
+	if p := s.Condition(controller.ConditionProgressing); p == nil || p.Message != "the run is retried: 4 runs waited since 2026-12-13T10:00:00Z" {
+		t.Fatalf("Progressing %+v", p)
+	}
+
+	s = Status{BindingStatus: gitops.BindingStatus{Phase: gitops.PhaseInSync, RequestEnded: "ask again"}}
+	s.setConditions(time.Now())
+	if ready := s.Condition(controller.ConditionReady); ready == nil || ready.Message != "ask again" {
+		t.Fatalf("Ready %+v", ready)
+	}
+}

@@ -336,6 +336,11 @@ func (s *Status) setConditions(now time.Time) {
 			progressing.Status = controller.ConditionTrue
 			progressing.Message = "the run is retried"
 		}
+		// A wait for what the servers get by themselves: how long by now.
+		if w := s.Waiting(); w != "" {
+			ready.Message += " (" + w + ")"
+			progressing.Message += ": " + w
+		}
 	case gitops.PhaseDegraded:
 		ready.Message = s.LastError
 		degraded.Status, degraded.Message = controller.ConditionTrue, s.LastError
@@ -344,6 +349,11 @@ func (s *Status) setConditions(now time.Time) {
 	default:
 		ready.Status, ready.Reason = controller.ConditionUnknown, "NotRun"
 		progressing.Reason, degraded.Reason = "NotRun", "NotRun"
+	}
+
+	// A request that ended without what it asked for is said in any phase.
+	if s.RequestEnded != "" && ready.Status != controller.ConditionUnknown {
+		ready.Message = strings.TrimPrefix(ready.Message+"; "+s.RequestEnded, "; ")
 	}
 
 	for _, c := range []controller.Condition{ready, progressing, degraded} {

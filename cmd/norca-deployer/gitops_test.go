@@ -643,12 +643,16 @@ func TestWriteStatusRows_HeldAndTakeover(t *testing.T) {
 		Held:      []string{"namespace/team: namespace"},
 		TakesOver: "norca-system/ns: an apply takes over resources no release owns: namespace/team",
 		Older:     "the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9",
+		Waits:     3, WaitSince: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC),
+		RequestEnded: "prune_guarded_request \"p1\" was asked for e1.v2-aaaaaaaaaaaa: ask again",
 	})
 
 	for _, want := range []string{
 		"Held:     namespace/team: namespace (norca-deployer gitops sync --object norca-system/federation --prune-guarded makes the change)",
 		"Takeover: norca-system/ns: an apply takes over resources no release owns: namespace/team",
 		"Older:    the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9",
+		"Waiting:  3 runs waited since 2026-12-13T10:00:00Z",
+		"Request:  prune_guarded_request \"p1\" was asked for e1.v2-aaaaaaaaaaaa: ask again",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("no %q in\n%s", want, out.String())
