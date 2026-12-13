@@ -530,11 +530,28 @@ func cancelOperations(ctx context.Context, clientFor func(stack string) (APIClie
 
 // OwnedRelease is a release a binding's stack owns: its revision and phase.
 type OwnedRelease struct {
-	Stack     string `json:"stack"`
-	Namespace string `json:"namespace"`
-	Release   string `json:"release"`
-	Revision  uint64 `json:"revision"`
-	Phase     string `json:"phase"`
+	Stack string `json:"stack"`
+	// StackNamespace is the namespace of the stack that owns the release,
+	// which need not be the one of the release.
+	StackNamespace string `json:"stack_namespace"`
+	Namespace      string `json:"namespace"`
+	Release        string `json:"release"`
+	Revision       uint64 `json:"revision"`
+	Phase          string `json:"phase"`
+}
+
+// StackNames are the stacks of a binding as its status names them, each as
+// "<namespace>/<name>", in the order of the status: what OwnedReleases
+// looks for and DestroyStacks destroys.
+func StackNames(b *config.GitOpsBinding, st *BindingStatus) []string {
+	refs := st.stackRefs(b)
+	out := make([]string, 0, len(refs))
+
+	for _, ref := range refs {
+		out = append(out, ref[0]+"/"+ref[1])
+	}
+
+	return out
 }
 
 // OwnedReleases lists the releases the stacks of a binding own.
@@ -577,7 +594,7 @@ func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 		}
 
 		if slices.ContainsFunc(refs, func(r [2]string) bool { return r[0] == o.Namespace && r[1] == o.Name }) {
-			out = append(out, OwnedRelease{Stack: o.Name, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision, Phase: rel.Status.Phase})
+			out = append(out, OwnedRelease{Stack: o.Name, StackNamespace: o.Namespace, Namespace: rel.Namespace, Release: rel.Name, Revision: rel.Status.Revision, Phase: rel.Status.Phase})
 		}
 	}
 

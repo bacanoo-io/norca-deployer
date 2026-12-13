@@ -1167,10 +1167,15 @@ Never started by a push, a poll or a drift. Without --yes it lists the releases
 and asks.
 
 With --object the stacks of a Binding object of the operator norca-gitops are
-destroyed: the binding and its status are those of the object, the object is
-paused in its spec before anything is uninstalled (gitops resume --object
-lets the operator install it again), and the servers are asked with the
-token of this command (--norca-token-env), not with one of the Binding.
+destroyed: the binding and its status are those of the object, and the
+servers are asked with the token of this command (--norca-token-env), not
+with one of the Binding. The token needs the right to write the status of
+the object too (write-status), which is checked before anything changes.
+The object is paused in its spec before anything is uninstalled (gitops
+resume --object lets the operator install it again); the command waits until
+the operator took the pause and runs nothing, and destroys only when the
+stacks and releases are still the ones it listed. When the status is not
+written after the destroy, run the command again: it writes it.
 
   norca-deployer gitops destroy --object norca-system/federation
 
@@ -1178,7 +1183,7 @@ The stack of a federation Binding is destroyed as a federation destroy: the
 servers keep the resources whose deletion stops work (a namespace or a node
 pool in use), and the releases that hold them; the command lists what they
 held and writes it to the status of the object (held). --prune-guarded has
-them remove those too. Only a Binding object with a federation source takes
+them remove those too. Only the Binding norca-system/federation takes
 --prune-guarded: the bindings of the plan are no federation bindings.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1236,7 +1241,7 @@ them remove those too. Only a Binding object with a federation source takes
 	cluster.register(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
 	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false,
-		"With --object of a federation Binding: also remove the resources whose deletion stops work, which its destroy holds otherwise")
+		"With --object norca-system/federation: also remove the resources whose deletion stops work, which its destroy holds otherwise")
 	object.register(cmd)
 	return cmd
 }

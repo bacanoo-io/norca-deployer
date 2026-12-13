@@ -4,14 +4,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,10 +166,14 @@ func (o *bindingObject) bindingStatus(ref objectRef) (gitops.BindingStatus, erro
 // binding is the binding of the object as far as a destroy of its stacks
 // needs it: its name in the operator, its region, the namespace of its
 // stack (a workbook Binding has none: its status names the stacks) and
-// whether it has a federation source, whose stack is destroyed as a
+// whether it is the federation Binding, whose stack is destroyed as a
 // federation destroy. The repository, the keys and the policy of the spec
 // are not read: this CLI does not carry the operator, and runs no Binding.
-func (o *bindingObject) binding(ref objectRef) *config.GitOpsBinding {
+//
+// A federation Binding is the Binding federation of norca-system, as for
+// the operator, which runs no other object with a federation source: such
+// an object is refused.
+func (o *bindingObject) binding(ref objectRef) (*config.GitOpsBinding, error) {
 	b := &config.GitOpsBinding{Name: ref.namespace + "." + ref.name}
 	b.Region, _ = o.spec["region"].(string)
 	if o.spec["workbook"] != nil {
@@ -174,10 +181,14 @@ func (o *bindingObject) binding(ref objectRef) *config.GitOpsBinding {
 	} else {
 		b.Namespace = ref.namespace
 	}
-	if o.spec["federation"] != nil {
+	if _, ok := o.spec["federation"]; ok {
+		if ref.namespace != config.SystemNamespace || ref.name != config.FederationBinding {
+			return nil, fmt.Errorf("the Binding object %s has a federation source, and a federation Binding is %s/%s: "+
+				"the operator runs no other, and this one is not destroyed", ref, config.SystemNamespace, config.FederationBinding)
+		}
 		b.Federation = &config.GitOpsFederation{}
 	}
-	return b
+	return b, nil
 }
 
 // statusFields are the fields of a binding's status under their JSON names.
@@ -231,24 +242,39 @@ func (a objectAPI) updateStatus(ctx context.Context, ref objectRef, change func(
 				status[k] = v
 			}
 		}
-		err = a.putStatus(ctx, ref, status, obj.modifyIndex)
+		err = a.putStatus(ctx, ref, status, obj.modifyIndex, false)
 		if !errors.Is(err, errObjectConflict) {
 			return err
 		}
-		if attempt > 0 {
-			return fmt.Errorf("%w (twice in a row): run the command again", err)
+		if attempt+1 >= objectStatusAttempts {
+			return fmt.Errorf("%w (%d times in a row)", err, objectStatusAttempts)
 		}
 	}
 }
 
+// objectStatusAttempts is the number of times updateStatus tries its write:
+// the operator writes the status of a Binding too, and a write of the
+// command comes after what it did to the cluster.
+const objectStatusAttempts = 5
+
+// errObjectForbidden is a write the token of the command has no right to.
+var errObjectForbidden = errors.New("permission denied")
+
 // putStatus replaces the status of the object, if its ModifyIndex is still
-// cas.
-func (a objectAPI) putStatus(ctx context.Context, ref objectRef, status map[string]any, cas uint64) error {
+// cas. A dry run writes nothing and checks no cas: it tells whether the
+// token may write the status, which is another right than the write of the
+// object (write-status).
+func (a objectAPI) putStatus(ctx context.Context, ref objectRef, status map[string]any, cas uint64, dryRun bool) error {
 	body, err := json.Marshal(map[string]any{"Status": status})
 	if err != nil {
 		return err
 	}
-	q := url.Values{"namespace": {ref.namespace}, "cas": {strconv.FormatUint(cas, 10)}}
+	q := url.Values{"namespace": {ref.namespace}}
+	if dryRun {
+		q.Set("dry_run", "true")
+	} else {
+		q.Set("cas", strconv.FormatUint(cas, 10))
+	}
 	code, answer, err := a.client.API(ctx, http.MethodPut, ref.path()+"/status?"+q.Encode(), body)
 	if err != nil {
 		return err
@@ -258,6 +284,8 @@ func (a objectAPI) putStatus(ctx context.Context, ref objectRef, status map[stri
 		return nil
 	case http.StatusConflict:
 		return errObjectConflict
+	case http.StatusForbidden:
+		return fmt.Errorf("writing the status of the Binding object %s: %w: HTTP %d: %s", ref, errObjectForbidden, code, strings.TrimSpace(answer))
 	default:
 		return fmt.Errorf("writing the status of the Binding object %s: HTTP %d: %s", ref, code, strings.TrimSpace(answer))
 	}
@@ -407,50 +435,179 @@ func (f *objectFlag) sync(cmd *cobra.Command, newClient clusterClient, pruneGuar
 	return nil
 }
 
+// The wait of a destroy for the operator to take the pause of the spec, and
+// the time between two reads of the object while it waits.
+var (
+	objectPauseWait = 30 * time.Second
+	objectPausePoll = time.Second
+)
+
+// objectDestroy is what a destroy of a Binding object works from: one read
+// of the object, with the binding, its status, its stacks and the releases
+// they own as that read gives them.
+type objectDestroy struct {
+	obj    *bindingObject
+	b      *config.GitOpsBinding
+	st     gitops.BindingStatus
+	stacks []string
+	owned  []gitops.OwnedRelease
+}
+
+// errRunUnderWay is the refusal of a destroy while the binding runs.
+var errRunUnderWay = errors.New("a run of the binding is under way")
+
+// destroyOf reads what a destroy of the Binding object works from, and
+// refuses what is not destroyed: an object with a federation source that is
+// not the federation Binding, pruneGuarded for a Binding that is not, a
+// Binding that has not run, one whose run is under way (the phase
+// Applying), and a stack outside the namespace of an object that is no
+// workbook Binding. The namespaces of the stacks are those the status
+// names: the operator lets only a workbook Binding write outside its own
+// namespace, so any other stack elsewhere is not one of its runs.
+func (a objectAPI) destroyOf(ctx context.Context, ref objectRef, pruneGuarded bool) (*objectDestroy, error) {
+	obj, err := a.get(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	d := &objectDestroy{obj: obj}
+	if d.b, err = obj.binding(ref); err != nil {
+		return nil, err
+	}
+	if pruneGuarded && !d.b.IsFederation() {
+		return nil, fmt.Errorf("--prune-guarded: the Binding object %s has no federation source: the destroy of its stacks holds nothing", ref)
+	}
+	if d.st, err = obj.bindingStatus(ref); err != nil {
+		return nil, err
+	}
+	if d.stacks = gitops.StackNames(d.b, &d.st); len(d.stacks) == 0 {
+		return nil, fmt.Errorf("the status of the Binding object %s names no stack: the binding has not run yet", ref)
+	}
+	if d.st.Phase == gitops.PhaseApplying {
+		return nil, fmt.Errorf("%w (the status of the Binding object %s is %s): wait for its end", errRunUnderWay, ref, gitops.PhaseApplying)
+	}
+	if d.b.Tree == nil {
+		for _, stack := range d.stacks {
+			if ns, _, _ := strings.Cut(stack, "/"); ns != ref.namespace {
+				return nil, fmt.Errorf("the status of the Binding object %s names the stack %s: only a workbook Binding has stacks outside its own namespace, "+
+					"and this one is none, so the stack is not destroyed for it", ref, stack)
+			}
+		}
+	}
+	if d.owned, err = gitops.OwnedReleases(ctx, a.client, d.b, &d.st); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// list names the stacks and the releases of the destroy, each with its
+// namespace.
+func (d *objectDestroy) list(out io.Writer, ref objectRef) {
+	fmt.Fprintf(out, "The Binding object %s has these stacks, which are destroyed:\n", ref)
+	for _, stack := range d.stacks {
+		fmt.Fprintf(out, "  - stack %s\n", stack)
+	}
+	if len(d.owned) == 0 {
+		fmt.Fprintf(out, "The Binding object %s owns no release: nothing is uninstalled, and its status is written as that of a destroyed binding\n", ref)
+		return
+	}
+	fmt.Fprintf(out, "They own these releases, which are uninstalled with their resources:\n")
+	for _, o := range d.owned {
+		fmt.Fprintf(out, "  - release %s/%s of the stack %s/%s (revision %d)\n", o.Namespace, o.Release, o.StackNamespace, o.Stack, o.Revision)
+	}
+}
+
+// same reports whether the destroy is of the stacks and releases of other.
+func (d *objectDestroy) same(other *objectDestroy) bool {
+	return slices.Equal(d.stacks, other.stacks) && slices.Equal(d.owned, other.owned)
+}
+
+// names are the stacks and the releases of the destroy in one line.
+func (d *objectDestroy) names() string {
+	releases := make([]string, 0, len(d.owned))
+	for _, o := range d.owned {
+		releases = append(releases, fmt.Sprintf("%s/%s (revision %d)", o.Namespace, o.Release, o.Revision))
+	}
+	return fmt.Sprintf("stacks %s; releases %s", strings.Join(d.stacks, ", "), cmp.Or(strings.Join(releases, ", "), "none"))
+}
+
+// awaitPause reads the object until the operator took the pause of the spec
+// (the status is paused with reason) and no run is under way, and returns
+// what the destroy works from as that read gives it. The operator may have
+// started a run before it saw the pause, and a destroy beside a run would
+// leave what the run installs. After objectPauseWait it gives up: nothing
+// is destroyed for an operator that does not answer.
+func (a objectAPI) awaitPause(ctx context.Context, ref objectRef, reason string, pruneGuarded bool) (*objectDestroy, error) {
+	deadline := time.Now().Add(objectPauseWait)
+	for {
+		d, err := a.destroyOf(ctx, ref, pruneGuarded)
+		running := errors.Is(err, errRunUnderWay)
+		switch {
+		case err != nil && !running:
+			return nil, err
+		case err == nil && d.st.Paused && d.st.PauseReason == reason:
+			return d, nil
+		}
+		if !time.Now().Before(deadline) {
+			if running {
+				return nil, err
+			}
+			return nil, fmt.Errorf("the operator did not take the pause of the Binding object %s within %s: its status does not say paused for this destroy "+
+				"(does norca-gitops run, and lead?)", ref, objectPauseWait)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(objectPausePoll):
+		}
+	}
+}
+
 // destroy is gitops destroy of a Binding object: the releases of its stacks
 // are uninstalled through the servers' stack destroy, with the client of
 // the command (the token of the person who runs it, not a token of the
-// Binding), and the object is paused. The stack of a Binding with a
-// federation source is destroyed as a federation destroy, which holds what
-// stops work unless pruneGuarded; a Binding without one holds nothing, and
-// pruneGuarded is refused for it before anything is written.
+// Binding), and the object is paused. The stack of the federation Binding
+// is destroyed as a federation destroy, which holds what stops work unless
+// pruneGuarded; any other Binding holds nothing, and pruneGuarded is
+// refused for it before anything is written.
 //
-// The operator follows the spec, so the pause is written there, and before
-// the destroy: the operator would install the stack again otherwise. It
-// stays when the destroy fails. The status then takes what a destroy leaves
-// (BindingStatus.Destroyed: no commit is the good one, so that the run
-// after gitops resume --object installs the stack again) and what the
-// destroy held.
+// In this order, each step refusing before the next:
+//
+//  1. The object is read (destroyOf), and the write of its status is tried
+//     as a dry run: that write comes last, after the destroy, and needs a
+//     right of its own (write-status).
+//  2. The stacks and releases are listed, and the person confirms.
+//  3. The spec is paused: the operator follows the spec, and would install
+//     the stack again otherwise.
+//  4. The command waits until the operator took the pause and runs nothing
+//     (awaitPause), and reads the object again: when its stacks or their
+//     releases are not the ones listed, nothing is destroyed.
+//  5. The stacks are destroyed; none when they own no release, as after a
+//     destroy whose status write failed.
+//  6. The status takes what a destroy leaves (BindingStatus.Destroyed: no
+//     commit is the good one, so that the run after gitops resume --object
+//     installs the stack again) and what the destroy held.
+//
+// From step 3 on the object stays paused whatever fails, and the errors
+// say so.
 func (f *objectFlag) destroy(cmd *cobra.Command, newClient clusterClient, yes, pruneGuarded bool) error {
 	ref, api, err := f.api(newClient)
 	if err != nil {
 		return err
 	}
 	ctx := cmd.Context()
-	obj, err := api.get(ctx, ref)
+	listed, err := api.destroyOf(ctx, ref, pruneGuarded)
 	if err != nil {
 		return err
 	}
-	b := obj.binding(ref)
-	if pruneGuarded && !b.IsFederation() {
-		return fmt.Errorf("--prune-guarded: the Binding object %s has no federation source: the destroy of its stacks holds nothing", ref)
-	}
-	st, err := obj.bindingStatus(ref)
-	if err != nil {
-		return err
-	}
-	if st.Stack == "" && len(st.Stacks) == 0 {
-		return fmt.Errorf("the status of the Binding object %s names no stack: the binding has not run yet", ref)
-	}
-	owned, err := gitops.OwnedReleases(ctx, api.client, b, &st)
-	if err != nil {
-		return err
+	if err := api.putStatus(ctx, ref, listed.obj.status, 0, true); err != nil {
+		if errors.Is(err, errObjectForbidden) {
+			return fmt.Errorf("the token of the command may not write the status of the Binding object %s, which a destroy ends with "+
+				"(the capability write-status of its kind, beside write): nothing was paused or destroyed: %w", ref, err)
+		}
+		return fmt.Errorf("the write of the status, which a destroy ends with, was refused in a dry run: nothing was paused or destroyed: %w", err)
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "The Binding object %s owns these releases, which are uninstalled with their resources:\n", ref)
-	for _, o := range owned {
-		fmt.Fprintf(out, "  - release %s/%s of the stack %s (revision %d)\n", o.Namespace, o.Release, o.Stack, o.Revision)
-	}
+	listed.list(out, ref)
 	if !yes && !confirmWith(cmd, "Destroy the stacks of the Binding object "+ref.String()+"?") {
 		return errors.New("not destroyed")
 	}
@@ -465,16 +622,29 @@ func (f *objectFlag) destroy(cmd *cobra.Command, newClient clusterClient, yes, p
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Binding object %s paused: the operator does not run it again until gitops resume --object %s\n", ref, ref)
+	fmt.Fprintf(out, "Binding object %s paused in its spec; waiting for the operator to take the pause\n", ref)
+	stays := fmt.Sprintf("nothing was destroyed, and the Binding object %s stays paused (gitops resume --object %s ends the pause)", ref, ref)
 
-	runner := &gitops.Runner{
-		Client: api.client, PruneGuarded: pruneGuarded,
-		Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) },
-	}
-	held, err := gitops.DestroyStacks(ctx, runner, b, &st)
-	writeDestroyHeld(out, "--object "+ref.String(), held)
+	now, err := api.awaitPause(ctx, ref, reason, pruneGuarded)
 	if err != nil {
-		return fmt.Errorf("%w (the Binding object %s stays paused)", err, ref)
+		return fmt.Errorf("%w: %s; run the command again when the status of the object says paused", err, stays)
+	}
+	if !now.same(listed) {
+		return fmt.Errorf("the stacks and releases of the Binding object %s are not the ones that were listed (now: %s): %s; "+
+			"run the command again to see and confirm them", ref, now.names(), stays)
+	}
+
+	var held []string
+	if len(now.owned) > 0 {
+		runner := &gitops.Runner{
+			Client: api.client, PruneGuarded: pruneGuarded,
+			Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) },
+		}
+		held, err = gitops.DestroyStacks(ctx, runner, now.b, &now.st)
+		writeDestroyHeld(out, "--object "+ref.String(), held)
+		if err != nil {
+			return fmt.Errorf("%w (the Binding object %s stays paused)", err, ref)
+		}
 	}
 	err = api.updateStatus(ctx, ref, func(st *gitops.BindingStatus) {
 		st.Destroyed()
@@ -482,7 +652,8 @@ func (f *objectFlag) destroy(cmd *cobra.Command, newClient clusterClient, yes, p
 		st.Held = held
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("the stacks are destroyed and the Binding object %s is paused, but its status was not written, so a resume would not "+
+			"install them again: %w; run the command again: it writes the status", ref, err)
 	}
 	fmt.Fprintf(out, "Binding object %s destroyed and paused; gitops resume --object %s lets the operator install it again\n", ref, ref)
 	return nil

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // destroyCluster serves what gitops destroy --object asks of the servers:
@@ -30,6 +31,32 @@ type destroyCluster struct {
 	// statuses are the statuses written.
 	statuses []map[string]any
 	tokens   []string
+	// probes are the dry runs of a status write.
+	probes int
+
+	// silent is an operator that does not run: the pause of the spec never
+	// reaches the status.
+	silent bool
+	// onPause changes the object when the operator sees the pause, after it
+	// wrote the pause to the status.
+	onPause func(c *destroyCluster, status map[string]any)
+	// forbidStatus refuses every status write, a dry run too, as for a
+	// token without write-status.
+	forbidStatus bool
+	// loseStatus is the number of status writes (no dry runs) to refuse
+	// with a conflict.
+	loseStatus int
+	// extra are releases the stacks own beside the two of the cluster.
+	extra []map[string]any
+	// gone are the stacks whose releases a destroy uninstalled.
+	gone []string
+}
+
+// release is a release of the list of releases, owned by a stack.
+func release(namespace, name, stackNamespace, stack string, revision int) map[string]any {
+	return map[string]any{"Namespace": namespace, "Name": name,
+		"Spec":   map[string]any{"owner": map[string]string{"kind": "stack", "namespace": stackNamespace, "name": stack}},
+		"Status": map[string]any{"phase": "Deployed", "revision": revision}}
 }
 
 func newDestroyCluster(t *testing.T, namespace, name string, spec, status map[string]any, holds ...string) (*destroyCluster, string) {
@@ -60,13 +87,19 @@ func (c *destroyCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.writeStatus(w, r)
 	case strings.HasPrefix(r.URL.Path, "/v1/object/gitops.norca.io/Binding/"):
 		c.objects.ServeHTTP(w, r)
+		if r.Method == http.MethodPut {
+			c.operatorSeesThePause()
+		}
 	case r.URL.Path == "/v1/releases":
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"Namespace": "norca-system", "Name": "pools", "Spec": map[string]any{"owner": map[string]string{"kind": "stack", "namespace": "norca-system", "name": "federation"}},
-				"Status": map[string]any{"phase": "Deployed", "revision": 4}},
-			{"Namespace": "apps", "Name": "cache", "Spec": map[string]any{"owner": map[string]string{"kind": "stack", "namespace": "apps", "name": "shop"}},
-				"Status": map[string]any{"phase": "Deployed", "revision": 2}},
+		c.mu.Lock()
+		all := append([]map[string]any{release("norca-system", "pools", "norca-system", "federation", 4), release("apps", "cache", "apps", "shop", 2)}, c.extra...)
+		left := slices.DeleteFunc(all, func(rel map[string]any) bool {
+			owner := rel["Spec"].(map[string]any)["owner"].(map[string]string)
+			return slices.Contains(c.gone, owner["namespace"]+"/"+owner["name"])
 		})
+		c.mu.Unlock()
+
+		_ = json.NewEncoder(w).Encode(left)
 	case r.URL.Path == "/v1/agent/self":
 		_, _ = w.Write([]byte(`{"config":{"Region":"eu"}}`))
 	case r.Method == http.MethodPut && r.URL.Path == "/v1/rigger/stack/destroy":
@@ -78,6 +111,11 @@ func (c *destroyCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		c.mu.Lock()
 		c.destroys = append(c.destroys, body)
+		if pruned, _ := body["PruneGuarded"].(bool); len(c.holds) == 0 || pruned {
+			// The releases of every stack are gone: the tests destroy one
+			// stack, or the stacks of one workbook.
+			c.gone = append(c.gone, "norca-system/federation", "apps/shop", "team-a/web")
+		}
 		c.mu.Unlock()
 
 		_ = json.NewEncoder(w).Encode(map[string]any{"namespace": "norca-system", "name": "op-1",
@@ -99,8 +137,34 @@ func (c *destroyCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// operatorSeesThePause does what the operator does of a spec that is paused:
+// it writes the pause and its reason to the status.
+func (c *destroyCluster) operatorSeesThePause() {
+	c.objects.mu.Lock()
+	defer c.objects.mu.Unlock()
+
+	spec, _ := c.objects.obj["Spec"].(map[string]any)
+	if c.silent || spec["paused"] != true {
+		return
+	}
+
+	status, _ := c.objects.obj["Status"].(map[string]any)
+	if status == nil {
+		status = map[string]any{}
+		c.objects.obj["Status"] = status
+	}
+
+	status["paused"], status["pauseReason"] = true, spec["pause_reason"]
+	c.objects.index++
+
+	if c.onPause != nil {
+		c.onPause(c, status)
+	}
+}
+
 // writeStatus is the status write of the object API: the body names the
-// status, and the write is made if the ModifyIndex is still the cas.
+// status, and the write is made if the ModifyIndex is still the cas. A dry
+// run checks the right to write and writes nothing.
 func (c *destroyCluster) writeStatus(w http.ResponseWriter, r *http.Request) {
 	var body struct{ Status map[string]any }
 	if r.Method != http.MethodPut || json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -110,6 +174,30 @@ func (c *destroyCluster) writeStatus(w http.ResponseWriter, r *http.Request) {
 
 	c.objects.mu.Lock()
 	defer c.objects.mu.Unlock()
+
+	c.mu.Lock()
+	forbid, dry := c.forbidStatus, r.URL.Query().Get("dry_run") == "true"
+	lose := !dry && c.loseStatus > 0
+	if dry {
+		c.probes++
+	}
+	if lose {
+		c.loseStatus--
+	}
+	c.mu.Unlock()
+
+	switch {
+	case forbid:
+		http.Error(w, "Permission denied", http.StatusForbidden)
+		return
+	case lose:
+		c.objects.index++
+		http.Error(w, "object modified concurrently", http.StatusConflict)
+		return
+	case dry:
+		_ = json.NewEncoder(w).Encode(c.objects.obj)
+		return
+	}
 
 	if r.URL.Query().Get("cas") != itoa(c.objects.index) {
 		http.Error(w, "object modified concurrently", http.StatusConflict)
@@ -182,10 +270,11 @@ func TestGitOpsDestroy_FederationObject(t *testing.T) {
 
 			// The pause of the spec comes before the destroy, with the
 			// rest of the spec as it was.
+			probed := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/federation/status")
 			paused := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/federation")
 			destroyed := slices.Index(c.calls, "PUT /v1/rigger/stack/destroy")
-			if paused < 0 || paused > destroyed {
-				t.Fatalf("the object is not paused before the destroy: %v", c.calls)
+			if c.probes != 1 || probed < 0 || probed > paused || paused > destroyed {
+				t.Fatalf("%d probes; want the status write tried, then the object paused, then the destroy: %v", c.probes, c.calls)
 			}
 
 			spec := c.objects.lastSpec(t)
@@ -220,7 +309,8 @@ func TestGitOpsDestroy_FederationObject(t *testing.T) {
 				t.Fatalf("stdout %s; want the command that removes what is held", stdout)
 			}
 
-			if !strings.Contains(stdout, "norca-system/pools") || !strings.Contains(stdout, "gitops resume --object norca-system/federation") {
+			if !strings.Contains(stdout, "release norca-system/pools of the stack norca-system/federation") ||
+				!strings.Contains(stdout, "gitops resume --object norca-system/federation") {
 				t.Fatalf("stdout %s; want the release listed and the resume named", stdout)
 			}
 
@@ -294,4 +384,223 @@ func TestGitOpsDestroy_ObjectThatNeverRan(t *testing.T) {
 	if len(c.destroys) != 0 || len(c.statuses) != 0 || len(c.objects.puts) != 0 {
 		t.Fatalf("a destroy of nothing wrote or destroyed: %v", c.calls)
 	}
+}
+
+// shortPauseWait makes the wait for the operator short for a test.
+func shortPauseWait(t *testing.T) {
+	t.Helper()
+
+	wait, poll := objectPauseWait, objectPausePoll
+	objectPauseWait, objectPausePoll = 60*time.Millisecond, 5*time.Millisecond
+
+	t.Cleanup(func() { objectPauseWait, objectPausePoll = wait, poll })
+}
+
+// untouched fails the test when the command destroyed something or wrote
+// the status; paused says whether it may have paused the object.
+func untouched(t *testing.T, c *destroyCluster, paused bool) {
+	t.Helper()
+
+	if len(c.destroys) != 0 || len(c.statuses) != 0 || (!paused && len(c.objects.puts) != 0) {
+		t.Fatalf("the command wrote or destroyed: %v", c.calls)
+	}
+}
+
+// The status write of a Binding needs a right of its own (write-status),
+// and it comes last: a token without it is refused before the object is
+// paused, by a dry run of the write. A status write that fails after the
+// destroy says what was done and what was not, and the command run again
+// uninstalls nothing more and writes the status.
+func TestGitOpsDestroy_ObjectStatusWrite(t *testing.T) {
+	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
+	args := []string{"gitops", "destroy", "--object", "norca-system/federation", "--yes"}
+
+	t.Run("a token without the right is refused before the pause", func(t *testing.T) {
+		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, federationObjectStatus())
+		c.forbidStatus = true
+
+		code, _, stderr := execute(t, append(args, "--server", server)...)
+		if code == exitOK || !strings.Contains(stderr, "write-status") || !strings.Contains(stderr, "nothing was paused or destroyed") {
+			t.Fatalf("code %d stderr %s", code, stderr)
+		}
+
+		untouched(t, c, false)
+	})
+
+	t.Run("a write lost after the destroy is made by the next run", func(t *testing.T) {
+		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, federationObjectStatus())
+		c.loseStatus = objectStatusAttempts
+
+		code, _, stderr := execute(t, append(args, "--server", server)...)
+		for _, want := range []string{"the stacks are destroyed", "is paused", "status was not written", "run the command again"} {
+			if code == exitOK || !strings.Contains(stderr, want) {
+				t.Fatalf("code %d stderr %s; want %q", code, stderr, want)
+			}
+		}
+
+		if len(c.destroys) != 1 || len(c.statuses) != 0 {
+			t.Fatalf("%d destroys, %d status writes: %v", len(c.destroys), len(c.statuses), c.calls)
+		}
+
+		// The stack is empty now: the same command uninstalls nothing and
+		// writes the status of a destroyed binding.
+		code, stdout, stderr := execute(t, append(args, "--server", server)...)
+		if code != exitOK || !strings.Contains(stdout, "owns no release") {
+			t.Fatalf("the second run: code %d stdout %s stderr %s", code, stdout, stderr)
+		}
+
+		if len(c.destroys) != 1 || len(c.statuses) != 1 {
+			t.Fatalf("after the second run: %d destroys, %d status writes: %v", len(c.destroys), len(c.statuses), c.calls)
+		}
+
+		if st := c.statuses[0]; st["paused"] != true || st["lastGoodCommit"] != nil || st["phase"] != "OutOfSync" || st["held"] != nil {
+			t.Fatalf("status %v; want the status of a destroyed binding", st)
+		}
+	})
+}
+
+// The destroy waits until the operator took the pause, and works from the
+// object as it is then: it refuses while a run is under way, when the
+// operator does not answer, and when the stacks or their releases are not
+// the ones that were listed.
+func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
+	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
+	args := []string{"gitops", "destroy", "--object", "norca-system/federation", "--yes"}
+
+	setup := func(t *testing.T, status map[string]any) (*destroyCluster, []string) {
+		t.Helper()
+		shortPauseWait(t)
+
+		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, status)
+
+		return c, append(slices.Clone(args), "--server", server)
+	}
+
+	t.Run("a run is under way", func(t *testing.T) {
+		status := federationObjectStatus()
+		status["phase"] = "Applying"
+		c, args := setup(t, status)
+
+		code, _, stderr := execute(t, args...)
+		if code == exitOK || !strings.Contains(stderr, "a run of the binding is under way") {
+			t.Fatalf("code %d stderr %s", code, stderr)
+		}
+
+		untouched(t, c, false)
+	})
+
+	t.Run("the operator does not take the pause", func(t *testing.T) {
+		c, args := setup(t, federationObjectStatus())
+		c.silent = true
+
+		code, _, stderr := execute(t, args...)
+		for _, want := range []string{"did not take the pause", "nothing was destroyed", "stays paused"} {
+			if code == exitOK || !strings.Contains(stderr, want) {
+				t.Fatalf("code %d stderr %s; want %q", code, stderr, want)
+			}
+		}
+
+		untouched(t, c, true)
+	})
+
+	t.Run("a run started before the operator took the pause", func(t *testing.T) {
+		c, args := setup(t, federationObjectStatus())
+		c.onPause = func(_ *destroyCluster, status map[string]any) { status["phase"] = "Applying" }
+
+		code, _, stderr := execute(t, args...)
+		if code == exitOK || !strings.Contains(stderr, "a run of the binding is under way") || !strings.Contains(stderr, "nothing was destroyed") {
+			t.Fatalf("code %d stderr %s", code, stderr)
+		}
+
+		untouched(t, c, true)
+	})
+
+	t.Run("a release was added after the list", func(t *testing.T) {
+		c, args := setup(t, federationObjectStatus())
+		c.onPause = func(c *destroyCluster, _ map[string]any) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+
+			c.extra = append(c.extra, release("norca-system", "quotas", "norca-system", "federation", 1))
+		}
+
+		code, _, stderr := execute(t, args...)
+		for _, want := range []string{"are not the ones that were listed", "norca-system/quotas", "nothing was destroyed", "run the command again"} {
+			if code == exitOK || !strings.Contains(stderr, want) {
+				t.Fatalf("code %d stderr %s; want %q", code, stderr, want)
+			}
+		}
+
+		untouched(t, c, true)
+	})
+
+	t.Run("a stack was added after the list", func(t *testing.T) {
+		shortPauseWait(t)
+
+		stacks := func(names ...string) []any {
+			var out []any
+			for _, n := range names {
+				out = append(out, map[string]any{"namespace": "team-a", "stack": n, "outcome": "applied"})
+			}
+
+			return out
+		}
+
+		c, server := newDestroyCluster(t, "norca-system", "platform", map[string]any{"workbook": map[string]any{}, "repository": map[string]any{"url": "u"}},
+			map[string]any{"binding": "norca-system.platform", "phase": "InSync", "stacks": stacks("web")})
+		c.extra = []map[string]any{release("team-a", "web", "team-a", "web", 3)}
+		c.onPause = func(_ *destroyCluster, status map[string]any) { status["stacks"] = stacks("web", "db") }
+
+		code, stdout, stderr := execute(t, "gitops", "destroy", "--object", "norca-system/platform", "--yes", "--server", server)
+		if code == exitOK || !strings.Contains(stderr, "are not the ones that were listed") || !strings.Contains(stderr, "team-a/db") {
+			t.Fatalf("code %d stderr %s", code, stderr)
+		}
+
+		// The list names each stack with its namespace.
+		if !strings.Contains(stdout, "stack team-a/web") || !strings.Contains(stdout, "release team-a/web of the stack team-a/web") {
+			t.Fatalf("stdout %s; want the stack and its release with their namespaces", stdout)
+		}
+
+		untouched(t, c, true)
+	})
+}
+
+// Only the Binding federation of norca-system is a federation Binding, as
+// for the operator: another object with a federation source is refused
+// before anything is written. A stack of a Binding is in the namespace of
+// the object; only a workbook Binding has stacks elsewhere.
+func TestGitOpsDestroy_ObjectRefusals(t *testing.T) {
+	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
+
+	for name, prune := range map[string][]string{"plain": nil, "prune-guarded": {"--prune-guarded"}} {
+		t.Run("a federation source outside norca-system/federation, "+name, func(t *testing.T) {
+			status := federationObjectStatus()
+			status["binding"] = "apps.shop"
+			c, server := newDestroyCluster(t, "apps", "shop", map[string]any{"federation": federation}, status)
+
+			code, _, stderr := execute(t, append([]string{"gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server}, prune...)...)
+			if code == exitOK || !strings.Contains(stderr, "a federation Binding is norca-system/federation") {
+				t.Fatalf("code %d stderr %s", code, stderr)
+			}
+
+			if c.probes != 0 {
+				t.Fatalf("%d probes of a refused object", c.probes)
+			}
+
+			untouched(t, c, false)
+		})
+	}
+
+	t.Run("a stack in another namespace than the object", func(t *testing.T) {
+		c, server := newDestroyCluster(t, "apps", "shop", map[string]any{"repository": map[string]any{"url": "u"}},
+			map[string]any{"binding": "apps.shop", "phase": "InSync",
+				"stacks": []any{map[string]any{"namespace": "norca-system", "stack": "federation", "outcome": "applied"}}})
+
+		code, _, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server)
+		if code == exitOK || !strings.Contains(stderr, "norca-system/federation") || !strings.Contains(stderr, "only a workbook Binding has stacks outside its own namespace") {
+			t.Fatalf("code %d stderr %s", code, stderr)
+		}
+
+		untouched(t, c, false)
+	})
 }
