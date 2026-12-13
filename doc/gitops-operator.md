@@ -424,12 +424,13 @@ make. `plannedObject` is the package `held` and `takesOver` are of, the object o
 planned was for. `takesOver` is what a plan that was not applied would take over, for example
 `norca-system/base: an apply takes over resources no release owns: namespace/team`; the message of `Ready` repeats
 it while the Binding is `OutOfSync`. `lastAppliedObject` is the object of the applied package, `<epoch>.<version>-<digest>` as it
-was published; `older` says that the last run only planned the package of the pointer because it was published as a
-pair that is not above that one (see the [regional mode](multi-region.md#regional-mode)). `syncRequestPending` and `pruneGuardedRequestPending` are the requests no run
+was published, and `lastAppliedLineage` the lineage of the config of the federation it was published in, which its
+signature names; `older` says that the last run only planned the package of the pointer because it was published as a
+pair that is not above that one, or in a config of another lineage (see the [regional mode](multi-region.md#regional-mode)). `syncRequestPending` and `pruneGuardedRequestPending` are the requests no run
 has ended yet, `syncRequestServed` and `pruneGuardedRequestServed` the last ones a run ended ([above](#the-cli)). A
 run prunes what is held only for a `prune_guarded_request` the status holds as pending, and only for the package
 it was asked for (`pruneGuardedRequestObject`, the `plannedObject` shown when it was taken; `syncRequestCommit` is
-the revision the sync was asked for, and `syncRequestOlderCommit` the older package the status showed when the
+the revision the sync was asked for, and `syncRequestOlderCommit` the package of `older` the status showed when the
 sync was taken). A run that ended but could
 not write its status leaves the request pending, so the next run of that package makes the held changes again if
 any are left; when the pointer names another package by then, the request ends (`requestEnded`). `waits` and

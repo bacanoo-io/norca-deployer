@@ -26,7 +26,9 @@ import (
 
 // signedModule is the module a signature of a package names; its version is
 // "<epoch>.<version>" of the pair the package was published as, so that a
-// signature never counts for another pair.
+// signature never counts for another pair, and its lineage that of the
+// config it was published in, so that it never counts for that pair of a
+// config made fresh either.
 const signedModule = "federation"
 
 // The bounds of the files of a stack archive, as Rigger bounds them: the
@@ -36,26 +38,33 @@ const (
 	maxStackFiles = 4096
 )
 
-// Verify checks the envelope of the package epoch.version against the
-// digest of its pointer and returns the files of its stack by their paths.
-// In this order:
+// Verify checks the envelope of the package epoch.version of the config of
+// lineage against the digest of its pointer and returns the files of its
+// stack by their paths. In this order:
 //
-//  1. Each trusted key is a PEM public key, and there is one at least.
+//  1. Each trusted key is a PEM public key, and there is one at least; the
+//     lineage is not empty.
 //  2. The envelope reads (fedpackage.Read).
 //  3. A signature by one of the trusted keys signs digest for the module
-//     federation and the version "<epoch>.<version>". This comes before the
-//     stack is loaded: nothing of the stack is parsed that no trusted key
-//     vouches for.
+//     federation, the version "<epoch>.<version>" and the lineage. A
+//     statement that names another lineage, or none, does not count: it is
+//     of a package of another config, whose pairs start again. This comes
+//     before the stack is loaded: nothing of the stack is parsed that no
+//     trusted key vouches for.
 //  4. The stack loads at the root of the files of its archive, and has the
 //     digest.
 //
 // The files are those the digest covers: the archive's, without the files
 // whose path has an element that starts with a dot (the manifest of the
 // archive among them), which neither the digest nor Rigger reads.
-func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest string, trustedKeys []string) (map[string][]byte, error) {
+func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest, lineage string, trustedKeys []string) (map[string][]byte, error) {
 	keys, err := parseKeys(trustedKeys)
 	if err != nil {
 		return nil, err
+	}
+
+	if lineage == "" {
+		return nil, errors.New("no lineage of the config of the federation to check the signature for")
 	}
 
 	archive, sigs, err := fedpackage.Read(envelope)
@@ -64,9 +73,16 @@ func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest 
 	}
 
 	pair := fmt.Sprintf("%d.%d", epoch, version)
-	if len(sign.VerifyStatement(digest, signedModule, pair, sigs, keys)) == 0 {
-		return nil, fmt.Errorf("no signature by a trusted key signs the digest %s for the version %s (%d signatures in the package)",
-			digest, pair, len(sigs))
+	if len(sign.VerifyStatement(digest, signedModule, pair, lineage, sigs, keys)) == 0 {
+		// What the statements name is said, not trusted: it tells a package
+		// of another config from one no trusted key signed.
+		named := "none of them names a lineage"
+		if others := sign.Lineages(digest, sigs); len(others) > 0 {
+			named = "they name the lineage " + strings.Join(others, ", ")
+		}
+
+		return nil, fmt.Errorf("no signature by a trusted key signs the digest %s for the version %s of the lineage %s, "+
+			"the config of the federation the servers hold (%d signatures in the package: %s)", digest, pair, lineage, len(sigs), named)
 	}
 
 	if err := checkDigest(ctx, archive, digest); err != nil {

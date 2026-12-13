@@ -10,7 +10,8 @@
 // (vendored), at the root of its files, whose releases render
 // only configuration (no job, no secret, no generated value). It carries the
 // values of each region as regions/<region>.vars.hcl. A publish signs the
-// tree digest of the stack for the (epoch, version) pair it is published as,
+// tree digest of the stack for the (epoch, version) pair it is published as
+// and the lineage of the config of the federation it is published in,
 // packs the stack and the signature into the envelope of package fedpackage,
 // and sends it to the origin region, which checks it again for every region
 // of the federation.
@@ -41,7 +42,9 @@ import (
 const (
 	// signedModule is the module a signature of a package names; its
 	// version is "<epoch>.<version>" of the pair the package is published
-	// as, so that a signature never counts for another pair.
+	// as, so that a signature never counts for another pair, and its
+	// lineage that of the config of the origin, so that it never counts for
+	// the same pair of a config made fresh.
 	signedModule = "federation"
 
 	// regionFiles matches the value files of the regions, at the root of
@@ -74,6 +77,11 @@ type PublishOptions struct {
 	AllowedKinds []string
 	// VendorOut, when set, also writes the vendored stack there for review.
 	VendorOut string
+	// Lineage, when set, is the lineage the config of the origin must have:
+	// the publish is refused when the origin reports another one, before
+	// anything is signed. Without it the package is signed for the lineage
+	// the origin reports, which its servers check against their config.
+	Lineage string
 }
 
 // Publisher publishes configuration packages.
@@ -133,10 +141,13 @@ func (e *DiagnosticsError) Error() string {
 //     regions/<region>.vars.hcl (Engine.CheckFederationStack), and stops at
 //     the first refusal, naming the region.
 //  4. It reads the state of the federation (Current) for the pair the next
-//     publish takes, and refuses when the region of the API is not the
-//     origin.
-//  5. It signs the tree digest of the vendored stack for module federation
-//     and version "<epoch>.<version>" of that pair.
+//     publish takes and the lineage of the config, and refuses when the
+//     region of the API is not the origin, when the origin reports no
+//     lineage, or another one than o.Lineage asks for.
+//  5. It signs the tree digest of the vendored stack for module federation,
+//     version "<epoch>.<version>" of that pair and that lineage. The lineage
+//     comes from the origin unsigned: the servers refuse a statement whose
+//     lineage is not that of their config, so a wrong one publishes nothing.
 //  6. It packs the stack (Stack.Archive) and the signature into the envelope
 //     (fedpackage.Write), at most fedpackage.MaxBytes.
 //  7. It sends the envelope with the pair, the digest, the public key and
@@ -197,12 +208,22 @@ func (p *Publisher) Publish(ctx context.Context, o PublishOptions) (*api.Federat
 			strings.Join(cur.Warnings, "; "))
 	}
 
+	if cur.Lineage == "" {
+		return nil, fmt.Errorf("the origin %s reports no lineage of the config of the federation: a package is signed for it "+
+			"(the servers give the config its lineage when they make it; publish again)", cur.Origin)
+	}
+
+	if o.Lineage != "" && o.Lineage != cur.Lineage {
+		return nil, fmt.Errorf("the config of the federation in the origin %s has the lineage %s, not %s as asked: "+
+			"the config was made again, and nothing was signed", cur.Origin, cur.Lineage, o.Lineage)
+	}
+
 	digest, err := st.Digest()
 	if err != nil {
 		return nil, fmt.Errorf("the digest of the vendored stack: %w", err)
 	}
 
-	sig, err := sign.Sign(key, digest, signedModule, fmt.Sprintf("%d.%d", cur.Next.Epoch, cur.Next.Version))
+	sig, err := sign.ForLineage(key, digest, signedModule, fmt.Sprintf("%d.%d", cur.Next.Epoch, cur.Next.Version), cur.Lineage)
 	if err != nil {
 		return nil, fmt.Errorf("signing the package: %w", err)
 	}

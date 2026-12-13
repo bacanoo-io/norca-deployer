@@ -56,7 +56,7 @@ type BindingView struct {
 	LastError string `json:"lastError"`
 	// Older says that the binding only planned the package of the pointer,
 	// as it was published as a pair that is not above the one of the applied
-	// package, and names both pairs.
+	// package, or in a config of another lineage, and names both.
 	Older string `json:"older"`
 	// Waits counts the runs in a row that waited for the package of the
 	// pointer, which the region did not hold yet, and WaitSince is when the

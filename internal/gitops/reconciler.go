@@ -821,8 +821,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// one since the status was read above.
 	applied, appliedDigest := st.LastAppliedCommit, st.LastAppliedDigest
 	var (
-		appliedObject string
-		bound         *boundRequest
+		appliedObject, appliedLineage string
+		bound                         *boundRequest
 	)
 	if binding.IsFederation() {
 		cur, err := r.updateStatus(ctx, &binding, nil)
@@ -832,6 +832,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
 		}
 		applied, appliedDigest, appliedObject = cur.LastAppliedCommit, cur.LastAppliedDigest, cur.LastAppliedObject
+		appliedLineage = cur.LastAppliedLineage
 		// The requests as they are recorded now: the run with prune-guarded
 		// is the run of a request the status holds, never of one it lost or
 		// a person took back. Each counts for the package it was asked for
@@ -897,7 +898,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}}
 	// Only a federation run holds resources, so only it prunes them, for a
 	// request of bound that counts for its package.
-	runner.AppliedObject, runner.Request = appliedObject, bound
+	runner.AppliedObject, runner.AppliedLineage, runner.Request = appliedObject, appliedLineage, bound
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)

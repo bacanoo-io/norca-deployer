@@ -119,6 +119,9 @@ func newEngine(t *testing.T) *rigger.Engine {
 	return eng
 }
 
+// testLineage is the lineage of the config of the fake origin.
+const testLineage = "6f1c0c1e-5a0b-4d0e-9d3a-0a1b2c3d4e5f"
+
 // fakeAPI is the federation endpoints of a region that is the origin, whose
 // next pair is next. It records the publishes.
 type fakeAPI struct {
@@ -128,7 +131,7 @@ type fakeAPI struct {
 
 func newFakeAPI(next api.FederationPair) *fakeAPI {
 	return &fakeAPI{current: api.FederationCurrent{
-		Region: "us", Origin: "us", Regions: []string{"eu", "us"}, Next: next,
+		Region: "us", Origin: "us", Regions: []string{"eu", "us"}, Next: next, Lineage: testLineage,
 	}}
 }
 
@@ -261,12 +264,19 @@ func TestPublish_SendsNextPair(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if signers := sign.VerifyStatement(req.Digest, "federation", "2.7", sigs, []sign.PublicKey{pub}); !slices.Equal(signers, []string{pub.ID}) {
-		t.Errorf("signers for 2.7: %q, want %q", signers, pub.ID)
+	if signers := sign.VerifyStatement(req.Digest, "federation", "2.7", testLineage, sigs, []sign.PublicKey{pub}); !slices.Equal(signers, []string{pub.ID}) {
+		t.Errorf("signers for 2.7 of the lineage of the origin: %q, want %q", signers, pub.ID)
 	}
 
-	if signers := sign.VerifyStatement(req.Digest, "federation", "2.6", sigs, []sign.PublicKey{pub}); len(signers) != 0 {
+	if signers := sign.VerifyStatement(req.Digest, "federation", "2.6", testLineage, sigs, []sign.PublicKey{pub}); len(signers) != 0 {
 		t.Errorf("signers for 2.6: %q, want none", signers)
+	}
+
+	// The statement is bound to the config it was published in: it does
+	// not count for the same pair of a config made again.
+	const other = "0b7e4c52-91aa-4f6d-8c11-7d2e5f3a9b60"
+	if signers := sign.VerifyStatement(req.Digest, "federation", "2.7", other, sigs, []sign.PublicKey{pub}); len(signers) != 0 {
+		t.Errorf("signers for 2.7 of another lineage: %q, want none", signers)
 	}
 
 	if resp.Pointer.Epoch != 2 || resp.Pointer.Version != 7 || resp.Pointer.Digest != req.Digest {
@@ -448,6 +458,48 @@ func TestPublish_NotOrigin(t *testing.T) {
 
 	if len(fake.published) != 0 {
 		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+// A package is signed for the lineage of the config of the origin: without
+// one nothing is signed, and with -lineage only for the lineage asked.
+func TestPublish_Lineage(t *testing.T) {
+	t.Parallel()
+
+	const other = "0b7e4c52-91aa-4f6d-8c11-7d2e5f3a9b60"
+
+	for name, tc := range map[string]struct {
+		reported, asked string
+		want            string
+	}{
+		"the origin reports none":        {want: "reports no lineage"},
+		"another one than asked":         {reported: testLineage, asked: other, want: "has the lineage " + testLineage + ", not " + other},
+		"the one asked":                  {reported: testLineage, asked: testLineage},
+		"none asked, the one of the day": {reported: other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 3})
+			fake.current.Lineage = tc.reported
+
+			_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: writeStack(t, fedStack("", nil)), Lineage: tc.asked})
+			if tc.want == "" {
+				if err != nil || len(fake.published) != 1 {
+					t.Fatalf("Publish: %v, %d publishes; want one", err, len(fake.published))
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Publish: %v, want an error with %q", err, tc.want)
+			}
+
+			if len(fake.published) != 0 {
+				t.Errorf("%d publishes, want none", len(fake.published))
+			}
+		})
 	}
 }
 

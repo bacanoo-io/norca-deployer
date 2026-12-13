@@ -82,6 +82,13 @@ func packedStack(t *testing.T, files fstest.MapFS) (digest string, archive []byt
 	return digest, archive
 }
 
+// The lineages of the tests: the one the fake cluster reports of its
+// config unless a test sets another, and the one of a config made again.
+const (
+	fedLineage      = "6f1c0c1e-5a0b-4d0e-9d3a-0a1b2c3d4e5f"
+	fedOtherLineage = "0b7e4c52-91aa-4f6d-8c11-7d2e5f3a9b60"
+)
+
 // fedKey is a signing key of the tests and the PEM of its public key.
 type fedKey struct {
 	key       *ecdsa.PrivateKey
@@ -121,10 +128,28 @@ func signedPackage(t *testing.T, key fedKey, epoch, version uint64, files fstest
 	return envelopeOf(t, key, epoch, version, digest, archive, signedFor)
 }
 
+// signedPackageIn is the package epoch.version of the files, signed by key
+// for its pair in the config of lineage ("" signs a statement without one).
+func signedPackageIn(t *testing.T, key fedKey, lineage string, epoch, version uint64, files fstest.MapFS) fedPackage {
+	t.Helper()
+
+	digest, archive := packedStack(t, files)
+
+	return envelopeIn(t, key, lineage, epoch, version, digest, archive, "")
+}
+
 // envelopeOf packs the archive and a signature by key of digest for the
-// version signedFor ("" for the pair) as the package epoch.version of
-// digest.
+// version signedFor ("" for the pair) and the lineage of the fake cluster
+// as the package epoch.version of digest.
 func envelopeOf(t *testing.T, key fedKey, epoch, version uint64, digest string, archive []byte, signedFor string) fedPackage {
+	t.Helper()
+
+	return envelopeIn(t, key, fedLineage, epoch, version, digest, archive, signedFor)
+}
+
+// envelopeIn is envelopeOf with the signature made for lineage; "" signs a
+// statement that names none.
+func envelopeIn(t *testing.T, key fedKey, lineage string, epoch, version uint64, digest string, archive []byte, signedFor string) fedPackage {
 	t.Helper()
 
 	pair := fmt.Sprintf("%d.%d", epoch, version)
@@ -132,7 +157,17 @@ func envelopeOf(t *testing.T, key fedKey, epoch, version uint64, digest string, 
 		signedFor = pair
 	}
 
-	sig, err := sign.Sign(key.key, digest, "federation", signedFor)
+	var (
+		sig sign.Signature
+		err error
+	)
+
+	if lineage == "" {
+		sig, err = sign.Sign(key.key, digest, "federation", signedFor)
+	} else {
+		sig, err = sign.ForLineage(key.key, digest, "federation", signedFor, lineage)
+	}
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,10 +577,12 @@ func (p *packageAnswer) API(ctx context.Context, method, path string, body []byt
 	return p.fakeNorca.API(ctx, method, path, body)
 }
 
-// appliedStatus is the status of a binding that applied the package.
+// appliedStatus is the status of a binding that applied the package, in the
+// config of the lineage the fake cluster reports.
 func appliedStatus(b *config.GitOpsBinding, p fedPackage) *BindingStatus {
 	return &BindingStatus{Binding: b.Name, Phase: PhaseInSync, LastSeenCommit: revisionOf(p), LastGoodCommit: revisionOf(p),
-		LastAppliedCommit: revisionOf(p), LastAppliedDigest: p.pointer.Digest, LastAppliedObject: p.pointer.Object}
+		LastAppliedCommit: revisionOf(p), LastAppliedDigest: p.pointer.Digest, LastAppliedObject: p.pointer.Object,
+		LastAppliedLineage: fedLineage}
 }
 
 // A pointer orders by its own pair, which is not signed; the signature is
@@ -1273,6 +1310,156 @@ func TestFederationRun_InSyncIsApplied(t *testing.T) {
 func TestBindingSource_Federation(t *testing.T) {
 	if got := BindingSource(federationBinding(false, "a", "b")); got != "the federation package (2 trusted keys)" {
 		t.Fatalf("source %q", got)
+	}
+}
+
+// The pairs of a federation start again when its config is made again, in
+// a new lineage: the package 1.6 of the fresh config says nothing of the
+// 1.5 the region applied in the old one, and its 1.1 is not "below" it. A
+// package of another lineage than the applied one is verified for the
+// lineage the servers report and then only planned; the status names both
+// lineages, and a sync a person asks for after that applies it, which makes
+// its lineage the applied one.
+func TestFederationRun_OtherLineage(t *testing.T) {
+	key := newFedKey(t)
+	applied := signedPackage(t, key, 1, 5, fedStackFiles("applied"), "")
+
+	for name, fresh := range map[string]fedPackage{
+		"a pair above the applied one": signedPackageIn(t, key, fedOtherLineage, 1, 6, fedStackFiles("fresh")),
+		"a pair below the applied one": signedPackageIn(t, key, fedOtherLineage, 1, 1, fedStackFiles("fresh")),
+	} {
+		setup := func(t *testing.T, st *BindingStatus) (*fakeNorca, *config.GitOpsBinding, *MemoryStore, *Reconciler) {
+			t.Helper()
+
+			api := fedNorca(applied, fresh)
+			api.lineage = fedOtherLineage
+			b := federationBinding(false, key.publicPEM)
+			b.Policy.Prune = true
+			store := &MemoryStore{}
+
+			if st == nil {
+				st = appliedStatus(b, applied)
+			}
+
+			if err := store.Save(t.Context(), b, st); err != nil {
+				t.Fatal(err)
+			}
+
+			return api, b, store, fedReconciler(t, api, b, store, nil)
+		}
+
+		// planned checks that the run of the package only planned it.
+		planned := func(t *testing.T, api *fakeNorca, st *BindingStatus) {
+			t.Helper()
+
+			if n := api.count(applyCall); n != 0 {
+				t.Fatalf("%d applies of a package of another lineage: %v", n, api.called())
+			}
+
+			if st.LastAppliedCommit != revisionOf(applied) || st.LastAppliedLineage != fedLineage || st.LastError != "" {
+				t.Fatalf("status %+v; want %s of the lineage %s still applied", st, revisionOf(applied), fedLineage)
+			}
+
+			if st.OlderCommit != revisionOf(fresh) || !strings.Contains(st.Older, fedLineage) || !strings.Contains(st.Older, fedOtherLineage) ||
+				!strings.Contains(st.Older, config.FederationSyncCommand) {
+				t.Fatalf("older %q of %q; want both lineages and the command of %s", st.Older, st.OlderCommit, revisionOf(fresh))
+			}
+		}
+
+		t.Run(name+" is only planned, and a sync applies it and takes its lineage", func(t *testing.T) {
+			api, b, store, r := setup(t, nil)
+
+			r.PollOnce(t.Context(), b.Name)
+			planned(t, api, settledAt(t, r, store, b, PhaseOutOfSync))
+
+			req := RunRequest{Sync: "s1"}
+			ask(t, r, b, req)
+
+			st := served(t, r, store, b, req)
+			if api.count(applyCall) != 1 || st.LastAppliedCommit != revisionOf(fresh) || st.LastAppliedLineage != fedOtherLineage ||
+				st.Older != "" || st.OlderCommit != "" || st.Phase != PhaseInSync {
+				t.Fatalf("%d applies, status %+v; want the package applied by the sync and its lineage taken", api.count(applyCall), st)
+			}
+		})
+
+		t.Run(name+" is not applied for a request made before it was shown", func(t *testing.T) {
+			st := appliedStatus(federationBinding(false), applied)
+			st.SyncRequestPending = "s0"
+			api, b, store, r := setup(t, st)
+
+			r.PollOnce(t.Context(), b.Name)
+			planned(t, api, served(t, r, store, b, RunRequest{Sync: "s0"}))
+		})
+	}
+}
+
+// The statement of a package names the lineage of the config it was
+// published in, and the run checks it against the lineage the servers of
+// the region report, which is not signed: a package signed in another
+// config, or by a statement without a lineage, is refused and nothing of it
+// is sent, and so is every package while the servers report no lineage.
+func TestFederationRun_StatementLineage(t *testing.T) {
+	key := newFedKey(t)
+
+	for name, tc := range map[string]struct {
+		pkg      fedPackage
+		reported string
+		want     string
+		fetched  bool
+	}{
+		"signed in another config": {
+			pkg: signedPackage(t, key, 1, 2, fedStackFiles("a"), ""), reported: fedOtherLineage,
+			want: "they name the lineage " + fedLineage, fetched: true,
+		},
+		"a statement without a lineage": {
+			pkg:  signedPackageIn(t, key, "", 1, 2, fedStackFiles("a")),
+			want: "none of them names a lineage", fetched: true,
+		},
+		"the servers report no lineage": {
+			pkg: signedPackage(t, key, 1, 2, fedStackFiles("a"), ""), reported: "none",
+			want: "not an id of 36 characters",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := fedNorca(tc.pkg)
+			api.lineage = tc.reported
+			b := federationBinding(false, key.publicPEM)
+
+			_, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v; want one with %q", err, tc.want)
+			}
+
+			sentNothing(t, api, tc.fetched)
+		})
+	}
+}
+
+// A status written before the lineage of the applied package was kept
+// names none: the next package is compared by its pair as before, and the
+// status takes the lineage of the first package a run verified.
+func TestFederationRun_StatusWithoutLineage(t *testing.T) {
+	key := newFedKey(t)
+	applied := signedPackage(t, key, 1, 5, fedStackFiles("applied"), "")
+	next := signedPackage(t, key, 1, 6, fedStackFiles("next"), "")
+
+	api := fedNorca(applied, next)
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+
+	legacy := appliedStatus(b, applied)
+	legacy.LastAppliedLineage = ""
+
+	if err := store.Save(t.Context(), b, legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	r := fedReconciler(t, api, b, store, nil)
+	r.PollOnce(t.Context(), b.Name)
+
+	st := settledAt(t, r, store, b, PhaseInSync)
+	if api.count(applyCall) != 1 || st.LastAppliedCommit != revisionOf(next) || st.LastAppliedLineage != fedLineage || st.Older != "" {
+		t.Fatalf("%d applies, status %+v; want %s applied and the lineage %s taken", api.count(applyCall), st, revisionOf(next), fedLineage)
 	}
 }
 

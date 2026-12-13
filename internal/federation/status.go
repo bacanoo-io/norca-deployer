@@ -17,7 +17,8 @@ import (
 
 // Status prints the state of the federation as the region of a holds it:
 // the region and whether it is the origin or a mirror, the origin, the
-// regions (sorted), the pointer (digest and object) or "none", the pair the
+// regions (sorted), the lineage of its copy of the config ("none" while it
+// holds none), the pointer (digest and object) or "none", the pair the
 // next publish takes, the configuration binding of the region (its phase,
 // the revision it applied last, its last error, a "Waiting:" line while its
 // runs wait for a package the region does not hold yet, an "Older:" line
@@ -50,6 +51,13 @@ func Status(ctx context.Context, a FederationAPI, w io.Writer) error {
 	fmt.Fprintf(&b, "Region:  %s (%s)\n", cur.Region, role)
 	fmt.Fprintf(&b, "Origin:  %s\n", cur.Origin)
 	fmt.Fprintf(&b, "Regions: %s\n", strings.Join(slices.Sorted(slices.Values(cur.Regions)), ", "))
+
+	lineage := cur.Lineage
+	if lineage == "" {
+		lineage = "none"
+	}
+
+	fmt.Fprintf(&b, "Lineage: %s\n", lineage)
 
 	if p := cur.Pointer; p != nil {
 		fmt.Fprintf(&b, "Pointer: %d.%d\n  digest %s\n  object %s\n", p.Epoch, p.Version, p.Digest, p.Object)

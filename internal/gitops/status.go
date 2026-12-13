@@ -55,6 +55,14 @@ type BindingStatus struct {
 	// compares the object of the pointer with it: a package published below
 	// it is not applied by itself (Older).
 	LastAppliedObject string `json:"lastAppliedObject,omitempty"`
+	// LastAppliedLineage is the lineage of the config of the federation
+	// that package was published in: the id the servers of the region
+	// report of their config, which the statement of the package names. The
+	// pairs start again in a config made fresh, so a federation run applies
+	// no package of another lineage by itself (Older). Empty in a status
+	// written before it was kept: it then takes the lineage of the first
+	// package a run verifies.
+	LastAppliedLineage string `json:"lastAppliedLineage,omitempty"`
 	// LastApplied is when a commit was last applied, or found applied by a
 	// federation run that had nothing to do (Result.AsApplied).
 	LastApplied time.Time `json:"lastApplied,omitzero"`
@@ -150,10 +158,12 @@ type BindingStatus struct {
 	TakesOver string `json:"takesOver,omitempty"`
 	// Older says, after a run of a federation binding that only planned for
 	// this reason, that the package of the pointer was published as a pair
-	// that is not above the one of the applied package: it names both, and
-	// the binding never applies such a package by itself. OlderCommit is
-	// its revision: a sync a person asks for after the status showed it
-	// applies that revision.
+	// that is not above the one of the applied package, or that it is of a
+	// config of another lineage than the applied package (the config of the
+	// federation was made again): it names both, and the binding never
+	// applies such a package by itself. OlderCommit is its revision: a sync
+	// a person asks for after the status showed it applies that revision,
+	// and with it the lineage of that package becomes the applied one.
 	Older       string `json:"older,omitempty"`
 	OlderCommit string `json:"olderCommit,omitempty"`
 	// SyncRequestPending and PruneGuardedRequestPending are what a person
@@ -750,6 +760,15 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.OlderCommit = res.Commit
 	}
 
+	// A status that names an applied package and no lineage of it was
+	// written before the lineage was kept: it takes the lineage of the
+	// first package a run verified. Such a package was not compared with a
+	// lineage (Older says nothing of one), so it is of the config the
+	// applied package is taken to be of.
+	if st.LastAppliedCommit != "" && st.LastAppliedLineage == "" {
+		st.LastAppliedLineage = res.Lineage
+	}
+
 	// Whatever the run found, the wait for the change window is over; a run
 	// outside it sets the wait again after this.
 	st.WindowWait = time.Time{}
@@ -760,7 +779,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 			st.PreviousAppliedCommit = st.LastAppliedCommit
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
-		st.LastAppliedDigest, st.LastAppliedObject = res.Digest, res.Object
+		st.LastAppliedDigest, st.LastAppliedObject, st.LastAppliedLineage = res.Digest, res.Object, res.Lineage
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
 			st.Outputs = keptOutputs(res.Outputs)
@@ -779,6 +798,11 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 			// Else the applied package: under the new pair of a promotion,
 			// or as it was.
 			st.LastAppliedCommit, st.LastAppliedDigest, st.LastAppliedObject = res.Commit, res.Digest, res.Object
+			// A run that only recorded the package read no lineage: the
+			// package is the applied one, of the lineage the status has.
+			if res.AsApplied {
+				st.LastAppliedLineage = res.Lineage
+			}
 		}
 	case OutcomePlanned:
 		st.Phase = PhaseOutOfSync

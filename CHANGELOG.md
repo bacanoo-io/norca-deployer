@@ -10,11 +10,15 @@ GitHub release.
 - `norca-federation publish <dir> -key <file>` publishes the configuration package of a federation of regions: it
   vendors the stack (every module and part of a source copied into it), checks it as a configuration package without
   values and with each `regions/<region>.vars.hcl` (`-allowed-kind` for the object kinds the federation allows),
-  signs its digest for the next version of the federation (the key's password in `NORCA_FEDERATION_KEY_PASSWORD`),
-  and sends it to the origin region through the Norca API (`NORCA_ADDR`, `NORCA_TOKEN`). `-vendor-out` also writes
-  the vendored stack for review. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`).
+  signs its digest for the next version of the federation and for the lineage of the config the origin reports (the
+  key's password in `NORCA_FEDERATION_KEY_PASSWORD`),
+  and sends it to the origin region through the Norca API (`NORCA_ADDR`, `NORCA_TOKEN`). The lineage is the id the
+  servers gave the config when they made it: a config made again has another one, its versions start again, and a
+  package signed for one lineage counts in no other. The servers refuse a statement whose lineage is not that of
+  their config, or that names none; `-lineage <id>` signs nothing unless the origin reports that lineage.
+  `-vendor-out` also writes the vendored stack for review. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`).
 - `norca-federation status [-region <r>]` shows the state of the federation as a region holds it (its role, the
-  origin, the regions, the pointer and the next version), `norca-federation history` lists the published versions,
+  origin, the regions, the lineage of its config, the pointer and the next version), `norca-federation history` lists the published versions,
   newest first, and `norca-federation origin check -to <r> -region-token <r>=<file>...` asks each region for its
   pointer and warns when moving the origin to `<r>` would lose versions or cannot be judged; a region whose answer is
   an error is printed as `error:`. The check takes the regions of the federation from the regions it asks, prints
@@ -48,7 +52,12 @@ GitHub release.
   the object of the applied package in `lastAppliedObject`) is never applied by a run of its own, whatever the pair
   of its pointer: the run only plans it, `older` in the status (the `Ready` condition, the `Older:` row of
   `gitops status` and of `norca-federation status`) names both pairs, and only a
-  `norca-deployer gitops sync --object norca-system/federation` asked after that applies it. See
+  `norca-deployer gitops sync --object norca-system/federation` asked after that applies it. The signature must
+  also name the lineage the servers of the region report of their config, and the status keeps the lineage of the
+  applied package in `lastAppliedLineage`: a package of another lineage (the config of the federation was made
+  again, and its pairs start again) is verified and only planned in the same way, `older` names both lineages, and
+  the sync asked after that applies it and takes its lineage. A statement without a lineage is refused; a status
+  written before the lineage was kept takes the lineage of the first package a run verifies. See
   [multi-region](doc/multi-region.md#regional-mode).
 - The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
   `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as

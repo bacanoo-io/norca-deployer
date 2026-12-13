@@ -57,7 +57,7 @@ const (
 
 // usage is the help of the program.
 const usage = `Usage:
-  norca-federation publish <dir> -key <file> [-message <text>] [-allowed-kind <k>]... [-vendor-out <dir>]
+  norca-federation publish <dir> -key <file> [-message <text>] [-allowed-kind <k>]... [-vendor-out <dir>] [-lineage <id>]
   norca-federation status [-region <r>]
   norca-federation history
   norca-federation origin check -to <r> -region-token <r>=<file>...
@@ -65,10 +65,14 @@ const usage = `Usage:
 
 publish vendors the stack of <dir>, checks it as a configuration package
 without values and with each regions/<region>.vars.hcl, signs it for the next
-version of the federation, and publishes it in the origin region.
+version of the federation and the lineage of the config of the origin (the id
+status shows; it changes when the config is made again, and a package signed
+for another lineage is refused everywhere), and publishes it in the origin
+region. With -lineage it signs nothing unless the origin reports that lineage.
 
-status shows the pointer of the federation as a region holds it (-region: that
-region, with the token in use) and the configuration binding of the region,
+status shows the pointer of the federation and the lineage of its config as a
+region holds them (-region: that region, with the token in use) and the
+configuration binding of the region,
 the Binding federation of norca-system: its phase, the revision it applied
 last, its last error and the resources it holds ("Binding: not written yet"
 without one; a Binding the token may not read is one "Binding:" line that
@@ -147,6 +151,7 @@ type publishFlags struct {
 	message      string
 	allowedKinds []string
 	vendorOut    string
+	lineage      string
 }
 
 // parsePublish reads the command line of publish: the stack directory and
@@ -164,6 +169,7 @@ func parsePublish(args []string, stderr io.Writer) (*publishFlags, error) {
 		return nil
 	})
 	fs.StringVar(&f.vendorOut, "vendor-out", "", "also write the vendored stack into this new or empty directory, for review")
+	fs.StringVar(&f.lineage, "lineage", "", "the lineage the config of the origin must have (as status shows it): nothing is signed for another one")
 
 	positional, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -447,6 +453,7 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		Message:      f.message,
 		AllowedKinds: f.allowedKinds,
 		VendorOut:    f.vendorOut,
+		Lineage:      f.lineage,
 	})
 	if err != nil {
 		return err

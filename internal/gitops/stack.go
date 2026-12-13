@@ -148,9 +148,15 @@ type Result struct {
 	Digest string `json:"digest,omitempty"`
 	// Object is the object of that package, "<epoch>.<version>-<digest>".
 	Object string `json:"object,omitempty"`
+	// Lineage is the lineage of the config that package was published in,
+	// which the servers of the region report and its statement names: set
+	// by a federation run that verified the package, "" by one that only
+	// recorded it (Recorded).
+	Lineage string `json:"lineage,omitempty"`
 	// Older says that a federation run only planned because the package of
 	// the pointer was published as a pair that is not above the one of the
-	// applied package (BindingStatus.Older); it names both.
+	// applied package, or in a config of another lineage than the applied
+	// one (BindingStatus.Older); it names both.
 	Older string `json:"older,omitempty"`
 	// Held are the resources a federation run holds, as its last plan
 	// shows them (ResourceChange.Held): "<kind>/<namespace>/<name>:
@@ -599,10 +605,16 @@ type Runner struct {
 	// above the pair of that object is only planned, unless it is the
 	// revision OlderAllowed, which a person asked to apply after the status
 	// showed it as older (BindingStatus.OlderCommit).
-	Applied       string
-	AppliedDigest string
-	AppliedObject string
-	OlderAllowed  string
+	//
+	// AppliedLineage is the lineage of the config that package was
+	// published in (BindingStatus.LastAppliedLineage), "" when the status
+	// has none: a package of another lineage is only planned too, unless it
+	// is the revision OlderAllowed.
+	Applied        string
+	AppliedDigest  string
+	AppliedObject  string
+	AppliedLineage string
+	OlderAllowed   string
 	// Request is what a person asked of a federation binding and no run has
 	// ended, with what it was asked for: the run applies for a sync that
 	// counts for the revision of the pointer it reads, prunes for a

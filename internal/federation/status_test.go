@@ -63,11 +63,11 @@ func TestStatus(t *testing.T) {
 		{
 			name: "with a pointer",
 			cur: &api.FederationCurrent{
-				Region: "eu", Origin: "eu", Regions: []string{"us", "eu", "ap"},
+				Region: "eu", Origin: "eu", Regions: []string{"us", "eu", "ap"}, Lineage: "6f1c0c1e-5a0b-4d0e-9d3a-0a1b2c3d4e5f",
 				Pointer: &api.FederationPointer{Epoch: 1, Version: 5, Digest: digestA, Object: "1.5-" + digestA},
 				Next:    api.FederationPair{Epoch: 1, Version: 6},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\nBinding: not written yet\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: ap, eu, us\nLineage: 6f1c0c1e-5a0b-4d0e-9d3a-0a1b2c3d4e5f\nPointer: 1.5\n  digest " + digestA + "\n  object 1.5-" + digestA + "\nNext:    1.6\nBinding: not written yet\n",
 		},
 		{
 			name: "mirror without a pointer",
@@ -75,7 +75,7 @@ func TestStatus(t *testing.T) {
 				Region: "us", Origin: "eu", Regions: []string{"eu", "us"}, Mirror: true,
 				Next: api.FederationPair{Epoch: 1, Version: 1},
 			},
-			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: none\nNext:    1.1\nBinding: not written yet\n",
+			want: "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nLineage: none\nPointer: none\nNext:    1.1\nBinding: not written yet\n",
 		},
 		{
 			name: "next pair overflows",
@@ -83,7 +83,7 @@ func TestStatus(t *testing.T) {
 				Region: "eu", Origin: "eu", Regions: []string{"eu"},
 				Warnings: []string{"no version can be published: the next pair would overflow"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    none\nBinding: not written yet\nwarning: no version can be published: the next pair would overflow\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nLineage: none\nPointer: none\nNext:    none\nBinding: not written yet\nwarning: no version can be published: the next pair would overflow\n",
 		},
 		{
 			name: "with warnings",
@@ -92,7 +92,7 @@ func TestStatus(t *testing.T) {
 				Next:     api.FederationPair{Epoch: 2, Version: 1},
 				Warnings: []string{"the pointer does not validate", "second"},
 			},
-			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    2.1\nBinding: not written yet\nwarning: the pointer does not validate\nwarning: second\n",
+			want: "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nLineage: none\nPointer: none\nNext:    2.1\nBinding: not written yet\nwarning: the pointer does not validate\nwarning: second\n",
 		},
 	}
 
@@ -132,7 +132,7 @@ func TestStatus_ShowsBinding(t *testing.T) {
 		Pointer: &api.FederationPointer{Epoch: 1, Version: 3, Digest: digestA, Object: "1.3-" + digestA},
 		Next:    api.FederationPair{Epoch: 1, Version: 4},
 	}
-	head := "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nPointer: 1.3\n  digest " + digestA + "\n  object 1.3-" + digestA + "\nNext:    1.4\n"
+	head := "Region:  us (mirror)\nOrigin:  eu\nRegions: eu, us\nLineage: none\nPointer: 1.3\n  digest " + digestA + "\n  object 1.3-" + digestA + "\nNext:    1.4\n"
 
 	tests := []struct {
 		name    string
@@ -216,7 +216,7 @@ func TestStatus_BindingError(t *testing.T) {
 		Next:     api.FederationPair{Epoch: 1, Version: 1},
 		Warnings: []string{"a warning"},
 	}
-	head := "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nPointer: none\nNext:    1.1\n"
+	head := "Region:  eu (origin)\nOrigin:  eu\nRegions: eu\nLineage: none\nPointer: none\nNext:    1.1\n"
 
 	tests := []struct {
 		name string

@@ -31,6 +31,9 @@ func fedSecrets() map[string]map[string]string {
 // fedDigest is a digest of a package of the tests: sha256 and 64 times c.
 func fedDigest(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 
+// fedTestLineage is the lineage of the config the test servers report.
+const fedTestLineage = "6f1c0c1e-5a0b-4d0e-9d3a-0a1b2c3d4e5f"
+
 // fedCurrent is the answer of GET /v1/federation/current of servers of
 // eu-1 whose pointer names the package epoch.version of digest, published
 // at that pair; rev is the revision of a binding that applies it.
@@ -40,7 +43,8 @@ func fedCurrent(t *testing.T, epoch, version uint64, digest string) (body, rev s
 	pair := fmt.Sprintf("%d.%d", epoch, version)
 
 	raw, err := json.Marshal(map[string]any{
-		"Region": "eu-1",
+		"Region":  "eu-1",
+		"Lineage": fedTestLineage,
 		"Pointer": map[string]any{
 			"epoch": epoch, "version": version, "digest": digest, "object": pair + "-" + digest,
 		},

@@ -1450,7 +1450,7 @@ func (c *testCluster) publish(t *testing.T, s fedSigner, epoch, version uint64, 
 		t.Fatal(err)
 	}
 
-	sig, err := riggersign.Sign(s.key, digest, "federation", fmt.Sprintf("%d.%d", epoch, version))
+	sig, err := riggersign.ForLineage(s.key, digest, "federation", fmt.Sprintf("%d.%d", epoch, version), fedTestLineage)
 	if err != nil {
 		t.Fatal(err)
 	}

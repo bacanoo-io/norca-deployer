@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -147,6 +148,9 @@ type fakeNorca struct {
 	// not found.
 	pointer  *federationPointer
 	packages map[string][]byte
+	// lineage is the lineage of the config GET /v1/federation/current
+	// answers: fedLineage when empty, none when it is "none".
+	lineage string
 }
 
 // setRelease sets the answer of GET /v1/release/<name>.
@@ -203,7 +207,13 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		}
 		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
 	case method == http.MethodGet && u.Path == "/v1/federation/current":
-		body, err := json.Marshal(map[string]any{"Region": f.region, "Origin": "us", "Regions": []string{"eu", "us"}, "Pointer": f.pointer})
+		lineage := cmp.Or(f.lineage, fedLineage)
+		if lineage == "none" {
+			lineage = ""
+		}
+		body, err := json.Marshal(map[string]any{
+			"Region": f.region, "Origin": "us", "Regions": []string{"eu", "us"}, "Pointer": f.pointer, "Lineage": lineage,
+		})
 		if err != nil {
 			return 0, "", err
 		}

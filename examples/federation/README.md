@@ -45,7 +45,7 @@ The regions must trust each other, so they share one CA. The example ships none:
    norca-federation publish examples/federation/package -key examples/federation/federation.key -message "first package"
    ```
 
-   The command checks the package for every region (once without values and once with each `regions/<region>.vars.hcl`), signs it, and sends it to `eu`; the other regions mirror it.
+   The command checks the package for every region (once without values and once with each `regions/<region>.vars.hcl`), signs it for the next version and for the lineage of the config `eu` reports (`Lineage:` of `norca-federation status`), and sends it to `eu`; the other regions mirror it.
 
 4. **The first package is only planned.** The configuration binding of each region reads the pointer, verifies the package and plans it without applying it: the Binding is `OutOfSync`, and its status names what the apply would change and what it would take over. Review it, then apply it in each region, with that region's token (`NORCA_ADDR` and `NORCA_TOKEN` of the region):
 

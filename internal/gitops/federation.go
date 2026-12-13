@@ -33,6 +33,16 @@ import (
 // its object, is the signed one: a package published as a pair that is not
 // above the pair of the applied package is never applied by a run of its own
 // (olderFederationPackage), whatever its pointer says.
+//
+// The pairs order the packages of one config only. A config made fresh
+// starts its pairs again at 1.1, so the statement a package is signed with
+// also names the lineage, the id of the config it was published in. The
+// servers of the region report the lineage of their config
+// (federationCurrent.Lineage), the package must be signed for it, and the
+// binding keeps the lineage of the package it applied
+// (BindingStatus.LastAppliedLineage): a package of another lineage is never
+// applied by a run of its own either (otherFederationLineage), as the pairs
+// say nothing of it.
 
 const (
 	federationCurrentPath = "/v1/federation/current"
@@ -60,17 +70,21 @@ var (
 	// federationRevisionRe is a revision of a federation binding, its epoch
 	// and version without leading zeros.
 	federationRevisionRe = regexp.MustCompile(`^e(0|[1-9][0-9]*)\.v(0|[1-9][0-9]*)-[0-9a-f]{12}$`)
+	// federationLineageRe is the lineage of a config, as the servers make
+	// one: the 36 characters of a UUID.
+	federationLineageRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // FederationVerifier checks the envelope of a package of the federation
 // before anything of it is used, and returns the files of its stack by their
 // paths: a signature by one of trustedKeys (PEM public keys) must sign digest
-// for the module federation and the version "<epoch>.<version>", and the
-// stack of the envelope, at the root of its files, must have that digest.
+// for the module federation, the version "<epoch>.<version>" and the
+// lineage, and the stack of the envelope, at the root of its files, must
+// have that digest.
 // norca-gitops sets it (fedverify.Verify), as only it runs federation
 // bindings: the verification needs Rigger, which the norca-deployer binary
 // does not carry.
-type FederationVerifier func(ctx context.Context, envelope []byte, epoch, version uint64, digest string, trustedKeys []string) (map[string][]byte, error)
+type FederationVerifier func(ctx context.Context, envelope []byte, epoch, version uint64, digest, lineage string, trustedKeys []string) (map[string][]byte, error)
 
 // federationPointer names the package the federation runs, as GET
 // /v1/federation/current answers it. The pointer is trusted transport: only
@@ -92,10 +106,14 @@ type federationPointer struct {
 
 // federationCurrent is the part of GET /v1/federation/current a binding
 // reads: the region of the servers, the pointer (nil when there is none or
-// it does not validate) and the warnings.
+// it does not validate), the lineage of the servers' copy of the config and
+// the warnings. The lineage is not signed here: the statement of the
+// package must name it (FederationVerifier), and the binding compares it
+// with the lineage of the package it applied.
 type federationCurrent struct {
 	Region   string
 	Pointer  *federationPointer
+	Lineage  string
 	Warnings []string
 }
 
@@ -204,6 +222,14 @@ func readFederationCurrent(ctx context.Context, client APIClient) (*federationCu
 		return nil, err
 	}
 
+	// A pointer in a config without a lineage is one no package can be
+	// signed for: the servers give a config its lineage before its first
+	// version.
+	if !federationLineageRe.MatchString(cur.Lineage) {
+		return nil, fmt.Errorf("the servers of region %s name the lineage %q of their config of the federation, not an id of 36 characters: "+
+			"the package of the pointer can't be checked against it", cur.Region, cur.Lineage)
+	}
+
 	return &cur, nil
 }
 
@@ -224,10 +250,13 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 // the binding applied, under the raised epoch of a promotion, is only
 // recorded (Result.Recorded), without a read of it. Any other package it
 // fetches, waiting for one the servers do not hold yet (ErrAwaited), and has
-// verified (Runner.Federation) for the pair of its object. A package
-// published as a pair that is not above the one of the applied package is
-// then only planned (Result.Older), unless a person asked to apply that
-// revision (Runner.OlderAllowed). Any other the servers plan and apply, as
+// verified (Runner.Federation) for the pair of its object and the lineage
+// the servers report. A package published as a pair that is not above the
+// one of the applied package is then only planned (Result.Older), unless a
+// person asked to apply that revision (Runner.OlderAllowed). So is a package
+// of another lineage than the applied one (Runner.AppliedLineage): its pair
+// is not compared, nothing of it is recorded without a read, and the sync
+// of a person applies it and makes its lineage the applied one. Any other the servers plan and apply, as
 // the policy says, as a federation run (a run that applies and finds nothing
 // to do makes the package the applied one, Result.AsApplied): the stack federation of
 // norca-system, in their region, with the values file of that region and
@@ -254,24 +283,31 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 
 	r.report(Event{Phase: PhaseFetch, Commit: rev, Details: details})
 
-	if err := checkFederationOrder(rev, p, r.Applied); err != nil {
-		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	// The pairs of another lineage say nothing of the applied package: a
+	// config made fresh starts them again. Its package is neither refused
+	// for its pair nor taken for the applied one; it is read and verified,
+	// and then only planned.
+	older := otherFederationLineage(p, rev, cur, r.Applied, r.AppliedLineage)
+	if older == "" {
+		if err := checkFederationOrder(rev, p, r.Applied); err != nil {
+			return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+		}
+
+		// A promotion wrote the pointer again over the package the region
+		// applied: its new pair is recorded, and nothing is fetched or sent.
+		// The package was verified when it was applied, and after a move of
+		// the origin the pointer reaches a region before the package does.
+		if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject) {
+			r.report(Event{Phase: PhasePlan, Commit: rev,
+				Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
+
+			return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest, Object: p.Object}, nil
+		}
+
+		// The package may be older than the applied one though its pointer
+		// is above: the pair it was published as decides.
+		older = olderFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject)
 	}
-
-	// A promotion wrote the pointer again over the package the region
-	// applied: its new pair is recorded, and nothing is fetched or sent. The
-	// package was verified when it was applied, and after a move of the
-	// origin the pointer reaches a region before the package does.
-	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject) {
-		r.report(Event{Phase: PhasePlan, Commit: rev,
-			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
-
-		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest, Object: p.Object}, nil
-	}
-
-	// The package may be older than the applied one though its pointer is
-	// above: the pair it was published as decides.
-	older := olderFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject)
 
 	// The pointer of a region can come before the package, which the
 	// servers mirror on their own: they then answer that they have no such
@@ -290,13 +326,16 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	// of its object; a promotion may have raised the pointer's epoch since.
 	objectEpoch := p.objectEpoch()
 
-	files, err := r.Federation(ctx, envelope, objectEpoch, p.Version, p.Digest, b.Federation.TrustedKeys)
+	// And for the lineage of the config the servers of the region hold:
+	// what they report is not signed, the statement is.
+	files, err := r.Federation(ctx, envelope, objectEpoch, p.Version, p.Digest, cur.Lineage, b.Federation.TrustedKeys)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %s is refused: %w", b.Name, what, err)
 	}
 
 	r.report(Event{Phase: PhaseVerify, Commit: rev,
-		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d and has the digest of the pointer", what, objectEpoch, p.Version)})
+		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d of the lineage %s and has the digest of the pointer",
+			what, objectEpoch, p.Version, cur.Lineage)})
 
 	// The requests of a person count for the package they were asked for:
 	// the pointer may name another one by now.
@@ -321,6 +360,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	switch {
 	case older == "":
 	case rev == olderAllowed:
+		// With the apply the lineage of the package becomes the applied one.
 		r.report(Event{Phase: PhasePlan, Commit: rev, Details: older + ": a person asked to apply it after the status showed it"})
 
 		older = ""
@@ -351,7 +391,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		FederationObject: p.Object,
 	})
 	if res != nil {
-		res.Digest, res.Object, res.Older = p.Digest, p.Object, older
+		res.Digest, res.Object, res.Older, res.Lineage = p.Digest, p.Object, older, cur.Lineage
 		// Nothing to do in a run that would have applied: the region runs
 		// this package, also when the plan shows only what it holds, which
 		// is all an apply leaves of it too.
@@ -400,6 +440,25 @@ func checkFederationOrder(rev string, p *federationPointer, applied string) erro
 
 	return fmt.Errorf("the package %d.%d of the pointer (%s) is not greater than the applied pair %d.%d (%s): it is not applied",
 		p.Epoch, p.Version, rev, epoch, version, applied)
+}
+
+// otherFederationLineage says, when the config the servers of the region
+// hold (cur) is of another lineage than the package the binding applied
+// (appliedLineage), which the two lineages are: the config of the federation
+// was made again, its pairs start again, and the package of its pointer p,
+// of the revision rev, is not one the applied package can be compared with.
+// It returns "" for the same lineage, for a binding that applied nothing,
+// and for a status that knows no lineage of the applied package (one
+// written before it was kept), which takes the lineage of the first package
+// a run verifies.
+func otherFederationLineage(p *federationPointer, rev string, cur *federationCurrent, applied, appliedLineage string) string {
+	if applied == "" || appliedLineage == "" || cur.Lineage == appliedLineage {
+		return ""
+	}
+
+	return fmt.Sprintf("the package of the pointer %d.%d (%s) is of the lineage %s, the config of the federation the servers of region %s hold, "+
+		"and the applied package (%s) is of the lineage %s: the config was made again, and its pairs do not order the two",
+		p.Epoch, p.Version, rev, cur.Lineage, cur.Region, applied, appliedLineage)
 }
 
 // promotedFederationPackage reports whether the pointer p, of the revision
