@@ -1284,7 +1284,9 @@ func releaseOutcomes(op *operation) []ReleaseOutcome {
 // Destroy has the servers uninstall every release the stack owns, and
 // follows the operation. Nothing is planned first: the operation is the
 // servers' StackDestroy. While another operation of the stack runs it
-// waits, as Sync does.
+// waits, as Sync does. A federation destroy (run.Federation) keeps what
+// stops work unless run.PruneGuarded, and the result names what the
+// releases hold after it (Result.Held).
 func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
 	s, err := r.newSync(ctx, run)
 	if err != nil {

@@ -614,10 +614,21 @@ func serversRegion(ctx context.Context, client APIClient) (string, error) {
 // through the servers' stack destroy (5.10, gitops destroy), the stacks of
 // a tree binding in reverse order. A stack is sent with its rigger block
 // alone: the servers find its releases by their owner.
-func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *BindingStatus) error {
+//
+// The stack of a federation binding is destroyed as a federation destroy of
+// the servers' region, as its runs are federation runs: the servers keep
+// the resources whose deletion stops work, and the releases that hold them,
+// which a plain destroy would uninstall. Only r.PruneGuarded has them
+// remove those too. Its stack names no region: a federation stack is of the
+// region of the servers that run it, and they refuse one that names any.
+//
+// It returns what the releases hold after it, sorted, as the outcomes of
+// the operations name it ("<kind>/<namespace>/<name>: <reason>"); also what
+// was held before a stack failed.
+func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *BindingStatus) (held []string, err error) {
 	refs := st.stackRefs(b)
 	if len(refs) == 0 {
-		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
+		return nil, fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
 	}
 
 	// A stack without a region is of global for Rigger, which the servers
@@ -627,7 +638,7 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 	// other failure stops the destroy, which would send the stack as of
 	// global to the servers of another region.
 	region := b.Region
-	if region == "" {
+	if region == "" && !b.IsFederation() {
 		var err error
 		region, err = serversRegion(ctx, r.Client)
 		apiErr, isAPI := errors.AsType[*apiError](err)
@@ -637,12 +648,12 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 			r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("the region of the servers was not read (%v): the stacks name none, "+
 				"which is global; set region on the binding for another region", err)})
 		default:
-			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
+			return nil, fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
 		}
 	}
 
 	regionLine := ""
-	if region != "" {
+	if region != "" && !b.IsFederation() {
 		regionLine = fmt.Sprintf("  region    = %q\n", region)
 	}
 
@@ -651,12 +662,18 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 		run := &StackRun{
 			Binding: b.Name, Label: "gitops binding " + b.Name + ": stack " + ref[1],
 			Namespace: ref[0], Region: b.Region, Files: map[string][]byte{"stack.hcl": []byte(stackHCL)},
+			Federation: b.IsFederation(), PruneGuarded: b.IsFederation() && r.PruneGuarded,
 		}
 
-		if _, err := r.Destroy(ctx, run); err != nil {
-			return err
+		res, err := r.Destroy(ctx, run)
+		if err != nil {
+			return held, err
 		}
+
+		held = append(held, res.Held...)
 	}
 
-	return nil
+	slices.Sort(held)
+
+	return slices.Compact(held), nil
 }
