@@ -307,12 +307,19 @@ func (s *Status) setConditions(now time.Time) {
 		if len(s.Held) > 0 {
 			ready.Message = "held for a person (" + config.FederationPruneCommand + "): " + strings.Join(s.Held, ", ")
 		}
+		if s.Older != "" {
+			// The plan of the older package changes nothing.
+			ready.Message = strings.TrimPrefix(ready.Message+"; "+s.Older, "; ")
+		}
 	case gitops.PhaseApplying:
 		progressing.Status = controller.ConditionTrue
 	case gitops.PhaseOutOfSync:
 		ready.Message = "the last run left changes to apply"
 		if s.TakesOver != "" {
 			ready.Message += "; " + s.TakesOver
+		}
+		if s.Older != "" {
+			ready.Message += "; " + s.Older
 		}
 		if s.RejectedCommit != "" {
 			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was " + s.RejectedText() + "; a new commit or a sync submits it again"

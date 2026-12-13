@@ -49,6 +49,12 @@ type BindingStatus struct {
 	// binding applied last, as LastAppliedCommit names it; its revision keeps
 	// only 12 hex digits of it. Empty for other bindings.
 	LastAppliedDigest string `json:"lastAppliedDigest,omitempty"`
+	// LastAppliedObject is the object of that package,
+	// "<epoch>.<version>-<digest>": the pair it was published and signed as,
+	// which a promotion does not change, and its digest. A federation run
+	// compares the object of the pointer with it: a package published below
+	// it is not applied by itself (Older).
+	LastAppliedObject string `json:"lastAppliedObject,omitempty"`
 	// LastApplied is when a commit was last applied.
 	LastApplied time.Time `json:"lastApplied,omitzero"`
 	// PreviousAppliedCommit is the commit applied before the last one:
@@ -132,6 +138,14 @@ type BindingStatus struct {
 	// binding plans its first package without applying it, so that a person
 	// sees it before an apply with adopt takes it over.
 	TakesOver string `json:"takesOver,omitempty"`
+	// Older says, after a run of a federation binding that only planned for
+	// this reason, that the package of the pointer was published as a pair
+	// that is not above the one of the applied package: it names both, and
+	// the binding never applies such a package by itself. OlderCommit is
+	// its revision: a sync a person asks for after the status showed it
+	// applies that revision.
+	Older       string `json:"older,omitempty"`
+	OlderCommit string `json:"olderCommit,omitempty"`
 	// SyncRequestPending and PruneGuardedRequestPending are what a person
 	// asked of the binding (RunRequest: the sync_request and the
 	// prune_guarded_request of a Binding object) and no run has ended yet:
@@ -415,6 +429,12 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Stack = res.Stack
 	}
 
+	// What the run says of an older package replaces what the last one said.
+	st.Older, st.OlderCommit = res.Older, ""
+	if res.Older != "" {
+		st.OlderCommit = res.Commit
+	}
+
 	// Whatever the run found, the wait for the change window is over; a run
 	// outside it sets the wait again after this.
 	st.WindowWait = time.Time{}
@@ -425,7 +445,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 			st.PreviousAppliedCommit = st.LastAppliedCommit
 		}
 		st.LastAppliedCommit, st.LastApplied = res.Commit, now
-		st.LastAppliedDigest = res.Digest
+		st.LastAppliedDigest, st.LastAppliedObject = res.Digest, res.Object
 		st.Phase = PhaseInSync
 		if res.Outputs != nil {
 			st.Outputs = keptOutputs(res.Outputs)
@@ -434,7 +454,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.Phase = PhaseInSync
 		if res.Recorded && res.Commit != "" {
 			// The applied package under its new pair.
-			st.LastAppliedCommit, st.LastAppliedDigest = res.Commit, res.Digest
+			st.LastAppliedCommit, st.LastAppliedDigest, st.LastAppliedObject = res.Commit, res.Digest, res.Object
 		}
 	case OutcomePlanned:
 		st.Phase = PhaseOutOfSync
@@ -515,6 +535,11 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 
 	if commit != "" {
 		st.LastSeenCommit, st.LastFailedCommit = commit, commit
+	}
+
+	// What was said of an older package holds for that package only.
+	if commit != st.OlderCommit {
+		st.Older, st.OlderCommit = "", ""
 	}
 
 	if errors.Is(err, ErrAwaited) {

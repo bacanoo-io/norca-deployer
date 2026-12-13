@@ -53,6 +53,10 @@ type BindingView struct {
 	LastAppliedCommit string `json:"lastAppliedCommit"`
 	// LastError is the error of the last run that failed.
 	LastError string `json:"lastError"`
+	// Older says that the binding only planned the package of the pointer,
+	// as it was published as a pair that is not above the one of the applied
+	// package, and names both pairs.
+	Older string `json:"older"`
 	// Held are the resources the binding holds, "<kind>/<namespace>/<name>:
 	// <reason>".
 	Held []string `json:"held"`

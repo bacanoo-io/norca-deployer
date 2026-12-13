@@ -40,7 +40,12 @@ GitHub release.
   applied, the run records the new revision and reads and applies nothing. A pointer that reaches a region before
   its package (the servers answer 404, or cannot be reached or use their streams) is retried with the backoff until
   the package is there: the waits are counted in `waits`, not in `consecutiveFailures`, so they never make the
-  Binding `Degraded`; a read the servers refuse (403, 400) is a failure that counts and is not retried. See
+  Binding `Degraded`; a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
+  that was published as a pair that is not above the pair the applied package was published as (the status keeps
+  the object of the applied package in `lastAppliedObject`) is never applied by a run of its own, whatever the pair
+  of its pointer: the run only plans it, `older` in the status (the `Ready` condition, the `Older:` row of
+  `gitops status` and of `norca-federation status`) names both pairs, and only a
+  `norca-deployer gitops sync --object norca-system/federation` asked after that applies it. See
   [multi-region](doc/multi-region.md#regional-mode).
 - The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
   `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as
@@ -80,7 +85,7 @@ GitHub release.
   `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
   `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
-  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:` and one `Held:` line per held resource; a
+  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Older:` and one `Held:` line per held resource; a
   Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another
   error) is one `Binding:` line that says why, and does not fail the command.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI

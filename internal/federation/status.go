@@ -19,8 +19,10 @@ import (
 // the region and whether it is the origin or a mirror, the origin, the
 // regions (sorted), the pointer (digest and object) or "none", the pair the
 // next publish takes, the configuration binding of the region (its phase,
-// the revision it applied last, its last error and one "Held:" line for
-// each resource it holds; "not written yet" without a Binding object), and
+// the revision it applied last, its last error, an "Older:" line when it
+// only planned the package of the pointer because that one is older than
+// the applied one, and one "Held:" line for each resource it holds; "not
+// written yet" without a Binding object), and
 // one "warning:" line for each warning of the server.
 //
 // A Binding that cannot be read is no error of Status: its one "Binding:"
@@ -100,6 +102,10 @@ func writeBinding(b *strings.Builder, v *BindingView, err error) {
 
 	if v.LastError != "" {
 		fmt.Fprintf(b, "Error:   %s\n", v.LastError)
+	}
+
+	if v.Older != "" {
+		fmt.Fprintf(b, "Older:   %s\n", v.Older)
 	}
 
 	for _, held := range v.Held {

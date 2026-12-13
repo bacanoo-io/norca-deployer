@@ -441,3 +441,24 @@ func TestObjectStatusStore_DeletedObject(t *testing.T) {
 		t.Errorf("Save of an unknown binding: %v", err)
 	}
 }
+
+// The Ready condition of a federation Binding that only planned a package
+// older than the applied one says so, with the pairs, whether its plan has
+// changes or not.
+func TestStatus_ReadyNamesAnOlderPackage(t *testing.T) {
+	t.Parallel()
+
+	const older = "the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9"
+
+	for phase, want := range map[string]string{
+		gitops.PhaseOutOfSync: "the last run left changes to apply; " + older,
+		gitops.PhaseInSync:    older,
+	} {
+		s := Status{BindingStatus: gitops.BindingStatus{Phase: phase, Older: older}}
+		s.setConditions(time.Now())
+
+		if ready := s.Condition(controller.ConditionReady); ready == nil || ready.Message != want {
+			t.Fatalf("%s: Ready %+v; want the message %q", phase, ready, want)
+		}
+	}
+}

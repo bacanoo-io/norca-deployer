@@ -24,8 +24,15 @@ import (
 // names, has it verified against the trusted keys of the binding
 // (FederationVerifier), and has the servers apply its stack as a federation
 // run of their own region, with the values file of that region. The
-// revision of the binding is the pair of the package and the start of its
-// digest: e<epoch>.v<version>-<12 hex digits>.
+// revision of the binding is the pair of the pointer and the start of the
+// digest of the package: e<epoch>.v<version>-<12 hex digits>.
+//
+// Two pairs order the packages. The pair of the pointer is not signed: a
+// pointer that is not above the applied one is refused
+// (checkFederationOrder). The pair the package was published as, the one of
+// its object, is the signed one: a package published as a pair that is not
+// above the pair of the applied package is never applied by a run of its own
+// (olderFederationPackage), whatever its pointer says.
 
 const (
 	federationCurrentPath = "/v1/federation/current"
@@ -217,8 +224,11 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 // the binding applied, under the raised epoch of a promotion, is only
 // recorded (Result.Recorded), without a read of it. Any other package it
 // fetches, waiting for one the servers do not hold yet (ErrAwaited), and has
-// verified (Runner.Federation) for the pair of its object; the servers then
-// plan and apply it as a federation run: the stack federation of
+// verified (Runner.Federation) for the pair of its object. A package
+// published as a pair that is not above the one of the applied package is
+// then only planned (Result.Older), unless a person asked to apply that
+// revision (Runner.OlderAllowed). Any other the servers plan and apply, as
+// the policy says, as a federation run: the stack federation of
 // norca-system, in their region, with the values file of that region and
 // the package object it applies. A signature vouches for the stack, so the
 // servers are not asked how they evaluate it.
@@ -251,12 +261,16 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	// applied: its new pair is recorded, and nothing is fetched or sent. The
 	// package was verified when it was applied, and after a move of the
 	// origin the pointer reaches a region before the package does.
-	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest) {
+	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject) {
 		r.report(Event{Phase: PhasePlan, Commit: rev,
 			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
 
-		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest}, nil
+		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest, Object: p.Object}, nil
 	}
+
+	// The package may be older than the applied one though its pointer is
+	// above: the pair it was published as decides.
+	older := olderFederationPackage(p, rev, r.Applied, r.AppliedObject)
 
 	// The pointer of a region can come before the package, which the
 	// servers mirror on their own: they then answer that they have no such
@@ -283,6 +297,19 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	r.report(Event{Phase: PhaseVerify, Commit: rev,
 		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d and has the digest of the pointer", what, objectEpoch, p.Version)})
 
+	switch {
+	case older == "":
+	case rev == r.OlderAllowed:
+		r.report(Event{Phase: PhasePlan, Commit: rev, Details: older + ": a person asked to apply it after the status showed it"})
+
+		older = ""
+	default:
+		older += ": it is not applied by itself, the run only plans it; " + config.FederationSyncCommand + " applies it"
+		b = b.WithMode(config.GitOpsModePlanOnly)
+
+		r.report(Event{Phase: PhasePlan, Commit: rev, Details: older})
+	}
+
 	if err := r.syncRegistries(ctx, b); err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
@@ -303,7 +330,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		FederationObject: p.Object,
 	})
 	if res != nil {
-		res.Digest = p.Digest
+		res.Digest, res.Object, res.Older = p.Digest, p.Object, older
 	}
 
 	return res, err
@@ -350,17 +377,58 @@ func checkFederationOrder(rev string, p *federationPointer, applied string) erro
 }
 
 // promotedFederationPackage reports whether the pointer p, of the revision
-// rev, names the applied package (the revision applied, whose whole digest
-// is appliedDigest) at the epoch a promotion raised: the same whole digest,
-// the same version, a higher epoch. A status without the whole digest (one
-// written before it was kept) says nothing: the package is applied again.
-func promotedFederationPackage(p *federationPointer, rev, applied, appliedDigest string) bool {
+// rev, names the applied package (the revision applied, whose object is
+// appliedObject and whose whole digest is appliedDigest) at the epoch a
+// promotion raised: the same object under a higher epoch. A status without
+// the object (one written before it was kept) is compared by the whole
+// digest and the version; one without the whole digest either says nothing,
+// and the package is applied again.
+func promotedFederationPackage(p *federationPointer, rev, applied, appliedDigest, appliedObject string) bool {
 	epoch, version, ok := ParseFederationRevision(applied)
-	if !ok || rev == applied || appliedDigest == "" {
+	if !ok || rev == applied || p.Version != version || p.Epoch <= epoch {
 		return false
 	}
 
-	return p.Digest == appliedDigest && p.Version == version && p.Epoch > epoch
+	if appliedObject != "" {
+		return p.Object == appliedObject
+	}
+
+	return appliedDigest != "" && p.Digest == appliedDigest
+}
+
+// olderFederationPackage says, when the package of the pointer p, of the
+// revision rev, was published as a pair that is not above the pair the
+// applied package was published as (the pair of appliedObject), which the
+// two pairs are: such a package would set the region back, and a pointer
+// alone, which nothing signs, does not make it newer. It returns "" for the
+// applied package itself, for a package published above it, and for a
+// binding that applied nothing. A status without the object of the applied
+// package (one written before it was kept) is compared by the pair of the
+// applied revision, which is at or above the pair of its object: a package
+// published below that one is older.
+func olderFederationPackage(p *federationPointer, rev, applied, appliedObject string) string {
+	if rev == applied || p.Object == appliedObject {
+		return ""
+	}
+
+	epoch, version, _, known := parseFederationObject(appliedObject)
+	if !known {
+		if epoch, version, known = ParseFederationRevision(applied); !known {
+			return ""
+		}
+	}
+
+	objectEpoch := p.objectEpoch()
+
+	above := objectEpoch > epoch || (objectEpoch == epoch && p.Version > version)
+	// The pair of the applied revision is no pair of an object: a package
+	// published as that very pair may be the newer one.
+	if above || (appliedObject == "" && objectEpoch == epoch && p.Version == version) {
+		return ""
+	}
+
+	return fmt.Sprintf("the package of the pointer %d.%d (%s) was published as %d.%d, which is not above %d.%d, the pair the applied package (%s) was published as",
+		p.Epoch, p.Version, rev, objectEpoch, p.Version, epoch, version, applied)
 }
 
 // awaitedFederationPackage reports whether a failed read of a package may

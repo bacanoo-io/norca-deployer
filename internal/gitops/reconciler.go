@@ -768,6 +768,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// run that held the lock before this one may have applied or recorded
 	// one since the status was read above.
 	applied, appliedDigest := st.LastAppliedCommit, st.LastAppliedDigest
+	var appliedObject, olderAllowed string
 	if binding.IsFederation() {
 		cur, err := r.updateStatus(ctx, &binding, nil)
 		if err != nil {
@@ -775,11 +776,19 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			metrics.ran(binding.Name, "skipped", 0)
 			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
 		}
-		applied, appliedDigest = cur.LastAppliedCommit, cur.LastAppliedDigest
+		applied, appliedDigest, appliedObject = cur.LastAppliedCommit, cur.LastAppliedDigest, cur.LastAppliedObject
 		// The requests as they are recorded now: the run with prune-guarded
 		// is the run of a request the status holds, never of one it lost.
 		req = cur.pendingRequest()
 		binding = federationMode(&binding, applied, req, log)
+		// A sync applies a package older than the applied one only when the
+		// status showed that package as older before: a run that finds it
+		// first only plans it and ends the requests it carried, so a sync
+		// that meets OlderCommit was asked after it. A prune-guarded request
+		// is not about going back.
+		if req.Sync != "" {
+			olderAllowed = cur.OlderCommit
+		}
 	}
 
 	opts := r.fetchOptions(&binding)
@@ -824,6 +833,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}}
 	// Only a federation run holds resources, so only it prunes them.
 	runner.PruneGuarded = binding.IsFederation() && req.PruneGuarded != ""
+	runner.AppliedObject, runner.OlderAllowed = appliedObject, olderAllowed
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)

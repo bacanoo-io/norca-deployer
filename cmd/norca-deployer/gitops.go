@@ -878,6 +878,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
 		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)}, {"Takeover", st.TakesOver},
+		{"Older", st.Older},
 	} {
 		if row.value != "" {
 			fmt.Fprintf(out, "    %-9s %s\n", row.name+":", row.value)

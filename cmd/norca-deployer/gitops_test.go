@@ -633,19 +633,22 @@ func TestPlanResolverUnusableMasterKey(t *testing.T) {
 	}
 }
 
-// The status of a federation binding shows what it holds and what its plan
-// takes over.
+// The status of a federation binding shows what it holds, what its plan
+// takes over, and a package it only planned because it is older than the
+// applied one.
 func TestWriteStatusRows_HeldAndTakeover(t *testing.T) {
 	var out strings.Builder
 	writeStatusRows(&out, &gitops.BindingStatus{
 		Phase:     gitops.PhaseInSync,
 		Held:      []string{"namespace/team: namespace"},
 		TakesOver: "norca-system/ns: an apply takes over resources no release owns: namespace/team",
+		Older:     "the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9",
 	})
 
 	for _, want := range []string{
 		"Held:     namespace/team: namespace (norca-deployer gitops sync --object norca-system/federation --prune-guarded makes the change)",
 		"Takeover: norca-system/ns: an apply takes over resources no release owns: namespace/team",
+		"Older:    the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("no %q in\n%s", want, out.String())

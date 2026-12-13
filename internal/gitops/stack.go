@@ -141,6 +141,12 @@ type Result struct {
 	// Digest is the digest of the package a federation run applied or
 	// recorded, whole: the revision keeps only 12 hex digits of it.
 	Digest string `json:"digest,omitempty"`
+	// Object is the object of that package, "<epoch>.<version>-<digest>".
+	Object string `json:"object,omitempty"`
+	// Older says that a federation run only planned because the package of
+	// the pointer was published as a pair that is not above the one of the
+	// applied package (BindingStatus.Older); it names both.
+	Older string `json:"older,omitempty"`
 	// Held are the resources a federation run holds, as its last plan
 	// shows them (ResourceChange.Held): "<kind>/<namespace>/<name>:
 	// <reason>", "<kind>/<name>: <reason>" for a kind of the whole cluster.
@@ -581,8 +587,15 @@ type Runner struct {
 	// whose pair is not above its pair, but for that package itself.
 	// AppliedDigest is the whole digest of that package
 	// (BindingStatus.LastAppliedDigest), "" when the status has none.
+	// AppliedObject is its object (BindingStatus.LastAppliedObject), ""
+	// when the status has none: a package published as a pair that is not
+	// above the pair of that object is only planned, unless it is the
+	// revision OlderAllowed, which a person asked to apply after the status
+	// showed it as older (BindingStatus.OlderCommit).
 	Applied       string
 	AppliedDigest string
+	AppliedObject string
+	OlderAllowed  string
 	// PruneGuarded has a federation run delete and change what it holds
 	// otherwise (StackRun.PruneGuarded): gitops sync --prune-guarded, never
 	// a policy.

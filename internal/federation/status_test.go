@@ -157,6 +157,13 @@ func TestStatus_ShowsBinding(t *testing.T) {
 			want:    head + "Binding: InSync\nApplied: e1.v3-aaaaaaaaaaaa\n",
 		},
 		{
+			name: "a package older than the applied one",
+			binding: &federation.BindingView{Phase: "OutOfSync", LastAppliedCommit: "e1.v9-bbbbbbbbbbbb",
+				Older: "the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9"},
+			want: head + "Binding: OutOfSync\nApplied: e1.v9-bbbbbbbbbbbb\n" +
+				"Older:   the package of the pointer 2.3 (e2.v3-aaaaaaaaaaaa) was published as 1.3, which is not above 1.9\n",
+		},
+		{
 			name:    "no status yet",
 			binding: &federation.BindingView{},
 			want:    head + "Binding: no status yet (norca-gitops has not run it)\nApplied: none\n",

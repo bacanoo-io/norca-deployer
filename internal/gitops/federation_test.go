@@ -544,7 +544,140 @@ func (p *packageAnswer) API(ctx context.Context, method, path string, body []byt
 // appliedStatus is the status of a binding that applied the package.
 func appliedStatus(b *config.GitOpsBinding, p fedPackage) *BindingStatus {
 	return &BindingStatus{Binding: b.Name, Phase: PhaseInSync, LastSeenCommit: revisionOf(p), LastGoodCommit: revisionOf(p),
-		LastAppliedCommit: revisionOf(p), LastAppliedDigest: p.pointer.Digest}
+		LastAppliedCommit: revisionOf(p), LastAppliedDigest: p.pointer.Digest, LastAppliedObject: p.pointer.Object}
+}
+
+// A pointer orders by its own pair, which is not signed; the signature is
+// for the pair the package was published as, the pair of its object. A
+// pointer of a higher pair over a package published below the applied one
+// (2.3 over the object 1.3, when the region applied 1.9: a mirror that was
+// behind and became the origin, or a pointer somebody forged with an old
+// signed package) would set the region back, and with prune delete what the
+// newer packages made. Such a package is only planned, the status names
+// both pairs, and only a sync a person asks for after that applies it.
+func TestFederationRun_OlderSignedPackage(t *testing.T) {
+	key := newFedKey(t)
+	applied := signedPackage(t, key, 1, 9, fedStackFiles("applied"), "")
+	old := signedPackage(t, key, 1, 3, fedStackFiles("old"), "")
+	lagging := old
+	lagging.pointer.Epoch = 2 // the pointer 2.3 over the object 1.3
+
+	setup := func(t *testing.T, st *BindingStatus) (*fakeNorca, *config.GitOpsBinding, *MemoryStore, *Reconciler) {
+		t.Helper()
+
+		api := fedNorca(applied, lagging)
+		b := federationBinding(false, key.publicPEM)
+		b.Policy.Prune = true
+		store := &MemoryStore{}
+		if st == nil {
+			st = appliedStatus(b, applied)
+		}
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+
+		return api, b, store, fedReconciler(t, api, b, store, nil)
+	}
+
+	// planned checks that the run of the older package only planned it.
+	planned := func(t *testing.T, api *fakeNorca, st *BindingStatus) {
+		t.Helper()
+
+		if n := api.count(applyCall); n != 0 {
+			t.Fatalf("%d applies of a package published below the applied one: %v", n, api.called())
+		}
+		if st.LastAppliedCommit != revisionOf(applied) || st.LastAppliedObject != applied.pointer.Object || st.LastGoodCommit != revisionOf(lagging) {
+			t.Fatalf("status %+v; want %s still applied and %s planned", st, revisionOf(applied), revisionOf(lagging))
+		}
+		if st.OlderCommit != revisionOf(lagging) || !strings.Contains(st.Older, "1.3") || !strings.Contains(st.Older, "1.9") ||
+			!strings.Contains(st.Older, config.FederationSyncCommand) {
+			t.Fatalf("older %q of %q; want both pairs and the command of %s", st.Older, st.OlderCommit, revisionOf(lagging))
+		}
+	}
+
+	t.Run("is only planned, and a sync applies it", func(t *testing.T) {
+		api, b, store, r := setup(t, nil)
+
+		r.PollOnce(t.Context(), b.Name)
+		planned(t, api, settledAt(t, r, store, b, PhaseOutOfSync))
+
+		// The next poll starts nothing: the package was planned.
+		r.PollOnce(t.Context(), b.Name)
+		waitIdle(t, r, b.Name)
+		if n := api.count(planCall); n != 1 {
+			t.Fatalf("%d plans after the second poll", n)
+		}
+
+		req := RunRequest{Sync: "s1"}
+		ask(t, r, b, req)
+
+		st := served(t, r, store, b, req)
+		if api.count(applyCall) != 1 || st.LastAppliedCommit != revisionOf(lagging) || st.LastAppliedObject != old.pointer.Object ||
+			st.Older != "" || st.OlderCommit != "" || st.Phase != PhaseInSync {
+			t.Fatalf("%d applies, status %+v; want the older package applied by the sync", api.count(applyCall), st)
+		}
+	})
+
+	t.Run("is not applied for a request made before it was shown", func(t *testing.T) {
+		st := appliedStatus(federationBinding(false), applied)
+		st.SyncRequestPending, st.PruneGuardedRequestPending = "s0", "p0"
+		api, b, store, r := setup(t, st)
+
+		r.PollOnce(t.Context(), b.Name)
+		planned(t, api, served(t, r, store, b, RunRequest{Sync: "s0", PruneGuarded: "p0"}))
+	})
+
+	t.Run("is not applied for a prune-guarded request alone", func(t *testing.T) {
+		api, b, store, r := setup(t, nil)
+
+		r.PollOnce(t.Context(), b.Name)
+		settledAt(t, r, store, b, PhaseOutOfSync)
+
+		req := RunRequest{PruneGuarded: "p1"}
+		ask(t, r, b, req)
+		planned(t, api, served(t, r, store, b, req))
+	})
+
+	t.Run("a status without the applied object compares the applied pair", func(t *testing.T) {
+		st := appliedStatus(federationBinding(false), applied)
+		st.LastAppliedObject = ""
+		api, b, store, r := setup(t, st)
+
+		r.PollOnce(t.Context(), b.Name)
+
+		got := settledAt(t, r, store, b, PhaseOutOfSync)
+		if api.count(applyCall) != 0 || got.OlderCommit != revisionOf(lagging) || got.LastAppliedCommit != revisionOf(applied) {
+			t.Fatalf("%d applies, status %+v", api.count(applyCall), got)
+		}
+	})
+
+	t.Run("another package published as the applied pair", func(t *testing.T) {
+		other := signedPackage(t, key, 1, 9, fedStackFiles("other"), "")
+		other.pointer.Epoch = 2
+		api := fedNorca(applied, other)
+		b := federationBinding(false, key.publicPEM)
+		runner := federationRunner(api)
+		runner.Applied, runner.AppliedDigest, runner.AppliedObject = revisionOf(applied), applied.pointer.Digest, applied.pointer.Object
+
+		res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
+		if err != nil || res.Older == "" || api.count(applyCall) != 0 {
+			t.Fatalf("result %+v, err %v, %d applies; want only a plan", res, err, api.count(applyCall))
+		}
+	})
+
+	t.Run("a package published above the applied one applies", func(t *testing.T) {
+		newer := signedPackage(t, key, 1, 10, fedStackFiles("newer"), "")
+		newer.pointer.Epoch = 2 // promoted since
+		api := fedNorca(applied, newer)
+		b := federationBinding(false, key.publicPEM)
+		runner := federationRunner(api)
+		runner.Applied, runner.AppliedDigest, runner.AppliedObject = revisionOf(applied), applied.pointer.Digest, applied.pointer.Object
+
+		res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
+		if err != nil || res.Outcome != OutcomeApplied || res.Older != "" || res.Object != newer.pointer.Object {
+			t.Fatalf("result %+v, err %v; want applied", res, err)
+		}
+	})
 }
 
 // The pointer of a region can come before its package (after a move of the
