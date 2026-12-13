@@ -46,6 +46,10 @@ func TestVerify_Refusals(t *testing.T) {
 			envelope: []byte("x"), lineage: strings.Repeat("x", 4096), keys: []string{string(pub)},
 			want: "is no lineage of a config of a federation",
 		},
+		"a lineage in upper case": {
+			envelope: []byte("x"), lineage: strings.ToUpper(lineage), keys: []string{string(pub)},
+			want: "is no lineage of a config of a federation",
+		},
 		"no package": {envelope: []byte("not a tar"), lineage: lineage, keys: []string{string(pub)}, want: "invalid federation package"},
 	} {
 		t.Run(name, func(t *testing.T) {

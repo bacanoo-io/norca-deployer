@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca/rigger/sign"
+
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -71,9 +73,6 @@ var (
 	// federationRevisionRe is a revision of a federation binding, its epoch
 	// and version without leading zeros.
 	federationRevisionRe = regexp.MustCompile(`^e(0|[1-9][0-9]*)\.v(0|[1-9][0-9]*)-[0-9a-f]{12}$`)
-	// federationLineageRe is the lineage of a config, as the servers make
-	// one: the 36 characters of a UUID.
-	federationLineageRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // FederationVerifier checks the envelope of a package of the federation
@@ -235,7 +234,8 @@ func readFederationCurrent(ctx context.Context, client APIClient) (*federationCu
 // package the region does not hold yet. What the servers report in its
 // place is quoted clipped.
 func (c *federationCurrent) checkLineage() error {
-	if federationLineageRe.MatchString(c.Lineage) {
+	// One definition of a lineage: the one its statements are signed with.
+	if sign.ValidLineage(c.Lineage) {
 		return nil
 	}
 
