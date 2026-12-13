@@ -127,6 +127,9 @@ type fakeNorca struct {
 	// stopped are the outcomes of an operation that does not succeed;
 	// nil: the release cache failed.
 	stopped []map[string]any
+	// outcomeHolds is what the release cache holds after an operation that
+	// succeeds, as its outcome says it (held, holds); nil: nothing.
+	outcomeHolds []string
 	// logs and objects answer the n-th read (from 0) of the log and of the
 	// object of an operation; nil, or a nil answer, is the default.
 	logs    func(ctx context.Context, n int) *fakeAnswer
@@ -358,6 +361,10 @@ func (f *fakeNorca) object(name string) fakeAnswer {
 		{"namespace": "production", "release": "cache", "action": "install", "revision": json.RawMessage("1.0")},
 		{"namespace": "production", "release": "db", "action": "unchanged", "revision": json.RawMessage("4.0")},
 	}}
+	if len(f.outcomeHolds) > 0 {
+		status["outcomes"].([]map[string]any)[0]["held"] = true
+		status["outcomes"].([]map[string]any)[0]["holds"] = f.outcomeHolds
+	}
 	if f.end(name) != opSucceeded {
 		status["error"] = f.opError
 		status["outcomes"] = []map[string]any{{"namespace": "production", "release": "cache", "action": "install", "failed": true}}

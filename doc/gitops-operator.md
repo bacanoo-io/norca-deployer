@@ -420,7 +420,10 @@ commit a rejection, or a deployment a newer version replaced, left `OutOfSync` (
 The federation Binding has more fields. `held` lists the resources its runs hold because their deletion or change
 stops work, `<kind>/<namespace>/<name>: <reason>`; a Binding whose plan has nothing else to do is `InSync`, and the
 message of `Ready` names them. After a run that only planned, `held` lists the holds the apply of the plan would
-make. `plannedObject` is the package `held` and `takesOver` are of, the object of the package the last run that
+make; after a run that applied, what the servers held when they applied. The servers decide a hold when they delete,
+so the two can differ: a deletion the plan showed as plain is held when the resource changed while the run deleted
+it (`job/team/web: changed while the run deleted it`), and the log of the run names it
+(`upgrade norca-system/base: done (revision 4); it keeps job/team/web: changed while the run deleted it`). `plannedObject` is the package `held` and `takesOver` are of, the object of the package the last run that
 planned was for. `takesOver` is what a plan that was not applied would take over, for example
 `norca-system/base: an apply takes over resources no release owns: namespace/team`; the message of `Ready` repeats
 it while the Binding is `OutOfSync`. `lastAppliedObject` is the object of the applied package, `<epoch>.<version>-<digest>` as it

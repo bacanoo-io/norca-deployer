@@ -1129,10 +1129,49 @@ func TestFederationRun_TakeOver(t *testing.T) {
 	}
 }
 
+// The line of an outcome names what a federation run kept of a release:
+// after a change of it, and in place of "done" for a release it left as it
+// is or kept with only what it holds.
+func TestOutcomeLine_Held(t *testing.T) {
+	const holds = "namespace/team: namespace"
+
+	for name, tc := range map[string]struct {
+		outcome operationRelease
+		want    string
+	}{
+		"an upgrade that holds": {
+			outcome: operationRelease{Namespace: "norca-system", Release: "base", Action: "upgrade", Revision: 4, Held: true, Holds: []string{holds}},
+			want:    "upgrade norca-system/base: done (revision 4); it keeps " + holds,
+		},
+		"an upgrade not made again": {
+			outcome: operationRelease{Namespace: "norca-system", Release: "base", Action: "upgrade", Held: true, Holds: []string{holds}},
+			want:    "upgrade norca-system/base: held, it keeps " + holds,
+		},
+		"a removal kept": {
+			outcome: operationRelease{Namespace: "norca-system", Release: "old", Action: "remove", Revision: 3, Held: true, Holds: []string{holds}},
+			want:    "remove norca-system/old: held, it keeps " + holds,
+		},
+		"a removal": {
+			outcome: operationRelease{Namespace: "norca-system", Release: "old", Action: "remove"},
+			want:    "remove norca-system/old: done (revision 0)",
+		},
+		"unchanged": {outcome: operationRelease{Namespace: "norca-system", Release: "base", Action: "unchanged"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, ok := outcomeLine(tc.outcome)
+			if got != tc.want || ok != (tc.want != "") {
+				t.Fatalf("outcomeLine = %q, %v; want %q", got, ok, tc.want)
+			}
+		})
+	}
+}
+
 // A release whose plan changes nothing but what it holds, for the reasons it
 // holds it, is no change of a federation run without PruneGuarded: the run is
 // in sync, applies nothing, and names what is held. A plan that holds a new
-// resource, or a run with PruneGuarded, applies.
+// resource, or a run with PruneGuarded, applies. After an apply what is held
+// is what the outcomes of the operation name, not what the plan showed: the
+// servers decide a hold when they delete.
 func TestFederationRun_HeldOnly(t *testing.T) {
 	key := newFedKey(t)
 	pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
@@ -1149,6 +1188,7 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 		mode         string
 		prune        bool
 		pruneGuarded bool
+		applyHolds   []string
 		outcome      string
 		held         []string
 	}{
@@ -1165,17 +1205,28 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 		// they are: the servers plan an upgrade of new content, not
 		// Holding, and it is applied.
 		{name: "a new version whose resources stay", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}},
-			outcome: OutcomeApplied, held: []string{held}},
+			applyHolds: []string{held}, outcome: OutcomeApplied, held: []string{held}},
 		{name: "a new hold", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}},
-			outcome: OutcomeApplied, held: []string{held}},
+			applyHolds: []string{held}, outcome: OutcomeApplied, held: []string{held}},
 		{name: "a hold and a change", action: "upgrade", members: map[string]any{"held": []string{held}, "holding": true,
 			"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}}},
-			outcome: OutcomeApplied, held: []string{held}},
+			applyHolds: []string{held}, outcome: OutcomeApplied, held: []string{held}},
 		{name: "a hold and a drift to heal", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{held}, "holding": true,
 			"drift": []any{map[string]any{"kind": "job", "name": "web", "detail": "modified"}}},
-			outcome: OutcomeApplied, held: []string{held}},
+			applyHolds: []string{held}, outcome: OutcomeApplied, held: []string{held}},
 		{name: "a hold for another reason", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}, "held": []string{"namespace/team: node pool"}, "holding": true},
-			outcome: OutcomeApplied, held: []string{held}},
+			applyHolds: []string{held}, outcome: OutcomeApplied, held: []string{held}},
+		// The plan showed a plain delete, and the servers held it when
+		// they deleted: the resource had changed meanwhile.
+		{name: "a hold only the apply decided", action: "upgrade", prune: true,
+			members:    map[string]any{"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}},
+			applyHolds: []string{"namespace/team: changed while the run deleted it", "job/norca-system/a: changed while the run deleted it"},
+			outcome:    OutcomeApplied,
+			held:       []string{"job/norca-system/a: changed while the run deleted it", "namespace/team: changed while the run deleted it"}},
+		// The plan showed a hold the apply did not need to make: the work
+		// that held it was gone by then.
+		{name: "a hold of the plan the apply did not make", action: "upgrade", members: map[string]any{"changes": []any{heldDelete}},
+			outcome: OutcomeApplied},
 		{name: "prune-guarded", action: "upgrade", pruneGuarded: true,
 			members: map[string]any{"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held}, "holding": true},
 			outcome: OutcomeApplied},
@@ -1183,6 +1234,7 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			api := fedNorca(pkg)
 			api.plans = []fakeAnswer{fedPlanAnswer(t, tc.action, tc.members)}
+			api.outcomeHolds = tc.applyHolds
 
 			b := federationBinding(false, key.publicPEM)
 			b.Policy.Prune = tc.prune

@@ -4,6 +4,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -145,6 +146,8 @@ type testCluster struct {
 	onApply func()
 	// opPhase is the phase the operations end with; "" is Succeeded.
 	opPhase string
+	// outcomes are the outcomes of the operations, a JSON list; "" is none.
+	outcomes string
 	// vars are the Variables the agent answers, by their path.
 	vars map[string]string
 	// federation answers GET /v1/federation/current; "" is not found.
@@ -188,6 +191,7 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.requests = append(c.requests, req)
 	plan, ok := c.plans[ns]
 	refuse, hold, region, onPlan, onApply, opPhase, federation := c.refuse, c.hold, c.region, c.onPlan, c.onApply, c.opPhase, c.federation
+	outcomes := cmp.Or(c.outcomes, "[]")
 	variable, isVar := c.vars[strings.TrimPrefix(r.URL.Path, "/v1/var/")]
 	envelope, isPackage := c.packages[strings.TrimPrefix(r.URL.Path, "/v1/federation/package/")]
 	c.mu.Unlock()
@@ -249,7 +253,7 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"Phase":"`+opPhase+`","Finished":true,"Lines":[]}`)
 	case strings.HasPrefix(p, "/v1/object/rigger.norca.io/Operation/"):
 		name := strings.TrimPrefix(p, "/v1/object/rigger.norca.io/Operation/")
-		_, _ = io.WriteString(w, `{"Name":"`+name+`","Status":{"phase":"`+opPhase+`","error":"the operation failed","outcomes":[]}}`)
+		_, _ = io.WriteString(w, `{"Name":"`+name+`","Status":{"phase":"`+opPhase+`","error":"the operation failed","outcomes":`+outcomes+`}}`)
 	default:
 		http.NotFound(w, r)
 	}
@@ -277,6 +281,20 @@ func (c *testCluster) set(change func(c *testCluster)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	change(c)
+}
+
+// setHolds makes the operations from now on end with the release r holding
+// these resources, as its outcome names them; none: it holds nothing.
+func (c *testCluster) setHolds(held ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.outcomes = ""
+
+	if len(held) > 0 {
+		list, _ := json.Marshal(held)
+		c.outcomes = `[{"namespace":"norca-system","release":"r","action":"upgrade","held":true,"holds":` + string(list) + `}]`
+	}
 }
 
 func (c *testCluster) setPlan(namespace, plan string) {
@@ -1659,6 +1677,7 @@ func TestFederationBinding_PruneGuarded(t *testing.T) {
 	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
 		"changes": []any{heldDelete, map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
 	}))
+	h.cluster.setHolds(held)
 	rev := h.cluster.publish(t, signer, 1, 1, "first")
 
 	// run writes the spec with the requests and waits for the end of the run
@@ -1695,7 +1714,8 @@ func TestFederationBinding_PruneGuarded(t *testing.T) {
 	}
 
 	// --prune-guarded: one run with PruneGuarded, which the servers plan
-	// without holding the delete.
+	// without holding the delete, and whose apply holds nothing.
+	h.cluster.setHolds()
 	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
 		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held},
 	}))
@@ -1746,6 +1766,7 @@ func TestFederationBinding_RemovedReleaseHeld(t *testing.T) {
 	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "remove", map[string]any{
 		"changes": []any{map[string]any{"kind": "job", "namespace": "team", "name": "web", "action": "delete"}, heldDelete},
 	}))
+	h.cluster.setHolds(held)
 	rev := h.cluster.publish(t, signer, 1, 1, "first")
 
 	run := func(what string, before Status, requests map[string]any) Status {
@@ -1780,7 +1801,9 @@ func TestFederationBinding_RemovedReleaseHeld(t *testing.T) {
 		t.Fatalf("%d applies, status %+v; want one apply, InSync and %q held", n, st, held)
 	}
 
-	// --prune-guarded: the servers plan the removal without holding.
+	// --prune-guarded: the servers plan the removal without holding, and
+	// its apply holds nothing.
+	h.cluster.setHolds()
 	h.cluster.setPlan(config.SystemNamespace, fedPlan(t, "remove", map[string]any{
 		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete"}}, "held": []string{held},
 	}))

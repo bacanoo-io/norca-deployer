@@ -77,7 +77,9 @@ GitHub release.
   grants when its release serves `*` or `norca-system`.
 - The status of the federation Binding lists in `held` the resources its runs hold because deleting or changing them
   stops work (`<kind>/<namespace>/<name>: <reason>`); a Binding whose plan holds them and has nothing else to do is
-  `InSync`, and `Ready` names them. `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
+  `InSync`, and `Ready` names them. After a run that applied, `held` is what the servers held when they applied, as
+  the outcomes of the operation name it: also a deletion the plan showed as plain and the servers held because the
+  resource changed while the run deleted it. `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
   writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
   source), and the operator runs it once with prune-guarded, so that the servers make the held changes. A paused
   Binding takes the request without running: ask again. `gitops status` shows `Held:` and `Takeover:` rows.

@@ -142,7 +142,10 @@ type BindingStatus struct {
 	// run left them as they are, "<kind>/<namespace>/<name>: <reason>"
 	// ("<kind>/<name>: <reason>" for a kind of the whole cluster). They need
 	// a person: gitops sync --prune-guarded makes the changes. A binding whose
-	// plan holds them and has nothing else to do is InSync.
+	// plan holds them and has nothing else to do is InSync. After a run that
+	// applied they are what the servers held when they applied (the outcomes
+	// of the operation), which decide a hold when they delete; after a run
+	// that only planned, what the apply of the plan would hold.
 	Held []string `json:"held,omitempty"`
 	// PlannedObject is the package Held and TakesOver are of: the object,
 	// "<epoch>.<version>-<digest>", of the package the last run of a

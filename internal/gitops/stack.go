@@ -158,10 +158,14 @@ type Result struct {
 	// applied package, or in a config of another lineage than the applied
 	// one (BindingStatus.Older); it names both.
 	Older string `json:"older,omitempty"`
-	// Held are the resources a federation run holds, as its last plan
-	// shows them (ResourceChange.Held): "<kind>/<namespace>/<name>:
-	// <reason>", "<kind>/<name>: <reason>" for a kind of the whole cluster.
-	// A run with PruneGuarded holds none.
+	// Held are the resources a federation run holds: "<kind>/<namespace>/
+	// <name>: <reason>", "<kind>/<name>: <reason>" for a kind of the whole
+	// cluster. After an apply or a destroy they are what the outcomes of
+	// the operation name (the servers decide a hold when they delete, so a
+	// plan before need not show it, and can show one that is not made); a
+	// run that applied nothing has them from its plan
+	// (ResourceChange.Held): what an apply would hold. A run with
+	// PruneGuarded holds none.
 	Held []string `json:"held,omitempty"`
 	// TakesOver is what the apply of a plan that was not applied
 	// (OutcomePlanned) would take over: each release and what it takes over
@@ -513,6 +517,12 @@ type (
 		Revision float64 `json:"revision"`
 		Skipped  bool    `json:"skipped"`
 		Failed   bool    `json:"failed"`
+		// Held says, in an outcome, that a federation run kept the
+		// release because it holds resources, and Holds names them as the
+		// current revision of the release records them:
+		// "<kind>/<namespace>/<name>: <reason>".
+		Held  bool     `json:"held"`
+		Holds []string `json:"holds"`
 	}
 
 	operationLog struct {
@@ -1066,8 +1076,9 @@ type stackSync struct {
 	conflictSince time.Time
 	// lastPlan is the plan as it was reported last.
 	lastPlan string
-	// held and takesOver are what the last plan holds and takes over
-	// (Result.Held, Result.TakesOver).
+	// held is what the run holds (Result.Held): what the last plan would
+	// hold, and after an operation that succeeded what its outcomes name.
+	// takesOver is what the last plan takes over (Result.TakesOver).
 	held      []string
 	takesOver string
 }
@@ -1101,9 +1112,8 @@ func (s *stackSync) report(phase, format string, args ...any) {
 	})
 }
 
-// result is the result of the run with the outcome. What the last plan holds
-// is held after an apply too; what it takes over only while it is not
-// applied.
+// result is the result of the run with the outcome and what it holds
+// (s.held); what the last plan takes over only while it is not applied.
 func (s *stackSync) result(outcome string) *Result {
 	res := &Result{Outcome: outcome, Stack: s.stack, Commit: s.run.Commit, Operation: s.operation, Held: slices.Clone(s.held)}
 	// Only a federation run reports what it would take over: it is the run
@@ -1188,6 +1198,8 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		switch end.Status.Phase {
 		case opSucceeded:
 			s.report(PhaseApply, "operation %s succeeded", op.Name)
+			// The apply decided what is held, not the plan before it.
+			s.held = heldOutcomes(end)
 			res := s.result(OutcomeApplied)
 			res.Releases = withChanged(changed, releaseOutcomes(end))
 			res.Outputs = s.reportOutputs(plan.Plan.Outputs)
@@ -1242,6 +1254,19 @@ func withChanged(changed, later []ReleaseOutcome) []ReleaseOutcome {
 		}
 	}
 	return out
+}
+
+// heldOutcomes are the resources the releases of an operation hold after
+// it, as its outcomes name them (operationRelease.Holds), sorted.
+func heldOutcomes(op *operation) []string {
+	var held []string
+	for _, o := range op.Status.Outcomes {
+		held = append(held, o.Holds...)
+	}
+
+	slices.Sort(held)
+
+	return slices.Compact(held)
 }
 
 // releaseOutcomes are the outcomes of an operation by release.
@@ -1299,6 +1324,7 @@ func (r *Runner) Destroy(ctx context.Context, run *StackRun) (*Result, error) {
 		}
 
 		s.report(PhaseApply, "operation %s succeeded", op.Name)
+		s.held = heldOutcomes(end)
 		res := s.result(OutcomeDestroyed)
 		res.Releases = releaseOutcomes(end)
 		return res, nil
@@ -1672,7 +1698,8 @@ func (s *stackSync) takeOverRefused(rp *ReleasePlan) string {
 }
 
 // outcomeLine is what an operation did to a release; nothing for a release
-// it had nothing to do with.
+// it had nothing to do with. A release a federation run kept for what it
+// holds is named with that.
 func outcomeLine(o operationRelease) (string, bool) {
 	what := fmt.Sprintf("%s %s/%s", o.Action, o.Namespace, o.Release)
 	switch {
@@ -1680,10 +1707,20 @@ func outcomeLine(o operationRelease) (string, bool) {
 		return what + ": failed", true
 	case o.Skipped:
 		return what + ": skipped", true
+	case o.Held && (o.Revision == 0 || o.Action == actionRemove || o.Action == actionUnchanged):
+		// A federation run left the release as it is, or kept it with only
+		// what it holds.
+		return what + ": held, it keeps " + strings.Join(o.Holds, ", "), true
 	case o.Action == actionUnchanged || o.Action == actionDisabled:
 		return "", false
 	}
-	return fmt.Sprintf("%s: done (revision %d)", what, uint64(o.Revision)), true
+
+	line := fmt.Sprintf("%s: done (revision %d)", what, uint64(o.Revision))
+	if o.Held {
+		line += "; it keeps " + strings.Join(o.Holds, ", ")
+	}
+
+	return line, true
 }
 
 // logLine is a record of the log of an operation as one line: its level,
