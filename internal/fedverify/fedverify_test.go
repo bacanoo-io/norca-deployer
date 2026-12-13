@@ -42,12 +42,21 @@ func TestVerify_Refusals(t *testing.T) {
 		"no trusted key":       {envelope: []byte("x"), lineage: lineage, want: "no trusted key"},
 		"a key that is no key": {envelope: []byte("x"), lineage: lineage, keys: []string{string(pub), "not a key"}, want: "federation.trusted_keys[1]"},
 		"no lineage":           {envelope: []byte("x"), keys: []string{string(pub)}, want: "no lineage of the config"},
-		"no package":           {envelope: []byte("not a tar"), lineage: lineage, keys: []string{string(pub)}, want: "invalid federation package"},
+		"a lineage that is no id": {
+			envelope: []byte("x"), lineage: strings.Repeat("x", 4096), keys: []string{string(pub)},
+			want: "is no lineage of a config of a federation",
+		},
+		"no package": {envelope: []byte("not a tar"), lineage: lineage, keys: []string{string(pub)}, want: "invalid federation package"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files, err := fedverify.Verify(t.Context(), tc.envelope, 1, 2, digest, tc.lineage, tc.keys)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("files %v, err %v; want an error with %q", files, err, tc.want)
+				t.Fatalf("files %v, err %.300v; want an error with %q", files, err, tc.want)
+			}
+
+			// A refusal quotes no value at its full length.
+			if len(err.Error()) > 400 {
+				t.Errorf("the refusal has %d characters: %.200s...", len(err.Error()), err)
 			}
 		})
 	}

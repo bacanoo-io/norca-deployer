@@ -43,7 +43,7 @@ const (
 // stack by their paths. In this order:
 //
 //  1. Each trusted key is a PEM public key, and there is one at least; the
-//     lineage is not empty.
+//     lineage is an id as the servers make them (sign.ValidLineage).
 //  2. The envelope reads (fedpackage.Read).
 //  3. A signature by one of the trusted keys signs digest for the module
 //     federation, the version "<epoch>.<version>" and the lineage. A
@@ -67,6 +67,11 @@ func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest,
 		return nil, errors.New("no lineage of the config of the federation to check the signature for")
 	}
 
+	if !sign.ValidLineage(lineage) {
+		return nil, fmt.Errorf("%.40q is no lineage of a config of a federation (an id of 8-4-4-4-12 hex digits): "+
+			"no signature is checked for it", lineage)
+	}
+
 	archive, sigs, err := fedpackage.Read(envelope)
 	if err != nil {
 		return nil, err
@@ -76,10 +81,7 @@ func Verify(ctx context.Context, envelope []byte, epoch, version uint64, digest,
 	if len(sign.VerifyStatement(digest, signedModule, pair, lineage, sigs, keys)) == 0 {
 		// What the statements name is said, not trusted: it tells a package
 		// of another config from one no trusted key signed.
-		named := "none of them names a lineage"
-		if others := sign.Lineages(digest, sigs); len(others) > 0 {
-			named = "they name the lineage " + strings.Join(others, ", ")
-		}
+		named := namedLineages(digest, sigs)
 
 		return nil, fmt.Errorf("no signature by a trusted key signs the digest %s for the version %s of the lineage %s, "+
 			"the config of the federation the servers hold (%d signatures in the package: %s)", digest, pair, lineage, len(sigs), named)
@@ -201,4 +203,46 @@ func hidden(name string) bool {
 	}
 
 	return false
+}
+
+// quotedLineages is the number of lineages the refusal of a package quotes:
+// its statements are the publisher's, as many as the package holds.
+const quotedLineages = 3
+
+// namedLineages says, for the refusal of a package, which lineages the
+// statements of sigs name for digest. Nothing of it is verified, so nothing
+// a signer chose the form of is quoted: only the lineages that are an id as
+// the servers make them (sign.Lineages), the first few of them, and the
+// count of the rest and of the other values.
+func namedLineages(digest string, sigs []sign.Signature) string {
+	lineages, other := sign.Lineages(digest, sigs)
+	if len(lineages) == 0 && other == 0 {
+		return "none of them names a lineage"
+	}
+
+	var named strings.Builder
+
+	named.WriteString("they name ")
+
+	if len(lineages) > 0 {
+		named.WriteString("the lineage ")
+		named.WriteString(strings.Join(lineages[:min(len(lineages), quotedLineages)], ", "))
+
+		if more := len(lineages) - quotedLineages; more > 0 {
+			fmt.Fprintf(&named, " and %d more", more)
+		}
+
+		if other > 0 {
+			named.WriteString(" and ")
+		}
+	}
+
+	switch {
+	case other == 1:
+		named.WriteString("1 value that is no lineage of a config (not quoted)")
+	case other > 1:
+		fmt.Fprintf(&named, "%d values that are no lineage of a config (not quoted)", other)
+	}
+
+	return named.String()
 }
