@@ -86,10 +86,15 @@ GitHub release.
   and, when the plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests,
   the other keys and an `adopt = true` set on it. A write that loses the check-and-set reads the Binding again and
   writes again, up to five times; a Binding read without a numeric `ModifyIndex` is an error, and a source key whose
-  value is null is no second source. An unchanged Binding is not written; without trusted keys none is,
-  and `apply` then stops with an error when the region has a federation Binding `norca-system/federation` (keys
-  taken out of the plan would stay trusted there): name the key files in `federation.trusted_keys`, or remove the
-  object with `norca object delete -namespace norca-system gitops.norca.io/Binding federation`.
+  value is null is no second source. An unchanged Binding is not written; without trusted keys none is.
+  A region that has a federation Binding `norca-system/federation` while its plan gives no trusted keys goes on
+  applying the packages signed by the keys of that object (keys taken out of the plan stay trusted there):
+  `federation.binding_without_keys` says what `apply` does then. `warn` (the default) prints a warning and goes on,
+  so a Binding written by hand works; `refuse` stops the apply with an error, as the first step on the running
+  cluster. Both name the ways out: the key files in `federation.trusted_keys`, or
+  `norca object delete -namespace norca-system gitops.norca.io/Binding federation`. `validate` and `plan` warn for
+  every plan of the regional mode without trusted keys; without a management token `apply` cannot read the Binding
+  and warns that it did not check, in both modes.
   `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
   `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:

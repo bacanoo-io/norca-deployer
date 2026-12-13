@@ -78,8 +78,8 @@ func (p *DeploymentPlan) defaultManagementTokenOutput() string {
 // binding.
 func (p *DeploymentPlan) validateRegionalFederation() error {
 	if !p.FederationMode() {
-		if f := p.Federation; f != nil && (len(f.TrustedKeys) > 0 || f.ApplyMode != "" || f.Adopt) {
-			return errors.New("federation.trusted_keys, apply_mode and adopt configure the configuration binding of the regional mode: they need federation.origin")
+		if f := p.Federation; f != nil && (len(f.TrustedKeys) > 0 || f.ApplyMode != "" || f.Adopt || f.BindingWithoutKeys != "") {
+			return errors.New("federation.trusted_keys, apply_mode, adopt and binding_without_keys configure the configuration binding of the regional mode: they need federation.origin")
 		}
 		return nil
 	}
@@ -158,9 +158,16 @@ func (p *DeploymentPlan) validateRegionalFederation() error {
 
 // validateFederationBinding checks the keys of the configuration binding:
 // apply_mode is apply or plan-only, apply_mode and adopt come with
-// trusted_keys, and every file of trusted_keys reads as one key.
+// trusted_keys, binding_without_keys is warn or refuse (it is about a plan
+// without trusted_keys, and needs none), and every file of trusted_keys
+// reads as one key.
 func (p *DeploymentPlan) validateFederationBinding() error {
 	f := p.Federation
+	switch f.BindingWithoutKeys {
+	case "", BindingWithoutKeysWarn, BindingWithoutKeysRefuse:
+	default:
+		return fmt.Errorf("federation.binding_without_keys %q is not %s or %s", f.BindingWithoutKeys, BindingWithoutKeysWarn, BindingWithoutKeysRefuse)
+	}
 	switch f.ApplyMode {
 	case "", GitOpsModeApply, GitOpsModePlanOnly:
 	default:
@@ -222,6 +229,44 @@ func (p *DeploymentPlan) readTrustedKey(file string) (string, error) {
 	return string(pem.EncodeToMemory(block)), nil
 }
 
+// The values of federation.binding_without_keys.
+const (
+	BindingWithoutKeysWarn   = "warn"
+	BindingWithoutKeysRefuse = "refuse"
+)
+
+// FederationBindingWithoutKeys is what apply does about a federation
+// Binding of a region whose plan gives no trusted keys:
+// federation.binding_without_keys, warn when not set.
+func (p *DeploymentPlan) FederationBindingWithoutKeys() string {
+	if p.Federation == nil || p.Federation.BindingWithoutKeys == "" {
+		return BindingWithoutKeysWarn
+	}
+	return p.Federation.BindingWithoutKeys
+}
+
+// FederationBindingWarning is what a plan of the regional mode without
+// trusted keys says before an apply, which alone can read the region: apply
+// writes no configuration binding, and what it does when the region has
+// one. It is "" for any other plan.
+func (p *DeploymentPlan) FederationBindingWarning() string {
+	if !p.FederationMode() || len(p.Federation.TrustedKeys) > 0 {
+		return ""
+	}
+	then := "apply goes on with a warning (federation.binding_without_keys = \"" + BindingWithoutKeysRefuse + "\" makes it an error)"
+	if p.FederationBindingWithoutKeys() == BindingWithoutKeysRefuse {
+		then = "apply stops with an error before it changes the region (federation.binding_without_keys is " + BindingWithoutKeysRefuse + ")"
+	}
+	return "the plan gives no federation.trusted_keys: apply writes no configuration binding. When the region has a federation Binding " +
+		SystemNamespace + "/" + FederationBinding + ", it keeps applying the packages signed by the keys of that object, which the plan does not name, and " +
+		then + ". To have the plan own the keys, name the key files in federation.trusted_keys; to stop the region applying the configuration package, remove the object: " +
+		FederationBindingDeleteCommand
+}
+
+// FederationBindingDeleteCommand removes the configuration binding of a
+// region on purpose.
+const FederationBindingDeleteCommand = "norca object delete -namespace " + SystemNamespace + " gitops.norca.io/Binding " + FederationBinding
+
 // FederationApplyMode is the policy mode of the configuration binding:
 // federation.apply_mode, apply when not set.
 func (p *DeploymentPlan) FederationApplyMode() string {
@@ -243,6 +288,9 @@ func (p *DeploymentPlan) federationWarnings() []string {
 	}
 	if p.Tuning.ApplyFirewallRules && len(p.Federation.CIDRs) == 0 {
 		res = append(res, "federation.cidrs is empty while tuning.apply_firewall_rules is on: apply opens the Serf WAN, RPC and bus leaf ports to no network of the other regions, so where the firewall denies by default (firewalld, or tuning.firewall.default_deny) the regions cannot reach each other; list the networks of the other regions' servers in federation.cidrs")
+	}
+	if w := p.FederationBindingWarning(); w != "" {
+		res = append(res, w)
 	}
 	if len(p.Federation.TrustedKeys) > 0 && p.riggerStackLacks(gitOpsModule) {
 		res = append(res, "federation.trusted_keys is set but the rigger stack of the plan has no module of norca/"+gitOpsModule+": apply writes the configuration binding after the stack, and only a release of that module registers its kind gitops.norca.io/Binding and runs it; add the module to the rigger stack, or the step fails on a cluster where no release of it runs")

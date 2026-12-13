@@ -425,6 +425,11 @@ type Federation struct {
 	// release owns. true is written into the binding; false leaves the
 	// binding's adopt as it is, so that a person may set it there.
 	Adopt bool `yaml:"adopt,omitempty" json:"adopt,omitempty"`
+	// BindingWithoutKeys says what apply does when the plan gives no
+	// trusted_keys and the region has a federation Binding federation of
+	// norca-system, which the region goes on with, under keys the plan does
+	// not name: warn (the default) or refuse.
+	BindingWithoutKeys string `yaml:"binding_without_keys,omitempty" json:"binding_without_keys,omitempty"`
 }
 
 // UpgradeConfig controls the rolling restart of changed nodes.

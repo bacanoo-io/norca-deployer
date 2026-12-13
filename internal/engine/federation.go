@@ -196,41 +196,58 @@ func (r *Runner) writesFederationBinding() bool {
 }
 
 // deployFederationBinding writes the configuration binding of the region
-// (applyFederationBindingObject) with the management token. A plan of the
-// regional mode that gives no trusted keys writes none, and refuses a region
-// that has one (refuseFederationBindingLeft).
+// (applyFederationBindingObject) with the management token. A plan that
+// gives no trusted keys writes none; what it does about a Binding the
+// region has is checkFederationBindingLeft.
 func (r *Runner) deployFederationBinding(first *target, token string) error {
-	if !r.plan.FederationMode() {
+	if !r.writesFederationBinding() {
 		return nil
 	}
-	writes := r.writesFederationBinding()
 	if token == "" {
-		if writes {
-			fmt.Printf("    [WARN] No management token: the configuration binding (%s) is not written\n", federationBindingObjectLabel)
-		} else {
-			fmt.Printf("    [WARN] No management token: whether the region has a configuration binding (%s), whose keys the plan does not name, is not checked\n",
-				federationBindingObjectLabel)
-		}
+		fmt.Printf("    [WARN] No management token: the configuration binding (%s) is not written\n", federationBindingObjectLabel)
 		return nil
-	}
-	if !writes {
-		return refuseFederationBindingLeft(first.cli(r, token))
 	}
 	return r.applyFederationBindingObject(first.cli(r, token))
 }
 
-// refuseFederationBindingLeft is the step of a plan of the regional mode
-// that gives no trusted keys: it is an error when the region has a
-// federation Binding. Such a plan writes no Binding, so the object would
-// stay as it is and the region would go on applying the packages signed by
-// its keys, which the plan does not name (keys taken out of the plan stay
-// trusted). The error says both ways out: name the keys in the plan, or
-// remove the object. A region without the object, or whose object of that
-// name has no federation block, passes; the keys are not quoted.
-func refuseFederationBindingLeft(cli *remoteCLI) error {
-	obj, _, err := readFederationBindingObject(cli)
-	if err != nil || obj == nil {
-		return err
+// checkFederationBindingLeft is the step of a plan of the regional mode that
+// gives no trusted keys, the first one after the ACL bootstrap: it reads the
+// Binding federation of norca-system and reacts to one with a federation
+// block as federation.binding_without_keys says. Such a plan writes no
+// Binding, so the object stays as it is and the region goes on applying the
+// packages signed by its keys, which the plan does not name (keys taken out
+// of the plan stay trusted there).
+//
+// warn (the default) prints a warning and the apply goes on: the Binding may
+// be one a person wrote. refuse is an error, before any step changes the
+// region. Both say the ways out: name the keys in the plan, or remove the
+// object; the keys are not quoted. A region without the object, or whose
+// object of that name has no federation block, passes without a line.
+//
+// A Binding that cannot be read is not checked: without a management token
+// the step warns in both modes; a read that fails is a warning under warn
+// and an error under refuse, which does not pass what it could not see.
+func (r *Runner) checkFederationBindingLeft(first *target, token string) error {
+	if !r.plan.FederationMode() || r.writesFederationBinding() {
+		return nil
+	}
+	refuse := r.plan.FederationBindingWithoutKeys() == config.BindingWithoutKeysRefuse
+	if token == "" {
+		fmt.Printf("    [WARN] No management token: whether the region has a configuration binding (%s), whose keys the plan does not name, is not checked\n",
+			federationBindingObjectLabel)
+		return nil
+	}
+	obj, _, err := readFederationBindingObject(first.cli(r, token))
+	if err != nil {
+		if refuse {
+			return err
+		}
+		fmt.Printf("    [WARN] Whether the region has a configuration binding (%s), whose keys the plan does not name, is not checked: %v\n",
+			federationBindingObjectLabel, err)
+		return nil
+	}
+	if obj == nil {
+		return nil
 	}
 	spec, _ := obj["Spec"].(map[string]any)
 	fed, ok := spec["federation"].(map[string]any)
@@ -242,11 +259,16 @@ func refuseFederationBindingLeft(cli *remoteCLI) error {
 	if len(keys) == 1 {
 		plural = ""
 	}
-	return fmt.Errorf("the region has the %s, which trusts %d key%s, but the plan gives no federation.trusted_keys: apply would leave the object as it is, "+
-		"and the region would go on applying the packages signed by keys the plan does not name. Name the key files in federation.trusted_keys "+
-		"(apply then writes the keys of the object), or, to stop the region applying the configuration package, remove the object: "+
-		"norca object delete -namespace %s %s/%s %s",
-		federationBindingObjectLabel, len(keys), plural, config.SystemNamespace, federationBindingObjectGroup, federationBindingObjectKind, config.FederationBinding)
+	found := fmt.Sprintf("the region has the %s, which trusts %d key%s, but the plan gives no federation.trusted_keys: apply leaves the object as it is, "+
+		"and the region keeps applying the packages signed by keys the plan does not name. To have the plan own the keys, name the key files in "+
+		"federation.trusted_keys (apply then writes them into the object); to stop the region applying the configuration package, remove the object: %s",
+		federationBindingObjectLabel, len(keys), plural, config.FederationBindingDeleteCommand)
+	if refuse {
+		return fmt.Errorf("%s (federation.binding_without_keys is %s: the apply stops before its steps on the running cluster)", found, config.BindingWithoutKeysRefuse)
+	}
+	fmt.Printf("    [WARN] %s%s. To make this an error, set federation.binding_without_keys = \"%s\"\n",
+		strings.ToUpper(found[:1]), found[1:], config.BindingWithoutKeysRefuse)
+	return nil
 }
 
 // applyFederationBindingObject writes the configuration binding of the

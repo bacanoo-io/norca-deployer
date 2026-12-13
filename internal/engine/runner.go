@@ -1140,6 +1140,9 @@ type postClusterStep struct {
 // bootstrap, in their order.
 func (r *Runner) postClusterSteps() []postClusterStep {
 	return []postClusterStep{
+		// First: under federation.binding_without_keys = "refuse" the
+		// apply stops here, before a step changes the region.
+		{"the configuration binding the plan gives no keys for", r.checkFederationBindingLeft},
 		{"the decommission", r.decommission},
 		{"the autopilot configuration", r.applyAutopilot},
 		{"the ACL policies", r.applyACLPolicies},

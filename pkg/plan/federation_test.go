@@ -231,6 +231,14 @@ func TestFederationBindingKeys(t *testing.T) {
 		"unknown apply mode":     {func(f *Federation) { f.TrustedKeys, f.ApplyMode = []string{"keys/a.pub"}, "x" }, `federation.apply_mode "x"`},
 		"apply mode without key": {func(f *Federation) { f.ApplyMode = "plan-only" }, "federation.apply_mode"},
 		"adopt without key":      {func(f *Federation) { f.Adopt = true }, "federation.adopt"},
+		// binding_without_keys is about a plan without keys: it needs none.
+		"binding without keys warn":    {func(f *Federation) { f.BindingWithoutKeys = "warn" }, ""},
+		"binding without keys refuse":  {func(f *Federation) { f.BindingWithoutKeys = "refuse" }, ""},
+		"binding without keys, keys":   {func(f *Federation) { f.TrustedKeys, f.BindingWithoutKeys = []string{"keys/a.pub"}, "refuse" }, ""},
+		"binding without keys unknown": {func(f *Federation) { f.BindingWithoutKeys = "error" }, `federation.binding_without_keys "error"`},
+		"binding without keys outside the mode": {func(f *Federation) {
+			f.Origin, f.AuthoritativeRegion, f.BindingWithoutKeys = "", "eu", "refuse"
+		}, "binding_without_keys"},
 		"outside the mode": {func(f *Federation) {
 			f.Origin, f.AuthoritativeRegion, f.TrustedKeys = "", "eu", []string{"keys/a.pub"}
 		}, "federation.origin"},
@@ -286,14 +294,57 @@ federation {
   trusted_keys = ["keys/a.pub"]
   apply_mode   = "plan-only"
   adopt        = true
+  binding_without_keys = "refuse"
 }
 `
 	p, err = Parse([]byte(hclText), FormatHCL, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := p.Federation; !slices.Equal(f.TrustedKeys, []string{"keys/a.pub"}) || f.ApplyMode != "plan-only" || !f.Adopt {
+	if f := p.Federation; !slices.Equal(f.TrustedKeys, []string{"keys/a.pub"}) || f.ApplyMode != "plan-only" || !f.Adopt ||
+		f.BindingWithoutKeys != BindingWithoutKeysRefuse {
 		t.Fatalf("hcl binding keys: %+v", f)
+	}
+}
+
+// A plan of the regional mode without trusted keys warns that apply writes
+// no Binding and what it does about one the region has; a plan with keys,
+// and one outside the mode, does not.
+func TestFederationBindingWithoutKeys(t *testing.T) {
+	warning := func(p *DeploymentPlan) string {
+		for _, w := range p.Warnings() {
+			if strings.Contains(w, "federation.trusted_keys") && strings.Contains(w, "binding_without_keys") {
+				return w
+			}
+		}
+		return ""
+	}
+
+	p := fedPlan()
+	if got := p.FederationBindingWithoutKeys(); got != BindingWithoutKeysWarn {
+		t.Fatalf("default %q", got)
+	}
+	w := warning(p)
+	for _, want := range []string{"norca-system/federation", "apply goes on with a warning", `federation.binding_without_keys = "refuse"`} {
+		if !strings.Contains(w, want) {
+			t.Fatalf("no %q in the warning %q", want, w)
+		}
+	}
+
+	p.Federation.BindingWithoutKeys = BindingWithoutKeysRefuse
+	if got := p.FederationBindingWithoutKeys(); got != BindingWithoutKeysRefuse {
+		t.Fatalf("refuse: %q", got)
+	}
+	if w := warning(p); !strings.Contains(w, "apply stops with an error") {
+		t.Fatalf("refuse: the warning %q", w)
+	}
+
+	p.Federation.TrustedKeys = []string{"keys/a.pub"}
+	if w := warning(p); w != "" {
+		t.Fatalf("with trusted keys: %q", w)
+	}
+	if w := warning(validPlan()); w != "" {
+		t.Fatalf("outside the mode: %q", w)
 	}
 }
 

@@ -643,14 +643,12 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 	if _, err := writeBindingObject(t, r, first); err != nil || len(cluster.calls) != 0 {
 		t.Fatalf("no trusted keys: err %v, calls %q", err, cluster.calls)
 	}
-	// Without the management token the step cannot look for a Binding the
-	// plan no longer names keys for, and says so.
 	out := captureStdout(t, func() {
 		if err := r.deployFederationBinding(first, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") || !strings.Contains(out, "not checked") {
+	if len(cluster.calls) != 0 || out != "" {
 		t.Fatalf("no trusted keys, no token: calls %q, output %q", cluster.calls, out)
 	}
 
@@ -682,35 +680,68 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 
 // A plan of the regional mode that names no trusted keys writes no Binding;
 // a region that has a federation Binding keeps applying the packages signed
-// by the keys of that object, which the plan does not name. The apply
-// refuses that: it names the object, the key of the plan and the command
-// that removes the object, and writes nothing. A region without the Binding,
-// or with a Binding of that name that is no federation binding, passes.
+// by the keys of that object, which the plan does not name. The step reads
+// the object and, as federation.binding_without_keys says, warns and lets
+// the apply go on (the default) or stops it; both name the object, the key
+// of the plan and the command that removes the object, and nothing is
+// written. A region without the Binding, or with a Binding of that name that
+// is no federation binding, passes without a line.
 func TestFederationBindingLeftWithoutPlanKeys(t *testing.T) {
-	deploy := func(t *testing.T, binding map[string]any) (*fedCluster, string, error) {
+	check := func(t *testing.T, mode string, binding map[string]any) (string, error) {
 		t.Helper()
 		r, first, cluster, _ := fedBindingRunner(t)
 		r.plan.Federation.TrustedKeys = nil
+		r.plan.Federation.BindingWithoutKeys = mode
 		cluster.binding, cluster.bindingIndex = binding, 7
 		var err error
-		out := captureStdout(t, func() { err = r.deployFederationBinding(first, mgmtToken) })
+		out := captureStdout(t, func() { err = r.checkFederationBindingLeft(first, mgmtToken) })
 		if cluster.count("PUT ") != 0 || cluster.count("GET ") != 1 {
 			t.Fatalf("calls %q; want one read and no write", cluster.calls)
 		}
-		return cluster, out, err
+		// The step that writes the Binding has nothing to do.
+		late := captureStdout(t, func() {
+			if err := r.deployFederationBinding(first, mgmtToken); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if late != "" || cluster.count("GET ") != 1 || cluster.count("PUT ") != 0 {
+			t.Fatalf("the writing step: output %q, calls %q", late, cluster.calls)
+		}
+		return out, err
 	}
 	object := func(spec map[string]any) map[string]any {
 		return map[string]any{"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation",
 			"ModifyIndex": 7, "Spec": spec}
 	}
+	trusting := func() map[string]any {
+		return object(map[string]any{"federation": map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----\nold\n"}}})
+	}
+	named := []string{"norca-system/federation", "federation.trusted_keys", "1 key",
+		"norca object delete -namespace norca-system gitops.norca.io/Binding federation"}
+
+	for _, mode := range []string{"", "warn"} {
+		t.Run("a federation Binding is warned of, mode "+mode, func(t *testing.T) {
+			out, err := check(t, mode, trusting())
+			if err != nil {
+				t.Fatalf("the apply does not go on: %v", err)
+			}
+			for _, want := range append([]string{"[WARN]", `federation.binding_without_keys = "refuse"`}, named...) {
+				if !strings.Contains(out, want) {
+					t.Fatalf("no %q in: %s", want, out)
+				}
+			}
+			if strings.Contains(out, "BEGIN PUBLIC KEY") {
+				t.Fatalf("the warning quotes the keys: %s", out)
+			}
+		})
+	}
 
 	t.Run("a federation Binding is refused", func(t *testing.T) {
-		_, _, err := deploy(t, object(map[string]any{"federation": map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----\nold\n"}}}))
+		_, err := check(t, "refuse", trusting())
 		if err == nil {
 			t.Fatal("no error: the region goes on with the keys of the Binding the plan does not name")
 		}
-		for _, want := range []string{"norca-system/federation", "federation.trusted_keys", "1 key",
-			"norca object delete -namespace norca-system gitops.norca.io/Binding federation"} {
+		for _, want := range named {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("no %q in: %v", want, err)
 			}
@@ -721,20 +752,58 @@ func TestFederationBindingLeftWithoutPlanKeys(t *testing.T) {
 	})
 
 	t.Run("a federation Binding without keys is refused too", func(t *testing.T) {
-		if _, _, err := deploy(t, object(map[string]any{"federation": map[string]any{}})); err == nil {
+		if _, err := check(t, "refuse", object(map[string]any{"federation": map[string]any{}})); err == nil {
 			t.Fatal("no error")
 		}
 	})
 
-	t.Run("no Binding", func(t *testing.T) {
-		if _, out, err := deploy(t, nil); err != nil || out != "" {
-			t.Fatalf("err %v, output %q", err, out)
-		}
-	})
+	for _, mode := range []string{"warn", "refuse"} {
+		t.Run("no Binding, mode "+mode, func(t *testing.T) {
+			if out, err := check(t, mode, nil); err != nil || out != "" {
+				t.Fatalf("err %v, output %q", err, out)
+			}
+		})
 
-	t.Run("a Binding of another source", func(t *testing.T) {
-		if _, _, err := deploy(t, object(map[string]any{"published": map[string]any{"source": "norca/nats"}, "federation": nil})); err != nil {
-			t.Fatal(err)
+		t.Run("a Binding of another source, mode "+mode, func(t *testing.T) {
+			spec := map[string]any{"published": map[string]any{"source": "norca/nats"}, "federation": nil}
+			if out, err := check(t, mode, object(spec)); err != nil || out != "" {
+				t.Fatalf("err %v, output %q", err, out)
+			}
+		})
+
+		// Without the management token the Binding cannot be read: the
+		// step says that it did not check, and the apply goes on.
+		t.Run("no management token, mode "+mode, func(t *testing.T) {
+			r, first, cluster, _ := fedBindingRunner(t)
+			r.plan.Federation.TrustedKeys = nil
+			r.plan.Federation.BindingWithoutKeys = mode
+			cluster.binding, cluster.bindingIndex = trusting(), 7
+			var err error
+			out := captureStdout(t, func() { err = r.checkFederationBindingLeft(first, "") })
+			if err != nil || len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") || !strings.Contains(out, "not checked") {
+				t.Fatalf("err %v, calls %q, output %q", err, cluster.calls, out)
+			}
+		})
+	}
+
+	// A plan with trusted keys, and one outside the regional mode, reads
+	// nothing in this step.
+	t.Run("not the step of other plans", func(t *testing.T) {
+		r, first, cluster, _ := fedBindingRunner(t)
+		cluster.binding, cluster.bindingIndex = trusting(), 7
+		out := captureStdout(t, func() {
+			if err := r.checkFederationBindingLeft(first, mgmtToken); err != nil {
+				t.Fatal(err)
+			}
+		})
+		r.plan.Federation.TrustedKeys, r.plan.Federation.Origin = nil, ""
+		out += captureStdout(t, func() {
+			if err := r.checkFederationBindingLeft(first, mgmtToken); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if out != "" || len(cluster.calls) != 0 {
+			t.Fatalf("output %q, calls %q", out, cluster.calls)
 		}
 	})
 }
