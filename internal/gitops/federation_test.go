@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -665,6 +666,43 @@ func TestFederationRun_OlderSignedPackage(t *testing.T) {
 		}
 	})
 
+	// The sync was taken while another run was under way, before the status
+	// showed the package as older: it is no consent to going back.
+	t.Run("is not applied for a sync taken before it was shown, though still pending", func(t *testing.T) {
+		st := appliedStatus(federationBinding(false), applied)
+		st.Older, st.OlderCommit = "shown by the run that ended after the sync was taken", revisionOf(lagging)
+		st.LastSeenCommit = revisionOf(lagging)
+		st.SyncRequestPending, st.SyncRequestCommit = "s1", revisionOf(lagging)
+		api, b, store, r := setup(t, st)
+
+		r.PollOnce(t.Context(), b.Name)
+		planned(t, api, served(t, r, store, b, RunRequest{Sync: "s1"}))
+	})
+
+	// A status written before the object of the applied package was kept:
+	// another package of the applied pair is not the applied one, whatever
+	// the epoch of its pointer.
+	t.Run("another package published as the applied pair, a status without the object", func(t *testing.T) {
+		other := signedPackage(t, key, 1, 9, fedStackFiles("other"), "")
+		other.pointer.Epoch = 2
+
+		for name, digest := range map[string]string{"with the digest": applied.pointer.Digest, "without it": ""} {
+			api := fedNorca(applied, other)
+			b := federationBinding(false, key.publicPEM)
+			runner := federationRunner(api)
+			runner.Applied, runner.AppliedDigest = revisionOf(applied), digest
+
+			res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			// Without the digest nothing tells the two apart: it applies.
+			if planned := res.Older != "" && api.count(applyCall) == 0; planned != (digest != "") {
+				t.Fatalf("%s: result %+v, %d applies", name, res, api.count(applyCall))
+			}
+		}
+	})
+
 	t.Run("a package published above the applied one applies", func(t *testing.T) {
 		newer := signedPackage(t, key, 1, 10, fedStackFiles("newer"), "")
 		newer.pointer.Epoch = 2 // promoted since
@@ -903,11 +941,14 @@ func TestFederationRun_Promotion(t *testing.T) {
 		applied       string
 		appliedDigest string
 		record        bool
+		older         bool
 	}{
-		{"the same digest and version at a raised epoch", revisionOf(pkg), pkg.pointer.Digest, true},
-		{"the same 12 hex digits of another digest", revisionOf(pkg), sameHead, false},
-		{"the same digest at another version", fmt.Sprintf("e1.v4-%s", hex[:12]), pkg.pointer.Digest, false},
-		{"a status without the whole digest", revisionOf(pkg), "", false},
+		{"the same digest and version at a raised epoch", revisionOf(pkg), pkg.pointer.Digest, true, false},
+		// Another package published as the applied pair is no newer one: it
+		// is only planned.
+		{"the same 12 hex digits of another digest", revisionOf(pkg), sameHead, false, true},
+		{"the same digest at another version", fmt.Sprintf("e1.v4-%s", hex[:12]), pkg.pointer.Digest, false, false},
+		{"a status without the whole digest", revisionOf(pkg), "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := fedNorca(promoted)
@@ -928,6 +969,14 @@ func TestFederationRun_Promotion(t *testing.T) {
 					t.Fatalf("result %+v; want recorded", res)
 				}
 				sentNothing(t, api, false)
+
+				return
+			}
+
+			if tc.older {
+				if res.Older == "" || res.Recorded || api.count(applyCall) != 0 {
+					t.Fatalf("result %+v after %v; want only planned, as older", res, api.called())
+				}
 
 				return
 			}
@@ -1223,5 +1272,37 @@ func TestFederationRun_InSyncIsApplied(t *testing.T) {
 func TestBindingSource_Federation(t *testing.T) {
 	if got := BindingSource(federationBinding(false, "a", "b")); got != "the federation package (2 trusted keys)" {
 		t.Fatalf("source %q", got)
+	}
+}
+
+// What the status says of an older package stays through a run that failed
+// before it read the pointer; a wait for a package is counted and dated
+// until a run of the binding ends otherwise.
+func TestBindingStatus_FailedKeepsOlderAndDatesTheWait(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	st := &BindingStatus{Older: "older", OlderCommit: "e2.v3-aaaaaaaaaaaa"}
+	st.Failed("", errors.New("the token was refused"), 3, now)
+	if st.Older != "older" || st.OlderCommit != "e2.v3-aaaaaaaaaaaa" {
+		t.Fatalf("status %+v; want older kept by a run that read no pointer", st)
+	}
+	st.Failed("e2.v4-bbbbbbbbbbbb", errors.New("refused"), 3, now)
+	if st.Older != "" || st.OlderCommit != "" {
+		t.Fatalf("status %+v; want older cleared by a run of another package", st)
+	}
+
+	st = &BindingStatus{}
+	awaited := fmt.Errorf("fetching: %w", ErrAwaited)
+	st.Failed("e1.v2-aaaaaaaaaaaa", awaited, 3, now)
+	st.Failed("e1.v2-aaaaaaaaaaaa", awaited, 3, now.Add(time.Minute))
+	if st.Waits != 2 || !st.WaitSince.Equal(now) {
+		t.Fatalf("status %+v; want 2 waits since %s", st, now)
+	}
+	if got := st.Waiting(); !strings.Contains(got, "2 runs") || !strings.Contains(got, "2026-12-13T10:00:00Z") {
+		t.Fatalf("waiting %q", got)
+	}
+	st.Succeeded(&Result{Outcome: OutcomeInSync, Commit: "e1.v2-aaaaaaaaaaaa"}, now.Add(time.Hour))
+	if st.Waits != 0 || !st.WaitSince.IsZero() || st.Waiting() != "" {
+		t.Fatalf("status %+v; want no wait after a run that succeeded", st)
 	}
 }

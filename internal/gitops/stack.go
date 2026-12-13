@@ -603,6 +603,13 @@ type Runner struct {
 	AppliedDigest string
 	AppliedObject string
 	OlderAllowed  string
+	// Request is what a person asked of a federation binding and no run has
+	// ended, with the revisions it was asked for: the run applies and prunes
+	// for the requests that count for the revision of the pointer it reads,
+	// and decides the mode of the run with them (federationMode). nil is a
+	// run without the requests of a status, which follows the policy,
+	// PruneGuarded and OlderAllowed as they are.
+	Request *boundRequest
 	// PruneGuarded has a federation run delete and change what it holds
 	// otherwise (StackRun.PruneGuarded): gitops sync --prune-guarded, never
 	// a policy.

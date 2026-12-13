@@ -271,7 +271,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 
 	// The package may be older than the applied one though its pointer is
 	// above: the pair it was published as decides.
-	older := olderFederationPackage(p, rev, r.Applied, r.AppliedObject)
+	older := olderFederationPackage(p, rev, r.Applied, r.AppliedDigest, r.AppliedObject)
 
 	// The pointer of a region can come before the package, which the
 	// servers mirror on their own: they then answer that they have no such
@@ -298,9 +298,29 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	r.report(Event{Phase: PhaseVerify, Commit: rev,
 		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d and has the digest of the pointer", what, objectEpoch, p.Version)})
 
+	// The requests of a person count for the package they were asked for:
+	// the pointer may name another one by now.
+	pruneGuarded, olderAllowed := r.PruneGuarded, r.OlderAllowed
+	if r.Request != nil {
+		asked, dropped := r.Request.forRevision(rev)
+		if dropped.asks() {
+			r.report(Event{Phase: "TRIGGER", Commit: rev,
+				Details: dropped.String() + " was asked for another package than " + rev + ": this run neither applies nor prunes for it"})
+		}
+
+		b = federationMode(b, r.Applied, asked, func(phase, details string, _ error) {
+			r.report(Event{Phase: phase, Commit: rev, Details: details})
+		})
+
+		pruneGuarded = asked.PruneGuarded != ""
+		if r.Request.allowsOlder(rev) {
+			olderAllowed = rev
+		}
+	}
+
 	switch {
 	case older == "":
-	case rev == r.OlderAllowed:
+	case rev == olderAllowed:
 		r.report(Event{Phase: PhasePlan, Commit: rev, Details: older + ": a person asked to apply it after the status showed it"})
 
 		older = ""
@@ -327,7 +347,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		PlanOnly:         b.PlanOnly(),
 		Commit:           rev,
 		Federation:       true,
-		PruneGuarded:     r.PruneGuarded,
+		PruneGuarded:     pruneGuarded,
 		FederationObject: p.Object,
 	})
 	if res != nil {
@@ -345,21 +365,22 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 // applied no package yet only plans, whatever its policy says: the plan
 // shows what the package would take over (BindingStatus.TakesOver) before
 // anything of the region changes, and a person applies it with gitops sync.
-// A run a person asked to apply (RunRequest) applies, also while the policy
-// only plans. Every other run follows the policy.
-func federationMode(b *config.GitOpsBinding, applied string, req RunRequest, log func(phase, details string, err error)) config.GitOpsBinding {
+// A run a person asked to apply (req, the requests that count for the
+// package of the run) applies, also while the policy only plans. Every other
+// run follows the policy.
+func federationMode(b *config.GitOpsBinding, applied string, req RunRequest, log func(phase, details string, err error)) *config.GitOpsBinding {
 	asked := req.asks()
 
 	switch {
 	case asked && b.PlanOnly():
 		log("TRIGGER", "A person asked to apply the package ("+config.FederationSyncCommand+"), though the policy of the binding only plans", nil)
-		return *b.WithMode(config.GitOpsModeApply)
+		return b.WithMode(config.GitOpsModeApply)
 	case !asked && applied == "" && !b.PlanOnly():
 		log("TRIGGER", "The binding applied no package yet: its first run only plans, and "+config.FederationSyncCommand+" applies it", nil)
-		return *b.WithMode(config.GitOpsModePlanOnly)
+		return b.WithMode(config.GitOpsModePlanOnly)
 	}
 
-	return *b
+	return b
 }
 
 // checkFederationOrder refuses the package of the pointer p, of the revision
@@ -410,8 +431,11 @@ func promotedFederationPackage(p *federationPointer, rev, applied, appliedDigest
 // binding that applied nothing. A status without the object of the applied
 // package (one written before it was kept) is compared by the pair of the
 // applied revision, which is at or above the pair of its object: a package
-// published below that one is older.
-func olderFederationPackage(p *federationPointer, rev, applied, appliedObject string) string {
+// published below that one is older, and so is another package published as
+// that very pair (its digest is not appliedDigest). Only a status that has
+// no digest either cannot tell such a package from the applied one, and
+// lets it pass.
+func olderFederationPackage(p *federationPointer, rev, applied, appliedDigest, appliedObject string) string {
 	if rev == applied || p.Object == appliedObject {
 		return ""
 	}
@@ -426,9 +450,10 @@ func olderFederationPackage(p *federationPointer, rev, applied, appliedObject st
 	objectEpoch := p.objectEpoch()
 
 	above := objectEpoch > epoch || (objectEpoch == epoch && p.Version > version)
-	// The pair of the applied revision is no pair of an object: a package
-	// published as that very pair may be the newer one.
-	if above || (appliedObject == "" && objectEpoch == epoch && p.Version == version) {
+	// A status without the object and the digest of the applied package
+	// knows only its pair: a package published as that pair may be it.
+	unknown := appliedObject == "" && (appliedDigest == "" || appliedDigest == p.Digest)
+	if above || (unknown && objectEpoch == epoch && p.Version == version) {
 		return ""
 	}
 

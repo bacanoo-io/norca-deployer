@@ -86,6 +86,8 @@ type BindingStatus struct {
 	// backoff and are no failures of the count above: a wait never makes
 	// the binding Degraded.
 	Waits int `json:"waits,omitempty"`
+	// WaitSince is when the first of those runs failed.
+	WaitSince time.Time `json:"waitSince,omitzero"`
 
 	// Stacks are the outcomes of the stacks of the last run of a tree
 	// binding; Stack is the stack of a stack binding.
@@ -159,6 +161,22 @@ type BindingStatus struct {
 	SyncRequestServed          string `json:"syncRequestServed,omitempty"`
 	PruneGuardedRequestPending string `json:"pruneGuardedRequestPending,omitempty"`
 	PruneGuardedRequestServed  string `json:"pruneGuardedRequestServed,omitempty"`
+	// SyncRequestCommit and PruneGuardedRequestCommit are the revisions the
+	// pending requests of a federation binding were asked for: the pointer
+	// the status showed (LastSeenCommit) when the request was taken, or,
+	// when it showed none yet, the pointer of the first run that read one.
+	// A request counts for the package of that revision only: a run of
+	// another revision ends it and neither applies nor prunes for it
+	// (RequestEnded). SyncRequestOlderCommit is the OlderCommit the status
+	// showed when the sync was taken: a sync applies a package older than
+	// the applied one only when it was asked after the status showed it.
+	SyncRequestCommit         string `json:"syncRequestCommit,omitempty"`
+	PruneGuardedRequestCommit string `json:"pruneGuardedRequestCommit,omitempty"`
+	SyncRequestOlderCommit    string `json:"syncRequestOlderCommit,omitempty"`
+	// RequestEnded says why the last request of a person ended without
+	// what it asked for (the pointer named another package by then); a new
+	// request clears it.
+	RequestEnded string `json:"requestEnded,omitempty"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
@@ -213,6 +231,145 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	return true, ""
 }
 
+// Waiting says, while the binding waits for something the servers get by
+// themselves (Waits), how many runs waited and since when; "" otherwise.
+func (st *BindingStatus) Waiting() string {
+	if st.Waits == 0 {
+		return ""
+	}
+
+	since := ""
+	if !st.WaitSince.IsZero() {
+		since = " since " + st.WaitSince.UTC().Format(time.RFC3339)
+	}
+
+	if st.Waits == 1 {
+		return "1 run waited" + since
+	}
+
+	return fmt.Sprintf("%d runs waited%s", st.Waits, since)
+}
+
+// endWait ends the count of the runs that waited.
+func (st *BindingStatus) endWait() {
+	st.Waits, st.WaitSince = 0, time.Time{}
+}
+
+// boundRequest is the pending requests of a binding with the revisions they
+// were asked for.
+type boundRequest struct {
+	RunRequest
+
+	// SyncCommit and PruneGuardedCommit are the revisions the requests
+	// count for; "" is a request no run has bound yet, which counts for the
+	// revision of the run that reads it. SyncOlderCommit is the older
+	// package the status showed when the sync was taken.
+	SyncCommit, PruneGuardedCommit, SyncOlderCommit string
+}
+
+// forRevision splits the requests for a run of the revision rev: asked are
+// those that count for it, dropped those asked for another revision, for
+// which the run neither applies nor prunes.
+func (q *boundRequest) forRevision(rev string) (asked, dropped RunRequest) {
+	asked = q.RunRequest
+
+	if q.Sync != "" && q.SyncCommit != "" && q.SyncCommit != rev {
+		asked.Sync, dropped.Sync = "", q.Sync
+	}
+
+	if q.PruneGuarded != "" && q.PruneGuardedCommit != "" && q.PruneGuardedCommit != rev {
+		asked.PruneGuarded, dropped.PruneGuarded = "", q.PruneGuarded
+	}
+
+	return asked, dropped
+}
+
+// allowsOlder reports whether the sync is a person's word to apply the
+// package of rev though it is older than the applied one: it counts for rev
+// and was taken when the status already showed rev as older.
+func (q *boundRequest) allowsOlder(rev string) bool {
+	asked, _ := q.forRevision(rev)
+
+	return asked.Sync != "" && rev != "" && q.SyncOlderCommit == rev
+}
+
+// boundRequest is pendingRequest with the revisions.
+func (st *BindingStatus) boundRequest() *boundRequest {
+	return &boundRequest{RunRequest: st.pendingRequest(), SyncCommit: st.SyncRequestCommit,
+		PruneGuardedCommit: st.PruneGuardedRequestCommit, SyncOlderCommit: st.SyncRequestOlderCommit}
+}
+
+// settleRequests is what a run of a federation binding that read the pointer
+// of the revision rev does with the pending requests, whatever its end: one
+// asked for another revision ends without what it asked for (it is served,
+// and RequestEnded says to ask again), and one no run has bound yet is bound
+// to rev. It returns the requests it ended. A run that read no pointer (rev
+// is "") settles nothing.
+func (st *BindingStatus) settleRequests(rev string) (dropped RunRequest) {
+	if rev == "" {
+		return dropped
+	}
+
+	_, dropped = st.boundRequest().forRevision(rev)
+
+	var why []string
+
+	if dropped.Sync != "" {
+		why = append(why, fmt.Sprintf("sync_request %q was asked for %s", dropped.Sync, st.SyncRequestCommit))
+	}
+
+	if dropped.PruneGuarded != "" {
+		why = append(why, fmt.Sprintf("prune_guarded_request %q was asked for %s", dropped.PruneGuarded, st.PruneGuardedRequestCommit))
+	}
+
+	if dropped.asks() {
+		st.endRequest(dropped)
+		st.RequestEnded = strings.Join(why, " and ") + ", and the pointer names " + rev +
+			" now: it ended without an apply or a prune for it; look at the status of this package and ask again"
+	}
+
+	if st.SyncRequestPending != "" && st.SyncRequestCommit == "" {
+		st.SyncRequestCommit = rev
+	}
+
+	if st.PruneGuardedRequestPending != "" && st.PruneGuardedRequestCommit == "" {
+		st.PruneGuardedRequestCommit = rev
+	}
+
+	return dropped
+}
+
+// withdrawRequest drops the pending requests that req, all a person asks of
+// the binding now, no longer names: the person took them back. They are not
+// served, and no run carries them any more. It reports whether it dropped
+// one.
+func (st *BindingStatus) withdrawRequest(req RunRequest) bool {
+	sync, pruneGuarded := st.withdrawn(req)
+
+	if sync {
+		st.SyncRequestPending, st.SyncRequestCommit, st.SyncRequestOlderCommit = "", "", ""
+	}
+
+	if pruneGuarded {
+		st.PruneGuardedRequestPending, st.PruneGuardedRequestCommit = "", ""
+	}
+
+	return sync || pruneGuarded
+}
+
+// withdrawn reports which pending requests req no longer names.
+func (st *BindingStatus) withdrawn(req RunRequest) (sync, pruneGuarded bool) {
+	return st.SyncRequestPending != "" && st.SyncRequestPending != req.Sync,
+		st.PruneGuardedRequestPending != "" && st.PruneGuardedRequestPending != req.PruneGuarded
+}
+
+// withdraws reports whether req takes a pending request back.
+func (st *BindingStatus) withdraws(req RunRequest) bool {
+	sync, pruneGuarded := st.withdrawn(req)
+
+	return sync || pruneGuarded
+}
+
 // pendingRequest is what a person asked of the binding and no run has ended
 // yet.
 func (st *BindingStatus) pendingRequest() RunRequest {
@@ -238,16 +395,31 @@ func (st *BindingStatus) unserved(req RunRequest) (left RunRequest, fresh bool) 
 
 // takeRequest records the requests of req that no run has ended as pending,
 // and returns them. A newer request replaces a pending one of its kind,
-// which no run ends any more.
-func (st *BindingStatus) takeRequest(req RunRequest) RunRequest {
+// which no run ends any more. bound is set for a federation binding: a
+// request newly taken is then for the revision the status shows
+// (LastSeenCommit; none yet leaves it to the first run that reads the
+// pointer), and a sync also notes the older package the status shows
+// (OlderCommit), which only such a sync applies.
+func (st *BindingStatus) takeRequest(req RunRequest, bound bool) RunRequest {
 	left, _ := st.unserved(req)
 
-	if left.Sync != "" {
-		st.SyncRequestPending = left.Sync
+	commit := ""
+	if bound {
+		commit = st.LastSeenCommit
 	}
 
-	if left.PruneGuarded != "" {
-		st.PruneGuardedRequestPending = left.PruneGuarded
+	if left.Sync != "" && left.Sync != st.SyncRequestPending {
+		st.SyncRequestPending, st.SyncRequestCommit, st.SyncRequestOlderCommit = left.Sync, commit, ""
+		if bound {
+			st.SyncRequestOlderCommit = st.OlderCommit
+		}
+
+		st.RequestEnded = ""
+	}
+
+	if left.PruneGuarded != "" && left.PruneGuarded != st.PruneGuardedRequestPending {
+		st.PruneGuardedRequestPending, st.PruneGuardedRequestCommit = left.PruneGuarded, commit
+		st.RequestEnded = ""
 	}
 
 	return left
@@ -258,10 +430,12 @@ func (st *BindingStatus) takeRequest(req RunRequest) RunRequest {
 func (st *BindingStatus) endRequest(req RunRequest) {
 	if req.Sync != "" && req.Sync == st.SyncRequestPending {
 		st.SyncRequestServed, st.SyncRequestPending = req.Sync, ""
+		st.SyncRequestCommit, st.SyncRequestOlderCommit = "", ""
 	}
 
 	if req.PruneGuarded != "" && req.PruneGuarded == st.PruneGuardedRequestPending {
 		st.PruneGuardedRequestServed, st.PruneGuardedRequestPending = req.PruneGuarded, ""
+		st.PruneGuardedRequestCommit = ""
 	}
 }
 
@@ -296,7 +470,7 @@ func (st *BindingStatus) Pause(why string) {
 func (st *BindingStatus) Resume() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
 	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
-	st.Waits = 0
+	st.endWait()
 	if st.Phase == PhaseDegraded || st.Phase == PhaseFailed {
 		st.Phase = PhaseOutOfSync
 	}
@@ -405,7 +579,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
-	st.Waits = 0
+	st.endWait()
 	st.RejectedCommit, st.RejectedReason, st.FailedApprovalCommit = "", "", ""
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
@@ -540,19 +714,26 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 
 	if commit != "" && commit != st.LastFailedCommit {
 		// The counts are of the failures of one commit in a row.
-		st.ConsecutiveFailures, st.Waits = 0, 0
+		st.ConsecutiveFailures = 0
+		st.endWait()
 	}
 
 	if commit != "" {
 		st.LastSeenCommit, st.LastFailedCommit = commit, commit
 	}
 
-	// What was said of an older package holds for that package only.
-	if commit != st.OlderCommit {
+	// What was said of an older package holds for that package only; a run
+	// that failed before it read the pointer (commit is "") says nothing of
+	// another one.
+	if commit != "" && commit != st.OlderCommit {
 		st.Older, st.OlderCommit = "", ""
 	}
 
 	if errors.Is(err, ErrAwaited) {
+		if st.Waits == 0 {
+			st.WaitSince = now
+		}
+
 		st.Waits++
 		st.LastError = safeError(err)
 		st.Retryable, st.NextRetry = true, now.Add(backoff(st.Waits))
@@ -561,7 +742,7 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 		return
 	}
 
-	st.Waits = 0
+	st.endWait()
 	st.ConsecutiveFailures++
 	st.LastError = safeError(err)
 	st.Retryable = IsTransient(err)

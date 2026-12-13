@@ -79,6 +79,7 @@ type debouncer struct {
 	trigger string // what the pending event came from
 	waiting bool   // the timer is set
 	running bool
+	healing bool                    // the run under way is a heal, which carries no request
 	cancel  context.CancelCauseFunc // cancels the run under way
 	done    chan struct{}           // closed when the last run ended
 }
@@ -266,6 +267,15 @@ func (r *Reconciler) active(name string) bool {
 	return ok && (d.running || d.waiting)
 }
 
+// carrying reports whether a run that carries the requests of a person is in
+// progress or scheduled: any run but a heal, which carries none.
+func (r *Reconciler) carrying(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.debouncers[name]
+	return ok && ((d.running && !d.healing) || (d.waiting && d.trigger != triggerHeal))
+}
+
 // SetPaused pauses (with why) or resumes a binding in its status: the
 // next run sees it.
 func (r *Reconciler) SetPaused(ctx context.Context, name string, pause bool, why string) (*BindingStatus, error) {
@@ -446,15 +456,23 @@ func (q RunRequest) String() string {
 	return strings.Join(parts, " and ")
 }
 
-// ScheduleRequest takes the requests of a person for a binding: it records
-// in the status those no run has ended as pending, and runs the binding by
-// hand (TriggerManual). It reports whether it scheduled a run. A request the
-// status names served is not taken again. One that is pending already is
-// run only when nothing else will run it: no run of this reconciler is under
-// way or scheduled, and no retry of a failed run waits for its time
-// (BindingStatus.NextRetry), so that the reconciles of a Binding whose
-// request is pending start no run each. A request that cannot be recorded is
-// an error, and nothing runs for it: the caller asks again.
+// ScheduleRequest takes the requests of a person for a binding: req is all
+// the person asks of it now (the sync_request and the prune_guarded_request
+// of the spec of a Binding, served or empty too). It records in the status
+// those no run has ended as pending, and runs the binding by hand
+// (TriggerManual). It reports whether it scheduled a run. A request the
+// status names served is not taken again. A pending request req no longer
+// names was taken back: it is dropped from the status, not served, and no
+// run that starts after carries it. A request of a federation binding is
+// taken for the package the status shows (BindingStatus.SyncRequestCommit).
+//
+// A request that is pending already is run only when nothing else will run
+// it: no run of this reconciler that carries requests is under way or
+// scheduled (a heal carries none, so a run is scheduled after it), and no
+// retry of a failed run waits for its time (BindingStatus.NextRetry), so
+// that the reconciles of a Binding whose request is pending start no run
+// each. A request that cannot be recorded is an error, and nothing runs for
+// it: the caller asks again.
 func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRequest) (bool, error) {
 	b, ok := r.binding(name)
 	if !ok {
@@ -462,8 +480,9 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 	}
 
 	// Read before the status: a run that ends in between has served the
-	// request by then, and the status says so.
-	active := r.active(name)
+	// request by then, and the status says so. A heal carries no request,
+	// so a request waits for no heal.
+	active := r.carrying(name)
 
 	st, err := r.updateStatus(ctx, &b, nil)
 	if err != nil {
@@ -471,19 +490,20 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 	}
 
 	left, fresh := st.unserved(req)
-	if !left.asks() {
-		return false, nil
-	}
-
-	if fresh {
-		// Under the lock of the status, as it is now.
-		if st, err = r.updateStatus(ctx, &b, func(cur *BindingStatus) { left = cur.takeRequest(req) }); err != nil {
+	if fresh || st.withdraws(req) {
+		// Under the lock of the status, as it is now: a run reads its
+		// requests under it too, so one that starts after this write does
+		// not carry what was taken back.
+		if st, err = r.updateStatus(ctx, &b, func(cur *BindingStatus) {
+			cur.withdrawRequest(req)
+			left = cur.takeRequest(req, b.IsFederation())
+		}); err != nil {
 			return false, fmt.Errorf("gitops binding %s: %s is not recorded, so no run is started for it: %w", name, req, err)
 		}
+	}
 
-		if !left.asks() {
-			return false, nil
-		}
+	if !left.asks() {
+		return false, nil
 	}
 
 	waitsForRetry := st.retried() && r.now().Before(st.NextRetry)
@@ -549,7 +569,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		return
 	}
 	event, trigger := d.pending, d.trigger
-	d.pending, d.running = nil, true
+	d.pending, d.running, d.healing = nil, true, trigger == triggerHeal
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -565,7 +585,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		_ = r.ReconcileBinding(runCtx, name, trigger, event)
 
 		r.mu.Lock()
-		d.running, d.cancel = false, nil
+		d.running, d.healing, d.cancel = false, false, nil
 		again := d.pending != nil && !d.waiting && !r.closed
 		r.mu.Unlock()
 		if again {
@@ -581,7 +601,11 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 // the status holds as pending (RunRequest), whatever started it, and ends
 // them: they are served when it succeeds, when it fails and is not retried,
 // and when the binding is paused; a failure that is retried and a run that
-// is stopped leave them pending for the next run.
+// is stopped leave them pending for the next run. A run of a federation
+// binding applies and prunes only for the requests asked for the package of
+// the pointer it reads: one asked for another package ends without that
+// (BindingStatus.settleRequests), and a run that only recorded a promotion
+// leaves a prune-guarded request pending and schedules a run for it.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
@@ -682,7 +706,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return err
 		}
 		log("FAILED", "The run failed", err)
-		var degraded, ended bool
+		var (
+			degraded, ended bool
+			moved           RunRequest
+		)
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
@@ -690,17 +717,34 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 				st.LastOperation = entry.Operation
 			}
 			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
+			// A request asked for another package than the one this run
+			// read ends here, whatever the failure; one no run has bound
+			// yet is for this package from now on.
+			if binding.IsFederation() {
+				moved = st.settleRequests(entry.CommitSHA)
+			}
 			// A failure that is retried keeps the requests of a person for
 			// its retry; any other failure is their answer.
 			if ended = !st.retried(); ended {
 				st.endRequest(req)
 			}
 		})
-		if req.asks() && trigger != triggerHeal {
+		if moved.asks() {
+			log("TRIGGER", moved.String()+" was asked for another package than "+entry.CommitSHA+": it ends without an apply or a prune for it; ask again", nil)
+		}
+		// What is left of the requests this run carried.
+		left := req
+		if moved.Sync == left.Sync {
+			left.Sync = ""
+		}
+		if moved.PruneGuarded == left.PruneGuarded {
+			left.PruneGuarded = ""
+		}
+		if left.asks() && trigger != triggerHeal {
 			if ended {
-				log("TRIGGER", "The failed run is not retried: "+req.String()+" ends with it; ask again once its cause is gone", nil)
+				log("TRIGGER", "The failed run is not retried: "+left.String()+" ends with it; ask again once its cause is gone", nil)
 			} else {
-				log("TRIGGER", "The failed run is retried: its retry carries "+req.String(), nil)
+				log("TRIGGER", "The failed run is retried: its retry carries "+left.String(), nil)
 			}
 		}
 		metrics.ran(binding.Name, "failed", time.Since(start))
@@ -768,7 +812,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// run that held the lock before this one may have applied or recorded
 	// one since the status was read above.
 	applied, appliedDigest := st.LastAppliedCommit, st.LastAppliedDigest
-	var appliedObject, olderAllowed string
+	var (
+		appliedObject string
+		bound         *boundRequest
+	)
 	if binding.IsFederation() {
 		cur, err := r.updateStatus(ctx, &binding, nil)
 		if err != nil {
@@ -778,17 +825,15 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		applied, appliedDigest, appliedObject = cur.LastAppliedCommit, cur.LastAppliedDigest, cur.LastAppliedObject
 		// The requests as they are recorded now: the run with prune-guarded
-		// is the run of a request the status holds, never of one it lost.
-		req = cur.pendingRequest()
-		binding = federationMode(&binding, applied, req, log)
-		// A sync applies a package older than the applied one only when the
-		// status showed that package as older before: a run that finds it
-		// first only plans it and ends the requests it carried, so a sync
-		// that meets OlderCommit was asked after it. A prune-guarded request
-		// is not about going back.
-		if req.Sync != "" {
-			olderAllowed = cur.OlderCommit
-		}
+		// is the run of a request the status holds, never of one it lost or
+		// a person took back. Each counts for the package it was asked for
+		// only, which the run knows once it read the pointer: it then
+		// decides whether it applies, prunes what is held, or applies a
+		// package older than the applied one (a sync taken when the status
+		// showed that package as older; a prune-guarded request is not
+		// about going back).
+		bound = cur.boundRequest()
+		req = bound.RunRequest
 	}
 
 	opts := r.fetchOptions(&binding)
@@ -831,9 +876,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		log(e.Phase, e.Details, nil)
 	}}
-	// Only a federation run holds resources, so only it prunes them.
-	runner.PruneGuarded = binding.IsFederation() && req.PruneGuarded != ""
-	runner.AppliedObject, runner.OlderAllowed = appliedObject, olderAllowed
+	// Only a federation run holds resources, so only it prunes them, for a
+	// request of bound that counts for its package.
+	runner.AppliedObject, runner.Request = appliedObject, bound
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)
@@ -847,9 +892,24 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
+	var (
+		moved RunRequest
+		again bool
+	)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
-		st.endRequest(req)
+		end := req
+		if binding.IsFederation() {
+			// The run applied and pruned only for the requests asked for
+			// its package: the others end with a word to ask again.
+			moved = st.settleRequests(res.Commit)
+			// A run that only recorded a promotion pruned nothing: the
+			// prune-guarded request stays for the next run of this package.
+			if res.Recorded && end.PruneGuarded != "" && end.PruneGuarded == st.PruneGuardedRequestPending {
+				end.PruneGuarded, again = "", true
+			}
+		}
+		st.endRequest(end)
 		if st.LastGoodCommit == res.Commit && res.Commit != "" {
 			st.LastGoodRef = followedRef(&binding, opts)
 		}
@@ -859,6 +919,13 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	})
 	if !windowWait.IsZero() {
 		r.armWindow(binding.Name, windowWait)
+	}
+	if moved.asks() {
+		log("TRIGGER", moved.String()+" was asked for another package than "+res.Commit+": it ended without an apply or a prune for it; ask again", nil)
+	}
+	if again {
+		log("TRIGGER", fmt.Sprintf("The run recorded a promotion and pruned nothing: prune_guarded_request %q is run again for %s", req.PruneGuarded, res.Commit), nil)
+		r.schedule(binding.Name, TriggerManual, nil)
 	}
 	metrics.ran(binding.Name, res.Outcome, time.Since(start))
 	switch {

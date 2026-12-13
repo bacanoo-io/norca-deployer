@@ -1868,6 +1868,40 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 	}
 }
 
+// A request the person takes back while it is pending (the key removed from
+// the spec, or set back) is dropped from the status: no run carries it any
+// more, and it is not served.
+func TestFederationBinding_RequestWithdrawn(t *testing.T) {
+	t.Parallel()
+
+	backend := fake.New()
+	signer := newFedSigner(t)
+
+	// The run would start only after an hour: the requests stay pending.
+	h := newHarness(t, backend, config.SystemNamespace, fedSecrets(), func(c *controllerConfig) { c.Debounce = time.Hour })
+	h.start()
+
+	put := func(more map[string]any) {
+		putBinding(t, backend, config.SystemNamespace, config.FederationBinding, fedRunDoc(t, signer, config.GitOpsModeApply, false, more))
+	}
+	pending := func(what, sync, pruneGuarded string) Status {
+		return waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, what, func(s Status) bool {
+			return s.SyncRequestPending == sync && s.PruneGuardedRequestPending == pruneGuarded
+		})
+	}
+
+	put(map[string]any{"sync_request": "s1", "prune_guarded_request": "p1"})
+	pending("the requests seen", "s1", "p1")
+
+	put(map[string]any{"sync_request": "s1"})
+	pending("the prune-guarded request taken back", "s1", "")
+
+	put(nil)
+	if st := pending("the sync taken back", "", ""); st.SyncRequestServed != "" || st.PruneGuardedRequestServed != "" {
+		t.Fatalf("status %+v: a request that was taken back is served", st)
+	}
+}
+
 // An operator that starts again before the sync of the first package still
 // only plans: the next package of the pointer stops at its plan too.
 func TestFederationBinding_FirstRunPlansAfterRestart(t *testing.T) {

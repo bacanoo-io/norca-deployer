@@ -167,7 +167,13 @@
         "syncRequestServed":   {"type": "string", "description": "The value of sync_request a run ended: it succeeded, or it failed and is not retried"},
         "resumeRequestServed": {"type": "string", "description": "The value of resume_request the operator acted on"},
         "pruneGuardedRequestPending": {"type": "string", "description": "The value of prune_guarded_request no run has ended yet: every run carries it"},
-        "pruneGuardedRequestServed": {"type": "string", "description": "The value of prune_guarded_request a run ended: it succeeded, or it failed and is not retried"}
+        "pruneGuardedRequestServed": {"type": "string", "description": "The value of prune_guarded_request a run ended: it succeeded, or it failed and is not retried"},
+        "syncRequestCommit":   {"type": "string", "description": "The revision of a federation binding the pending sync_request was asked for: a run of another revision ends it without applying for it"},
+        "pruneGuardedRequestCommit": {"type": "string", "description": "The revision of a federation binding the pending prune_guarded_request was asked for: a run of another revision ends it without a prune"},
+        "syncRequestOlderCommit": {"type": "string", "description": "The older package (olderCommit) the status showed when the pending sync_request was taken: only such a sync applies it"},
+        "requestEnded":        {"type": "string", "description": "Why the last request ended without what it asked for; a new request clears it"},
+        "waits":               {"type": "integer", "description": "The runs in a row that waited for the package of the pointer; no failures of consecutiveFailures"},
+        "waitSince":           {"type": "string", "description": "When the first of those runs ran"}
       }
     }
   }

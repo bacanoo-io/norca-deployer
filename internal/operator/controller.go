@@ -371,22 +371,13 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	// the binding until a run ended it, so a run that fails and is retried,
 	// a new leader and a restarted operator still serve it; it starts no
 	// second run for a request that already has one. A request it cannot
-	// record fails the reconcile, which is made again.
-	var req gitops.RunRequest
-	if spec.SyncRequest != cur.SyncRequestServed {
-		req.Sync = spec.SyncRequest
-	}
-
-	if spec.PruneGuardedRequest != cur.PruneGuardedRequestServed {
-		req.PruneGuarded = spec.PruneGuardedRequest
-	}
-
-	scheduled := false
-	if req.Sync != "" || req.PruneGuarded != "" {
-		var err error
-		if scheduled, err = rec.ScheduleRequest(ctx, name, req); err != nil {
-			return err
-		}
+	// record fails the reconcile, which is made again. It gets the values of
+	// the spec as they are, served or empty too: a pending request the spec
+	// no longer names was taken back, and the reconciler drops it before a
+	// run carries it.
+	scheduled, err := rec.ScheduleRequest(ctx, name, gitops.RunRequest{Sync: spec.SyncRequest, PruneGuarded: spec.PruneGuardedRequest})
+	if err != nil {
+		return err
 	}
 
 	if !scheduled && changed {
