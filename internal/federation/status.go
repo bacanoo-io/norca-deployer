@@ -23,7 +23,8 @@ import (
 // runs wait for a package the region does not hold yet, an "Older:" line
 // when it only planned the package of the pointer because that one is older
 // than the applied one, a "Request:" line for a request that ended without
-// what it asked for, and one "Held:" line for each resource it holds; "not
+// what it asked for, a "Planned:" line with the object of the package the
+// held resources are of, and one "Held:" line for each resource it holds; "not
 // written yet" without a Binding object), and
 // one "warning:" line for each warning of the server.
 //
@@ -127,6 +128,11 @@ func writeBinding(b *strings.Builder, v *BindingView, err error) {
 
 	if v.RequestEnded != "" {
 		fmt.Fprintf(b, "Request: %s\n", v.RequestEnded)
+	}
+
+	// What is held is of this package: a prune-guarded request is for it.
+	if v.PlannedObject != "" && len(v.Held) > 0 {
+		fmt.Fprintf(b, "Planned: %s\n", v.PlannedObject)
 	}
 
 	for _, held := range v.Held {

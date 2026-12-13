@@ -78,11 +78,17 @@ GitHub release.
   first package of the federation Binding, and prune what it holds, as the first run would have. A request is served
   (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded or failed without a retry; a pause ends the
   pending ones. A run prunes only for a prune-guarded request the status holds as pending; a request that cannot be
-  recorded starts no run. A request of the federation Binding is for the package the status showed when it was
-  asked (`syncRequestCommit`, `pruneGuardedRequestCommit`; with no pointer seen yet, the first pointer a poll or
-  a run reads after it; a status without the revision, the pointer it shows): a run of another package neither applies nor prunes for it and ends it, and `requestEnded` (the
-  `Ready` message, the `Request:` row of `gitops status` and of `norca-federation status`) says to ask again. A run
-  that only records a promotion leaves a prune-guarded request pending and the Binding is run again for it. A
+  recorded starts no run. A sync of the federation Binding is for the pointer the status showed when it was
+  asked (`syncRequestCommit`; with no pointer seen yet, the first pointer a poll or a run reads after it; a status
+  without the revision, the pointer it shows): a run of another pointer does not apply for it and ends it. A
+  prune-guarded request is for the package whose plan the status shows: `plannedObject` names the package `held`
+  is of (the `Planned:` row of `gitops status` and of `norca-federation status`), the request is taken for that
+  object (`pruneGuardedRequestObject`) when it is also the package of the pointer shown, and a run prunes only
+  when the package of its pointer is exactly that object. A request asked while no plan of the package of the
+  pointer is shown (a new Binding too) ends at once without a prune; one whose package the pointer no longer names
+  ends at the run. A promotion keeps it: the run that only records the promotion leaves it pending and the
+  Binding is run again for it. `requestEnded` (the `Ready` message, the `Request:` row of `gitops status` and of
+  `norca-federation status`) says why a request ended and to ask again. A
   pending request removed from the spec, or set back to the served value, is dropped and not served.
 - `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
   `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
@@ -104,7 +110,7 @@ GitHub release.
   `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
   `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
   `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
-  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Waiting:`, `Older:`, `Request:` and one `Held:` line per held resource; a
+  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Waiting:`, `Older:`, `Request:`, `Planned:` and one `Held:` line per held resource; a
   Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another
   error) is one `Binding:` line that says why, and does not fail the command.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI

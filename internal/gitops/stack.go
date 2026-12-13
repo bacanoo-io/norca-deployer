@@ -604,9 +604,10 @@ type Runner struct {
 	AppliedObject string
 	OlderAllowed  string
 	// Request is what a person asked of a federation binding and no run has
-	// ended, with the revisions it was asked for: the run applies and prunes
-	// for the requests that count for the revision of the pointer it reads,
-	// and decides the mode of the run with them (federationMode). nil is a
+	// ended, with what it was asked for: the run applies for a sync that
+	// counts for the revision of the pointer it reads, prunes for a
+	// prune-guarded request that counts for exactly the object of that
+	// pointer, and decides the mode of the run with them (federationMode). nil is a
 	// run without the requests of a status, which follows the policy,
 	// PruneGuarded and OlderAllowed as they are.
 	Request *boundRequest

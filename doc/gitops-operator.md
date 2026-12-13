@@ -185,7 +185,7 @@ spec {
 | `notifications[]` | `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events`: outgoing webhooks of the Binding's events |
 | `paused`, `pause_reason` | Stop the runs, and say why: [below](#the-cli) |
 | `sync_request`, `resume_request` | A new value runs the Binding once, or clears its failures: the CLI sets them to the time |
-| `prune_guarded_request` | Only the federation Binding: a new value runs it once with prune-guarded, so the servers make the changes its runs hold (`norca-deployer gitops sync --object norca-system/federation --prune-guarded`) |
+| `prune_guarded_request` | Only the federation Binding: a new value runs it once with prune-guarded for the package whose plan the status shows (`plannedObject`), so the servers make the changes its runs hold (`norca-deployer gitops sync --object norca-system/federation --prune-guarded`) |
 
 **The schema and the rules of the kind refuse a bad spec when it is written** (a secret outside its prefix, two
 sources); the operator checks it again and shows a spec it cannot run as `Degraded` in the status of the object.
@@ -340,7 +340,8 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   applies its first package at once: the request is a person's, as a sync is.
 - `norca-deployer gitops sync --object norca-system/federation --prune-guarded` sets a new
   `spec.prune_guarded_request` instead: the operator runs the Binding once with prune-guarded, and the servers delete
-  and change the resources its runs hold (the status lists them in `held`). Only `gitops sync` with `--object`
+  and change the resources its runs hold (the status lists them in `held`, of the package `plannedObject`
+  names; the request is for that package, see below). Only `gitops sync` with `--object`
   takes the flag; a Binding without a `federation` source is refused, and nothing is written. **A paused Binding
   takes the request without running**: it is recorded as served, and nothing is deleted, so ask again after
   `resume`.
@@ -352,25 +353,36 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   refused package, a plan the servers refuse, a Binding that became `Degraded`): fix the cause and ask again. A
   pause ends the pending requests too. A request the operator cannot record starts no run; its reconcile is made
   again. A request that is pending while only a heal runs gets a run of its own after the heal.
-- **A request of the federation Binding is for the package the status showed when it was asked**, the revision in
-  `lastSeenCommit` at that moment (`syncRequestCommit`, `pruneGuardedRequestCommit`). That is the pointer the
-  last poll or run read, not always a package a run has planned: while `lastSeenCommit` is not the revision of
-  the last run (`lastGoodCommit`, or the failed one), `held`, `takesOver` and `stacks` in the status are still
-  those of the package before, and a `--prune-guarded` asked then makes the held changes of the new package
-  without you having seen them. Ask it when the status shows the plan of the package you mean. When the status
-  showed no pointer yet, the request is for the first pointer a poll or a run reads after it, and for no later
-  one: it is bound when the pointer is read, also when that run is stopped or cannot write its end. A status
-  written before requests kept their revision counts a pending request for the pointer it shows. A run that reads
-  another pointer (the request waited for a package the region did not hold, and the origin published again) is
-  an ordinary run: it plans or applies as the policy says, prunes nothing that is held, and ends the request
-  without what it asked for. `requestEnded` in the status, the message of `Ready` and the `Request:` row of
-  `gitops status` then say so with both revisions, for example `prune_guarded_request "p1" was asked for
-  e1.v2-47ae989adcb7, and the pointer names e1.v3-0c1f6b2a9d11 now: the request ended because the package
-  changed, and the run of e1.v3-0c1f6b2a9d11 went on as the policy says, without a prune of what is held; look at
-  the status of this package and ask again`. It is said until the next request, or until a run without a request
-  ends `InSync`. A run that only records a promotion prunes nothing: a prune-guarded request asked for that
-  revision stays pending, and the operator runs the Binding again for it. A heal of the federation Binding does
-  not change the pointer the status shows, so a request asked while it runs is for the pointer.
+- **A sync of the federation Binding is for the pointer the status showed when it was asked**, the revision in
+  `lastSeenCommit` at that moment (`syncRequestCommit`). When the status showed no pointer yet, it is for the first
+  pointer a poll or a run reads after it, and for no later one: it is bound when the pointer is read, also when
+  that run is stopped or cannot write its end. A status written before requests kept their revision counts a
+  pending sync for the pointer it shows. A run that reads another pointer (the request waited for a package the
+  region did not hold, and the origin published again) is an ordinary run: it plans or applies as the policy says
+  and ends the sync without what it asked for.
+- **A prune-guarded request is for the package whose plan the status shows.** A run that plans a package writes
+  what it holds into `held` and the package into `plannedObject`, the object `<epoch>.<version>-<digest>` it was
+  published as (the `Planned:` row of `gitops status`); a run that plans nothing, such as one that only records a
+  promotion or one that failed, leaves both. A request is taken for that object (`pruneGuardedRequestObject`), and
+  only when it is also the package of the pointer the status shows (`lastSeenCommit`). A run then prunes what is
+  held only when the package of the pointer it reads is exactly that object. So:
+  - While the status shows no plan of the package of the pointer (no run yet, or a poll saw a new pointer whose
+    package no run has planned), the request **ends as it is taken**: it is served, no run starts for it, nothing
+    is pruned, and `requestEnded` says for example `prune_guarded_request "p1" ended without a prune: the status
+    shows no plan of the package of the pointer e1.v3-0c1f6b2a9d11 yet (the plan it shows is that of the package
+    1.2); ask again after the plan, when held in the status is that of the package`. This includes a Binding
+    written together with its first `prune_guarded_request`: ask again after its first run.
+  - When the pointer names another package by the time the run reads it, the run is an ordinary one, prunes
+    nothing that is held, and the request ends: `... was asked for the package 1.2, and the pointer names
+    e1.v3-0c1f6b2a9d11 now: the request ended because the package changed ...; ask again after its plan`.
+  - A promotion is the same package: its pointer has a higher epoch over the same object. The request stays; the
+    run that only records the promotion prunes nothing and leaves it pending, and the operator runs the Binding
+    again for it.
+  - A pending request without `pruneGuardedRequestObject` (a status of an older operator) ends without a prune.
+- **`requestEnded` says why a request ended without what it asked for**, in the status, in the message of `Ready`
+  and in the `Request:` row of `gitops status` and of `norca-federation status`, until the next request or until
+  a run without a request ends `InSync`. A heal of the federation Binding does not change the pointer the status
+  shows.
 - **A request you take back is dropped.** Removing `sync_request` or `prune_guarded_request` from the spec, or
   setting it back to the served value, while it is pending drops it from the status: it is not served, and the
   retries and later runs do not carry it. A run that already started with it is not stopped.
@@ -408,15 +420,17 @@ commit a rejection, or a deployment a newer version replaced, left `OutOfSync` (
 The federation Binding has more fields. `held` lists the resources its runs hold because their deletion or change
 stops work, `<kind>/<namespace>/<name>: <reason>`; a Binding whose plan has nothing else to do is `InSync`, and the
 message of `Ready` names them. After a run that only planned, `held` lists the holds the apply of the plan would
-make. `takesOver` is what a plan that was not applied would take over, for example
+make. `plannedObject` is the package `held` and `takesOver` are of, the object of the package the last run that
+planned was for. `takesOver` is what a plan that was not applied would take over, for example
 `norca-system/base: an apply takes over resources no release owns: namespace/team`; the message of `Ready` repeats
 it while the Binding is `OutOfSync`. `lastAppliedObject` is the object of the applied package, `<epoch>.<version>-<digest>` as it
 was published; `older` says that the last run only planned the package of the pointer because it was published as a
 pair that is not above that one (see the [regional mode](multi-region.md#regional-mode)). `syncRequestPending` and `pruneGuardedRequestPending` are the requests no run
 has ended yet, `syncRequestServed` and `pruneGuardedRequestServed` the last ones a run ended ([above](#the-cli)). A
 run prunes what is held only for a `prune_guarded_request` the status holds as pending, and only for the package
-it was asked for (`pruneGuardedRequestCommit`; `syncRequestCommit` is that of the sync, and
-`syncRequestOlderCommit` the older package the status showed when the sync was taken). A run that ended but could
+it was asked for (`pruneGuardedRequestObject`, the `plannedObject` shown when it was taken; `syncRequestCommit` is
+the revision the sync was asked for, and `syncRequestOlderCommit` the older package the status showed when the
+sync was taken). A run that ended but could
 not write its status leaves the request pending, so the next run of that package makes the held changes again if
 any are left; when the pointer names another package by then, the request ends (`requestEnded`). `waits` and
 `waitSince` are the runs that waited for a package the region does not hold yet, and since when; the messages of

@@ -252,6 +252,13 @@ func TestReconciler_RequestCarriedByTheRetry(t *testing.T) {
 			api.packages = map[string][]byte{} // the pointer came first
 			b := federationBinding(false, key.publicPEM)
 			store := &MemoryStore{}
+			if req.PruneGuarded != "" {
+				// A prune is asked of a package whose plan the status shows;
+				// the servers do not hold it now.
+				if err := store.Save(t.Context(), b, plannedStatus(b, pkg)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r := fedReconciler(t, api, b, store, nil)
 			clock := &testClock{}
 			r.now = clock.now
@@ -334,6 +341,13 @@ func TestReconciler_RequestSurvivesARestart(t *testing.T) {
 			api := fedNorca(pkg)
 			b := federationBinding(false, key.publicPEM)
 			store := &MemoryStore{}
+			// The package is planned, and its last run failed: a poll runs
+			// it again.
+			was := plannedStatus(b, pkg)
+			was.Phase, was.LastFailedCommit, was.Retryable = PhaseFailed, revisionOf(pkg), true
+			if err := store.Save(t.Context(), b, was); err != nil {
+				t.Fatal(err)
+			}
 
 			first := NewReconciler(nil, api, time.Hour)
 			first.SetStore(store)
@@ -373,9 +387,13 @@ func TestReconciler_RequestSurvivesARestart(t *testing.T) {
 // request is taken.
 func TestReconciler_ScheduleRequestRunsARequestOnce(t *testing.T) {
 	key := newFedKey(t)
-	api := fedNorca(signedPackage(t, key, 1, 1, fedStackFiles("a"), ""))
+	pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+	api := fedNorca(pkg)
 	b := federationBinding(false, key.publicPEM)
 	store := &MemoryStore{}
+	if err := store.Save(t.Context(), b, plannedStatus(b, pkg)); err != nil {
+		t.Fatal(err)
+	}
 	r := NewReconciler(nil, api, 50*time.Millisecond)
 	r.SetStore(store)
 	r.SetFederationVerifier(fedverify.Verify)
@@ -443,6 +461,9 @@ func TestReconciler_RequestNotRecorded(t *testing.T) {
 			b := federationBinding(false, key.publicPEM)
 			store := &failingStore{StatusStore: &MemoryStore{}, landed: landed,
 				fail: func(st *BindingStatus) bool { return st.pendingRequest().asks() }}
+			if err := store.Save(t.Context(), b, plannedStatus(b, pkg)); err != nil {
+				t.Fatal(err)
+			}
 			store.on.Store(true)
 			r := fedReconciler(t, api, b, store, nil)
 
@@ -481,6 +502,9 @@ func TestReconciler_RequestServedWriteFails(t *testing.T) {
 			b := federationBinding(false, key.publicPEM)
 			store := &failingStore{StatusStore: &MemoryStore{}, landed: landed,
 				fail: func(st *BindingStatus) bool { return st.PruneGuardedRequestServed != "" }}
+			if err := store.Save(t.Context(), b, plannedStatus(b, pkg)); err != nil {
+				t.Fatal(err)
+			}
 			store.on.Store(true)
 			logger := NewRingLogger(100)
 			r := fedReconciler(t, api, b, store, logger)
@@ -522,6 +546,9 @@ func TestReconciler_RequestOfAPausedBinding(t *testing.T) {
 	api.packages = map[string][]byte{}
 	b := federationBinding(false, key.publicPEM)
 	store := &MemoryStore{}
+	if err := store.Save(t.Context(), b, plannedStatus(b, pkg)); err != nil {
+		t.Fatal(err)
+	}
 	r := fedReconciler(t, api, b, store, nil)
 
 	// Pending, as its run failed and is retried; then the pause.
@@ -545,11 +572,12 @@ func TestReconciler_RequestOfAPausedBinding(t *testing.T) {
 	}
 	r.PollOnce(t.Context(), b.Name)
 
-	// The first package is planned only: nobody asks any more.
-	st = settledAt(t, r, store, b, PhaseOutOfSync)
-	if len(fedApplies(api)) != 0 || st.LastGoodCommit != revisionOf(pkg) {
-		t.Fatalf("status %+v, applies %v; want the package planned only", st, fedApplies(api))
+	// Nobody asks any more: whatever runs prunes nothing.
+	waitIdle(t, r, b.Name)
+	if st, err := store.Load(t.Context(), b); err != nil || st.pendingRequest().asks() {
+		t.Fatalf("status %+v, err %v; want no request pending", st, err)
 	}
+	noPrune(t, api)
 }
 
 // A rollback can't restore the write-only secrets of a CSI volume or an
@@ -1040,9 +1068,10 @@ func TestReconciler_RequestBoundToItsPackage(t *testing.T) {
 		req  RunRequest
 		mode string
 	}{
-		"prune-guarded":           {RunRequest{PruneGuarded: "p1"}, config.GitOpsModeApply},
-		"sync of a plan-only":     {RunRequest{Sync: "s1"}, config.GitOpsModePlanOnly},
-		"sync and prune, applied": {RunRequest{Sync: "s1", PruneGuarded: "p1"}, config.GitOpsModeApply},
+		// A prune-guarded request is for the package of a plan the status
+		// shows (TestReconciler_PruneGuardedOnlyForThePlannedPackage).
+		"sync of a plan-only": {RunRequest{Sync: "s1"}, config.GitOpsModePlanOnly},
+		"sync, applied":       {RunRequest{Sync: "s1"}, config.GitOpsModeApply},
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := newFedKey(t)
@@ -1073,9 +1102,7 @@ func TestReconciler_RequestBoundToItsPackage(t *testing.T) {
 
 				return err == nil && st.Waits == 2 && !r.active(b.Name)
 			})
-			if st := settledAt(t, r, store, b, PhaseFailed); st.pendingRequest() != tc.req ||
-				(tc.req.Sync != "" && st.SyncRequestCommit != revisionOf(second)) ||
-				(tc.req.PruneGuarded != "" && st.PruneGuardedRequestCommit != revisionOf(second)) {
+			if st := settledAt(t, r, store, b, PhaseFailed); st.pendingRequest() != tc.req || st.SyncRequestCommit != revisionOf(second) {
 				t.Fatalf("status %+v; want %s pending for %s", st, tc.req, revisionOf(second))
 			}
 
@@ -1136,11 +1163,11 @@ func TestReconciler_RequestBoundByItsFirstRun(t *testing.T) {
 	clock := &testClock{}
 	r.now = clock.now
 
-	req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+	req := RunRequest{Sync: "s1"}
 	ask(t, r, b, req)
 
 	st := settledAt(t, r, store, b, PhaseFailed)
-	if st.pendingRequest() != req || st.SyncRequestCommit != revisionOf(first) || st.PruneGuardedRequestCommit != revisionOf(first) {
+	if st.pendingRequest() != req || st.SyncRequestCommit != revisionOf(first) {
 		t.Fatalf("status %+v; want the requests bound to %s by the run that read it", st, revisionOf(first))
 	}
 
@@ -1166,8 +1193,7 @@ func TestReconciler_PruneGuardedAfterAPromotion(t *testing.T) {
 
 	b := federationBinding(false, key.publicPEM)
 	store := &MemoryStore{}
-	st := appliedStatus(b, pkg)
-	st.LastSeenCommit = revisionOf(promoted) // a poll saw the promotion
+	st := plannedStatus(b, pkg)
 	if err := store.Save(t.Context(), b, st); err != nil {
 		t.Fatal(err)
 	}
@@ -1197,7 +1223,9 @@ func TestReconciler_RequestWithdrawn(t *testing.T) {
 			api.packages = map[string][]byte{}
 			b := federationBinding(false, key.publicPEM)
 			store := &MemoryStore{}
-			if err := store.Save(t.Context(), b, &BindingStatus{Binding: b.Name, SyncRequestServed: "s0", PruneGuardedRequestServed: "p0"}); err != nil {
+			was := plannedStatus(b, pkg)
+			was.SyncRequestServed, was.PruneGuardedRequestServed = "s0", "p0"
+			if err := store.Save(t.Context(), b, was); err != nil {
 				t.Fatal(err)
 			}
 			r := fedReconciler(t, api, b, store, nil)
@@ -1215,7 +1243,7 @@ func TestReconciler_RequestWithdrawn(t *testing.T) {
 			}
 			st, err := store.Load(t.Context(), b)
 			if err != nil || st.pendingRequest().asks() || st.SyncRequestServed != "s0" || st.PruneGuardedRequestServed != "p0" ||
-				st.SyncRequestCommit != "" || st.PruneGuardedRequestCommit != "" {
+				st.SyncRequestCommit != "" || st.PruneGuardedRequestObject != "" {
 				t.Fatalf("status %+v, err %v; want nothing pending and nothing new served", st, err)
 			}
 
@@ -1223,11 +1251,9 @@ func TestReconciler_RequestWithdrawn(t *testing.T) {
 			clock.ahead.Store(int64(time.Hour))
 			r.PollOnce(t.Context(), b.Name)
 
-			// The first package without a sync: only planned.
-			st = settledAt(t, r, store, b, PhaseOutOfSync)
-			if len(fedApplies(api)) != 0 || st.LastAppliedCommit != "" {
-				t.Fatalf("applies %v, status %+v; want only a plan", fedApplies(api), st)
-			}
+			// Nobody asks any more: nothing is pruned.
+			st = settledAt(t, r, store, b, PhaseInSync)
+			noPrune(t, api)
 			for _, p := range api.asked() {
 				if p.PruneGuarded {
 					t.Fatalf("%s was asked with PruneGuarded after the request was withdrawn", p.Path)
@@ -1295,7 +1321,7 @@ func TestReconciler_RequestBoundWhereThePointerIsSeen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LastSeenCommit != revisionOf(second) || got.SyncRequestCommit != revisionOf(second) || got.PruneGuardedRequestCommit != revisionOf(second) {
+	if got.LastSeenCommit != revisionOf(second) || got.SyncRequestCommit != revisionOf(second) {
 		t.Fatalf("status %+v; want the requests bound to %s by the poll that saw it", got, revisionOf(second))
 	}
 }
@@ -1327,7 +1353,7 @@ func TestReconciler_LegacyRequestBoundToTheShownPointer(t *testing.T) {
 	if applies := fedApplies(api); !slices.Equal(applies, []bool{false}) || got.LastAppliedCommit != revisionOf(third) {
 		t.Fatalf("PruneGuarded of the applies %v, applied %s; want %s applied without a prune", applies, got.LastAppliedCommit, revisionOf(third))
 	}
-	for _, want := range []string{"ask again", revisionOf(second), revisionOf(third), "the package changed"} {
+	for _, want := range []string{"ask again after the plan", "nothing says which package"} {
 		if !strings.Contains(got.RequestEnded, want) {
 			t.Fatalf("requestEnded %q; want %q in it", got.RequestEnded, want)
 		}
@@ -1373,5 +1399,243 @@ func TestReconciler_HealKeepsThePointerTheStatusShows(t *testing.T) {
 	}
 	if got.LastSeenCommit != revisionOf(second) {
 		t.Fatalf("lastSeenCommit %s after a heal of %s; want the pointer %s", got.LastSeenCommit, revisionOf(first), revisionOf(second))
+	}
+}
+
+// plannedStatus is the status of b after a run that applied p and recorded
+// its plan (held) in the status.
+func plannedStatus(b *config.GitOpsBinding, p fedPackage) *BindingStatus {
+	st := appliedStatus(b, p)
+	st.PlannedObject = p.pointer.Object
+
+	return st
+}
+
+// noPrune fails the test when the servers were asked to apply with
+// prune-guarded.
+func noPrune(t *testing.T, api *fakeNorca) {
+	t.Helper()
+
+	if applies := fedApplies(api); slices.Contains(applies, true) {
+		t.Fatalf("PruneGuarded of the applies %v; want no prune of what is held", applies)
+	}
+}
+
+// endedWith fails the test unless the status names the prune-guarded request
+// served, none pending, and requestEnded holds every one of wants.
+func endedWith(t *testing.T, st *BindingStatus, value string, wants ...string) {
+	t.Helper()
+
+	if st.PruneGuardedRequestServed != value || st.PruneGuardedRequestPending != "" || st.PruneGuardedRequestObject != "" {
+		t.Fatalf("status %+v; want prune_guarded_request %q ended", st, value)
+	}
+	for _, want := range wants {
+		if !strings.Contains(st.RequestEnded, want) {
+			t.Fatalf("requestEnded %q; want %q in it", st.RequestEnded, want)
+		}
+	}
+}
+
+// A prune-guarded request counts only for a package whose plan the status
+// shows: a run planned it and recorded what it holds. The request is bound
+// to the object of that package, the pair it was published as and its
+// digest.
+func TestReconciler_PruneGuardedOnlyForThePlannedPackage(t *testing.T) {
+	key := newFedKey(t)
+	a := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+	bpkg := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	c := signedPackage(t, key, 1, 3, fedStackFiles("c"), "")
+	req := RunRequest{PruneGuarded: "p1"}
+
+	t.Run("taken between the poll that saw a pointer and the run that plans it", func(t *testing.T) {
+		api := fedNorca(a, bpkg) // the pointer names 1.2
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		st := plannedStatus(b, a)
+		st.LastSeenCommit = revisionOf(bpkg) // the poll saw it; held is still that of 1.1
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err != nil || ok {
+			t.Fatalf("scheduled %v (%v); want no run for a request that ended", ok, err)
+		}
+		got, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endedWith(t, got, "p1", "ask again after the plan", revisionOf(bpkg), "1.1")
+
+		// The run of 1.2 is an ordinary one, and a request after it counts.
+		r.PollOnce(t.Context(), b.Name)
+		waitFor(t, func() bool {
+			got, err := store.Load(t.Context(), b)
+
+			return err == nil && got.LastAppliedCommit == revisionOf(bpkg) && got.PlannedObject == bpkg.pointer.Object && !r.active(b.Name)
+		})
+		noPrune(t, api)
+
+		again := RunRequest{PruneGuarded: "p2"}
+		ask(t, r, b, again)
+		if got := served(t, r, store, b, again); got.RequestEnded != "" || !slices.Equal(fedApplies(api), []bool{false, true}) {
+			t.Fatalf("status %+v, applies %v; want %s pruned for the request asked after its plan", got, fedApplies(api), revisionOf(bpkg))
+		}
+	})
+
+	t.Run("taken after the run planned the package", func(t *testing.T) {
+		api := fedNorca(a, bpkg)
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		if err := store.Save(t.Context(), b, plannedStatus(b, bpkg)); err != nil {
+			t.Fatal(err)
+		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		ask(t, r, b, req)
+		if got := served(t, r, store, b, req); got.RequestEnded != "" || !slices.Equal(fedApplies(api), []bool{true}) {
+			t.Fatalf("status %+v, applies %v; want one prune-guarded apply", got, fedApplies(api))
+		}
+	})
+
+	t.Run("the pointer moves before the run", func(t *testing.T) {
+		api := fedNorca(a, bpkg, c) // the pointer names 1.3
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		st := plannedStatus(b, bpkg)
+		st.PruneGuardedRequestPending, st.PruneGuardedRequestObject = "p1", bpkg.pointer.Object
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		r.PollOnce(t.Context(), b.Name)
+		got := served(t, r, store, b, req)
+		endedWith(t, got, "p1", "the package changed", "ask again", "1.2", revisionOf(c))
+		if !slices.Equal(fedApplies(api), []bool{false}) || got.LastAppliedCommit != revisionOf(c) {
+			t.Fatalf("applies %v, applied %s; want %s applied without a prune", fedApplies(api), got.LastAppliedCommit, revisionOf(c))
+		}
+	})
+
+	t.Run("a binding made with its request", func(t *testing.T) {
+		api := fedNorca(a)
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		r := fedReconciler(t, api, b, store, nil)
+
+		if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err != nil || ok {
+			t.Fatalf("scheduled %v (%v); want no run for a request that ended", ok, err)
+		}
+		got, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endedWith(t, got, "p1", "ask again after the plan")
+
+		r.PollOnce(t.Context(), b.Name)
+		settledAt(t, r, store, b, PhaseOutOfSync) // the first package is only planned
+		noPrune(t, api)
+	})
+
+	t.Run("a status that does not say whose plan it shows", func(t *testing.T) {
+		api := fedNorca(a, bpkg)
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		st := appliedStatus(b, bpkg) // held without the package it is of
+		st.PruneGuardedRequestPending = "p1"
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endedWith(t, got, "p1", "ask again after the plan")
+		noPrune(t, api)
+
+		// The same status, and a new request: nothing says the plan shown
+		// is that of the pointer.
+		st = appliedStatus(b, bpkg)
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := r.ScheduleRequest(t.Context(), b.Name, RunRequest{PruneGuarded: "p9"}); err != nil || ok {
+			t.Fatalf("scheduled %v (%v); want no run", ok, err)
+		}
+		noPrune(t, api)
+	})
+
+	t.Run("the end of the run is not written, and the pointer moves", func(t *testing.T) {
+		api := fedNorca(a, c, bpkg) // the pointer names 1.2
+		b := federationBinding(false, key.publicPEM)
+		store := &failingStore{StatusStore: &MemoryStore{}, fail: func(*BindingStatus) bool { return true }}
+		st := plannedStatus(b, bpkg)
+		st.PruneGuardedRequestPending, st.PruneGuardedRequestObject = "p1", bpkg.pointer.Object
+		if err := store.Save(t.Context(), b, st); err != nil {
+			t.Fatal(err)
+		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		store.on.Store(true)
+		_ = r.ReconcileBinding(t.Context(), b.Name, TriggerManual, nil)
+		before := len(fedApplies(api))
+		store.on.Store(false)
+
+		got, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PruneGuardedRequestPending != "p1" || got.PruneGuardedRequestObject != bpkg.pointer.Object {
+			t.Fatalf("status %+v; want the request pending for %s still", got, bpkg.pointer.Object)
+		}
+
+		api.point(c)
+		if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err = store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endedWith(t, got, "p1", "the package changed")
+		if later := fedApplies(api)[before:]; !slices.Equal(later, []bool{false}) {
+			t.Fatalf("applies of %s %v; want one without a prune", revisionOf(c), later)
+		}
+	})
+}
+
+// The plan the status shows is named with the package it is of, in the same
+// write as held, and a run that plans nothing leaves both.
+func TestBindingStatus_PlannedObjectGoesWithHeld(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	st := &BindingStatus{}
+
+	st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "e1.v2-aaaaaaaaaaaa", Object: "1.2-sha256:aa", Held: []string{"job/x: held"}}, now)
+	if st.PlannedObject != "1.2-sha256:aa" || len(st.Held) != 1 {
+		t.Fatalf("status %+v; want the plan of 1.2", st)
+	}
+
+	// A promotion is recorded: the plan and its package stay.
+	st.Succeeded(&Result{Outcome: OutcomeInSync, Commit: "e2.v2-aaaaaaaaaaaa", Object: "1.2-sha256:aa", Recorded: true}, now)
+	if st.PlannedObject != "1.2-sha256:aa" || len(st.Held) != 1 {
+		t.Fatalf("status %+v; want the plan of 1.2 kept", st)
+	}
+
+	// A failed run planned nothing the status shows.
+	st.Failed("e2.v3-bbbbbbbbbbbb", errors.New("refused"), 3, now)
+	if st.PlannedObject != "1.2-sha256:aa" || len(st.Held) != 1 {
+		t.Fatalf("status %+v; want the plan of 1.2 kept by a failed run", st)
+	}
+
+	st.Succeeded(&Result{Outcome: OutcomePlanned, Commit: "e2.v3-bbbbbbbbbbbb", Object: "2.3-sha256:bb"}, now)
+	if st.PlannedObject != "2.3-sha256:bb" || len(st.Held) != 0 {
+		t.Fatalf("status %+v; want the plan of 2.3, which holds nothing", st)
 	}
 }

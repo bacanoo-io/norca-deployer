@@ -66,6 +66,9 @@ type BindingView struct {
 	// RequestEnded says why the last sync or prune-guarded request ended
 	// without what it asked for.
 	RequestEnded string `json:"requestEnded"`
+	// PlannedObject is the object of the package Held is of: the one the
+	// last run that planned was for, which a prune-guarded request is for.
+	PlannedObject string `json:"plannedObject"`
 	// Held are the resources the binding holds, "<kind>/<namespace>/<name>:
 	// <reason>".
 	Held []string `json:"held"`

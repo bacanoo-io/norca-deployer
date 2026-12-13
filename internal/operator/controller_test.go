@@ -1796,11 +1796,13 @@ func TestFederationBinding_RemovedReleaseHeld(t *testing.T) {
 	}
 }
 
-// The requests of a person are served by a run that ended them: an operator
-// that stops before the run leaves them pending in the status, and the next
-// operator runs the binding with them, applying the first package with
-// PruneGuarded.
-func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
+// A sync of a person is served by a run that ended it: an operator that stops
+// before the run leaves it pending in the status, and the next operator runs
+// the binding with it, applying the first package. A prune-guarded request
+// written with the Binding counts for no package: the status shows no plan
+// yet, so it ends at once, nothing is pruned for it, and the status says to
+// ask again after the plan.
+func TestFederationBinding_PruneGuardedOfANewBindingEnds(t *testing.T) {
 	t.Parallel()
 
 	const name = "norca-system.federation"
@@ -1815,21 +1817,20 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 
 	putBinding(t, backend, config.SystemNamespace, config.FederationBinding,
 		fedRunDoc(t, signer, config.GitOpsModeApply, false, map[string]any{"sync_request": "s1", "prune_guarded_request": "p1"}))
-	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the requests seen", func(s Status) bool {
-		return s.SyncRequestPending == "s1" && s.PruneGuardedRequestPending == "p1"
+	st := waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the requests seen", func(s Status) bool {
+		return s.SyncRequestPending == "s1" && s.PruneGuardedRequestServed == "p1"
 	})
 	stop()
 
-	st, _ := statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
-	if st.SyncRequestServed != "" || st.PruneGuardedRequestServed != "" || !st.LastRun.IsZero() {
-		t.Fatalf("status %+v: a request is served before its run", st)
+	if st.PruneGuardedRequestPending != "" || !strings.Contains(st.RequestEnded, "ask again after the plan") {
+		t.Fatalf("status %+v: want p1 ended, with a word to ask again after the plan", st)
 	}
 
-	// The first poll of the new operator's term can read the status while
-	// the prune-guarded run is under way, before it recorded the package,
-	// and run the binding once more after it, as a poll during any run
-	// does. The servers then plan the package as applied: that run applies
-	// nothing.
+	st, _ = statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
+	if st.SyncRequestServed != "" || !st.LastRun.IsZero() {
+		t.Fatalf("status %+v: the sync is served before its run", st)
+	}
+
 	second := newHarness(t, backend, config.SystemNamespace, fedSecrets())
 	second.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
 		"changes": []any{map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
@@ -1841,30 +1842,23 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 	rev := second.cluster.publish(t, signer, 1, 1, "first")
 	second.start()
 
-	st = waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the prune-guarded run", func(s Status) bool {
-		return s.PruneGuardedRequestServed == "p1" && s.LastAppliedCommit == rev
+	st = waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the run of the sync", func(s Status) bool {
+		return s.SyncRequestServed == "s1" && s.LastAppliedCommit == rev
 	})
 	second.settled(name)
 
-	if st.SyncRequestServed != "s1" || st.SyncRequestPending != "" || st.PruneGuardedRequestPending != "" {
-		t.Fatalf("status %+v: want both requests served, none pending", st)
+	if st.SyncRequestPending != "" || st.PruneGuardedRequestPending != "" || st.PlannedObject == "" {
+		t.Fatalf("status %+v: want the sync served, nothing pending, and the package of the plan named", st)
 	}
 
-	if applies := second.cluster.fedApplies(); len(applies) != 1 || !applies[0].PruneGuarded {
-		t.Fatalf("applies %+v: want one, with PruneGuarded", applies)
+	if applies := second.cluster.fedApplies(); len(applies) != 1 || applies[0].PruneGuarded {
+		t.Fatalf("applies %+v: want one, without PruneGuarded", applies)
 	}
-
-	// Only the run that took the request planned with PruneGuarded.
-	var guarded int
 
 	for _, p := range second.cluster.asked("/v1/rigger/stack/plan") {
 		if p.PruneGuarded {
-			guarded++
+			t.Fatalf("a plan with PruneGuarded for a request that ended: %+v", second.cluster.asked("/v1/rigger/stack/plan"))
 		}
-	}
-
-	if guarded != 1 {
-		t.Fatalf("%d plans with PruneGuarded, want one: %+v", guarded, second.cluster.asked("/v1/rigger/stack/plan"))
 	}
 }
 
@@ -1890,14 +1884,11 @@ func TestFederationBinding_RequestWithdrawn(t *testing.T) {
 		})
 	}
 
-	put(map[string]any{"sync_request": "s1", "prune_guarded_request": "p1"})
-	pending("the requests seen", "s1", "p1")
-
 	put(map[string]any{"sync_request": "s1"})
-	pending("the prune-guarded request taken back", "s1", "")
+	pending("the request seen", "s1", "")
 
 	put(nil)
-	if st := pending("the sync taken back", "", ""); st.SyncRequestServed != "" || st.PruneGuardedRequestServed != "" {
+	if st := pending("the sync taken back", "", ""); st.SyncRequestServed != "" {
 		t.Fatalf("status %+v: a request that was taken back is served", st)
 	}
 }

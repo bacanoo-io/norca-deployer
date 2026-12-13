@@ -145,10 +145,12 @@ func TestStatus_ShowsBinding(t *testing.T) {
 				Phase:             "OutOfSync",
 				LastAppliedCommit: "e1.v2-aaaaaaaaaaaa",
 				LastError:         "the package of e1.v3-aaaaaaaaaaaa is not signed by a trusted key",
+				PlannedObject:     "1.2-sha256:aaaa",
 				Held:              []string{"namespace/team: namespace", "NodeGroup/default/web: lowers the bounds of the NodeGroup below its size"},
 			},
 			want: head + "Binding: OutOfSync\nApplied: e1.v2-aaaaaaaaaaaa\n" +
 				"Error:   the package of e1.v3-aaaaaaaaaaaa is not signed by a trusted key\n" +
+				"Planned: 1.2-sha256:aaaa\n" +
 				"Held:    namespace/team: namespace\nHeld:    NodeGroup/default/web: lowers the bounds of the NodeGroup below its size\n",
 		},
 		{

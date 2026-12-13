@@ -878,6 +878,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
 		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)}, {"Takeover", st.TakesOver},
+		{"Planned", st.PlannedObject},
 		{"Older", st.Older}, {"Waiting", st.Waiting()}, {"Request", st.RequestEnded},
 	} {
 		if row.value != "" {
@@ -1016,7 +1017,15 @@ gives the federation Binding a new prune_guarded_request instead: the
 operator runs it once with prune-guarded, and the servers delete and change
 the resources its runs hold because that stops work (a node pool, a
 namespace, a NodeGroup whose bounds fall below its size). Only a Binding with
-a federation source takes --prune-guarded.`,
+a federation source takes --prune-guarded.
+
+The request is for the package whose plan the status shows: "Planned:" in
+gitops status names it, and the "Held:" rows are what the prune deletes or
+changes. While the status shows no plan of the package of the pointer (no
+run yet, or the pointer moved and its package is not planned yet) the
+request ends without a prune, and so does one whose package the pointer no
+longer names when the run starts: "Request:" says so; ask again after the
+plan.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With --object the Binding object is changed through the API;
@@ -1060,7 +1069,7 @@ a federation source takes --prune-guarded.`,
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
 	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
-	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false, "With --object of a federation Binding: run it once deleting and changing the resources its runs hold")
+	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false, "With --object of a federation Binding: run it once deleting and changing the resources its runs hold, for the package whose plan the status shows")
 	cluster.register(cmd)
 	object.register(cmd)
 	return cmd

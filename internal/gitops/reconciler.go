@@ -463,8 +463,12 @@ func (q RunRequest) String() string {
 // (TriggerManual). It reports whether it scheduled a run. A request the
 // status names served is not taken again. A pending request req no longer
 // names was taken back: it is dropped from the status, not served, and no
-// run that starts after carries it. A request of a federation binding is
-// taken for the package the status shows (BindingStatus.SyncRequestCommit).
+// run that starts after carries it. A sync of a federation binding is taken
+// for the pointer the status shows (BindingStatus.SyncRequestCommit), and a
+// prune-guarded request for the package whose plan it shows
+// (BindingStatus.PruneGuardedRequestObject); while the status shows no plan
+// of the package of the pointer, the prune-guarded request ends as it is
+// taken, served and without a run (BindingStatus.RequestEnded).
 //
 // A request that is pending already is run only when nothing else will run
 // it: no run of this reconciler that carries requests is under way or
@@ -716,7 +720,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			// read ends here, whatever the failure; one that has no
 			// revision yet gets it before the status shows this one.
 			if binding.IsFederation() {
-				moved = st.settleRequests(entry.CommitSHA)
+				moved = st.settleRequests(entry.CommitSHA, "")
 			}
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
 			if entry.Operation != "" {
@@ -831,7 +835,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		// The requests as they are recorded now: the run with prune-guarded
 		// is the run of a request the status holds, never of one it lost or
 		// a person took back. Each counts for the package it was asked for
-		// only, which the run knows once it read the pointer: it then
+		// only (the sync for the revision of a pointer, the prune-guarded
+		// request for the object of the package whose plan the status
+		// showed), which the run knows once it read the pointer: it then
 		// decides whether it applies, prunes what is held, or applies a
 		// package older than the applied one (a sync taken when the status
 		// showed that package as older; a prune-guarded request is not
@@ -858,8 +864,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
-			// The run read the pointer: a request that has no revision yet
-			// is for this one from here on, also when the run is stopped or
+			// The run read the pointer: a sync that has no revision yet is
+			// for this one from here on, also when the run is stopped or
 			// its end is not written.
 			if !seen {
 				seen = true
@@ -913,7 +919,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		if binding.IsFederation() {
 			// The run applied and pruned only for the requests asked for
 			// its package: the others end with a word to ask again.
-			moved = st.settleRequests(res.Commit)
+			moved = st.settleRequests(res.Commit, res.Object)
 		}
 		st.Succeeded(res, r.now())
 		end := req

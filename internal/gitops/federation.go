@@ -302,7 +302,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	// the pointer may name another one by now.
 	pruneGuarded, olderAllowed := r.PruneGuarded, r.OlderAllowed
 	if r.Request != nil {
-		asked, dropped := r.Request.forRevision(rev)
+		asked, dropped := r.Request.forPackage(rev, p.Object)
 		if dropped.asks() {
 			r.report(Event{Phase: "TRIGGER", Commit: rev,
 				Details: dropped.String() + " was asked for another package than " + rev + ": this run neither applies nor prunes for it"})

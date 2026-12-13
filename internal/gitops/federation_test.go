@@ -1308,51 +1308,76 @@ func TestBindingStatus_FailedKeepsOlderAndDatesTheWait(t *testing.T) {
 	}
 }
 
-// The revision of a pending request: the pointer the status showed when it
-// was taken; for one taken before any, the first pointer the status shows;
-// for one of a status without the revision, the pointer that status shows.
+// The revision of a pending sync: the pointer the status showed when it was
+// taken; for one taken before any, the first pointer the status shows; for
+// one of a status without the revision, the pointer that status shows. A
+// prune-guarded request has no revision: it is for the object of a package
+// whose plan the status showed, or for none.
 func TestBindingStatus_RequestBoundWhereTheRevisionIsSeen(t *testing.T) {
 	t.Parallel()
 
-	req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+	req := RunRequest{Sync: "s1"}
 
 	t.Run("taken before any pointer", func(t *testing.T) {
 		st := &BindingStatus{}
 		st.takeRequest(req, true)
-		if asked, _ := st.boundRequest().forRevision("r2"); asked != req {
+		if asked, _ := st.boundRequest().forPackage("r2", "o2"); asked != req {
 			t.Fatalf("asked %v for the first pointer; want %v", asked, req)
 		}
 
 		st.sees("r2", true)
 		st.sees("r3", true)
-		if st.LastSeenCommit != "r3" || st.SyncRequestCommit != "r2" || st.PruneGuardedRequestCommit != "r2" {
-			t.Fatalf("status %+v; want the requests bound to r2", st)
+		if st.LastSeenCommit != "r3" || st.SyncRequestCommit != "r2" {
+			t.Fatalf("status %+v; want the sync bound to r2", st)
 		}
-		if asked, dropped := st.boundRequest().forRevision("r3"); asked.asks() || dropped != req {
+		if asked, dropped := st.boundRequest().forPackage("r3", "o3"); asked.asks() || dropped != req {
 			t.Fatalf("asked %v, dropped %v for r3; want all dropped", asked, dropped)
 		}
 	})
 
 	t.Run("a status without the revision", func(t *testing.T) {
+		both := RunRequest{Sync: "s1", PruneGuarded: "p1"}
 		st := &BindingStatus{LastSeenCommit: "r2", SyncRequestPending: "s1", PruneGuardedRequestPending: "p1"}
-		if asked, dropped := st.boundRequest().forRevision("r3"); asked.asks() || dropped != req {
+		if asked, dropped := st.boundRequest().forPackage("r3", "o3"); asked.asks() || dropped != both {
 			t.Fatalf("asked %v, dropped %v for r3; want all dropped", asked, dropped)
 		}
-		if asked, _ := st.boundRequest().forRevision("r2"); asked != req {
-			t.Fatalf("asked %v for r2; want %v", asked, req)
+		// The sync is for the pointer shown; the prune-guarded request is
+		// for no package the status names.
+		if asked, dropped := st.boundRequest().forPackage("r2", "o2"); asked != req || dropped != (RunRequest{PruneGuarded: "p1"}) {
+			t.Fatalf("asked %v, dropped %v for r2; want the sync asked and the prune dropped", asked, dropped)
 		}
 
 		st.sees("r3", true)
-		if st.SyncRequestCommit != "r2" || st.PruneGuardedRequestCommit != "r2" {
-			t.Fatalf("status %+v; want the requests bound to r2", st)
+		if st.SyncRequestCommit != "r2" || st.PruneGuardedRequestObject != "" {
+			t.Fatalf("status %+v; want the sync bound to r2", st)
 		}
 	})
 
 	t.Run("no binding of revisions", func(t *testing.T) {
-		st := &BindingStatus{PruneGuardedRequestPending: "p1"}
+		st := &BindingStatus{}
+		st.takeRequest(RunRequest{Sync: "s1", PruneGuarded: "p1"}, false)
 		st.sees("c1", false)
-		if st.LastSeenCommit != "c1" || st.PruneGuardedRequestCommit != "" {
-			t.Fatalf("status %+v; want no revision for the request of a binding of a repository", st)
+		if st.LastSeenCommit != "c1" || st.SyncRequestCommit != "" || st.PruneGuardedRequestPending != "p1" {
+			t.Fatalf("status %+v; want the requests of a binding of a repository pending as they are", st)
+		}
+	})
+
+	t.Run("the revision of a pointer and the object of a package", func(t *testing.T) {
+		object := "1.2-sha256:47ae989adcb7ffff"
+		for rev, want := range map[string]bool{
+			"e1.v2-47ae989adcb7": true,
+			"e2.v2-47ae989adcb7": true, // a promotion
+			"e1.v3-47ae989adcb7": false,
+			"e1.v2-0c1f6b2a9d11": false,
+			"":                   false,
+			"e1.v2-":             false,
+		} {
+			if got := revisionOfObject(rev, object); got != want {
+				t.Fatalf("revisionOfObject(%q) = %v; want %v", rev, got, want)
+			}
+		}
+		if revisionOfObject("e1.v2-47ae989adcb7", "") {
+			t.Fatal("a revision is of no object")
 		}
 	})
 }
