@@ -219,9 +219,9 @@ func (r *Runner) deployFederationBinding(first *target, token string) error {
 // of the plan stay trusted there).
 //
 // warn (the default) prints a warning and the apply goes on: the Binding may
-// be one a person wrote. refuse is an error, before any step changes the
-// region. Both say the ways out: name the keys in the plan, or remove the
-// object; the keys are not quoted. A region without the object, or whose
+// be one a person wrote. refuse is an error, before the steps on the running
+// cluster (the nodes are set up by then). Both say the ways out: name the
+// keys in the plan, or remove the object; the keys are not quoted. A region without the object, or whose
 // object of that name has no federation block, passes without a line.
 //
 // A Binding that cannot be read is not checked: without a management token

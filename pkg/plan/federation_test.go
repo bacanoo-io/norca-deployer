@@ -335,7 +335,10 @@ func TestFederationBindingWithoutKeys(t *testing.T) {
 	if got := p.FederationBindingWithoutKeys(); got != BindingWithoutKeysRefuse {
 		t.Fatalf("refuse: %q", got)
 	}
-	if w := warning(p); !strings.Contains(w, "apply stops with an error") {
+	// The nodes are set up by then: the refusal comes before the steps on
+	// the running cluster, not before every change.
+	if w := warning(p); !strings.Contains(w, "apply stops with an error before its steps on the running cluster (federation.binding_without_keys is refuse)") ||
+		strings.Contains(w, "changes the region") {
 		t.Fatalf("refuse: the warning %q", w)
 	}
 

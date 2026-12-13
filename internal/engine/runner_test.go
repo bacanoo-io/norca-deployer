@@ -830,8 +830,8 @@ func TestPostClusterStepsOrder(t *testing.T) {
 			t.Errorf("%q comes before %q in %q", order[1], order[0], names)
 		}
 	}
-	// A plan that refuses a Binding it gives no keys for stops before any
-	// step changes the region.
+	// A plan that refuses a Binding it gives no keys for stops before the
+	// steps on the running cluster.
 	if len(names) == 0 || names[0] != "the configuration binding the plan gives no keys for" {
 		t.Errorf("the check of a Binding without plan keys is not the first step of %q", names)
 	}

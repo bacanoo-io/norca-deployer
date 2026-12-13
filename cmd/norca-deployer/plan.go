@@ -219,7 +219,6 @@ func rolesLabel(roles, hosts []string) string {
 	return label
 }
 
-// printFirewall summarizes who can reach the Norca ports.
 // printFederationBinding prints, for a plan of the regional mode, whether
 // apply writes the configuration binding of the region; a plan without
 // trusted keys writes none, and the warning says what apply does about one
@@ -236,6 +235,7 @@ func printFederationBinding(out io.Writer, plan *config.DeploymentPlan) {
 		config.SystemNamespace, config.FederationBinding, len(plan.Federation.TrustedKeys), plan.FederationApplyMode())
 }
 
+// printFirewall summarizes who can reach the Norca ports.
 func printFirewall(out io.Writer, plan *config.DeploymentPlan) {
 	if !plan.Tuning.ApplyFirewallRules {
 		fmt.Fprintf(out, "Firewall:        not managed\n")

@@ -255,7 +255,7 @@ func (p *DeploymentPlan) FederationBindingWarning() string {
 	}
 	then := "apply goes on with a warning (federation.binding_without_keys = \"" + BindingWithoutKeysRefuse + "\" makes it an error)"
 	if p.FederationBindingWithoutKeys() == BindingWithoutKeysRefuse {
-		then = "apply stops with an error before it changes the region (federation.binding_without_keys is " + BindingWithoutKeysRefuse + ")"
+		then = "apply stops with an error before its steps on the running cluster (federation.binding_without_keys is " + BindingWithoutKeysRefuse + ")"
 	}
 	return "the plan gives no federation.trusted_keys: apply writes no configuration binding. When the region has a federation Binding " +
 		SystemNamespace + "/" + FederationBinding + ", it keeps applying the packages signed by the keys of that object, which the plan does not name, and " +
