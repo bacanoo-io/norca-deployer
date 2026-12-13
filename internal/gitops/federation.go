@@ -308,7 +308,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 // A run a person asked to apply (RunRequest) applies, also while the policy
 // only plans. Every other run follows the policy.
 func federationMode(b *config.GitOpsBinding, applied string, req RunRequest, log func(phase, details string, err error)) config.GitOpsBinding {
-	asked := req.Apply || req.PruneGuarded
+	asked := req.asks()
 
 	switch {
 	case asked && b.PlanOnly():

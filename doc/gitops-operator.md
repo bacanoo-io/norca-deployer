@@ -344,6 +344,14 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   takes the flag; a Binding without a `federation` source is refused, and nothing is written. **A paused Binding
   takes the request without running**: it is recorded as served, and nothing is deleted, so ask again after
   `resume`.
+- **A sync or prune-guarded request stays pending until a run ended it.** The operator records it in the status
+  (`syncRequestPending`, `pruneGuardedRequestPending`) before it starts a run, and every run of the Binding carries
+  what is pending: the retry of a run that failed and is retried (a package the servers do not hold yet, servers
+  that could not be reached), the run of a new leader, the run of a restarted operator. The request is served
+  (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded, when a run failed and is not retried (a
+  refused package, a plan the servers refuse, a Binding that became `Degraded`): fix the cause and ask again. A
+  pause ends the pending requests too. A request the operator cannot record starts no run; its reconcile is made
+  again.
 - **A failed run does not keep the request it served**, a sync or a prune-guarded one: the operator records a
   request as served when it takes it, before the run ends. The retries and the later runs run as if it had not
   been asked, so a first package stays planned (`OutOfSync`) and what the release holds stays in `held`. Ask again
@@ -384,10 +392,10 @@ stops work, `<kind>/<namespace>/<name>: <reason>`; a Binding whose plan has noth
 message of `Ready` names them. After a run that only planned, `held` lists the holds the apply of the plan would
 make. `takesOver` is what a plan that was not applied would take over, for example
 `norca-system/base: an apply takes over resources no release owns: namespace/team`; the message of `Ready` repeats
-it while the Binding is `OutOfSync`. `pruneGuardedRequestServed` is the `prune_guarded_request` the last run that
-took one served: the run records it when it starts, so a request whose run never started (the operator stopped
-before) is served by the next operator. A run that cannot write that record runs without prune-guarded, logs a
-warning and leaves the request unserved, so a later run serves it.
+it while the Binding is `OutOfSync`. `syncRequestPending` and `pruneGuardedRequestPending` are the requests no run
+has ended yet, `syncRequestServed` and `pruneGuardedRequestServed` the last ones a run ended ([above](#the-cli)). A
+run prunes what is held only for a `prune_guarded_request` the status holds as pending. A run that ended but could
+not write its status leaves the request pending, so the next run makes the held changes again if any are left.
 
 ## What differs from the watcher
 

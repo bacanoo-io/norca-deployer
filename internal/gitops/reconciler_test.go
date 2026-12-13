@@ -177,118 +177,378 @@ func fedApplies(api *fakeNorca) []bool {
 	return out
 }
 
-// served waits until the status in store names the prune-guarded request
-// served and the binding is idle.
-func served(t *testing.T, r *Reconciler, store StatusStore, b *config.GitOpsBinding, request string) {
+// served waits until the status in store names the requests of req served,
+// none of them pending, and the binding is idle.
+func served(t *testing.T, r *Reconciler, store StatusStore, b *config.GitOpsBinding, req RunRequest) *BindingStatus {
 	t.Helper()
 
+	var st *BindingStatus
+
 	waitFor(t, func() bool {
-		st, err := store.Load(t.Context(), b)
-		return err == nil && st.PruneGuardedRequestServed == request
+		var err error
+		st, err = store.Load(t.Context(), b)
+
+		return err == nil && (req.Sync == "" || st.SyncRequestServed == req.Sync) &&
+			(req.PruneGuarded == "" || st.PruneGuardedRequestServed == req.PruneGuarded) && !st.pendingRequest().asks()
 	})
 	waitIdle(t, r, b.Name)
+
+	return st
 }
 
-// A prune-guarded request a run took is not taken again, also before the
-// status shows it served (norca-gitops may see the spec again first):
-// ScheduleRequest drops it and schedules nothing when nothing else is asked,
-// a sync asked with it runs without PruneGuarded, and a new request is taken.
-func TestReconciler_ScheduleRequestTakesAPruneGuardedRequestOnce(t *testing.T) {
-	key := newFedKey(t)
-	api := fedNorca(signedPackage(t, key, 1, 1, fedStackFiles("a"), ""))
+// ask has r take the request, and fails the test when no run is scheduled
+// for it.
+func ask(t *testing.T, r *Reconciler, b *config.GitOpsBinding, req RunRequest) {
+	t.Helper()
+
+	if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err != nil || !ok {
+		t.Fatalf("%s was not scheduled: %v", req, err)
+	}
+}
+
+// settledAt waits until the binding is idle in the phase, and returns its
+// status.
+func settledAt(t *testing.T, r *Reconciler, store StatusStore, b *config.GitOpsBinding, phase string) *BindingStatus {
+	t.Helper()
+
+	var st *BindingStatus
+
+	waitFor(t, func() bool {
+		var err error
+		st, err = store.Load(t.Context(), b)
+
+		return err == nil && st.Phase == phase && !r.active(b.Name)
+	})
+
+	return st
+}
+
+// testClock is the clock of a reconciler that a test moves ahead.
+type testClock struct{ ahead atomic.Int64 }
+
+func (c *testClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+// arrive has the servers hold the package from now on.
+func (f *fakeNorca) arrive(p fedPackage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.packages[p.pointer.Object] = p.envelope
+}
+
+// A request of a person is pending in the status until a run ended it: a run
+// that fails at the fetch because the pointer came before the package is
+// retried, and the retry, which a poll starts, still applies the first
+// package (sync) and still prunes what is held (prune-guarded).
+func TestReconciler_RequestCarriedByTheRetry(t *testing.T) {
+	for name, req := range map[string]RunRequest{
+		"sync":          {Sync: "s1"},
+		"prune-guarded": {PruneGuarded: "p1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := newFedKey(t)
+			pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+			api := fedNorca(pkg)
+			api.packages = map[string][]byte{} // the pointer came first
+			b := federationBinding(false, key.publicPEM)
+			store := &MemoryStore{}
+			r := fedReconciler(t, api, b, store, nil)
+			clock := &testClock{}
+			r.now = clock.now
+
+			ask(t, r, b, req)
+
+			st := settledAt(t, r, store, b, PhaseFailed)
+			if !st.Retryable || st.pendingRequest() != req || st.SyncRequestServed != "" || st.PruneGuardedRequestServed != "" {
+				t.Fatalf("status %+v; want a failure that is retried, with %s pending", st, req)
+			}
+
+			// The reconcile of the Binding sees the request unserved again:
+			// the retry has its time, no run is started for it.
+			if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err != nil || ok {
+				t.Fatalf("scheduled %v, err %v before the retry; want no run", ok, err)
+			}
+
+			api.arrive(pkg)
+			clock.ahead.Store(int64(time.Hour))
+			r.PollOnce(t.Context(), b.Name)
+
+			st = served(t, r, store, b, req)
+			if st.LastAppliedCommit != revisionOf(pkg) || st.Phase != PhaseInSync {
+				t.Fatalf("status %+v; want %s applied by the retry", st, revisionOf(pkg))
+			}
+			if got := fedApplies(api); !slices.Equal(got, []bool{req.PruneGuarded != ""}) {
+				t.Fatalf("PruneGuarded of the applies %v", got)
+			}
+
+			if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err != nil || ok {
+				t.Fatalf("scheduled %v, err %v for a served request", ok, err)
+			}
+		})
+	}
+}
+
+// A run that fails and is not retried ends the requests it carried: the
+// refusal is their answer, and the next run of the binding is not a
+// person's.
+func TestReconciler_RequestEndsWithARefusal(t *testing.T) {
+	key, other := newFedKey(t), newFedKey(t)
+	pkg := signedPackage(t, other, 1, 1, fedStackFiles("a"), "")
+	api := fedNorca(pkg)
 	b := federationBinding(false, key.publicPEM)
 	store := &MemoryStore{}
 	r := fedReconciler(t, api, b, store, nil)
 
-	p1 := RunRequest{PruneGuarded: true, PruneGuardedRequest: "p1"}
-	if !r.ScheduleRequest(b.Name, p1) {
-		t.Fatal("p1 was not scheduled")
-	}
-	served(t, r, store, b, "p1")
+	req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+	ask(t, r, b, req)
 
-	if r.ScheduleRequest(b.Name, p1) || r.active(b.Name) {
-		t.Fatal("p1 was taken twice")
+	st := served(t, r, store, b, req)
+	if st.Phase != PhaseFailed || st.Retryable {
+		t.Fatalf("status %+v; want a failure that is not retried", st)
 	}
 
-	if !r.ScheduleRequest(b.Name, RunRequest{Apply: true, PruneGuarded: true, PruneGuardedRequest: "p1"}) {
-		t.Fatal("the sync was not scheduled")
-	}
-	waitFor(t, func() bool { return len(fedApplies(api)) == 2 })
-	waitIdle(t, r, b.Name)
+	// The package signed by the trusted key: the binding applied nothing
+	// yet, and nobody asks any more, so its run only plans.
+	next := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	api.arrive(next)
+	api.mu.Lock()
+	api.pointer = &next.pointer
+	api.mu.Unlock()
 
-	if !r.ScheduleRequest(b.Name, RunRequest{PruneGuarded: true, PruneGuardedRequest: "p2"}) {
-		t.Fatal("p2 was not scheduled")
+	r.PollOnce(t.Context(), b.Name)
+	st = settledAt(t, r, store, b, PhaseOutOfSync)
+	if st.LastGoodCommit != revisionOf(next) || len(fedApplies(api)) != 0 {
+		t.Fatalf("status %+v, applies %v; want the package planned only", st, fedApplies(api))
 	}
-	served(t, r, store, b, "p2")
+}
+
+// A request outlives the reconciler that took it: a run that never started
+// (the operator stopped in the debounce window, or lost its lease) leaves it
+// pending, and the run of the next reconciler carries it, whether its poll or
+// the reconcile of the Binding starts it.
+func TestReconciler_RequestSurvivesARestart(t *testing.T) {
+	for _, by := range []string{"poll", "reconcile"} {
+		t.Run(by, func(t *testing.T) {
+			key := newFedKey(t)
+			pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+			api := fedNorca(pkg)
+			b := federationBinding(false, key.publicPEM)
+			store := &MemoryStore{}
+
+			first := NewReconciler(nil, api, time.Hour)
+			first.SetStore(store)
+			first.SetFederationVerifier(fedverify.Verify)
+			first.RegisterBinding(*b)
+
+			req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+			ask(t, first, b, req)
+			first.Close()
+
+			st, err := store.Load(t.Context(), b)
+			if err != nil || st.pendingRequest() != req || !st.LastRun.IsZero() {
+				t.Fatalf("status %+v, err %v; want %s pending and no run", st, err, req)
+			}
+
+			r := fedReconciler(t, api, b, store, nil)
+			if by == "poll" {
+				r.PollOnce(t.Context(), b.Name)
+			} else {
+				ask(t, r, b, req)
+			}
+
+			st = served(t, r, store, b, req)
+			if st.LastAppliedCommit != revisionOf(pkg) {
+				t.Fatalf("status %+v; want %s applied", st, revisionOf(pkg))
+			}
+			if got := fedApplies(api); !slices.Equal(got, []bool{true}) {
+				t.Fatalf("PruneGuarded of the applies %v; want one apply with it", got)
+			}
+		})
+	}
+}
+
+// A request that has a run is not run twice, and a served one not again: the
+// reconciles of a Binding see it unserved until its run ended. A sync asked
+// with a served prune-guarded request runs without PruneGuarded, and a new
+// request is taken.
+func TestReconciler_ScheduleRequestRunsARequestOnce(t *testing.T) {
+	key := newFedKey(t)
+	api := fedNorca(signedPackage(t, key, 1, 1, fedStackFiles("a"), ""))
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+	r := NewReconciler(nil, api, 50*time.Millisecond)
+	r.SetStore(store)
+	r.SetFederationVerifier(fedverify.Verify)
+	t.Cleanup(r.Close)
+	r.RegisterBinding(*b)
+
+	p1 := RunRequest{PruneGuarded: "p1"}
+	ask(t, r, b, p1)
+
+	// Its run waits in the debounce window.
+	if ok, err := r.ScheduleRequest(t.Context(), b.Name, p1); err != nil || ok {
+		t.Fatalf("scheduled %v, err %v; p1 has its run", ok, err)
+	}
+	served(t, r, store, b, p1)
+
+	if ok, err := r.ScheduleRequest(t.Context(), b.Name, p1); err != nil || ok || r.active(b.Name) {
+		t.Fatalf("scheduled %v, err %v; p1 is served", ok, err)
+	}
+
+	ask(t, r, b, RunRequest{Sync: "s1", PruneGuarded: "p1"})
+	served(t, r, store, b, RunRequest{Sync: "s1"})
+
+	ask(t, r, b, RunRequest{Sync: "s1", PruneGuarded: "p2"})
+	served(t, r, store, b, RunRequest{PruneGuarded: "p2"})
 
 	if got := fedApplies(api); !slices.Equal(got, []bool{true, false, true}) {
 		t.Fatalf("PruneGuarded of the applies %v; want p1's, the sync's without it, p2's", got)
 	}
 }
 
-// refusingStore is a status store whose writes of a served prune-guarded
-// request fail while refuse is set.
-type refusingStore struct {
+// failingStore is a status store whose writes fail while fail says so of the
+// status; with landed, the failed write is kept all the same (the answer of
+// the servers was lost).
+type failingStore struct {
 	StatusStore
-	refuse atomic.Bool
+	fail   func(st *BindingStatus) bool
+	landed bool
+	on     atomic.Bool
 }
 
-func (s *refusingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
-	if s.refuse.Load() && st.PruneGuardedRequestServed != "" {
-		return errors.New("the status store is unavailable")
+func (s *failingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	if !s.on.Load() || !s.fail(st) {
+		return s.StatusStore.Save(ctx, b, st)
 	}
 
-	return s.StatusStore.Save(ctx, b, st)
+	if s.landed {
+		if err := s.StatusStore.Save(ctx, b, st); err != nil {
+			return err
+		}
+	}
+
+	return errors.New("the status store is unavailable")
 }
 
-// A run that cannot record its prune-guarded request as served does not
-// prune: it runs without PruneGuarded (the sync asked with it still
-// applies), says so in the log, leaves the request unserved and lets
-// ScheduleRequest take it again, so that a later run serves it.
-func TestReconciler_PruneGuardedServedWriteFails(t *testing.T) {
+// A request that is not recorded as pending runs nothing: ScheduleRequest
+// fails, and nothing prunes for a request the status does not hold. When the
+// write was kept though its answer was lost, the request is pending, and the
+// next reconcile of the Binding runs it.
+func TestReconciler_RequestNotRecorded(t *testing.T) {
+	for name, landed := range map[string]bool{"the write is lost": false, "the answer of the write is lost": true} {
+		t.Run(name, func(t *testing.T) {
+			key := newFedKey(t)
+			pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+			api := fedNorca(pkg)
+			b := federationBinding(false, key.publicPEM)
+			store := &failingStore{StatusStore: &MemoryStore{}, landed: landed,
+				fail: func(st *BindingStatus) bool { return st.pendingRequest().asks() }}
+			store.on.Store(true)
+			r := fedReconciler(t, api, b, store, nil)
+
+			req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+			if ok, err := r.ScheduleRequest(t.Context(), b.Name, req); err == nil || ok || r.active(b.Name) {
+				t.Fatalf("scheduled %v, err %v; want an error and no run", ok, err)
+			}
+
+			st, err := store.Load(t.Context(), b)
+			if err != nil || st.pendingRequest().asks() != landed || len(api.called()) != 0 {
+				t.Fatalf("status %+v, err %v, calls %v", st, err, api.called())
+			}
+
+			// The reconcile of the Binding is made again.
+			store.on.Store(false)
+			ask(t, r, b, req)
+			served(t, r, store, b, req)
+
+			if got := fedApplies(api); !slices.Equal(got, []bool{true}) {
+				t.Fatalf("PruneGuarded of the applies %v; want one apply with it", got)
+			}
+		})
+	}
+}
+
+// A run whose end is not written leaves its requests pending, with the rest
+// of what it did: the next reconcile of the Binding runs them again, and the
+// status then names them served. When only the answer of the write was lost,
+// the requests are served and nothing runs again.
+func TestReconciler_RequestServedWriteFails(t *testing.T) {
+	for name, landed := range map[string]bool{"the write is lost": false, "the answer of the write is lost": true} {
+		t.Run(name, func(t *testing.T) {
+			key := newFedKey(t)
+			pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+			api := fedNorca(pkg)
+			b := federationBinding(false, key.publicPEM)
+			store := &failingStore{StatusStore: &MemoryStore{}, landed: landed,
+				fail: func(st *BindingStatus) bool { return st.PruneGuardedRequestServed != "" }}
+			store.on.Store(true)
+			logger := NewRingLogger(100)
+			r := fedReconciler(t, api, b, store, logger)
+
+			req := RunRequest{PruneGuarded: "p1"}
+			ask(t, r, b, req)
+			waitFor(t, func() bool {
+				return slices.ContainsFunc(logger.All(), func(e LogEntry) bool {
+					return e.Phase == "WARN" && strings.Contains(e.Details, "status was not written")
+				})
+			})
+			waitIdle(t, r, b.Name)
+			store.on.Store(false)
+
+			ok, err := r.ScheduleRequest(t.Context(), b.Name, req)
+			if err != nil || ok == landed {
+				t.Fatalf("scheduled %v, err %v; want a second run only when the write was lost", ok, err)
+			}
+			served(t, r, store, b, req)
+
+			want := []bool{true, true}
+			if landed {
+				want = []bool{true}
+			}
+			if got := fedApplies(api); !slices.Equal(got, want) {
+				t.Fatalf("PruneGuarded of the applies %v; want %v", got, want)
+			}
+		})
+	}
+}
+
+// A paused binding does not run: a request asked of it is served without a
+// run, and a pause ends the requests that were pending, so that no run after
+// the pause carries what was asked before it.
+func TestReconciler_RequestOfAPausedBinding(t *testing.T) {
 	key := newFedKey(t)
 	pkg := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
 	api := fedNorca(pkg)
+	api.packages = map[string][]byte{}
 	b := federationBinding(false, key.publicPEM)
-	store := &refusingStore{StatusStore: &MemoryStore{}}
-	store.refuse.Store(true)
-	logger := NewRingLogger(100)
-	r := fedReconciler(t, api, b, store, logger)
+	store := &MemoryStore{}
+	r := fedReconciler(t, api, b, store, nil)
 
-	p1 := RunRequest{Apply: true, PruneGuarded: true, PruneGuardedRequest: "p1"}
-	if !r.ScheduleRequest(b.Name, p1) {
-		t.Fatal("p1 was not scheduled")
+	// Pending, as its run failed and is retried; then the pause.
+	p1 := RunRequest{PruneGuarded: "p1"}
+	ask(t, r, b, p1)
+	settledAt(t, r, store, b, PhaseFailed)
+
+	st, err := r.SetPaused(t.Context(), b.Name, true, "maintenance")
+	if err != nil || st.pendingRequest().asks() || st.PruneGuardedRequestServed != "p1" {
+		t.Fatalf("status %+v, err %v; want p1 ended by the pause", st, err)
 	}
-	waitFor(t, func() bool {
-		st, err := store.Load(t.Context(), b)
-		return err == nil && st.LastAppliedCommit == revisionOf(pkg)
-	})
-	waitIdle(t, r, b.Name)
 
-	st, err := store.Load(t.Context(), b)
-	if err != nil {
+	// Asked while paused.
+	p2 := RunRequest{Sync: "s2", PruneGuarded: "p2"}
+	ask(t, r, b, p2)
+	served(t, r, store, b, p2)
+
+	api.arrive(pkg)
+	if _, err := r.SetPaused(t.Context(), b.Name, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	if st.PruneGuardedRequestServed != "" || st.Phase != PhaseInSync {
-		t.Fatalf("status %+v; want p1 unserved, InSync", st)
-	}
-	if got := fedApplies(api); !slices.Equal(got, []bool{false}) {
-		t.Fatalf("PruneGuarded of the applies %v; want one apply without it", got)
-	}
-	if !slices.ContainsFunc(logger.All(), func(e LogEntry) bool {
-		return e.Phase == "WARN" && strings.Contains(e.Details, "prune-guarded") && strings.Contains(e.Error, "p1")
-	}) {
-		t.Fatalf("no warning of the unrecorded request in %+v", logger.All())
-	}
+	r.PollOnce(t.Context(), b.Name)
 
-	store.refuse.Store(false)
-	if !r.ScheduleRequest(b.Name, p1) {
-		t.Fatal("p1 was not taken again")
-	}
-	served(t, r, store, b, "p1")
-
-	if got := fedApplies(api); !slices.Equal(got, []bool{false, true}) {
-		t.Fatalf("PruneGuarded of the applies %v; want the second with it", got)
+	// The first package is planned only: nobody asks any more.
+	st = settledAt(t, r, store, b, PhaseOutOfSync)
+	if len(fedApplies(api)) != 0 || st.LastGoodCommit != revisionOf(pkg) {
+		t.Fatalf("status %+v, applies %v; want the package planned only", st, fedApplies(api))
 	}
 }
 

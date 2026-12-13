@@ -1796,9 +1796,10 @@ func TestFederationBinding_RemovedReleaseHeld(t *testing.T) {
 	}
 }
 
-// A prune-guarded request is served by the run that takes it: an operator
-// that stops before the run leaves it unserved, and the next operator runs
-// the binding with PruneGuarded.
+// The requests of a person are served by a run that ended them: an operator
+// that stops before the run leaves them pending in the status, and the next
+// operator runs the binding with them, applying the first package with
+// PruneGuarded.
 func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 	t.Parallel()
 
@@ -1815,13 +1816,13 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 	putBinding(t, backend, config.SystemNamespace, config.FederationBinding,
 		fedRunDoc(t, signer, config.GitOpsModeApply, false, map[string]any{"sync_request": "s1", "prune_guarded_request": "p1"}))
 	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the requests seen", func(s Status) bool {
-		return s.SyncRequestServed == "s1"
+		return s.SyncRequestPending == "s1" && s.PruneGuardedRequestPending == "p1"
 	})
 	stop()
 
 	st, _ := statusOf(t, backend, config.SystemNamespace, config.FederationBinding)
-	if st.PruneGuardedRequestServed != "" || !st.LastRun.IsZero() {
-		t.Fatalf("status %+v: the request is served before its run", st)
+	if st.SyncRequestServed != "" || st.PruneGuardedRequestServed != "" || !st.LastRun.IsZero() {
+		t.Fatalf("status %+v: a request is served before its run", st)
 	}
 
 	// The first poll of the new operator's term can read the status while
@@ -1840,10 +1841,14 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 	rev := second.cluster.publish(t, signer, 1, 1, "first")
 	second.start()
 
-	waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the prune-guarded run", func(s Status) bool {
+	st = waitStatus(t, backend, config.SystemNamespace, config.FederationBinding, "the prune-guarded run", func(s Status) bool {
 		return s.PruneGuardedRequestServed == "p1" && s.LastAppliedCommit == rev
 	})
 	second.settled(name)
+
+	if st.SyncRequestServed != "s1" || st.SyncRequestPending != "" || st.PruneGuardedRequestPending != "" {
+		t.Fatalf("status %+v: want both requests served, none pending", st)
+	}
 
 	if applies := second.cluster.fedApplies(); len(applies) != 1 || !applies[0].PruneGuarded {
 		t.Fatalf("applies %+v: want one, with PruneGuarded", applies)

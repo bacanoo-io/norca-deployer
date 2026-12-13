@@ -328,10 +328,12 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 	return &spec, b, nil
 }
 
-// keep acts on the requests of the spec of a registered binding and records
-// what it served: a new resume request clears the failures, the pause is set
-// as the spec says, and a changed spec, a new sync request or a new
-// prune-guarded request runs the binding.
+// keep acts on the requests of the spec of a registered binding: a new resume
+// request clears the failures, the pause is set as the spec says, and a
+// changed spec, a sync request or a prune-guarded request that no run has
+// ended runs the binding. It records the resume request and the spec it
+// acted on; the sync and prune-guarded requests are recorded by the
+// reconciler, pending when it takes them and served when a run ended them.
 func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, obj *controller.Object, spec *BindingSpec, name string) error {
 	var cur Status
 	if obj.DecodeStatus(&cur) != nil {
@@ -365,14 +367,28 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	// A sync or prune-guarded request is a person's: it applies the package
 	// of a federation binding, which a run of a changed spec only plans
 	// before the first apply. Validate took prune_guarded_request only of
-	// a federation Binding. The run records the prune-guarded request as
-	// served when it takes it, so a restart before the run serves it again.
-	req := gitops.RunRequest{Apply: spec.SyncRequest != "" && spec.SyncRequest != cur.SyncRequestServed}
-	if spec.PruneGuardedRequest != "" && spec.PruneGuardedRequest != cur.PruneGuardedRequestServed {
-		req.PruneGuarded, req.PruneGuardedRequest = true, spec.PruneGuardedRequest
+	// a federation Binding. The reconciler keeps a request in the status of
+	// the binding until a run ended it, so a run that fails and is retried,
+	// a new leader and a restarted operator still serve it; it starts no
+	// second run for a request that already has one. A request it cannot
+	// record fails the reconcile, which is made again.
+	var req gitops.RunRequest
+	if spec.SyncRequest != cur.SyncRequestServed {
+		req.Sync = spec.SyncRequest
 	}
 
-	scheduled := (req.Apply || req.PruneGuarded) && rec.ScheduleRequest(name, req)
+	if spec.PruneGuardedRequest != cur.PruneGuardedRequestServed {
+		req.PruneGuarded = spec.PruneGuardedRequest
+	}
+
+	scheduled := false
+	if req.Sync != "" || req.PruneGuarded != "" {
+		var err error
+		if scheduled, err = rec.ScheduleRequest(ctx, name, req); err != nil {
+			return err
+		}
+	}
+
 	if !scheduled && changed {
 		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
 	}
@@ -380,7 +396,7 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 	return c.status.Update(ctx, obj.Key, func(s *Status) {
 		s.Observe(obj)
 		s.Binding = name
-		s.SpecHash, s.SyncRequestServed, s.ResumeRequestServed = hash, spec.SyncRequest, spec.ResumeRequest
+		s.SpecHash, s.ResumeRequestServed = hash, spec.ResumeRequest
 
 		// The error of the invalid spec before this one is gone; the run
 		// of this spec says how it goes.

@@ -56,11 +56,15 @@ GitHub release.
   stops work (`<kind>/<namespace>/<name>: <reason>`); a Binding whose plan holds them and has nothing else to do is
   `InSync`, and `Ready` names them. `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
   writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
-  source), and the operator runs it once with prune-guarded, so that the servers make the held changes. The run
-  records the request in `pruneGuardedRequestServed` when it starts; a run that cannot write that record goes on
-  without prune-guarded, logs a warning and leaves the request to a later run. A failed run does not keep the
-  request, and a paused Binding takes it without running: ask again. `gitops status` shows `Held:` and `Takeover:`
-  rows.
+  source), and the operator runs it once with prune-guarded, so that the servers make the held changes. A paused
+  Binding takes the request without running: ask again. `gitops status` shows `Held:` and `Takeover:` rows.
+- A `sync_request` and a `prune_guarded_request` of a Binding of `norca-gitops` are pending in its status
+  (`syncRequestPending`, `pruneGuardedRequestPending`) until a run ended them, and every run of the Binding carries
+  what is pending: the retry of a failed run, the run of a new leader and the run of a restarted operator apply the
+  first package of the federation Binding, and prune what it holds, as the first run would have. A request is served
+  (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded or failed without a retry; a pause ends the
+  pending ones. A run prunes only for a prune-guarded request the status holds as pending; a request that cannot be
+  recorded starts no run.
 - `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
   `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
   configuration binding, the Binding `norca-system/federation`, after the Rigger stack (whose release of

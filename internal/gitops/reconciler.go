@@ -77,14 +77,7 @@ type debouncer struct {
 	timer   *time.Timer
 	pending *WebhookEvent
 	trigger string // what the pending event came from
-	// request is what a person asked of the pending run (ScheduleRequest);
-	// the requests of the triggers it coalesces add up.
-	request RunRequest
-	// taken is the last prune-guarded request a run took: ScheduleRequest
-	// does not take it again while the run has not recorded it yet. A run
-	// that cannot record it clears it (servePruneGuarded).
-	taken   string
-	waiting bool // the timer is set
+	waiting bool   // the timer is set
 	running bool
 	cancel  context.CancelCauseFunc // cancels the run under way
 	done    chan struct{}           // closed when the last run ended
@@ -417,62 +410,98 @@ func triggerWeight(trigger string) int {
 	return 2 // webhook, window
 }
 
-// RunRequest is what a person asked of a run beside starting it: norca-gitops
-// serves the requests of a Binding's spec with it. Only a federation binding
-// acts on it.
+// RunRequest is what a person asked of a binding beside a run: norca-gitops
+// takes the requests of a Binding's spec with it (ScheduleRequest). Each
+// request is named by its value in the spec. A request is kept in the status
+// of the binding, pending until a run ended it (BindingStatus), so the runs
+// read it there: a retry of a failed run, the run of a new leader and the run
+// of a restarted operator carry it as the first run did. Only a federation
+// binding acts on a request beyond running.
 type RunRequest struct {
-	// Apply has a federation binding apply the package of its pointer: its
-	// first package, which it only plans otherwise, and any package while
-	// its policy only plans.
-	Apply bool
-	// PruneGuarded has a federation run apply with PruneGuarded: the servers
+	// Sync is a sync request (sync_request): a federation binding applies
+	// the package of its pointer, which it only plans otherwise when it is
+	// its first package, when its policy only plans, or when the package is
+	// older than the applied one.
+	Sync string
+	// PruneGuarded is a prune-guarded request (prune_guarded_request): a
+	// federation run applies, as for Sync, with PruneGuarded, so the servers
 	// delete and change the resources a federation run holds otherwise.
-	// It applies, as Apply does. PruneGuardedRequest names the request (the
-	// prune_guarded_request of the Binding object): the run records it in
-	// the status as served when it starts, and runs without PruneGuarded
-	// when it cannot.
-	PruneGuarded        bool
-	PruneGuardedRequest string
+	PruneGuarded string
 }
 
-// merged is the request of a run that serves both r and o; the later
-// prune-guarded request names it.
-func (r RunRequest) merged(o RunRequest) RunRequest {
-	m := RunRequest{Apply: r.Apply || o.Apply, PruneGuarded: r.PruneGuarded || o.PruneGuarded, PruneGuardedRequest: r.PruneGuardedRequest}
-	if o.PruneGuardedRequest != "" {
-		m.PruneGuardedRequest = o.PruneGuardedRequest
+// asks reports whether the request asks anything.
+func (q RunRequest) asks() bool { return q.Sync != "" || q.PruneGuarded != "" }
+
+// String names the requests, for a log.
+func (q RunRequest) String() string {
+	var parts []string
+	if q.Sync != "" {
+		parts = append(parts, fmt.Sprintf("sync_request %q", q.Sync))
 	}
 
-	return m
+	if q.PruneGuarded != "" {
+		parts = append(parts, fmt.Sprintf("prune_guarded_request %q", q.PruneGuarded))
+	}
+
+	return strings.Join(parts, " and ")
 }
 
-// ScheduleRequest runs a binding by hand (TriggerManual) for the request.
-// The request is not lost to a trigger that comes while it waits: the run
-// serves both. A prune-guarded request a run of this reconciler already took
-// is not taken again, also before that run recorded it: ScheduleRequest
-// reports false when nothing of the request is left, and schedules nothing.
-func (r *Reconciler) ScheduleRequest(name string, req RunRequest) bool {
-	r.mu.Lock()
-	if d := r.debouncers[name]; d != nil && req.PruneGuardedRequest != "" && req.PruneGuardedRequest == d.taken {
-		req.PruneGuarded, req.PruneGuardedRequest = false, ""
+// ScheduleRequest takes the requests of a person for a binding: it records
+// in the status those no run has ended as pending, and runs the binding by
+// hand (TriggerManual). It reports whether it scheduled a run. A request the
+// status names served is not taken again. One that is pending already is
+// run only when nothing else will run it: no run of this reconciler is under
+// way or scheduled, and no retry of a failed run waits for its time
+// (BindingStatus.NextRetry), so that the reconciles of a Binding whose
+// request is pending start no run each. A request that cannot be recorded is
+// an error, and nothing runs for it: the caller asks again.
+func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRequest) (bool, error) {
+	b, ok := r.binding(name)
+	if !ok {
+		return false, fmt.Errorf("binding %q not found", name)
 	}
-	r.mu.Unlock()
 
-	if !req.Apply && !req.PruneGuarded {
-		return false
+	// Read before the status: a run that ends in between has served the
+	// request by then, and the status says so.
+	active := r.active(name)
+
+	st, err := r.updateStatus(ctx, &b, nil)
+	if err != nil {
+		return false, fmt.Errorf("gitops binding %s: the status was not read, so %s is not taken: %w", name, req, err)
 	}
 
-	r.schedule(name, TriggerManual, nil, req)
+	left, fresh := st.unserved(req)
+	if !left.asks() {
+		return false, nil
+	}
 
-	return true
+	if fresh {
+		// Under the lock of the status, as it is now.
+		if st, err = r.updateStatus(ctx, &b, func(cur *BindingStatus) { left = cur.takeRequest(req) }); err != nil {
+			return false, fmt.Errorf("gitops binding %s: %s is not recorded, so no run is started for it: %w", name, req, err)
+		}
+
+		if !left.asks() {
+			return false, nil
+		}
+	}
+
+	waitsForRetry := st.retried() && r.now().Before(st.NextRetry)
+	if !fresh && (waitsForRetry || active) {
+		return false, nil
+	}
+
+	r.schedule(name, TriggerManual, nil)
+
+	return true, nil
 }
 
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
-	r.schedule(name, trigger, event, RunRequest{})
+	r.schedule(name, trigger, event)
 }
 
-func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent, req RunRequest) {
+func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -505,7 +534,6 @@ func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent, req Run
 		}
 	}
 	d.pending, d.trigger = event, trigger
-	d.request = d.request.merged(req)
 	if d.timer != nil {
 		d.timer.Stop()
 	}
@@ -520,11 +548,8 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		r.mu.Unlock()
 		return
 	}
-	event, trigger, req := d.pending, d.trigger, d.request
-	d.pending, d.request, d.running = nil, RunRequest{}, true
-	if req.PruneGuardedRequest != "" {
-		d.taken = req.PruneGuardedRequest
-	}
+	event, trigger := d.pending, d.trigger
+	d.pending, d.running = nil, true
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -537,7 +562,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer close(done)
 		defer cancel(nil)
 		// The outcome is in the log and the status.
-		_ = r.reconcile(runCtx, name, trigger, event, req)
+		_ = r.ReconcileBinding(runCtx, name, trigger, event)
 
 		r.mu.Lock()
 		d.running, d.cancel = false, nil
@@ -552,13 +577,12 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 // ReconcileBinding runs a binding: it fetches its stack directory and has
 // the servers plan and apply it. The event selects what to fetch: its
 // branch or tag at the commit the poll saw, or, for a webhook, at the head
-// they have when the run starts.
+// they have when the run starts. The run carries the requests of a person
+// the status holds as pending (RunRequest), whatever started it, and ends
+// them: they are served when it succeeds, when it fails and is not retried,
+// and when the binding is paused; a failure that is retried and a run that
+// is stopped leave them pending for the next run.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
-	return r.reconcile(ctx, bindingName, trigger, event, RunRequest{})
-}
-
-// reconcile is ReconcileBinding with what a person asked of the run.
-func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger string, event *WebhookEvent, req RunRequest) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
 	r.mu.Unlock()
@@ -591,15 +615,6 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// of its events, as this run has them.
 	env := r.prepare(ctx, binding)
 	binding = env.binding
-
-	// The run serves the prune-guarded request it took, also when it does
-	// not start (a paused binding): the status says so from now on. A
-	// restart before this write serves it again. A run that cannot record
-	// it does not prune: a request served without the record would be
-	// served again by the next operator.
-	if req.PruneGuardedRequest != "" && !r.servePruneGuarded(ctx, &binding, req.PruneGuardedRequest, log) {
-		req.PruneGuarded, req.PruneGuardedRequest = false, ""
-	}
 
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,
@@ -634,9 +649,19 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	metrics, _ := r.observers()
 	notifier := env.notifier
+	// What a person asked of the binding and no run has ended yet: the run
+	// carries it, whatever started it. It is read from the status only, so
+	// nothing is asked of the servers for a request that is not recorded.
+	req := st.pendingRequest()
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
 		if trigger != TriggerManual || st.Paused {
 			log("SKIPPED", why, nil)
+			// A paused binding does not run, and its pause is a person's too:
+			// the requests end here, and are asked again after the pause.
+			if st.Paused && req.asks() && trigger != triggerHeal {
+				log("TRIGGER", "The binding is paused: "+req.String()+" is served without a run; ask again when the pause ended", nil)
+				r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.endRequest(req) })
+			}
 			metrics.ran(binding.Name, "skipped", 0)
 			return nil
 		}
@@ -657,7 +682,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			return err
 		}
 		log("FAILED", "The run failed", err)
-		var degraded bool
+		var degraded, ended bool
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
@@ -665,7 +690,19 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 				st.LastOperation = entry.Operation
 			}
 			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
+			// A failure that is retried keeps the requests of a person for
+			// its retry; any other failure is their answer.
+			if ended = !st.retried(); ended {
+				st.endRequest(req)
+			}
 		})
+		if req.asks() && trigger != triggerHeal {
+			if ended {
+				log("TRIGGER", "The failed run is not retried: "+req.String()+" ends with it; ask again once its cause is gone", nil)
+			} else {
+				log("TRIGGER", "The failed run is retried: its retry carries "+req.String(), nil)
+			}
+		}
 		metrics.ran(binding.Name, "failed", time.Since(start))
 		note := Notification{Event: config.NotifyFailed, Binding: binding.Name, Commit: entry.CommitSHA, Operation: entry.Operation,
 			Summary: "the run failed", Error: safeError(err)}
@@ -739,6 +776,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
 		}
 		applied, appliedDigest = cur.LastAppliedCommit, cur.LastAppliedDigest
+		// The requests as they are recorded now: the run with prune-guarded
+		// is the run of a request the status holds, never of one it lost.
+		req = cur.pendingRequest()
 		binding = federationMode(&binding, applied, req, log)
 	}
 
@@ -783,7 +823,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		log(e.Phase, e.Details, nil)
 	}}
 	// Only a federation run holds resources, so only it prunes them.
-	runner.PruneGuarded = binding.IsFederation() && req.PruneGuarded
+	runner.PruneGuarded = binding.IsFederation() && req.PruneGuarded != ""
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)
@@ -799,6 +839,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
+		st.endRequest(req)
 		if st.LastGoodCommit == res.Commit && res.Commit != "" {
 			st.LastGoodRef = followedRef(&binding, opts)
 		}
@@ -1057,36 +1098,6 @@ func (r *Reconciler) settleImages(ctx context.Context, env *runEnv, b *config.Gi
 		notifier.Notify(Notification{Event: config.NotifyImageFailed, Binding: b.Name, Commit: commit,
 			Summary: "the image update " + u.String() + " failed", Error: u.LastError})
 	}
-}
-
-// servePruneGuarded records the prune-guarded request as served in the
-// status of the binding, and reports whether it did. When the status is not
-// written, it says so in the log and gives the request back to
-// ScheduleRequest, which takes it again when norca-gitops asks for it: the
-// run goes on without it.
-func (r *Reconciler) servePruneGuarded(ctx context.Context, b *config.GitOpsBinding, request string, log func(phase, details string, err error)) bool {
-	if unregistered(ctx) {
-		// The binding is gone: nothing runs for it.
-		return false
-	}
-
-	_, err := r.updateStatus(context.WithoutCancel(ctx), b, func(st *BindingStatus) {
-		st.PruneGuardedRequestServed = request
-	})
-	if err == nil {
-		return true
-	}
-
-	log("WARN", "The prune-guarded request was not recorded as served: the run goes on without prune-guarded, and a later run serves the request",
-		fmt.Errorf("prune_guarded_request %q: %w", request, err))
-
-	r.mu.Lock()
-	if d := r.debouncers[b.Name]; d != nil && d.taken == request {
-		d.taken = ""
-	}
-	r.mu.Unlock()
-
-	return false
 }
 
 // saveStatus changes the status of a binding; a status that can't be kept

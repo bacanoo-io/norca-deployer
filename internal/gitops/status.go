@@ -126,12 +126,18 @@ type BindingStatus struct {
 	// binding plans its first package without applying it, so that a person
 	// sees it before an apply with adopt takes it over.
 	TakesOver string `json:"takesOver,omitempty"`
-	// PruneGuardedRequestServed is the prune-guarded request
-	// (RunRequest.PruneGuardedRequest, the prune_guarded_request of a
-	// Binding object) the last run that took one served. The run records
-	// it when it starts, so a request whose run never started is served
-	// again after a restart.
-	PruneGuardedRequestServed string `json:"pruneGuardedRequestServed,omitempty"`
+	// SyncRequestPending and PruneGuardedRequestPending are what a person
+	// asked of the binding (RunRequest: the sync_request and the
+	// prune_guarded_request of a Binding object) and no run has ended yet:
+	// every run of the binding carries them, the retries of a failed run and
+	// the run of another instance too. SyncRequestServed and
+	// PruneGuardedRequestServed are the last ones a run ended: it succeeded,
+	// it failed and is not retried, or the binding was paused. A request is
+	// never both.
+	SyncRequestPending         string `json:"syncRequestPending,omitempty"`
+	SyncRequestServed          string `json:"syncRequestServed,omitempty"`
+	PruneGuardedRequestPending string `json:"pruneGuardedRequestPending,omitempty"`
+	PruneGuardedRequestServed  string `json:"pruneGuardedRequestServed,omitempty"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
@@ -186,6 +192,64 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	return true, ""
 }
 
+// pendingRequest is what a person asked of the binding and no run has ended
+// yet.
+func (st *BindingStatus) pendingRequest() RunRequest {
+	return RunRequest{Sync: st.SyncRequestPending, PruneGuarded: st.PruneGuardedRequestPending}
+}
+
+// unserved returns what of req a run has yet to end (a request the status
+// names served is left out), and whether some of it is not pending yet.
+func (st *BindingStatus) unserved(req RunRequest) (left RunRequest, fresh bool) {
+	if req.Sync == st.SyncRequestServed {
+		req.Sync = ""
+	}
+
+	if req.PruneGuarded == st.PruneGuardedRequestServed {
+		req.PruneGuarded = ""
+	}
+
+	fresh = (req.Sync != "" && req.Sync != st.SyncRequestPending) ||
+		(req.PruneGuarded != "" && req.PruneGuarded != st.PruneGuardedRequestPending)
+
+	return req, fresh
+}
+
+// takeRequest records the requests of req that no run has ended as pending,
+// and returns them. A newer request replaces a pending one of its kind,
+// which no run ends any more.
+func (st *BindingStatus) takeRequest(req RunRequest) RunRequest {
+	left, _ := st.unserved(req)
+
+	if left.Sync != "" {
+		st.SyncRequestPending = left.Sync
+	}
+
+	if left.PruneGuarded != "" {
+		st.PruneGuardedRequestPending = left.PruneGuarded
+	}
+
+	return left
+}
+
+// endRequest records the requests a run carried as served. One that is no
+// longer the pending one (a newer request replaced it) is left alone.
+func (st *BindingStatus) endRequest(req RunRequest) {
+	if req.Sync != "" && req.Sync == st.SyncRequestPending {
+		st.SyncRequestServed, st.SyncRequestPending = req.Sync, ""
+	}
+
+	if req.PruneGuarded != "" && req.PruneGuarded == st.PruneGuardedRequestPending {
+		st.PruneGuardedRequestServed, st.PruneGuardedRequestPending = req.PruneGuarded, ""
+	}
+}
+
+// retried reports whether the failed run the status records is tried again
+// by itself: its failure may pass, and the binding is not Degraded.
+func (st *BindingStatus) retried() bool {
+	return st.Phase == PhaseFailed && st.Retryable
+}
+
 // RollbackCommit is the commit gitops rollback applies by default: the
 // last applied one when a later commit failed (a failed apply or test), else
 // the one applied before the last.
@@ -198,9 +262,12 @@ func (st *BindingStatus) RollbackCommit() string {
 }
 
 // Pause stops the runs of the binding (gitops pause, tree pause); it is
-// still watched.
+// still watched. The requests of a person that are pending end with it, as
+// those that come while it is paused do: no run after the pause carries what
+// was asked before it.
 func (st *BindingStatus) Pause(why string) {
 	st.Paused, st.PauseReason = true, why
+	st.endRequest(st.pendingRequest())
 }
 
 // Resume lets a paused or Degraded binding run again: it also clears the

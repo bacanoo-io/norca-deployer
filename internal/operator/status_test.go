@@ -215,13 +215,13 @@ func TestObjectStatusStore_UpdateKeepsTheOtherFields(t *testing.T) {
 	}
 
 	err := store.Update(t.Context(), key, func(st *Status) {
-		st.SyncRequestServed, st.SpecHash = "s1", "h1"
+		st.ResumeRequestServed, st.SpecHash = "s1", "h1"
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if s := storedStatus(t, backend); s.LastAppliedCommit != "c1" || s.Phase != gitops.PhaseInSync || s.SyncRequestServed != "s1" {
+	if s := storedStatus(t, backend); s.LastAppliedCommit != "c1" || s.Phase != gitops.PhaseInSync || s.ResumeRequestServed != "s1" {
 		t.Fatalf("status after the update %+v", s)
 	}
 
@@ -229,7 +229,7 @@ func TestObjectStatusStore_UpdateKeepsTheOtherFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if s := storedStatus(t, backend); s.SyncRequestServed != "s1" || s.SpecHash != "h1" || s.Phase != gitops.PhaseApplying {
+	if s := storedStatus(t, backend); s.ResumeRequestServed != "s1" || s.SpecHash != "h1" || s.Phase != gitops.PhaseApplying {
 		t.Fatalf("status after the save %+v", s)
 	}
 }
@@ -280,7 +280,7 @@ func writeMeanwhile(t *testing.T, backend *fake.Backend, calls *int) func(*Statu
 
 			var theirs Status
 			_ = obj.DecodeStatus(&theirs)
-			theirs.SyncRequestServed = "theirs"
+			theirs.ResumeRequestServed = "theirs"
 
 			if _, err := other.UpdateStatus(t.Context(), obj, &theirs); err != nil {
 				t.Fatal(err)
@@ -304,7 +304,7 @@ func TestObjectStatusStore_ConflictKeepsBothWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if s := storedStatus(t, backend); s.SyncRequestServed != "theirs" || s.SpecHash != "mine" {
+	if s := storedStatus(t, backend); s.ResumeRequestServed != "theirs" || s.SpecHash != "mine" {
 		t.Fatalf("status %+v: want the field of each writer", s)
 	}
 
@@ -338,7 +338,7 @@ func TestObjectStatusStore_LostLeaseStopsTheRetry(t *testing.T) {
 		t.Fatalf("Update = %v, want the fence's error", err)
 	}
 
-	if s := storedStatus(t, backend); s.SpecHash == "mine" || s.SyncRequestServed != "theirs" {
+	if s := storedStatus(t, backend); s.SpecHash == "mine" || s.ResumeRequestServed != "theirs" {
 		t.Fatalf("status %+v: a write after the lease was gone", s)
 	}
 
@@ -401,7 +401,7 @@ func TestObjectStatusStore_ConflictsAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := other.UpdateStatus(t.Context(), obj, &Status{SyncRequestServed: strconv.Itoa(calls)}); err != nil {
+		if _, err := other.UpdateStatus(t.Context(), obj, &Status{ResumeRequestServed: strconv.Itoa(calls)}); err != nil {
 			t.Fatal(err)
 		}
 

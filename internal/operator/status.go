@@ -31,11 +31,10 @@ type Status struct {
 	// without paused, pause_reason and the requests: a spec of another hash
 	// runs the binding.
 	SpecHash string `json:"specHash,omitempty"`
-	// SyncRequestServed and ResumeRequestServed are the values of
-	// sync_request and resume_request the operator acted on: a new value is
-	// a new request. The run itself records the prune-guarded request it
-	// took (BindingStatus.PruneGuardedRequestServed).
-	SyncRequestServed   string `json:"syncRequestServed,omitempty"`
+	// ResumeRequestServed is the value of resume_request the operator acted
+	// on: a new value is a new request. The sync and prune-guarded requests
+	// are the reconciler's (BindingStatus.SyncRequestServed,
+	// PruneGuardedRequestServed and their pending ones): a run serves them.
 	ResumeRequestServed string `json:"resumeRequestServed,omitempty"`
 }
 
