@@ -27,12 +27,13 @@ import (
 // keyPassword is the password of the signing keys of the tests.
 const keyPassword = "test password"
 
-// fedStack is a configuration package at the root of its files: the release
-// ns of the local module that makes the namespace team, the module web of
-// one job, which only the module blocks of extra use, and the files of more.
+// fedStack is a configuration package at the root of its files: the stack
+// federation of norca-system with the release ns of the local module that
+// makes the namespace team, the module web of one job, which only the module
+// blocks of extra use, and the files of more.
 func fedStack(extra string, more map[string]string) fstest.MapFS {
 	files := fstest.MapFS{
-		"stack.hcl": {Data: []byte("rigger {\n  name      = \"fed\"\n  namespace = \"default\"\n}\n\n" +
+		"stack.hcl": {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\n" +
 			"module \"ns\" {\n  source = \"./modules/ns\"\n}\n" + extra)},
 		"modules/ns/metadata.hcl":       {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
 		"modules/ns/team.namespace.hcl": {Data: []byte("namespace \"team\" {\n  description = \"the team\"\n}\n")},
@@ -295,6 +296,58 @@ func TestPublish_RegionFileRefused(t *testing.T) {
 
 	if len(fake.published) != 0 {
 		t.Errorf("%d publishes, want none", len(fake.published))
+	}
+}
+
+// Each region's federation run applies only the stack federation of the
+// namespace norca-system: a publish refuses another stack before it sends
+// anything, with the message of the servers.
+func TestPublish_StackRefused(t *testing.T) {
+	t.Parallel()
+
+	const defaultBlock = "rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n"
+
+	cases := []struct {
+		name  string
+		block string
+		want  string
+	}{
+		{
+			name:  "another name",
+			block: "rigger {\n  name      = \"federation-config\"\n  namespace = \"norca-system\"\n}\n",
+			want: `the stack of the package is "federation-config" in the namespace "norca-system": ` +
+				`a federation stack is "federation" in the namespace "norca-system"`,
+		},
+		{
+			name:  "another namespace",
+			block: "rigger {\n  name      = \"federation\"\n  namespace = \"default\"\n}\n",
+			want: `the stack of the package is "federation" in the namespace "default": ` +
+				`a federation stack is "federation" in the namespace "norca-system"`,
+		},
+		{
+			name:  "no namespace",
+			block: "rigger {\n  name = \"federation\"\n}\n",
+			want: `the stack of the package is "federation" in the namespace "default": ` +
+				`a federation stack is "federation" in the namespace "norca-system"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := fedStack("", nil)
+			files["stack.hcl"].Data = []byte(strings.Replace(string(files["stack.hcl"].Data), defaultBlock, tc.block, 1))
+			fake := newFakeAPI(api.FederationPair{Epoch: 1, Version: 1})
+
+			_, err := publish(t, fake, newTestKey(t), federation.PublishOptions{Dir: writeStack(t, files)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Publish: %v, want an error with %q", err, tc.want)
+			}
+
+			if len(fake.published) != 0 {
+				t.Errorf("%d publishes, want none", len(fake.published))
+			}
+		})
 	}
 }
 

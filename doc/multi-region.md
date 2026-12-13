@@ -219,6 +219,17 @@ The command gives the Binding a new `prune_guarded_request`, and the operator ru
 - `status -region <r>` and `history` ask one region: use that region's token in `NORCA_TOKEN`, for example `NORCA_TOKEN=$(cat .norca-deployer/management-token-us-east)` (the file is encrypted when a master key exists).
 - `origin check -to <r>` asks every region it has a token for: give one `-region-token <region>=<file>` per region, each with that region's token. Each file is read as plain text: when the deployer has a master key its token files are encrypted, and each region's token has to be put into a file of its own first. A region whose answer is an error (it is down, or it refused the token) is printed as `error:` with the error.
 
+**The stack of the package is the stack `federation` of the namespace `norca-system`**, and it names no region: each region applies the package with a federation run of its own region, and that run applies only this stack. The `rigger` block of its `stack.hcl` is:
+
+```hcl
+rigger {
+  name      = "federation"
+  namespace = "norca-system"
+}
+```
+
+`publish` refuses another name or namespace before it sends anything, for example `the stack of the package is "federation-config" in the namespace "default": a federation stack is "federation" in the namespace "norca-system", as each region's federation run refuses another`. The origin refuses such a package too, and one whose stack names a region. A `rigger` block without a `namespace` is of `default`, so write the namespace out.
+
 `status` also shows the configuration binding of the region, the Binding `norca-system/federation`: its phase, the revision it applied last, its last error and one `Held:` line per resource it holds. A region without the Binding prints `Binding: not written yet`. A Binding that cannot be read does not fail the command: its one line says why, for example `Binding: this token may not read gitops.norca.io/Binding objects in norca-system (the Binding norca-system/federation)`, and the state of the federation is printed as always:
 
 ```

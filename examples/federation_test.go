@@ -205,6 +205,11 @@ func TestFederationExample_Renders(t *testing.T) {
 		t.Fatal(diags)
 	}
 
+	// Each region's federation run applies only this stack.
+	if st.Name() != "federation" || st.Namespace() != "norca-system" {
+		t.Errorf("the package is the stack %q in %q, want federation in norca-system", st.Name(), st.Namespace())
+	}
+
 	for _, region := range regions {
 		t.Run("package "+region, func(t *testing.T) {
 			var values rigger.Values

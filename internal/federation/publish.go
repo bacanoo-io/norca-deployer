@@ -5,8 +5,9 @@
 // configuration package of a federation of Norca regions through the
 // federation endpoints of the Norca API.
 //
-// A configuration package is a Rigger stack with every module and part in
-// its own files (vendored), at the root of its files, whose releases render
+// A configuration package is a Rigger stack, the stack federation of the
+// namespace norca-system, with every module and part in its own files
+// (vendored), at the root of its files, whose releases render
 // only configuration (no job, no secret, no generated value). It carries the
 // values of each region as regions/<region>.vars.hcl. A publish signs the
 // tree digest of the stack for the (epoch, version) pair it is published as,
@@ -49,6 +50,12 @@ const (
 
 	// regionFileSuffix is the suffix of a region file after the region.
 	regionFileSuffix = ".vars.hcl"
+
+	// stackName and stackNamespace are the rigger block of the stack of a
+	// package: each region applies it with a federation run, which runs
+	// only the stack federation of the namespace norca-system.
+	stackName      = "federation"
+	stackNamespace = "norca-system"
 )
 
 // PublishOptions are the inputs of a publish.
@@ -119,7 +126,8 @@ func (e *DiagnosticsError) Error() string {
 //  2. It vendors the stack (Engine.VendorStack): every module and part of a
 //     source is copied into the files of the stack, which are then loaded at
 //     their root, as the servers load a package. With o.VendorOut they are
-//     also written there.
+//     also written there. The stack must be the stack federation of the
+//     namespace norca-system (checkStack).
 //  3. It checks the stack as a configuration package once without values,
 //     as a region without a region file installs it, and once with each
 //     regions/<region>.vars.hcl (Engine.CheckFederationStack), and stops at
@@ -162,6 +170,10 @@ func (p *Publisher) Publish(ctx context.Context, o PublishOptions) (*api.Federat
 	st, diags := p.Engine.LoadStack(ctx, files, ".")
 	if diags.HasErrors() {
 		return nil, &DiagnosticsError{What: "the vendored stack does not load", Diags: diags}
+	}
+
+	if err := checkStack(st); err != nil {
+		return nil, err
 	}
 
 	if err := p.check(ctx, st, files, o.AllowedKinds); err != nil {
@@ -245,6 +257,20 @@ func (p *Publisher) vendor(ctx context.Context, dir string) (fstest.MapFS, error
 	}
 
 	return files, nil
+}
+
+// checkStack refuses a stack other than the stack federation of the
+// namespace norca-system, with the message of the servers' publish check:
+// each region's federation run refuses another, so a publish of it would
+// succeed and then fail in every region. A stack that names no namespace is
+// of default.
+func checkStack(st *rigger.Stack) error {
+	if name, namespace := st.Name(), st.Namespace(); name != stackName || namespace != stackNamespace {
+		return fmt.Errorf("the stack of the package is %q in the namespace %q: a federation stack is %q in the namespace %q, "+
+			"as each region's federation run refuses another", name, namespace, stackName, stackNamespace)
+	}
+
+	return nil
 }
 
 // check checks st as a configuration package without values, then with

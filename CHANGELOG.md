@@ -191,6 +191,10 @@ GitHub release.
 
 ### Fixed
 
+- `norca-federation publish` refuses a package whose stack is not the stack `federation` of the namespace
+  `norca-system` before it sends anything, and the example package `examples/federation/package` is that stack. Such a
+  publish succeeded and every region's federation run then refused the package; the example was the stack
+  `federation-config` of `default`. See [multi-region](doc/multi-region.md#the-norca-federation-program).
 - A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
   good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
   or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.
