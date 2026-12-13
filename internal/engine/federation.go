@@ -196,16 +196,57 @@ func (r *Runner) writesFederationBinding() bool {
 }
 
 // deployFederationBinding writes the configuration binding of the region
-// (applyFederationBindingObject) with the management token.
+// (applyFederationBindingObject) with the management token. A plan of the
+// regional mode that gives no trusted keys writes none, and refuses a region
+// that has one (refuseFederationBindingLeft).
 func (r *Runner) deployFederationBinding(first *target, token string) error {
-	if !r.writesFederationBinding() {
+	if !r.plan.FederationMode() {
 		return nil
 	}
+	writes := r.writesFederationBinding()
 	if token == "" {
-		fmt.Printf("    [WARN] No management token: the configuration binding (%s) is not written\n", federationBindingObjectLabel)
+		if writes {
+			fmt.Printf("    [WARN] No management token: the configuration binding (%s) is not written\n", federationBindingObjectLabel)
+		} else {
+			fmt.Printf("    [WARN] No management token: whether the region has a configuration binding (%s), whose keys the plan does not name, is not checked\n",
+				federationBindingObjectLabel)
+		}
 		return nil
+	}
+	if !writes {
+		return refuseFederationBindingLeft(first.cli(r, token))
 	}
 	return r.applyFederationBindingObject(first.cli(r, token))
+}
+
+// refuseFederationBindingLeft is the step of a plan of the regional mode
+// that gives no trusted keys: it is an error when the region has a
+// federation Binding. Such a plan writes no Binding, so the object would
+// stay as it is and the region would go on applying the packages signed by
+// its keys, which the plan does not name (keys taken out of the plan stay
+// trusted). The error says both ways out: name the keys in the plan, or
+// remove the object. A region without the object, or whose object of that
+// name has no federation block, passes; the keys are not quoted.
+func refuseFederationBindingLeft(cli *remoteCLI) error {
+	obj, _, err := readFederationBindingObject(cli)
+	if err != nil || obj == nil {
+		return err
+	}
+	spec, _ := obj["Spec"].(map[string]any)
+	fed, ok := spec["federation"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	keys, _ := fed["trusted_keys"].([]any)
+	plural := "s"
+	if len(keys) == 1 {
+		plural = ""
+	}
+	return fmt.Errorf("the region has the %s, which trusts %d key%s, but the plan gives no federation.trusted_keys: apply would leave the object as it is, "+
+		"and the region would go on applying the packages signed by keys the plan does not name. Name the key files in federation.trusted_keys "+
+		"(apply then writes the keys of the object), or, to stop the region applying the configuration package, remove the object: "+
+		"norca object delete -namespace %s %s/%s %s",
+		federationBindingObjectLabel, len(keys), plural, config.SystemNamespace, federationBindingObjectGroup, federationBindingObjectKind, config.FederationBinding)
 }
 
 // applyFederationBindingObject writes the configuration binding of the

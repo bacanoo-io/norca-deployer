@@ -643,12 +643,14 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 	if _, err := writeBindingObject(t, r, first); err != nil || len(cluster.calls) != 0 {
 		t.Fatalf("no trusted keys: err %v, calls %q", err, cluster.calls)
 	}
+	// Without the management token the step cannot look for a Binding the
+	// plan no longer names keys for, and says so.
 	out := captureStdout(t, func() {
 		if err := r.deployFederationBinding(first, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if len(cluster.calls) != 0 || out != "" {
+	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") || !strings.Contains(out, "not checked") {
 		t.Fatalf("no trusted keys, no token: calls %q, output %q", cluster.calls, out)
 	}
 
@@ -656,6 +658,14 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 	r.plan.Federation.Origin = ""
 	if _, err := writeBindingObject(t, r, first); err != nil || len(cluster.calls) != 0 {
 		t.Fatalf("outside the mode: err %v, calls %q", err, cluster.calls)
+	}
+	out = captureStdout(t, func() {
+		if err := r.deployFederationBinding(first, mgmtToken); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(cluster.calls) != 0 || out != "" {
+		t.Fatalf("outside the mode, the step: calls %q, output %q", cluster.calls, out)
 	}
 
 	// Without the management token the step warns.
@@ -668,6 +678,65 @@ func TestFederationBindingObjectNotWritten(t *testing.T) {
 	if len(cluster.calls) != 0 || !strings.Contains(out, "[WARN]") {
 		t.Fatalf("without a management token: calls %q, output %q", cluster.calls, out)
 	}
+}
+
+// A plan of the regional mode that names no trusted keys writes no Binding;
+// a region that has a federation Binding keeps applying the packages signed
+// by the keys of that object, which the plan does not name. The apply
+// refuses that: it names the object, the key of the plan and the command
+// that removes the object, and writes nothing. A region without the Binding,
+// or with a Binding of that name that is no federation binding, passes.
+func TestFederationBindingLeftWithoutPlanKeys(t *testing.T) {
+	deploy := func(t *testing.T, binding map[string]any) (*fedCluster, string, error) {
+		t.Helper()
+		r, first, cluster, _ := fedBindingRunner(t)
+		r.plan.Federation.TrustedKeys = nil
+		cluster.binding, cluster.bindingIndex = binding, 7
+		var err error
+		out := captureStdout(t, func() { err = r.deployFederationBinding(first, mgmtToken) })
+		if cluster.count("PUT ") != 0 || cluster.count("GET ") != 1 {
+			t.Fatalf("calls %q; want one read and no write", cluster.calls)
+		}
+		return cluster, out, err
+	}
+	object := func(spec map[string]any) map[string]any {
+		return map[string]any{"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": "norca-system", "Name": "federation",
+			"ModifyIndex": 7, "Spec": spec}
+	}
+
+	t.Run("a federation Binding is refused", func(t *testing.T) {
+		_, _, err := deploy(t, object(map[string]any{"federation": map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----\nold\n"}}}))
+		if err == nil {
+			t.Fatal("no error: the region goes on with the keys of the Binding the plan does not name")
+		}
+		for _, want := range []string{"norca-system/federation", "federation.trusted_keys", "1 key",
+			"norca object delete -namespace norca-system gitops.norca.io/Binding federation"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("no %q in: %v", want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "BEGIN PUBLIC KEY") {
+			t.Fatalf("the error quotes the keys: %v", err)
+		}
+	})
+
+	t.Run("a federation Binding without keys is refused too", func(t *testing.T) {
+		if _, _, err := deploy(t, object(map[string]any{"federation": map[string]any{}})); err == nil {
+			t.Fatal("no error")
+		}
+	})
+
+	t.Run("no Binding", func(t *testing.T) {
+		if _, out, err := deploy(t, nil); err != nil || out != "" {
+			t.Fatalf("err %v, output %q", err, out)
+		}
+	})
+
+	t.Run("a Binding of another source", func(t *testing.T) {
+		if _, _, err := deploy(t, object(map[string]any{"published": map[string]any{"source": "norca/nats"}, "federation": nil})); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // A cluster without the kind (no release of norca/norca-gitops) is an error
