@@ -90,7 +90,8 @@ type BindingStatus struct {
 	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
 	// Waits counts the runs of one commit in a row that failed because
 	// something the servers get by themselves was not there yet (ErrAwaited:
-	// the package of a federation pointer). They are retried with the
+	// the package of a federation pointer, or the lineage of the config it
+	// is checked for; LastError says which). They are retried with the
 	// backoff and are no failures of the count above: a wait never makes
 	// the binding Degraded.
 	Waits int `json:"waits,omitempty"`
@@ -273,7 +274,9 @@ func (st *BindingStatus) Waiting() string {
 		since = " since " + st.WaitSince.UTC().Format(time.RFC3339)
 	}
 
-	// Only the package of a federation pointer is waited for (ErrAwaited).
+	// What is waited for (ErrAwaited) is the package of a federation
+	// pointer, or the lineage of the config without which it can't be
+	// checked: either way the run waits for a package it can run.
 	if st.Waits == 1 {
 		return "1 run waited for the package" + since
 	}

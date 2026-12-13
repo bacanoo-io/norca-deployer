@@ -47,7 +47,9 @@ GitHub release.
   its package (the servers answer 404, or cannot be reached or use their streams) is retried with the backoff until
   the package is there: the waits are counted in `waits`, not in `consecutiveFailures`, so they never make the
   Binding `Degraded`, and `waitSince`, the `Ready` message and the `Waiting:` row of `gitops status` and of
-  `norca-federation status` say how many runs waited and since when; a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
+  `norca-federation status` say how many runs waited and since when; a run waits in the same way while the servers
+  report a pointer and no lineage of their config, which the origin writes again by itself (`lastError` says that
+  the lineage is not there yet); a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
   that was published as a pair that is not above the pair the applied package was published as (the status keeps
   the object of the applied package in `lastAppliedObject`) is never applied by a run of its own, whatever the pair
   of its pointer: the run only plans it, `older` in the status (the `Ready` condition, the `Older:` row of

@@ -197,7 +197,8 @@ func ParseFederationRevision(rev string) (epoch, version uint64, ok bool) {
 
 // readFederationCurrent reads the pointer of the region of the servers the
 // client asks, and their region; a region without a valid pointer has no
-// package to run.
+// package to run. The lineage the servers report is not checked here
+// (checkLineage).
 func readFederationCurrent(ctx context.Context, client APIClient) (*federationCurrent, error) {
 	var cur federationCurrent
 	if err := getAPI(ctx, client, federationCurrentPath, &cur); err != nil {
@@ -222,19 +223,30 @@ func readFederationCurrent(ctx context.Context, client APIClient) (*federationCu
 		return nil, err
 	}
 
-	// A pointer in a config without a lineage is one no package can be
-	// signed for: the servers give a config its lineage before its first
-	// version.
-	if !federationLineageRe.MatchString(cur.Lineage) {
-		return nil, fmt.Errorf("the servers of region %s name the lineage %q of their config of the federation, not an id of 36 characters: "+
-			"the package of the pointer can't be checked against it", cur.Region, cur.Lineage)
-	}
-
 	return &cur, nil
 }
 
+// checkLineage tells a run that the lineage the servers report of their
+// config is none. A pointer in such a config is one no package can be
+// checked for. The servers give a config its lineage before its first
+// version, and the origin writes a lineage key that holds another value
+// again on its next pass: the run waits for it (ErrAwaited), as for a
+// package the region does not hold yet. What the servers report in its
+// place is quoted clipped.
+func (c *federationCurrent) checkLineage() error {
+	if federationLineageRe.MatchString(c.Lineage) {
+		return nil
+	}
+
+	return fmt.Errorf("the lineage of the config of the federation, which the origin writes by itself, "+
+		"is not there yet (the servers of region %s name %.40q, not an id of 36 characters), "+
+		"and the package of the pointer can't be checked without it: %w", c.Region, c.Lineage, ErrAwaited)
+}
+
 // federationHead is what a poll of a federation binding sees: the revision
-// of the package the pointer of the servers' region names.
+// of the package the pointer of the servers' region names. The poll does
+// not look at the lineage: the run of the pointer does, and waits for it
+// (checkLineage).
 func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *config.GitOpsBinding) (string, error) {
 	cur, err := readFederationCurrent(ctx, client)
 	if err != nil {
@@ -282,6 +294,10 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	}
 
 	r.report(Event{Phase: PhaseFetch, Commit: rev, Details: details})
+
+	if err := cur.checkLineage(); err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
 
 	// The pairs of another lineage say nothing of the applied package: a
 	// config made fresh starts them again. Its package is neither refused

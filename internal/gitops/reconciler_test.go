@@ -236,6 +236,14 @@ func (f *fakeNorca) arrive(p fedPackage) {
 	f.packages[p.pointer.Object] = p.envelope
 }
 
+// setLineage sets the lineage GET /v1/federation/current answers.
+func (f *fakeNorca) setLineage(lineage string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.lineage = lineage
+}
+
 // A request of a person is pending in the status until a run ended it: a run
 // that fails at the fetch because the pointer came before the package is
 // retried, and the retry, which a poll starts, still applies the first

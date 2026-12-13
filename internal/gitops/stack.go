@@ -99,7 +99,8 @@ var ErrRetryLater = errors.New("retry later")
 
 // ErrAwaited marks the failure of a run that waits for something the
 // servers get by themselves, such as the package of a federation pointer
-// that came before it: the binding retries the commit after its backoff, as
+// that came before it, or the lineage of the config that package is checked
+// for: the binding retries the commit after its backoff, as
 // for ErrRetryLater, and the failure does not count toward max_failures
 // (BindingStatus.Waits counts it), so that a wait, however long, never makes
 // the binding Degraded.

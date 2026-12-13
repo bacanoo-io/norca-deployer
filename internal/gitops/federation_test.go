@@ -814,6 +814,58 @@ func TestFederationRun_PackageComesAfterThePointer(t *testing.T) {
 	}
 }
 
+// The servers can report a pointer while the lineage key of their config
+// holds no lineage: the origin writes the key again on its next pass. The
+// run waits for it as for a package: it is retried with the backoff, the
+// status says what is awaited, the wait is no failure of max_failures, and
+// the package applies when the lineage is back.
+func TestFederationRun_LineageComesAfterThePointer(t *testing.T) {
+	key := newFedKey(t)
+	before := signedPackage(t, key, 1, 1, fedStackFiles("before"), "")
+	pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+	api := fedNorca(before, pkg)
+	api.setLineage("none")
+
+	b := federationBinding(false, key.publicPEM)
+	maxFailures := 2
+	b.Policy.MaxFailures = &maxFailures
+	store := &MemoryStore{}
+	if err := store.Save(t.Context(), b, appliedStatus(b, before)); err != nil {
+		t.Fatal(err)
+	}
+	r := fedReconciler(t, api, b, store, nil)
+	clock := &testClock{}
+	r.now = clock.now
+
+	var st *BindingStatus
+	for i := range 2 * maxFailures {
+		clock.ahead.Add(int64(time.Hour))
+		r.PollOnce(t.Context(), b.Name)
+		waitFor(t, func() bool {
+			st, _ = store.Load(t.Context(), b)
+			return st.Waits+st.ConsecutiveFailures == i+1 && !r.active(b.Name)
+		})
+
+		if st.Phase != PhaseFailed || !st.Retryable || st.ConsecutiveFailures != 0 || st.Waits != i+1 ||
+			st.LastAppliedCommit != revisionOf(before) {
+			t.Fatalf("after %d runs: status %+v; want a wait that is retried and not counted as a failure", i+1, st)
+		}
+		if !strings.Contains(st.LastError, "the lineage of the config of the federation") || !strings.Contains(st.LastError, "awaited") {
+			t.Fatalf("after %d runs the status does not say what is awaited: %q", i+1, st.LastError)
+		}
+	}
+	sentNothing(t, api, false)
+
+	api.setLineage("")
+	clock.ahead.Add(int64(time.Hour))
+	r.PollOnce(t.Context(), b.Name)
+
+	st = settledAt(t, r, store, b, PhaseInSync)
+	if st.LastAppliedCommit != revisionOf(pkg) || st.Waits != 0 || st.LastError != "" {
+		t.Fatalf("status %+v; want %s applied", st, revisionOf(pkg))
+	}
+}
+
 // A read of the package the servers refuse, or answer without a package, is
 // a failure of the run as any other: it is not retried, it counts, and the
 // binding waits for a new pointer.
@@ -1458,6 +1510,7 @@ func TestFederationRun_StatementLineage(t *testing.T) {
 		reported string
 		want     string
 		fetched  bool
+		awaited  bool
 	}{
 		"signed in another config": {
 			pkg: signedPackage(t, key, 1, 2, fedStackFiles("a"), ""), reported: fedOtherLineage,
@@ -1469,7 +1522,7 @@ func TestFederationRun_StatementLineage(t *testing.T) {
 		},
 		"the servers report no lineage": {
 			pkg: signedPackage(t, key, 1, 2, fedStackFiles("a"), ""), reported: "none",
-			want: "not an id of 36 characters",
+			want: "not an id of 36 characters", awaited: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1480,6 +1533,12 @@ func TestFederationRun_StatementLineage(t *testing.T) {
 			_, err := federationRunner(api).Run(t.Context(), b, FetchOptionsFor(b), nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v; want one with %q", err, tc.want)
+			}
+
+			// A package that is refused is not waited for; a lineage the
+			// servers do not report yet is.
+			if errors.Is(err, ErrAwaited) != tc.awaited {
+				t.Fatalf("err %v; awaited %t, want %t", err, !tc.awaited, tc.awaited)
 			}
 
 			sentNothing(t, api, tc.fetched)

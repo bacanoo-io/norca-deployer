@@ -437,7 +437,8 @@ the revision the sync was asked for, and `syncRequestOlderCommit` the package of
 sync was taken). A run that ended but could
 not write its status leaves the request pending, so the next run of that package makes the held changes again if
 any are left; when the pointer names another package by then, the request ends (`requestEnded`). `waits` and
-`waitSince` are the runs that waited for a package the region does not hold yet, and since when; the messages of
+`waitSince` are the runs that waited for a package the region does not hold yet, or for the lineage of the config
+it is checked for (`lastError` says which), and since when; the messages of
 `Ready` and `Progressing` repeat them (`... (6 runs waited for the package since 2026-12-13T10:00:00Z)`; `gitops status` and `norca-federation status` show the same words in their `Waiting:` row).
 
 ## What differs from the watcher
