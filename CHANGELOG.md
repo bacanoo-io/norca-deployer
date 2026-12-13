@@ -37,7 +37,10 @@ GitHub release.
   that the stack has that digest, refuses a pair that is not above the applied one, and has the servers apply it as a
   federation run of their region with `regions/<region>.vars.hcl`. Its revision is
   `e<epoch>.v<version>-<12 hex digits>` of the pointer; after a promotion raised the epoch over the package already
-  applied, the run records the new revision and applies nothing. See
+  applied, the run records the new revision and reads and applies nothing. A pointer that reaches a region before
+  its package (the servers answer 404, or cannot be reached or use their streams) is retried with the backoff until
+  the package is there: the waits are counted in `waits`, not in `consecutiveFailures`, so they never make the
+  Binding `Degraded`; a read the servers refuse (403, 400) is a failure that counts and is not retried. See
   [multi-region](doc/multi-region.md#regional-mode).
 - The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
   `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as

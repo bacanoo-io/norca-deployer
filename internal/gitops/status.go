@@ -73,6 +73,12 @@ type BindingStatus struct {
 	Retryable           bool      `json:"retryable,omitempty"`
 	NextRetry           time.Time `json:"nextRetry,omitzero"`
 	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
+	// Waits counts the runs of one commit in a row that failed because
+	// something the servers get by themselves was not there yet (ErrAwaited:
+	// the package of a federation pointer). They are retried with the
+	// backoff and are no failures of the count above: a wait never makes
+	// the binding Degraded.
+	Waits int `json:"waits,omitempty"`
 
 	// Stacks are the outcomes of the stacks of the last run of a tree
 	// binding; Stack is the stack of a stack binding.
@@ -275,6 +281,7 @@ func (st *BindingStatus) Pause(why string) {
 func (st *BindingStatus) Resume() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
 	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
+	st.Waits = 0
 	if st.Phase == PhaseDegraded || st.Phase == PhaseFailed {
 		st.Phase = PhaseOutOfSync
 	}
@@ -383,6 +390,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
+	st.Waits = 0
 	st.RejectedCommit, st.RejectedReason, st.FailedApprovalCommit = "", "", ""
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
@@ -493,20 +501,32 @@ func (st *BindingStatus) RejectedText() string {
 }
 
 // Failed records a run that failed for commit ("" when the fetch did not
-// get as far as a commit).
+// get as far as a commit). A run that waits for something the servers get
+// by themselves (ErrAwaited) is retried with the backoff of its waits, and is
+// no failure of the count that makes a binding Degraded.
 func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(commit)
 
 	if commit != "" && commit != st.LastFailedCommit {
-		// The count is of the failures of one commit in a row.
-		st.ConsecutiveFailures = 0
+		// The counts are of the failures of one commit in a row.
+		st.ConsecutiveFailures, st.Waits = 0, 0
 	}
 
 	if commit != "" {
 		st.LastSeenCommit, st.LastFailedCommit = commit, commit
 	}
 
+	if errors.Is(err, ErrAwaited) {
+		st.Waits++
+		st.LastError = safeError(err)
+		st.Retryable, st.NextRetry = true, now.Add(backoff(st.Waits))
+		st.Phase = PhaseFailed
+
+		return
+	}
+
+	st.Waits = 0
 	st.ConsecutiveFailures++
 	st.LastError = safeError(err)
 	st.Retryable = IsTransient(err)
@@ -562,7 +582,8 @@ func IsTransient(err error) bool {
 		// A test that failed fails again on the same commit, whatever its
 		// hook printed.
 		return false
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrRetryLater):
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrRetryLater),
+		errors.Is(err, ErrAwaited):
 		return true
 	}
 

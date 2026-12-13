@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -523,6 +525,127 @@ func TestFederationRun_FailoverRerun(t *testing.T) {
 	}
 }
 
+// packageAnswer is a cluster whose read of a package answers status and body
+// in place of the package, while status is set.
+type packageAnswer struct {
+	*fakeNorca
+	status atomic.Int64
+	body   string
+}
+
+func (p *packageAnswer) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	if status := int(p.status.Load()); status != 0 && strings.HasPrefix(path, federationPackagePath) {
+		return status, p.body, nil
+	}
+
+	return p.fakeNorca.API(ctx, method, path, body)
+}
+
+// appliedStatus is the status of a binding that applied the package.
+func appliedStatus(b *config.GitOpsBinding, p fedPackage) *BindingStatus {
+	return &BindingStatus{Binding: b.Name, Phase: PhaseInSync, LastSeenCommit: revisionOf(p), LastGoodCommit: revisionOf(p),
+		LastAppliedCommit: revisionOf(p), LastAppliedDigest: p.pointer.Digest}
+}
+
+// The pointer of a region can come before its package (after a move of the
+// origin every region makes its mirrors again): the servers answer that they
+// have no such package, or that their streams cannot be used now. The run is
+// retried with the backoff for as long as it takes, the error stays in the
+// status, and the wait never makes the binding Degraded, whatever
+// max_failures says. The package applies when it arrived.
+func TestFederationRun_PackageComesAfterThePointer(t *testing.T) {
+	for name, status := range map[string]int{"not found": 0, "the streams cannot be used": http.StatusServiceUnavailable} {
+		t.Run(name, func(t *testing.T) {
+			key := newFedKey(t)
+			before := signedPackage(t, key, 1, 1, fedStackFiles("before"), "")
+			pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+			fake := fedNorca(before, pkg)
+			delete(fake.packages, pkg.pointer.Object)
+			api := &packageAnswer{fakeNorca: fake, body: "the federation streams can't be used now"}
+			api.status.Store(int64(status))
+
+			b := federationBinding(false, key.publicPEM)
+			maxFailures := 3
+			b.Policy.MaxFailures = &maxFailures
+			store := &MemoryStore{}
+			if err := store.Save(t.Context(), b, appliedStatus(b, before)); err != nil {
+				t.Fatal(err)
+			}
+			r := fedReconciler(t, api, b, store, nil)
+			clock := &testClock{}
+			r.now = clock.now
+
+			var st *BindingStatus
+			for i := range 2 * maxFailures {
+				clock.ahead.Add(int64(time.Hour))
+				r.PollOnce(t.Context(), b.Name)
+				waitFor(t, func() bool {
+					st, _ = store.Load(t.Context(), b)
+					return st.Waits == i+1 && !r.active(b.Name)
+				})
+
+				if st.Phase != PhaseFailed || !st.Retryable || st.ConsecutiveFailures != 0 || st.LastError == "" ||
+					st.LastAppliedCommit != revisionOf(before) {
+					t.Fatalf("after %d retries: status %+v; want a failure that is retried and not counted", i+1, st)
+				}
+				if wait := st.NextRetry.Sub(st.LastRun); wait != backoff(i+1) {
+					t.Fatalf("after %d retries the next one waits %s, want %s", i+1, wait, backoff(i+1))
+				}
+			}
+
+			fake.arrive(pkg)
+			api.status.Store(0)
+			clock.ahead.Add(int64(time.Hour))
+			r.PollOnce(t.Context(), b.Name)
+
+			st = settledAt(t, r, store, b, PhaseInSync)
+			if st.LastAppliedCommit != revisionOf(pkg) || st.Waits != 0 || st.LastError != "" {
+				t.Fatalf("status %+v; want %s applied", st, revisionOf(pkg))
+			}
+		})
+	}
+}
+
+// A read of the package the servers refuse, or answer without a package, is
+// a failure of the run as any other: it is not retried, it counts, and the
+// binding waits for a new pointer.
+func TestFederationRun_PackageRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"forbidden":     {http.StatusForbidden, "Permission denied"},
+		"a bad request": {http.StatusBadRequest, "invalid federation object name"},
+		"empty":         {http.StatusOK, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := newFedKey(t)
+			before := signedPackage(t, key, 1, 1, fedStackFiles("before"), "")
+			pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+			api := &packageAnswer{fakeNorca: fedNorca(before, pkg), body: tc.body}
+			api.status.Store(int64(tc.status))
+
+			b := federationBinding(false, key.publicPEM)
+			store := &MemoryStore{}
+			if err := store.Save(t.Context(), b, appliedStatus(b, before)); err != nil {
+				t.Fatal(err)
+			}
+			r := fedReconciler(t, api, b, store, nil)
+
+			err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil)
+			st, serr := store.Load(t.Context(), b)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+
+			if err == nil || IsTransient(err) || st.Phase != PhaseFailed || st.Retryable || st.ConsecutiveFailures != 1 || st.Waits != 0 {
+				t.Fatalf("err %v, status %+v; want a failure that counts and is not retried", err, st)
+			}
+			sentNothing(t, api.fakeNorca, true)
+		})
+	}
+}
+
 // waitIdle waits until the binding has no run in progress or scheduled: a
 // run a poll scheduled is over.
 func waitIdle(t *testing.T, r *Reconciler, name string) {
@@ -595,19 +718,42 @@ func TestFederationRun_Promotion(t *testing.T) {
 			st.LastAppliedDigest != pkg.pointer.Digest {
 			t.Fatalf("status %+v", st)
 		}
-		// Verified, and nothing sent.
-		if n := api.count("GET /v1/federation/package/"); n != 1 {
-			t.Fatalf("the package was fetched %d times", n)
-		}
-		sentNothing(t, api, true)
+		// Nothing fetched, nothing sent: the package was verified when it
+		// was applied.
+		sentNothing(t, api, false)
 		waitIdle(t, r, b.Name)
 
 		// The next poll finds the new revision recorded.
 		r.PollOnce(t.Context(), b.Name)
 		waitIdle(t, r, b.Name)
-		if n := api.count("GET /v1/federation/package/"); n != 1 {
-			t.Fatalf("the package was fetched %d times after the second poll", n)
+		sentNothing(t, api, false)
+	})
+
+	// After a move of the origin the pointer of the new origin reaches a
+	// region before the package does, which the region applied long ago: the
+	// run needs no package to record the new pair.
+	t.Run("records the applied package the region does not hold yet", func(t *testing.T) {
+		api := fedNorca(promoted)
+		api.packages = map[string][]byte{}
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
+		if err := store.Save(t.Context(), b, appliedStatus(b, pkg)); err != nil {
+			t.Fatal(err)
 		}
+		r := fedReconciler(t, api, b, store, nil)
+
+		if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := store.Load(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Phase != PhaseInSync || st.LastAppliedCommit != revisionOf(promoted) || st.LastAppliedDigest != pkg.pointer.Digest {
+			t.Fatalf("status %+v; want %s recorded", st, revisionOf(promoted))
+		}
+		sentNothing(t, api, false)
 	})
 
 	// Only the whole digest and the version of the applied package make the
@@ -648,7 +794,7 @@ func TestFederationRun_Promotion(t *testing.T) {
 				if res.Outcome != OutcomeInSync || !res.Recorded {
 					t.Fatalf("result %+v; want recorded", res)
 				}
-				sentNothing(t, api, true)
+				sentNothing(t, api, false)
 
 				return
 			}

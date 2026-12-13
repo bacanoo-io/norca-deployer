@@ -97,6 +97,14 @@ const (
 // backoff.
 var ErrRetryLater = errors.New("retry later")
 
+// ErrAwaited marks the failure of a run that waits for something the
+// servers get by themselves, such as the package of a federation pointer
+// that came before it: the binding retries the commit after its backoff, as
+// for ErrRetryLater, and the failure does not count toward max_failures
+// (BindingStatus.Waits counts it), so that a wait, however long, never makes
+// the binding Degraded.
+var ErrAwaited = errors.New("it is awaited (retried, and no failure of max_failures)")
+
 // Event is a step of a run, for the log of the caller. Stack, Commit and
 // Operation are set once the run knows them.
 type Event struct {

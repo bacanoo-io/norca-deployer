@@ -213,11 +213,12 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 
 // runFederation is a run of a federation binding. It reads the pointer of
 // the servers' region, refuses a package whose pair is not above the one the
-// binding applied (Runner.Applied) unless it is that package, fetches the
-// package, and has it verified (Runner.Federation) for the pair of its
-// object. The package the binding applied, under the raised epoch of a
-// promotion, is only recorded (Result.Recorded). Any other package the
-// servers plan and apply as a federation run: the stack federation of
+// binding applied (Runner.Applied) unless it is that package. The package
+// the binding applied, under the raised epoch of a promotion, is only
+// recorded (Result.Recorded), without a read of it. Any other package it
+// fetches, waiting for one the servers do not hold yet (ErrAwaited), and has
+// verified (Runner.Federation) for the pair of its object; the servers then
+// plan and apply it as a federation run: the stack federation of
 // norca-system, in their region, with the values file of that region and
 // the package object it applies. A signature vouches for the stack, so the
 // servers are not asked how they evaluate it.
@@ -246,12 +247,28 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
-	// A read of the package that fails is retried: the pointer of a region
-	// can come before the package, which the servers mirror on their own,
-	// and the servers then answer that they have no such package.
+	// A promotion wrote the pointer again over the package the region
+	// applied: its new pair is recorded, and nothing is fetched or sent. The
+	// package was verified when it was applied, and after a move of the
+	// origin the pointer reaches a region before the package does.
+	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest) {
+		r.report(Event{Phase: PhasePlan, Commit: rev,
+			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
+
+		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest}, nil
+	}
+
+	// The pointer of a region can come before the package, which the
+	// servers mirror on their own: they then answer that they have no such
+	// package, or that their streams cannot be used now. The run waits for
+	// it (ErrAwaited). Any other failure of the read is a failure of the run.
 	envelope, err := fetchFederationPackage(ctx, r.Client, p.Object)
+	if awaitedFederationPackage(err) {
+		return nil, fmt.Errorf("gitops binding %s: fetching %s, which the servers of region %s do not serve yet: %w: %w", b.Name, what, cur.Region, ErrAwaited, err)
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w: %w", b.Name, what, ErrRetryLater, err)
+		return nil, fmt.Errorf("gitops binding %s: fetching %s: %w", b.Name, what, err)
 	}
 
 	// The signature is made for the pair the package was published as, that
@@ -265,15 +282,6 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 
 	r.report(Event{Phase: PhaseVerify, Commit: rev,
 		Details: fmt.Sprintf("%s is signed by a trusted key for its pair %d.%d and has the digest of the pointer", what, objectEpoch, p.Version)})
-
-	// A promotion wrote the pointer again over the package the region
-	// applied: its new pair is recorded, and nothing is sent.
-	if promotedFederationPackage(p, rev, r.Applied, r.AppliedDigest) {
-		r.report(Event{Phase: PhasePlan, Commit: rev,
-			Details: fmt.Sprintf("%s is the package applied as %s: its pair is recorded, nothing is applied", what, r.Applied)})
-
-		return &Result{Outcome: OutcomeInSync, Stack: federationStack, Commit: rev, Recorded: true, Digest: p.Digest}, nil
-	}
 
 	if err := r.syncRegistries(ctx, b); err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
@@ -353,6 +361,23 @@ func promotedFederationPackage(p *federationPointer, rev, applied, appliedDigest
 	}
 
 	return p.Digest == appliedDigest && p.Version == version && p.Epoch > epoch
+}
+
+// awaitedFederationPackage reports whether a failed read of a package may
+// pass by itself: the servers have no such package yet (404), or they or
+// their streams could not be reached (a failure IsTransient names, such as
+// 503). A read they refuse (403, 400) and an answer without a package are
+// not: the same read fails again.
+func awaitedFederationPackage(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if e, ok := errors.AsType[*apiError](err); ok && e.Status == http.StatusNotFound {
+		return true
+	}
+
+	return IsTransient(err)
 }
 
 // fetchFederationPackage reads the envelope of a package object from the
