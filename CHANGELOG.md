@@ -177,7 +177,10 @@ GitHub release.
 - `workbook import` imports CSI volumes by default (without secrets, which the servers never return: a warning
   says how to add a `secrets` block that reads `!env:NORCA_VOLUME_<NAMESPACE>_<ID>_<KEY>`; until then the servers
   keep the secrets the volume has) and the scheduler and autopilot configuration with
-  `--kind scheduler-config` or `autopilot-config`, every field written.
+  `--kind scheduler-config` or `autopilot-config`, every field written but the two switches of the scheduler
+  configuration an operator sets by hand (`reject_job_registration`, `pause_eval_broker`): the file leaves them as
+  they are, as a configuration package of a federation that names one is refused, and a switch that is on gets a
+  warning.
 - A plan shows the warnings the servers give a release (a configuration that leaves a release and keeps its
   values, a quota still in use); they were dropped before.
 - The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, a `volume` block holding what

@@ -224,8 +224,22 @@ func (im *Importer) schedulerConfig(ctx context.Context, out *Imported, owned ma
 	body := f.Body().AppendNewBlock("scheduler_config", nil).Body()
 	setString(body, "scheduler_algorithm", c.SchedulerAlgorithm)
 	body.SetAttributeValue("memory_oversubscription_enabled", cty.BoolVal(c.MemoryOversubscriptionEnabled))
-	body.SetAttributeValue("reject_job_registration", cty.BoolVal(c.RejectJobRegistration))
-	body.SetAttributeValue("pause_eval_broker", cty.BoolVal(c.PauseEvalBroker))
+
+	// The two switches of an operator are never written, on or off: a
+	// release owns only the fields its block sets, so they stay as they
+	// are, and a block that names one cannot go into a configuration
+	// package of a federation, which the servers and publish refuse. One
+	// that is on is said, as the file does not keep it.
+	for _, sw := range []struct {
+		name string
+		on   bool
+	}{{"reject_job_registration", c.RejectJobRegistration}, {"pause_eval_broker", c.PauseEvalBroker}} {
+		if sw.on {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("the scheduler configuration has %s = true, which is not written: "+
+				"it is a switch an operator sets by hand (norca operator scheduler set-config), the file leaves it as it is, "+
+				"and a configuration package of a federation that names it is refused", sw.name))
+		}
+	}
 
 	pb := body.AppendNewBlock("preemption_config", nil).Body()
 	p := c.PreemptionConfig

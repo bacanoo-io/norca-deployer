@@ -5,6 +5,7 @@ package tree
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -80,12 +81,24 @@ func TestImporter_StorageKinds(t *testing.T) {
 	sched := squash(string(out.Files["global/operator/default.scheduler.hcl"]))
 	for _, want := range []string{
 		`scheduler_config {`, `scheduler_algorithm = "spread"`, `memory_oversubscription_enabled = true`,
-		`reject_job_registration = false`, `pause_eval_broker = false`,
 		`preemption_config { system_scheduler_enabled = true sysbatch_scheduler_enabled = false batch_scheduler_enabled = false service_scheduler_enabled = true }`,
 	} {
 		if !strings.Contains(sched, want) {
 			t.Errorf("default.scheduler.hcl has no %q:\n%s", want, sched)
 		}
+	}
+
+	// The two switches of an operator are never written: a block that names
+	// one is refused in a package of the federation, and a release owns
+	// only what its block sets, so they stay as they are.
+	for _, name := range []string{"reject_job_registration", "pause_eval_broker"} {
+		if strings.Contains(sched, name) {
+			t.Errorf("default.scheduler.hcl names the switch %s:\n%s", name, sched)
+		}
+	}
+
+	if warned := strings.Join(out.Warnings, "\n"); strings.Contains(warned, "reject_job_registration") || strings.Contains(warned, "pause_eval_broker") {
+		t.Errorf("a warning names a switch that is off: %v", out.Warnings)
 	}
 
 	auto := squash(string(out.Files["global/operator/default.autopilot.hcl"]))
@@ -162,5 +175,49 @@ func TestByteSizeText(t *testing.T) {
 		if got := byteSizeText(in); got != want {
 			t.Errorf("byteSizeText(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A switch that is on is left out as one that is off, and the import says
+// so: the file would set it for good, and a package that names it is
+// refused.
+func TestImporter_SchedulerSwitchesOn(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		reject, pause bool
+		want          []string
+	}{
+		"reject_job_registration": {reject: true, want: []string{"reject_job_registration"}},
+		"pause_eval_broker":       {pause: true, want: []string{"pause_eval_broker"}},
+		"both":                    {reject: true, pause: true, want: []string{"reject_job_registration", "pause_eval_broker"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			api := statusAPI{
+				"/v1/releases": `[]`,
+				"/v1/operator/scheduler/configuration": fmt.Sprintf(`{"SchedulerConfig":{"SchedulerAlgorithm":"binpack",`+
+					`"RejectJobRegistration":%v,"PauseEvalBroker":%v,"PreemptionConfig":{}}}`, tc.reject, tc.pause),
+			}
+			im := &Importer{Client: api, Region: "eu-1", Kinds: map[string]bool{KindSchedulerConfig: true}}
+
+			out, err := im.Import(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sched := string(out.Files["global/operator/default.scheduler.hcl"])
+			if !strings.Contains(sched, "scheduler_algorithm") || strings.Contains(sched, "reject_job_registration") || strings.Contains(sched, "pause_eval_broker") {
+				t.Errorf("default.scheduler.hcl:\n%s\nwant the block without the switches", sched)
+			}
+
+			warned := strings.Join(out.Warnings, "\n")
+			for _, sw := range []string{"reject_job_registration", "pause_eval_broker"} {
+				if strings.Contains(warned, sw+" = true") != slices.Contains(tc.want, sw) {
+					t.Errorf("warnings %q; want a warning of exactly %v", out.Warnings, tc.want)
+				}
+			}
+		})
 	}
 }
