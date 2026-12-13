@@ -370,8 +370,12 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
     package no run has planned), the request **ends as it is taken**: it is served, no run starts for it, nothing
     is pruned, and `requestEnded` says for example `prune_guarded_request "p1" ended without a prune: the status
     shows no plan of the package of the pointer e1.v3-0c1f6b2a9d11 yet (the plan it shows is that of the package
-    1.2); ask again after the plan, when held in the status is that of the package`. This includes a Binding
-    written together with its first `prune_guarded_request`: ask again after its first run.
+    1.2); ask again after the plan, when held in the status is that of the package (...)`. This includes a Binding
+    written together with its first `prune_guarded_request`: ask again after its first run. The package of a new
+    pointer is planned by the run the pointer starts. A Binding that is `InSync` with its pointer runs nothing by
+    itself, so when its status has `held` and no `plannedObject` (after a `gitops destroy --object`, for example) no
+    plan comes: `norca-deployer gitops sync --object norca-system/federation` plans the package and records
+    `plannedObject`, and the request asked after it prunes. The message names that command.
   - When the pointer names another package by the time the run reads it, the run is an ordinary one, prunes
     nothing that is held, and the request ends: `... was asked for the package 1.2, and the pointer names
     e1.v3-0c1f6b2a9d11 now: the request ended because the package changed ...; ask again after its plan`.

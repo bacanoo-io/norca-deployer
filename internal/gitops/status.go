@@ -373,10 +373,14 @@ func (st *BindingStatus) plannedForPointer() (object, why string) {
 }
 
 // endedBeforeThePlan is what RequestEnded says of a prune-guarded request
-// that ended because of why, a reason of plannedForPointer.
+// that ended because of why, a reason of plannedForPointer. A run plans the
+// package of a new pointer by itself, but nothing runs a binding that is in
+// sync with its pointer, so the plan of the package it already runs comes
+// only with a sync: the words name it.
 func endedBeforeThePlan(value, why string) string {
-	return fmt.Sprintf("prune_guarded_request %q ended without a prune: %s; ask again after the plan, when held in the status is that of the package",
-		value, why)
+	return fmt.Sprintf("prune_guarded_request %q ended without a prune: %s; ask again after the plan, when held in the status is that of the package "+
+		"(the package of a new pointer is planned by the run it starts; for the package the binding already runs, %s plans it)",
+		value, why, config.FederationSyncCommand)
 }
 
 // endWait ends the count of the runs that waited.

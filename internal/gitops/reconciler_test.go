@@ -1444,6 +1444,57 @@ func endedWith(t *testing.T, st *BindingStatus, value string, wants ...string) {
 	}
 }
 
+// A binding that is InSync runs nothing by itself, so a status with held and
+// no plannedObject (one a destroy wrote, or one of before plannedObject)
+// gets no plan to wait for: the end of a prune-guarded request names the
+// sync that makes one. That sync plans the package of the pointer and
+// records whose plan the status shows, and the request asked after it
+// prunes.
+func TestReconciler_PruneGuardedNamesTheSyncThatPlans(t *testing.T) {
+	key := newFedKey(t)
+	pkg := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	api := fedNorca(pkg)
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+
+	st := appliedStatus(b, pkg)
+	st.Held = []string{"node-pool/pool-old: node pool"}
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+	r := fedReconciler(t, api, b, store, nil)
+
+	if ok, err := r.ScheduleRequest(t.Context(), b.Name, RunRequest{PruneGuarded: "p1"}); err != nil || ok {
+		t.Fatalf("scheduled %v (%v); want no run for a request without a plan", ok, err)
+	}
+	got, err := store.Load(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endedWith(t, got, "p1", config.FederationSyncCommand+" plans it", "ask again")
+
+	// No poll makes the plan: the pointer is the applied package.
+	r.PollOnce(t.Context(), b.Name)
+	waitIdle(t, r, b.Name)
+	if got, _ = store.Load(t.Context(), b); got.PlannedObject != "" {
+		t.Fatalf("a poll of an InSync binding planned %s", got.PlannedObject)
+	}
+
+	sync := RunRequest{Sync: "s1"}
+	ask(t, r, b, sync)
+	if got = served(t, r, store, b, sync); got.PlannedObject != pkg.pointer.Object {
+		t.Fatalf("after the sync the status shows the plan of %q, want %s", got.PlannedObject, pkg.pointer.Object)
+	}
+	noPrune(t, api)
+
+	prune := RunRequest{PruneGuarded: "p2"}
+	ask(t, r, b, prune)
+	got = served(t, r, store, b, prune)
+	if applies := fedApplies(api); len(applies) == 0 || !applies[len(applies)-1] || got.RequestEnded != "" {
+		t.Fatalf("PruneGuarded of the applies %v, requestEnded %q; want the request asked after the sync to prune", applies, got.RequestEnded)
+	}
+}
+
 // A prune-guarded request counts only for a package whose plan the status
 // shows: a run planned it and recorded what it holds. The request is bound
 // to the object of that package, the pair it was published as and its
