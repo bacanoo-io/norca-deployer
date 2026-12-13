@@ -1131,6 +1131,95 @@ func TestFederationRun_HeldOnly(t *testing.T) {
 	}
 }
 
+// A federation run that would have applied and found nothing to do makes its
+// package the applied one: the region is as that package makes it, but for
+// what it holds. The status then names the pair the region runs, and the
+// next packages are compared with it. A run that only plans (the policy, the
+// first package before its sync, a package older than the applied one)
+// records nothing: nobody let it apply.
+func TestFederationRun_InSyncIsApplied(t *testing.T) {
+	key := newFedKey(t)
+	before := signedPackage(t, key, 1, 1, fedStackFiles("before"), "")
+	pkg := signedPackage(t, key, 1, 2, fedStackFiles("a"), "")
+	older := signedPackage(t, key, 1, 1, fedStackFiles("older"), "")
+	older.pointer.Epoch = 2 // the pointer 2.1 over the object 1.1
+
+	const held = "namespace/team: namespace"
+
+	unchanged := fedPlanAnswer(t, "unchanged", nil)
+	holds := fedPlanAnswer(t, "upgrade", map[string]any{"holding": true, "held": []string{held},
+		"changes": []any{map[string]any{"kind": "namespace", "name": "team", "action": "delete", "held": true, "held_reason": "namespace"}}})
+
+	for _, tc := range []struct {
+		name     string
+		applied  *fedPackage // the package the binding applied before; nil: none
+		pointer  fedPackage
+		plan     fakeAnswer
+		mode     string
+		sync     bool
+		recorded bool
+	}{
+		{name: "a package that changes nothing", applied: &before, pointer: pkg, plan: unchanged, recorded: true},
+		{name: "a package whose plan only holds", applied: &before, pointer: pkg, plan: holds, recorded: true},
+		{name: "a policy that only plans", applied: &before, pointer: pkg, plan: unchanged, mode: config.GitOpsModePlanOnly},
+		{name: "a sync under a policy that only plans", applied: &before, pointer: pkg, plan: unchanged, mode: config.GitOpsModePlanOnly, sync: true, recorded: true},
+		{name: "the first package by itself", pointer: pkg, plan: unchanged},
+		{name: "the first package synced", pointer: pkg, plan: unchanged, sync: true, recorded: true},
+		{name: "a package older than the applied one", applied: &pkg, pointer: older, plan: unchanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := fedNorca(tc.pointer)
+			api.plans = []fakeAnswer{tc.plan}
+
+			b := federationBinding(false, key.publicPEM)
+			if tc.mode != "" {
+				b = b.WithMode(tc.mode)
+			}
+
+			store := &MemoryStore{}
+			was := &BindingStatus{Binding: b.Name}
+			if tc.applied != nil {
+				was = appliedStatus(b, *tc.applied)
+			}
+			if tc.sync {
+				was.SyncRequestPending = "s1"
+			}
+			if err := store.Save(t.Context(), b, was); err != nil {
+				t.Fatal(err)
+			}
+			r := fedReconciler(t, api, b, store, nil)
+
+			if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			st, err := store.Load(t.Context(), b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Phase != PhaseInSync || api.count(applyCall) != 0 {
+				t.Fatalf("status %+v, %d applies; want InSync without an apply", st, api.count(applyCall))
+			}
+
+			if !tc.recorded {
+				if st.LastAppliedCommit != was.LastAppliedCommit || st.LastAppliedObject != was.LastAppliedObject || st.LastAppliedDigest != was.LastAppliedDigest {
+					t.Fatalf("status %+v; want the applied package as it was (%q)", st, was.LastAppliedCommit)
+				}
+
+				return
+			}
+
+			if st.LastAppliedCommit != revisionOf(tc.pointer) || st.LastAppliedObject != tc.pointer.pointer.Object ||
+				st.LastAppliedDigest != tc.pointer.pointer.Digest || st.PreviousAppliedCommit != was.LastAppliedCommit {
+				t.Fatalf("status %+v; want %s recorded as applied after %q", st, revisionOf(tc.pointer), was.LastAppliedCommit)
+			}
+			if tc.plan == holds && !slices.Equal(st.Held, []string{held}) {
+				t.Fatalf("held %v", st.Held)
+			}
+		})
+	}
+}
+
 func TestBindingSource_Federation(t *testing.T) {
 	if got := BindingSource(federationBinding(false, "a", "b")); got != "the federation package (2 trusted keys)" {
 		t.Fatalf("source %q", got)

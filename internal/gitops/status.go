@@ -55,7 +55,8 @@ type BindingStatus struct {
 	// compares the object of the pointer with it: a package published below
 	// it is not applied by itself (Older).
 	LastAppliedObject string `json:"lastAppliedObject,omitempty"`
-	// LastApplied is when a commit was last applied.
+	// LastApplied is when a commit was last applied, or found applied by a
+	// federation run that had nothing to do (Result.AsApplied).
 	LastApplied time.Time `json:"lastApplied,omitzero"`
 	// PreviousAppliedCommit is the commit applied before the last one:
 	// where gitops rollback goes back to.
@@ -452,8 +453,17 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		}
 	case OutcomeInSync:
 		st.Phase = PhaseInSync
-		if res.Recorded && res.Commit != "" {
-			// The applied package under its new pair.
+		if (res.Recorded || res.AsApplied) && res.Commit != "" {
+			// A package the region runs as it is, found by a run that would
+			// have applied, is applied from now on.
+			if res.AsApplied && st.LastAppliedCommit != res.Commit {
+				if st.LastAppliedCommit != "" {
+					st.PreviousAppliedCommit = st.LastAppliedCommit
+				}
+				st.LastApplied = now
+			}
+			// Else the applied package: under the new pair of a promotion,
+			// or as it was.
 			st.LastAppliedCommit, st.LastAppliedDigest, st.LastAppliedObject = res.Commit, res.Digest, res.Object
 		}
 	case OutcomePlanned:

@@ -138,6 +138,11 @@ type Result struct {
 	// applied package under another pair (a federation run after a
 	// promotion): Commit becomes the applied revision.
 	Recorded bool `json:"recorded,omitempty"`
+	// AsApplied says that a federation run that would have applied found
+	// nothing to do: the region is as the package of Commit makes it, but for
+	// what it holds, so Commit becomes the applied revision as after an
+	// apply. A run that only planned says nothing of it.
+	AsApplied bool `json:"as_applied,omitempty"`
 	// Digest is the digest of the package a federation run applied or
 	// recorded, whole: the revision keeps only 12 hex digits of it.
 	Digest string `json:"digest,omitempty"`

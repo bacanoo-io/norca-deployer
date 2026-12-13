@@ -228,7 +228,8 @@ func (r *Reconciler) federationHead(ctx context.Context, client APIClient, b *co
 // published as a pair that is not above the one of the applied package is
 // then only planned (Result.Older), unless a person asked to apply that
 // revision (Runner.OlderAllowed). Any other the servers plan and apply, as
-// the policy says, as a federation run: the stack federation of
+// the policy says, as a federation run (a run that applies and finds nothing
+// to do makes the package the applied one, Result.AsApplied): the stack federation of
 // norca-system, in their region, with the values file of that region and
 // the package object it applies. A signature vouches for the stack, so the
 // servers are not asked how they evaluate it.
@@ -331,6 +332,10 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	})
 	if res != nil {
 		res.Digest, res.Object, res.Older = p.Digest, p.Object, older
+		// Nothing to do in a run that would have applied: the region runs
+		// this package, also when the plan shows only what it holds, which
+		// is all an apply leaves of it too.
+		res.AsApplied = res.Outcome == OutcomeInSync && !b.PlanOnly()
 	}
 
 	return res, err

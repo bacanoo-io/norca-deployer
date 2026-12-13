@@ -52,8 +52,11 @@ GitHub release.
   `norca-system/base: an apply takes over resources no release owns: namespace/team`.
   `norca-deployer gitops sync --object norca-system/federation` applies it, with the `adopt` of the Binding; then
   each package of the pointer applies by itself, and under the mode `plan-only` each sync applies the package of the
-  pointer. A sync whose package plans no change is `InSync` but no apply: `lastAppliedCommit` stays, so after such a
-  sync of the first package the next package is again only planned. A Binding written with a `sync_request` applies
+  pointer. A run that may apply and whose package plans no change (or only what it holds) is `InSync` and
+  makes that package the applied one: `lastAppliedCommit`, `lastAppliedDigest` and `lastAppliedObject` name it, so
+  `norca-federation status` shows the pair the region runs, and after such a sync of the first package the next
+  package applies by itself. A run that only plans (the mode `plan-only` without a sync, the first package before
+  its sync, a package older than the applied one) records nothing. A Binding written with a `sync_request` applies
   its first package at once. A federation run without `adopt` that would take resources over fails with what it
   takes over and names `federation.adopt` of the Binding.
 - `norca-gitops` reads the pointer of the federation Binding at once when the servers publish
