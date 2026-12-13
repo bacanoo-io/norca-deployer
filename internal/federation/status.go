@@ -112,7 +112,13 @@ func writeBinding(b *strings.Builder, v *BindingView, err error) {
 			since = " since " + v.WaitSince.UTC().Format(time.RFC3339)
 		}
 
-		fmt.Fprintf(b, "Waiting: %d runs waited for the package%s\n", v.Waits, since)
+		// The words of the operator's Ready message and of gitops status.
+		runs := "runs"
+		if v.Waits == 1 {
+			runs = "run"
+		}
+
+		fmt.Fprintf(b, "Waiting: %d %s waited for the package%s\n", v.Waits, runs, since)
 	}
 
 	if v.Older != "" {

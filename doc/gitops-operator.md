@@ -353,16 +353,24 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   pause ends the pending requests too. A request the operator cannot record starts no run; its reconcile is made
   again. A request that is pending while only a heal runs gets a run of its own after the heal.
 - **A request of the federation Binding is for the package the status showed when it was asked**, the revision in
-  `lastSeenCommit` at that moment (`syncRequestCommit`, `pruneGuardedRequestCommit`): you decided on that
-  package, its plan and what it holds. When the status showed no pointer yet, the request is for the pointer of the
-  first run that reads one, and for no later one. A run that reads another pointer (the request waited for a
-  package the region did not hold, and the origin published again) is an ordinary run: it applies as the policy
-  says, prunes nothing that is held, and ends the request without what it asked for. `requestEnded` in the
-  status, the message of `Ready` and the `Request:` row of `gitops status` then say so with both revisions, for
-  example `prune_guarded_request "p1" was asked for e1.v2-47ae989adcb7, and the pointer names e1.v3-0c1f6b2a9d11
-  now: it ended without an apply or a prune for it; look at the status of this package and ask again`. A run that
-  only records a promotion prunes nothing: a prune-guarded request asked for that revision stays pending, and the
-  operator runs the Binding again for it.
+  `lastSeenCommit` at that moment (`syncRequestCommit`, `pruneGuardedRequestCommit`). That is the pointer the
+  last poll or run read, not always a package a run has planned: while `lastSeenCommit` is not the revision of
+  the last run (`lastGoodCommit`, or the failed one), `held`, `takesOver` and `stacks` in the status are still
+  those of the package before, and a `--prune-guarded` asked then makes the held changes of the new package
+  without you having seen them. Ask it when the status shows the plan of the package you mean. When the status
+  showed no pointer yet, the request is for the first pointer a poll or a run reads after it, and for no later
+  one: it is bound when the pointer is read, also when that run is stopped or cannot write its end. A status
+  written before requests kept their revision counts a pending request for the pointer it shows. A run that reads
+  another pointer (the request waited for a package the region did not hold, and the origin published again) is
+  an ordinary run: it plans or applies as the policy says, prunes nothing that is held, and ends the request
+  without what it asked for. `requestEnded` in the status, the message of `Ready` and the `Request:` row of
+  `gitops status` then say so with both revisions, for example `prune_guarded_request "p1" was asked for
+  e1.v2-47ae989adcb7, and the pointer names e1.v3-0c1f6b2a9d11 now: the request ended because the package
+  changed, and the run of e1.v3-0c1f6b2a9d11 went on as the policy says, without a prune of what is held; look at
+  the status of this package and ask again`. It is said until the next request, or until a run without a request
+  ends `InSync`. A run that only records a promotion prunes nothing: a prune-guarded request asked for that
+  revision stays pending, and the operator runs the Binding again for it. A heal of the federation Binding does
+  not change the pointer the status shows, so a request asked while it runs is for the pointer.
 - **A request you take back is dropped.** Removing `sync_request` or `prune_guarded_request` from the spec, or
   setting it back to the served value, while it is pending drops it from the status: it is not served, and the
   retries and later runs do not carry it. A run that already started with it is not stopped.
@@ -412,7 +420,7 @@ it was asked for (`pruneGuardedRequestCommit`; `syncRequestCommit` is that of th
 not write its status leaves the request pending, so the next run of that package makes the held changes again if
 any are left; when the pointer names another package by then, the request ends (`requestEnded`). `waits` and
 `waitSince` are the runs that waited for a package the region does not hold yet, and since when; the messages of
-`Ready` and `Progressing` repeat them (`... (6 runs waited since 2026-12-13T10:00:00Z)`).
+`Ready` and `Progressing` repeat them (`... (6 runs waited for the package since 2026-12-13T10:00:00Z)`; `gitops status` and `norca-federation status` show the same words in their `Waiting:` row).
 
 ## What differs from the watcher
 

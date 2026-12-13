@@ -1270,3 +1270,108 @@ func TestReconciler_RequestWhileAHealRuns(t *testing.T) {
 		t.Fatalf("scheduled %v, queued %v, err %v; want a run after the heal", ok, queued, err)
 	}
 }
+
+// A request no revision is bound to yet is bound where the status first
+// shows a pointer, the poll here, and not only at the end of a run: a run
+// that is stopped, or whose end is not written, leaves it bound.
+func TestReconciler_RequestBoundWhereThePointerIsSeen(t *testing.T) {
+	key := newFedKey(t)
+	second := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	api := fedNorca(second)
+
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+	// Taken before any pointer was seen; the binding is paused, so the poll
+	// starts no run.
+	st := &BindingStatus{Binding: b.Name, Phase: PhasePaused, Paused: true, SyncRequestPending: "s1", PruneGuardedRequestPending: "p1"}
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+	r := fedReconciler(t, api, b, store, nil)
+
+	r.PollOnce(t.Context(), b.Name)
+
+	got, err := store.Load(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastSeenCommit != revisionOf(second) || got.SyncRequestCommit != revisionOf(second) || got.PruneGuardedRequestCommit != revisionOf(second) {
+		t.Fatalf("status %+v; want the requests bound to %s by the poll that saw it", got, revisionOf(second))
+	}
+}
+
+// A status of an older program holds a pending request without its revision
+// next to the pointer it showed: the request is for that pointer, never for
+// a later one.
+func TestReconciler_LegacyRequestBoundToTheShownPointer(t *testing.T) {
+	key := newFedKey(t)
+	first := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+	second := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	third := signedPackage(t, key, 1, 3, fedStackFiles("c"), "")
+	api := fedNorca(first, second, third) // the pointer names 1.3
+
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+	st := appliedStatus(b, first)
+	st.LastSeenCommit = revisionOf(second)
+	st.PruneGuardedRequestPending = "p1"
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+	r := fedReconciler(t, api, b, store, nil)
+
+	r.PollOnce(t.Context(), b.Name)
+
+	req := RunRequest{PruneGuarded: "p1"}
+	got := served(t, r, store, b, req)
+	if applies := fedApplies(api); !slices.Equal(applies, []bool{false}) || got.LastAppliedCommit != revisionOf(third) {
+		t.Fatalf("PruneGuarded of the applies %v, applied %s; want %s applied without a prune", applies, got.LastAppliedCommit, revisionOf(third))
+	}
+	for _, want := range []string{"ask again", revisionOf(second), revisionOf(third), "the package changed"} {
+		if !strings.Contains(got.RequestEnded, want) {
+			t.Fatalf("requestEnded %q; want %q in it", got.RequestEnded, want)
+		}
+	}
+	if strings.Contains(got.RequestEnded, "without an apply") {
+		t.Fatalf("requestEnded %q says nothing was applied, and %s was", got.RequestEnded, revisionOf(third))
+	}
+
+	// A later run without a request that ends InSync has nothing left to
+	// say of the ended one.
+	if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Load(t.Context(), b); err != nil || got.Phase != PhaseInSync || got.RequestEnded != "" {
+		t.Fatalf("status %+v (%v); want InSync and no ended request", got, err)
+	}
+}
+
+// The start of a heal does not make the status of a federation binding show
+// the good commit the heal restores in place of the pointer the poll saw: a
+// request taken then is for the pointer.
+func TestReconciler_HealKeepsThePointerTheStatusShows(t *testing.T) {
+	key := newFedKey(t)
+	first := signedPackage(t, key, 1, 1, fedStackFiles("a"), "")
+	second := signedPackage(t, key, 1, 2, fedStackFiles("b"), "")
+	api := fedNorca(first, second)
+
+	b := federationBinding(false, key.publicPEM)
+	store := &MemoryStore{}
+	st := appliedStatus(b, first)
+	st.LastSeenCommit = revisionOf(second)
+	if err := store.Save(t.Context(), b, st); err != nil {
+		t.Fatal(err)
+	}
+	r := fedReconciler(t, api, b, store, nil)
+
+	// Whatever the heal does with these servers.
+	_ = r.ReconcileBinding(t.Context(), b.Name, triggerHeal, &WebhookEvent{Event: "heal", CommitSHA: revisionOf(first)})
+
+	got, err := store.Load(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastSeenCommit != revisionOf(second) {
+		t.Fatalf("lastSeenCommit %s after a heal of %s; want the pointer %s", got.LastSeenCommit, revisionOf(first), revisionOf(second))
+	}
+}

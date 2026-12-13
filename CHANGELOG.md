@@ -79,8 +79,8 @@ GitHub release.
   (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded or failed without a retry; a pause ends the
   pending ones. A run prunes only for a prune-guarded request the status holds as pending; a request that cannot be
   recorded starts no run. A request of the federation Binding is for the package the status showed when it was
-  asked (`syncRequestCommit`, `pruneGuardedRequestCommit`; with no pointer seen yet, the pointer of the first run
-  that reads one): a run of another package neither applies nor prunes for it and ends it, and `requestEnded` (the
+  asked (`syncRequestCommit`, `pruneGuardedRequestCommit`; with no pointer seen yet, the first pointer a poll or
+  a run reads after it; a status without the revision, the pointer it shows): a run of another package neither applies nor prunes for it and ends it, and `requestEnded` (the
   `Ready` message, the `Request:` row of `gitops status` and of `norca-federation status`) says to ask again. A run
   that only records a promotion leaves a prune-guarded request pending and the Binding is run again for it. A
   pending request removed from the spec, or set back to the served value, is dropped and not served.

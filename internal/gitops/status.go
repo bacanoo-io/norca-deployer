@@ -164,7 +164,7 @@ type BindingStatus struct {
 	// SyncRequestCommit and PruneGuardedRequestCommit are the revisions the
 	// pending requests of a federation binding were asked for: the pointer
 	// the status showed (LastSeenCommit) when the request was taken, or,
-	// when it showed none yet, the pointer of the first run that read one.
+	// when it showed none yet, the first pointer a poll or a run read (sees).
 	// A request counts for the package of that revision only: a run of
 	// another revision ends it and neither applies nor prunes for it
 	// (RequestEnded). SyncRequestOlderCommit is the OlderCommit the status
@@ -243,11 +243,54 @@ func (st *BindingStatus) Waiting() string {
 		since = " since " + st.WaitSince.UTC().Format(time.RFC3339)
 	}
 
+	// Only the package of a federation pointer is waited for (ErrAwaited).
 	if st.Waits == 1 {
-		return "1 run waited" + since
+		return "1 run waited for the package" + since
 	}
 
-	return fmt.Sprintf("%d runs waited%s", st.Waits, since)
+	return fmt.Sprintf("%d runs waited for the package%s", st.Waits, since)
+}
+
+// sees records commit as the last one seen: every write of LastSeenCommit
+// but those of Succeeded and Failed. bound is set for a federation binding,
+// whose pending requests count for one revision: one that has none yet gets
+// it here (bindRequests), so that no later pointer can take it over.
+func (st *BindingStatus) sees(commit string, bound bool) {
+	if commit == "" {
+		return
+	}
+
+	if bound {
+		st.bindRequests(commit)
+	}
+
+	st.LastSeenCommit = commit
+}
+
+// unboundRevision is the revision a pending request without one counts for:
+// the pointer the status shows (a status written before the requests kept
+// their revision: the person saw that pointer), else rev, the first pointer
+// read since the request was taken; "" when neither is known.
+func (st *BindingStatus) unboundRevision(rev string) string {
+	if st.LastSeenCommit != "" {
+		return st.LastSeenCommit
+	}
+
+	return rev
+}
+
+// bindRequests gives the pending requests that have no revision yet theirs
+// (unboundRevision), before the status shows the pointer rev.
+func (st *BindingStatus) bindRequests(rev string) {
+	to := st.unboundRevision(rev)
+
+	if st.SyncRequestPending != "" && st.SyncRequestCommit == "" {
+		st.SyncRequestCommit = to
+	}
+
+	if st.PruneGuardedRequestPending != "" && st.PruneGuardedRequestCommit == "" {
+		st.PruneGuardedRequestCommit = to
+	}
 }
 
 // endWait ends the count of the runs that waited.
@@ -293,23 +336,37 @@ func (q *boundRequest) allowsOlder(rev string) bool {
 	return asked.Sync != "" && rev != "" && q.SyncOlderCommit == rev
 }
 
-// boundRequest is pendingRequest with the revisions.
+// boundRequest is pendingRequest with the revisions. A request without one
+// on a status that shows a pointer counts for that pointer; only one taken
+// before any pointer was seen is left for the first pointer a run reads.
 func (st *BindingStatus) boundRequest() *boundRequest {
-	return &boundRequest{RunRequest: st.pendingRequest(), SyncCommit: st.SyncRequestCommit,
+	q := &boundRequest{RunRequest: st.pendingRequest(), SyncCommit: st.SyncRequestCommit,
 		PruneGuardedCommit: st.PruneGuardedRequestCommit, SyncOlderCommit: st.SyncRequestOlderCommit}
+
+	if q.Sync != "" && q.SyncCommit == "" {
+		q.SyncCommit = st.unboundRevision("")
+	}
+
+	if q.PruneGuarded != "" && q.PruneGuardedCommit == "" {
+		q.PruneGuardedCommit = st.unboundRevision("")
+	}
+
+	return q
 }
 
 // settleRequests is what a run of a federation binding that read the pointer
 // of the revision rev does with the pending requests, whatever its end: one
 // asked for another revision ends without what it asked for (it is served,
-// and RequestEnded says to ask again), and one no run has bound yet is bound
-// to rev. It returns the requests it ended. A run that read no pointer (rev
-// is "") settles nothing.
+// and RequestEnded says to ask again), and one that has no revision yet
+// gets it (bindRequests). It returns the requests it ended. A run that read
+// no pointer (rev is "") settles nothing. It is called before the end of the
+// run writes LastSeenCommit (Succeeded, Failed).
 func (st *BindingStatus) settleRequests(rev string) (dropped RunRequest) {
 	if rev == "" {
 		return dropped
 	}
 
+	st.bindRequests(rev)
 	_, dropped = st.boundRequest().forRevision(rev)
 
 	var why []string
@@ -325,15 +382,8 @@ func (st *BindingStatus) settleRequests(rev string) (dropped RunRequest) {
 	if dropped.asks() {
 		st.endRequest(dropped)
 		st.RequestEnded = strings.Join(why, " and ") + ", and the pointer names " + rev +
-			" now: it ended without an apply or a prune for it; look at the status of this package and ask again"
-	}
-
-	if st.SyncRequestPending != "" && st.SyncRequestCommit == "" {
-		st.SyncRequestCommit = rev
-	}
-
-	if st.PruneGuardedRequestPending != "" && st.PruneGuardedRequestCommit == "" {
-		st.PruneGuardedRequestCommit = rev
+			" now: the request ended because the package changed, and the run of " + rev +
+			" went on as the policy says, without a prune of what is held; look at the status of this package and ask again"
 	}
 
 	return dropped
@@ -397,7 +447,7 @@ func (st *BindingStatus) unserved(req RunRequest) (left RunRequest, fresh bool) 
 // and returns them. A newer request replaces a pending one of its kind,
 // which no run ends any more. bound is set for a federation binding: a
 // request newly taken is then for the revision the status shows
-// (LastSeenCommit; none yet leaves it to the first run that reads the
+// (LastSeenCommit; none yet leaves it to the first poll or run that reads a
 // pointer), and a sync also notes the older package the status shows
 // (OlderCommit), which only such a sync applies.
 func (st *BindingStatus) takeRequest(req RunRequest, bound bool) RunRequest {

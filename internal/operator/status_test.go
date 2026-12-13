@@ -473,11 +473,11 @@ func TestStatus_ReadyNamesTheWaitAndAnEndedRequest(t *testing.T) {
 		Waits: 4, WaitSince: since, RequestEnded: "sync_request \"s1\" ended: ask again"}}
 	s.setConditions(time.Now())
 
-	want := "fetching the package (4 runs waited since 2026-12-13T10:00:00Z); sync_request \"s1\" ended: ask again"
+	want := "fetching the package (4 runs waited for the package since 2026-12-13T10:00:00Z); sync_request \"s1\" ended: ask again"
 	if ready := s.Condition(controller.ConditionReady); ready == nil || ready.Message != want {
 		t.Fatalf("Ready %+v; want the message %q", ready, want)
 	}
-	if p := s.Condition(controller.ConditionProgressing); p == nil || p.Message != "the run is retried: 4 runs waited since 2026-12-13T10:00:00Z" {
+	if p := s.Condition(controller.ConditionProgressing); p == nil || p.Message != "the run is retried: 4 runs waited for the package since 2026-12-13T10:00:00Z" {
 		t.Fatalf("Progressing %+v", p)
 	}
 

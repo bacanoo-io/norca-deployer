@@ -712,17 +712,17 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		)
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
+			// A request asked for another package than the one this run
+			// read ends here, whatever the failure; one that has no
+			// revision yet gets it before the status shows this one.
+			if binding.IsFederation() {
+				moved = st.settleRequests(entry.CommitSHA)
+			}
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
 			}
 			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
-			// A request asked for another package than the one this run
-			// read ends here, whatever the failure; one no run has bound
-			// yet is for this package from now on.
-			if binding.IsFederation() {
-				moved = st.settleRequests(entry.CommitSHA)
-			}
 			// A failure that is retried keeps the requests of a person for
 			// its retry; any other failure is their answer.
 			if ended = !st.retried(); ended {
@@ -786,8 +786,12 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	phase := st.restingPhase()
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Phase = PhaseApplying
-		if c := getEventCommit(event); c != "" {
-			st.LastSeenCommit = c
+		// The commit of a heal is the good one it sets the releases back
+		// to, not what the pointer of a federation binding names: the
+		// status of such a binding goes on showing the pointer the poll
+		// saw, which a request taken now is for.
+		if c := getEventCommit(event); c != "" && (trigger != triggerHeal || !binding.IsFederation()) {
+			st.sees(c, binding.IsFederation())
 		}
 	})
 
@@ -849,11 +853,20 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// pushed without a person, so a stack without a signature is sent to
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
-	named := false
+	named, seen := false, !binding.IsFederation()
 	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Federation: r.federationVerifier(), Applied: applied, AppliedDigest: appliedDigest, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
+			// The run read the pointer: a request that has no revision yet
+			// is for this one from here on, also when the run is stopped or
+			// its end is not written.
+			if !seen {
+				seen = true
+				if _, err := r.updateStatus(ctx, &binding, func(cur *BindingStatus) { cur.sees(e.Commit, true) }); err != nil && !unregistered(ctx) {
+					log("WARN", "The pointer the run read was not recorded in the status", err)
+				}
+			}
 		}
 		if e.Stack != "" {
 			entry.Stack = e.Stack
@@ -897,12 +910,19 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		again bool
 	)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
-		st.Succeeded(res, r.now())
-		end := req
 		if binding.IsFederation() {
 			// The run applied and pruned only for the requests asked for
 			// its package: the others end with a word to ask again.
 			moved = st.settleRequests(res.Commit)
+		}
+		st.Succeeded(res, r.now())
+		end := req
+		if binding.IsFederation() {
+			// What an ended request left to say is said until a run without
+			// a request ends InSync.
+			if !moved.asks() && !req.asks() && st.Phase == PhaseInSync {
+				st.RequestEnded = ""
+			}
 			// A run that only recorded a promotion pruned nothing: the
 			// prune-guarded request stays for the next run of this package.
 			if res.Recorded && end.PruneGuarded != "" && end.PruneGuarded == st.PruneGuardedRequestPending {
@@ -921,7 +941,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		r.armWindow(binding.Name, windowWait)
 	}
 	if moved.asks() {
-		log("TRIGGER", moved.String()+" was asked for another package than "+res.Commit+": it ended without an apply or a prune for it; ask again", nil)
+		log("TRIGGER", moved.String()+" was asked for another package than "+res.Commit+": it ended because the package changed, and the run went on as the policy says; ask again", nil)
 	}
 	if again {
 		log("TRIGGER", fmt.Sprintf("The run recorded a promotion and pruned nothing: prune_guarded_request %q is run again for %s", req.PruneGuarded, res.Commit), nil)
@@ -1303,7 +1323,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			run, _ = st.ShouldRun(head, b.MaxFailures(), r.now())
 		}
 		// Watched also while paused or Degraded.
-		st.LastSeenCommit = head
+		st.sees(head, b.IsFederation())
 	})
 	// The poll looks at the deployments that wait for approval too: the
 	// binding is InSync when they succeed.

@@ -1231,7 +1231,8 @@ func TestFederationRun_InSyncIsApplied(t *testing.T) {
 				was = appliedStatus(b, *tc.applied)
 			}
 			if tc.sync {
-				was.SyncRequestPending = "s1"
+				// Asked when the status showed the pointer.
+				was.SyncRequestPending, was.SyncRequestCommit = "s1", revisionOf(tc.pointer)
 			}
 			if err := store.Save(t.Context(), b, was); err != nil {
 				t.Fatal(err)
@@ -1304,5 +1305,69 @@ func TestBindingStatus_FailedKeepsOlderAndDatesTheWait(t *testing.T) {
 	st.Succeeded(&Result{Outcome: OutcomeInSync, Commit: "e1.v2-aaaaaaaaaaaa"}, now.Add(time.Hour))
 	if st.Waits != 0 || !st.WaitSince.IsZero() || st.Waiting() != "" {
 		t.Fatalf("status %+v; want no wait after a run that succeeded", st)
+	}
+}
+
+// The revision of a pending request: the pointer the status showed when it
+// was taken; for one taken before any, the first pointer the status shows;
+// for one of a status without the revision, the pointer that status shows.
+func TestBindingStatus_RequestBoundWhereTheRevisionIsSeen(t *testing.T) {
+	t.Parallel()
+
+	req := RunRequest{Sync: "s1", PruneGuarded: "p1"}
+
+	t.Run("taken before any pointer", func(t *testing.T) {
+		st := &BindingStatus{}
+		st.takeRequest(req, true)
+		if asked, _ := st.boundRequest().forRevision("r2"); asked != req {
+			t.Fatalf("asked %v for the first pointer; want %v", asked, req)
+		}
+
+		st.sees("r2", true)
+		st.sees("r3", true)
+		if st.LastSeenCommit != "r3" || st.SyncRequestCommit != "r2" || st.PruneGuardedRequestCommit != "r2" {
+			t.Fatalf("status %+v; want the requests bound to r2", st)
+		}
+		if asked, dropped := st.boundRequest().forRevision("r3"); asked.asks() || dropped != req {
+			t.Fatalf("asked %v, dropped %v for r3; want all dropped", asked, dropped)
+		}
+	})
+
+	t.Run("a status without the revision", func(t *testing.T) {
+		st := &BindingStatus{LastSeenCommit: "r2", SyncRequestPending: "s1", PruneGuardedRequestPending: "p1"}
+		if asked, dropped := st.boundRequest().forRevision("r3"); asked.asks() || dropped != req {
+			t.Fatalf("asked %v, dropped %v for r3; want all dropped", asked, dropped)
+		}
+		if asked, _ := st.boundRequest().forRevision("r2"); asked != req {
+			t.Fatalf("asked %v for r2; want %v", asked, req)
+		}
+
+		st.sees("r3", true)
+		if st.SyncRequestCommit != "r2" || st.PruneGuardedRequestCommit != "r2" {
+			t.Fatalf("status %+v; want the requests bound to r2", st)
+		}
+	})
+
+	t.Run("no binding of revisions", func(t *testing.T) {
+		st := &BindingStatus{PruneGuardedRequestPending: "p1"}
+		st.sees("c1", false)
+		if st.LastSeenCommit != "c1" || st.PruneGuardedRequestCommit != "" {
+			t.Fatalf("status %+v; want no revision for the request of a binding of a repository", st)
+		}
+	})
+}
+
+// The wait reads the same wherever it is shown, with one run too.
+func TestBindingStatus_WaitingWording(t *testing.T) {
+	t.Parallel()
+
+	since := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	for waits, want := range map[int]string{
+		1: "1 run waited for the package since 2026-12-13T10:00:00Z",
+		6: "6 runs waited for the package since 2026-12-13T10:00:00Z",
+	} {
+		if got := (&BindingStatus{Waits: waits, WaitSince: since}).Waiting(); got != want {
+			t.Fatalf("Waiting() = %q; want %q", got, want)
+		}
 	}
 }
