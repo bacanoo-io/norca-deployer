@@ -356,11 +356,18 @@ the namespace of the binding, item `entries`, a JSON list:
   in reverse order) through the servers' stack destroy, after it listed them and asked (or with `--yes`), and
   pauses the binding, so that the next push or poll does not install it again; `gitops resume` lets it run, and the
   next poll installs the head again (no commit counts as good after a destroy). It is never started by a push, a poll
-  or a drift. The stack of a federation binding is destroyed as a
-  federation destroy of the servers' region: the servers keep the resources whose deletion stops work (a namespace or
-  a node pool in use) and the releases that hold them, the command lists them
-  (`- node-pool/batch: node pool`), and the status of the binding has them in `held`;
-  `gitops destroy <binding> --prune-guarded` has the servers remove those too.
+  or a drift.
+- `gitops destroy --object <namespace>/<name>` does the same for a Binding object of the operator
+  [norca-gitops](gitops-operator.md#the-cli): the binding and its status are those of the object, and the servers are
+  asked with the token of the command (`--norca-token-env`), not with one of the Binding. The object is paused in its
+  spec (`paused`, `pause_reason`) before anything is uninstalled, as the operator would install the stack again
+  otherwise, and stays paused when the destroy fails; `gitops resume --object` lets the operator install it again.
+  The stack of a federation Binding (`--object norca-system/federation`) is destroyed as a federation destroy of the
+  servers' region: the servers keep the resources whose deletion stops work (a namespace or a node pool in use) and
+  the releases that hold them, the command lists them (`- node-pool/batch: node pool`), and the status of the object
+  has them in `held`; `gitops destroy --object norca-system/federation --prune-guarded` has the servers remove those
+  too. Only a Binding object with a federation source takes `--prune-guarded`: it is refused for any other, before
+  anything is written, and without `--object`, as the bindings of the plan are no federation bindings.
 - `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the

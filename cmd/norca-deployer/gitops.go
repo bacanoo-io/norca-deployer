@@ -1155,6 +1155,7 @@ func newGitOpsDestroyCmd() *cobra.Command {
 		cluster      clusterFlags
 		yes          bool
 		pruneGuarded bool
+		object       objectFlag
 	)
 	cmd := &cobra.Command{
 		Use:   "destroy <binding>",
@@ -1165,18 +1166,31 @@ that the next push or poll does not install it again; gitops resume lets it run.
 Never started by a push, a poll or a drift. Without --yes it lists the releases
 and asks.
 
-The stack of a federation binding is destroyed as a federation destroy: the
+With --object the stacks of a Binding object of the operator norca-gitops are
+destroyed: the binding and its status are those of the object, the object is
+paused in its spec before anything is uninstalled (gitops resume --object
+lets the operator install it again), and the servers are asked with the
+token of this command (--norca-token-env), not with one of the Binding.
+
+  norca-deployer gitops destroy --object norca-system/federation
+
+The stack of a federation Binding is destroyed as a federation destroy: the
 servers keep the resources whose deletion stops work (a namespace or a node
 pool in use), and the releases that hold them; the command lists what they
-held. --prune-guarded has them remove those too.`,
-		Args: usageArgs(cobra.ExactArgs(1)),
+held and writes it to the status of the object (held). --prune-guarded has
+them remove those too. Only a Binding object with a federation source takes
+--prune-guarded: the bindings of the plan are no federation bindings.`,
+		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if object.set() {
+				return object.destroy(cmd, cluster.client, yes, pruneGuarded)
+			}
+			if err := refuseFlags(cmd, []string{"prune-guarded"}, "needs --object: only a Binding object with a federation source holds resources"); err != nil {
+				return err
+			}
 			b, err := planBinding(args[0])
 			if err != nil {
 				return err
-			}
-			if pruneGuarded && !b.IsFederation() {
-				return fmt.Errorf("--prune-guarded is for a federation binding: the destroy of the binding %s holds nothing", b.Name)
 			}
 			client, err := cluster.client()
 			if err != nil {
@@ -1200,7 +1214,7 @@ held. --prune-guarded has them remove those too.`,
 				return errors.New("not destroyed")
 			}
 			runner := &gitops.Runner{
-				Client: client, PruneGuarded: pruneGuarded,
+				Client: client,
 				Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) },
 			}
 			held, err := gitops.DestroyStacks(cmd.Context(), runner, b, st)
@@ -1222,12 +1236,15 @@ held. --prune-guarded has them remove those too.`,
 	cluster.register(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
 	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false,
-		"Of a federation binding: also remove the resources whose deletion stops work, which its destroy holds otherwise")
+		"With --object of a federation Binding: also remove the resources whose deletion stops work, which its destroy holds otherwise")
+	object.register(cmd)
 	return cmd
 }
 
 // writeDestroyHeld lists what the destroy of a federation binding held: the
-// resources are still there, with the releases that hold them.
+// resources are still there, with the releases that hold them. binding is
+// how the command names the binding: "--object <namespace>/<name>" for a
+// Binding object.
 func writeDestroyHeld(out io.Writer, binding string, held []string) {
 	if len(held) == 0 {
 		return

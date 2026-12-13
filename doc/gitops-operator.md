@@ -299,9 +299,9 @@ Binding, one without a webhook and a wrong signature are all answered with the s
 
 ## The CLI
 
-The commands of `gitops` that take a binding name, and `workbook status`, `pause`, `resume` and `sync`, take
-**`--object <namespace>/<name>`** for a Binding object instead, over the HTTP API of the cluster; the token of the
-CLI needs `write` on the object.
+`gitops status`, `pause`, `resume`, `sync` and `destroy`, and `workbook status`, `pause`, `resume` and `sync`, take
+**`--object <namespace>/<name>`** for a Binding object instead of a binding name, over the HTTP API of the cluster;
+the token of the CLI needs `write` on the object.
 
 - **`gitops ... --object`** reaches the API with the cluster flags (`--server`, `--norca-token-env`, the CA and the
   client certificate, or `NORCA_ADDR`, `NORCA_TOKEN`, ...), directly: run it where the API is reachable.
@@ -386,6 +386,17 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
 - **A request you take back is dropped.** Removing `sync_request` or `prune_guarded_request` from the spec, or
   setting it back to the served value, while it is pending drops it from the status: it is not served, and the
   retries and later runs do not carry it. A run that already started with it is not stopped.
+- `destroy` uninstalls the releases of the Binding's stacks through the servers' stack destroy, after it listed them
+  and asked (or with `--yes`). It runs in the CLI, with the token of the CLI, which so needs what the destroy of the
+  stacks needs beside the write of the object and of its status; no token of the Binding is read. It sets
+  `spec.paused` and `spec.pause_reason` **before** it uninstalls anything, so the operator does not install the
+  stack again, and the pause stays when the destroy fails; a run of the operator that is under way is not stopped,
+  so look at the status first. Then it writes the status of a destroyed binding (`paused`, no `lastGoodCommit`, so
+  the run after `resume` installs the stack again) and leaves the other fields of the status as they are. The stack
+  of the federation Binding is destroyed as a federation destroy, which holds what stops work: the command lists it
+  and writes it to `held`, and `norca-deployer gitops destroy --object norca-system/federation --prune-guarded` has
+  the servers remove that too. A Binding without a `federation` source is refused `--prune-guarded`, and nothing is
+  written; a Binding that has not run yet has no stack to destroy.
 - **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
   the new head.
 

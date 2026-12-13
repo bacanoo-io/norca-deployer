@@ -83,9 +83,13 @@ GitHub release.
   stops work (`<kind>/<namespace>/<name>: <reason>`); a Binding whose plan holds them and has nothing else to do is
   `InSync`, and `Ready` names them. After a run that applied, `held` is what the servers held when they applied, as
   the outcomes of the operation name it: also a deletion the plan showed as plain and the servers held because the
-  resource changed while the run deleted it. `gitops destroy` of a federation binding is sent as a federation destroy
-  (its stack names no region), so the servers keep the resources whose deletion stops work and the releases that hold
-  them; the command lists what they held, and `gitops destroy <binding> --prune-guarded` removes those too.
+  resource changed while the run deleted it. `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding
+  object of the operator, with the token of the command: it pauses the object in its spec first, and writes the
+  status of a destroyed binding to the object. For the federation Binding (`--object norca-system/federation`) it is
+  sent as a federation destroy (its stack names no region), so the servers keep the resources whose deletion stops
+  work and the releases that hold them; the command lists what they held and writes it to `held` of the status, and
+  `gitops destroy --object norca-system/federation --prune-guarded` removes those too. `--prune-guarded` is refused
+  without `--object` and for a Binding without a `federation` source.
   `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
   writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
   source), and the operator runs it once with prune-guarded, so that the servers make the held changes. A paused
