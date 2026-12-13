@@ -407,9 +407,11 @@ type (
 		// every run while it holds them.
 		Held []string `json:"held,omitempty"`
 		// Holding says that the servers plan the release as an upgrade of
-		// the content of its current revision because that revision holds
-		// resources (Held). It is set also when the plan changes more than
-		// what is held; onlyHeld decides with the changes.
+		// the content of its current revision only because that revision
+		// holds resources (Held): the servers set it for the same digests
+		// of the release and of its module, the same owner and no drift,
+		// never for new content or for a release with drift. onlyHeld
+		// still checks the changes and the drift of the plan itself.
 		Holding bool `json:"holding,omitempty"`
 		// Warnings are what the servers' dry run said of the release
 		// (a configuration that leaves it and keeps its values, a quota
