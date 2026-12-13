@@ -80,7 +80,10 @@ holds the token; at least that of -to) for its pointer, and warns when -to does
 not hold the highest one, holds none, answered with an error, or no region gave
 its pointer. A region whose answer is an error (it is down, or it refused the
 token: a token is valid in its own region only) is printed as "error:" with
-the error. The exit code is 1 when there is a warning.
+the error, and a region of the federation (as the regions asked list them)
+without a token file as "not asked". Each such region is named in a warning
+too, as its pointer may be the highest: give every region a token file. The
+exit code is 1 when there is a warning.
 `
 
 // errUsage marks an error of the command line.

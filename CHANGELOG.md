@@ -17,7 +17,9 @@ GitHub release.
   origin, the regions, the pointer and the next version), `norca-federation history` lists the published versions,
   newest first, and `norca-federation origin check -to <r> -region-token <r>=<file>...` asks each region for its
   pointer and warns when moving the origin to `<r>` would lose versions or cannot be judged; a region whose answer is
-  an error is printed as `error:`. Every command needs the token of the region it asks.
+  an error is printed as `error:`. The check takes the regions of the federation from the regions it asks, prints
+  one that got no `-region-token` as `<region>: not asked`, and warns (exit code 1), naming them, for every region
+  that was not asked or answered with an error: its pointer may be the highest. Every command needs the token of the region it asks.
 - The regional mode of a federation: `federation.origin` turns it on, with `regions`, `labels`, `weight`,
   `allowed_kinds` and `cidrs`. Every region is its own cluster that bootstraps its own ACLs, and keeps its management
   token in a file of its own (`.norca-deployer/management-token-<region>` by default). `validate` checks the block
