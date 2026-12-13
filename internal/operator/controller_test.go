@@ -141,6 +141,8 @@ type testCluster struct {
 	logAsked chan struct{}
 	// onPlan, when set, is called at each plan, before it is answered.
 	onPlan func()
+	// onApply, when set, is called at each apply, before it is answered.
+	onApply func()
 	// opPhase is the phase the operations end with; "" is Succeeded.
 	opPhase string
 	// vars are the Variables the agent answers, by their path.
@@ -185,7 +187,7 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	c.requests = append(c.requests, req)
 	plan, ok := c.plans[ns]
-	refuse, hold, region, onPlan, opPhase, federation := c.refuse, c.hold, c.region, c.onPlan, c.opPhase, c.federation
+	refuse, hold, region, onPlan, onApply, opPhase, federation := c.refuse, c.hold, c.region, c.onPlan, c.onApply, c.opPhase, c.federation
 	variable, isVar := c.vars[strings.TrimPrefix(r.URL.Path, "/v1/var/")]
 	envelope, isPackage := c.packages[strings.TrimPrefix(r.URL.Path, "/v1/federation/package/")]
 	c.mu.Unlock()
@@ -225,6 +227,10 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v1/rigger/stack/plan":
 		_, _ = io.WriteString(w, plan)
 	case p == "/v1/rigger/stack/apply":
+		if onApply != nil {
+			onApply()
+		}
+
 		_, _ = io.WriteString(w, `{"namespace":"`+ns+`","name":"op-`+ns+`","status":{"phase":"Running"}}`)
 	case strings.HasPrefix(p, "/v1/rigger/operation/") && strings.HasSuffix(p, "/log"):
 		select {
@@ -1818,10 +1824,19 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 		t.Fatalf("status %+v: the request is served before its run", st)
 	}
 
+	// The first poll of the new operator's term can read the status while
+	// the prune-guarded run is under way, before it recorded the package,
+	// and run the binding once more after it, as a poll during any run
+	// does. The servers then plan the package as applied: that run applies
+	// nothing.
 	second := newHarness(t, backend, config.SystemNamespace, fedSecrets())
 	second.cluster.setPlan(config.SystemNamespace, fedPlan(t, "upgrade", map[string]any{
 		"changes": []any{map[string]any{"kind": "variable", "namespace": "norca-system", "name": "v", "action": "update"}},
 	}))
+	applied := fedPlan(t, "unchanged", nil)
+	second.cluster.set(func(c *testCluster) {
+		c.onApply = func() { c.setPlan(config.SystemNamespace, applied) }
+	})
 	rev := second.cluster.publish(t, signer, 1, 1, "first")
 	second.start()
 
@@ -1832,6 +1847,19 @@ func TestFederationBinding_PruneGuardedServedByTheRun(t *testing.T) {
 
 	if applies := second.cluster.fedApplies(); len(applies) != 1 || !applies[0].PruneGuarded {
 		t.Fatalf("applies %+v: want one, with PruneGuarded", applies)
+	}
+
+	// Only the run that took the request planned with PruneGuarded.
+	var guarded int
+
+	for _, p := range second.cluster.asked("/v1/rigger/stack/plan") {
+		if p.PruneGuarded {
+			guarded++
+		}
+	}
+
+	if guarded != 1 {
+		t.Fatalf("%d plans with PruneGuarded, want one: %+v", guarded, second.cluster.asked("/v1/rigger/stack/plan"))
 	}
 }
 
