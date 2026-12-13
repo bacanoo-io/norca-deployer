@@ -620,7 +620,8 @@ type Runner struct {
 	// AppliedLineage is the lineage of the config that package was
 	// published in (BindingStatus.LastAppliedLineage), "" when the status
 	// has none: a package of another lineage is only planned too, unless it
-	// is the revision OlderAllowed.
+	// is the revision OlderAllowed, and so is, for a status with an applied
+	// package and no lineage, every package but the applied one.
 	Applied        string
 	AppliedDigest  string
 	AppliedObject  string

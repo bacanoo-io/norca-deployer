@@ -42,7 +42,8 @@ import (
 // binding keeps the lineage of the package it applied
 // (BindingStatus.LastAppliedLineage): a package of another lineage is never
 // applied by a run of its own either (otherFederationLineage), as the pairs
-// say nothing of it.
+// say nothing of it. The status takes the lineage of a package that was
+// applied, never of one that was only planned.
 
 const (
 	federationCurrentPath = "/v1/federation/current"
@@ -303,7 +304,7 @@ func (r *Runner) runFederation(ctx context.Context, b *config.GitOpsBinding, opt
 	// config made fresh starts them again. Its package is neither refused
 	// for its pair nor taken for the applied one; it is read and verified,
 	// and then only planned.
-	older := otherFederationLineage(p, rev, cur, r.Applied, r.AppliedLineage)
+	older := otherFederationLineage(p, rev, cur, r.Applied, r.AppliedDigest, r.AppliedObject, r.AppliedLineage)
 	if older == "" {
 		if err := checkFederationOrder(rev, p, r.Applied); err != nil {
 			return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
@@ -463,13 +464,30 @@ func checkFederationOrder(rev string, p *federationPointer, applied string) erro
 // (appliedLineage), which the two lineages are: the config of the federation
 // was made again, its pairs start again, and the package of its pointer p,
 // of the revision rev, is not one the applied package can be compared with.
-// It returns "" for the same lineage, for a binding that applied nothing,
-// and for a status that knows no lineage of the applied package (one
-// written before it was kept), which takes the lineage of the first package
-// a run verifies.
-func otherFederationLineage(p *federationPointer, rev string, cur *federationCurrent, applied, appliedLineage string) string {
-	if applied == "" || appliedLineage == "" || cur.Lineage == appliedLineage {
+// It returns "" for the same lineage and for a binding that applied
+// nothing.
+//
+// A status that knows no lineage of the applied package (one written before
+// it was kept) can't tell either: a config made fresh over the applied one
+// has pairs below the applied pair and, later, above it, and nothing else
+// the status holds says which config a pair is of. So it says that the
+// lineage is not known for every package but the applied one itself (the
+// same revision), which is the only one a run then applies or finds applied
+// by itself, and whose lineage the status takes. Any other is only planned
+// until a person syncs it, as a package of another lineage is.
+func otherFederationLineage(p *federationPointer, rev string, cur *federationCurrent, applied, appliedDigest, appliedObject, appliedLineage string) string {
+	if applied == "" || cur.Lineage == appliedLineage {
 		return ""
+	}
+
+	if appliedLineage == "" {
+		if rev == applied || promotedFederationPackage(p, rev, applied, appliedDigest, appliedObject) {
+			return ""
+		}
+
+		return fmt.Sprintf("the package of the pointer %d.%d (%s) is of the lineage %s, the config of the federation the servers of region %s hold, "+
+			"and the status has no lineage of the applied package (%s), so it can't be told whether the config was made again since",
+			p.Epoch, p.Version, rev, cur.Lineage, cur.Region, applied)
 	}
 
 	return fmt.Sprintf("the package of the pointer %d.%d (%s) is of the lineage %s, the config of the federation the servers of region %s hold, "+

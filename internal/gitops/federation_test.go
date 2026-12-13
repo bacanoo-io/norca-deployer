@@ -402,7 +402,8 @@ func TestFederationRun_RefusesLowerPair(t *testing.T) {
 			b := federationBinding(false, key.publicPEM)
 			store := &MemoryStore{}
 			if err := store.Save(t.Context(), b, &BindingStatus{Binding: b.Name, Phase: PhaseInSync,
-				LastSeenCommit: revisionOf(applied), LastAppliedCommit: revisionOf(applied), LastGoodCommit: revisionOf(applied)}); err != nil {
+				LastSeenCommit: revisionOf(applied), LastAppliedCommit: revisionOf(applied), LastGoodCommit: revisionOf(applied),
+				LastAppliedLineage: fedLineage}); err != nil {
 				t.Fatal(err)
 			}
 			r := NewReconciler(nil, api, time.Millisecond)
@@ -522,7 +523,7 @@ func TestFederationRun_FailoverRerun(t *testing.T) {
 	// What the leader that lost its lease left: the run of 1.2 started.
 	store := &MemoryStore{}
 	if err := store.Save(t.Context(), b, &BindingStatus{Binding: b.Name, Phase: PhaseApplying, LastSeenCommit: revisionOf(pkg),
-		LastAppliedCommit: revisionOf(before), LastGoodCommit: revisionOf(before)}); err != nil {
+		LastAppliedCommit: revisionOf(before), LastGoodCommit: revisionOf(before), LastAppliedLineage: fedLineage}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -696,6 +697,7 @@ func TestFederationRun_OlderSignedPackage(t *testing.T) {
 		b := federationBinding(false, key.publicPEM)
 		runner := federationRunner(api)
 		runner.Applied, runner.AppliedDigest, runner.AppliedObject = revisionOf(applied), applied.pointer.Digest, applied.pointer.Object
+		runner.AppliedLineage = fedLineage
 
 		res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
 		if err != nil || res.Older == "" || api.count(applyCall) != 0 {
@@ -727,7 +729,7 @@ func TestFederationRun_OlderSignedPackage(t *testing.T) {
 			api := fedNorca(applied, other)
 			b := federationBinding(false, key.publicPEM)
 			runner := federationRunner(api)
-			runner.Applied, runner.AppliedDigest = revisionOf(applied), digest
+			runner.Applied, runner.AppliedDigest, runner.AppliedLineage = revisionOf(applied), digest, fedLineage
 
 			res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
 			if err != nil {
@@ -747,6 +749,7 @@ func TestFederationRun_OlderSignedPackage(t *testing.T) {
 		b := federationBinding(false, key.publicPEM)
 		runner := federationRunner(api)
 		runner.Applied, runner.AppliedDigest, runner.AppliedObject = revisionOf(applied), applied.pointer.Digest, applied.pointer.Object
+		runner.AppliedLineage = fedLineage
 
 		res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
 		if err != nil || res.Outcome != OutcomeApplied || res.Older != "" || res.Object != newer.pointer.Object {
@@ -1043,7 +1046,7 @@ func TestFederationRun_Promotion(t *testing.T) {
 			api := fedNorca(promoted)
 			b := federationBinding(false, key.publicPEM)
 			runner := federationRunner(api)
-			runner.Applied, runner.AppliedDigest = tc.applied, tc.appliedDigest
+			runner.Applied, runner.AppliedDigest, runner.AppliedLineage = tc.applied, tc.appliedDigest, fedLineage
 
 			res, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil)
 			if err != nil {
@@ -1081,7 +1084,7 @@ func TestFederationRun_Promotion(t *testing.T) {
 		api := fedNorca(older)
 		b := federationBinding(false, key.publicPEM)
 		runner := federationRunner(api)
-		runner.Applied = revisionOf(promoted)
+		runner.Applied, runner.AppliedLineage = revisionOf(promoted), fedLineage
 
 		if _, err := runner.Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "not greater than the applied pair") {
 			t.Fatalf("err %v", err)
@@ -1547,30 +1550,114 @@ func TestFederationRun_StatementLineage(t *testing.T) {
 }
 
 // A status written before the lineage of the applied package was kept
-// names none: the next package is compared by its pair as before, and the
-// status takes the lineage of the first package a run verified.
+// names none, so a run can't tell whether the package of the pointer is of
+// the config the applied one was published in: a config made fresh over it
+// has pairs below and, later, above the applied pair. No such package is
+// applied by a run of its own, whatever its pair: it is verified and only
+// planned, which records no lineage, and the sync of a person applies it
+// and records its lineage. Only the applied package itself, found as the
+// region runs it, gives the status its lineage without a person.
 func TestFederationRun_StatusWithoutLineage(t *testing.T) {
 	key := newFedKey(t)
 	applied := signedPackage(t, key, 1, 5, fedStackFiles("applied"), "")
-	next := signedPackage(t, key, 1, 6, fedStackFiles("next"), "")
 
-	api := fedNorca(applied, next)
-	b := federationBinding(false, key.publicPEM)
-	store := &MemoryStore{}
+	setup := func(t *testing.T, pkgs ...fedPackage) (*fakeNorca, *config.GitOpsBinding, *MemoryStore, *Reconciler) {
+		t.Helper()
 
-	legacy := appliedStatus(b, applied)
-	legacy.LastAppliedLineage = ""
+		api := fedNorca(pkgs...)
+		b := federationBinding(false, key.publicPEM)
+		store := &MemoryStore{}
 
-	if err := store.Save(t.Context(), b, legacy); err != nil {
-		t.Fatal(err)
+		legacy := appliedStatus(b, applied)
+		legacy.LastAppliedLineage = ""
+
+		if err := store.Save(t.Context(), b, legacy); err != nil {
+			t.Fatal(err)
+		}
+
+		return api, b, store, fedReconciler(t, api, b, store, nil)
 	}
 
-	r := fedReconciler(t, api, b, store, nil)
-	r.PollOnce(t.Context(), b.Name)
+	for name, next := range map[string]fedPackage{
+		"a pair above the applied one": signedPackage(t, key, 1, 6, fedStackFiles("next"), ""),
+		"a pair below the applied one": signedPackage(t, key, 1, 1, fedStackFiles("next"), ""),
+	} {
+		t.Run(name+" is only planned, and a sync applies it and records its lineage", func(t *testing.T) {
+			api, b, store, r := setup(t, applied, next)
 
-	st := settledAt(t, r, store, b, PhaseInSync)
-	if api.count(applyCall) != 1 || st.LastAppliedCommit != revisionOf(next) || st.LastAppliedLineage != fedLineage || st.Older != "" {
-		t.Fatalf("%d applies, status %+v; want %s applied and the lineage %s taken", api.count(applyCall), st, revisionOf(next), fedLineage)
+			r.PollOnce(t.Context(), b.Name)
+
+			st := settledAt(t, r, store, b, PhaseOutOfSync)
+			if n := api.count(applyCall); n != 0 {
+				t.Fatalf("%d applies of a package whose config can't be told: %v", n, api.called())
+			}
+
+			if st.LastAppliedCommit != revisionOf(applied) || st.LastAppliedLineage != "" || st.LastError != "" {
+				t.Fatalf("status %+v; want %s still applied and no lineage taken from a plan", st, revisionOf(applied))
+			}
+
+			if st.OlderCommit != revisionOf(next) || !strings.Contains(st.Older, "no lineage") || !strings.Contains(st.Older, fedLineage) ||
+				!strings.Contains(st.Older, config.FederationSyncCommand) {
+				t.Fatalf("older %q of %q; want the missing lineage, the lineage of the pointer and the command", st.Older, st.OlderCommit)
+			}
+
+			req := RunRequest{Sync: "s1"}
+			ask(t, r, b, req)
+
+			st = served(t, r, store, b, req)
+			if api.count(applyCall) != 1 || st.LastAppliedCommit != revisionOf(next) || st.LastAppliedLineage != fedLineage ||
+				st.Older != "" || st.Phase != PhaseInSync {
+				t.Fatalf("%d applies, status %+v; want the package applied by the sync and its lineage recorded", api.count(applyCall), st)
+			}
+		})
+	}
+
+	t.Run("the applied package gives its lineage", func(t *testing.T) {
+		_, b, store, r := setup(t, applied)
+
+		// A poll starts no run of the applied package; a heal does.
+		if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		st := settledAt(t, r, store, b, PhaseInSync)
+		if st.LastAppliedCommit != revisionOf(applied) || st.LastAppliedLineage != fedLineage || st.Older != "" {
+			t.Fatalf("status %+v; want the lineage %s of the applied package", st, fedLineage)
+		}
+	})
+}
+
+// The status takes the lineage of a package that was applied, or found as
+// the region runs it, and never that of a package a run only planned.
+func TestBindingStatus_LineageOnlyOfAnAppliedPackage(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	const applied, next = "e1.v5-aaaaaaaaaaaa", "e1.v6-bbbbbbbbbbbb"
+
+	for name, tc := range map[string]struct {
+		res  Result
+		want string
+	}{
+		"planned":             {Result{Outcome: OutcomePlanned, Commit: next, Lineage: fedOtherLineage}, ""},
+		"planned as older":    {Result{Outcome: OutcomePlanned, Commit: next, Lineage: fedOtherLineage, Older: "older"}, ""},
+		"the applied planned": {Result{Outcome: OutcomePlanned, Commit: applied, Lineage: fedOtherLineage}, ""},
+		"in sync by a plan":   {Result{Outcome: OutcomeInSync, Commit: next, Lineage: fedOtherLineage}, ""},
+		"recorded":            {Result{Outcome: OutcomeInSync, Commit: "e2.v5-aaaaaaaaaaaa", Recorded: true}, ""},
+		"applied":             {Result{Outcome: OutcomeApplied, Commit: next, Lineage: fedLineage}, fedLineage},
+		"as applied":          {Result{Outcome: OutcomeInSync, Commit: applied, AsApplied: true, Lineage: fedLineage}, fedLineage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := &BindingStatus{LastAppliedCommit: applied, LastAppliedObject: "1.5-" + strings.Repeat("a", 64)}
+			st.Succeeded(&tc.res, now)
+
+			if st.LastAppliedLineage != tc.want {
+				t.Fatalf("the status has the lineage %q after a run %+v, want %q", st.LastAppliedLineage, tc.res, tc.want)
+			}
+		})
 	}
 }
 

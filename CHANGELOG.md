@@ -59,7 +59,9 @@ GitHub release.
   applied package in `lastAppliedLineage`: a package of another lineage (the config of the federation was made
   again, and its pairs start again) is verified and only planned in the same way, `older` names both lineages, and
   the sync asked after that applies it and takes its lineage. A statement without a lineage is refused; a status
-  written before the lineage was kept takes the lineage of the first package a run verifies. See
+  written before the lineage was kept can't tell whether the config was made again since, so its next package is
+  only planned in the same way (`older` says that the status has no lineage of the applied package) and the sync
+  records the lineage; a run that only plans never records one. See
   [multi-region](doc/multi-region.md#regional-mode).
 - The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
   `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as

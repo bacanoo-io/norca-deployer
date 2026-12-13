@@ -59,9 +59,12 @@ type BindingStatus struct {
 	// that package was published in: the id the servers of the region
 	// report of their config, which the statement of the package names. The
 	// pairs start again in a config made fresh, so a federation run applies
-	// no package of another lineage by itself (Older). Empty in a status
-	// written before it was kept: it then takes the lineage of the first
-	// package a run verifies.
+	// no package of another lineage by itself (Older). It is the lineage of
+	// a package a run applied or found applied (Result.AsApplied), never of
+	// one a run only planned. Empty in a status written before it was kept:
+	// such a status can't tell whether the config was made again since, so
+	// a run applies no other package than the applied one by itself until
+	// the sync of a person recorded a lineage (otherFederationLineage).
 	LastAppliedLineage string `json:"lastAppliedLineage,omitempty"`
 	// LastApplied is when a commit was last applied, or found applied by a
 	// federation run that had nothing to do (Result.AsApplied).
@@ -766,15 +769,6 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 		st.OlderCommit = res.Commit
 	}
 
-	// A status that names an applied package and no lineage of it was
-	// written before the lineage was kept: it takes the lineage of the
-	// first package a run verified. Such a package was not compared with a
-	// lineage (Older says nothing of one), so it is of the config the
-	// applied package is taken to be of.
-	if st.LastAppliedCommit != "" && st.LastAppliedLineage == "" {
-		st.LastAppliedLineage = res.Lineage
-	}
-
 	// Whatever the run found, the wait for the change window is over; a run
 	// outside it sets the wait again after this.
 	st.WindowWait = time.Time{}
@@ -806,6 +800,9 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 			st.LastAppliedCommit, st.LastAppliedDigest, st.LastAppliedObject = res.Commit, res.Digest, res.Object
 			// A run that only recorded the package read no lineage: the
 			// package is the applied one, of the lineage the status has.
+			// This and an apply are all that give the status a lineage: a
+			// plan never does, so the lineage of a package that was only
+			// planned is not what later packages are compared with.
 			if res.AsApplied {
 				st.LastAppliedLineage = res.Lineage
 			}
