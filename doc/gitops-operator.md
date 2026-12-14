@@ -173,6 +173,7 @@ spec {
 | `values` | Plain values of the variables of the stack or workbook |
 | `values_secret` | A secret whose every item is a value too (for sensitive ones); an item that is also in `values` is refused |
 | `key_secret` | The secret with the master key of the `!enc:` values |
+| `values_files` | Values files (`*.vars.hcl`) of the `subpath`, merged in their order below `values`; `${region}` is the region of the operator and a trailing `?` makes a file optional, as [in the daemon](gitops.md#registries-values-files-outputs-and-cancel); not of a workbook or published Binding |
 | `tokens.default` | The secret with the Norca token every run applies with |
 | `tokens.scoped[]` | A workbook Binding: `name`, `secret` and the `stacks` (names or patterns) the token is used for |
 | `tokens.plan` | A workbook Binding: the token of the plans and reads (a read-only token) |
@@ -187,6 +188,21 @@ spec {
 
 **The schema and the rules of the kind refuse a bad spec when it is written** (a secret outside its prefix, two
 sources); the operator checks it again and shows a spec it cannot run as `Degraded` in the status of the object.
+
+### One repository for several regions
+
+Each region runs its own `norca-gitops`, and a Binding is an object of its region: the same Binding, applied in
+every region, serves them all from one repository. Rigger already reads `regions/<region>.vars.hcl` of the stack
+by itself, below the values of the run; `${region}` in `values_files` is for files kept outside that convention,
+or to lift the region file over the entries before it. In an HCL object file `${` starts an expression, so it is
+written `$${region}`; a JSON spec has `${region}` as it is:
+
+```hcl
+spec {
+  # ...
+  values_files = ["values/prod.vars.hcl", "regions/$${region}.vars.hcl?"]
+}
+```
 
 ## Secrets and tokens
 

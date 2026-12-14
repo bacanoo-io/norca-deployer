@@ -722,7 +722,9 @@ type GitOpsBinding struct {
 	Registry string `yaml:"registry,omitempty" json:"registry,omitempty"`
 	// ValuesFiles are values files (*.vars.hcl) of the fetched subpath,
 	// merged in their order; Values win per variable
-	// (gitops-rigger-design.md 5.10).
+	// (gitops-rigger-design.md 5.10). RegionPlaceholder in an entry is the
+	// region of the run, and a trailing ? makes the file optional
+	// (ValuesFile).
 	ValuesFiles []string `yaml:"values_files,omitempty" json:"values_files,omitempty"`
 	// SyncRegistries are the registries the servers sync before the plan,
 	// in this order.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,7 +27,7 @@ func TestValuesOf(t *testing.T) {
 	}
 	b := &config.GitOpsBinding{ValuesFiles: []string{"values/base.vars.hcl", "./values/prod.vars.hcl"}}
 
-	got, err := valuesOf(b, files, map[string]any{"color": "blue"})
+	got, err := valuesOf(b, "eu", files, map[string]any{"color": "blue"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +38,146 @@ func TestValuesOf(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"values/none.vars.hcl", "is not in the stack directory"},
 		{"values/bad.vars.hcl", "is not a plain value"},
+		{"values/bad.vars.hcl?", "is not a plain value"},
 	} {
 		b.ValuesFiles = []string{tc.file}
-		if _, err := valuesOf(b, files, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := valuesOf(b, "eu", files, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.file, err, tc.want)
 		}
+	}
+}
+
+// regionFiles are the files of a stack directory with values per region.
+var regionFiles = map[string][]byte{
+	"values/base.vars.hcl": []byte("replicas = 1\ncolor = \"red\"\n"),
+	"regions/eu.vars.hcl":  []byte("replicas = 3\n"),
+}
+
+// ${region} names the file of the region of the run; an optional entry whose
+// file is there is read as a required one is.
+func TestValuesOf_RegionPlaceholder(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"regions/${region}.vars.hcl", "regions/${region}.vars.hcl?"} {
+		b := &config.GitOpsBinding{ValuesFiles: []string{"values/base.vars.hcl", entry}}
+
+		got, err := valuesOf(b, "eu", regionFiles, map[string]any{"color": "blue"})
+		if err != nil {
+			t.Fatalf("%s: %v", entry, err)
+		}
+		if !maps.Equal(got, map[string]any{"replicas": float64(3), "color": "blue"}) {
+			t.Fatalf("%s: values %v", entry, got)
+		}
+	}
+}
+
+// An optional entry whose file is missing is skipped: the run has the
+// inline values only.
+func TestValuesOf_OptionalMissing(t *testing.T) {
+	t.Parallel()
+
+	b := &config.GitOpsBinding{ValuesFiles: []string{"regions/${region}.vars.hcl?"}}
+
+	got, err := valuesOf(b, "us", regionFiles, map[string]any{"color": "blue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, map[string]any{"color": "blue"}) {
+		t.Fatalf("values %v", got)
+	}
+}
+
+// Without ?, a missing file fails the run, named in the region of the run.
+func TestValuesOf_RequiredMissing(t *testing.T) {
+	t.Parallel()
+
+	b := &config.GitOpsBinding{ValuesFiles: []string{"regions/${region}.vars.hcl"}}
+	files := map[string][]byte{"regions/us.vars.hcl": []byte("replicas = 2\n")}
+
+	_, err := valuesOf(b, "eu", files, nil)
+	if err == nil || err.Error() != "the values file regions/eu.vars.hcl is not in the stack directory" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A run resolves ${region} once: the binding's region, else the region of
+// the servers, which it reads only when an entry names the region. A token
+// that may not read it fails the run before the plan.
+func TestRun_ValuesFilesRegion(t *testing.T) {
+	t.Parallel()
+
+	const selfCall = "GET /v1/agent/self"
+
+	srv := newTarballServerOf(t, map[string]string{
+		"r/stack.hcl":           stackHCL,
+		"r/regions/eu.vars.hcl": "replicas = 3\n",
+		"r/regions/us.vars.hcl": "replicas = 5\n",
+	})
+
+	for name, tc := range map[string]struct {
+		region, entry string
+		fake          *fakeNorca
+		inline        map[string]any
+		values        string
+		selfReads     int
+		wantErr       string
+	}{
+		"the binding's region": {
+			region: "eu", entry: "regions/${region}.vars.hcl", fake: &fakeNorca{region: "us"},
+			values: `{"replicas":3}`,
+		},
+		"the region of the servers": {
+			entry: "regions/${region}.vars.hcl", fake: &fakeNorca{region: "us"},
+			values: `{"replicas":5}`, selfReads: 1,
+		},
+		"no file of the region": {
+			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{region: "ap"},
+			inline: map[string]any{"color": "blue"}, values: `{"color":"blue"}`, selfReads: 1,
+		},
+		"no entry names the region": {
+			entry: "regions/eu.vars.hcl", fake: &fakeNorca{region: "us"},
+			values: `{"replicas":3}`,
+		},
+		"a token without agent:read": {
+			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{agentStatus: http.StatusForbidden},
+			selfReads: 1, wantErr: "set region on the binding",
+		},
+		"servers that do not answer": {
+			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{agentStatus: http.StatusBadGateway},
+			selfReads: 1, wantErr: "set region on the binding",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b := &config.GitOpsBinding{Name: "b", Namespace: "production", Region: tc.region,
+				ValuesFiles: []string{tc.entry}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+				Forgejo: &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main"}}
+
+			_, err := (&Runner{Client: tc.fake}).Run(t.Context(), b, FetchOptionsFor(b), tc.inline)
+
+			if n := tc.fake.count(selfCall); n != tc.selfReads {
+				t.Fatalf("read the region of the servers %d times: %v", n, tc.fake.called())
+			}
+
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "gitops binding b") {
+					t.Fatalf("got %v, want %q", err, tc.wantErr)
+				}
+				if n := tc.fake.count(planCall); n != 0 {
+					t.Fatalf("planned %d times", n)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := tc.fake.asked()
+			if len(asked) != 1 || string(asked[0].ValuesJSON) != tc.values {
+				t.Fatalf("requests %+v, want values %s", asked, tc.values)
+			}
+		})
 	}
 }
 

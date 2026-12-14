@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -583,7 +582,12 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return out, nil
 	}
 
-	merged, err := valuesOf(b, res.Files, values)
+	region, err := r.valuesRegion(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	merged, err := valuesOf(b, region, res.Files, values)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
@@ -1536,24 +1540,55 @@ func SyncRegistry(ctx context.Context, client APIClient, name, region string) er
 	return nil
 }
 
-// valuesOf merges the values files of a binding, read from the fetched
-// files in their order, and the inline values, which win per variable.
-func valuesOf(b *config.GitOpsBinding, files map[string][]byte, inline map[string]any) (map[string]any, error) {
+// valuesFile is a values file of a binding in the region of a run: its
+// path in the stack directory, and whether it may be missing.
+type valuesFile struct {
+	Name     string
+	Optional bool
+}
+
+// valuesFileNames are the values files of a binding in region, in their
+// order (config.ValuesFile).
+func valuesFileNames(b *config.GitOpsBinding, region string) ([]valuesFile, error) {
+	res := make([]valuesFile, 0, len(b.ValuesFiles))
+
+	for _, entry := range b.ValuesFiles {
+		name, optional, err := config.ValuesFile(entry, region)
+		if err != nil {
+			return nil, err
+		}
+
+		res = append(res, valuesFile{Name: name, Optional: optional})
+	}
+
+	return res, nil
+}
+
+// valuesOf merges the values files of a binding in region, read from the
+// fetched files in their order, and the inline values, which win per
+// variable. A missing optional file is skipped.
+func valuesOf(b *config.GitOpsBinding, region string, files map[string][]byte, inline map[string]any) (map[string]any, error) {
 	if len(b.ValuesFiles) == 0 {
 		return inline, nil
 	}
 
+	names, err := valuesFileNames(b, region)
+	if err != nil {
+		return nil, err
+	}
+
 	merged := map[string]any{}
 
-	for _, name := range b.ValuesFiles {
-		clean := path.Clean(name)
-
-		data, ok := files[clean]
-		if !ok {
-			return nil, fmt.Errorf("the values file %s is not in the stack directory", name)
+	for _, f := range names {
+		data, ok := files[f.Name]
+		switch {
+		case !ok && f.Optional:
+			continue
+		case !ok:
+			return nil, fmt.Errorf("the values file %s is not in the stack directory", f.Name)
 		}
 
-		vals, err := values.ParseVars(data, clean)
+		vals, err := values.ParseVars(data, f.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -1564,4 +1599,21 @@ func valuesOf(b *config.GitOpsBinding, files map[string][]byte, inline map[strin
 	maps.Copy(merged, inline)
 
 	return merged, nil
+}
+
+// valuesRegion is the region RegionPlaceholder stands for in the values
+// files of a run: the binding's region, else the region of the servers,
+// which is read only when an entry names the region.
+func (r *Runner) valuesRegion(ctx context.Context, b *config.GitOpsBinding) (string, error) {
+	if b.Region != "" || !b.ValuesFilesNameRegion() {
+		return b.Region, nil
+	}
+
+	region, err := serversRegion(ctx, r.Client)
+	if err != nil {
+		return "", fmt.Errorf("gitops binding %s: a values file names %s, and the region of the servers was not read "+
+			"(the token needs agent:read): set region on the binding: %w", b.Name, config.RegionPlaceholder, err)
+	}
+
+	return region, nil
 }

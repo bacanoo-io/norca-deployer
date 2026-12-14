@@ -6,6 +6,7 @@ package plan
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -915,6 +916,62 @@ func TestGitOpsBindingAdditions(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A values_files entry may name the region (${region}) and end in ? (an
+// optional file); another placeholder is refused, naming the binding and the
+// entry. The path is checked with the placeholder replaced and the ?
+// removed: by the binding's region, else by a stand-in.
+func TestValidate_ValuesFilesUnknownPlaceholder(t *testing.T) {
+	t.Parallel()
+
+	binding := func(region string, files ...string) *GitOpsBinding {
+		return &GitOpsBinding{Name: "web", Region: region, ValuesFiles: files, Forgejo: &RepoConfig{URL: "u"},
+			Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly, PollInterval: GitOpsPollOff}}
+	}
+
+	for _, entry := range []string{
+		"regions/${region}.vars.hcl",
+		"regions/${region}.vars.hcl?",
+		"values/${region}/base.vars.hcl",
+		"values/prod.vars.hcl?",
+		"./values/${region}-${region}.vars.hcl",
+	} {
+		for _, region := range []string{"", "eu"} {
+			if err := ValidateGitOpsBinding(binding(region, entry)); err != nil {
+				t.Errorf("%q in region %q: %v", entry, region, err)
+			}
+		}
+	}
+
+	for _, tc := range []struct{ region, entry, want string }{
+		{"", "regions/${zone}.vars.hcl", "${region} is the only placeholder"},
+		{"eu", "regions/${region}-${zone}.vars.hcl?", "${region} is the only placeholder"},
+		{"", "regions/$region.vars.hcl", "${region} is the only placeholder"},
+		{"", "regions/${REGION}.vars.hcl", "${region} is the only placeholder"},
+		{"", "../${region}.vars.hcl?", "a *.vars.hcl file below the subpath"},
+		{"", "regions/${region}.vars.hcl??", "a *.vars.hcl file below the subpath"},
+		{"", "regions/${region}.vars.hcl?.bak", "a *.vars.hcl file below the subpath"},
+		{"", "?", "a *.vars.hcl file below the subpath"},
+		{"..", "${region}/x.vars.hcl", "a *.vars.hcl file below the subpath"},
+	} {
+		err := ValidateGitOpsBinding(binding(tc.region, tc.entry))
+		named := fmt.Sprintf("gitops binding web: values file %q: ", tc.entry)
+		if err == nil || !strings.Contains(err.Error(), named+tc.want) {
+			t.Errorf("%q in region %q: %v, want %q", tc.entry, tc.region, err, named+tc.want)
+		}
+	}
+
+	// The plan of HCL keeps ${region} as it is written.
+	hclPlan := "gitops {\n  enabled = true\n  binding \"web\" {\n    values_files = [\"regions/${region}.vars.hcl?\"]\n" +
+		"    forgejo {\n      url = \"u\"\n    }\n    policy {\n      mode          = \"plan-only\"\n      poll_interval = \"off\"\n    }\n  }\n}\n"
+	plan, err := LoadFromFile(writePlan(t, "p.hcl", hclPlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.AllGitOpsBindings()[0].ValuesFiles; !slices.Equal(got, []string{"regions/${region}.vars.hcl?"}) {
+		t.Fatalf("values_files %q", got)
 	}
 }
 

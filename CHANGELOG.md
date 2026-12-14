@@ -7,6 +7,12 @@ GitHub release.
 
 ### Added
 
+- An entry of a binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`)
+  may name the region with `${region}`: the binding's `region`, else the region of the servers, read only when an
+  entry names it (a token without `agent:read` then fails the run: set `region` on the binding). A trailing `?`
+  makes the file optional: a missing one is skipped. Another `${...}` is refused. One repository then serves
+  several regions; the stack's own `regions/<region>.vars.hcl` needs no entry, as Rigger reads it. See
+  [One repository for several regions](doc/gitops.md#one-repository-for-several-regions).
 - `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding object of the operator, with the
   token of the command, which needs `write-status` on the object too (checked before anything is changed): it pauses
   the object in its spec, waits until the operator took the pause and runs nothing, destroys only the stacks and

@@ -68,6 +68,11 @@ type BindingSpec struct {
 	ValuesSecret string         `json:"values_secret,omitempty"`
 	KeySecret    string         `json:"key_secret,omitempty"`
 
+	// ValuesFiles are values files (*.vars.hcl) of the fetched subpath, as
+	// values_files of the daemon's binding: merged in their order below the
+	// values, ${region} the region of the run, a trailing ? an optional file.
+	ValuesFiles []string `json:"values_files,omitempty"`
+
 	// Tokens name the secrets with the Norca tokens a run applies with; the
 	// operator's own identity never applies.
 	Tokens *TokensSpec `json:"tokens,omitempty"`
@@ -390,6 +395,7 @@ func (s *BindingSpec) GitOpsBinding(namespace, name string) (config.GitOpsBindin
 	b := config.GitOpsBinding{
 		Name:           BindingName(namespace, name),
 		Region:         s.Region,
+		ValuesFiles:    slices.Clone(s.ValuesFiles),
 		SyncRegistries: slices.Clone(s.SyncRegistries),
 	}
 

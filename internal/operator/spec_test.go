@@ -5,8 +5,10 @@ package operator
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -196,6 +198,70 @@ func TestSpec_MapsStackBinding(t *testing.T) {
 
 	if err := s.Validate("team-a", "web", "eu-1", "norca-system"); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+// A Binding takes values_files as the daemon's binding does: ${region} and a
+// trailing ? are accepted, by the schema and by Validate, and another
+// placeholder is refused by both.
+func TestSpec_ValuesFilesPlaceholder(t *testing.T) {
+	t.Parallel()
+
+	var doc schemaNode
+	if err := json.Unmarshal(SchemaJSON, &doc); err != nil {
+		t.Fatalf("the schema is no JSON: %v", err)
+	}
+	item := doc.Properties["spec"].Properties["values_files"].Items
+	if item == nil || item.Pattern == "" {
+		t.Fatal("the schema has no pattern of values_files")
+	}
+	pattern := regexp.MustCompile(item.Pattern)
+
+	for _, tc := range []struct {
+		entry string
+		ok    bool
+	}{
+		{"regions/${region}.vars.hcl?", true},
+		{"regions/${region}.vars.hcl", true},
+		{"values/prod.vars.hcl", true},
+		{"values/prod.vars.hcl?", true},
+		{"regions/${zone}.vars.hcl", false},
+		{"regions/$region.vars.hcl", false},
+		{"values/prod.yaml", false},
+		{"values/prod.vars.hcl??", false},
+	} {
+		t.Run(tc.entry, func(t *testing.T) {
+			t.Parallel()
+
+			if got := pattern.MatchString(tc.entry); got != tc.ok {
+				t.Errorf("the schema matches it: %t, want %t", got, tc.ok)
+			}
+
+			s := decodeSpec(t, stackExample)
+			s.ValuesFiles = []string{"values/base.vars.hcl", tc.entry}
+			err := s.Validate("team-a", "web", "eu-1", "norca-system")
+			if (err == nil) != tc.ok {
+				t.Fatalf("Validate: %v, want ok %t", err, tc.ok)
+			}
+			if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("gitops binding team-a.web: values file %q", tc.entry)) {
+				t.Fatalf("Validate: %v, want the binding and the entry named", err)
+			}
+			if !tc.ok {
+				return
+			}
+
+			b, err := s.GitOpsBinding("team-a", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(b.ValuesFiles, s.ValuesFiles) {
+				t.Fatalf("values_files %q, want %q", b.ValuesFiles, s.ValuesFiles)
+			}
+			b.ValuesFiles[0] = "changed.vars.hcl"
+			if s.ValuesFiles[0] != "values/base.vars.hcl" {
+				t.Fatal("the binding shares values_files with the spec")
+			}
+		})
 	}
 }
 
@@ -432,7 +498,9 @@ func TestSchema_MirrorsSpec(t *testing.T) {
 		t.Errorf("notification events %v, want %v", events, config.NotificationEvents)
 	}
 
-	// Every secret reference has the pattern CheckSecretRef checks.
+	// Every secret reference has the pattern CheckSecretRef checks; the
+	// pattern of values_files is no secret's (TestSpec_ValuesFilesPlaceholder).
+	delete(spec.Properties, "values_files")
 	found := patterns(spec)
 	if len(found) != 8 {
 		t.Errorf("%d secret patterns in the schema, want 8 (auth, values, key, default, scoped, plan, webhook, url)", len(found))

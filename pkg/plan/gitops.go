@@ -415,6 +415,42 @@ func validateSourceBinding(b *GitOpsBinding, blocks int) error {
 	return validateMode(b)
 }
 
+// RegionPlaceholder in an entry of values_files stands for the region of the
+// run: the binding's region, else the region of the servers.
+const RegionPlaceholder = "${region}"
+
+// standInRegion stands for the region of a binding that names none when it
+// is validated: a region name, as the servers' is.
+const standInRegion = "global"
+
+// ValuesFile is the file an entry of values_files names in region, and
+// whether it is optional: RegionPlaceholder is replaced by region, and a
+// trailing ? (only the last character) makes the file optional and is
+// removed. The file must then be a *.vars.hcl below the subpath. A $ that
+// does not start RegionPlaceholder is refused: there is no other
+// placeholder.
+func ValuesFile(entry, region string) (name string, optional bool, err error) {
+	name, optional = strings.CutSuffix(entry, "?")
+	if strings.Contains(strings.ReplaceAll(name, RegionPlaceholder, ""), "$") {
+		return "", false, fmt.Errorf("values file %q: %s is the only placeholder", entry, RegionPlaceholder)
+	}
+
+	name = path.Clean(strings.ReplaceAll(name, RegionPlaceholder, region))
+	if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || !strings.HasSuffix(name, ".vars.hcl") {
+		return "", false, fmt.Errorf("values file %q: a *.vars.hcl file below the subpath", entry)
+	}
+
+	return name, optional, nil
+}
+
+// ValuesFilesNameRegion reports whether an entry of the binding's
+// values_files names the region (RegionPlaceholder).
+func (b *GitOpsBinding) ValuesFilesNameRegion() bool {
+	return slices.ContainsFunc(b.ValuesFiles, func(f string) bool {
+		return strings.Contains(f, RegionPlaceholder)
+	})
+}
+
 // validatePolicy checks the policy of a binding.
 func validatePolicy(b *GitOpsBinding) error {
 	if p := b.Policy; p != nil {
@@ -447,9 +483,15 @@ func validatePolicy(b *GitOpsBinding) error {
 	if b.IsTree() && len(b.ValuesFiles) > 0 {
 		return fmt.Errorf("gitops binding %s: a workbook binding takes no values_files: its written stacks have their values/", b.Name)
 	}
+	// The region of a run is not known before it: the binding's region, else
+	// a stand-in, checks the paths here. A run checks them again in its own.
+	region := b.Region
+	if region == "" {
+		region = standInRegion
+	}
 	for _, f := range b.ValuesFiles {
-		if clean := path.Clean(f); f == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || !strings.HasSuffix(clean, ".vars.hcl") {
-			return fmt.Errorf("gitops binding %s: values file %q: a *.vars.hcl file below the subpath", b.Name, f)
+		if _, _, err := ValuesFile(f, region); err != nil {
+			return fmt.Errorf("gitops binding %s: %w", b.Name, err)
 		}
 	}
 

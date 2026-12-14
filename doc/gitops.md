@@ -309,12 +309,42 @@ A binding with a `workbook {}` block applies a whole workbook of `norca-deployer
 - `values_files = ["values/prod.vars.hcl"]` are files of the fetched subpath, merged in their order; `values` of
   the binding win per variable. A values file holds plain values only, no secrets: those belong in the secret
   store or in a `secret` block of the stack.
+  - `${region}` in an entry is the region of the run: the binding's `region`, else the region of the servers. The
+    servers' region is read (`GET /v1/agent/self`) only when an entry names it and the binding names no region; a
+    token without `agent:read` then fails the run: set `region` on the binding. No other `${...}` is accepted.
+  - An entry that ends in `?` is optional: a missing file is skipped. Without `?` a missing file fails the run.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
   shown as text, as `rigger` does after an install. The binding status keeps them, up to 16 KiB together (in the
   order of their names): one that does not fit is noted there with its size.
 - `gitops cancel <binding>` cancels the running operation of the binding's stack (each stack of a workbook binding);
   the servers stop it before its next release. With `policy.cancel_on_shutdown = true` the daemon does so when it
   stops; by default an operation runs on.
+
+### One repository for several regions
+
+Rigger reads `regions/<region>.vars.hcl` of a stack by itself, without an entry in `values_files`: the servers
+apply it below every value of the run. A repository bound in every region needs no `${region}` for that file.
+The placeholder is for values files kept outside that convention, or for making the region file a value of the
+run, which then wins over the entries before it:
+
+```hcl
+# the same binding in the plan of each region
+binding "shop" {
+  namespace    = "shop"
+  # no region: ${region} is the region of the servers of the plan (the token needs agent:read)
+  values_files = ["values/prod.vars.hcl", "regions/${region}.vars.hcl?"]
+
+  forgejo {
+    url     = "https://git.example.com/apps/shop.git"
+    branch  = "main"
+    subpath = "stack"
+  }
+}
+```
+
+In region `eu`, `regions/eu.vars.hcl` wins over `values/prod.vars.hcl`; a region without a file of its own runs
+with `values/prod.vars.hcl` alone. Without the entry, the region file still applies, but below
+`values/prod.vars.hcl`.
 
 ## Release tests
 
