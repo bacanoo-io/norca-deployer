@@ -7,12 +7,13 @@ GitHub release.
 
 ### Added
 
-- An entry of a binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`)
-  may name the region with `${region}`: the binding's `region`, else the region of the servers, read only when an
-  entry names it (a token without `agent:read` then fails the run: set `region` on the binding). A trailing `?`
-  makes the file optional: a missing one is skipped. Another `${...}` is refused. One repository then serves
-  several regions; the stack's own `regions/<region>.vars.hcl` needs no entry, as Rigger reads it. See
-  [One repository for several regions](doc/gitops.md#one-repository-for-several-regions).
+- A binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`) can name a
+  values file of each region kept outside `regions/`, or raise the region file above the entries before it:
+  `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch and only
+  when an entry names it (a token without `agent:read` then fails the run: set `region` on the binding). A trailing
+  `?` makes the file optional: a missing one is skipped. Another `${...}`, an empty or `..` element, and a region
+  that is no region name are refused. Rigger already reads the stack's `regions/<region>.vars.hcl` with no entry.
+  See [One repository for several regions](doc/gitops.md#one-repository-for-several-regions).
 - `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding object of the operator, with the
   token of the command, which needs `write-status` on the object too (checked before anything is changed): it pauses
   the object in its spec, waits until the operator took the pause and runs nothing, destroys only the stacks and
@@ -140,8 +141,6 @@ GitHub release.
 
 ### Fixed
 
-- The plans of several regions that share one directory each write their ACL policies, node pools and namespaces:
-  the records of what `apply` wrote name the region of the plan. What one region wrote skipped the write in another.
 - A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
   good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
   or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.

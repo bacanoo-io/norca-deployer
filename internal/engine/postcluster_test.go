@@ -511,19 +511,11 @@ func TestNamespacesConflictPersistent(t *testing.T) {
 	}
 }
 
-func TestNamespacesSkipped(t *testing.T) {
-	for name, tc := range map[string]struct {
-		plan, token string
-	}{
-		"replica region": {strings.Replace(bootstrapPlan, "release:", "federation: {authoritative_region: us, replication_token_file: repl.token}\nrelease:", 1), "token"},
-		"no token":       {bootstrapPlan, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, first, api := bootstrapRunner(t, tc.plan)
-			if err := r.applyNamespaces(first, tc.token); err != nil || len(api.calls) != 0 {
-				t.Fatalf("calls %v, err %v", api.calls, err)
-			}
-		})
+// With ACLs and no management token the namespaces are skipped.
+func TestNamespacesSkippedWithoutToken(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan)
+	if err := r.applyNamespaces(first, ""); err != nil || len(api.calls) != 0 {
+		t.Fatalf("calls %v, err %v", api.calls, err)
 	}
 }
 

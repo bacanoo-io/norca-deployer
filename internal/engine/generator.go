@@ -20,9 +20,6 @@ import (
 type GenOptions struct {
 	// GossipKey is the resolved gossip encryption key; empty disables it.
 	GossipKey string
-	// ReplicationToken is the acl.replication_token of the servers of a
-	// federation: the management token of the authoritative region.
-	ReplicationToken string
 	// ConsulToken is the Consul ACL token of the agents (plan.consul).
 	ConsulToken string
 }
@@ -54,7 +51,8 @@ func retryJoin(sb *strings.Builder, plan *config.DeploymentPlan, port int, feder
 		addr := net.JoinHostPort(ClusterAddress(&plan.Inventory.Masters[i]), strconv.Itoa(port))
 		sb.WriteString(fmt.Sprintf("      %q,\n", addr))
 	}
-	// Servers of other regions (Serf): joining them federates the regions.
+	// Servers of other regions (Serf): joined, a request can name their
+	// region and is forwarded there.
 	if federate && plan.Federation != nil {
 		for _, j := range plan.Federation.Join {
 			j = withPort(j, port)
@@ -157,9 +155,6 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	if plan.Security.ACL != nil && plan.Security.ACL.Enabled {
 		sb.WriteString("acl {\n")
 		sb.WriteString("  enabled = true\n")
-		if isMaster && opts.ReplicationToken != "" {
-			sb.WriteString(fmt.Sprintf("  replication_token = %q\n", opts.ReplicationToken))
-		}
 		sb.WriteString("}\n\n")
 	}
 
@@ -184,9 +179,6 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		}
 		if opts.GossipKey != "" {
 			sb.WriteString(fmt.Sprintf("  encrypt          = %q\n", opts.GossipKey))
-		}
-		if plan.Federation != nil {
-			sb.WriteString(fmt.Sprintf("  authoritative_region = %q\n", plan.Federation.AuthoritativeRegion))
 		}
 
 		// Server join list (Serf)

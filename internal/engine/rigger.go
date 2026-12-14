@@ -360,8 +360,10 @@ func localRigger(ctx context.Context, cli *remoteCLI, binary, dir string, values
 		binary = "rigger"
 	}
 
-	// No region is given: the program talks to the region of the stack
-	// (global when the stack names none) and reads none of its environment.
+	// No region is given: the program talks to the region the stack names,
+	// else to the region of the first server behind the proxy, whose
+	// servers take the stack as one of their own region. It reads no region
+	// from its environment.
 	// The token is the proxy's, not the management token.
 	env := append(riggerEnv(os.Environ()), "NORCA_ADDR="+addr, "NORCA_TOKEN="+token)
 

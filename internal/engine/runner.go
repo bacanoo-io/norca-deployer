@@ -46,14 +46,6 @@ type Runner struct {
 	gossipKey string
 	// consulToken is the Consul ACL token of the agents (plan.consul).
 	consulToken string
-	// replicationToken is the acl.replication_token of the servers: the
-	// management token of the authoritative region, in every region of a
-	// federation (see resolveReplicationToken).
-	replicationToken string
-	// bootstrapSecret is the secret the ACL bootstrap is to use: the
-	// replication token chosen before the first bootstrap of an
-	// authoritative region. Empty: the bootstrap chooses the token.
-	bootstrapSecret string
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
@@ -207,16 +199,8 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.loadLibvirtCA(); err != nil {
 		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
 	}
-	if c := r.plan.Consul; c != nil && c.TokenFile != "" {
-		path := r.plan.ResolveLocalPath(c.TokenFile)
-		token, ok, err := store.ReadUserSecret(path)
-		if err != nil {
-			return fmt.Errorf("consul token: %w", err)
-		}
-		if !ok {
-			return fmt.Errorf("consul token file %s not found", path)
-		}
-		r.consulToken = token
+	if err := r.resolveConsulToken(); err != nil {
+		return err
 	}
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
@@ -259,9 +243,6 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	if r.gossipKey, err = store.GossipKey(r.plan.Security.GossipEncryptionKey); err != nil {
 		return fmt.Errorf("gossip key: %w", err)
-	}
-	if err := r.resolveReplicationToken(); err != nil {
-		return err
 	}
 
 	fmt.Printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
@@ -564,7 +545,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 6. Generate and write configuration file (norca.hcl)
-	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{GossipKey: r.gossipKey, ReplicationToken: r.replicationToken, ConsulToken: r.consulToken})
+	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{GossipKey: r.gossipKey, ConsulToken: r.consulToken})
 	configPath := joinPath(paths, paths.ConfigDir, "norca.hcl")
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
@@ -1049,56 +1030,25 @@ func resolveSecretWith(vault *crypto.Vault, val string) (string, error) {
 	return vault.ResolveSecret(val)
 }
 
-// resolveReplicationToken finds the acl.replication_token of the servers of
-// a federation with ACLs. A replica region reads the management token of the
-// authoritative region from federation.replication_token_file. The
-// authoritative region uses its own management token: its leader asks the
-// other regions with it whether a namespace still has jobs there, when it
-// deletes a tenant (Norca does not send its leader ACL to another region).
-// Before the first bootstrap that token does not exist yet: a secret is
-// chosen, written to the servers' configuration and given to the bootstrap
-// later, so the servers start with it and need no second restart.
-func (r *Runner) resolveReplicationToken() error {
-	acl := r.plan.Security.ACL
-	if r.plan.Federation == nil || acl == nil || !acl.Enabled {
-		return nil
-	}
-	if r.plan.IsReplicaRegion() {
-		if r.plan.Federation.ReplicationTokenFile == "" {
-			return nil
-		}
-		path := r.plan.ResolveLocalPath(r.plan.Federation.ReplicationTokenFile)
-		token, ok, err := r.store.ReadUserSecret(path)
-		if err != nil {
-			return fmt.Errorf("replication token: %w", err)
-		}
-		if !ok {
-			return fmt.Errorf("replication token %s not found: apply the authoritative region %q first",
-				path, r.plan.Federation.AuthoritativeRegion)
-		}
-		r.replicationToken = token
+// resolveConsulToken reads the Consul ACL token of the agents from
+// consul.token_file, a file of the user: it is decrypted when encrypted and
+// never rewritten.
+func (r *Runner) resolveConsulToken() error {
+	c := r.plan.Consul
+	if c == nil || c.TokenFile == "" {
 		return nil
 	}
 
-	tokenPath := r.plan.ResolveLocalPath(acl.ManagementTokenOutput)
-	token, ok, err := r.store.ReadSecret(tokenPath)
+	path := r.plan.ResolveLocalPath(c.TokenFile)
+	token, ok, err := r.store.ReadUserSecret(path)
 	if err != nil {
-		return fmt.Errorf("management token: %w", err)
+		return fmt.Errorf("consul token: %w", err)
 	}
-	if ok {
-		r.replicationToken = token
-		return nil
+	if !ok {
+		return fmt.Errorf("consul token file %s not found", path)
 	}
-	if !acl.AutoBootstrap {
-		fmt.Printf("    [WARN] No management token in %s: the servers get no acl.replication_token, so deleting a tenant fails while its namespace is checked in the other regions\n", tokenPath)
-		return nil
-	}
-	secret, err := r.store.PendingBootstrapSecret(tokenPath)
-	if err != nil {
-		return err
-	}
-	r.replicationToken = secret
-	r.bootstrapSecret = secret
+
+	r.consulToken = token
 	return nil
 }
 
@@ -1143,10 +1093,9 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 // token (encrypted when a master key is available). On later applies the
 // stored token is reused.
 //
-// The stored token is never set aside or replaced: it may be the token the
-// servers carry as acl.replication_token and the one the replica regions
-// hold. The cluster is asked whether it accepts it; only an answer that the
-// token is not found counts as a refusal (a cluster that cannot answer yet
+// The stored token is never set aside or replaced. The cluster is asked
+// whether it accepts it; only an answer that the token is not found counts
+// as a refusal (a cluster that cannot answer yet
 // is asked again, and one that never answers is an error). A cluster that
 // refuses it is bootstrapped with it as the secret: a cluster whose ACLs
 // were never bootstrapped (the nodes were set up anew, or the apply that
@@ -1157,12 +1106,6 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	acl := r.plan.Security.ACL
 	if acl == nil || !acl.Enabled {
 		return "", nil
-	}
-	if r.plan.IsReplicaRegion() {
-		// ACLs replicate from the authoritative region; its management
-		// token is valid here too.
-		fmt.Printf("    Region %s replicates ACLs from %s (no bootstrap)\n", r.plan.Metadata.Region, r.plan.Federation.AuthoritativeRegion)
-		return r.replicationToken, nil
 	}
 	tokenPath := r.plan.ResolveLocalPath(acl.ManagementTokenOutput)
 	token, ok, err := r.store.ReadSecret(tokenPath)
@@ -1180,34 +1123,26 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	// The bootstrap uses a secret chosen and kept before it
 	// (<token file>.pending): when the token cannot be stored after the
 	// bootstrap (a full disk, a killed run), the next apply finds the same
-	// secret and stores it once the cluster accepts it. An authoritative
-	// region chose it already (resolveReplicationToken): its servers carry
-	// it as acl.replication_token.
-	if r.bootstrapSecret == "" {
-		secret, err := r.store.PendingBootstrapSecret(tokenPath)
-		if err != nil {
-			return "", err
-		}
-		r.bootstrapSecret = secret
+	// secret and stores it once the cluster accepts it.
+	secret, err := r.store.PendingBootstrapSecret(tokenPath)
+	if err != nil {
+		return "", err
 	}
-	done, err := r.bootstrapACL(first, r.bootstrapSecret)
+	done, err := r.bootstrapACL(first, secret)
 	if err != nil {
 		return "", err
 	}
 	if done {
-		return r.storeManagementToken(tokenPath, r.bootstrapSecret)
+		return r.storeManagementToken(tokenPath, secret)
 	}
 	// An earlier apply may have bootstrapped with the chosen secret and
 	// stopped before it stored the token.
-	accepted, err := r.tokenAccepted(first, r.bootstrapSecret)
+	accepted, err := r.tokenAccepted(first, secret)
 	if err != nil {
 		return "", fmt.Errorf("ACL bootstrap secret in %s.pending: %w", tokenPath, err)
 	}
 	if accepted {
-		return r.storeManagementToken(tokenPath, r.bootstrapSecret)
-	}
-	if r.plan.Federation != nil {
-		fmt.Printf("    [WARN] ACLs were bootstrapped before with another token: the servers' acl.replication_token is not valid; put the management token into %s and apply again\n", tokenPath)
+		return r.storeManagementToken(tokenPath, secret)
 	}
 	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
 	return "", nil
@@ -1335,16 +1270,10 @@ func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 	return accepted, err
 }
 
-// storeManagementToken stores the management token of a bootstrap (and
-// removes a pending bootstrap secret).
+// storeManagementToken stores token, the bootstrap secret a bootstrap made
+// the management token, in the token file and removes the pending secret.
 func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
-	var plain bool
-	var err error
-	if r.bootstrapSecret != "" {
-		plain, err = r.store.ConfirmBootstrapSecret(tokenPath, token)
-	} else {
-		plain, err = r.store.WriteSecret(tokenPath, token)
-	}
+	plain, err := r.store.ConfirmBootstrapSecret(tokenPath, token)
 	if err != nil {
 		return "", fmt.Errorf("failed to save the management token: %w", err)
 	}

@@ -26,7 +26,7 @@ namespaces:
 - **Removed from the plan:** nothing happens. The deployer never deletes a namespace.
 - **Changed meanwhile:** the write is a check-and-set against the namespace as `apply` read it, so a namespace that somebody else creates or changes between the read and the write is not overwritten: `apply` reads it again and decides again (keeping what the other writer set), and fails the step after three conflicting attempts in a row.
 
-The deployer keeps a digest of each entry in `.norca-deployer/namespaces/` and looks a namespace up only when its entry in the plan changed since the last `apply`. With ACLs the calls use the management token; without a token the namespaces are skipped with a warning. In a replica region the namespaces are not written: they replicate from the authoritative region, so apply the authoritative region first.
+The deployer keeps a digest of each entry in `.norca-deployer/namespaces/` and looks a namespace up only when its entry in the plan changed since the last `apply`. With ACLs the calls use the management token; without a token the namespaces are skipped with a warning. The namespaces are written in the region of the plan: each region has its own.
 
 ## Secrets and Variables
 
@@ -95,7 +95,7 @@ security:
           # task: archive
 ```
 
-A policy with `job` is bound to the workload identity of that job (as `norca acl policy apply -job`), so the job needs no static token. The operator modules bind their policies to their jobs themselves; a policy for another job in `norca-system` names `namespace: norca-system`. The deployer writes a policy again only when its name, description, rules or binding changed. In a replica region the policies are not written: they replicate from the authoritative region.
+A policy with `job` is bound to the workload identity of that job (as `norca acl policy apply -job`), so the job needs no static token. The operator modules bind their policies to their jobs themselves; a policy for another job in `norca-system` names `namespace: norca-system`. The deployer writes a policy again only when its name, description, rules or binding changed. The policies are written in the region of the plan: each region has its own.
 
 ## Example: NATS for the applications
 

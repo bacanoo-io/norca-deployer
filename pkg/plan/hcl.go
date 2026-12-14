@@ -174,6 +174,9 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 		for key, val := range obj {
 			f, ok := fieldByTag(t, key)
 			if !ok {
+				if err := refusedKey(t, path, key, 0); err != nil {
+					return nil, err
+				}
 				return nil, fmt.Errorf("%s: unknown key %q", where(path), key)
 			}
 			if _, isText := val.(string); isContent(f) && !isText {

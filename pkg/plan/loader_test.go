@@ -46,6 +46,77 @@ func TestParseRefusesSeveralDocuments(t *testing.T) {
 	}
 }
 
+// A plan whose federation block names authoritative_region or
+// replication_token_file is refused with the way to configure the regions,
+// in every format, naming the key; the block with join alone is valid.
+func TestPlan_AuthoritativeRegionRefused(t *testing.T) {
+	t.Parallel()
+
+	const why = "is no longer supported: every region is on its own; " +
+		"configure the regions with one GitOps repository and regions/<region>.vars.hcl"
+	head := "inventory:\n  masters:\n    - host: 10.0.0.1\n"
+	hclHead := "inventory {\n  masters {\n    host = \"10.0.0.1\"\n  }\n}\n"
+
+	for name, tc := range map[string]struct {
+		format     Format
+		data, want string
+	}{
+		"authoritative_region": {
+			FormatYAML, head + "federation:\n  authoritative_region: eu\n  join: [10.1.0.5]\n",
+			"federation.authoritative_region (line 5) " + why,
+		},
+		"replication_token_file": {
+			FormatYAML, head + "federation:\n  join: [10.1.0.5]\n  replication_token_file: t\n",
+			"federation.replication_token_file (line 6) " + why,
+		},
+		"authoritative_region of the own region": {
+			FormatYAML, "metadata: {region: eu}\n" + head + "federation: {authoritative_region: eu}\n",
+			"federation.authoritative_region (line 5) " + why,
+		},
+		"json": {
+			FormatJSON, `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, "federation": {"authoritative_region": "eu"}}`,
+			"federation.authoritative_region (line 1) " + why,
+		},
+		"hcl": {
+			FormatHCL, hclHead + "federation {\n  authoritative_region = \"eu\"\n}\n",
+			"federation.authoritative_region " + why,
+		},
+		"hcl replication_token_file": {
+			FormatHCL, hclHead + "federation {\n  join                   = [\"10.1.0.5\"]\n  replication_token_file = \"t\"\n}\n",
+			"federation.replication_token_file " + why,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := Parse([]byte(tc.data), tc.format, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		format Format
+		data   string
+	}{
+		"yaml": {FormatYAML, head + "federation:\n  join: [10.1.0.5, us.example:4648]\n"},
+		"hcl":  {FormatHCL, hclHead + "federation {\n  join = [\"10.1.0.5\"]\n}\n"},
+	} {
+		t.Run("join alone in "+name, func(t *testing.T) {
+			t.Parallel()
+
+			p, err := Parse([]byte(tc.data), tc.format, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Federation == nil || len(p.Federation.Join) == 0 || p.Federation.Join[0] != "10.1.0.5" {
+				t.Fatalf("federation %+v", p.Federation)
+			}
+		})
+	}
+}
+
 // Every client gets the default drivers when neither it nor
 // client_defaults names any: the client of a server and a scaled node too,
 // whose agent would otherwise fingerprint every driver.

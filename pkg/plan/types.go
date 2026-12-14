@@ -375,15 +375,12 @@ const (
 )
 
 // Federation joins the servers of this plan (one region) to the servers of
-// other regions. ACLs are bootstrapped in the authoritative region only; the
-// other regions replicate them with a management token of that region.
+// other regions over Serf, so that a request can name another region and is
+// forwarded there. Each region stays on its own: its ACLs, tokens and
+// objects are its own, and nothing is replicated between the regions.
 type Federation struct {
-	AuthoritativeRegion string `yaml:"authoritative_region" json:"authoritative_region"`
 	// Join lists server addresses of other regions (host or host:serf_port).
 	Join []string `yaml:"join,omitempty" json:"join,omitempty"`
-	// ReplicationTokenFile is the management token file of the
-	// authoritative region (its security.acl.management_token_output).
-	ReplicationTokenFile string `yaml:"replication_token_file,omitempty" json:"replication_token_file,omitempty"`
 }
 
 // UpgradeConfig controls the rolling restart of changed nodes.
@@ -573,8 +570,8 @@ type ACLConfig struct {
 	Enabled               bool   `yaml:"enabled" json:"enabled"`
 	AutoBootstrap         bool   `yaml:"auto_bootstrap" json:"auto_bootstrap"`
 	ManagementTokenOutput string `yaml:"management_token_output,omitempty" json:"management_token_output,omitempty"`
-	// Policies are created or updated after the bootstrap (in the
-	// authoritative region; they replicate to the others).
+	// Policies are created or updated after the bootstrap, in the region
+	// of the plan.
 	Policies []ACLPolicyConfig `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 

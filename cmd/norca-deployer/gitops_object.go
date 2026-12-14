@@ -428,10 +428,11 @@ var errRunUnderWay = errors.New("a run of the binding is under way")
 
 // destroyOf reads what a destroy of the Binding object works from, and
 // refuses what is not destroyed: a Binding that has not run, one whose run
-// is under way (the phase Applying), and a stack outside the namespace of an
-// object that is no workbook Binding. The namespaces of the stacks are those the status
-// names: the operator lets only a workbook Binding write outside its own
-// namespace, so any other stack elsewhere is not one of its runs.
+// is under way (the phase Applying), and a stack outside the namespace of
+// an object that is no workbook Binding. The namespaces of the stacks are
+// those the status names: the operator lets only a workbook Binding write
+// outside its own namespace, so any other stack elsewhere is not one of its
+// runs.
 func (a objectAPI) destroyOf(ctx context.Context, ref objectRef) (*objectDestroy, error) {
 	obj, err := a.get(ctx, ref)
 	if err != nil {

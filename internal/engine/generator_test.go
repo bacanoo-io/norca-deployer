@@ -348,10 +348,11 @@ func genPlan(f *config.Federation) *config.DeploymentPlan {
 var goldenUpdate = os.Getenv("NORCA_DEPLOYER_UPDATE_GOLDEN") == "1"
 
 // A server and a client render as their golden files: of a plan with a
-// federation block (authoritative_region, join) and of one without.
+// federation block (join) and ACLs, and of one without. Neither names an
+// authoritative region or a replication token: every region is on its own.
 func TestGenerateGolden(t *testing.T) {
 	federation := func() *config.DeploymentPlan {
-		plan := genPlan(&config.Federation{AuthoritativeRegion: "eu", Join: []string{"10.1.0.5"}})
+		plan := genPlan(&config.Federation{Join: []string{"10.1.0.5"}})
 		plan.Security.ACL = &config.ACLConfig{Enabled: true}
 		return plan
 	}
@@ -368,7 +369,12 @@ func TestGenerateGolden(t *testing.T) {
 				if master {
 					node = &plan.Inventory.Masters[0]
 				}
-				got := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), master, GenOptions{ReplicationToken: "repl"})
+				got := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), master, GenOptions{})
+				for _, key := range []string{"authoritative_region", "replication_token"} {
+					if strings.Contains(got, key) {
+						t.Errorf("the configuration has %s:\n%s", key, got)
+					}
+				}
 				path := filepath.Join("testdata", "generator", file)
 				if goldenUpdate {
 					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -12,10 +12,7 @@ import (
 // The ACL bootstrap secret. The deployer chooses it itself, keeps it next to
 // the management token file until the token is stored, and hands it to
 // `norca acl bootstrap`, which makes it the management token: a token that
-// could not be stored after the bootstrap is found again. The servers of an
-// authoritative region also carry it as acl.replication_token, so they need
-// it in their configuration before the first start, when the ACL system is
-// not bootstrapped yet.
+// could not be stored after the bootstrap is found again.
 
 // pendingSuffix names the file of a bootstrap secret not yet used.
 const pendingSuffix = ".pending"

@@ -212,21 +212,10 @@ func (p *DeploymentPlan) validateCluster() error {
 
 	// Federation
 	if f := p.Federation; f != nil {
-		if f.AuthoritativeRegion == "" {
-			return fmt.Errorf("federation.authoritative_region is required")
-		}
 		for i, j := range f.Join {
 			if strings.TrimSpace(j) == "" || strings.ContainsAny(j, " \t\"") {
 				return fmt.Errorf("federation.join[%d] %q is invalid", i, j)
 			}
-		}
-		if !p.IsReplicaRegion() && f.ReplicationTokenFile != "" {
-			return fmt.Errorf("federation.replication_token_file is for replica regions: region %q is the authoritative region, its servers get its own management token",
-				p.Metadata.Region)
-		}
-		if p.IsReplicaRegion() && p.Security.ACL != nil && p.Security.ACL.Enabled && p.Federation.ReplicationTokenFile == "" {
-			return fmt.Errorf("federation.replication_token_file is required for region %q with ACLs (the authoritative region is %q)",
-				p.Metadata.Region, f.AuthoritativeRegion)
 		}
 	}
 
@@ -259,13 +248,6 @@ func checkDownloadBaseURL(what, source, raw string) error {
 		return fmt.Errorf("%s.download_base_url %q must be an http(s) URL", what, raw)
 	}
 	return nil
-}
-
-// IsReplicaRegion reports whether the region of the plan replicates ACLs from
-// another (authoritative) region.
-func (p *DeploymentPlan) IsReplicaRegion() bool {
-	return p.Federation != nil && p.Federation.AuthoritativeRegion != "" &&
-		p.Federation.AuthoritativeRegion != p.Metadata.Region
 }
 
 // NodeKey identifies a node in the list of installed nodes: its hostname

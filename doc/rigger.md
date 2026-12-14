@@ -136,7 +136,7 @@ With ACLs enabled and no management token, the stack is skipped with a warning.
 
 ## The region of the stack
 
-The stack is applied in the region its `rigger` block names, and a stack that names none is of the region `global`: the deployer gives the program no region, and the program reads none from its environment. So unless the region of the plan (`metadata.region`) is `global`, name it in the stack:
+The deployer gives the program no region, and the program reads none from its environment. A stack whose `rigger` block names no region is applied in the region of the plan (`metadata.region`): the servers the deployer reaches take it as a stack of their own region, so the same stack serves the plan of every region. A stack that names a region is applied there:
 
 ```hcl
 rigger {
@@ -145,7 +145,7 @@ rigger {
 }
 ```
 
-Without it the apply of a cluster of the region `eu` stops with `Unexpected response code: 500 (No path to region)`.
+The request then goes to the servers of `eu`, forwarded over Serf when the plan is of another region (see [Multi-region](multi-region.md)).
 
 ## The nodes of the inventory
 

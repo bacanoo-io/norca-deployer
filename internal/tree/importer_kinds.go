@@ -256,9 +256,6 @@ func renderObjectKind(label string, k map[string]any) ([]byte, error) {
 	}
 	namespaced, _ := k["Namespaced"].(bool)
 	body.SetAttributeValue("namespaced", cty.BoolVal(namespaced))
-	if r, _ := k["Replicated"].(bool); r {
-		body.SetAttributeValue("replicated", cty.True)
-	}
 	body.SetAttributeValue("schema", cty.StringVal(str("Schema")))
 	// The schema version: the servers refuse a kind at a lower one than
 	// they hold, and the attribute left out is 1.

@@ -91,6 +91,34 @@ func TestBuild_WrittenStack(t *testing.T) {
 	}
 }
 
+// A written stack that names no region runs in the region of the run: the
+// servers take it as one of their own region.
+func TestBuild_WrittenStackWithoutRegion(t *testing.T) {
+	t.Parallel()
+
+	fsys := withWrittenStack(sampleTree())
+	stack := strings.Replace(string(fsys["stacks/data/stack.hcl"].Data), "  region    = \"eu-1\"\n", "", 1)
+	if strings.Contains(stack, "region") {
+		t.Fatalf("the stack still names a region:\n%s", stack)
+	}
+	fsys["stacks/data/stack.hcl"].Data = []byte(stack)
+
+	tr, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, region := range []string{"eu-1", "us-1"} {
+		stacks, err := Build(tr, region, nil, testResolver())
+		if err != nil {
+			t.Fatalf("%s: %v", region, err)
+		}
+		if data := stacks[len(stacks)-1]; data.Name != "data" || data.Region != region {
+			t.Fatalf("%s: stack %s of the region %s", region, data.Name, data.Region)
+		}
+	}
+}
+
 func TestBuild_WrittenStackRefused(t *testing.T) {
 	t.Parallel()
 
@@ -128,13 +156,6 @@ func TestBuild_WrittenStackRefused(t *testing.T) {
 				f["stacks/data/stack.hcl"].Data = []byte(stackHCL("data", "  region = \"us-1\"\n"))
 			},
 			want: "the stack is for the region us-1, the run goes to eu-1",
-		},
-		{
-			name: "a stack without a region is of global",
-			edit: func(f fstest.MapFS) {
-				f["stacks/data/stack.hcl"].Data = []byte(stackHCL("data", ""))
-			},
-			want: "the stack is for the region global, the run goes to eu-1",
 		},
 		{
 			name: "a module that is nowhere",

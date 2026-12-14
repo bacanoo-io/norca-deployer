@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,6 +123,7 @@ func TestRun_ValuesFilesRegion(t *testing.T) {
 		values        string
 		selfReads     int
 		wantErr       string
+		notErr        string // a text the error must not have
 	}{
 		"the binding's region": {
 			region: "eu", entry: "regions/${region}.vars.hcl", fake: &fakeNorca{region: "us"},
@@ -140,11 +143,23 @@ func TestRun_ValuesFilesRegion(t *testing.T) {
 		},
 		"a token without agent:read": {
 			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{agentStatus: http.StatusForbidden},
-			selfReads: 1, wantErr: "set region on the binding",
+			selfReads: 1, wantErr: "the token may not read the region of the servers (it needs agent:read): set region on the binding",
+		},
+		"a token that is not valid": {
+			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{agentStatus: http.StatusUnauthorized},
+			selfReads: 1, wantErr: "(it needs agent:read): set region on the binding",
 		},
 		"servers that do not answer": {
 			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{agentStatus: http.StatusBadGateway},
-			selfReads: 1, wantErr: "set region on the binding",
+			selfReads: 1, wantErr: "the region of the servers was not read (", notErr: "agent:read",
+		},
+		"a binding's region that is no region name": {
+			region: "eu/../us", entry: "regions/${region}.vars.hcl", fake: &fakeNorca{region: "us"},
+			wantErr: `the region "eu/../us" is no region name`,
+		},
+		"a servers' region that is no region name": {
+			entry: "regions/${region}.vars.hcl?", fake: &fakeNorca{region: ".."},
+			selfReads: 1, wantErr: `the region ".." is no region name`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -164,6 +179,9 @@ func TestRun_ValuesFilesRegion(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "gitops binding b") {
 					t.Fatalf("got %v, want %q", err, tc.wantErr)
 				}
+				if tc.notErr != "" && strings.Contains(err.Error(), tc.notErr) {
+					t.Fatalf("got %v, which names %q", err, tc.notErr)
+				}
 				if n := tc.fake.count(planCall); n != 0 {
 					t.Fatalf("planned %d times", n)
 				}
@@ -178,6 +196,30 @@ func TestRun_ValuesFilesRegion(t *testing.T) {
 				t.Fatalf("requests %+v, want values %s", asked, tc.values)
 			}
 		})
+	}
+}
+
+// The region of the servers is read before the stack is fetched: a run
+// that cannot read it fetches nothing.
+func TestRun_ValuesRegionReadBeforeFetch(t *testing.T) {
+	t.Parallel()
+
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/stack.hcl": stackHCL}))
+	}))
+	t.Cleanup(srv.Close)
+
+	b := &config.GitOpsBinding{Name: "b", Namespace: "production", ValuesFiles: []string{"regions/${region}.vars.hcl?"},
+		Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}, Forgejo: &config.RepoConfig{URL: srv.URL + "/o/r.git", Branch: "main"}}
+	fake := &fakeNorca{agentStatus: http.StatusForbidden}
+
+	if _, err := (&Runner{Client: fake}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil {
+		t.Fatal("the run did not fail")
+	}
+	if n := fetches.Load(); n != 0 {
+		t.Fatalf("fetched the stack %d times", n)
 	}
 }
 
@@ -453,26 +495,32 @@ func TestRunner_TestsAfterApply(t *testing.T) {
 	}
 }
 
-// The stack gitops destroy sends names the region of the servers when the
-// binding names none: Rigger reads a stack without one as of global, which
-// the servers of another region refuse (doc/errors.md 2.13).
-func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
+// The stack gitops destroy sends names the binding's region, or none: the
+// servers take a stack that names none as one of their own region, the one
+// the request reaches. The region of the servers is never read.
+func TestDestroyStacksNamesTheBindingsRegion(t *testing.T) {
 	for name, tc := range map[string]struct {
-		binding, servers, want string
+		binding string
+		fake    *fakeNorca
+		want    string // the region line of stack.hcl; "": none
 	}{
-		"the servers' region": {"", "eu1", `region    = "eu1"`},
-		"the binding's":       {"eu2", "eu2", `region    = "eu2"`},
+		"the binding's":             {"eu2", &fakeNorca{region: "eu2"}, `region    = "eu2"`},
+		"none":                      {"", &fakeNorca{region: "eu1"}, ""},
+		"none, no agent:read":       {"", &fakeNorca{agentStatus: http.StatusForbidden}, ""},
+		"none, the agent no answer": {"", &fakeNorca{agentStatus: http.StatusBadGateway}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &fakeNorca{region: tc.servers}
 			b := &config.GitOpsBinding{Name: "shop", Region: tc.binding}
 			st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-			if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+			if err := DestroyStacks(t.Context(), &Runner{Client: tc.fake}, b, st); err != nil {
 				t.Fatal(err)
 			}
-			reqs := f.asked()
+			if n := tc.fake.count("GET /v1/agent/self"); n != 0 {
+				t.Fatalf("read the region of the servers %d times", n)
+			}
+			reqs := tc.fake.asked()
 			if len(reqs) != 1 {
-				t.Fatalf("requests %v", f.called())
+				t.Fatalf("requests %v", tc.fake.called())
 			}
 			_, files, _, err := readStackArchive(reqs[0].Files)
 			if err != nil {
@@ -484,52 +532,12 @@ func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
 					stack = data
 				}
 			}
-			if !strings.Contains(stack, tc.want) {
+			switch {
+			case tc.want == "" && strings.Contains(stack, "region"):
+				t.Fatalf("stack.hcl names a region:\n%s", stack)
+			case !strings.Contains(stack, tc.want):
 				t.Fatalf("stack.hcl:\n%s\nwant %s", stack, tc.want)
 			}
 		})
-	}
-}
-
-// A token without agent:read cannot read the region of the servers: the
-// destroy of a binding without region still runs, its stack naming no
-// region, as before it named the servers' one (in the global region that
-// is right; elsewhere set region on the binding).
-func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
-	f := &fakeNorca{agentStatus: http.StatusForbidden}
-	b := &config.GitOpsBinding{Name: "shop"}
-	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
-		t.Fatal(err)
-	}
-	reqs := f.asked()
-	if len(reqs) != 1 {
-		t.Fatalf("requests %v", f.called())
-	}
-	_, files, _, err := readStackArchive(reqs[0].Files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for p, data := range files {
-		if strings.HasSuffix(p, "stack.hcl") && strings.Contains(data, "region") {
-			t.Fatalf("stack.hcl names a region:\n%s", data)
-		}
-	}
-}
-
-// Only a refusal of the right falls back to a stack without region: a
-// server that does not answer (a timeout, 502) stops the destroy, which
-// would otherwise send the stack as of global to the servers of another
-// region.
-func TestDestroyStacksStopsWhenTheAgentDoesNotAnswer(t *testing.T) {
-	f := &fakeNorca{agentStatus: http.StatusBadGateway}
-	b := &config.GitOpsBinding{Name: "shop"}
-	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-	err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st)
-	if err == nil || !strings.Contains(err.Error(), "set region on the binding") {
-		t.Fatalf("err = %v, want the destroy stopped", err)
-	}
-	if reqs := f.asked(); len(reqs) != 0 {
-		t.Fatalf("a stack was sent: %v", f.called())
 	}
 }

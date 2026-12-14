@@ -426,21 +426,40 @@ const standInRegion = "global"
 // ValuesFile is the file an entry of values_files names in region, and
 // whether it is optional: RegionPlaceholder is replaced by region, and a
 // trailing ? (only the last character) makes the file optional and is
-// removed. The file must then be a *.vars.hcl below the subpath. A $ that
-// does not start RegionPlaceholder is refused: there is no other
-// placeholder.
+// removed. The file must be a *.vars.hcl below the subpath: no element of
+// the entry is empty (an absolute path has one) or .., as the pattern of the
+// Binding kind says too, and the file it names in region stays below the
+// subpath. A $ that does not start RegionPlaceholder is refused: there is no
+// other placeholder.
 func ValuesFile(entry, region string) (name string, optional bool, err error) {
 	name, optional = strings.CutSuffix(entry, "?")
 	if strings.Contains(strings.ReplaceAll(name, RegionPlaceholder, ""), "$") {
 		return "", false, fmt.Errorf("values file %q: %s is the only placeholder", entry, RegionPlaceholder)
 	}
 
+	below := fmt.Errorf("values file %q: a *.vars.hcl file below the subpath", entry)
+	if slices.ContainsFunc(strings.Split(name, "/"), func(e string) bool { return e == "" || e == ".." }) {
+		return "", false, below
+	}
+
 	name = path.Clean(strings.ReplaceAll(name, RegionPlaceholder, region))
 	if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || !strings.HasSuffix(name, ".vars.hcl") {
-		return "", false, fmt.Errorf("values file %q: a *.vars.hcl file below the subpath", entry)
+		return "", false, below
 	}
 
 	return name, optional, nil
+}
+
+// CheckRegionName refuses a region that is no region name: one that is
+// empty, has a separator, a .. or a space, or another character than
+// letters, digits, '_', '.' and '-' (not first). The region a run reads
+// from the servers or takes from the binding names its values files.
+func CheckRegionName(region string) error {
+	if !locationNameRe.MatchString(region) || strings.Contains(region, "..") {
+		return fmt.Errorf("the region %q is no region name: letters, digits, '_', '.' or '-' (not first), and no ..", region)
+	}
+
+	return nil
 }
 
 // ValuesFilesNameRegion reports whether an entry of the binding's

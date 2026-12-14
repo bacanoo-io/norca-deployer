@@ -4,7 +4,7 @@ A single-binary installer and lifecycle tool for [Norca](https://github.com/baca
 
 ## Features
 
-- **Servers and clients** on Linux (Debian, Ubuntu, RHEL and its rebuilds, Alpine) and Windows nodes, per-node datacenter, multi-region federation (`authoritative_region`, ACL replication). The deployer finds out each node's family, package manager and init system (systemd, OpenRC) before it changes anything.
+- **Servers and clients** on Linux (Debian, Ubuntu, RHEL and its rebuilds, Alpine) and Windows nodes, per-node datacenter, several regions joined over Serf, each on its own. The deployer finds out each node's family, package manager and init system (systemd, OpenRC) before it changes anything.
 - **Rolling restarts:** only changed nodes restart. Servers restart one at a time, only while all other servers are healthy, and the deployer waits until each one is healthy, has a leader and sees all Raft peers. Clients restart in batches. A new cluster starts all servers at once.
 - **Security:** an internal CA with mTLS certificates (`server.<region>.norca`, `client.<region>.norca`), gossip encryption (`AUTO_GENERATE`), ACL bootstrap with the management token stored locally, encrypted with AES-256-GCM when a master key exists. Optional SPIFFE IDs in all certificates, and intermediate CAs for systems with a PKI of their own. Secrets in the plan can be inline `!enc:v1:...` values.
 - **Artifacts:** the Norca binary (the musl build on Alpine) and the CNI plugins are downloaded on the deployer machine (SHA-256 verified and cached) or taken from local files, then copied to the nodes. The nodes need no internet access.
@@ -90,7 +90,7 @@ Complete plans with a comment on every setting are in [examples/](examples):
 | [add-node.yaml](examples/nodes/add-node.yaml) | Adding a client to a running cluster (only the new node is installed) |
 | [decommission-node.yaml](examples/nodes/decommission-node.yaml) | Removing clients and servers: drain, Raft removal, uninstall |
 | [local-dev.yaml](examples/nodes/local-dev.yaml) | Development node on the machine running the deployer (`connection.mode: local`, run with `sudo`): loopback only, no TLS or ACLs, docker/exec/raw_exec, optional local Norca build |
-| [cluster.yaml](examples/nodes/cluster.yaml) / [cluster.hcl](examples/nodes/cluster.hcl) | 3 servers, 2 Linux clients with Docker from the Docker APT repository, 1 Windows client; custom paths, firewall and sysctl tuning, PKI and SPIFFE, backups, scripts, host volumes; Redis and NATS for the applications as a Rigger stack of modules of the global registry (generated secrets, an ACL policy for event readers), a namespace; Norca from a .deb and federation as comments |
+| [cluster.yaml](examples/nodes/cluster.yaml) / [cluster.hcl](examples/nodes/cluster.hcl) | 3 servers, 2 Linux clients with Docker from the Docker APT repository, 1 Windows client; custom paths, firewall and sysctl tuning, PKI and SPIFFE, backups, scripts, host volumes; Redis and NATS for the applications as a Rigger stack of modules of the global registry (generated secrets, an ACL policy for event readers), a namespace; Norca from a .deb and the join of another region as comments |
 
 Plans can be written in YAML or HCL; both formats use the same keys, and the YAML and HCL examples load to the same plan. Paths in a plan (keys, `.deb` files, scripts) are relative to the plan file.
 

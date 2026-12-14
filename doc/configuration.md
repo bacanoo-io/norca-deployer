@@ -59,7 +59,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
-| `federation` | | Multi-region settings |
+| `federation` | | The servers of other regions to join |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
@@ -247,9 +247,9 @@ bus:
 
 | Key | Description |
 | --- | --- |
-| `authoritative_region` | Region that owns the ACLs (required) |
-| `join` | Servers of other regions: `host` or `host:serf_port` |
-| `replication_token_file` | Management token of the authoritative region; required in a replica region with ACLs, refused in the authoritative region (its servers get its own management token as `acl.replication_token`) |
+| `join` | Servers of other regions: `host` or `host:serf_port` (required) |
+
+Each region is on its own: `authoritative_region` and `replication_token_file` are refused.
 
 See [Multi-region](multi-region.md).
 
@@ -386,7 +386,7 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 | `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is applied (`global` is the global registry); only with `mode: embedded` |
 | `gitops` | | GitOps bindings: stacks of repositories, see [gitops](#gitops). The section may hold them alone, without `stack` or `stack_dir` |
 
-**The stack is applied in the region its own `rigger` block names** (`global` when it names none), so a plan of another region needs it there. `stack_dir` is a directory of its own, not the one of the plan. See [Rigger stacks](rigger.md).
+**The stack is applied in the region its own `rigger` block names**, and in the region of the plan when it names none. `stack_dir` is a directory of its own, not the one of the plan. See [Rigger stacks](rigger.md).
 
 ## gitops
 

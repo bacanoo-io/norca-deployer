@@ -28,7 +28,6 @@ advertise {
 
 acl {
   enabled = true
-  replication_token = "repl"
 }
 
 consul {
@@ -40,7 +39,6 @@ consul {
 server {
   enabled          = true
   bootstrap_expect = 1
-  authoritative_region = "eu"
 
   server_join {
     retry_join = [

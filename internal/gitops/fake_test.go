@@ -111,8 +111,8 @@ type fakeNorca struct {
 	// one that does not succeed.
 	ends    []string
 	opError string
-	// region answers GET /v1/agent/self: the region of the servers; ""
-	// is global.
+	// region answers GET /v1/agent/self: the region of the servers; "":
+	// global, the region of servers that name none.
 	region string
 	// agentStatus, when not 0, answers GET /v1/agent/self with that
 	// status: 403 to a token without agent:read, 502 behind a proxy.

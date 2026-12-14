@@ -341,8 +341,8 @@ the last probe reached the region; a changed placement makes the record stale. A
 - **Generated stacks.** The files of a directory become one module; the deployer writes its `stack.hcl` and
   `metadata.hcl`. The region of the stack is the region of the run.
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its
-  `rigger` block. Its namespace is the block's `namespace` (default `default`), its region the block's `region`
-  (default `global`), which must be the region of the run. A module used as `source = "./modules/<name>"` that
+  `rigger` block. Its namespace is the block's `namespace` (default `default`), its region the block's `region`,
+  which must be the region of the run; a block without one is of the region of the run. A module used as `source = "./modules/<name>"` that
   the stack does not have is copied from the workbook's `modules/`; a module in both places is an error. A child
   module that a module calls from its `modules.hcl` as a sibling (`source = "../helper"`) is copied the same way.
 - **Values of a written stack** are its `values/default.vars.hcl`, then the `values` of the region block for

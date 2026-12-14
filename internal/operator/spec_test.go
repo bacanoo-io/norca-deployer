@@ -229,6 +229,17 @@ func TestSpec_ValuesFilesPlaceholder(t *testing.T) {
 		{"regions/$region.vars.hcl", false},
 		{"values/prod.yaml", false},
 		{"values/prod.vars.hcl??", false},
+		{"./values/prod.vars.hcl", true},
+		{".values/.prod.vars.hcl", true},
+		{".../prod.vars.hcl", true},
+		{"../prod.vars.hcl", false},
+		{"/etc/prod.vars.hcl", false},
+		{"values/../../prod.vars.hcl", false},
+		{"values/../prod.vars.hcl", false},
+		{"${region}/../prod.vars.hcl", false},
+		{"values/..", false},
+		{"values//prod.vars.hcl", false},
+		{"values/${region}/prod.vars.hcl?", true},
 	} {
 		t.Run(tc.entry, func(t *testing.T) {
 			t.Parallel()

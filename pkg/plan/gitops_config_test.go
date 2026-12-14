@@ -955,6 +955,10 @@ func TestValidate_ValuesFilesUnknownPlaceholder(t *testing.T) {
 		{"", "regions/${region}.vars.hcl?.bak", "a *.vars.hcl file below the subpath"},
 		{"", "?", "a *.vars.hcl file below the subpath"},
 		{"..", "${region}/x.vars.hcl", "a *.vars.hcl file below the subpath"},
+		{"", "values/../prod.vars.hcl", "a *.vars.hcl file below the subpath"},
+		{"eu", "${region}/../prod.vars.hcl?", "a *.vars.hcl file below the subpath"},
+		{"", "/etc/prod.vars.hcl", "a *.vars.hcl file below the subpath"},
+		{"", "values//prod.vars.hcl", "a *.vars.hcl file below the subpath"},
 	} {
 		err := ValidateGitOpsBinding(binding(tc.region, tc.entry))
 		named := fmt.Sprintf("gitops binding web: values file %q: ", tc.entry)
@@ -972,6 +976,23 @@ func TestValidate_ValuesFilesUnknownPlaceholder(t *testing.T) {
 	}
 	if got := plan.AllGitOpsBindings()[0].ValuesFiles; !slices.Equal(got, []string{"regions/${region}.vars.hcl?"}) {
 		t.Fatalf("values_files %q", got)
+	}
+}
+
+// A region that stands for ${region} is a region name: nothing that could
+// name another file, such as a separator, a .. or a space.
+func TestCheckRegionName(t *testing.T) {
+	t.Parallel()
+
+	for _, region := range []string{"eu", "global", "eu-west_1", "eu.1"} {
+		if err := CheckRegionName(region); err != nil {
+			t.Errorf("%q: %v", region, err)
+		}
+	}
+	for _, region := range []string{"", "eu/../us", "eu/us", `eu\us`, "..", "eu..us", "eu us", " eu", "eu\n", "-eu"} {
+		if err := CheckRegionName(region); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the region %q is no region name", region)) {
+			t.Errorf("%q: %v", region, err)
+		}
 	}
 }
 

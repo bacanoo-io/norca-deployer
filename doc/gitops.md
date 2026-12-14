@@ -27,7 +27,8 @@ A binding ties one stack directory of a repository to a namespace and a region. 
 - A stack directory can have 4096 files and 64 MiB at most, and 16 MiB compressed.
 - The `rigger` block of the stack names its namespace and its region. The `namespace` and the `region` of the
   binding are where the request is sent, and must be the same: the servers refuse a stack of another namespace
-  or region. A stack without a region is of `global`.
+  or region. A stack without a region is of the region of the servers it is sent to, so one stack serves every
+  region (see [One repository for several regions](#one-repository-for-several-regions)).
 - The servers compare the stack with the releases of the cluster, so "in sync" does not depend on the machine
   that runs the deployer, and the deployer keeps no state of a binding.
 - The ACL token needs object `write` on `rigger.norca.io/Release` in the namespace, and object `read` on
@@ -345,6 +346,10 @@ binding "shop" {
 In region `eu`, `regions/eu.vars.hcl` wins over `values/prod.vars.hcl`; a region without a file of its own runs
 with `values/prod.vars.hcl` alone. Without the entry, the region file still applies, but below
 `values/prod.vars.hcl`.
+
+The region of the servers is read before the repository is fetched: a token without `agent:read` fails the run
+there, and so does a region that is no region name (letters, digits, `_`, `.` and `-`, not first). An entry has no
+empty or `..` element, so it names a file below the subpath whatever the region is.
 
 ## Release tests
 

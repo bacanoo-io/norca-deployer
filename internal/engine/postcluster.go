@@ -82,11 +82,11 @@ func (r *Runner) marker(kind, key string) (string, func(string)) {
 	}
 }
 
-// regionMarker is marker for an object every region writes into its own
-// cluster: the key holds the region of the plan. The plans of several
-// regions may share a directory, and so the deployer's state
-// (doc/multi-region.md): what one region wrote must not skip the write in
-// another.
+// regionMarker is marker for an object that the plan of each region writes
+// into its own cluster (ACL policies, node pools, namespaces): the key holds
+// the region of the plan. The plans of several regions may share a
+// directory, and so the deployer's state (doc/multi-region.md): what the
+// plan of one region wrote must not skip the write of another.
 func (r *Runner) regionMarker(kind, name string) (string, func(string)) {
 	return r.marker(kind, r.plan.Metadata.Region+"|"+name)
 }
@@ -98,14 +98,9 @@ func digest(v any) string {
 }
 
 // applyACLPolicies creates or updates the policies of security.acl.policies.
-// Replica regions get them by replication from the authoritative region.
 func (r *Runner) applyACLPolicies(first *target, token string) error {
 	acl := r.plan.Security.ACL
 	if acl == nil || len(acl.Policies) == 0 {
-		return nil
-	}
-	if r.plan.IsReplicaRegion() {
-		fmt.Printf("    ACL policies replicate from %s (not applied here)\n", r.plan.Federation.AuthoritativeRegion)
 		return nil
 	}
 	if token == "" {
@@ -221,15 +216,10 @@ func redact(out string, items map[string]string) string {
 
 // applyNodePools creates or updates the node pools of the plan (description
 // and meta). A pool that a node names is created anyway when the node
-// registers; this sets its description. Node pools replicate from the
-// authoritative region.
+// registers; this sets its description.
 func (r *Runner) applyNodePools(first *target, token string) error {
 	pools := r.plan.NodePools
 	if len(pools) == 0 {
-		return nil
-	}
-	if r.plan.IsReplicaRegion() {
-		fmt.Printf("    Node pools replicate from %s (not applied here)\n", r.plan.Federation.AuthoritativeRegion)
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
@@ -262,21 +252,16 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 // description and meta are the plan's, and for norca-system when the plan
 // does not list it; otherwise its description and meta are set to the
 // plan's, and its other settings (quota, capabilities, node pools) are kept.
-// The deployer never deletes a namespace. Namespaces replicate from the
-// authoritative region.
+// The deployer never deletes a namespace.
 func (r *Runner) applyNamespaces(first *target, token string) error {
 	namespaces := r.plan.EnsuredNamespaces()
-	if r.plan.IsReplicaRegion() {
-		fmt.Printf("    Namespaces replicate from %s (not applied here)\n", r.plan.Federation.AuthoritativeRegion)
-		return nil
-	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
 		fmt.Printf("    [WARN] No management token: %d namespace(s) not applied\n", len(namespaces))
 		return nil
 	}
 	// The reads and the writes go to the local agent of the first server,
-	// in the region of the plan: the authoritative one here, which holds
-	// the indexes the check-and-set compares.
+	// in the region of the plan, which holds the indexes the check-and-set
+	// compares.
 	cli := first.cli(r, token)
 	for _, ns := range namespaces {
 		d := digest(map[string]any{"Name": ns.Name, "Description": ns.Description, "Meta": ns.Meta, "Implicit": ns.Implicit})

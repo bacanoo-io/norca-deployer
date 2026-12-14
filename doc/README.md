@@ -26,7 +26,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [The watcher of a workbook](workbook-watch.md) | `workbook watch`: a workbook in Git kept on the platform continuously, its API, change windows, the freeze file |
 | [Platform workbook runbook](workbook-runbook.md) | From an empty or existing cluster to a GitOps daemon that applies the workbook, step by step |
 | [Several datacenters with NATS](multi-datacenter.md) | One region over several datacenters, the event stream on the system bus, a NATS cluster for the applications |
-| [Multi-region](multi-region.md) | Federated regions with ACL replication |
+| [Multi-region](multi-region.md) | Regions on their own, joined over Serf; one GitOps repository for every region |
 | [Windows nodes](windows.md) | What differs on Windows clients and servers |
 
 Complete, commented plans are in [../examples](../examples): a single node and a production-style cluster (YAML and HCL), a local development node, one region over three datacenters with NATS, and adding and decommissioning nodes.

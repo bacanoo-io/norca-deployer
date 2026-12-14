@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +103,30 @@ const packsKey = "packs"
 // errPacksSection refuses a plan that has the packs key.
 var errPacksSection = errors.New("packs: the pack manager is gone from Norca, modules of Rigger replace the packs: " +
 	"write a rigger section (GitOps bindings go under rigger.gitops or the top-level gitops)")
+
+// refusedFederationKeys are keys of the federation block that a plan may not
+// have: every region is on its own.
+var refusedFederationKeys = []string{"authoritative_region", "replication_token_file"}
+
+// regionsOnTheirOwn is why a refusedFederationKeys key is refused, in the
+// words Norca refuses a server's authoritative_region with.
+const regionsOnTheirOwn = "is no longer supported: every region is on its own; " +
+	"configure the regions with one GitOps repository and regions/<region>.vars.hcl"
+
+// refusedKey is the error of a key of a block of the type t that the plan
+// may not have, at path and on line (0: no line); nil for any other key.
+func refusedKey(t reflect.Type, path, key string, line int) error {
+	if t != reflect.TypeFor[Federation]() || !slices.Contains(refusedFederationKeys, key) {
+		return nil
+	}
+
+	at := ""
+	if line > 0 {
+		at = fmt.Sprintf(" (line %d)", line)
+	}
+
+	return fmt.Errorf("%s%s %s", join(path, key), at, regionsOnTheirOwn)
+}
 
 // libvirtKey is the key of the libvirt block of a plan.
 const libvirtKey = "libvirt"

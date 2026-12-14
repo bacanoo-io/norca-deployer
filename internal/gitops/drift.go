@@ -605,28 +605,6 @@ func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 	return out, nil
 }
 
-// serversRegion is the region of the servers the client asks
-// (GET /v1/agent/self).
-func serversRegion(ctx context.Context, client APIClient) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-
-	status, body, err := client.API(ctx, http.MethodGet, "/v1/agent/self", nil)
-	if err != nil {
-		return "", err
-	}
-	if status != http.StatusOK {
-		return "", &apiError{Status: status, Body: body}
-	}
-	var self struct {
-		Config struct{ Region string } `json:"config"`
-	}
-	if err := json.Unmarshal([]byte(body), &self); err != nil || self.Config.Region == "" {
-		return "", fmt.Errorf("GET /v1/agent/self names no region: %s", body)
-	}
-	return self.Config.Region, nil
-}
-
 // DestroyStacks uninstalls every release the stacks of a binding own
 // through the servers' stack destroy (5.10, gitops destroy), the stacks of
 // a tree binding in reverse order. A stack is sent with its rigger block
@@ -637,30 +615,12 @@ func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *
 		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
 	}
 
-	// A stack without a region is of global for Rigger, which the servers
-	// of another region refuse: the stack names the binding's region, else
-	// the one of the servers. A token without agent:read is refused that:
-	// the stack then names none, which is right in the global region. Any
-	// other failure stops the destroy, which would send the stack as of
-	// global to the servers of another region.
-	region := b.Region
-	if region == "" {
-		var err error
-		region, err = serversRegion(ctx, r.Client)
-		apiErr, isAPI := errors.AsType[*apiError](err)
-		switch {
-		case err == nil:
-		case isAPI && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusUnauthorized):
-			r.report(Event{Phase: PhaseApply, Details: fmt.Sprintf("the region of the servers was not read (%v): the stacks name none, "+
-				"which is global; set region on the binding for another region", err)})
-		default:
-			return fmt.Errorf("gitops binding %s: the region of the servers was not read (set region on the binding): %w", b.Name, err)
-		}
-	}
-
+	// The request goes to the binding's region (?region=), and the stack
+	// names it; without one it goes to the servers the client reaches, and
+	// the stack names none: the servers take it as one of their own region.
 	regionLine := ""
-	if region != "" {
-		regionLine = fmt.Sprintf("  region    = %q\n", region)
+	if b.Region != "" {
+		regionLine = fmt.Sprintf("  region    = %q\n", b.Region)
 	}
 
 	for _, ref := range slices.Backward(refs) {
