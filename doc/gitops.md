@@ -365,12 +365,6 @@ the namespace of the binding, item `entries`, a JSON list:
   command waits until the operator took the pause and runs nothing, and destroys only when the stacks and releases
   are still the ones it listed. The object stays paused when the destroy fails; `gitops resume --object` lets the
   operator install it again. The [steps](gitops-operator.md#the-cli) say what each refusal leaves.
-  The stack of a federation Binding (`--object norca-system/federation`) is destroyed as a federation destroy of the
-  servers' region: the servers keep the resources whose deletion stops work (a namespace or a node pool in use) and
-  the releases that hold them, the command lists them (`- node-pool/batch: node pool`), and the status of the object
-  has them in `held`; `gitops destroy --object norca-system/federation --prune-guarded` has the servers remove those
-  too. Only the Binding `norca-system/federation` takes `--prune-guarded`: it is refused for any other, before
-  anything is written, and without `--object`, as the bindings of the plan are no federation bindings.
 - `gitops rollback <binding>` applies the last good commit of the binding (or `--commit C`): the last applied one
   when a later commit failed (an apply or a test), else the one applied before the last. It is verified as a run
   is, and pauses the binding until a commit other than the head of that moment arrives, so the

@@ -29,7 +29,7 @@ import (
 // notification (url_secret) and the master key of the !enc: values
 // (key_secret). Every item of values_secret is a value.
 const (
-	TokenItem         = config.SecretTokenItem
+	TokenItem         = "token"
 	SSHPrivateKeyItem = "ssh_private_key"
 	URLItem           = "url"
 	KeyItem           = "key"

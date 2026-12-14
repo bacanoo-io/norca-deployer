@@ -21,9 +21,6 @@ type destroyCluster struct {
 	objects *objectCluster
 
 	mu sync.Mutex
-	// holds is what the release holds after the destroy, unless the
-	// destroy is sent with prune-guarded.
-	holds []string
 	// calls are the requests in their order, without those of the log.
 	calls []string
 	// destroys are the bodies of the destroys.
@@ -46,7 +43,7 @@ type destroyCluster struct {
 	// loseStatus is the number of status writes (no dry runs) to refuse
 	// with a conflict.
 	loseStatus int
-	// extra are releases the stacks own beside the two of the cluster.
+	// extra are releases the stacks own beside the one of the cluster.
 	extra []map[string]any
 	// gone are the stacks whose releases a destroy uninstalled.
 	gone []string
@@ -59,10 +56,10 @@ func release(namespace, name, stackNamespace, stack string, revision int) map[st
 		"Status": map[string]any{"phase": "Deployed", "revision": revision}}
 }
 
-func newDestroyCluster(t *testing.T, namespace, name string, spec, status map[string]any, holds ...string) (*destroyCluster, string) {
+func newDestroyCluster(t *testing.T, namespace, name string, spec, status map[string]any) (*destroyCluster, string) {
 	t.Helper()
 
-	c := &destroyCluster{holds: holds, objects: &objectCluster{index: 7, obj: map[string]any{
+	c := &destroyCluster{objects: &objectCluster{index: 7, obj: map[string]any{
 		"Group": "gitops.norca.io", "Kind": "Binding", "Namespace": namespace, "Name": name,
 		"Generation": 3, "Spec": spec, "Status": status,
 	}}}
@@ -92,7 +89,7 @@ func (c *destroyCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.URL.Path == "/v1/releases":
 		c.mu.Lock()
-		all := append([]map[string]any{release("norca-system", "pools", "norca-system", "federation", 4), release("apps", "cache", "apps", "shop", 2)}, c.extra...)
+		all := append([]map[string]any{release("apps", "cache", "apps", "shop", 2)}, c.extra...)
 		left := slices.DeleteFunc(all, func(rel map[string]any) bool {
 			owner := rel["Spec"].(map[string]any)["owner"].(map[string]string)
 			return slices.Contains(c.gone, owner["namespace"]+"/"+owner["name"])
@@ -111,25 +108,17 @@ func (c *destroyCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		c.mu.Lock()
 		c.destroys = append(c.destroys, body)
-		if pruned, _ := body["PruneGuarded"].(bool); len(c.holds) == 0 || pruned {
-			// The releases of every stack are gone: the tests destroy one
-			// stack, or the stacks of one workbook.
-			c.gone = append(c.gone, "norca-system/federation", "apps/shop", "team-a/web")
-		}
+		// The releases of every stack are gone: the tests destroy one
+		// stack, or the stacks of one workbook.
+		c.gone = append(c.gone, "apps/shop", "team-a/web")
 		c.mu.Unlock()
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"namespace": "norca-system", "name": "op-1",
+		_ = json.NewEncoder(w).Encode(map[string]any{"namespace": "apps", "name": "op-1",
 			"spec": map[string]any{"action": "destroy"}, "status": map[string]any{"phase": "Running"}})
 	case strings.HasPrefix(r.URL.Path, "/v1/rigger/operation/") && strings.HasSuffix(r.URL.Path, "/log"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Phase": "Succeeded", "Finished": true, "Lines": []any{}})
 	case strings.HasPrefix(r.URL.Path, operation):
-		c.mu.Lock()
-		outcome := map[string]any{"namespace": "norca-system", "release": "pools", "action": "uninstall"}
-		if pruned, _ := c.destroys[len(c.destroys)-1]["PruneGuarded"].(bool); len(c.holds) > 0 && !pruned {
-			outcome = map[string]any{"namespace": "norca-system", "release": "pools", "action": "upgrade", "held": true, "holds": c.holds}
-		}
-		c.mu.Unlock()
-
+		outcome := map[string]any{"namespace": "apps", "release": "cache", "action": "uninstall"}
 		_ = json.NewEncoder(w).Encode(map[string]any{"Group": "rigger.norca.io", "Kind": "Operation", "Name": strings.TrimPrefix(r.URL.Path, operation),
 			"Spec": map[string]any{"action": "destroy"}, "Status": map[string]any{"phase": "Succeeded", "outcomes": []any{outcome}}})
 	default:
@@ -214,169 +203,92 @@ func (c *destroyCluster) writeStatus(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(c.objects.obj)
 }
 
-// federationObjectStatus is the status of a federation Binding that applied
-// a package, with fields of the operator the command does not know.
-func federationObjectStatus() map[string]any {
+// shopSpec is the spec of the Binding object apps/shop, a repository
+// Binding.
+func shopSpec() map[string]any {
+	return map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}, "sync_request": "s1"}
+}
+
+// shopStatus is the status of the Binding object apps/shop after a run that
+// applied a commit, with fields of the operator the command does not know.
+func shopStatus() map[string]any {
 	return map[string]any{
-		"binding": "norca-system.federation", "phase": "InSync", "stack": "federation",
-		"lastSeenCommit": "e1.v5-aaaaaaaaaaaa", "lastAppliedCommit": "e1.v5-aaaaaaaaaaaa", "lastGoodCommit": "e1.v5-aaaaaaaaaaaa",
+		"binding": "apps.shop", "phase": "InSync", "stack": "shop",
+		"lastSeenCommit": "0123456789abcdef", "lastAppliedCommit": "0123456789abcdef", "lastGoodCommit": "0123456789abcdef",
 		"specHash": "h1", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
 	}
 }
 
 // gitops destroy --object destroys the stack of a Binding object of the
-// operator: the binding is the one of the object's spec, so the stack of a
-// federation Binding goes as a federation destroy; the status is the
-// object's, and what the destroy held is written to it. The object is
-// paused in its spec before anything is destroyed, so that the operator
-// does not install the stack again.
-func TestGitOpsDestroy_FederationObject(t *testing.T) {
-	const held = "node-pool/pool-old: node pool"
+// operator: the binding is the one of the object's spec, and the status is
+// the object's. The object is paused in its spec before anything is
+// destroyed, so that the operator does not install the stack again.
+func TestGitOpsDestroy_Object(t *testing.T) {
+	t.Setenv("NORCA_TOKEN", "person-token")
 
-	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
-
-	for name, tc := range map[string]struct {
-		args         []string
-		pruneGuarded bool
-		wantHeld     []any
-	}{
-		"holds what stops work":       {wantHeld: []any{held}},
-		"prune-guarded removes those": {args: []string{"--prune-guarded"}, pruneGuarded: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("NORCA_TOKEN", "person-token")
-
-			c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation, "sync_request": "s1"},
-				federationObjectStatus(), held)
-
-			args := append([]string{"gitops", "destroy", "--object", "norca-system/federation", "--yes", "--server", server}, tc.args...)
-
-			code, stdout, stderr := execute(t, args...)
-			if code != exitOK {
-				t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
-			}
-
-			if len(c.destroys) != 1 {
-				t.Fatalf("%d destroys: %v", len(c.destroys), c.calls)
-			}
-
-			if fed, _ := c.destroys[0]["Federation"].(bool); !fed {
-				t.Fatalf("the destroy %v is no federation destroy", c.destroys[0])
-			}
-
-			if pruned, _ := c.destroys[0]["PruneGuarded"].(bool); pruned != tc.pruneGuarded {
-				t.Fatalf("the destroy has prune-guarded %v, want %v", pruned, tc.pruneGuarded)
-			}
-
-			// The pause of the spec comes before the destroy, with the
-			// rest of the spec as it was.
-			probed := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/federation/status")
-			paused := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/federation")
-			destroyed := slices.Index(c.calls, "PUT /v1/rigger/stack/destroy")
-			if c.probes != 1 || probed < 0 || probed > paused || paused > destroyed {
-				t.Fatalf("%d probes; want the status write tried, then the object paused, then the destroy: %v", c.probes, c.calls)
-			}
-
-			spec := c.objects.lastSpec(t)
-			if spec["paused"] != true || !strings.Contains(spec["pause_reason"].(string), "gitops destroy") || spec["sync_request"] != "s1" || spec["federation"] == nil {
-				t.Fatalf("spec %v; want it paused for the destroy and otherwise as it was", spec)
-			}
-
-			if len(c.statuses) != 1 {
-				t.Fatalf("%d status writes: %v", len(c.statuses), c.calls)
-			}
-
-			st := c.statuses[0]
-			if st["paused"] != true || st["pauseReason"] != spec["pause_reason"] || st["lastGoodCommit"] != nil || st["phase"] != "OutOfSync" ||
-				st["lastAppliedCommit"] != "e1.v5-aaaaaaaaaaaa" {
-				t.Fatalf("status %v; want the status of a destroyed binding", st)
-			}
-
-			if got, _ := st["held"].([]any); !slices.Equal(got, tc.wantHeld) {
-				t.Fatalf("status held %v, want %v", st["held"], tc.wantHeld)
-			}
-
-			// What the operator wrote of its own stays.
-			if st["specHash"] != "h1" || st["conditions"] == nil {
-				t.Fatalf("status %v; want the fields of the operator kept", st)
-			}
-
-			if said := strings.Contains(stdout, held); said != (len(tc.wantHeld) > 0) {
-				t.Fatalf("stdout %s; held named %v", stdout, said)
-			}
-
-			if len(tc.wantHeld) > 0 && !strings.Contains(stdout, "gitops destroy --object norca-system/federation --prune-guarded") {
-				t.Fatalf("stdout %s; want the command that removes what is held", stdout)
-			}
-
-			if !strings.Contains(stdout, "release norca-system/pools of the stack norca-system/federation") ||
-				!strings.Contains(stdout, "gitops resume --object norca-system/federation") {
-				t.Fatalf("stdout %s; want the release listed and the resume named", stdout)
-			}
-
-			// Every request carries the token of the person, not one of
-			// the Binding.
-			if slices.ContainsFunc(c.tokens, func(tok string) bool { return tok != "person-token" }) {
-				t.Fatalf("tokens %v; want the token of NORCA_TOKEN on every request", c.tokens)
-			}
-		})
-	}
-}
-
-// A Binding object without a federation source is destroyed as a plain
-// destroy, and --prune-guarded is refused for it before anything is
-// written or destroyed. Without --object the flag is refused too: the
-// bindings of the plan are no federation bindings.
-func TestGitOpsDestroy_ObjectWithoutFederation(t *testing.T) {
-	spec := func() map[string]any {
-		return map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}}
-	}
-	status := func() map[string]any {
-		return map[string]any{"binding": "apps.shop", "phase": "InSync", "stack": "shop", "lastGoodCommit": "0123456789abcdef"}
-	}
-
-	c, server := newDestroyCluster(t, "apps", "shop", spec(), status())
-
-	code, _, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--prune-guarded", "--yes", "--server", server)
-	if code == exitOK || !strings.Contains(stderr, "has no federation source") {
-		t.Fatalf("--prune-guarded of a repository Binding: code %d stderr %s", code, stderr)
-	}
-
-	if len(c.destroys) != 0 || len(c.statuses) != 0 || len(c.objects.puts) != 0 {
-		t.Fatalf("a refused destroy wrote or destroyed: %v", c.calls)
-	}
-
-	c, server = newDestroyCluster(t, "apps", "shop", spec(), status())
+	c, server := newDestroyCluster(t, "apps", "shop", shopSpec(), shopStatus())
 
 	code, stdout, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server)
 	if code != exitOK {
 		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 
-	if len(c.destroys) != 1 || c.destroys[0]["Federation"] != nil || c.destroys[0]["PruneGuarded"] != nil {
-		t.Fatalf("destroys %v; want one plain destroy", c.destroys)
+	if len(c.destroys) != 1 {
+		t.Fatalf("%d destroys: %v", len(c.destroys), c.calls)
 	}
 
-	if len(c.statuses) != 1 || c.statuses[0]["paused"] != true || c.statuses[0]["held"] != nil || !strings.Contains(stdout, "apps/cache") {
-		t.Fatalf("statuses %v stdout %s; want the binding destroyed and paused", c.statuses, stdout)
+	// The pause of the spec comes before the destroy, with the rest of the
+	// spec as it was.
+	probed := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/shop/status")
+	paused := slices.Index(c.calls, "PUT /v1/object/gitops.norca.io/Binding/shop")
+	destroyed := slices.Index(c.calls, "PUT /v1/rigger/stack/destroy")
+	if c.probes != 1 || probed < 0 || probed > paused || paused > destroyed {
+		t.Fatalf("%d probes; want the status write tried, then the object paused, then the destroy: %v", c.probes, c.calls)
 	}
 
-	// A binding name beside --object, and the flag without --object.
+	spec := c.objects.lastSpec(t)
+	if spec["paused"] != true || !strings.Contains(spec["pause_reason"].(string), "gitops destroy") || spec["sync_request"] != "s1" || spec["repository"] == nil {
+		t.Fatalf("spec %v; want it paused for the destroy and otherwise as it was", spec)
+	}
+
+	if len(c.statuses) != 1 {
+		t.Fatalf("%d status writes: %v", len(c.statuses), c.calls)
+	}
+
+	st := c.statuses[0]
+	if st["paused"] != true || st["pauseReason"] != spec["pause_reason"] || st["lastGoodCommit"] != nil || st["phase"] != "OutOfSync" ||
+		st["lastAppliedCommit"] != "0123456789abcdef" {
+		t.Fatalf("status %v; want the status of a destroyed binding", st)
+	}
+
+	// What the operator wrote of its own stays.
+	if st["specHash"] != "h1" || st["conditions"] == nil {
+		t.Fatalf("status %v; want the fields of the operator kept", st)
+	}
+
+	if !strings.Contains(stdout, "release apps/cache of the stack apps/shop") ||
+		!strings.Contains(stdout, "gitops resume --object apps/shop") {
+		t.Fatalf("stdout %s; want the release listed and the resume named", stdout)
+	}
+
+	// Every request carries the token of the person, not one of the
+	// Binding.
+	if slices.ContainsFunc(c.tokens, func(tok string) bool { return tok != "person-token" }) {
+		t.Fatalf("tokens %v; want the token of NORCA_TOKEN on every request", c.tokens)
+	}
+
+	// A binding name beside --object.
 	if code, _, _ := execute(t, "gitops", "destroy", "platform", "--object", "apps/shop", "--server", server); code != exitUsage {
 		t.Fatalf("name and --object: code %d", code)
-	}
-
-	if code, _, stderr := execute(t, "gitops", "destroy", "platform", "--prune-guarded"); code != exitUsage || !strings.Contains(stderr, "--prune-guarded needs --object") {
-		t.Fatalf("--prune-guarded without --object: code %d stderr %s", code, stderr)
 	}
 }
 
 // A Binding object the operator wrote no status of has no stack to destroy:
 // nothing is written.
 func TestGitOpsDestroy_ObjectThatNeverRan(t *testing.T) {
-	c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": map[string]any{}}, nil)
+	c, server := newDestroyCluster(t, "apps", "shop", shopSpec(), nil)
 
-	code, _, stderr := execute(t, "gitops", "destroy", "--object", "norca-system/federation", "--yes", "--server", server)
+	code, _, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server)
 	if code == exitOK || !strings.Contains(stderr, "has not run yet") {
 		t.Fatalf("code %d stderr %s", code, stderr)
 	}
@@ -412,11 +324,10 @@ func untouched(t *testing.T, c *destroyCluster, paused bool) {
 // destroy says what was done and what was not, and the command run again
 // uninstalls nothing more and writes the status.
 func TestGitOpsDestroy_ObjectStatusWrite(t *testing.T) {
-	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
-	args := []string{"gitops", "destroy", "--object", "norca-system/federation", "--yes"}
+	args := []string{"gitops", "destroy", "--object", "apps/shop", "--yes"}
 
 	t.Run("a token without the right is refused before the pause", func(t *testing.T) {
-		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, federationObjectStatus())
+		c, server := newDestroyCluster(t, "apps", "shop", shopSpec(), shopStatus())
 		c.forbidStatus = true
 
 		code, _, stderr := execute(t, append(args, "--server", server)...)
@@ -428,7 +339,7 @@ func TestGitOpsDestroy_ObjectStatusWrite(t *testing.T) {
 	})
 
 	t.Run("a write lost after the destroy is made by the next run", func(t *testing.T) {
-		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, federationObjectStatus())
+		c, server := newDestroyCluster(t, "apps", "shop", shopSpec(), shopStatus())
 		c.loseStatus = objectStatusAttempts
 
 		code, _, stderr := execute(t, append(args, "--server", server)...)
@@ -453,7 +364,7 @@ func TestGitOpsDestroy_ObjectStatusWrite(t *testing.T) {
 			t.Fatalf("after the second run: %d destroys, %d status writes: %v", len(c.destroys), len(c.statuses), c.calls)
 		}
 
-		if st := c.statuses[0]; st["paused"] != true || st["lastGoodCommit"] != nil || st["phase"] != "OutOfSync" || st["held"] != nil {
+		if st := c.statuses[0]; st["paused"] != true || st["lastGoodCommit"] != nil || st["phase"] != "OutOfSync" {
 			t.Fatalf("status %v; want the status of a destroyed binding", st)
 		}
 	})
@@ -464,20 +375,19 @@ func TestGitOpsDestroy_ObjectStatusWrite(t *testing.T) {
 // operator does not answer, and when the stacks or their releases are not
 // the ones that were listed.
 func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
-	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
-	args := []string{"gitops", "destroy", "--object", "norca-system/federation", "--yes"}
+	args := []string{"gitops", "destroy", "--object", "apps/shop", "--yes"}
 
 	setup := func(t *testing.T, status map[string]any) (*destroyCluster, []string) {
 		t.Helper()
 		shortPauseWait(t)
 
-		c, server := newDestroyCluster(t, "norca-system", "federation", map[string]any{"federation": federation}, status)
+		c, server := newDestroyCluster(t, "apps", "shop", shopSpec(), status)
 
 		return c, append(slices.Clone(args), "--server", server)
 	}
 
 	t.Run("a run is under way", func(t *testing.T) {
-		status := federationObjectStatus()
+		status := shopStatus()
 		status["phase"] = "Applying"
 		c, args := setup(t, status)
 
@@ -490,7 +400,7 @@ func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
 	})
 
 	t.Run("the operator does not take the pause", func(t *testing.T) {
-		c, args := setup(t, federationObjectStatus())
+		c, args := setup(t, shopStatus())
 		c.silent = true
 
 		code, _, stderr := execute(t, args...)
@@ -504,7 +414,7 @@ func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
 	})
 
 	t.Run("a run started before the operator took the pause", func(t *testing.T) {
-		c, args := setup(t, federationObjectStatus())
+		c, args := setup(t, shopStatus())
 		c.onPause = func(_ *destroyCluster, status map[string]any) { status["phase"] = "Applying" }
 
 		code, _, stderr := execute(t, args...)
@@ -516,16 +426,16 @@ func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
 	})
 
 	t.Run("a release was added after the list", func(t *testing.T) {
-		c, args := setup(t, federationObjectStatus())
+		c, args := setup(t, shopStatus())
 		c.onPause = func(c *destroyCluster, _ map[string]any) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 
-			c.extra = append(c.extra, release("norca-system", "quotas", "norca-system", "federation", 1))
+			c.extra = append(c.extra, release("apps", "quotas", "apps", "shop", 1))
 		}
 
 		code, _, stderr := execute(t, args...)
-		for _, want := range []string{"are not the ones that were listed", "norca-system/quotas", "nothing was destroyed", "run the command again"} {
+		for _, want := range []string{"are not the ones that were listed", "apps/quotas", "nothing was destroyed", "run the command again"} {
 			if code == exitOK || !strings.Contains(stderr, want) {
 				t.Fatalf("code %d stderr %s; want %q", code, stderr, want)
 			}
@@ -565,42 +475,22 @@ func TestGitOpsDestroy_ObjectWaitsForTheOperator(t *testing.T) {
 	})
 }
 
-// Only the Binding federation of norca-system is a federation Binding, as
-// for the operator: another object with a federation source is refused
-// before anything is written. A stack of a Binding is in the namespace of
-// the object; only a workbook Binding has stacks elsewhere.
+// A stack of a Binding is in the namespace of the object; only a workbook
+// Binding has stacks elsewhere: another is refused before anything is
+// written.
 func TestGitOpsDestroy_ObjectRefusals(t *testing.T) {
-	federation := map[string]any{"trusted_keys": []any{"-----BEGIN PUBLIC KEY-----"}}
+	c, server := newDestroyCluster(t, "apps", "shop", map[string]any{"repository": map[string]any{"url": "u"}},
+		map[string]any{"binding": "apps.shop", "phase": "InSync",
+			"stacks": []any{map[string]any{"namespace": "norca-system", "stack": "platform", "outcome": "applied"}}})
 
-	for name, prune := range map[string][]string{"plain": nil, "prune-guarded": {"--prune-guarded"}} {
-		t.Run("a federation source outside norca-system/federation, "+name, func(t *testing.T) {
-			status := federationObjectStatus()
-			status["binding"] = "apps.shop"
-			c, server := newDestroyCluster(t, "apps", "shop", map[string]any{"federation": federation}, status)
-
-			code, _, stderr := execute(t, append([]string{"gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server}, prune...)...)
-			if code == exitOK || !strings.Contains(stderr, "a federation Binding is norca-system/federation") {
-				t.Fatalf("code %d stderr %s", code, stderr)
-			}
-
-			if c.probes != 0 {
-				t.Fatalf("%d probes of a refused object", c.probes)
-			}
-
-			untouched(t, c, false)
-		})
+	code, _, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server)
+	if code == exitOK || !strings.Contains(stderr, "norca-system/platform") || !strings.Contains(stderr, "only a workbook Binding has stacks outside its own namespace") {
+		t.Fatalf("code %d stderr %s", code, stderr)
 	}
 
-	t.Run("a stack in another namespace than the object", func(t *testing.T) {
-		c, server := newDestroyCluster(t, "apps", "shop", map[string]any{"repository": map[string]any{"url": "u"}},
-			map[string]any{"binding": "apps.shop", "phase": "InSync",
-				"stacks": []any{map[string]any{"namespace": "norca-system", "stack": "federation", "outcome": "applied"}}})
+	if c.probes != 0 {
+		t.Fatalf("%d probes of a refused object", c.probes)
+	}
 
-		code, _, stderr := execute(t, "gitops", "destroy", "--object", "apps/shop", "--yes", "--server", server)
-		if code == exitOK || !strings.Contains(stderr, "norca-system/federation") || !strings.Contains(stderr, "only a workbook Binding has stacks outside its own namespace") {
-			t.Fatalf("code %d stderr %s", code, stderr)
-		}
-
-		untouched(t, c, false)
-	})
+	untouched(t, c, false)
 }

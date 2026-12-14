@@ -42,9 +42,6 @@ type Reconciler struct {
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
 	// tree runs the tree bindings.
 	tree TreeApplier
-	// federation verifies the packages of a federation binding; nil: such a
-	// binding fails its runs (norca-gitops sets it).
-	federation FederationVerifier
 	// noPoll turns the polls off; the drift checks go on.
 	noPoll bool
 	// metrics and notifier record and announce what the bindings do; nil
@@ -127,21 +124,6 @@ func (r *Reconciler) SetTreeApplier(t TreeApplier) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.tree = t
-}
-
-// SetFederationVerifier sets what verifies the packages of a federation
-// binding. Call it before the first run.
-func (r *Reconciler) SetFederationVerifier(v FederationVerifier) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.federation = v
-}
-
-// federationVerifier is what verifies the packages of a federation binding.
-func (r *Reconciler) federationVerifier() FederationVerifier {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.federation
 }
 
 // apiClient is the client of the cluster.
@@ -425,50 +407,28 @@ func triggerWeight(trigger string) int {
 // request is named by its value in the spec. A request is kept in the status
 // of the binding, pending until a run ended it (BindingStatus), so the runs
 // read it there: a retry of a failed run, the run of a new leader and the run
-// of a restarted operator carry it as the first run did. Only a federation
-// binding acts on a request beyond running.
+// of a restarted operator carry it as the first run did.
 type RunRequest struct {
-	// Sync is a sync request (sync_request): a federation binding applies
-	// the package of its pointer, which it only plans otherwise when it is
-	// its first package, when its policy only plans, or when the package is
-	// older than the applied one.
+	// Sync is a sync request (sync_request): the binding runs now, as a
+	// push would.
 	Sync string
-	// PruneGuarded is a prune-guarded request (prune_guarded_request): a
-	// federation run applies, as for Sync, with PruneGuarded, so the servers
-	// delete and change the resources a federation run holds otherwise.
-	PruneGuarded string
 }
 
 // asks reports whether the request asks anything.
-func (q RunRequest) asks() bool { return q.Sync != "" || q.PruneGuarded != "" }
+func (q RunRequest) asks() bool { return q.Sync != "" }
 
 // String names the requests, for a log.
 func (q RunRequest) String() string {
-	var parts []string
-	if q.Sync != "" {
-		parts = append(parts, fmt.Sprintf("sync_request %q", q.Sync))
-	}
-
-	if q.PruneGuarded != "" {
-		parts = append(parts, fmt.Sprintf("prune_guarded_request %q", q.PruneGuarded))
-	}
-
-	return strings.Join(parts, " and ")
+	return fmt.Sprintf("sync_request %q", q.Sync)
 }
 
 // ScheduleRequest takes the requests of a person for a binding: req is all
-// the person asks of it now (the sync_request and the prune_guarded_request
-// of the spec of a Binding, served or empty too). It records in the status
-// those no run has ended as pending, and runs the binding by hand
-// (TriggerManual). It reports whether it scheduled a run. A request the
-// status names served is not taken again. A pending request req no longer
-// names was taken back: it is dropped from the status, not served, and no
-// run that starts after carries it. A sync of a federation binding is taken
-// for the pointer the status shows (BindingStatus.SyncRequestCommit), and a
-// prune-guarded request for the package whose plan it shows
-// (BindingStatus.PruneGuardedRequestObject); while the status shows no plan
-// of the package of the pointer, the prune-guarded request ends as it is
-// taken, served and without a run (BindingStatus.RequestEnded).
+// the person asks of it now (the sync_request of the spec of a Binding,
+// served or empty too). It records in the status those no run has ended as
+// pending, and runs the binding by hand (TriggerManual). It reports whether
+// it scheduled a run. A request the status names served is not taken again.
+// A pending request req no longer names was taken back: it is dropped from
+// the status, not served, and no run that starts after carries it.
 //
 // A request that is pending already is run only when nothing else will run
 // it: no run of this reconciler that carries requests is under way or
@@ -500,7 +460,7 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 		// not carry what was taken back.
 		if st, err = r.updateStatus(ctx, &b, func(cur *BindingStatus) {
 			cur.withdrawRequest(req)
-			left = cur.takeRequest(req, b.IsFederation())
+			left = cur.takeRequest(req)
 		}); err != nil {
 			return false, fmt.Errorf("gitops binding %s: %s is not recorded, so no run is started for it: %w", name, req, err)
 		}
@@ -515,17 +475,13 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 		return false, nil
 	}
 
-	r.schedule(name, TriggerManual, nil)
+	r.ScheduleTrigger(name, TriggerManual, nil)
 
 	return true, nil
 }
 
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
-	r.schedule(name, trigger, event)
-}
-
-func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -605,11 +561,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 // the status holds as pending (RunRequest), whatever started it, and ends
 // them: they are served when it succeeds, when it fails and is not retried,
 // and when the binding is paused; a failure that is retried and a run that
-// is stopped leave them pending for the next run. A run of a federation
-// binding applies and prunes only for the requests asked for the package of
-// the pointer it reads: one asked for another package ends without that
-// (BindingStatus.settleRequests), and a run that only recorded a promotion
-// leaves a prune-guarded request pending and schedules a run for it.
+// is stopped leave them pending for the next run.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
@@ -647,7 +599,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,
 	// so a replayed or redelivered old push deploys nothing old.
-	if trigger == triggerWebhook && event != nil && !binding.IsSource() && !binding.IsFederation() && env.err == nil {
+	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
 		var err error
 		if event, err = r.currentHead(ctx, &binding, event); err != nil {
 			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
@@ -710,18 +662,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return err
 		}
 		log("FAILED", "The run failed", err)
-		var (
-			degraded, ended bool
-			moved           RunRequest
-		)
+		var degraded, ended bool
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
-			// A request asked for another package than the one this run
-			// read ends here, whatever the failure; one that has no
-			// revision yet gets it before the status shows this one.
-			if binding.IsFederation() {
-				moved = st.settleRequests(entry.CommitSHA, "")
-			}
 			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
@@ -733,22 +676,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 				st.endRequest(req)
 			}
 		})
-		if moved.asks() {
-			log("TRIGGER", moved.String()+" was asked for another package than "+entry.CommitSHA+": it ends without an apply or a prune for it; ask again", nil)
-		}
-		// What is left of the requests this run carried.
-		left := req
-		if moved.Sync == left.Sync {
-			left.Sync = ""
-		}
-		if moved.PruneGuarded == left.PruneGuarded {
-			left.PruneGuarded = ""
-		}
-		if left.asks() && trigger != triggerHeal {
+		if req.asks() && trigger != triggerHeal {
 			if ended {
-				log("TRIGGER", "The failed run is not retried: "+left.String()+" ends with it; ask again once its cause is gone", nil)
+				log("TRIGGER", "The failed run is not retried: "+req.String()+" ends with it; ask again once its cause is gone", nil)
 			} else {
-				log("TRIGGER", "The failed run is retried: its retry carries "+left.String(), nil)
+				log("TRIGGER", "The failed run is retried: its retry carries "+req.String(), nil)
 			}
 		}
 		metrics.ran(binding.Name, "failed", time.Since(start))
@@ -790,12 +722,8 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	phase := st.restingPhase()
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Phase = PhaseApplying
-		// The commit of a heal is the good one it sets the releases back
-		// to, not what the pointer of a federation binding names: the
-		// status of such a binding goes on showing the pointer the poll
-		// saw, which a request taken now is for.
-		if c := getEventCommit(event); c != "" && (trigger != triggerHeal || !binding.IsFederation()) {
-			st.sees(c, binding.IsFederation())
+		if c := getEventCommit(event); c != "" {
+			st.LastSeenCommit = c
 		}
 	})
 
@@ -816,43 +744,10 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		return r.heal(ctx, env, &binding, phase, start, log)
 	}
 
-	// A federation run compares the package with the one applied last: a
-	// run that held the lock before this one may have applied or recorded
-	// one since the status was read above.
-	applied, appliedDigest := st.LastAppliedCommit, st.LastAppliedDigest
-	var (
-		appliedObject, appliedLineage string
-		bound                         *boundRequest
-	)
-	if binding.IsFederation() {
-		cur, err := r.updateStatus(ctx, &binding, nil)
-		if err != nil {
-			log("SKIPPED", "The binding status was not read again under the lock of its stack: the run does not start", err)
-			metrics.ran(binding.Name, "skipped", 0)
-			return fmt.Errorf("gitops binding %s: the status was not read again under the lock of its stack, so the run did not start: %w", binding.Name, err)
-		}
-		applied, appliedDigest, appliedObject = cur.LastAppliedCommit, cur.LastAppliedDigest, cur.LastAppliedObject
-		appliedLineage = cur.LastAppliedLineage
-		// The requests as they are recorded now: the run with prune-guarded
-		// is the run of a request the status holds, never of one it lost or
-		// a person took back. Each counts for the package it was asked for
-		// only (the sync for the revision of a pointer, the prune-guarded
-		// request for the object of the package whose plan the status
-		// showed), which the run knows once it read the pointer: it then
-		// decides whether it applies, prunes what is held, or applies a
-		// package older than the applied one (a sync taken when the status
-		// showed that package as older; a prune-guarded request is not
-		// about going back).
-		bound = cur.boundRequest()
-		req = bound.RunRequest
-	}
-
 	opts := r.fetchOptions(&binding)
 	applyEvent(opts, event)
-	if (binding.IsSource() || binding.IsFederation()) && event != nil {
-		// The version the poll or a heal saw: the run applies that one. A
-		// federation run applies the package of the pointer as it reads it,
-		// which may be newer.
+	if binding.IsSource() && event != nil {
+		// The version the poll or a heal saw: the run applies that one.
 		opts.CommitSHA = event.CommitSHA
 	}
 
@@ -860,20 +755,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// pushed without a person, so a stack without a signature is sent to
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
-	named, seen := false, !binding.IsFederation()
-	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Federation: r.federationVerifier(), Applied: applied, AppliedDigest: appliedDigest, Report: func(e Event) {
+	named := false
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
-			// The run read the pointer: a sync that has no revision yet is
-			// for this one from here on, also when the run is stopped or
-			// its end is not written.
-			if !seen {
-				seen = true
-				if _, err := r.updateStatus(ctx, &binding, func(cur *BindingStatus) { cur.sees(e.Commit, true) }); err != nil && !unregistered(ctx) {
-					log("WARN", "The pointer the run read was not recorded in the status", err)
-				}
-			}
 		}
 		if e.Stack != "" {
 			entry.Stack = e.Stack
@@ -896,9 +782,6 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 		log(e.Phase, e.Details, nil)
 	}}
-	// Only a federation run holds resources, so only it prunes them, for a
-	// request of bound that counts for its package.
-	runner.AppliedObject, runner.AppliedLineage, runner.Request = appliedObject, appliedLineage, bound
 	res, err := runner.Run(ctx, &binding, opts, binding.Values)
 	if err != nil {
 		return fail(err)
@@ -912,31 +795,9 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	}
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
-	var (
-		moved RunRequest
-		again bool
-	)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
-		if binding.IsFederation() {
-			// The run applied and pruned only for the requests asked for
-			// its package: the others end with a word to ask again.
-			moved = st.settleRequests(res.Commit, res.Object)
-		}
 		st.Succeeded(res, r.now())
-		end := req
-		if binding.IsFederation() {
-			// What an ended request left to say is said until a run without
-			// a request ends InSync.
-			if !moved.asks() && !req.asks() && st.Phase == PhaseInSync {
-				st.RequestEnded = ""
-			}
-			// A run that only recorded a promotion pruned nothing: the
-			// prune-guarded request stays for the next run of this package.
-			if res.Recorded && end.PruneGuarded != "" && end.PruneGuarded == st.PruneGuardedRequestPending {
-				end.PruneGuarded, again = "", true
-			}
-		}
-		st.endRequest(end)
+		st.endRequest(req)
 		if st.LastGoodCommit == res.Commit && res.Commit != "" {
 			st.LastGoodRef = followedRef(&binding, opts)
 		}
@@ -946,13 +807,6 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	})
 	if !windowWait.IsZero() {
 		r.armWindow(binding.Name, windowWait)
-	}
-	if moved.asks() {
-		log("TRIGGER", moved.String()+" was asked for another package than "+res.Commit+": it ended because the package changed, and the run went on as the policy says; ask again", nil)
-	}
-	if again {
-		log("TRIGGER", fmt.Sprintf("The run recorded a promotion and pruned nothing: prune_guarded_request %q is run again for %s", req.PruneGuarded, res.Commit), nil)
-		r.schedule(binding.Name, TriggerManual, nil)
 	}
 	metrics.ran(binding.Name, res.Outcome, time.Since(start))
 	switch {
@@ -1295,8 +1149,6 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	}
 	switch {
 	case err != nil:
-	case b.IsFederation():
-		head, err = r.federationHead(ctx, env.client, &env.binding)
 	case b.IsSource():
 		head, err = r.sourceHead(ctx, env.client, &env.binding)
 	default:
@@ -1330,7 +1182,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			run, _ = st.ShouldRun(head, b.MaxFailures(), r.now())
 		}
 		// Watched also while paused or Degraded.
-		st.sees(head, b.IsFederation())
+		st.LastSeenCommit = head
 	})
 	// The poll looks at the deployments that wait for approval too: the
 	// binding is InSync when they succeed.
@@ -1366,9 +1218,6 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 
 // stackKey names the stack directory of a binding and where it goes.
 func stackKey(b *config.GitOpsBinding) string {
-	if b.IsFederation() {
-		return strings.Join([]string{b.Namespace, federationStack}, "/")
-	}
 	if b.IsSource() {
 		return strings.Join([]string{b.Region, b.Namespace, "source", b.RegistryName(), b.Source}, "/")
 	}

@@ -118,16 +118,11 @@ The key is written to the server block (`encrypt`).
 
 ## ACLs
 
-With `security.acl.enabled: true` the agents run with ACLs. With `auto_bootstrap: true`, the first `apply` runs `norca acl bootstrap` on the first server and stores the management token in `security.acl.management_token_output` (default `.norca-deployer/management-token`; in the [regional mode](multi-region.md#regional-mode) `.norca-deployer/management-token-<region>`, so that each region keeps its own). The bootstrap uses a secret the deployer chose and kept before it (`<token file>.pending`), so a token that could not be stored after the bootstrap (a full disk, a killed run) is stored by the next run, once the cluster accepts it. Later runs read the stored token; the post-cluster tasks (policies, namespaces, secrets, the Rigger stack, GitOps) run with it.
+With `security.acl.enabled: true` the agents run with ACLs. With `auto_bootstrap: true`, the first `apply` runs `norca acl bootstrap` on the first server and stores the management token in `security.acl.management_token_output` (default `.norca-deployer/management-token`). The bootstrap uses a secret the deployer chose and kept before it (`<token file>.pending`), so a token that could not be stored after the bootstrap (a full disk, a killed run) is stored by the next run, once the cluster accepts it. Later runs read the stored token; the post-cluster tasks (policies, namespaces, secrets, the Rigger stack, GitOps) run with it.
 
 The stored token is never set aside or replaced. Each run asks the cluster whether it accepts it; only the answer "ACL token not found" counts as a refusal, and a cluster that cannot answer stops the run after `upgrade.health_timeout` seconds instead. With `auto_bootstrap: true`, a cluster whose ACLs were never bootstrapped (the nodes were set up anew) is bootstrapped with the stored token, so the token stays the same, and so does the replication token of a federation. A cluster bootstrapped with another token stops the run: put its management token into the file (see "State of an earlier cluster" in [How apply works](how-apply-works.md)).
 
-In the [regional mode](multi-region.md#regional-mode) of a federation, `apply` also makes a second management token, `federation-binding`, for the configuration binding of the region, and stores it in the secret `norca-system/gitops/federation/token` (item `token`). The configuration binding is the Binding `federation` of `norca-gitops` in `norca-system`; it applies the configuration package of the federation with that token.
-
-> [!IMPORTANT]
-> **In the regional mode, secret read on the namespace `norca-system` equals full management of the region.** Whoever can read the secret `norca-system/gitops/federation/token` holds a management token. Grant secret read on `norca-system` to no one who should not have management.
-
-If the cluster was bootstrapped earlier but the token file is missing, `apply` warns and skips the tasks that need the token (ACL policies, node pools, namespaces, the configuration binding token, secrets, node scaling Variables, the Rigger stack, GitOps bindings); it cannot bootstrap a second time.
+If the cluster was bootstrapped earlier but the token file is missing, `apply` warns and skips the tasks that need the token (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings); it cannot bootstrap a second time.
 
 ## Secrets in the plan
 

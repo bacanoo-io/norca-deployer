@@ -5,7 +5,6 @@ package engine
 
 import (
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -96,7 +95,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	busPort, busClusterPort := plan.Network.Ports.BusPorts()
 	sb.WriteString(fmt.Sprintf("  bus  = %d\n", busPort))
 	sb.WriteString(fmt.Sprintf("  bus_cluster = %d\n", busClusterPort))
-	if plan.LeafNodeListener() {
+	if plan.Bus != nil && plan.Bus.LeafNodes {
 		sb.WriteString(fmt.Sprintf("  bus_leafnode = %d\n", plan.Network.Ports.BusLeafNodePort()))
 	}
 	sb.WriteString("}\n\n")
@@ -186,9 +185,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		if opts.GossipKey != "" {
 			sb.WriteString(fmt.Sprintf("  encrypt          = %q\n", opts.GossipKey))
 		}
-		// The regions of the regional mode do not replicate ACLs: each is
-		// its own authority, which an empty authoritative_region is.
-		if plan.Federation != nil && !plan.FederationMode() {
+		if plan.Federation != nil {
 			sb.WriteString(fmt.Sprintf("  authoritative_region = %q\n", plan.Federation.AuthoritativeRegion))
 		}
 
@@ -202,9 +199,6 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		}
 		writeMetricsStore(&sb, plan.MetricsStore)
 		writeBus(&sb, plan.Bus)
-		if plan.FederationMode() {
-			writeFederation(&sb, plan.Federation)
-		}
 		writeExtra(&sb, node.ServerSettings.Extra)
 
 		sb.WriteString("}\n\n")
@@ -339,43 +333,6 @@ func writeBus(sb *strings.Builder, b *config.BusConfig) {
 		sb.WriteString("    leafnodes {\n      enabled = true\n    }\n")
 	}
 	sb.WriteString("  }\n")
-}
-
-// writeFederation writes the federation block of a server of the regional
-// mode: the origin, the regions, and the labels, weight and allowed kinds of
-// this region. Every key is written, the empty ones too, so that the block
-// reads the same in every region. The labels are sorted, so that the
-// configuration (and its digest) is stable.
-func writeFederation(sb *strings.Builder, f *config.Federation) {
-	sb.WriteString("\n  federation {\n")
-	fmt.Fprintf(sb, "    origin        = %q\n", f.Origin)
-	fmt.Fprintf(sb, "    regions       = %s\n", hclList(f.Regions))
-	if len(f.Labels) == 0 {
-		sb.WriteString("    labels        = {}\n")
-	} else {
-		keys := slices.Sorted(maps.Keys(f.Labels))
-		width := 0
-		for _, k := range keys {
-			width = max(width, len(strconv.Quote(k)))
-		}
-		sb.WriteString("    labels        = {\n")
-		for _, k := range keys {
-			fmt.Fprintf(sb, "      %-*s = %q\n", width, strconv.Quote(k), f.Labels[k])
-		}
-		sb.WriteString("    }\n")
-	}
-	fmt.Fprintf(sb, "    weight        = %d\n", f.Weight)
-	fmt.Fprintf(sb, "    allowed_kinds = %s\n", hclList(f.AllowedKinds))
-	sb.WriteString("  }\n")
-}
-
-// hclList writes a list of strings on one line: ["a", "b"], or [].
-func hclList(list []string) string {
-	quoted := make([]string, len(list))
-	for i, s := range list {
-		quoted[i] = strconv.Quote(s)
-	}
-	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 // writeMetricsStore writes the metrics_store block of a server: the same

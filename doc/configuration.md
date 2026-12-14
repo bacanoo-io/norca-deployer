@@ -171,7 +171,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `pki.distrusted_ca_files` | | PEM files of CA certificates the servers no longer trust (a node CA whose key was lost); see [security](security.md#shutting-out-a-node-ca) |
 | `acl.enabled` | `false` | Enable ACLs |
 | `acl.auto_bootstrap` | `false` | Bootstrap once and store the token |
-| `acl.management_token_output` | `.norca-deployer/management-token` (regional mode: `.norca-deployer/management-token-<region>`) | Token file; in the [regional mode](multi-region.md#regional-mode) each region needs a file of its own |
+| `acl.management_token_output` | `.norca-deployer/management-token` | Token file |
 | `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
@@ -247,23 +247,9 @@ bus:
 
 | Key | Description |
 | --- | --- |
-| `authoritative_region` | Region that owns the ACLs (required unless `origin` is set; with `origin`, empty or the own region) |
+| `authoritative_region` | Region that owns the ACLs (required) |
 | `join` | Servers of other regions: `host` or `host:serf_port` |
 | `replication_token_file` | Management token of the authoritative region; required in a replica region with ACLs, refused in the authoritative region (its servers get its own management token as `acl.replication_token`) |
-| `origin` | Region that publishes the configuration package. **Setting it turns the regional mode on**: every region is its own cluster and the other regions mirror the origin |
-| `regions` | Every region of the federation, the origin and this region included, without repeats. All plans of a directory list the same set |
-| `labels` | Labels of this region (a map of strings) |
-| `weight` | Weight of this region, 0 or more |
-| `allowed_kinds` | Object kinds, beyond the built-in ones, that the package may carry into this region; a built-in kind counts only in its own group, so a built-in kind name in another group (for example `example.io/Tenant`) must be listed here too, by its bare name (`Tenant`): an entry is a kind name and allows that name in every group |
-| `cidrs` | Networks of the other regions (CIDRs or addresses). They may reach Serf WAN (`ports.serf`), RPC (`ports.rpc`) and the bus leaf port (`ports.bus_leafnode`) of the servers, and nothing else; `cluster_cidrs` stays as it is. Empty with `tuning.apply_firewall_rules`: `validate` warns, because a firewall that denies by default then keeps the regions apart |
-| `trusted_keys` | Files, relative to the plan, each with one PEM public key of a publisher (ECDSA, the `.pub` file of `rigger key generate`): the configuration package must be signed by one of them. **With them `apply` writes the configuration binding of the region**, the Binding `federation` of `norca-system`, after the Rigger stack; without them it writes none. A file that does not read, or holds anything but one such key, is an error that names it |
-| `apply_mode` | Policy mode of the configuration binding: `apply` (the default), every package after the first applied one applies by itself; `plan-only`, every package stops at its plan. Needs `trusted_keys` |
-| `adopt` | `true` writes `adopt = true` into the configuration binding: the package may take over resources of the region that no release owns. `false` (the default) leaves the binding's `adopt` as it is, so one set on the object stays. Needs `trusted_keys` |
-| `binding_without_keys` | What `apply` does when the plan gives no `trusted_keys` and the region has a federation Binding `federation` of `norca-system`, which the region goes on with under keys the plan does not name: `warn` (the default) prints a warning and goes on; `refuse` stops with an error before the steps on the running cluster. Any other value is refused. Does not need `trusted_keys`. Without a management token the Binding is not read, and `apply` warns in both modes |
-
-The regional mode needs, in every plan: `security.tls_enabled`, `security.acl.enabled` and `security.pki.spiffe.trust_domain` written out (not derived from `metadata.name`), the same in every region. **`security.verify_server_hostname` defaults to `true` in this mode**; a written `false` is accepted with a warning. A plan with `join` also needs `security.pki.ca_cert_path` and `ca_key_path`: without them the region would generate a CA of its own, which the other regions do not trust.
-
-`trusted_keys`, `apply_mode`, `adopt` and `binding_without_keys` belong to the regional mode: `validate` refuses them without `origin`. Without `trusted_keys`, `validate` and `plan` warn that `apply` writes no configuration binding and say what it does about one the region has. `apply` sets only these keys of the binding (and `tokens.default`, and `policy.prune = true`, so that a package that drops a module removes its release while what stops work stays held until `--prune-guarded`) and keeps the rest of the object, the `sync_request` and `prune_guarded_request` of a person included; a binding whose keys already match is not written. The binding's kind is registered by the module `norca/norca-gitops`, which the plan's [`rigger`](#rigger) stack installs: `validate` warns when the plan has `trusted_keys` and its stack has no module of it.
 
 See [Multi-region](multi-region.md).
 

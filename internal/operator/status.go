@@ -32,9 +32,9 @@ type Status struct {
 	// runs the binding.
 	SpecHash string `json:"specHash,omitempty"`
 	// ResumeRequestServed is the value of resume_request the operator acted
-	// on: a new value is a new request. The sync and prune-guarded requests
-	// are the reconciler's (BindingStatus.SyncRequestServed,
-	// PruneGuardedRequestServed and their pending ones): a run serves them.
+	// on: a new value is a new request. The sync request is the reconciler's
+	// (BindingStatus.SyncRequestServed and SyncRequestPending): a run serves
+	// it.
 	ResumeRequestServed string `json:"resumeRequestServed,omitempty"`
 }
 
@@ -304,23 +304,10 @@ func (s *Status) setConditions(now time.Time) {
 	switch s.Phase {
 	case gitops.PhaseInSync:
 		ready.Status = controller.ConditionTrue
-		if len(s.Held) > 0 {
-			ready.Message = "held for a person (" + config.FederationPruneCommand + "): " + strings.Join(s.Held, ", ")
-		}
-		if s.Older != "" {
-			// The plan of the older package changes nothing.
-			ready.Message = strings.TrimPrefix(ready.Message+"; "+s.Older, "; ")
-		}
 	case gitops.PhaseApplying:
 		progressing.Status = controller.ConditionTrue
 	case gitops.PhaseOutOfSync:
 		ready.Message = "the last run left changes to apply"
-		if s.TakesOver != "" {
-			ready.Message += "; " + s.TakesOver
-		}
-		if s.Older != "" {
-			ready.Message += "; " + s.Older
-		}
 		if s.RejectedCommit != "" {
 			ready.Message = "a deployment of the commit " + s.RejectedCommit + " was " + s.RejectedText() + "; a new commit or a sync submits it again"
 		}
@@ -336,11 +323,6 @@ func (s *Status) setConditions(now time.Time) {
 			progressing.Status = controller.ConditionTrue
 			progressing.Message = "the run is retried"
 		}
-		// A wait for what the servers get by themselves: how long by now.
-		if w := s.Waiting(); w != "" {
-			ready.Message += " (" + w + ")"
-			progressing.Message += ": " + w
-		}
 	case gitops.PhaseDegraded:
 		ready.Message = s.LastError
 		degraded.Status, degraded.Message = controller.ConditionTrue, s.LastError
@@ -349,11 +331,6 @@ func (s *Status) setConditions(now time.Time) {
 	default:
 		ready.Status, ready.Reason = controller.ConditionUnknown, "NotRun"
 		progressing.Reason, degraded.Reason = "NotRun", "NotRun"
-	}
-
-	// A request that ended without what it asked for is said in any phase.
-	if s.RequestEnded != "" && ready.Status != controller.ConditionUnknown {
-		ready.Message = strings.TrimPrefix(ready.Message+"; "+s.RequestEnded, "; ")
 	}
 
 	for _, c := range []controller.Condition{ready, progressing, degraded} {

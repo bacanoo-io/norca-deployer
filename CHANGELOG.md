@@ -7,136 +7,16 @@ GitHub release.
 
 ### Added
 
-- `norca-federation publish <dir> -key <file>` publishes the configuration package of a federation of regions: it
-  vendors the stack (every module and part of a source copied into it), checks it as a configuration package without
-  values and with each `regions/<region>.vars.hcl` (`-allowed-kind` for the object kinds the federation allows),
-  signs its digest for the next version of the federation and for the lineage of the config the origin reports (the
-  key's password in `NORCA_FEDERATION_KEY_PASSWORD`),
-  and sends it to the origin region through the Norca API (`NORCA_ADDR`, `NORCA_TOKEN`). The lineage is the id the
-  servers gave the config when they made it: a config made again has another one, its versions start again, and a
-  package signed for one lineage counts in no other. The servers refuse a statement whose lineage is not that of
-  their config, or that names none; `-lineage <id>` signs nothing unless the origin reports that lineage.
-  `-vendor-out` also writes the vendored stack for review. Building it needs bacanoo-io/norca checked out beside this repository (`../norca`).
-- `norca-federation status [-region <r>]` shows the state of the federation as a region holds it (its role, the
-  origin, the regions, the lineage of its config, the pointer and the next version), `norca-federation history` lists the published versions,
-  newest first, and `norca-federation origin check -to <r> -region-token <r>=<file>...` asks each region for its
-  pointer and warns when moving the origin to `<r>` would lose versions or cannot be judged; a region whose answer is
-  an error is printed as `error:`. The check takes the regions of the federation from the regions it asks, prints
-  one that got no `-region-token` as `<region>: not asked`, and warns (exit code 1), naming them, for every region
-  that was not asked or answered with an error: its pointer may be the highest. Every command needs the token of the region it asks.
-- The regional mode of a federation: `federation.origin` turns it on, with `regions`, `labels`, `weight`,
-  `allowed_kinds` and `cidrs`. Every region is its own cluster that bootstraps its own ACLs, and keeps its management
-  token in a file of its own (`.norca-deployer/management-token-<region>` by default). `validate` checks the block
-  and compares the plans of the directory (origin, regions, trust domain, CA content, token files). The servers'
-  `norca.hcl` gets the `federation` block and the bus leaf port. With `apply_firewall_rules`, Serf WAN, RPC and the
-  bus leaf port of the servers are opened to `federation.cidrs` (empty: `validate` warns). After the namespaces,
-  `apply` makes the ACL policy `federation-binding`, a management token for the region's configuration binding and
-  the secret `norca-system/gitops/federation/token` that holds it; a plan secret at that path is refused. The
-  records of what `apply` wrote (policies, node pools, namespaces) name the region, so plans of several regions share
-  one directory. See [multi-region](doc/multi-region.md#regional-mode).
-- A Binding of `norca-gitops` takes a third source, `federation` (`trusted_keys`, the PEM public keys the package
-  must be signed with, and `adopt`): the configuration binding of a region, which applies the configuration package
-  of the federation with the token in `norca-system/gitops/federation/token`. Only the Binding `federation` of
-  `norca-system` takes it, with `tokens.default` and without `values`, `values_secret`, `key_secret` or `region` (the
-  operator fills in no region for it); a key that does not parse is refused. Its poll reads the pointer of the
-  region; a run fetches the package, verifies that a trusted key signed its digest for the pair it was published as and
-  that the stack has that digest, refuses a pair that is not above the applied one, and has the servers apply it as a
-  federation run of their region with `regions/<region>.vars.hcl`. Its revision is
-  `e<epoch>.v<version>-<12 hex digits>` of the pointer; after a promotion raised the epoch over the package already
-  applied, the run records the new revision and reads and applies nothing. A pointer that reaches a region before
-  its package (the servers answer 404, or cannot be reached or use their streams) is retried with the backoff until
-  the package is there: the waits are counted in `waits`, not in `consecutiveFailures`, so they never make the
-  Binding `Degraded`, and `waitSince`, the `Ready` message and the `Waiting:` row of `gitops status` and of
-  `norca-federation status` say how many runs waited and since when; a run waits in the same way while the servers
-  report a pointer and no lineage of their config, which the origin writes again by itself (`lastError` says that
-  the lineage is not there yet); a read the servers refuse (403, 400) is a failure that counts and is not retried. A package
-  that was published as a pair that is not above the pair the applied package was published as (the status keeps
-  the object of the applied package in `lastAppliedObject`) is never applied by a run of its own, whatever the pair
-  of its pointer: the run only plans it, `older` in the status (the `Ready` condition, the `Older:` row of
-  `gitops status` and of `norca-federation status`) names both pairs, and only a
-  `norca-deployer gitops sync --object norca-system/federation` asked after that applies it. The signature must
-  also name the lineage the servers of the region report of their config, and the status keeps the lineage of the
-  applied package in `lastAppliedLineage`: a package of another lineage (the config of the federation was made
-  again, and its pairs start again) is verified and only planned in the same way, `older` names both lineages, and
-  the sync asked after that applies it and takes its lineage. A statement without a lineage is refused; a status
-  written before the lineage was kept can't tell whether the config was made again since, so its next package is
-  only planned in the same way (`older` says that the status has no lineage of the applied package) and the sync
-  records the lineage; a run that only plans never records one. See
-  [multi-region](doc/multi-region.md#regional-mode).
-- The federation Binding plans its first package and does not apply it, under the mode `apply` too: it is
-  `OutOfSync`, and its status (`takesOver`, and the message of `Ready`) names what the apply would take over, such as
-  `norca-system/base: an apply takes over resources no release owns: namespace/team`.
-  `norca-deployer gitops sync --object norca-system/federation` applies it, with the `adopt` of the Binding; then
-  each package of the pointer applies by itself, and under the mode `plan-only` each sync applies the package of the
-  pointer. A run that may apply and whose package plans no change (or only what it holds) is `InSync` and
-  makes that package the applied one: `lastAppliedCommit`, `lastAppliedDigest` and `lastAppliedObject` name it, so
-  `norca-federation status` shows the pair the region runs, and after such a sync of the first package the next
-  package applies by itself. A run that only plans (the mode `plan-only` without a sync, the first package before
-  its sync, a package older than the applied one) records nothing. A Binding written with a `sync_request` applies
-  its first package at once. A federation run without `adopt` that would take resources over fails with what it
-  takes over and names `federation.adopt` of the Binding.
-- `norca-gitops` reads the pointer of the federation Binding at once when the servers publish
-  `FederationPointerChanged` or `FederationOriginPromoted`, instead of waiting for the next poll, which stays as the
-  floor. The events need the federation read of the operator's ACL policy, which the module `norca/norca-gitops`
-  grants when its release serves `*` or `norca-system`.
-- The status of the federation Binding lists in `held` the resources its runs hold because deleting or changing them
-  stops work (`<kind>/<namespace>/<name>: <reason>`); a Binding whose plan holds them and has nothing else to do is
-  `InSync`, and `Ready` names them. After a run that applied, `held` is what the servers held when they applied, as
-  the outcomes of the operation name it: also a deletion the plan showed as plain and the servers held because the
-  resource changed while the run deleted it. `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding
-  object of the operator, with the token of the command, which needs `write-status` on the object too (checked
-  before anything is changed): it pauses the object in its spec, waits until the operator took the pause and runs
-  nothing, destroys only the stacks and releases it listed, and writes the status of a destroyed binding to the
-  object. A status write that fails after the destroy says so, and the command run again writes it. For the federation Binding (`--object norca-system/federation`) it is
-  sent as a federation destroy (its stack names no region), so the servers keep the resources whose deletion stops
-  work and the releases that hold them; the command lists what they held and writes it to `held` of the status, and
-  `gitops destroy --object norca-system/federation --prune-guarded` removes those too. `--prune-guarded` is refused
-  without `--object` and for any Binding but `norca-system/federation`.
-  `norca-deployer gitops sync --object norca-system/federation --prune-guarded`
-  writes the new `spec.prune_guarded_request` of the Binding (refused for a Binding without a `federation`
-  source), and the operator runs it once with prune-guarded, so that the servers make the held changes. A paused
-  Binding takes the request without running: ask again. `gitops status` shows `Held:` and `Takeover:` rows.
-- A `sync_request` and a `prune_guarded_request` of a Binding of `norca-gitops` are pending in its status
-  (`syncRequestPending`, `pruneGuardedRequestPending`) until a run ended them, and every run of the Binding carries
-  what is pending: the retry of a failed run, the run of a new leader and the run of a restarted operator apply the
-  first package of the federation Binding, and prune what it holds, as the first run would have. A request is served
-  (`syncRequestServed`, `pruneGuardedRequestServed`) when a run succeeded or failed without a retry; a pause ends the
-  pending ones. A run prunes only for a prune-guarded request the status holds as pending; a request that cannot be
-  recorded starts no run. A sync of the federation Binding is for the pointer the status showed when it was
-  asked (`syncRequestCommit`; with no pointer seen yet, the first pointer a poll or a run reads after it; a status
-  without the revision, the pointer it shows): a run of another pointer does not apply for it and ends it. A
-  prune-guarded request is for the package whose plan the status shows: `plannedObject` names the package `held`
-  is of (the `Planned:` row of `gitops status` and of `norca-federation status`), the request is taken for that
-  object (`pruneGuardedRequestObject`) when it is also the package of the pointer shown, and a run prunes only
-  when the package of its pointer is exactly that object. A request asked while no plan of the package of the
-  pointer is shown (a new Binding too) ends at once without a prune; one whose package the pointer no longer names
-  ends at the run. A promotion keeps it: the run that only records the promotion leaves it pending and the
-  Binding is run again for it. `requestEnded` (the `Ready` message, the `Request:` row of `gitops status` and of
-  `norca-federation status`) says why a request ended and to ask again. A
-  pending request removed from the spec, or set back to the served value, is dropped and not served.
-- `federation.trusted_keys` (files with one ECDSA public key in PEM each), `federation.apply_mode` (`apply` or
-  `plan-only`) and `federation.adopt` of the regional mode: with trusted keys `apply` writes the region's
-  configuration binding, the Binding `norca-system/federation`, after the Rigger stack (whose release of
-  `norca/norca-gitops` registers the kind). It sets the trusted keys, `policy.mode`, `policy.prune = true` (a package
-  that drops a module removes its release; what stops work stays held until `--prune-guarded`), `tokens.default`
-  and, when the plan's `adopt` is true, `adopt`, with a check-and-set, and keeps the rest of the object: the requests,
-  the other keys and an `adopt = true` set on it. A write that loses the check-and-set reads the Binding again and
-  writes again, up to five times; a Binding read without a numeric `ModifyIndex` is an error, and a source key whose
-  value is null is no second source. An unchanged Binding is not written; without trusted keys none is.
-  A region that has a federation Binding `norca-system/federation` while its plan gives no trusted keys goes on
-  applying the packages signed by the keys of that object (keys taken out of the plan stay trusted there):
-  `federation.binding_without_keys` says what `apply` does then. `warn` (the default) prints a warning and goes on,
-  so a Binding written by hand works; `refuse` stops the apply with an error, as the first step on the running
-  cluster. Both name the ways out: the key files in `federation.trusted_keys`, or
-  `norca object delete -namespace norca-system gitops.norca.io/Binding federation`. `validate` and `plan` warn for
-  every plan of the regional mode without trusted keys; without a management token `apply` cannot read the Binding
-  and warns that it did not check, in both modes.
-  `validate` names a key file that does not read or holds anything but one such key, and warns when the plan's
-  `rigger` stack has no module of `norca/norca-gitops`. The federation example trusts
-  `federation.pub` and installs `norca-gitops` with a `rigger` stack. `norca-federation status` shows the binding:
-  `Binding:` (its phase, or `not written yet`), `Applied:`, `Error:`, `Waiting:`, `Older:`, `Request:`, `Planned:` and one `Held:` line per held resource; a
-  Binding that cannot be read (`this token may not read gitops.norca.io/Binding objects in norca-system`, or another
-  error) is one `Binding:` line that says why, and does not fail the command.
+- `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding object of the operator, with the
+  token of the command, which needs `write-status` on the object too (checked before anything is changed): it pauses
+  the object in its spec, waits until the operator took the pause and runs nothing, destroys only the stacks and
+  releases it listed, and writes the status of a destroyed binding to the object. A status write that fails after
+  the destroy says so, and the command run again writes it.
+- A `sync_request` of a Binding of `norca-gitops` is pending in its status (`syncRequestPending`) until a run ended
+  it, and every run of the Binding carries it: the retry of a failed run, the run of a new leader and the run of a
+  restarted operator. It is served (`syncRequestServed`) when a run succeeded or failed without a retry; a pause ends
+  it. A request that cannot be recorded starts no run, and a pending request removed from the spec, or set back to
+  the served value, is dropped and not served.
 - The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
   firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and
@@ -189,8 +69,7 @@ GitHub release.
   keep the secrets the volume has) and the scheduler and autopilot configuration with
   `--kind scheduler-config` or `autopilot-config`, every field written but the two switches of the scheduler
   configuration an operator sets by hand (`reject_job_registration`, `pause_eval_broker`): the file leaves them as
-  they are, as a configuration package of a federation that names one is refused, and a switch that is on gets a
-  warning.
+  they are, and a switch that is on gets a warning.
 - A plan shows the warnings the servers give a release (a configuration that leaves a release and keeps its
   values, a quota still in use); they were dropped before.
 - The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, a `volume` block holding what
@@ -255,10 +134,8 @@ GitHub release.
 
 ### Fixed
 
-- `norca-federation publish` refuses a package whose stack is not the stack `federation` of the namespace
-  `norca-system` before it sends anything, and the example package `examples/federation/package` is that stack. Such a
-  publish succeeded and every region's federation run then refused the package; the example was the stack
-  `federation-config` of `default`. See [multi-region](doc/multi-region.md#the-norca-federation-program).
+- The plans of several regions that share one directory each write their ACL policies, node pools and namespaces:
+  the records of what `apply` wrote name the region of the plan. What one region wrote skipped the write in another.
 - A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
   good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
   or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.

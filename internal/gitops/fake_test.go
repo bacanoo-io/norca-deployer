@@ -4,7 +4,6 @@
 package gitops
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -88,12 +87,6 @@ type fakeRequest struct {
 	ValuesJSON json.RawMessage
 	Prune      bool
 	Origin     map[string]string
-	// The members of a federation run: the values file of the region, the
-	// package object and the switches (Adopt() reads adopt).
-	Values           string
-	Federation       bool
-	PruneGuarded     bool
-	FederationObject string
 }
 
 // fakeNorca answers the stacks API of the servers by a script, and records
@@ -127,9 +120,6 @@ type fakeNorca struct {
 	// stopped are the outcomes of an operation that does not succeed;
 	// nil: the release cache failed.
 	stopped []map[string]any
-	// outcomeHolds is what the release cache holds after an operation that
-	// succeeds, as its outcome says it (held, holds); nil: nothing.
-	outcomeHolds []string
 	// logs and objects answer the n-th read (from 0) of the log and of the
 	// object of an operation; nil, or a nil answer, is the default.
 	logs    func(ctx context.Context, n int) *fakeAnswer
@@ -144,16 +134,6 @@ type fakeNorca struct {
 	// setRelease and setDeployment change them under the lock.
 	releases    map[string]fakeAnswer
 	deployments map[string]fakeAnswer
-
-	// pointer is the pointer GET /v1/federation/current answers, with region
-	// as the region of the servers; nil answers none. packages answer GET
-	// /v1/federation/package/<object> by object; an object without one is
-	// not found.
-	pointer  *federationPointer
-	packages map[string][]byte
-	// lineage is the lineage of the config GET /v1/federation/current
-	// answers: fedLineage when empty, none when it is "none".
-	lineage string
 }
 
 // setRelease sets the answer of GET /v1/release/<name>.
@@ -209,24 +189,6 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 			region = "global"
 		}
 		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
-	case method == http.MethodGet && u.Path == "/v1/federation/current":
-		lineage := cmp.Or(f.lineage, fedLineage)
-		if lineage == "none" {
-			lineage = ""
-		}
-		body, err := json.Marshal(map[string]any{
-			"Region": f.region, "Origin": "us", "Regions": []string{"eu", "us"}, "Pointer": f.pointer, "Lineage": lineage,
-		})
-		if err != nil {
-			return 0, "", err
-		}
-		a = fakeAnswer{status: http.StatusOK, body: string(body)}
-	case method == http.MethodGet && strings.HasPrefix(u.Path, "/v1/federation/package/"):
-		envelope, ok := f.packages[strings.TrimPrefix(u.Path, "/v1/federation/package/")]
-		if !ok {
-			return http.StatusNotFound, "federation package not found", nil
-		}
-		a = fakeAnswer{status: http.StatusOK, body: string(envelope)}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
@@ -361,10 +323,6 @@ func (f *fakeNorca) object(name string) fakeAnswer {
 		{"namespace": "production", "release": "cache", "action": "install", "revision": json.RawMessage("1.0")},
 		{"namespace": "production", "release": "db", "action": "unchanged", "revision": json.RawMessage("4.0")},
 	}}
-	if len(f.outcomeHolds) > 0 {
-		status["outcomes"].([]map[string]any)[0]["held"] = true
-		status["outcomes"].([]map[string]any)[0]["holds"] = f.outcomeHolds
-	}
 	if f.end(name) != opSucceeded {
 		status["error"] = f.opError
 		status["outcomes"] = []map[string]any{{"namespace": "production", "release": "cache", "action": "install", "failed": true}}

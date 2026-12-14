@@ -227,17 +227,14 @@ func (im *Importer) schedulerConfig(ctx context.Context, out *Imported, owned ma
 
 	// The two switches of an operator are never written, on or off: a
 	// release owns only the fields its block sets, so they stay as they
-	// are, and a block that names one cannot go into a configuration
-	// package of a federation, which the servers and publish refuse. One
-	// that is on is said, as the file does not keep it.
+	// are. One that is on is said, as the file does not keep it.
 	for _, sw := range []struct {
 		name string
 		on   bool
 	}{{"reject_job_registration", c.RejectJobRegistration}, {"pause_eval_broker", c.PauseEvalBroker}} {
 		if sw.on {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("the scheduler configuration has %s = true, which is not written: "+
-				"it is a switch an operator sets by hand (norca operator scheduler set-config), the file leaves it as it is, "+
-				"and a configuration package of a federation that names it is refused", sw.name))
+				"it is a switch an operator sets by hand (norca operator scheduler set-config), and the file leaves it as it is", sw.name))
 		}
 	}
 

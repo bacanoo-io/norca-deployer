@@ -30,11 +30,11 @@ func platformAPI() statusAPI {
 			`{"ID":"r2","Name":"owned-role","Policies":[{"Name":"read"}]},` +
 			`{"ID":"r3","Name":"Ops Team","Policies":[{"Name":"read"},{"Name":"write"}]}]`,
 		"/v1/acl/auth-methods": `[{"Name":"sso"},{"Name":"jwt"}]`,
-		"/v1/acl/auth-method/sso": `{"Name":"sso","Type":"OIDC","TokenLocality":"global","MaxTokenTTL":"1h0m0s","Default":true,` +
+		"/v1/acl/auth-method/sso": `{"Name":"sso","Type":"OIDC","MaxTokenTTL":"1h0m0s","Default":true,` +
 			`"Config":{"OIDCDiscoveryURL":"https://idp.example.com","OIDCClientID":"norca","OIDCClientSecret":"top-s3cret",` +
 			`"BoundAudiences":["norca"],"ExpirationLeeway":"","ClaimMappings":{"email":"email"},"ListClaimMappings":null},` +
 			`"Hash":"x","CreateTime":"2026-12-01T00:00:00Z","CreateIndex":1}`,
-		"/v1/acl/auth-method/jwt": `{"Name":"jwt","Type":"JWT","TokenLocality":"local","MaxTokenTTL":"30m0s",` +
+		"/v1/acl/auth-method/jwt": `{"Name":"jwt","Type":"JWT","MaxTokenTTL":"30m0s",` +
 			`"Config":{"JWTValidationPubKeys":["PEM"],"JWKSURL":"https://idp.example.com/keys","ClockSkewLeeway":"5s"}}`,
 		"/v1/acl/binding-rules": `[{"ID":"b1","AuthMethod":"sso"},{"ID":"b2","AuthMethod":"sso"},{"ID":"b3","AuthMethod":"sso"}]`,
 		"/v1/acl/binding-rule/b1": `{"ID":"b1","Description":"admins","AuthMethod":"sso","Selector":"\"admins\" in list.groups",` +
@@ -75,10 +75,10 @@ func TestImporter_PlatformKinds(t *testing.T) {
 	want := map[string]string{
 		"global/acl/roles/developers.role.hcl": `role "developers" { description = "Devs" policies = ["read"] }`,
 		"global/acl/roles/ops-team.role.hcl":   `role "ops-team" { name = "Ops Team" policies = ["read", "write"] }`,
-		"global/acl/auth-methods/sso.auth.hcl": `auth_method "sso" { type = "OIDC" token_locality = "global" max_token_ttl = "1h0m0s" ` +
+		"global/acl/auth-methods/sso.auth.hcl": `auth_method "sso" { type = "OIDC" max_token_ttl = "1h0m0s" ` +
 			`default = true config { oidc_discovery_url = "https://idp.example.com" oidc_client_id = "norca" ` +
 			`oidc_client_secret = "!env:NORCA_AUTH_SSO_CLIENT_SECRET" bound_audiences = ["norca"] claim_mappings = { email = "email" } } }`,
-		"global/acl/auth-methods/jwt.auth.hcl": `auth_method "jwt" { type = "JWT" token_locality = "local" max_token_ttl = "30m0s" ` +
+		"global/acl/auth-methods/jwt.auth.hcl": `auth_method "jwt" { type = "JWT" max_token_ttl = "30m0s" ` +
 			`config { jwt_validation_pub_keys = ["PEM"] jwks_url = "https://idp.example.com/keys" clock_skew_leeway = "5s" } }`,
 		"global/acl/binding-rules/sso-developers.binding.hcl": `binding_rule "sso-developers" { description = "admins" auth_method = "sso" ` +
 			`selector = "\"admins\" in list.groups" bind_type = "role" bind_name = "developers" }`,

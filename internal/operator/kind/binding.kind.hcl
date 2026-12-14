@@ -20,8 +20,8 @@ kind "Binding" {
   schema      = file("binding.schema.json")
 
   rule {
-    expression = "[has(self.spec.repository), has(self.spec.published), has(self.spec.federation)].filter(s, s).size() == 1"
-    message    = "a Binding has exactly one source: repository, published or federation"
+    expression = "has(self.spec.repository) != has(self.spec.published)"
+    message    = "a Binding has exactly one source: repository or published"
   }
 
   rule {

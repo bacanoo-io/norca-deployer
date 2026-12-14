@@ -67,11 +67,6 @@ type DeploymentPlan struct {
 	// hasPacksKey notes that the loaded plan has the packs key, the section
 	// of the pack manager Norca no longer has. Validate refuses such a plan.
 	hasPacksKey bool
-
-	// verifyHostnameWritten notes that the loaded plan wrote
-	// security.verify_server_hostname, so that a written false can be told
-	// from the absent key, which is true in the regional mode.
-	verifyHostnameWritten bool
 }
 
 // AllGitOpsBindings returns the GitOps bindings of rigger.gitops and of the
@@ -382,54 +377,13 @@ const (
 // Federation joins the servers of this plan (one region) to the servers of
 // other regions. ACLs are bootstrapped in the authoritative region only; the
 // other regions replicate them with a management token of that region.
-//
-// With Origin set the plan is in the regional mode instead: every region is
-// its own cluster, the origin region publishes the configuration package and
-// the other regions mirror it. AuthoritativeRegion and ReplicationTokenFile
-// belong to the older mode.
 type Federation struct {
-	AuthoritativeRegion string `yaml:"authoritative_region,omitempty" json:"authoritative_region,omitempty"`
+	AuthoritativeRegion string `yaml:"authoritative_region" json:"authoritative_region"`
 	// Join lists server addresses of other regions (host or host:serf_port).
 	Join []string `yaml:"join,omitempty" json:"join,omitempty"`
 	// ReplicationTokenFile is the management token file of the
 	// authoritative region (its security.acl.management_token_output).
 	ReplicationTokenFile string `yaml:"replication_token_file,omitempty" json:"replication_token_file,omitempty"`
-
-	// Origin is the region that publishes the configuration package; setting
-	// it turns the regional mode on.
-	Origin string `yaml:"origin,omitempty" json:"origin,omitempty"`
-	// Regions lists every region of the federation, the origin and this
-	// region included. All plans of a directory name the same set.
-	Regions []string `yaml:"regions,omitempty" json:"regions,omitempty"`
-	// Labels are the labels of this region.
-	Labels map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
-	// Weight is the weight of this region (0 or more).
-	Weight int `yaml:"weight,omitempty" json:"weight,omitempty"`
-	// AllowedKinds lists the object kinds, beyond the built-in ones, that
-	// the package may carry into this region.
-	AllowedKinds []string `yaml:"allowed_kinds,omitempty" json:"allowed_kinds,omitempty"`
-	// CIDRs are the networks of the other regions: they may reach Serf WAN,
-	// RPC and the bus leaf port of the servers of this region. cluster_cidrs
-	// is left as it is.
-	CIDRs []string `yaml:"cidrs,omitempty" json:"cidrs,omitempty"`
-
-	// TrustedKeys are files, relative to the plan, each with the PEM public
-	// key of a publisher: the configuration package must be signed by one of
-	// them. With them apply writes the region's configuration binding (the
-	// Binding federation of norca-system); without them it writes none.
-	TrustedKeys []string `yaml:"trusted_keys,omitempty" json:"trusted_keys,omitempty"`
-	// ApplyMode is the policy mode of the configuration binding: apply (the
-	// default) or plan-only.
-	ApplyMode string `yaml:"apply_mode,omitempty" json:"apply_mode,omitempty"`
-	// Adopt lets the package take over resources of the region that no
-	// release owns. true is written into the binding; false leaves the
-	// binding's adopt as it is, so that a person may set it there.
-	Adopt bool `yaml:"adopt,omitempty" json:"adopt,omitempty"`
-	// BindingWithoutKeys says what apply does when the plan gives no
-	// trusted_keys and the region has a federation Binding federation of
-	// norca-system, which the region goes on with, under keys the plan does
-	// not name: warn (the default) or refuse.
-	BindingWithoutKeys string `yaml:"binding_without_keys,omitempty" json:"binding_without_keys,omitempty"`
 }
 
 // UpgradeConfig controls the rolling restart of changed nodes.
@@ -798,23 +752,6 @@ type GitOpsBinding struct {
 	// tree of norca-deployer workbook (workbook.hcl), and a run applies every stack
 	// of the tree in order (platform-management-design.md §11).
 	Tree *GitOpsTree `yaml:"workbook,omitempty" json:"workbook,omitempty"`
-
-	// Federation makes the binding the configuration binding of a region: it
-	// applies the signed configuration package of the federation, which the
-	// servers of the region mirror, in place of a repository or a published
-	// stack. Only norca-gitops makes such a binding, from the spec of its
-	// Binding object federation; a plan or a workbook has no such key.
-	Federation *GitOpsFederation `yaml:"-" json:"-"`
-}
-
-// GitOpsFederation is the federation source of a binding.
-type GitOpsFederation struct {
-	// TrustedKeys are the PEM public keys one of which must have signed the
-	// package for its pair (epoch and version).
-	TrustedKeys []string
-	// Adopt lets the package take over resources of the region that no
-	// release owns.
-	Adopt bool
 }
 
 // GitOpsTree is the tree block of a binding. It has no keys: what the tree
@@ -979,10 +916,6 @@ const DefaultGitOpsRegistry = "global"
 
 // IsSource reports whether the binding is one of a published stack.
 func (b *GitOpsBinding) IsSource() bool { return b.Source != "" }
-
-// IsFederation reports whether the binding applies the configuration package
-// of the federation.
-func (b *GitOpsBinding) IsFederation() bool { return b.Federation != nil }
 
 // RegistryName returns the registry of a published stack.
 func (b *GitOpsBinding) RegistryName() string {

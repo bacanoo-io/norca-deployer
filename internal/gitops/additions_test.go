@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -214,7 +213,7 @@ func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}}
 	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "workbook-global", Namespace: "default"}, {Stack: "workbook-ns-apps", Namespace: "apps"}}}
 
-	if _, err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
 		t.Fatal(err)
 	}
 	var order []string
@@ -227,7 +226,7 @@ func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 		t.Fatalf("destroys %v", order)
 	}
 
-	if _, err := DestroyStacks(t.Context(), &Runner{Client: f}, b, &BindingStatus{}); err == nil || !strings.Contains(err.Error(), "has not run yet") {
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, &BindingStatus{}); err == nil || !strings.Contains(err.Error(), "has not run yet") {
 		t.Fatalf("no stacks: %v", err)
 	}
 
@@ -332,7 +331,7 @@ func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
 			f := &fakeNorca{region: tc.servers}
 			b := &config.GitOpsBinding{Name: "shop", Region: tc.binding}
 			st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-			if _, err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+			if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
 				t.Fatal(err)
 			}
 			reqs := f.asked()
@@ -356,82 +355,6 @@ func TestDestroyStacksNamesTheRegionOfTheServers(t *testing.T) {
 	}
 }
 
-// gitops destroy of the federation binding is a federation destroy of the
-// servers' region: the servers then keep what stops work (a plain destroy
-// uninstalls it), and the destroy returns what they held. Its stack names
-// no region, which the servers refuse of a federation stack. Only with
-// PruneGuarded do the servers remove what is held.
-func TestDestroyStacks_Federation(t *testing.T) {
-	const held = "node-pool/pool-old: node pool"
-
-	for name, tc := range map[string]struct {
-		pruneGuarded bool
-		holds        []string
-	}{
-		"holds what stops work":         {holds: []string{held}},
-		"prune-guarded removes it too":  {pruneGuarded: true},
-		"nothing to hold, nothing held": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakeNorca{region: "eu", outcomeHolds: tc.holds}
-			b := federationBinding(false)
-			st := &BindingStatus{Stack: federationStack}
-
-			var lines []string
-
-			r := &Runner{Client: f, PruneGuarded: tc.pruneGuarded, Report: func(e Event) { lines = append(lines, e.Details) }}
-
-			got, err := DestroyStacks(t.Context(), r, b, st)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if !slices.Equal(got, tc.holds) {
-				t.Fatalf("held %q, want %q", got, tc.holds)
-			}
-
-			reqs := f.asked()
-			if len(reqs) != 1 || !strings.HasPrefix(reqs[0].Path, "/v1/rigger/stack/destroy") {
-				t.Fatalf("requests %v", f.called())
-			}
-
-			if !reqs[0].Federation || reqs[0].PruneGuarded != tc.pruneGuarded {
-				t.Fatalf("request %+v; want a federation destroy, prune-guarded %v", reqs[0], tc.pruneGuarded)
-			}
-
-			_, files, _, err := readStackArchive(reqs[0].Files)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			for p, data := range files {
-				if strings.HasSuffix(p, "stack.hcl") && (strings.Contains(data, "region") || !strings.Contains(data, `name      = "federation"`)) {
-					t.Fatalf("stack.hcl:\n%s\nwant the stack federation without a region", data)
-				}
-			}
-
-			if n := f.count("GET /v1/agent/self"); n != 0 {
-				t.Fatalf("the region of the servers was read %d times for a stack that names none", n)
-			}
-
-			if said := strings.Join(lines, "\n"); len(tc.holds) > 0 && !strings.Contains(said, held) {
-				t.Fatalf("the run said nothing of %q:\n%s", held, said)
-			}
-		})
-	}
-
-	// A binding that is no federation binding is destroyed as before.
-	f := &fakeNorca{region: "eu"}
-
-	if _, err := DestroyStacks(t.Context(), &Runner{Client: f}, &config.GitOpsBinding{Name: "shop"}, &BindingStatus{Stack: "shop"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if reqs := f.asked(); len(reqs) != 1 || reqs[0].Federation || reqs[0].PruneGuarded {
-		t.Fatalf("requests %+v; want a plain destroy", reqs)
-	}
-}
-
 // A token without agent:read cannot read the region of the servers: the
 // destroy of a binding without region still runs, its stack naming no
 // region, as before it named the servers' one (in the global region that
@@ -440,7 +363,7 @@ func TestDestroyStacksWithoutTheRightToReadTheAgent(t *testing.T) {
 	f := &fakeNorca{agentStatus: http.StatusForbidden}
 	b := &config.GitOpsBinding{Name: "shop"}
 	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-	if _, err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
+	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
 		t.Fatal(err)
 	}
 	reqs := f.asked()
@@ -466,7 +389,7 @@ func TestDestroyStacksStopsWhenTheAgentDoesNotAnswer(t *testing.T) {
 	f := &fakeNorca{agentStatus: http.StatusBadGateway}
 	b := &config.GitOpsBinding{Name: "shop"}
 	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "shop", Namespace: "production"}}}
-	_, err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st)
+	err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st)
 	if err == nil || !strings.Contains(err.Error(), "set region on the binding") {
 		t.Fatalf("err = %v, want the destroy stopped", err)
 	}

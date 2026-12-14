@@ -135,10 +135,10 @@ func (d *apiDuration) UnmarshalJSON(data []byte) error {
 
 // apiAuthMethod is an auth method as the API writes it.
 type apiAuthMethod struct {
-	Name, Type, TokenLocality string
-	MaxTokenTTL               apiDuration
-	Default                   bool
-	Config                    *struct {
+	Name, Type  string
+	MaxTokenTTL apiDuration
+	Default     bool
+	Config      *struct {
 		JWTValidationPubKeys                                []string
 		JWKSURL, JWKSCACert, OIDCDiscoveryURL, OIDCClientID string
 		OIDCClientSecret                                    string
@@ -190,7 +190,6 @@ func (im *Importer) authMethods(ctx context.Context, out *Imported, owned map[st
 
 		f, body := newResource("auth_method", label, m.Name)
 		setString(body, "type", m.Type)
-		setString(body, "token_locality", m.TokenLocality)
 		setString(body, "max_token_ttl", string(m.MaxTokenTTL))
 
 		if m.Default {

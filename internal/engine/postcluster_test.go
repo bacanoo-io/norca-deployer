@@ -186,6 +186,34 @@ func TestBootstrapSecretsOfTwoRegionsInOneDirectory(t *testing.T) {
 	}
 }
 
+// The ACL policies, node pools and namespaces of the plans of two regions in
+// one directory are each written into the cluster of its region: the records
+// of what was written name the region, so what region eu wrote does not skip
+// the write in region us.
+func TestPoliciesPoolsNamespacesOfTwoRegionsInOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	plan := strings.Replace(bootstrapPlan, "inventory:",
+		"node_pools:\n  - {name: gpu, description: GPU nodes}\nnamespaces:\n  - {name: apps, description: Applications}\ninventory:", 1)
+
+	for _, region := range []string{"eu", "us"} {
+		r, first, api := bootstrapRunnerIn(t, dir, region+".yaml", strings.Replace(plan, "region: eu", "region: "+region, 1))
+		api.answers["GET /v1/namespace/norca-system"] = notFound
+		api.answers["GET /v1/namespace/apps"] = notFound
+
+		for _, step := range []func(*target, string) error{r.applyACLPolicies, r.applyNodePools, r.applyNamespaces} {
+			if err := step(first, "token"); err != nil {
+				t.Fatalf("region %s: %v", region, err)
+			}
+		}
+
+		for _, want := range []string{"POST /v1/acl/policy/audit", "PUT /v1/node/pools", "PUT /v1/namespace/apps?cas=0"} {
+			if !slices.Contains(api.calls, want) {
+				t.Fatalf("region %s skipped %q: calls %q", region, want, api.calls)
+			}
+		}
+	}
+}
+
 func TestExternalStoreSkipsSecretsButWritesVariables(t *testing.T) {
 	r, first, api := bootstrapRunner(t, strings.Replace(bootstrapPlan, "secrets:\n", "secrets:\n  store: external\n", 1))
 	if err := r.bootstrapSecrets(first, "token"); err != nil {

@@ -177,7 +177,6 @@ func newPlanCmd() *cobra.Command {
 					fmt.Fprintf(out, "  - %s %s/%s [%s] (%s)\n", b.Type, b.Namespace, b.Path, strings.Join(sortedKeys(b.Items), ", "), mode)
 				}
 			}
-			printFederationBinding(out, plan)
 			if bindings := plan.AllGitOpsBindings(); len(bindings) > 0 {
 				fmt.Fprintf(out, "GitOps Bindings (%d):\n", len(bindings))
 				for _, b := range bindings {
@@ -217,22 +216,6 @@ func rolesLabel(roles, hosts []string) string {
 		label += fmt.Sprintf(" (hosts: %s)", strings.Join(hosts, ", "))
 	}
 	return label
-}
-
-// printFederationBinding prints, for a plan of the regional mode, whether
-// apply writes the configuration binding of the region; a plan without
-// trusted keys writes none, and the warning says what apply does about one
-// the region has (plan itself reads no region).
-func printFederationBinding(out io.Writer, plan *config.DeploymentPlan) {
-	if !plan.FederationMode() {
-		return
-	}
-	if w := plan.FederationBindingWarning(); w != "" {
-		fmt.Fprintf(out, "Configuration Binding: not written\n  [WARN] %s\n", w)
-		return
-	}
-	fmt.Fprintf(out, "Configuration Binding: %s/%s, %d trusted keys, mode=%s\n",
-		config.SystemNamespace, config.FederationBinding, len(plan.Federation.TrustedKeys), plan.FederationApplyMode())
 }
 
 // printFirewall summarizes who can reach the Norca ports.

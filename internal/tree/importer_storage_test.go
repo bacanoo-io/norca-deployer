@@ -88,8 +88,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 		}
 	}
 
-	// The two switches of an operator are never written: a block that names
-	// one is refused in a package of the federation, and a release owns
+	// The two switches of an operator are never written: a release owns
 	// only what its block sets, so they stay as they are.
 	for _, name := range []string{"reject_job_registration", "pause_eval_broker"} {
 		if strings.Contains(sched, name) {

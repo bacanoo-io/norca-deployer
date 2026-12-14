@@ -588,8 +588,7 @@ norca-deployer workbook apply -d cluster-config
   `autopilot-config`, with every field (the autopilot options Norca refuses left out), because a file of them makes
   the workbook own each field it sets. Remove the fields the workbook should leave alone before the first apply.
   The two switches an operator sets by hand, `reject_job_registration` and `pause_eval_broker`, are never written,
-  on or off: the file leaves them as they are, and a configuration package of a federation that names one is
-  refused, so the imported block can go into a package as it is. A switch that is on gets a warning.
+  on or off: the file leaves them as they are. A switch that is on gets a warning.
 - An object kind is written as `global/object-kinds/<kind>-<group>.kind.hcl` with `name = "<Kind>"`; one with
   webhooks is left for you to write (its URLs and certificates). The kinds of Norca and its operators
   (`norca.io`, `*.norca.io`) and their objects are never written. An object is written as

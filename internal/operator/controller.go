@@ -17,7 +17,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/controller"
 
-	"github.com/bacanoo-io/norca-deployer/internal/fedverify"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -190,13 +189,6 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 	c.preparer = &Preparer{Secrets: cfg.Secrets, AgentAddr: cfg.AgentAddr, HTTP: hc, Specs: c.spec, Self: cfg.Self, Deployer: cfg.Version,
 		Fence: func(ctx context.Context) error { return c.leading(ctx) }}
 
-	sources := []controller.Source{&loopSource{c: c}}
-	// The Binding federation lives in norca-system: an operator that serves
-	// it watches the events of the pointer.
-	if cfg.Namespace == "*" || cfg.Namespace == config.SystemNamespace {
-		sources = append(sources, federationEvents(c))
-	}
-
 	c.ctrl, err = controller.New(cfg.Backend, c, controller.Options{
 		Name:           controllerName,
 		Kind:           Kind,
@@ -204,7 +196,7 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		Namespace:      cfg.Namespace,
 		Workers:        cfg.Workers,
 		ResyncPeriod:   cfg.Resync,
-		Sources:        sources,
+		Sources:        []controller.Source{&loopSource{c: c}},
 		LeaderElection: cfg.LeaderElection,
 		Metrics:        cfg.Metrics,
 		Logger:         logger,
@@ -296,9 +288,8 @@ func (c *bindingController) Reconcile(ctx context.Context, key controller.Object
 }
 
 // binding reads the spec of a Binding, the operator's region in place of an
-// empty one (a federation Binding keeps none), checks it (a repository on the
-// operator's host only with -allow-file-urls), and maps it onto the binding
-// of the reconciler.
+// empty one, checks it (a repository on the operator's host only with
+// -allow-file-urls), and maps it onto the binding of the reconciler.
 func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, config.GitOpsBinding, error) {
 	var spec BindingSpec
 	if err := obj.DecodeSpec(&spec); err != nil {
@@ -306,9 +297,7 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 	}
 
 	// The tree of a workbook binding is built for its region: the local one.
-	// A federation Binding names no region: the package applies in the
-	// region of the servers, and checkFederation refuses a region.
-	if spec.Region == "" && spec.Federation == nil {
+	if spec.Region == "" {
 		spec.Region = c.region
 	}
 
@@ -330,10 +319,10 @@ func (c *bindingController) binding(obj *controller.Object) (*BindingSpec, confi
 
 // keep acts on the requests of the spec of a registered binding: a new resume
 // request clears the failures, the pause is set as the spec says, and a
-// changed spec, a sync request or a prune-guarded request that no run has
-// ended runs the binding. It records the resume request and the spec it
-// acted on; the sync and prune-guarded requests are recorded by the
-// reconciler, pending when it takes them and served when a run ended them.
+// changed spec or a sync request that no run has ended runs the binding. It
+// records the resume request and the spec it acted on; the sync request is
+// recorded by the reconciler, pending when it takes it and served when a run
+// ended it.
 func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, obj *controller.Object, spec *BindingSpec, name string) error {
 	var cur Status
 	if obj.DecodeStatus(&cur) != nil {
@@ -364,18 +353,15 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		hash, changed = cur.SpecHash, false
 	}
 
-	// A sync or prune-guarded request is a person's: it applies the package
-	// of a federation binding, which a run of a changed spec only plans
-	// before the first apply. Validate took prune_guarded_request only of
-	// a federation Binding. The reconciler keeps a request in the status of
+	// A sync request is a person's. The reconciler keeps it in the status of
 	// the binding until a run ended it, so a run that fails and is retried,
 	// a new leader and a restarted operator still serve it; it starts no
 	// second run for a request that already has one. A request it cannot
-	// record fails the reconcile, which is made again. It gets the values of
-	// the spec as they are, served or empty too: a pending request the spec
-	// no longer names was taken back, and the reconciler drops it before a
-	// run carries it.
-	scheduled, err := rec.ScheduleRequest(ctx, name, gitops.RunRequest{Sync: spec.SyncRequest, PruneGuarded: spec.PruneGuardedRequest})
+	// record fails the reconcile, which is made again. It gets the value of
+	// the spec as it is, served or empty too: a pending request the spec no
+	// longer names was taken back, and the reconciler drops it before a run
+	// carries it.
+	scheduled, err := rec.ScheduleRequest(ctx, name, gitops.RunRequest{Sync: spec.SyncRequest})
 	if err != nil {
 		return err
 	}
@@ -564,9 +550,6 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 	rec.SetPreparer(c.prepare)
 	rec.SetMetrics(c.metrics)
 	rec.SetNotifier(c.notifier)
-	// The Binding federation applies the packages of the federation once
-	// they are verified against its trusted keys.
-	rec.SetFederationVerifier(fedverify.Verify)
 	// A Binding created or changed during the term gets its loops, at its
 	// intervals, when its reconcile registers it.
 	rec.SetLoopsOnRegister(true)
@@ -671,7 +654,6 @@ func (notLeading) Is(target error) bool { return target == gitops.ErrNotLeader }
 func specHash(s *BindingSpec) string {
 	settings := *s
 	settings.Paused, settings.PauseReason, settings.SyncRequest, settings.ResumeRequest = false, "", "", ""
-	settings.PruneGuardedRequest = ""
 
 	data, err := json.Marshal(&settings)
 	if err != nil {

@@ -81,7 +81,7 @@ func TestImport(t *testing.T) {
 		put("/v1/acl/policy/imp-read", map[string]any{"Name": "imp-read", "Rules": `namespace "imp" { policy = "read" }`})
 		put("/v1/acl/role", map[string]any{"Name": "imp-reader", "Description": "reads imp", "Policies": []map[string]string{{"Name": "imp-read"}}})
 		put("/v1/acl/auth-method", map[string]any{
-			"Name": "imp-sso", "Type": "OIDC", "TokenLocality": "local", "MaxTokenTTL": "1h0m0s",
+			"Name": "imp-sso", "Type": "OIDC", "MaxTokenTTL": "1h0m0s",
 			"Config": map[string]any{
 				"OIDCDiscoveryURL": "https://sso.example.com", "OIDCClientID": "norca", "OIDCClientSecret": clientSecret,
 				"BoundAudiences": []string{"norca"}, "AllowedRedirectURIs": []string{"http://localhost:4649/oidc/callback"},

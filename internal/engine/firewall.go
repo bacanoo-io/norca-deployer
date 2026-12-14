@@ -52,11 +52,6 @@ func (r *Runner) firewallSpec(t *target) firewall.Spec {
 		DefaultDeny:    fw.DefaultDeny,
 		HostDNSSources: t.hostDNSSources,
 	}
-	// The other regions of the regional mode reach Serf WAN, RPC and the
-	// bus leaf port of the servers.
-	if r.plan.FederationMode() {
-		spec.FederationCIDRs = r.plan.Federation.CIDRs
-	}
 	spec.DynamicMin, spec.DynamicMax = r.plan.DynamicPortRange()
 	role := config.RoleClient
 	if t.isMaster {

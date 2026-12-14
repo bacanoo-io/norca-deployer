@@ -121,12 +121,6 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 			// (its keys commented out) as "no libvirt", which removes it
 			// from hosts set up before.
 			return fmt.Errorf("libvirt (line %d): empty; write libvirt: {} for libvirt with its defaults, or leave the key out", kv.key.Line)
-		case kv.key.Value == "security":
-			for _, sec := range mappingPairs(kv.value) {
-				if sec.key.Value == "verify_server_hostname" {
-					p.verifyHostnameWritten = true
-				}
-			}
 		}
 	}
 
@@ -223,14 +217,8 @@ func (p *DeploymentPlan) SetDefaults() {
 		p.Upgrade.HealthTimeout = 180
 	}
 
-	// The regional mode verifies the server hostnames unless the plan says
-	// otherwise.
-	if p.FederationMode() && !p.verifyHostnameWritten {
-		p.Security.VerifyServerHostname = true
-	}
-
 	if p.Security.ACL != nil && p.Security.ACL.ManagementTokenOutput == "" {
-		p.Security.ACL.ManagementTokenOutput = p.defaultManagementTokenOutput()
+		p.Security.ACL.ManagementTokenOutput = StateDirName + "/management-token"
 	}
 	if s := p.Security.PKI; s != nil && s.SPIFFE != nil && s.SPIFFE.Enabled && s.SPIFFE.TrustDomain == "" {
 		s.SPIFFE.TrustDomain = strings.ToLower(p.Metadata.Name) + ".norca"
@@ -459,7 +447,6 @@ func (p *DeploymentPlan) Warnings() []string {
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	// What only the servers decide: a binding run asks them.
-	res = append(res, p.federationWarnings()...)
 	return append(res, p.gitOpsWarnings()...)
 }
 

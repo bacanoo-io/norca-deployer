@@ -877,9 +877,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 	for _, row := range []struct{ name, value string }{
 		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
-		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)}, {"Takeover", st.TakesOver},
-		{"Planned", st.PlannedObject}, {"Lineage", st.LastAppliedLineage},
-		{"Older", st.Older}, {"Waiting", st.Waiting()}, {"Request", st.RequestEnded},
+		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)},
 	} {
 		if row.value != "" {
 			fmt.Fprintf(out, "    %-9s %s\n", row.name+":", row.value)
@@ -898,9 +896,6 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 			line += ": " + s.Reason
 		}
 		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
-	}
-	for _, h := range st.Held {
-		fmt.Fprintf(out, "    %-9s %s (%s makes the change)\n", "Held:", h, config.FederationPruneCommand)
 	}
 	writeApprovalRows(out, st)
 	for _, d := range st.Drifted {
@@ -997,7 +992,6 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 func newGitOpsSyncCmd() *cobra.Command {
 	var (
 		addr, apiTokenEnv string
-		pruneGuarded      bool
 		cluster           clusterFlags
 		object            objectFlag
 	)
@@ -1007,25 +1001,7 @@ func newGitOpsSyncCmd() *cobra.Command {
 		Long: `Have the running GitOps daemon run a binding now, as a push would. It runs a
 Degraded binding and a failed commit before its retry; a paused binding does
 not run (gitops resume first). With --object the Binding object gets a new
-sync_request, which the operator norca-gitops serves: a federation Binding
-applies the package of its pointer then, its first one and while its policy
-only plans too.
-
-  norca-deployer gitops sync --object norca-system/federation --prune-guarded
-
-gives the federation Binding a new prune_guarded_request instead: the
-operator runs it once with prune-guarded, and the servers delete and change
-the resources its runs hold because that stops work (a node pool, a
-namespace, a NodeGroup whose bounds fall below its size). Only a Binding with
-a federation source takes --prune-guarded.
-
-The request is for the package whose plan the status shows: "Planned:" in
-gitops status names it, and the "Held:" rows are what the prune deletes or
-changes. While the status shows no plan of the package of the pointer (no
-run yet, or the pointer moved and its package is not planned yet) the
-request ends without a prune, and so does one whose package the pointer no
-longer names when the run starts: "Request:" says so; ask again after the
-plan.`,
+sync_request, which the operator norca-gitops serves.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With --object the Binding object is changed through the API;
@@ -1035,9 +1011,9 @@ plan.`,
 				if err := refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed"); err != nil {
 					return err
 				}
-				return object.sync(cmd, cluster.client, pruneGuarded)
+				return object.sync(cmd, cluster.client)
 			}
-			if err := refuseFlags(cmd, append([]string{"prune-guarded"}, clusterFlagNames...), "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
+			if err := refuseFlags(cmd, clusterFlagNames, "needs --object: without it gitops sync asks the running daemon (--addr)"); err != nil {
 				return err
 			}
 			base := addr
@@ -1069,7 +1045,6 @@ plan.`,
 	}
 	cmd.Flags().StringVar(&addr, "addr", ":9095", "Address of the running GitOps daemon")
 	cmd.Flags().StringVar(&apiTokenEnv, "api-token-env", "NORCA_GITOPS_API_TOKEN", "Environment variable with the token of the daemon API")
-	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false, "With --object of a federation Binding: run it once deleting and changing the resources its runs hold, for the package whose plan the status shows")
 	cluster.register(cmd)
 	object.register(cmd)
 	return cmd
@@ -1152,10 +1127,9 @@ func resolvedBinding(name string) (*config.GitOpsBinding, error) {
 // binding's stacks, by hand only, and pause the binding (5.10).
 func newGitOpsDestroyCmd() *cobra.Command {
 	var (
-		cluster      clusterFlags
-		yes          bool
-		pruneGuarded bool
-		object       objectFlag
+		cluster clusterFlags
+		yes     bool
+		object  objectFlag
 	)
 	cmd := &cobra.Command{
 		Use:   "destroy <binding>",
@@ -1177,21 +1151,11 @@ the operator took the pause and runs nothing, and destroys only when the
 stacks and releases are still the ones it listed. When the status is not
 written after the destroy, run the command again: it writes it.
 
-  norca-deployer gitops destroy --object norca-system/federation
-
-The stack of a federation Binding is destroyed as a federation destroy: the
-servers keep the resources whose deletion stops work (a namespace or a node
-pool in use), and the releases that hold them; the command lists what they
-held and writes it to the status of the object (held). --prune-guarded has
-them remove those too. Only the Binding norca-system/federation takes
---prune-guarded: the bindings of the plan are no federation bindings.`,
+  norca-deployer gitops destroy --object team-a/web`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if object.set() {
-				return object.destroy(cmd, cluster.client, yes, pruneGuarded)
-			}
-			if err := refuseFlags(cmd, []string{"prune-guarded"}, "needs --object: only a Binding object with a federation source holds resources"); err != nil {
-				return err
+				return object.destroy(cmd, cluster.client, yes)
 			}
 			b, err := planBinding(args[0])
 			if err != nil {
@@ -1218,20 +1182,11 @@ them remove those too. Only the Binding norca-system/federation takes
 			if !yes && !confirmWith(cmd, "Destroy the stacks of the binding "+b.Name+"?") {
 				return errors.New("not destroyed")
 			}
-			runner := &gitops.Runner{
-				Client: client,
-				Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) },
-			}
-			held, err := gitops.DestroyStacks(cmd.Context(), runner, b, st)
-			writeDestroyHeld(out, b.Name, held)
-			if err != nil {
+			runner := &gitops.Runner{Client: client, Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) }}
+			if err := gitops.DestroyStacks(cmd.Context(), runner, b, st); err != nil {
 				return err
 			}
-			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, func(st *gitops.BindingStatus) {
-				st.Destroyed()
-				// What the destroy left is what the binding holds now.
-				st.Held = held
-			}); err != nil {
+			if _, err := gitops.UpdateStatus(cmd.Context(), store, b, (*gitops.BindingStatus).Destroyed); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "binding %s destroyed and paused\n", b.Name)
@@ -1240,25 +1195,8 @@ them remove those too. Only the Binding norca-system/federation takes
 	}
 	cluster.register(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Destroy without asking")
-	cmd.Flags().BoolVar(&pruneGuarded, "prune-guarded", false,
-		"With --object norca-system/federation: also remove the resources whose deletion stops work, which its destroy holds otherwise")
 	object.register(cmd)
 	return cmd
-}
-
-// writeDestroyHeld lists what the destroy of a federation binding held: the
-// resources are still there, with the releases that hold them. binding is
-// how the command names the binding: "--object <namespace>/<name>" for a
-// Binding object.
-func writeDestroyHeld(out io.Writer, binding string, held []string) {
-	if len(held) == 0 {
-		return
-	}
-	fmt.Fprintf(out, "The servers held these resources, whose deletion stops work; they and the releases that hold them are still there:\n")
-	for _, h := range held {
-		fmt.Fprintf(out, "  - %s\n", h)
-	}
-	fmt.Fprintf(out, "norca-deployer gitops destroy %s --prune-guarded removes them too.\n", binding)
 }
 
 // newGitOpsRollbackCmd is gitops rollback: apply an earlier commit of a
