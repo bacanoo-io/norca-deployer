@@ -305,3 +305,30 @@ func TestValidateGossipKeyOfAnotherEncryptedForm(t *testing.T) {
 		t.Fatalf("refused: %v", err)
 	}
 }
+
+// A federation block joins the servers of other regions: one without join
+// does nothing, and is refused with the key it needs.
+func TestValidateFederationNeedsJoin(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		join []string
+		want string
+	}{
+		"no join":    {nil, "federation.join is required: the servers of another region to join (host or host:serf_port)"},
+		"empty join": {[]string{}, "federation.join is required: the servers of another region to join (host or host:serf_port)"},
+		"blank":      {[]string{" "}, `federation.join[0] " " is invalid`},
+		"joined":     {[]string{"10.1.0.5", "us.example:4648"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := validPlan()
+			p.Federation = &Federation{Join: tc.join}
+			err := p.Validate()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -230,6 +230,10 @@ func TestSpec_ValuesFilesPlaceholder(t *testing.T) {
 		{"values/prod.yaml", false},
 		{"values/prod.vars.hcl??", false},
 		{"./values/prod.vars.hcl", true},
+		{"values/./prod.vars.hcl", true},
+		{"values/prod.vars.hcl/.", false},
+		{"values/prod.vars.hcl/.?", false},
+		{"values/prod.vars.hcl/./.", false},
 		{".values/.prod.vars.hcl", true},
 		{".../prod.vars.hcl", true},
 		{"../prod.vars.hcl", false},
@@ -273,6 +277,38 @@ func TestSpec_ValuesFilesPlaceholder(t *testing.T) {
 				t.Fatal("the binding shares values_files with the spec")
 			}
 		})
+	}
+}
+
+// The pattern of values_files in the schema and the check of the daemon
+// (config.ValuesFile) take the same entries: every entry of up to five
+// pieces that a path, the placeholder and the suffix are made of.
+func TestSpec_ValuesFilesPatternIsTheGoCheck(t *testing.T) {
+	t.Parallel()
+
+	var doc schemaNode
+	if err := json.Unmarshal(SchemaJSON, &doc); err != nil {
+		t.Fatalf("the schema is no JSON: %v", err)
+	}
+	pattern := regexp.MustCompile(doc.Properties["spec"].Properties["values_files"].Items.Pattern)
+
+	pieces := []string{"a", ".", "..", "/", "$", "{", "}", "?", " ", config.RegionPlaceholder, ".vars.hcl"}
+	entries := []string{""}
+	for range 5 {
+		longer := make([]string, 0, len(entries)*len(pieces))
+		for _, e := range entries {
+			for _, p := range pieces {
+				longer = append(longer, e+p)
+			}
+		}
+		entries = longer
+
+		for _, entry := range entries {
+			_, _, err := config.ValuesFile(entry, "eu-1")
+			if schema, goCheck := pattern.MatchString(entry), err == nil; schema != goCheck {
+				t.Errorf("%q: the schema takes it: %t, the Go check: %t (%v)", entry, schema, goCheck, err)
+			}
+		}
 	}
 }
 

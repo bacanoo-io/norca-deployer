@@ -959,6 +959,7 @@ func TestValidate_ValuesFilesUnknownPlaceholder(t *testing.T) {
 		{"eu", "${region}/../prod.vars.hcl?", "a *.vars.hcl file below the subpath"},
 		{"", "/etc/prod.vars.hcl", "a *.vars.hcl file below the subpath"},
 		{"", "values//prod.vars.hcl", "a *.vars.hcl file below the subpath"},
+		{"", "values/prod.vars.hcl/.", "a *.vars.hcl file below the subpath"},
 	} {
 		err := ValidateGitOpsBinding(binding(tc.region, tc.entry))
 		named := fmt.Sprintf("gitops binding web: values file %q: ", tc.entry)

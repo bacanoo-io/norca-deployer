@@ -427,7 +427,8 @@ const standInRegion = "global"
 // whether it is optional: RegionPlaceholder is replaced by region, and a
 // trailing ? (only the last character) makes the file optional and is
 // removed. The file must be a *.vars.hcl below the subpath: no element of
-// the entry is empty (an absolute path has one) or .., as the pattern of the
+// the entry is empty (an absolute path has one) or .., the last is no . (a
+// directory may be, as in ./values/prod.vars.hcl), as the pattern of the
 // Binding kind says too, and the file it names in region stays below the
 // subpath. A $ that does not start RegionPlaceholder is refused: there is no
 // other placeholder.
@@ -437,8 +438,9 @@ func ValuesFile(entry, region string) (name string, optional bool, err error) {
 		return "", false, fmt.Errorf("values file %q: %s is the only placeholder", entry, RegionPlaceholder)
 	}
 
-	below := fmt.Errorf("values file %q: a *.vars.hcl file below the subpath", entry)
-	if slices.ContainsFunc(strings.Split(name, "/"), func(e string) bool { return e == "" || e == ".." }) {
+	below := fmt.Errorf("values file %q: a *.vars.hcl file below the subpath, with no empty or .. element", entry)
+	elements := strings.Split(name, "/")
+	if slices.ContainsFunc(elements, func(e string) bool { return e == "" || e == ".." }) || elements[len(elements)-1] == "." {
 		return "", false, below
 	}
 

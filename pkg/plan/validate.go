@@ -210,8 +210,11 @@ func (p *DeploymentPlan) validateCluster() error {
 		return fmt.Errorf("security.verify_https_client needs tls_enabled")
 	}
 
-	// Federation
+	// Federation: a block without join would do nothing.
 	if f := p.Federation; f != nil {
+		if len(f.Join) == 0 {
+			return fmt.Errorf("federation.join is required: the servers of another region to join (host or host:serf_port)")
+		}
 		for i, j := range f.Join {
 			if strings.TrimSpace(j) == "" || strings.ContainsAny(j, " \t\"") {
 				return fmt.Errorf("federation.join[%d] %q is invalid", i, j)

@@ -148,7 +148,7 @@ rigger {
 
 | Setting of a binding | |
 | --- | --- |
-| `namespace`, `region` | Where the stack is sent: those of the `rigger` block of its `stack.hcl`. Without them the `default` namespace, and the region of the server that is asked. |
+| `namespace`, `region` | Where the stack is sent: those of the `rigger` block of its `stack.hcl`. Without them the `default` namespace, and the region of the server that is asked. A `region` of other servers is forwarded there, and needs a token of that region ([Multi-region](multi-region.md)). |
 | `values` | Values of the variables of the stack. `!enc:` values are decrypted; the generated forms (`!generate:`, `!nkey-seed:`, `!nkey-public:`) are the values `apply` made, which `gitops run` and the daemon read from the state directory of the plan and never make: before the first `apply` such a binding fails with "run apply first" ([Secrets and policies](secrets-and-policies.md)). |
 | `forgejo`, `gitea`, `github`, `gitlab` | The repository; exactly one of them. |
 | `provider` | The provider, when it is not the name of the repository block: `forgejo`, `gitea`, `github` or `gitlab`. It decides the forge API the binding uses: the archive API of a fetch, the status, and the webhook signature the binding takes (a push signed by another provider is refused; Forgejo and Gitea signatures fit a binding of either). Any provider goes with any repository block: the block only gives the URL, the credentials and the other repository settings (the `api_url` of a `github` or `gitlab` block and the `project_path` of a `gitlab` block are read from those blocks only). Rarely needed: a Gitea server described in a `forgejo` block, for example. |
@@ -349,7 +349,7 @@ with `values/prod.vars.hcl` alone. Without the entry, the region file still appl
 
 The region of the servers is read before the repository is fetched: a token without `agent:read` fails the run
 there, and so does a region that is no region name (letters, digits, `_`, `.` and `-`, not first). An entry has no
-empty or `..` element, so it names a file below the subpath whatever the region is.
+empty or `..` element and ends with the file, so it names a file below the subpath whatever the region is.
 
 ## Release tests
 

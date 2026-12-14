@@ -6,8 +6,10 @@ Every region is on its own: it has its own servers and Raft quorum, its own ACLs
 
 The regions are joined over Serf. That gives two things:
 
-- a request can name another region (`-region` of the CLI, `?region=` of the API), and the servers forward it there;
+- a request can name another region (`-region` of the CLI, `?region=` of the API), and the servers forward it there. A token is valid in its own region only: the region the request is forwarded to checks it against its own ACLs, so the request needs a token of that region (or ACLs off there). With ACLs, a token of one region is refused in another, unless that region was bootstrapped with the same token;
 - the regions are listed: `/v1/regions` and the region list of the UI.
+
+So the plan of a region manages that region: its `apply`, its Rigger stack and its GitOps bindings run with its own management token, in its own region.
 
 ## One plan per region
 
@@ -37,7 +39,7 @@ security:
     management_token_output: .norca-deployer/management-token-eu-central
 ```
 
-Without it the plans share `.norca-deployer/management-token`: the region applied later is bootstrapped with the token stored by the first, which is then valid in both.
+Without it the plans share `.norca-deployer/management-token`: the region applied later is bootstrapped with the token stored by the first, which is then valid in both, and a request of one plan that names the other region is accepted there. With a token file per region it is refused there.
 
 What `apply` writes into the cluster of a region (ACL policies, node pools, namespaces, secrets) comes from the plan of that region. The records of what it wrote name the region of the plan, so what one region wrote does not skip the write in another.
 

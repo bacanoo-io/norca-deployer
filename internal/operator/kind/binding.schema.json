@@ -44,7 +44,7 @@
         "values":        {"type": "object", "description": "Plain values of the variables"},
         "values_secret": {"type": "string", "pattern": "^gitops/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$", "description": "A secret whose items are values too"},
         "key_secret":    {"type": "string", "pattern": "^gitops/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+$", "description": "The secret with the master key of the !enc: values"},
-        "values_files":  {"type": "array", "items": {"type": "string", "pattern": "^((\\.|\\.\\.\\.+|([^/$]|\\$\\{region\\})*([^/.$]|\\$\\{region\\})([^/$]|\\$\\{region\\})*)/)*([^/$]|\\$\\{region\\})*\\.vars\\.hcl\\??$"}, "description": "Values files (*.vars.hcl) of the subpath, merged in their order: no element is empty or .., ${region} is the region of the run, a trailing ? makes a file optional"},
+        "values_files":  {"type": "array", "items": {"type": "string", "pattern": "^((\\.|\\.\\.\\.+|([^/$]|\\$\\{region\\})*([^/.$]|\\$\\{region\\})([^/$]|\\$\\{region\\})*)/)*([^/$]|\\$\\{region\\})*\\.vars\\.hcl\\??$"}, "description": "Values files (*.vars.hcl) of the subpath, merged in their order: no element is empty or .., the last is the file, ${region} is the region of the run, a trailing ? makes a file optional"},
         "tokens": {
           "type": "object",
           "additionalProperties": false,
