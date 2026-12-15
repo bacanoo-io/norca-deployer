@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -104,41 +103,28 @@ const packsKey = "packs"
 var errPacksSection = errors.New("packs: the pack manager is gone from Norca, modules of Rigger replace the packs: " +
 	"write a rigger section (GitOps bindings go under rigger.gitops or the top-level gitops)")
 
-// refusedFederationKeys are keys of the federation block that a plan may not
-// have: every region is on its own.
-var refusedFederationKeys = []string{"authoritative_region", "replication_token_file"}
+// federationKey is the key of a block a plan may not have: every region is
+// its own cluster, and a plan joins the servers of its own region only.
+const federationKey = "federation"
 
-// regionsOnTheirOwn is why a refusedFederationKeys key is refused, in the
-// words Norca refuses a server's authoritative_region with.
-const regionsOnTheirOwn = "is no longer supported: every region is on its own; " +
-	"configure the regions with one GitOps repository and regions/<region>.vars.hcl"
-
-// refusedKey is the error of a key of a block of the type t that the plan
-// may not have, at path and on line (0: no line); nil for any other key.
-func refusedKey(t reflect.Type, path, key string, line int) error {
-	if t != reflect.TypeFor[Federation]() || !slices.Contains(refusedFederationKeys, key) {
-		return nil
-	}
-
-	at := ""
-	if line > 0 {
-		at = fmt.Sprintf(" (line %d)", line)
-	}
-
-	return fmt.Errorf("%s%s %s", join(path, key), at, regionsOnTheirOwn)
-}
+// errFederationBlock refuses a plan that has the federation key.
+var errFederationBlock = errors.New("federation is no longer supported: every region is its own cluster; " +
+	"remove the federation block")
 
 // libvirtKey is the key of the libvirt block of a plan.
 const libvirtKey = "libvirt"
 
 // UnmarshalYAML reads a plan, refuses a key it does not have and notes the
-// packs key, with or without a value: a plan whose packs were silently left
-// out would look applied; Validate refuses it with its reason.
+// packs and federation keys, with or without a value: a plan whose packs or
+// federation were silently left out would look applied; Validate refuses it
+// with its reason.
 func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 	for _, kv := range mappingPairs(node) {
 		switch _, known := fieldByTag(reflect.TypeFor[DeploymentPlan](), kv.key.Value); {
 		case kv.key.Value == packsKey:
 			p.hasPacksKey = true
+		case kv.key.Value == federationKey:
+			p.hasFederationKey = true
 		case !known:
 			return fmt.Errorf("plan (line %d): unknown key %q", kv.key.Line, kv.key.Value)
 		case kv.key.Value == libvirtKey && resolveNode(kv.value).ShortTag() == "!!null":
@@ -479,6 +465,9 @@ func (p *DeploymentPlan) Warnings() []string {
 func (p *DeploymentPlan) Validate() error {
 	if p.hasPacksKey {
 		return errPacksSection
+	}
+	if p.hasFederationKey {
+		return errFederationBlock
 	}
 
 	if len(p.Inventory.Masters) == 0 {

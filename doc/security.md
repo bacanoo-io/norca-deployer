@@ -50,7 +50,6 @@ security:
 - Turning SPIFFE on, or changing the trust domain, re-issues the node certificates; the agents restart one at a time as for any certificate change.
 - An existing CA keeps its subject: a CA from before SPIFFE was enabled has no SPIFFE ID. That is fine for a consumer that searches the chain from the leaf up and finds the trust domain in the leaf or intermediate certificate. A CA with a different trust domain is reported as a warning.
 - The trust domain must consist of lower case letters, digits, `.`, `-` and `_`; node names and the region must be valid SPIFFE path segments (letters, digits, `.`, `-`, `_`). `validate` checks both.
-- Use the same trust domain in all plans of a multi-region cluster.
 
 ### Intermediate CA for another PKI
 
@@ -110,7 +109,7 @@ See [libvirt on the hosts](libvirt.md#the-libvirt-ca).
 
 `security.gossip_encryption_key` accepts:
 
-- `AUTO_GENERATE`: a 32-byte key is generated once and stored in `.norca-deployer/gossip.key` (encrypted when a master key exists). Every plan in the same directory uses the same key, which matters for [multi-region](multi-region.md).
+- `AUTO_GENERATE`: a 32-byte key is generated once and stored in `.norca-deployer/gossip.key` (encrypted when a master key exists). Every plan in the same directory uses the same key; a plan in a directory of its own has a key of its own, as each region should ([Multi-region](multi-region.md)).
 - A base64 key of 16, 24 or 32 bytes, or an `!enc:v1:...` secret.
 - Empty: no gossip encryption.
 

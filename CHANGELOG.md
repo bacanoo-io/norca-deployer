@@ -9,8 +9,8 @@ GitHub release.
 
 - A binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`) can name a
   values file of each region kept outside `regions/`, or raise the region file above the entries before it:
-  `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch and only
-  when an entry names it (a token without `agent:read` then fails the run: set `region` on the binding). A trailing
+  `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch
+  (`GET /v1/regions`, which needs no token right) and only when an entry names it. A trailing
   `?` makes the file optional: a missing one is skipped. Another `${...}`, an empty or `..` element, and a region
   that is no region name are refused. Rigger already reads the stack's `regions/<region>.vars.hcl` with no entry.
   See [One repository for several regions](doc/gitops.md#one-repository-for-several-regions).

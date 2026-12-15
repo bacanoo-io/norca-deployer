@@ -608,16 +608,21 @@ func ownedReleases(ctx context.Context, client APIClient, b *config.GitOpsBindin
 // DestroyStacks uninstalls every release the stacks of a binding own
 // through the servers' stack destroy (5.10, gitops destroy), the stacks of
 // a tree binding in reverse order. A stack is sent with its rigger block
-// alone: the servers find its releases by their owner.
+// alone: the servers find its releases by their owner. A binding whose
+// region is not the servers' is refused before any stack is destroyed.
 func DestroyStacks(ctx context.Context, r *Runner, b *config.GitOpsBinding, st *BindingStatus) error {
 	refs := st.stackRefs(b)
 	if len(refs) == 0 {
 		return fmt.Errorf("gitops binding %s: the status names no stack: the binding has not run yet", b.Name)
 	}
 
-	// The request goes to the binding's region (?region=), and the stack
-	// names it; without one it goes to the servers the client reaches, and
-	// the stack names none: the servers take it as one of their own region.
+	if err := r.checkRegion(ctx, b); err != nil {
+		return err
+	}
+
+	// The request names the binding's region (?region=), the servers' own,
+	// and so does the stack; without one the stack names none: the servers
+	// take it as one of their own region.
 	regionLine := ""
 	if b.Region != "" {
 		regionLine = fmt.Sprintf("  region    = %q\n", b.Region)

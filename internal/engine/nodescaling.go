@@ -106,7 +106,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 		sb.WriteString(fmt.Sprintf("  max_dynamic_port = %d\n", maxPort))
 	}
 	sb.WriteString("\n")
-	retryJoin(&sb, plan, plan.Network.Ports.RPC, false)
+	retryJoin(&sb, plan, plan.Network.Ports.RPC)
 
 	// The meta of the node: the node group's, and the marks of the operator.
 	sb.WriteString("\n  meta {\n")

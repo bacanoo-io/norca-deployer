@@ -138,7 +138,7 @@ With ACLs enabled and no management token, the stack is skipped with a warning.
 
 A stack whose `rigger` block names no region is applied in the region of the plan (`metadata.region`), so the same stack serves the plan of every region. With `run_on: server` the `norca` CLI of the first server gets the region of the plan as `NORCA_REGION`; with `run_on: local` the program gets no region and reads none from its environment, and the servers the deployer reaches take the stack as one of their own region, the region of the plan.
 
-A stack that names a region is applied there:
+A stack may name the region of the plan:
 
 ```hcl
 rigger {
@@ -147,7 +147,7 @@ rigger {
 }
 ```
 
-When the plan is of another region, the request is forwarded to the servers of `eu` over Serf, with the management token of the plan. With ACLs that token is valid in its own region only, so `eu` refuses it unless the plans share their management token file (see [Multi-region](multi-region.md)). Manage the stack of a region from the plan of that region, or from a GitOps binding run in that region, and let the stack name no region or its own.
+The servers refuse a stack that names another region: every region is its own cluster, and nothing is forwarded between regions (see [Multi-region](multi-region.md)). Apply the stack of a region with the plan of that region, and let the stack name no region or its own.
 
 ## The nodes of the inventory
 

@@ -50,12 +50,16 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 
 	restoreTexts(raw, cut.texts)
 
-	// The packs key is no key of the plan any more. It is noted and left
-	// out here, so that Validate refuses the plan with its reason and the
-	// shaping does not call it an unknown key.
+	// The packs and federation keys are no keys of the plan. They are noted
+	// and left out here, so that Validate refuses the plan with its reason
+	// and the shaping does not call them unknown keys.
 	if _, ok := raw[packsKey]; ok {
 		delete(raw, packsKey)
 		plan.hasPacksKey = true
+	}
+	if _, ok := raw[federationKey]; ok {
+		delete(raw, federationKey)
+		plan.hasFederationKey = true
 	}
 	shaped, err := shape(raw, reflect.TypeOf(plan).Elem(), "")
 	if err != nil {
@@ -174,9 +178,6 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 		for key, val := range obj {
 			f, ok := fieldByTag(t, key)
 			if !ok {
-				if err := refusedKey(t, path, key, 0); err != nil {
-					return nil, err
-				}
 				return nil, fmt.Errorf("%s: unknown key %q", where(path), key)
 			}
 			if _, isText := val.(string); isContent(f) && !isText {

@@ -111,6 +111,19 @@ func gitopsPlan(t *testing.T, url, key, policy string) string {
 	return bootstrapPlan + "\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" + binding
 }
 
+// regionsCall reads the region of the servers: a run of a binding that
+// names its region checks it first.
+const regionsCall = "GET /v1/regions"
+
+// gitopsRunner is bootstrapRunner of a plan with GitOps bindings of the
+// region eu, whose servers are of that region.
+func gitopsRunner(t *testing.T, yaml string) (*Runner, *target, *apiRecorder) {
+	t.Helper()
+	r, first, api := bootstrapRunner(t, yaml)
+	api.answers[regionsCall] = "< HTTP/1.1 200 OK\n" + `["eu"]`
+	return r, first, api
+}
+
 const (
 	gitopsPlanAnswer = `{"Plan":{"stack":"platform","region":"eu","releases":[` +
 		`{"release":{"namespace":"platform","name":"cache"},"action":"install","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]},"Warnings":null}`
@@ -158,7 +171,7 @@ func archiveNames(t *testing.T, archive []byte) []string {
 // plan the stack, apply it as an operation, and the deployer follows it.
 func TestDeployGitOpsAppliesAStack(t *testing.T) {
 	url, key, commit := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, key, ""))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
 	api.answers["PUT /v1/rigger/stack/apply"] = "< HTTP/1.1 200 OK\n" +
 		`{"namespace":"platform","name":"` + gitopsOperation + `","spec":{"stack":"platform","action":"apply"},"status":{"phase":"Running"}}`
@@ -171,8 +184,10 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Every call goes to the namespace and the region of the binding.
+	// The region of the binding is checked first; every call goes to the
+	// namespace and the region of the binding.
 	want := []string{
+		regionsCall,
 		"PUT /v1/rigger/stack/plan?namespace=platform&region=eu",
 		"PUT /v1/rigger/stack/apply?namespace=platform&region=eu",
 		"GET /v1/rigger/operation/" + gitopsOperation + "/log?namespace=platform&region=eu&wait=10s",
@@ -184,7 +199,7 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(api.calls, "\n"), strings.Join(want, "\n"))
 	}
 
-	for _, call := range want[:2] {
+	for _, call := range want[1:3] {
 		sent := sentTo(t, api, call)
 		// The files of the stack directory, without those whose name
 		// starts with a dot and without the rest of the repository.
@@ -231,14 +246,14 @@ func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
 		"no right to ask":        {answer: "< HTTP/1.1 403 Forbidden\nPermission denied", refused: "HTTP 403"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, first, api := bootstrapRunner(t, gitopsPlan(t, url, "", "")+second)
+			r, first, api := gitopsRunner(t, gitopsPlan(t, url, "", "")+second)
 			api.answers["GET /v1/rigger/info"] = tc.answer
 			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
 
 			err := r.deployGitOps(first, "token")
 
 			if tc.refused == "" {
-				want := []string{info, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu", "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"}
+				want := []string{regionsCall, info, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu", regionsCall, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"}
 				if err != nil || !slices.Equal(api.calls, want) {
 					t.Fatalf("got %v, calls %v", err, api.calls)
 				}
@@ -248,7 +263,7 @@ func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
 			if !errors.Is(err, gitops.ErrNeedsVerify) || !strings.Contains(err.Error(), "gitops binding platform") || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("got %v", err)
 			}
-			if !slices.Equal(api.calls, []string{info}) {
+			if !slices.Equal(api.calls, []string{regionsCall, info}) {
 				t.Fatalf("calls %v", api.calls)
 			}
 		})
@@ -257,29 +272,29 @@ func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
 
 func TestDeployGitOpsLeavesAStackInSyncAlone(t *testing.T) {
 	url, key, _ := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, key, ""))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
 
 	if err := r.deployGitOps(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.calls) != 1 || !strings.HasPrefix(api.calls[0], "PUT /v1/rigger/stack/plan?") {
+	if len(api.calls) != 2 || api.calls[0] != regionsCall || !strings.HasPrefix(api.calls[1], "PUT /v1/rigger/stack/plan?") {
 		t.Fatalf("calls %v", api.calls)
 	}
 }
 
 func TestDeployGitOpsOnlyPlans(t *testing.T) {
 	url, _, _ := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, "", "        policy:\n          mode: plan-only\n          prune: true\n          poll_interval: 'off'\n"))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, "", "        policy:\n          mode: plan-only\n          prune: true\n          poll_interval: 'off'\n"))
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
 
 	if err := r.deployGitOps(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.calls) != 1 || !strings.HasPrefix(api.calls[0], "PUT /v1/rigger/stack/plan?") {
+	if len(api.calls) != 2 || api.calls[0] != regionsCall || !strings.HasPrefix(api.calls[1], "PUT /v1/rigger/stack/plan?") {
 		t.Fatalf("calls %v", api.calls)
 	}
-	if sent := sentTo(t, api, api.calls[0]); !sent.Prune || sent.Origin["signer"] != "" {
+	if sent := sentTo(t, api, api.calls[1]); !sent.Prune || sent.Origin["signer"] != "" {
 		t.Errorf("sent %+v", sent)
 	}
 }
@@ -288,7 +303,7 @@ func TestDeployGitOpsOnlyPlans(t *testing.T) {
 // operation, and what the operation failed with.
 func TestDeployGitOpsFailedOperation(t *testing.T) {
 	url, key, commit := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, key, ""))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
 	api.answers["PUT /v1/rigger/stack/apply"] = "< HTTP/1.1 200 OK\n" + `{"namespace":"platform","name":"` + gitopsOperation + `","status":{"phase":"Running"}}`
 	api.answers["GET /v1/rigger/operation/"+gitopsOperation+"/log"] = "< HTTP/1.1 200 OK\n" + `{"Lines":null,"Phase":"Failed","Finished":true}`
@@ -310,7 +325,7 @@ func TestDeployGitOpsNeedsATokenAndALinuxServer(t *testing.T) {
 	url, key, _ := signedStackRepo(t)
 
 	// With ACLs and no management token nothing is run.
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, key, ""))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
 	if err := r.deployGitOps(first, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +343,7 @@ func TestDeployGitOpsNeedsATokenAndALinuxServer(t *testing.T) {
 // A rigger section with bindings only has no stack of the plan to apply.
 func TestDeployRiggerWithBindingsOnly(t *testing.T) {
 	url, key, _ := signedStackRepo(t)
-	r, first, api := bootstrapRunner(t, gitopsPlan(t, url, key, ""))
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
 	server := newRiggerServer(t, first)
 
 	if err := r.deployRigger(first, "token"); err != nil {

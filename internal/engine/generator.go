@@ -32,32 +32,15 @@ func ClusterAddress(n *config.NodeConfig) string {
 	return n.Host
 }
 
-// withPort is addr with port when it has none: a host, an IPv6 address
-// (bracketed or not); an address with its port stays.
-func withPort(addr string, port int) string {
-	if _, _, err := net.SplitHostPort(addr); err == nil {
-		return addr
-	}
-	host := strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]")
-	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// retryJoin writes a server_join block. Servers join each other on the Serf
-// port; clients join the servers on the RPC port.
-func retryJoin(sb *strings.Builder, plan *config.DeploymentPlan, port int, federate bool) {
+// retryJoin writes a server_join block with the servers of the plan, its
+// own region. Servers join each other on the Serf port; clients join the
+// servers on the RPC port.
+func retryJoin(sb *strings.Builder, plan *config.DeploymentPlan, port int) {
 	sb.WriteString("  server_join {\n")
 	sb.WriteString("    retry_join = [\n")
 	for i := range plan.Inventory.Masters {
 		addr := net.JoinHostPort(ClusterAddress(&plan.Inventory.Masters[i]), strconv.Itoa(port))
 		sb.WriteString(fmt.Sprintf("      %q,\n", addr))
-	}
-	// Servers of other regions (Serf): joined, a request can name their
-	// region and is forwarded there.
-	if federate && plan.Federation != nil {
-		for _, j := range plan.Federation.Join {
-			j = withPort(j, port)
-			sb.WriteString(fmt.Sprintf("      %q,\n", j))
-		}
 	}
 	sb.WriteString("    ]\n")
 	sb.WriteString("  }\n")
@@ -183,7 +166,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		// Server join list (Serf)
 		sb.WriteString("\n")
-		retryJoin(&sb, plan, plan.Network.Ports.Serf, true)
+		retryJoin(&sb, plan, plan.Network.Ports.Serf)
 
 		// Embedded Backup configuration
 		if plan.Backup != nil && plan.Backup.Enabled {
@@ -231,7 +214,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString("\n")
 
 		// Server join addresses (RPC)
-		retryJoin(&sb, plan, plan.Network.Ports.RPC, false)
+		retryJoin(&sb, plan, plan.Network.Ports.RPC)
 		writeClientLabels(&sb, cs)
 
 		// Only the listed drivers are fingerprinted.

@@ -36,7 +36,6 @@ type DeploymentPlan struct {
 	GitOps       *GitOpsConfig  `yaml:"gitops,omitempty" json:"gitops,omitempty"`
 	CNI          *CNIConfig     `yaml:"cni,omitempty" json:"cni,omitempty"`
 	Upgrade      UpgradeConfig  `yaml:"upgrade,omitempty" json:"upgrade,omitempty"`
-	Federation   *Federation    `yaml:"federation,omitempty" json:"federation,omitempty"`
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
 	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
@@ -67,6 +66,10 @@ type DeploymentPlan struct {
 	// hasPacksKey notes that the loaded plan has the packs key, the section
 	// of the pack manager Norca no longer has. Validate refuses such a plan.
 	hasPacksKey bool
+
+	// hasFederationKey notes that the loaded plan has the federation key.
+	// Validate refuses such a plan: every region is its own cluster.
+	hasFederationKey bool
 }
 
 // AllGitOpsBindings returns the GitOps bindings of rigger.gitops and of the
@@ -374,15 +377,6 @@ const (
 	DefaultConsulDNSDomain  = "consul"
 )
 
-// Federation joins the servers of this plan (one region) to the servers of
-// other regions over Serf, so that a request can name another region and is
-// forwarded there. Each region stays on its own: its ACLs, tokens and
-// objects are its own, and nothing is replicated between the regions.
-type Federation struct {
-	// Join lists server addresses of other regions (host or host:serf_port).
-	Join []string `yaml:"join,omitempty" json:"join,omitempty"`
-}
-
 // UpgradeConfig controls the rolling restart of changed nodes.
 type UpgradeConfig struct {
 	MaxParallelClients int `yaml:"max_parallel_clients,omitempty" json:"max_parallel_clients,omitempty"` // default 1
@@ -423,7 +417,7 @@ type TuningConfig struct {
 // any source.
 type FirewallConfig struct {
 	// ClusterCIDRs is the network of the nodes: RPC and Serf (and the
-	// allocation ports by default). Servers of other regions must be in it.
+	// allocation ports by default).
 	ClusterCIDRs []string `yaml:"cluster_cidrs,omitempty" json:"cluster_cidrs,omitempty"`
 	// APICIDRs may reach the HTTP API and UI of the servers (operators,
 	// load balancers).

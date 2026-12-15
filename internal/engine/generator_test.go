@@ -328,16 +328,14 @@ func TestWriteConsulToken(t *testing.T) {
 	}
 }
 
-// genPlan is a plan of the region us with a server and a client, and the
-// federation block f.
-func genPlan(f *config.Federation) *config.DeploymentPlan {
+// genPlan is a plan of the region us with a server and a client.
+func genPlan() *config.DeploymentPlan {
 	plan := &config.DeploymentPlan{
 		Metadata: config.MetadataConfig{Name: "prod", Region: "us"},
 		Inventory: config.InventoryConfig{
 			Masters: []config.NodeConfig{{Host: "10.0.0.1", Hostname: "m1"}},
 			Clients: []config.NodeConfig{{Host: "10.0.0.3", Hostname: "c1"}},
 		},
-		Federation: f,
 	}
 	plan.SetDefaults()
 	return plan
@@ -347,17 +345,15 @@ func genPlan(f *config.Federation) *config.DeploymentPlan {
 // output (NORCA_DEPLOYER_UPDATE_GOLDEN=1).
 var goldenUpdate = os.Getenv("NORCA_DEPLOYER_UPDATE_GOLDEN") == "1"
 
-// A server and a client render as their golden files: of a plan with a
-// federation block (join) and ACLs, and of one without. Neither names an
-// authoritative region or a replication token: every region is on its own.
+// A server and a client render as their golden files: of a plan with ACLs,
+// and of one without. The servers join the servers of the plan only.
 func TestGenerateGolden(t *testing.T) {
-	federation := func() *config.DeploymentPlan {
-		plan := genPlan(&config.Federation{Join: []string{"10.1.0.5"}})
+	acl := func() *config.DeploymentPlan {
+		plan := genPlan()
 		plan.Security.ACL = &config.ACLConfig{Enabled: true}
 		return plan
 	}
-	plain := func() *config.DeploymentPlan { return genPlan(nil) }
-	for name, mk := range map[string]func() *config.DeploymentPlan{"federation": federation, "plain": plain} {
+	for name, mk := range map[string]func() *config.DeploymentPlan{"acl": acl, "plain": genPlan} {
 		for _, master := range []bool{true, false} {
 			file := name + "-client.hcl"
 			if master {
@@ -370,11 +366,6 @@ func TestGenerateGolden(t *testing.T) {
 					node = &plan.Inventory.Masters[0]
 				}
 				got := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), master, GenOptions{})
-				for _, key := range []string{"authoritative_region", "replication_token"} {
-					if strings.Contains(got, key) {
-						t.Errorf("the configuration has %s:\n%s", key, got)
-					}
-				}
 				path := filepath.Join("testdata", "generator", file)
 				if goldenUpdate {
 					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

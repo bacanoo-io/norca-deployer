@@ -43,7 +43,6 @@ server {
   server_join {
     retry_join = [
       "10.0.0.1:4648",
-      "10.1.0.5:4648",
     ]
   }
 }

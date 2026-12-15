@@ -43,8 +43,8 @@ flowchart LR
 | Servers | One Raft cluster over all datacenters | One Raft cluster per region |
 | Jobs | One job places over the datacenters (`datacenters = [...]`, `spread`) | One job per region, each submitted on its own (job-file variables carry the differences) |
 | Failure of a site | The region keeps running while a majority of the servers is up | Only that region stops |
-| Service discovery | One catalog; lookups can prefer the caller's datacenter | One catalog per region; lookups fall back to other regions in a given order |
-| NATS | One cluster, routes between the datacenters | One cluster per region, gateways (supercluster) |
+| Service discovery | One catalog; lookups can prefer the caller's datacenter | One catalog per region; a lookup finds the services of its own region only |
+| NATS | One cluster, routes between the datacenters | One cluster per region |
 
 **Raft needs a majority of the servers to answer quickly; across long distances use [regions](multi-region.md).**
 

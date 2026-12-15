@@ -112,6 +112,12 @@ func (f *watchFlags) load(cmd *cobra.Command) (*watchSetup, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every region is its own cluster: the endpoint of one region never
+	// serves a binding of another.
+	if b.Region != "" && b.Region != region.Name {
+		return nil, usageError{fmt.Errorf("--region %s: the binding %s is of the region %s: every region is its own cluster; "+
+			"watch it with the region block of %s", region.Name, b.Name, b.Region, b.Region)}
+	}
 	if b.Region == "" {
 		b.Region = region.Name
 	}

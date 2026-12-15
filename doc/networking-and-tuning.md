@@ -42,7 +42,7 @@ tuning:
 | --- | --- | --- |
 | TCP 4646 (HTTP API, UI) | Servers | `api_cidrs` |
 | TCP 4647 (RPC) | Servers | `cluster_cidrs` |
-| TCP/UDP 4648 (Serf) | Servers | `cluster_cidrs` (servers of other regions must be in it) |
+| TCP/UDP 4648 (Serf) | Servers | `cluster_cidrs` |
 | TCP 4649 (system bus clients) | Servers | `cluster_cidrs` |
 | TCP 4650 (system bus routes between the servers) | Servers | `cluster_cidrs` |
 | TCP 4652 (system bus leaf nodes, with `bus.leafnodes`) | Servers | `leafnode_cidrs`, default `api_cidrs` |

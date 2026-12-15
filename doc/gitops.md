@@ -148,7 +148,7 @@ rigger {
 
 | Setting of a binding | |
 | --- | --- |
-| `namespace`, `region` | Where the stack is sent: those of the `rigger` block of its `stack.hcl`. Without them the `default` namespace, and the region of the server that is asked. A `region` of other servers is forwarded there, and needs a token of that region ([Multi-region](multi-region.md)). |
+| `namespace`, `region` | Where the stack is sent: those of the `rigger` block of its `stack.hcl`. Without them the `default` namespace, and the region of the server that is asked. A `region` is a check: a run, and `gitops destroy`, whose `region` is not the region of the servers it reaches is refused before anything is fetched or changed, since every region is its own cluster ([Multi-region](multi-region.md)). |
 | `values` | Values of the variables of the stack. `!enc:` values are decrypted; the generated forms (`!generate:`, `!nkey-seed:`, `!nkey-public:`) are the values `apply` made, which `gitops run` and the daemon read from the state directory of the plan and never make: before the first `apply` such a binding fails with "run apply first" ([Secrets and policies](secrets-and-policies.md)). |
 | `forgejo`, `gitea`, `github`, `gitlab` | The repository; exactly one of them. |
 | `provider` | The provider, when it is not the name of the repository block: `forgejo`, `gitea`, `github` or `gitlab`. It decides the forge API the binding uses: the archive API of a fetch, the status, and the webhook signature the binding takes (a push signed by another provider is refused; Forgejo and Gitea signatures fit a binding of either). Any provider goes with any repository block: the block only gives the URL, the credentials and the other repository settings (the `api_url` of a `github` or `gitlab` block and the `project_path` of a `gitlab` block are read from those blocks only). Rarely needed: a Gitea server described in a `forgejo` block, for example. |
@@ -311,8 +311,8 @@ A binding with a `workbook {}` block applies a whole workbook of `norca-deployer
   the binding win per variable. A values file holds plain values only, no secrets: those belong in the secret
   store or in a `secret` block of the stack.
   - `${region}` in an entry is the region of the run: the binding's `region`, else the region of the servers. The
-    servers' region is read (`GET /v1/agent/self`) only when an entry names it and the binding names no region; a
-    token without `agent:read` then fails the run: set `region` on the binding. No other `${...}` is accepted.
+    servers' region is read (`GET /v1/regions`, which needs no token right) before the fetch, when the binding names
+    a region or an entry names it. No other `${...}` is accepted.
   - An entry that ends in `?` is optional: a missing file is skipped. Without `?` a missing file fails the run.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
   shown as text, as `rigger` does after an install. The binding status keeps them, up to 16 KiB together (in the
@@ -332,7 +332,7 @@ run, which then wins over the entries before it:
 # the same binding in the plan of each region
 binding "shop" {
   namespace    = "shop"
-  # no region: ${region} is the region of the servers of the plan (the token needs agent:read)
+  # no region: ${region} is the region of the servers of the plan
   values_files = ["values/prod.vars.hcl", "regions/${region}.vars.hcl?"]
 
   forgejo {
@@ -347,8 +347,8 @@ In region `eu`, `regions/eu.vars.hcl` wins over `values/prod.vars.hcl`; a region
 with `values/prod.vars.hcl` alone. Without the entry, the region file still applies, but below
 `values/prod.vars.hcl`.
 
-The region of the servers is read before the repository is fetched: a token without `agent:read` fails the run
-there, and so does a region that is no region name (letters, digits, `_`, `.` and `-`, not first). An entry has no
+The region of the servers is read before the repository is fetched: servers that do not answer fail the run there,
+and so does a region that is no region name (letters, digits, `_`, `.` and `-`, not first). An entry has no
 empty or `..` element and ends with the file, so it names a file below the subpath whatever the region is.
 
 ## Release tests

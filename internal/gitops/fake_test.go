@@ -111,12 +111,12 @@ type fakeNorca struct {
 	// one that does not succeed.
 	ends    []string
 	opError string
-	// region answers GET /v1/agent/self: the region of the servers; "":
-	// global, the region of servers that name none.
+	// region answers GET /v1/regions: the region of the servers; "": eu,
+	// the region of the stacks and the bindings of the tests.
 	region string
-	// agentStatus, when not 0, answers GET /v1/agent/self with that
-	// status: 403 to a token without agent:read, 502 behind a proxy.
-	agentStatus int
+	// regionsStatus, when not 0, answers GET /v1/regions with that status:
+	// 502 behind a proxy.
+	regionsStatus int
 	// stopped are the outcomes of an operation that does not succeed;
 	// nil: the release cache failed.
 	stopped []map[string]any
@@ -181,14 +181,14 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 		if f.info != nil {
 			a = *f.info
 		}
-	case method == http.MethodGet && u.Path == "/v1/agent/self" && f.agentStatus != 0:
-		a = fakeAnswer{status: f.agentStatus, body: http.StatusText(f.agentStatus)}
-	case method == http.MethodGet && u.Path == "/v1/agent/self":
+	case method == http.MethodGet && u.Path == "/v1/regions" && f.regionsStatus != 0:
+		a = fakeAnswer{status: f.regionsStatus, body: http.StatusText(f.regionsStatus)}
+	case method == http.MethodGet && u.Path == "/v1/regions":
 		region := f.region
 		if region == "" {
-			region = "global"
+			region = "eu"
 		}
-		a = fakeAnswer{status: http.StatusOK, body: `{"config":{"Region":"` + region + `"}}`}
+		a = fakeAnswer{status: http.StatusOK, body: `["` + region + `"]`}
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
@@ -365,6 +365,7 @@ func (f *fakeNorca) asked() []fakeRequest {
 }
 
 const (
-	planCall  = "PUT /v1/rigger/stack/plan"
-	applyCall = "PUT /v1/rigger/stack/apply"
+	planCall    = "PUT /v1/rigger/stack/plan"
+	applyCall   = "PUT /v1/rigger/stack/apply"
+	regionsCall = "GET /v1/regions"
 )

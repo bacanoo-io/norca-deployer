@@ -546,6 +546,12 @@ const treeManifest = "workbook.hcl"
 // apply it (Sync). The secrets of the binding are resolved; opts are its
 // fetch options, as an event or a flag changed them.
 func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
+	// The binding's region first: a run the servers would refuse fetches
+	// nothing.
+	if err := r.checkRegion(ctx, b); err != nil {
+		return nil, err
+	}
+
 	if b.IsSource() {
 		return r.runSource(ctx, b, opts, values)
 	}
@@ -1603,10 +1609,32 @@ func valuesOf(b *config.GitOpsBinding, region string, files map[string][]byte, i
 	return merged, nil
 }
 
+// checkRegion refuses a binding that names a region the servers the client
+// reaches are not of. Every region is its own cluster, and the servers
+// serve their own region only: they would refuse every request of the run.
+// A binding that names no region is the servers' and is not checked.
+func (r *Runner) checkRegion(ctx context.Context, b *config.GitOpsBinding) error {
+	if b.Region == "" {
+		return nil
+	}
+
+	servers, err := serversRegion(ctx, r.Client)
+	if err != nil {
+		return fmt.Errorf("gitops binding %s: region %s: the region of the servers was not read (%w)", b.Name, b.Region, err)
+	}
+
+	if servers != b.Region {
+		return fmt.Errorf("gitops binding %s: region %s is not the region of the servers (%s): every region is its own cluster; "+
+			"run the binding against an address of region %s", b.Name, b.Region, servers, b.Region)
+	}
+
+	return nil
+}
+
 // valuesRegion is the region RegionPlaceholder stands for in the values
-// files of a run: the binding's region, else the region of the servers,
-// which is read only when an entry names the region. The region must be a
-// region name, so that it names a file of its own.
+// files of a run: the binding's region (checkRegion checked it), else the
+// region of the servers, which is read only when an entry names the region.
+// The region must be a region name, so that it names a file of its own.
 func (r *Runner) valuesRegion(ctx context.Context, b *config.GitOpsBinding) (string, error) {
 	if !b.ValuesFilesNameRegion() {
 		return b.Region, nil
@@ -1628,38 +1656,30 @@ func (r *Runner) valuesRegion(ctx context.Context, b *config.GitOpsBinding) (str
 }
 
 // serversRegion is the region of the servers the client asks
-// (GET /v1/agent/self).
+// (GET /v1/regions, which needs no token right): the servers list their own
+// region only.
 func serversRegion(ctx context.Context, client APIClient) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
-	status, body, err := client.API(ctx, http.MethodGet, "/v1/agent/self", nil)
+	status, body, err := client.API(ctx, http.MethodGet, "/v1/regions", nil)
 	if err != nil {
 		return "", err
 	}
 	if status != http.StatusOK {
 		return "", &apiError{Status: status, Body: body}
 	}
-	var self struct {
-		Config struct{ Region string } `json:"config"`
+	var regions []string
+	if err := json.Unmarshal([]byte(body), &regions); err != nil || len(regions) != 1 || regions[0] == "" {
+		return "", fmt.Errorf("GET /v1/regions names no single region: %s", body)
 	}
-	if err := json.Unmarshal([]byte(body), &self); err != nil || self.Config.Region == "" {
-		return "", fmt.Errorf("GET /v1/agent/self names no region: %s", body)
-	}
-	return self.Config.Region, nil
+	return regions[0], nil
 }
 
 // regionNotRead is the error of a run whose values files name the region
-// when the region of the servers was not read (err): a token refused it
-// (401, 403) without agent:read, any other failure is named as it is.
-// Either way the binding's region spares the read.
+// when the region of the servers was not read (err). The binding's region
+// spares the read.
 func regionNotRead(b *config.GitOpsBinding, err error) error {
-	if apiErr, ok := errors.AsType[*apiError](err); ok &&
-		(apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
-		return fmt.Errorf("gitops binding %s: a values file names %s, and the token may not read the region of the servers "+
-			"(it needs agent:read): set region on the binding: %w", b.Name, config.RegionPlaceholder, err)
-	}
-
 	return fmt.Errorf("gitops binding %s: a values file names %s, and the region of the servers was not read (%w): "+
 		"set region on the binding", b.Name, config.RegionPlaceholder, err)
 }

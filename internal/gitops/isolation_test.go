@@ -164,7 +164,9 @@ func TestRun_UnverifiedStackGoesToIsolatedServersOnly(t *testing.T) {
 				t.Fatalf("asked %d times: %v", asked, f.called())
 			}
 
-			if tc.asked && f.called()[0] != infoCall+"?namespace=production&region=eu" {
+			// The region of the binding is checked first; the stack is sent
+			// after the servers were asked.
+			if calls := f.called(); tc.asked && (calls[0] != regionsCall || calls[1] != infoCall+"?namespace=production&region=eu") {
 				t.Fatalf("the servers were sent the stack before they were asked: %v", f.called())
 			}
 
@@ -187,15 +189,16 @@ func TestRun_UnverifiedStackGoesToIsolatedServersOnly(t *testing.T) {
 	}
 }
 
-// A runner asks the servers of a region once for all its runs: apply runs
-// every binding of the plan with one runner.
+// A runner asks the servers once per region for all its runs: apply runs
+// every binding of the plan with one runner. A binding that names no region
+// is asked apart from one that names the servers' region.
 func TestRun_AsksOncePerRegionForAllRuns(t *testing.T) {
 	t.Parallel()
 
 	f := &fakeNorca{}
 	r := &Runner{Client: f}
 
-	for _, region := range []string{"eu", "eu", "us"} {
+	for _, region := range []string{"eu", "eu", ""} {
 		b := unsignedBinding(t, config.GitOpsModeApply)
 		b.Region = region
 

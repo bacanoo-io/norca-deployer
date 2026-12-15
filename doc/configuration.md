@@ -59,7 +59,6 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
-| `federation` | | The servers of other regions to join |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
@@ -242,16 +241,6 @@ bus:
   consul_kv_max_bytes: 512MiB
   leafnodes: true
 ```
-
-## federation
-
-| Key | Description |
-| --- | --- |
-| `join` | Servers of other regions: `host` or `host:serf_port` (required) |
-
-Each region is on its own: `authoritative_region` and `replication_token_file` are refused.
-
-See [Multi-region](multi-region.md).
 
 ## consul
 

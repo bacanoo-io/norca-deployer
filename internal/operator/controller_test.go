@@ -186,6 +186,8 @@ func (c *testCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"Version":"0.4.0","Evaluation":{"Mode":"`+gitops.EvaluationProcess+`"}}`)
 	case p == "/v1/agent/self":
 		_, _ = io.WriteString(w, `{"config":{"Region":"`+region+`"}}`)
+	case p == "/v1/regions":
+		_, _ = io.WriteString(w, `["`+region+`"]`)
 	case p == "/v1/agent/members":
 		_, _ = io.WriteString(w, `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"`+region+`","norca_vsn":"0.4.0"}}]}`)
 	case p == "/v1/releases":

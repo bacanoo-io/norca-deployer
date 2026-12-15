@@ -69,3 +69,25 @@ func TestTreeBuildCommand(t *testing.T) {
 		t.Fatalf("workbook build without --values-env = %d, stderr %q", code, stderr)
 	}
 }
+
+// workbook watch refuses a --region that is not the region of the watched
+// binding: every region is its own cluster, and the endpoint of one region
+// never serves a binding of another.
+func TestTreeWatchRefusesTheEndpointOfAnotherRegion(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "norca-workbook.hcl")
+	data := "region \"eu-1\" {\n  address = \"http://127.0.0.1:1\"\n}\n\n" +
+		"region \"us-1\" {\n  address = \"http://127.0.0.1:2\"\n}\n\n" +
+		"watch {\n  binding \"platform\" {\n    region = \"eu-1\"\n\n" +
+		"    forgejo {\n      url    = \"https://git.example.com/acme/platform.git\"\n      branch = \"main\"\n    }\n  }\n}\n"
+	if err := os.WriteFile(cfg, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := execute(t, "workbook", "watch", "--config", cfg, "--region", "us-1")
+	want := "--region us-1: the binding platform is of the region eu-1: every region is its own cluster; " +
+		"watch it with the region block of eu-1"
+	if code != exitUsage || !strings.Contains(stderr, want) {
+		t.Fatalf("workbook watch = %d, stderr %q, want %q", code, stderr, want)
+	}
+}
