@@ -26,6 +26,8 @@ type DeploymentPlan struct {
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.
 	Bus *BusConfig `yaml:"bus,omitempty" json:"bus,omitempty"`
+	// UI is the ui block of every agent: the region links of the web UI.
+	UI *UIConfig `yaml:"ui,omitempty" json:"ui,omitempty"`
 	// Tree is a tree of norca-deployer workbook that apply applies after the
 	// rigger section (platform-management-design.md §3).
 	Tree *TreeStage `yaml:"workbook,omitempty" json:"workbook,omitempty"`

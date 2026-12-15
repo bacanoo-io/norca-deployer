@@ -54,6 +54,10 @@ func TestParseRefusesFederation(t *testing.T) {
 	t.Parallel()
 
 	const want = "federation is no longer supported: every region is its own cluster; remove the federation block"
+	if errFederationBlock.Error() != want {
+		t.Fatalf("the message is %q, want %q", errFederationBlock, want)
+	}
+
 	head := "inventory:\n  masters:\n    - host: 10.0.0.1\n"
 	hclHead := "inventory {\n  masters {\n    host = \"10.0.0.1\"\n  }\n}\n"
 
@@ -77,9 +81,6 @@ func TestParseRefusesFederation(t *testing.T) {
 			_, err := Parse([]byte(tc.data), tc.format, "")
 			if !errors.Is(err, errFederationBlock) {
 				t.Fatalf("got %v, want %q", err, want)
-			}
-			if errFederationBlock.Error() != want {
-				t.Fatalf("the message is %q, want %q", errFederationBlock, want)
 			}
 		})
 	}

@@ -107,7 +107,7 @@ service {
 }
 ```
 
-The built-in DNS, the templates and the Task API of a workload, `GET /v1/service/:name?near=self`, the Consul-compatible API with `?near=_agent`, and the sidecar upstreams of native mTLS apply it. Tools that read the whole catalog (the Traefik `nomad` provider, Prometheus service discovery) receive every instance; run one Traefik per datacenter, with `datacenters` set to that datacenter. [Topology-aware routing](https://bacanoo-io.github.io/norca-doc/docs/features/service-discovery/topology/) has the rules, the regional failover, and the default of the overflow fraction.
+The built-in DNS, the templates and the Task API of a workload, `GET /v1/service/:name?near=self`, the Consul-compatible API with `?near=_agent`, and the sidecar upstreams of native mTLS apply it. Tools that read the whole catalog (the Traefik `nomad` provider, Prometheus service discovery) receive every instance; run one Traefik per datacenter, with `datacenters` set to that datacenter. [Topology-aware routing](https://bacanoo-io.github.io/norca-doc/docs/features/service-discovery/topology/) has the rules and the default of the overflow fraction.
 
 [External services](https://bacanoo-io.github.io/norca-doc/docs/features/service-discovery/external-services/) declared in a file can choose the node that runs their health checks by datacenter: `checked_by { datacenters = ["eu-a*"] }` picks a client of a matching datacenter (and node pool), and another one takes over when it fails.
 

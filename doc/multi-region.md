@@ -62,18 +62,16 @@ A job, a Rigger stack or a GitOps binding is submitted in each region on its own
 
 ## The region links of the UI
 
-The web UI of a region shows its own region. Its region switcher links to the UIs of the other regions when the agents have the Norca agent option `ui { region_urls = { ... } }` (see the [agent configuration](https://bacanoo-io.github.io/norca-doc/docs/configuration/ui) of Norca):
+The web UI of a region shows its own region. Its region switcher links to the UIs of the other regions that the plan lists in `ui.region_urls` ([configuration](configuration.md#ui)); the deployer writes them into the `ui` block of every agent:
 
-```hcl
-ui {
-  region_urls = {
-    "eu-central" = "https://eu-central.example.com:4646/ui"
-    "us-east"    = "https://us-east.example.com:4646/ui"
-  }
-}
+```yaml
+ui:
+  region_urls:
+    eu-central: https://eu-central.example.com:4646/ui
+    us-east: https://us-east.example.com:4646/ui
 ```
 
-Every region can carry the same map: the entry of its own region is ignored. The other region's UI asks for a sign-in with a token of that region. The plan does not write the `ui` block.
+Put the same map into the plan of every region: the agents ignore the entry of their own region. The UI of the other region asks for a sign-in with a token of that region.
 
 ## One GitOps repository for every region
 

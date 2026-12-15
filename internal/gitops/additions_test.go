@@ -538,13 +538,6 @@ const otherRegion = "gitops binding shop: region eu is not the region of the ser
 func TestRun_BindingRegionOfOtherServers(t *testing.T) {
 	t.Parallel()
 
-	var fetches atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fetches.Add(1)
-		_, _ = w.Write(tarball(t, "", map[string]string{"r/stack.hcl": stackHCL}))
-	}))
-	t.Cleanup(srv.Close)
-
 	for name, tc := range map[string]struct {
 		binding *config.GitOpsBinding
 		fake    *fakeNorca
@@ -571,6 +564,14 @@ func TestRun_BindingRegionOfOtherServers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			// A repository of its own: its fetches are this run's.
+			var fetches atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fetches.Add(1)
+				_, _ = w.Write(tarball(t, "", map[string]string{"r/stack.hcl": stackHCL}))
+			}))
+			t.Cleanup(srv.Close)
+
 			b := tc.binding
 			b.Name, b.Namespace, b.Region = "shop", "production", "eu"
 			b.Policy = &config.GitOpsPolicy{Mode: config.GitOpsModeApply}
@@ -581,7 +582,6 @@ func TestRun_BindingRegionOfOtherServers(t *testing.T) {
 				return &Result{}, nil
 			})
 
-			before := fetches.Load()
 			_, err := (&Runner{Client: tc.fake, Tree: tree}).Run(t.Context(), b, FetchOptionsFor(b), nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
@@ -589,7 +589,7 @@ func TestRun_BindingRegionOfOtherServers(t *testing.T) {
 			if calls := tc.fake.called(); len(calls) != 1 || calls[0] != regionsCall {
 				t.Fatalf("calls %v, want only %s", calls, regionsCall)
 			}
-			if n := fetches.Load() - before; n != 0 {
+			if n := fetches.Load(); n != 0 {
 				t.Fatalf("fetched %d times", n)
 			}
 		})

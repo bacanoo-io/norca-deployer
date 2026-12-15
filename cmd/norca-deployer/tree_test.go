@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The tree commands are in the help and run without any switch in the
@@ -84,7 +85,25 @@ func TestTreeWatchRefusesTheEndpointOfAnotherRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, _, stderr := execute(t, "workbook", "watch", "--config", cfg, "--region", "us-1")
+	// A watcher that took the flag would serve until stopped: the refusal
+	// comes at the start, or the test fails at its deadline.
+	type result struct {
+		code   int
+		stderr string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, _, stderr := execute(t, "workbook", "watch", "--config", cfg, "--region", "us-1")
+		done <- result{code, stderr}
+	}()
+	var code int
+	var stderr string
+	select {
+	case r := <-done:
+		code, stderr = r.code, r.stderr
+	case <-time.After(30 * time.Second):
+		t.Fatal("workbook watch took --region us-1 for the binding of eu-1 and runs")
+	}
 	want := "--region us-1: the binding platform is of the region eu-1: every region is its own cluster; " +
 		"watch it with the region block of eu-1"
 	if code != exitUsage || !strings.Contains(stderr, want) {

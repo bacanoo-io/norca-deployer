@@ -59,6 +59,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
+| `ui` | | The region links of the web UI of every agent |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
@@ -240,6 +241,23 @@ The plan checks that the value is a size. Whether it fits into the storage of th
 bus:
   consul_kv_max_bytes: 512MiB
   leafnodes: true
+```
+
+## ui
+
+The `ui` block of every agent's `norca.hcl`. Without this section, or with no key set, no block is written and the defaults of Norca apply.
+
+| Key | Description |
+| --- | --- |
+| `region_urls` | A map from a region to the address of its web UI. The region switcher of the UI links to them: every region is its own cluster, so the link opens the UI of the other region, which asks for a token of that region. Norca ignores the entry of the agent's own region, so the plans of every region can carry the same map ([Multi-region](multi-region.md#the-region-links-of-the-ui)) |
+
+The plan checks that every region is named and every URL is an absolute `http` or `https` URL, as Norca does at start. The block keeps the UI on (`enabled = true`). Scaled nodes (`node_scaling`) get no `ui` block. See the [`ui` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/ui) of Norca.
+
+```yaml
+ui:
+  region_urls:
+    eu-central: https://eu-central.example.com:4646/ui
+    us-east: https://us-east.example.com:4646/ui
 ```
 
 ## consul

@@ -503,4 +503,9 @@ inventory:
 
 # Multi-region: every region is its own cluster, with a plan of its own
 # (its own directory: its own CA, gossip key and tokens). See the
-# multi-region documentation.
+# multi-region documentation. The region switcher of the web UI links to
+# the UIs of the regions (the same map in the plan of every region):
+# ui:
+#   region_urls:
+#     eu: https://eu.example.com:4646/ui
+#     us: https://us.example.com:4646/ui

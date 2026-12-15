@@ -346,14 +346,24 @@ func genPlan() *config.DeploymentPlan {
 var goldenUpdate = os.Getenv("NORCA_DEPLOYER_UPDATE_GOLDEN") == "1"
 
 // A server and a client render as their golden files: of a plan with ACLs,
-// and of one without. The servers join the servers of the plan only.
+// of one with the region links of the UI, and of one without either. The
+// servers join the servers of the plan only.
 func TestGenerateGolden(t *testing.T) {
 	acl := func() *config.DeploymentPlan {
 		plan := genPlan()
 		plan.Security.ACL = &config.ACLConfig{Enabled: true}
 		return plan
 	}
-	for name, mk := range map[string]func() *config.DeploymentPlan{"acl": acl, "plain": genPlan} {
+	ui := func() *config.DeploymentPlan {
+		plan := genPlan()
+		plan.UI = &config.UIConfig{RegionURLs: map[string]string{
+			"us":      "https://us.example.com:4646/ui",
+			"eu-1":    "https://eu-1.example.com:4646/ui",
+			"ap.east": "http://10.0.2.11:4646",
+		}}
+		return plan
+	}
+	for name, mk := range map[string]func() *config.DeploymentPlan{"acl": acl, "plain": genPlan, "ui": ui} {
 		for _, master := range []bool{true, false} {
 			file := name + "-client.hcl"
 			if master {

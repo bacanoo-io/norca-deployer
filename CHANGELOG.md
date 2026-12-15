@@ -7,6 +7,9 @@ GitHub release.
 
 ### Added
 
+- `ui.region_urls` of the plan lists the web UIs of the regions: the deployer writes it into the `ui` block of every
+  agent's `norca.hcl`, and the region switcher of the UI links to them. Every URL must be an absolute `http` or
+  `https` URL. See [Multi-region](doc/multi-region.md#the-region-links-of-the-ui).
 - A binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`) can name a
   values file of each region kept outside `regions/`, or raise the region file above the entries before it:
   `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch
@@ -257,7 +260,7 @@ GitHub release.
 - `connection.ssh_key_path` and `connection.known_hosts_file` are relative to the plan, as its other paths. They were
   read relative to the working directory, so `apply` from another directory did not find them.
 - An IPv6 node address is bracketed before its port in the advertise addresses and the `retry_join` list of the agent
-  configuration, and in `federation.join`. `fd00::10` became `fd00::10:4647`, which is another address.
+  configuration. `fd00::10` became `fd00::10:4647`, which is another address.
 - `policy.auto_apply: []` (apply no stack of the workbook) survives a save of the plan and JSON. It was dropped as
   empty, and read back as unset, which applies every stack.
 - Validation refuses what the Norca agent refuses at its start: a `raft_multiplier` outside 1 to 10, an unknown
