@@ -39,13 +39,7 @@ security:
 
 Each plan joins the servers of its own inventory (`retry_join`), bootstraps the ACLs of its own region, and writes what it manages (ACL policies, node pools, namespaces, secrets, its Rigger stack) into its own cluster.
 
-Plans in one directory share the CA and the gossip key. That works, since the regions never talk to each other, but a stolen CA key or gossip key is then one of every region. Plans that share a directory also need a management token file each, or the region applied later is bootstrapped with the token stored by the first:
-
-```yaml
-security:
-  acl:
-    management_token_output: .norca-deployer/management-token-eu-central
-```
+Plans in one directory share the CA and the gossip key. That works, since the regions never talk to each other, but a stolen CA key or gossip key is then one of every region. The management token is of each region: its default file names the region (`.norca-deployer/management-token-<region>`), so the plans of several regions in one directory never read each other's token. A plan that sets `security.acl.management_token_output` itself needs a file of its own in each region.
 
 What `apply` writes into the cluster of a region is recorded with the region of the plan, so the plans of several regions in one directory do not skip each other's writes.
 

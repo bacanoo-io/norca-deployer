@@ -70,7 +70,7 @@ security:
   acl:
     enabled: true                   # Turn on the ACL system.
     auto_bootstrap: true            # Run "acl bootstrap" once and store the management token in
-                                    # .norca-deployer/management-token (encrypted when a master key exists).
+                                    # .norca-deployer/management-token-global (encrypted when a master key exists).
 
 host_packages:
   apt:                              # Nodes whose package manager is apt (Debian, Ubuntu); dnf and apk are blocks of their own.

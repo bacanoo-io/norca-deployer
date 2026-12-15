@@ -171,7 +171,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `pki.distrusted_ca_files` | | PEM files of CA certificates the servers no longer trust (a node CA whose key was lost); see [security](security.md#shutting-out-a-node-ca) |
 | `acl.enabled` | `false` | Enable ACLs |
 | `acl.auto_bootstrap` | `false` | Bootstrap once and store the token |
-| `acl.management_token_output` | `.norca-deployer/management-token` | Token file |
+| `acl.management_token_output` | `.norca-deployer/management-token-<region>` | Token file (the region is `metadata.region`) |
 | `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
@@ -249,7 +249,7 @@ The `ui` block of every agent's `norca.hcl`. Without this section, or with no ke
 
 | Key | Description |
 | --- | --- |
-| `region_urls` | A map from a region to the address of its web UI. The region switcher of the UI links to them: every region is its own cluster, so the link opens the UI of the other region, which asks for a token of that region. Norca ignores the entry of the agent's own region, so the plans of every region can carry the same map ([Multi-region](multi-region.md#the-region-links-of-the-ui)) |
+| `region_urls` | A map from a region to the address of its web UI. The region switcher of the UI links to them: every region is its own cluster, so the link opens the UI of the other region, which asks for a token of that region. Norca ignores the entry of the agent's own region, so the plans of every region can carry the same map ([Multi-region](multi-region.md#the-region-links-of-the-ui)). A key is a region name (letters, digits, `_`, `.` and `-`, not first); a URL is an absolute `http` or `https` URL without `${` or `%{` |
 
 The plan checks that every region is named and every URL is an absolute `http` or `https` URL, as Norca does at start. The block keeps the UI on (`enabled = true`). Scaled nodes (`node_scaling`) get no `ui` block. See the [`ui` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/ui) of Norca.
 

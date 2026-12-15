@@ -112,7 +112,7 @@ security {
   acl {
     enabled                 = true
     auto_bootstrap          = true
-    management_token_output = ".norca-deployer/management-token"
+    management_token_output = ".norca-deployer/management-token-eu-central"
 
     policies {                         # Created after the bootstrap.
       name        = "events-reader"

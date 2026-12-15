@@ -57,7 +57,7 @@ security:
   acl:
     enabled: false                  # No tokens needed. Set to true (with auto_bootstrap: true)
                                     # to develop against ACLs; the token is then stored in
-                                    # .norca-deployer/management-token next to this file.
+                                    # .norca-deployer/management-token-global next to this file.
     auto_bootstrap: false
 
 # Docker for the docker driver, from the Debian/Ubuntu archive. Uncomment on a

@@ -377,12 +377,17 @@ func GitOpsVerifyWarning(b *GitOpsBinding) string {
 }
 
 // gitOpsWarnings warn of the bindings the servers are asked about when
-// they run (GitOpsVerifyWarning).
+// they run (GitOpsVerifyWarning), and of a binding of another region than
+// the plan's, which its run refuses: the servers of the plan are of its
+// region only.
 func (p *DeploymentPlan) gitOpsWarnings() []string {
 	var res []string
 	for _, b := range p.AllGitOpsBindings() {
 		if w := GitOpsVerifyWarning(&b); w != "" {
 			res = append(res, w)
+		}
+		if b.Region != "" && b.Region != p.Metadata.Region {
+			res = append(res, fmt.Sprintf("gitops binding %s: region %s is not the region of the plan (%s): every region is its own cluster, and the run refuses it", b.Name, b.Region, p.Metadata.Region))
 		}
 	}
 	return res

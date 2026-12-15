@@ -136,3 +136,36 @@ func TestDefaultDrivers(t *testing.T) {
 		t.Fatalf("a server without a client got %+v", p.Inventory.Masters[0].ClientSettings)
 	}
 }
+
+// Plans of several regions in one directory keep a management token each:
+// the region is in the default name of the token file. A file the plan
+// names stays as it is.
+func TestManagementTokenOutputIsPerRegion(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	parse := func(text string) *DeploymentPlan {
+		t.Helper()
+		p, err := Parse([]byte(text), FormatYAML, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	plan := func(region, acl string) string {
+		return "metadata:\n  name: shop\n  region: " + region + "\ninventory:\n  masters:\n    - host: 10.0.0.1\n" +
+			"security:\n  acl:\n    enabled: true\n" + acl
+	}
+
+	eu := parse(plan("eu", "")).Security.ACL.ManagementTokenOutput
+	us := parse(plan("us", "")).Security.ACL.ManagementTokenOutput
+	if eu != StateDirName+"/management-token-eu" || us != StateDirName+"/management-token-us" {
+		t.Fatalf("the token files are %q and %q", eu, us)
+	}
+	if got := parse(strings.Replace(plan("eu", ""), "metadata:\n  name: shop\n  region: eu\n", "", 1)).Security.ACL.ManagementTokenOutput; got != StateDirName+"/management-token-global" {
+		t.Fatalf("a plan without a region keeps its token in %q", got)
+	}
+	if got := parse(plan("eu", "    management_token_output: tokens/root\n")).Security.ACL.ManagementTokenOutput; got != "tokens/root" {
+		t.Fatalf("the named token file became %q", got)
+	}
+}

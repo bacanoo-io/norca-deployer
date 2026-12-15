@@ -8,13 +8,14 @@ GitHub release.
 ### Added
 
 - `ui.region_urls` of the plan lists the web UIs of the regions: the deployer writes it into the `ui` block of every
-  agent's `norca.hcl`, and the region switcher of the UI links to them. Every URL must be an absolute `http` or
-  `https` URL. See [Multi-region](doc/multi-region.md#the-region-links-of-the-ui).
+  agent's `norca.hcl`, and the region switcher of the UI links to them. Every key must be a region name, and every
+  URL an absolute `http` or `https` URL without `${` or `%{`. See
+  [Multi-region](doc/multi-region.md#the-region-links-of-the-ui).
 - A binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`) can name a
   values file of each region kept outside `regions/`, or raise the region file above the entries before it:
   `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch
-  (`GET /v1/regions`, which needs no token right) and only when an entry names it. A trailing
-  `?` makes the file optional: a missing one is skipped. Another `${...}`, an empty or `..` element, and a region
+  (`GET /v1/regions`, which needs no token right) and only when an entry names it. A trailing `?` makes the file
+  optional: a missing one is skipped. Another `${...}`, an empty or `..` element, a last element `.`, and a region
   that is no region name are refused. Rigger already reads the stack's `regions/<region>.vars.hcl` with no entry.
   See [One repository for several regions](doc/gitops.md#one-repository-for-several-regions).
 - `gitops destroy --object <namespace>/<name>` destroys the stacks of a Binding object of the operator, with the
@@ -118,6 +119,17 @@ GitHub release.
 
 ### Changed
 
+- Every region is its own cluster, with a plan of its own. A plan with the block `federation` (`join`,
+  `authoritative_region`, `replication_token_file`) is refused: "federation is no longer supported: every region is
+  its own cluster; remove the federation block". The servers get no `authoritative_region`, no `replication_token`
+  and no addresses of the servers of other regions. See [Multi-region](doc/multi-region.md).
+- A binding's `region` is a check, no longer where the stack is sent: a run or `gitops destroy` whose `region` is not
+  the region of the servers it reaches is refused before anything is fetched or changed, and `validate` warns of a
+  binding of the plan whose `region` is not `metadata.region`. `workbook watch` refuses a `--region` other than the
+  binding's.
+- The management token is stored in `.norca-deployer/management-token-<region>` by default, so the plans of several
+  regions in one directory keep a token each. Rename the `management-token` of a cluster bootstrapped before, or set
+  `security.acl.management_token_output`.
 - The plan key `credentials_file` is gone: it was taken and used nowhere. A plan that sets it is refused as having an
   unknown key; give the credentials with `!enc:` or `!file:` values where they are used.
 - Building from source needs Go 1.27.4 (`go 1.27.4`), for `norca-deployer` as well as `norca-gitops`.

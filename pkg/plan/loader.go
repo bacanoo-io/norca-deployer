@@ -228,8 +228,10 @@ func (p *DeploymentPlan) SetDefaults() {
 		p.Upgrade.HealthTimeout = 180
 	}
 
+	// Every region is its own cluster with a token of its own: plans of
+	// several regions in one directory must not read each other's token.
 	if p.Security.ACL != nil && p.Security.ACL.ManagementTokenOutput == "" {
-		p.Security.ACL.ManagementTokenOutput = StateDirName + "/management-token"
+		p.Security.ACL.ManagementTokenOutput = StateDirName + "/management-token-" + p.Metadata.Region
 	}
 	if s := p.Security.PKI; s != nil && s.SPIFFE != nil && s.SPIFFE.Enabled && s.SPIFFE.TrustDomain == "" {
 		s.SPIFFE.TrustDomain = strings.ToLower(p.Metadata.Name) + ".norca"

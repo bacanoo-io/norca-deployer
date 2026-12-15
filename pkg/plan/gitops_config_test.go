@@ -1074,3 +1074,32 @@ func TestNotificationNamesABindingOfTheOtherBlock(t *testing.T) {
 		t.Fatalf("err = %v, want the unknown binding", err)
 	}
 }
+
+// A binding of another region than the plan's warns: the run refuses it,
+// since the plan's servers are of its own region only.
+func TestGitOpsBindingOfAnotherRegionWarns(t *testing.T) {
+	t.Parallel()
+
+	head := "metadata:\n  region: eu\ngitops:\n  enabled: true\n  bindings:\n    - name: a\n      source: acme/data\n"
+	for name, tc := range map[string]struct {
+		region string
+		want   string // "": no warning
+	}{
+		"no region":         {"", ""},
+		"the plan's region": {"      region: eu\n", ""},
+		"another region":    {"      region: us\n", "gitops binding a: region us is not the region of the plan (eu): every region is its own cluster, and the run refuses it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p, err := LoadFromFile(writePlan(t, "p.yaml", head+tc.region))
+			if err != nil {
+				t.Fatal(err)
+			}
+			warnings := strings.Join(p.Warnings(), "\n")
+			if tc.want == "" && warnings != "" || tc.want != "" && !strings.Contains(warnings, tc.want) {
+				t.Fatalf("warnings %q, want %q", warnings, tc.want)
+			}
+		})
+	}
+}
