@@ -706,11 +706,18 @@ func (r *Runner) fetchLayers(ctx context.Context, b *config.GitOpsBinding, opts 
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: fetching the layers of the workbook: %w", b.Name, err)
 	}
+	if all.ArchiveError != "" {
+		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used for the layers (" + all.ArchiveError + "): the repository was cloned", Commit: all.CommitSHA})
+	}
 	// Without a commit to pin it, the branch may have moved between the two
 	// fetches: the manifest fetched second must name the same layers.
 	again, err := lt.LayerDirs(all.Subpath, all.Files)
-	if err != nil || !slices.Equal(again, dirs) {
-		return nil, fmt.Errorf("gitops binding %s: %w: the layers of the workbook changed between its two fetches", b.Name, ErrRetryLater)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+	if !slices.Equal(again, dirs) {
+		return nil, fmt.Errorf("gitops binding %s: %w: the layers of the workbook changed between its two fetches (%s, then %s)",
+			b.Name, ErrRetryLater, strings.Join(dirs, ", "), strings.Join(again, ", "))
 	}
 	return all, nil
 }

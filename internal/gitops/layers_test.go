@@ -240,3 +240,48 @@ func TestRun_TreeRegion(t *testing.T) {
 		})
 	}
 }
+
+// layerSequence is a tree applier whose workbook names other layers, or
+// fails, at its second fetch.
+type layerSequence struct {
+	calls  atomic.Int32
+	second []string
+	err    error
+}
+
+func (*layerSequence) ApplyTree(context.Context, *config.GitOpsBinding, *FetchResult, *Origin, APIClient, func(Event), *IsolationCheck) (*Result, error) {
+	return &Result{Outcome: OutcomeInSync}, nil
+}
+
+func (l *layerSequence) LayerDirs(string, map[string][]byte) ([]string, error) {
+	if l.calls.Add(1) == 1 {
+		return []string{"workbook/fleet"}, nil
+	}
+
+	return l.second, l.err
+}
+
+// The manifest of the second fetch decides: an error of it is the run's
+// error as it is, and only another list of layers is retried later.
+func TestRun_TreeLayersSecondFetch(t *testing.T) {
+	t.Parallel()
+
+	srv := newTarballServerOf(t, map[string]string{
+		"r/workbook/fleet/cluster/a.quota.hcl": `quota "a" {}`,
+		"r/workbook/regions/eu/workbook.hcl":   `layers = ["../../fleet", "."]`,
+	})
+	b := &config.GitOpsBinding{Name: "b", Region: "eu", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main", Subpath: "workbook/regions/eu"}}
+
+	outside := errors.New("layers: ../../../x is outside the repository")
+
+	_, err := (&Runner{Client: &fakeNorca{}, Tree: &layerSequence{err: outside}}).Run(t.Context(), b, FetchOptionsFor(b), nil)
+	if !errors.Is(err, outside) || errors.Is(err, ErrRetryLater) {
+		t.Fatalf("an error of the second manifest: %v", err)
+	}
+
+	_, err = (&Runner{Client: &fakeNorca{}, Tree: &layerSequence{second: []string{"workbook/other"}}}).Run(t.Context(), b, FetchOptionsFor(b), nil)
+	if !errors.Is(err, ErrRetryLater) || !strings.Contains(err.Error(), "changed between its two fetches (workbook/fleet, then workbook/other)") {
+		t.Fatalf("other layers at the second fetch: %v", err)
+	}
+}
