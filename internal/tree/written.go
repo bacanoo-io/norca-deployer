@@ -24,7 +24,7 @@ import (
 const defaultValuesFile = "values/default.vars.hcl"
 
 // localModulePrefix starts the source of a module of the stack's own
-// modules/ directory, where a shared module of the tree is put too.
+// modules/ directory, where a module of the tree's modules/ is put too.
 const localModulePrefix = "./modules/"
 
 // writtenName is the rule of the name of a directory of stacks/ or
@@ -223,7 +223,7 @@ func literal(a *hclsyntax.Attribute) string {
 }
 
 // buildWritten builds a written stack for a region: its files as written,
-// the shared modules it uses, and its values (design §4.1).
+// the modules of modules/ it uses, and its values (design §4.1).
 func buildWritten(t *Tree, ws *WrittenStack, region string, runValues map[string]any, r *values.Resolver, used map[string]bool) (*Stack, error) {
 	sh, err := readShape(ws)
 	if err != nil {
@@ -277,7 +277,7 @@ func buildWritten(t *Tree, ws *WrittenStack, region string, runValues map[string
 	return s, errors.Join(errs...)
 }
 
-// addModules adds the shared modules of the tree that the stack uses as
+// addModules adds the modules of the tree's modules/ that the stack uses as
 // ./modules/<name> and does not have itself. A module in both places is an
 // error, so it is always clear which one runs.
 func addModules(t *Tree, s *Stack, sh *stackShape, where string) error {
@@ -344,7 +344,7 @@ func addModules(t *Tree, s *Stack, sh *stackShape, where string) error {
 	return errors.Join(errs...)
 }
 
-// addModule copies the shared module name into the stack.
+// addModule copies the module name of the tree's modules/ into the stack.
 func addModule(t *Tree, s *Stack, name string) {
 	for p, data := range t.Modules[name] {
 		s.Files["modules/"+name+"/"+p] = data

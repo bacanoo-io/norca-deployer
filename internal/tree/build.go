@@ -99,8 +99,8 @@ type secretFile struct {
 
 // Build builds the stacks of a tree for a region, in the order they are
 // applied: workbook-shared from shared/, workbook-ns-<ns> from each
-// namespaces/<ns>/, and each written stack of stacks/ with the shared
-// modules it uses and its values, runValues (the values of the region)
+// namespaces/<ns>/, and each written stack of stacks/ with the modules of
+// modules/ it uses and its values, runValues (the values of the region)
 // over its values/default.vars.hcl. The value forms are resolved with r;
 // a value the servers generate ("!generate:name") is written as it is. A
 // value of the run that no written stack declares is warned about in

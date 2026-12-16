@@ -12,7 +12,7 @@ import (
 	"testing/fstest"
 )
 
-// sampleTree is a tree with cluster-wide objects, two namespaces and a secret.
+// sampleTree is a tree with objects outside the namespaces, two namespaces and a secret.
 func sampleTree() fstest.MapFS {
 	return fstest.MapFS{
 		"workbook.hcl":                                 {Data: []byte(goodManifest)},
@@ -118,6 +118,22 @@ func TestLoad_OldDirsRefused(t *testing.T) {
 	if err == nil || strings.Count(err.Error(), "the directory global/ is now shared/") != 1 ||
 		strings.Count(err.Error(), "the directory cluster/ is now shared/") != 1 {
 		t.Fatalf("both old directories: %v", err)
+	}
+
+	// Only a top-level directory is an old name: a namespace cluster and a
+	// directory cluster/ below shared/ still load.
+	tr, err := Load(fstest.MapFS{
+		"workbook.hcl": {Data: []byte(goodManifest)},
+		"shared/namespaces/cluster.namespace.hcl": {Data: []byte(`namespace "cluster" {}`)},
+		"shared/cluster/x.acl.hcl":                {Data: []byte(`policy "x" {}`)},
+		"namespaces/cluster/jobs/api.norca.hcl":   {Data: []byte(`job "api" {}`)},
+	})
+	if err != nil {
+		t.Fatalf("a namespace cluster and shared/cluster/: %v", err)
+	}
+
+	if len(tr.Shared) != 2 || len(tr.Namespaces) != 1 || tr.Namespaces[0].Name != "cluster" {
+		t.Fatalf("shared files %+v, namespaces %+v", tr.Shared, tr.Namespaces)
 	}
 }
 

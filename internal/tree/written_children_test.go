@@ -8,7 +8,7 @@ import (
 	"testing/fstest"
 )
 
-// A shared module that calls a sibling of modules/ as a child (source
+// A module of modules/ that calls a sibling of modules/ as a child (source
 // "../helper" in its modules.hcl) takes it into the stack, and so on down;
 // a module of the stack's own modules/ does too (doc/errors.md 4.11).
 func TestBuild_ChildrenOfSharedModules(t *testing.T) {

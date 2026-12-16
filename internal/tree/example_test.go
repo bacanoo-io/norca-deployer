@@ -14,7 +14,7 @@ import (
 )
 
 // The example tree builds offline with its startup configuration: its
-// stacks, the shared module copied in, the value of the region over the
+// stacks, the module of modules/ copied in, the value of the region over the
 // stack's own, and the secret resolved from the environment.
 func TestExampleTree(t *testing.T) {
 	t.Parallel()

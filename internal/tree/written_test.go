@@ -11,7 +11,7 @@ import (
 )
 
 // withWrittenStack adds the written stack data, its own module own, and the
-// shared modules postgres (used) and unused of the tree.
+// modules postgres (used) and unused of the tree's modules/.
 func withWrittenStack(fsys fstest.MapFS) fstest.MapFS {
 	add := func(p, data string) { fsys[p] = &fstest.MapFile{Data: []byte(data)} }
 
@@ -30,7 +30,7 @@ func withWrittenStack(fsys fstest.MapFS) fstest.MapFS {
 	return fsys
 }
 
-// A written stack is sent as written, with the shared modules it uses and
+// A written stack is sent as written, with the modules of modules/ it uses and
 // its values: the run's over values/default.vars.hcl, only for the
 // variables the stack declares, the forms resolved.
 func TestBuild_WrittenStack(t *testing.T) {
@@ -68,7 +68,7 @@ func TestBuild_WrittenStack(t *testing.T) {
 	}
 
 	if data.Files["modules/unused/metadata.hcl"] != nil {
-		t.Error("a shared module the stack does not use is sent")
+		t.Error("a module of modules/ the stack does not use is sent")
 	}
 
 	want := map[string]any{"replicas": 3, "password": "s3cret", "token": "!generate:data-token", "labels": map[string]any{"team": "data"}}
