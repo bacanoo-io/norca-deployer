@@ -76,7 +76,7 @@ func TestIgnore_BeforeTheChecks(t *testing.T) {
 	const fleet = "platform/workbook/fleet/"
 
 	repo := legacyRepo(`["cluster/acl/policies/EU-ops.acl.hcl", "cluster/quotas/a:b.quota.hcl", "namespaces/apps/jobs"]`)
-	repo[fleet+"cluster/acl/policies/EU-ops.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "EU-ops" {}`)}
+	repo[fleet+"cluster/acl/policies/EU-ops.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "EU-ops" {}`)}
 	repo[fleet+"cluster/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
 	repo[fleet+"namespaces/apps/jobs"] = &fstest.MapFile{Data: []byte("a file where the region has a directory")}
 	delete(repo, fleet+"namespaces/apps/jobs/api.norca.hcl")

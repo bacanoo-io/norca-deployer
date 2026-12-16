@@ -88,7 +88,7 @@ func (f *fakeAPI) API(_ context.Context, method, path string, body []byte) (int,
 func testStack() *Stack {
 	return &Stack{
 		Name: "workbook-ns-apps", Namespace: "apps", Region: "eu-1",
-		Files:     map[string][]byte{"stack.hcl": []byte(`rigger {}`)},
+		Files:     map[string][]byte{"stack.hcl": []byte("rigger {\n  name      = \"workbook-ns-apps\"\n  namespace = \"apps\"\n}\n")},
 		Values:    map[string]any{"workbook_secret_1": "s3cret"},
 		Sensitive: []string{"s3cret"},
 	}

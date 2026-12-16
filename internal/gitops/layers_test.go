@@ -25,10 +25,10 @@ func TestRun_SubpathRegion(t *testing.T) {
 	t.Parallel()
 
 	srv := newTarballServerOf(t, map[string]string{
-		"r/stacks/regions/eu/stack.hcl":       stackHCL,
-		"r/stacks/regions/eu/region.vars.hcl": "replicas = 3\n",
-		"r/stacks/regions/us/stack.hcl":       stackHCL,
-		"r/stacks/regions/us/region.vars.hcl": "replicas = 5\n",
+		"r/stacks/regions/eu/stack.hcl":              stackHCL,
+		"r/stacks/regions/eu/values/region.vars.hcl": "replicas = 3\n",
+		"r/stacks/regions/us/stack.hcl":              stackHCL,
+		"r/stacks/regions/us/values/region.vars.hcl": "replicas = 5\n",
 	})
 
 	for name, tc := range map[string]struct {
@@ -51,7 +51,7 @@ func TestRun_SubpathRegion(t *testing.T) {
 			t.Parallel()
 
 			b := &config.GitOpsBinding{Name: "b", Namespace: "production", Region: tc.region,
-				ValuesFiles: []string{"region.vars.hcl"}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+				ValuesFiles: []string{"values/region.vars.hcl"}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
 				Forgejo: &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main", Subpath: "stacks/regions/${region}"}}
 			opts := FetchOptionsFor(b)
 
@@ -117,7 +117,7 @@ func TestRun_TreeLayers(t *testing.T) {
 	var fetches atomic.Int32
 
 	files := map[string]string{
-		"r/workbook/fleet/cluster/acl/policies/dev.acl.hcl": `acl_policy "dev" {}`,
+		"r/workbook/fleet/cluster/acl/policies/dev.acl.hcl": `policy "dev" {}`,
 		"r/workbook/regions/eu/workbook.hcl":                `layers = ["../../fleet", "."]`,
 		"r/workbook/regions/us/workbook.hcl":                `layers = ["../../fleet", "."]`,
 		"r/stacks/other/stack.hcl":                          stackHCL,

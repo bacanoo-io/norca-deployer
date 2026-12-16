@@ -201,9 +201,10 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 
 	for _, call := range want[1:3] {
 		sent := sentTo(t, api, call)
-		// The files of the stack directory, without those whose name
-		// starts with a dot and without the rest of the repository.
-		if names := archiveNames(t, sent.Files); !slices.Equal(names, []string{".rigger-stack.json", "stack.hcl", "values/prod.vars.hcl"}) {
+		// The package of the stack: its manifests and the files of the
+		// stack directory, without those whose name starts with a dot and
+		// without the rest of the repository.
+		if names := archiveNames(t, sent.Files); !slices.Equal(names, []string{".rigger-stack.json", "rigger.package.json", "stack.hcl", "values/prod.vars.hcl"}) {
 			t.Errorf("%s: the archive has %v", call, names)
 		}
 		// The values of the binding, the generated one resolved.

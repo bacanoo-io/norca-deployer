@@ -15,9 +15,11 @@ import (
 	"sync"
 )
 
-// stackHCL is the stack.hcl of the stacks of the tests. The version of its
-// module tells the commits of a test repository apart.
-const stackHCL = "rigger {\n  name      = \"demo\"\n  namespace = \"production\"\n}\n\nmodule \"cache\" {\n  source  = \"norca/redis\"\n  version = \"0.1.0\"\n}\n"
+// stackHCL is the stack demo of the tests: the releases of its plans are
+// the answers of the fake servers, and it packs without a fetch. The
+// version in its comment tells the commits of a test repository apart
+// (stackAt).
+const stackHCL = "rigger {\n  name      = \"demo\"\n  namespace = \"production\"\n}\n\n# The stack demo 0.1.0.\n"
 
 const sha = "7f8b91a24d8c910283e5891d1209384bcdaef190"
 

@@ -102,10 +102,11 @@ func (r *testRepo) branch() string {
 }
 
 // stackFiles is the stack of a stack binding at the subpath stack; the
-// version of its module tells the commits apart.
+// version in its comment tells the commits apart, and it packs without a
+// fetch.
 func stackFiles(namespace, version string) map[string]string {
 	return map[string]string{"stack/stack.hcl": "rigger {\n  name      = \"web\"\n  namespace = \"" + namespace + "\"\n}\n\n" +
-		"module \"cache\" {\n  source  = \"norca/redis\"\n  version = \"" + version + "\"\n}\n"}
+		"# The stack web " + version + ".\n"}
 }
 
 // clusterRequest is a request the fake agent got.

@@ -18,7 +18,7 @@ func sampleTree() fstest.MapFS {
 		"workbook.hcl":                                 {Data: []byte(goodManifest)},
 		"README.md":                                    {Data: []byte("the workbook")},
 		"cluster/namespaces/apps.namespace.hcl":        {Data: []byte(`namespace "apps" {}`)},
-		"cluster/acl/policies/developer.acl.hcl":       {Data: []byte(`acl_policy "developer" {}`)},
+		"cluster/acl/policies/developer.acl.hcl":       {Data: []byte(`policy "developer" {}`)},
 		"namespaces/apps/jobs/api.norca.hcl":           {Data: []byte(`job "api" {}`)},
 		"namespaces/apps/variables/api-config.var.hcl": {Data: []byte(`variable "api-config" {}`)},
 		"namespaces/apps/secrets/api/db.hcl":           {Data: []byte("items = {\n  user = \"api\"\n}\n")},
@@ -59,7 +59,7 @@ func TestLoad_ClusterDir(t *testing.T) {
 
 	tr, err := Load(fstest.MapFS{
 		"workbook.hcl":                     {Data: []byte(goodManifest)},
-		"cluster/acl/policies/dev.acl.hcl": {Data: []byte(`acl_policy "dev" {}`)},
+		"cluster/acl/policies/dev.acl.hcl": {Data: []byte(`policy "dev" {}`)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestLoad_GlobalDirRefused(t *testing.T) {
 
 	_, err := Load(fstest.MapFS{
 		"workbook.hcl":                         {Data: []byte(goodManifest)},
-		"global/x.acl.hcl":                     {Data: []byte(`acl_policy "x" {}`)},
+		"global/x.acl.hcl":                     {Data: []byte(`policy "x" {}`)},
 		"global/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
 	})
 	if err == nil || !strings.Contains(err.Error(), want) {
@@ -100,7 +100,7 @@ func TestLoad_Warnings(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["cluster/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "developer" {}`)}
+	fsys["cluster/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "developer" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {

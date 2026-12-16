@@ -244,7 +244,12 @@ type StackRun struct {
 	Namespace string
 	Region    string
 	// Files are the files of the stack directory, by their paths below it.
+	// They go to the servers as one package (PackStack), with every source
+	// the lock file of the stack pins.
 	Files map[string][]byte
+	// Git gives the credentials of the repositories of the sources of the
+	// stack, when it is packed; nil reads them anonymously.
+	Git GitCredentials
 	// Source and Version name a published stack instead of files: the
 	// address the servers fetch it from and the exact version.
 	Source  string
@@ -620,6 +625,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Files:     res.Files,
+		Git:       CredentialsFor(opts),
 		Values:    merged,
 		Adopt:     r.Adopt,
 		Prune:     b.Prune(),
@@ -974,9 +980,9 @@ func (r *Runner) Status(ctx context.Context, run *StackRun) (*StackStatus, error
 	return &out, nil
 }
 
-// newSync builds the request body of a run: the files of the stack as an
-// archive, its values and its options. A run with an isolation check asks
-// the servers first: every request that sends the stack starts here.
+// newSync builds the request body of a run: the stack as a package, its
+// values and its options. A run with an isolation check asks the servers
+// first: every request that sends the stack starts here.
 func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error) {
 	s := &stackSync{runner: r, run: run}
 
@@ -988,9 +994,12 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 
 	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
 	if run.Source == "" {
-		archive, err := StackArchive(run.Files)
+		archive, warnings, err := packFiles(ctx, run.Files, run.Git)
 		if err != nil {
 			return nil, s.errorf("%w", err)
+		}
+		for _, w := range warnings {
+			r.report(Event{Phase: PhaseVerify, Details: w, Commit: run.Commit})
 		}
 		req.Files = archive
 	}

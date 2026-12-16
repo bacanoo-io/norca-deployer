@@ -40,7 +40,7 @@ func fleetRepo() fstest.MapFS {
 		"platform/workbook/fleet/README.md":                             {Data: []byte("the fleet")},
 		regionDir + "/workbook.hcl":                                     {Data: []byte(layeredManifest)},
 		regionDir + "/cluster/quotas/apps.quota.hcl":                    {Data: []byte(`quota "apps" { description = "eu" }`)},
-		regionDir + "/cluster/acl/policies/eu-ops.acl.hcl":              {Data: []byte(`acl_policy "eu-ops" {}`)},
+		regionDir + "/cluster/acl/policies/eu-ops.acl.hcl":              {Data: []byte(`policy "eu-ops" {}`)},
 		"stacks/fleet/stack.hcl":                                        {Data: []byte("not part of the workbook")},
 	}
 }
@@ -130,8 +130,8 @@ func TestLayers_CaseClash(t *testing.T) {
 	t.Parallel()
 
 	repo := fleetRepo()
-	repo["platform/workbook/fleet/cluster/acl/policies/Dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "dev" {}`)}
-	repo[regionDir+"/cluster/acl/policies/dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "dev" {}`)}
+	repo["platform/workbook/fleet/cluster/acl/policies/Dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
+	repo[regionDir+"/cluster/acl/policies/dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
 
 	const want = "cluster/acl/policies/Dev.acl.hcl (layer ../../fleet) and cluster/acl/policies/dev.acl.hcl (layer .) differ only by case"
 

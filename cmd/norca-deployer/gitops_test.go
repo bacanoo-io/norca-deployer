@@ -250,7 +250,7 @@ func TestGitOpsRun_PlansAStackOfTheFlags(t *testing.T) {
 		t.Fatalf("files: %v", err)
 	}
 	names := tarNames(t, files)
-	if strings.Join(names, " ") != ".rigger-stack.json stack.hcl" {
+	if strings.Join(names, " ") != ".rigger-stack.json rigger.package.json stack.hcl" {
 		t.Errorf("the archive has %v", names)
 	}
 }
