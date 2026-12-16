@@ -324,9 +324,10 @@ watch {
 	t.Logf("level one applied, the release has %d revisions, the leader is %s", revs, h.leader())
 
 	// A. The API the watcher talks to is down when a commit comes, and comes
-	// back: the watcher keeps running, the failed run is in its log (the
-	// status is in the cluster, which can't take it), and the commit is
-	// applied once afterwards.
+	// back: the watcher keeps running, and the run of the commit is skipped
+	// (the binding status is in the cluster, so the run cannot tell whether
+	// it may start). Once the API is back, the next poll runs the commit and
+	// applies it once: its package changed, so the change check sends it.
 	t.Run("api-down", func(t *testing.T) {
 		dump(t)
 		h.run("stop", apiNode)
@@ -338,10 +339,10 @@ watch {
 		}()
 		c := repo.commit("level two", chaosTree("two"))
 		w.push(repo, c)
-		waitFor(t, 2*time.Minute, "a failed run of the commit while the API is down", func() bool {
+		waitFor(t, 2*time.Minute, "a skipped run of the commit while the API is down", func() bool {
 			for _, r := range w.runs() {
-				if r.CommitSHA == c && r.Phase == "FAILED" {
-					t.Logf("the run failed: %s", r.Error)
+				if r.CommitSHA == c && r.Phase == "SKIPPED" {
+					t.Logf("the run was skipped: %s: %s", r.Details, r.Error)
 					return true
 				}
 			}
