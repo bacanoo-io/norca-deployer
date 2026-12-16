@@ -156,7 +156,11 @@ GitHub release.
 - The sources of a stack on the git host of a binding (a module, a part, a registry) are fetched through the git
   path of the startup configuration (`git.proxy`), as the binding is: before, only the binding went through the
   hop, and its sources were dialled directly. A source over ssh on that host is refused with the hop named; write it
-  as an https URL. See [Placement and proxies](doc/workbook.md#placement-and-proxies).
+  as an https URL. An OCI source on that host is still fetched directly, not through the hop. See
+  [Placement and proxies](doc/workbook.md#placement-and-proxies).
+- When the git path of the startup configuration is set but direct, the sources on the git host of a binding no
+  longer read `HTTPS_PROXY` and `NO_PROXY`: they connect as the git path says, as the fetch of the binding already
+  did. Before, they went through the proxy of the environment.
 
 - **A Rigger stack goes to the servers as one package, on one path.** The deployer packs every stack with the
   Rigger library of Norca, as `norca rigger stack apply` packs it: the stack of the plan, the stack of a binding and
