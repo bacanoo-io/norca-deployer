@@ -250,6 +250,9 @@ type StackRun struct {
 	// Git gives the credentials of the repositories of the sources of the
 	// stack, when it is packed; nil reads them anonymously.
 	Git GitCredentials
+	// Package is the archive of a stack packed already (PackStack): it is
+	// sent as it is, instead of Files.
+	Package []byte
 	// Source and Version name a published stack instead of files: the
 	// address the servers fetch it from and the exact version.
 	Source  string
@@ -993,7 +996,11 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 	}
 
 	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
-	if run.Source == "" {
+	switch {
+	case run.Source != "":
+	case run.Package != nil:
+		req.Files = run.Package
+	default:
 		archive, warnings, err := packFiles(ctx, run.Files, run.Git)
 		if err != nil {
 			return nil, s.errorf("%w", err)

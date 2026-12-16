@@ -4,54 +4,54 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// riggerNodesFile is the values file of the nodes (rigger.pass_nodes) in
-// the state of the deployer.
+// riggerNodesFile is the values file of the nodes that an earlier
+// deployer wrote into its state; the nodes go with the values now.
 const riggerNodesFile = "deployer-nodes.vars.hcl"
 
-// riggerNodesValues writes the nodes of the inventory as the variable
-// deployer_nodes into the values file of the state and returns its path;
-// a plan without pass_nodes removes the file of an earlier apply and
-// returns "". A file, not a -var: one argument of a command is at most
-// 128 KiB on Linux, and the stack may run on a server over SSH.
-func (r *Runner) riggerNodesValues(rc *config.RiggerConfig) (string, error) {
-	path, err := filepath.Abs(r.store.Path(riggerNodesFile))
-	if err != nil {
-		return "", err
+// riggerNodes is the value of the variable deployer_nodes, the nodes of the
+// inventory, as JSON values are; nil without pass_nodes. The values file of
+// an earlier deployer in the state is removed.
+func (r *Runner) riggerNodes(rc *config.RiggerConfig) (any, error) {
+	if err := os.Remove(r.store.Path(riggerNodesFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
+
 	if !rc.PassNodes {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		return "", nil
+		return nil, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
+
+	v := riggerNodesValue(r.plan.RiggerNodes())
+
+	raw, err := ctyjson.Marshal(v, v.Type())
+	if err != nil {
+		return nil, fmt.Errorf("rigger: the values of the nodes: %w", err)
 	}
-	if err := os.WriteFile(path, riggerNodesHCL(r.plan.RiggerNodes()), 0o600); err != nil {
-		return "", fmt.Errorf("rigger: the values of the nodes: %w", err)
+
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("rigger: the values of the nodes: %w", err)
 	}
-	return path, nil
+
+	return out, nil
 }
 
-// riggerNodesHCL is the values file of the nodes: deployer_nodes, a map
-// from the name of a node to its attributes, written by hclwrite, which
-// escapes what a string must not be read as (quotes, ${ and %{).
-func riggerNodesHCL(nodes []config.RiggerNode) []byte {
+// riggerNodesValue is the value of deployer_nodes: a map from the name of a
+// node to its attributes.
+func riggerNodesValue(nodes []config.RiggerNode) cty.Value {
 	byName := make(map[string]cty.Value, len(nodes))
 	for _, n := range nodes {
 		meta := cty.EmptyObjectVal
@@ -75,17 +75,9 @@ func riggerNodesHCL(nodes []config.RiggerNode) []byte {
 			"meta":       meta,
 		})
 	}
-	value := cty.EmptyObjectVal
-	if len(byName) > 0 {
-		value = cty.ObjectVal(byName)
+	if len(byName) == 0 {
+		return cty.EmptyObjectVal
 	}
 
-	f := hclwrite.NewEmptyFile()
-	body := f.Body()
-	body.AppendUnstructuredTokens(hclwrite.Tokens{{
-		Type:  hclsyntax.TokenComment,
-		Bytes: []byte("# Written by norca-deployer (rigger.pass_nodes): the nodes of the inventory.\n"),
-	}})
-	body.SetAttributeValue(config.RiggerNodesVar, value)
-	return hclwrite.Format(f.Bytes())
+	return cty.ObjectVal(byName)
 }

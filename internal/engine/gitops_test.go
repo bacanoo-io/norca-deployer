@@ -345,12 +345,11 @@ func TestDeployGitOpsNeedsATokenAndALinuxServer(t *testing.T) {
 func TestDeployRiggerWithBindingsOnly(t *testing.T) {
 	url, key, _ := signedStackRepo(t)
 	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
-	server := newRiggerServer(t, first)
 
 	if err := r.deployRigger(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(server.runs) != 0 || len(api.calls) != 0 {
-		t.Fatalf("runs %v calls %v", server.runs, api.calls)
+	if len(api.calls) != 0 {
+		t.Fatalf("calls %v", api.calls)
 	}
 }

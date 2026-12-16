@@ -41,25 +41,17 @@ type GitCredentials func(ctx context.Context, repository string) (*fetch.Credent
 // modules and parts are its own files fetches nothing. The warnings of the
 // pack (an unsigned version, an advisory) are returned with the archive.
 func PackStack(ctx context.Context, root fs.FS, dir string, creds GitCredentials) (archive []byte, warnings []string, err error) {
-	cache, err := os.MkdirTemp("", "norca-deployer-rigger-")
-	if err != nil {
-		return nil, nil, fmt.Errorf("the cache of the sources of the stack: %w", err)
-	}
-	// The cache holds copies of repositories only; what a removal leaves
-	// behind is in the temporary directory of the system.
-	defer func() { _ = os.RemoveAll(cache) }()
+	var pkg *rigger.Package
 
-	fetcher := fetch.New(cache)
-	if creds != nil {
-		fetcher.SetCredentials(fetch.CredentialsFunc(creds))
-	}
+	var diags hcl.Diagnostics
 
-	eng, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(fetcher))
+	err = withEngine(creds, func(eng *rigger.Engine) {
+		pkg, diags = eng.Package(ctx, root, dir)
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 
-	pkg, diags := eng.Package(ctx, root, dir)
 	if err := ctx.Err(); err != nil {
 		// The end of the run, which the diagnostics only quote.
 		return nil, nil, fmt.Errorf("the stack was not packed: %w", err)
@@ -74,6 +66,85 @@ func PackStack(ctx context.Context, root fs.FS, dir string, creds GitCredentials
 	}
 
 	return pkg.Archive, warnings, nil
+}
+
+// SyncLock resolves the sources of the stack in the directory dir of root,
+// as norca rigger stack sync does, and returns its lock file: the versions
+// a lock file of the stack pins stay, the others are resolved. The sources
+// are fetched as PackStack fetches them.
+func SyncLock(ctx context.Context, root fs.FS, dir string, creds GitCredentials) ([]byte, error) {
+	var lock []byte
+
+	var diags hcl.Diagnostics
+
+	err := withEngine(creds, func(eng *rigger.Engine) {
+		_, lock, diags = eng.SyncStack(ctx, root, dir, false)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("the stack was not synced: %w", err)
+	}
+
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("the stack was not synced: %w", diagsError(diags))
+	}
+
+	return lock, nil
+}
+
+// LoadPackage loads the stack of a package as the servers load it: from
+// the archive alone, its sources checked against the manifest.
+func LoadPackage(ctx context.Context, archive []byte) (*rigger.Stack, error) {
+	var s *rigger.Stack
+
+	var diags hcl.Diagnostics
+
+	err := withEngine(nil, func(eng *rigger.Engine) {
+		s, diags = eng.LoadPackage(ctx, archive)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("the package of the stack was not loaded: %w", diagsError(diags))
+	}
+
+	return s, nil
+}
+
+// withEngine runs use with an engine of the Rigger library that fetches
+// into a cache of its own, removed afterwards, with the credentials creds
+// gives (nil reads anonymously), and logs nothing: the diagnostics say what
+// went wrong.
+func withEngine(creds GitCredentials, use func(*rigger.Engine)) error {
+	cache, err := os.MkdirTemp("", "norca-deployer-rigger-")
+	if err != nil {
+		return fmt.Errorf("the cache of the sources of the stack: %w", err)
+	}
+	// The cache holds copies of repositories only; what a removal leaves
+	// behind is in the temporary directory of the system.
+	defer func() { _ = os.RemoveAll(cache) }()
+
+	fetcher := fetch.New(cache)
+	if creds != nil {
+		fetcher.SetCredentials(fetch.CredentialsFunc(creds))
+	}
+
+	eng, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(fetcher))
+	if err != nil {
+		return err
+	}
+	// An engine without a process of evaluations of its own has nothing to
+	// end.
+	defer func() { _ = eng.Close() }()
+
+	use(eng)
+
+	return nil
 }
 
 // packFiles packs the stack of files, by their paths below its directory.

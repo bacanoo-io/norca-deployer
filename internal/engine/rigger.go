@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,8 +27,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
+
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca/rigger/module"
 )
 
 // riggerHeaderRe is a header line of the verbose output of operator api.
@@ -180,13 +190,14 @@ func startRiggerProxy(cli *remoteCLI) (addr, token string, stop func(), err erro
 	}, nil
 }
 
-// deployRigger applies the stack of the rigger section with rigger stack
-// apply, after the secrets and the node scaling Variables its releases may
-// read. By default norca rigger runs on the first server, on a copy of the
-// stack, and sends it to the servers, which apply it. The plan may name the
-// rigger program of this machine instead (run_on), and have the program
-// apply the stack itself (mode). What is unchanged Rigger decides from the
-// releases of the cluster, so the deployer keeps no marker for it.
+// deployRigger applies the stack of the rigger section once the cluster is
+// up, after the secrets and the node scaling Variables its releases may
+// read. The deployer packs the stack with the Rigger library of Norca, as
+// norca rigger stack apply packs it, and sends the package to the servers
+// through the CLI of the first server; the servers evaluate it, apply it as
+// an operation, and the deployer follows the operation to its end. What is
+// unchanged Rigger decides from the releases of the cluster, so the
+// deployer keeps no marker for it.
 func (r *Runner) deployRigger(first *target, token string) error {
 	rc := r.plan.Rigger
 	// A section of GitOps bindings only has no stack of the plan.
@@ -200,71 +211,232 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		return nil
 	}
 
+	cli := first.cli(r, token)
+	if cli.isWindows() {
+		return errors.New("rigger: a stack can't be sent through a Windows server; run the first master on Linux")
+	}
+
+	ctx := r.abortCtx()
+
 	dir, err := r.riggerStackDir(rc.StackDir, rc.Stack)
 	if err != nil {
 		return err
 	}
 
-	values := make([]string, len(rc.Values), len(rc.Values)+1)
-	for i, f := range rc.Values {
-		values[i] = r.plan.ResolveLocalPath(f)
-	}
-
-	// The nodes of the inventory (pass_nodes) come last: the variable is
-	// the deployer's.
-	nodes, err := r.riggerNodesValues(rc)
-	if err != nil {
-		return err
-	}
-
-	if nodes != "" {
-		values = append(values, nodes)
-	}
-
-	var prog *riggerProgram
-	if rc.RunsOnServer() {
-		prog, err = serverRigger(first.cli(r, token), dir, values)
-	} else {
-		prog, err = localRigger(r.abortCtx(), first.cli(r, token), r.riggerBinary(rc.Binary), dir, values)
-	}
-
-	if err != nil {
-		return err
-	}
-	defer prog.close()
-
-	// The servers fetch the modules of a stack only from a registry they
-	// have synced.
-	for _, name := range rc.SyncRegistries {
-		fmt.Printf("    Syncing the Rigger registry %s (%s)...\n", name, prog.name)
-
-		if err := prog.run("registry", "sync", name); err != nil {
-			return err
-		}
-	}
-
 	// A stack written in the plan has its lock in the state of the
-	// deployer: sync keeps its versions from one apply to the next.
+	// deployer: a sync keeps its versions from one apply to the next.
 	if rc.Stack != "" {
-		if err := prog.sync(dir); err != nil {
+		if err := syncRiggerLock(ctx, dir); err != nil {
 			return err
 		}
 	}
 
-	mode := config.RiggerEmbedded
-	if !rc.Embedded() {
-		mode = config.RiggerStandalone
+	archive, warnings, err := gitops.PackStack(ctx, os.DirFS(dir), ".", nil)
+	if err != nil {
+		return fmt.Errorf("rigger: %s: %w", dir, err)
 	}
 
-	fmt.Printf("    Applying the Rigger stack %s (%s, %s)...\n", dir, prog.name, mode)
+	for _, w := range warnings {
+		fmt.Printf("    [WARN] %s\n", w)
+	}
 
-	if err := prog.run(riggerApplyArgs(rc, prog.dir, prog.values)...); err != nil {
+	// The package as the servers load it: the name, the namespace, the
+	// region and the variables of the stack.
+	stack, err := gitops.LoadPackage(ctx, archive)
+	if err != nil {
+		return fmt.Errorf("rigger: %s: %w", dir, err)
+	}
+
+	values, sensitive, err := r.riggerValues(rc, stack.Variables())
+	if err != nil {
 		return err
 	}
 
-	fmt.Printf("    [OK] Rigger stack applied\n")
+	client := remoteAPI{cli}
+
+	if err := r.waitForServers(ctx, client); err != nil {
+		return err
+	}
+
+	// The servers fetch the modules of a registry only from what they
+	// synced of it.
+	for _, name := range rc.SyncRegistries {
+		fmt.Printf("    Syncing the Rigger registry %s...\n", name)
+
+		if err := gitops.SyncRegistry(ctx, client, name, stack.NamedRegion()); err != nil {
+			return fmt.Errorf("rigger: %w", err)
+		}
+	}
+
+	runner := gitops.Runner{Client: client, Report: func(e gitops.Event) {
+		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
+	}}
+
+	fmt.Printf("    Applying the Rigger stack %s (%s)...\n", stack.Name(), dir)
+
+	res, err := runner.Sync(ctx, &gitops.StackRun{
+		Label:     "the Rigger stack " + stack.Name(),
+		Namespace: stack.Namespace(),
+		Region:    stack.NamedRegion(),
+		Package:   archive,
+		Values:    values,
+		Sensitive: sensitive,
+		Prune:     rc.Prune,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("    [OK] Rigger stack %s: %s\n", stack.Name(), res)
 
 	return nil
+}
+
+// waitForServers waits until the servers answer their API (GET
+// /v1/regions), for the health timeout of the plan at most: the stack goes
+// to them.
+func (r *Runner) waitForServers(ctx context.Context, client gitops.APIClient) error {
+	timeout := time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second
+	deadline := time.Now().Add(timeout)
+
+	for {
+		if _, err := gitops.ServersRegion(ctx, client); err == nil {
+			return nil
+		}
+
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the servers did not answer within %s: the Rigger stack runs after the cluster is up", timeout)
+		}
+
+		if err := sleep(ctx, healthPollInterval); err != nil {
+			return fmt.Errorf("rigger: waiting for the servers: %w", err)
+		}
+	}
+}
+
+// syncRiggerLock writes the lock file of the stack in dir, a stack written
+// in the plan, as norca rigger stack sync writes it: the versions of its
+// lock file stay, the others are resolved.
+func syncRiggerLock(ctx context.Context, dir string) error {
+	lock, err := gitops.SyncLock(ctx, os.DirFS(dir), ".", nil)
+	if err != nil {
+		return fmt.Errorf("rigger: %s: %w", dir, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, riggerLockFile), lock, 0o600); err != nil {
+		return fmt.Errorf("rigger: the lock file of the stack: %w", err)
+	}
+
+	return nil
+}
+
+// riggerValues are the values of the variables of the stack: those of the
+// values files in their order, the nodes of the inventory (pass_nodes) and
+// vars, a later one winning per variable; and the texts of those of the
+// sensitive variables, which the outputs of the run must not show.
+func (r *Runner) riggerValues(rc *config.RiggerConfig, vars []module.Variable) (map[string]any, []string, error) {
+	out := map[string]any{}
+
+	for _, f := range rc.Values {
+		path := r.plan.ResolveLocalPath(f)
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rigger: values: %w", err)
+		}
+
+		vals, err := values.ParseVars(data, path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rigger: values: %w", err)
+		}
+
+		maps.Copy(out, vals)
+	}
+
+	nodes, err := r.riggerNodes(rc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if nodes != nil {
+		out[config.RiggerNodesVar] = nodes
+	}
+
+	types := make(map[string]string, len(vars))
+	for _, v := range vars {
+		types[v.Name] = v.Type
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(rc.Vars)) {
+		v, err := varValue(rc.Vars[name], types[name])
+		if err != nil {
+			return nil, nil, fmt.Errorf("rigger: vars: %s: %w", name, err)
+		}
+
+		out[name] = v
+	}
+
+	var sensitive []string
+
+	for _, v := range vars {
+		if text, ok := out[v.Name].(string); ok && v.Sensitive && text != "" {
+			sensitive = append(sensitive, text)
+		}
+	}
+
+	return out, sensitive, nil
+}
+
+// varValue is the value of a text of vars for a variable of the type typ,
+// as norca rigger reads a --var: the text itself for a string, a number and
+// a bool, which the servers convert; an HCL expression for another type
+// (list(string), map(number), ...); for a type the stack leaves open (any)
+// or a name that is no variable, the expression when the text is written
+// as its value, else the text.
+func varValue(text, typ string) (any, error) {
+	switch typ {
+	case "string", "number", "bool":
+		return text, nil
+	}
+
+	expr, diags := hclsyntax.ParseExpression([]byte(text), "vars", hcl.InitialPos)
+	if diags.HasErrors() {
+		return text, nil
+	}
+
+	v, diags := expr.Value(nil)
+	if diags.HasErrors() {
+		return text, nil
+	}
+
+	if (typ == "" || typ == "any") && !writtenAs(v, text) {
+		return text, nil
+	}
+
+	raw, err := ctyjson.Marshal(v, v.Type())
+	if err != nil {
+		return nil, err
+	}
+
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// writtenAs reports whether text is how the value v is written: a number
+// that reads back as other text (007, 1e3) stays a text. True for a value
+// that is not a number.
+func writtenAs(v cty.Value, text string) bool {
+	if v.IsNull() || v.Type() != cty.Number {
+		return true
+	}
+
+	s, err := convert.Convert(v, cty.String)
+
+	return err == nil && s.AsString() == text
 }
 
 // riggerBinary is the rigger program of run_on: local: a path (one with a
@@ -576,16 +748,12 @@ func riggerEnv(env []string) []string {
 // riggerStackDir is the directory of the stack: the one of the plan, or for
 // a stack written in the plan a directory of the state with its stack.hcl.
 //
-// It is absolute and has a stack.hcl. The rigger program takes a name that
-// is no directory and has a slash for the source of a published stack
-// (stacks/platform: the stack platform of the namespace stacks in the
-// global registry), which it would fetch and apply: a directory of the plan
-// that is missing, or relative to another working directory, must not get
-// that far.
+// It is absolute and has a stack.hcl: a directory of the plan that is
+// missing is named in the error, before anything is packed.
 //
 // The directory of the plan is not in it. Every file of the directory of a
-// stack is copied to the first server, or sent to the servers by the
-// program, and next to the plan are the keys of the cluster (certs/).
+// stack goes to the servers in its package, and next to the plan are the
+// keys of the cluster (certs/).
 func (r *Runner) riggerStackDir(stackDir, stack string) (string, error) {
 	if stackDir != "" {
 		dir, err := filepath.Abs(r.plan.ResolveLocalPath(stackDir))
@@ -603,7 +771,7 @@ func (r *Runner) riggerStackDir(stackDir, stack string) (string, error) {
 		}
 
 		if rel, err := filepath.Rel(dir, base); err == nil && filepath.IsLocal(rel) {
-			return "", fmt.Errorf("rigger: the stack needs a directory of its own: %s holds the plan, and all files of a stack are copied to the first server or sent to the servers", dir)
+			return "", fmt.Errorf("rigger: the stack needs a directory of its own: %s holds the plan, and all files of a stack are sent to the servers", dir)
 		}
 
 		return dir, nil

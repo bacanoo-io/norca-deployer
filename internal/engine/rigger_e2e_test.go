@@ -16,7 +16,6 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
-	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // localState runs the commands of the deployer on this machine, with the
@@ -50,16 +49,14 @@ func (l *localState) MkdirAll(dir string, mode os.FileMode) error {
 }
 
 // TestDeployRiggerAgainstAgent applies stacks to a running agent without
-// ACLs (norca agent -dev), in the four ways of the rigger section: with
-// norca rigger of the first server, which is this machine here, on a copy
-// of the stack, and with the rigger program through the proxy and the norca
-// CLI; applied by the servers and by the program. Each way applies a stack
+// ACLs (norca agent -dev), whose first server is this machine: a stack
 // written in the plan, and a stack directory with a value file from beside
 // it and a variable, with the module norca/redis of the global registry
 // (Rigger has no built-in modules), so the machine and the agent reach the
-// global registry. NORCA_DEPLOYER_RIGGER_E2E=1, with norca and rigger on
-// the PATH; for an agent of another region than global (norca agent -dev
-// -region eu), NORCA_REGION names it, and the stacks name it as well.
+// global registry. The deployer packs each stack and the servers apply
+// it. NORCA_DEPLOYER_RIGGER_E2E=1, with norca on the PATH; for an agent of
+// another region than global (norca agent -dev -region eu), NORCA_REGION
+// names it, and the stacks name it as well.
 func TestDeployRiggerAgainstAgent(t *testing.T) {
 	if os.Getenv("NORCA_DEPLOYER_RIGGER_E2E") == "" {
 		t.Skip("NORCA_DEPLOYER_RIGGER_E2E is not set")
@@ -72,31 +69,17 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	riggerBin, err := exec.LookPath("rigger")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The servers fetch norca/redis only from the global registry they
+	// synced.
+	const section = "  sync_registries: [global]\n"
 
-	for _, runOn := range []string{config.RiggerOnServer, config.RiggerOnLocal} {
-		for _, mode := range []string{config.RiggerEmbedded, config.RiggerStandalone} {
-			section := "  run_on: " + runOn + "\n  mode: " + mode + "\n"
-			if runOn == config.RiggerOnLocal {
-				section += "  binary: " + riggerBin + "\n"
-			}
+	t.Run("stack in the plan", func(t *testing.T) {
+		const name = "deployer-e2e-plan"
 
-			// The servers fetch norca/redis only from the global registry
-			// they synced; the program of standalone fetches it itself.
-			if mode == config.RiggerEmbedded {
-				section += "  sync_registries: [global]\n"
-			}
-
-			name := "deployer-e2e-" + runOn + "-" + mode
-
-			t.Run(runOn+"/"+mode+"/stack in the plan", func(t *testing.T) {
-				section := section + `  stack: |
+		r, first := agentRunner(t, norca, region, section+`  stack: |
     rigger {
-      name      = "` + name + `"
-      region    = "` + region + `"
+      name      = "`+name+`"
+      region    = "`+region+`"
       namespace = "default"
     }
 
@@ -106,35 +89,28 @@ func TestDeployRiggerAgainstAgent(t *testing.T) {
       wait    = false
 
       values = {
-        job_name = "` + name + `"
+        job_name = "`+name+`"
       }
     }
-`
-				r, first, conn := agentRunner(t, norca, region, section)
-				stack := r.store.Path("rigger-stack")
+`)
+		stack := r.store.Path("rigger-stack")
 
-				applyTwice(t, r, first, norca, stack, name)
+		applyTwice(t, r, first, norca, stack, name)
 
-				// The lock file of the sync is in the state, wherever the
-				// program ran.
-				if data, err := os.ReadFile(filepath.Join(stack, riggerLockFile)); err != nil || !strings.Contains(string(data), "norca/redis") {
-					t.Errorf("the lock file in the state = %q, %v", data, err)
-				}
+		// The lock file of the sync is in the state.
+		if data, err := os.ReadFile(filepath.Join(stack, riggerLockFile)); err != nil || !strings.Contains(string(data), "norca/redis") {
+			t.Errorf("the lock file in the state = %q, %v", data, err)
+		}
+	})
 
-				if _, err := os.Stat(filepath.Join(conn.dir, "rigger")); err == nil {
-					t.Errorf("the copy of the stack is left in %s", conn.dir)
-				}
-			})
+	t.Run("stack directory", func(t *testing.T) {
+		const name = "deployer-e2e-dir"
 
-			t.Run(runOn+"/"+mode+"/stack directory", func(t *testing.T) {
-				name := name + "-dir"
-				section := section + "  stack_dir: stacks/platform\n  values: [site/e2e.vars.hcl]\n  vars: {node_pool: default}\n  prune: true\n"
+		r, first := agentRunner(t, norca, region, section+"  stack_dir: stacks/platform\n  values: [site/e2e.vars.hcl]\n  vars: {node_pool: default}\n  prune: true\n")
+		stack := filepath.Join(r.plan.BaseDir(), "stacks", "platform")
 
-				r, first, conn := agentRunner(t, norca, region, section)
-				stack := filepath.Join(r.plan.BaseDir(), "stacks", "platform")
-
-				writeFiles(t, r.plan.BaseDir(), map[string]string{
-					"stacks/platform/stack.hcl": `rigger {
+		writeFiles(t, r.plan.BaseDir(), map[string]string{
+			"stacks/platform/stack.hcl": `rigger {
   name      = "` + name + `"
   region    = "` + region + `"
   namespace = "default"
@@ -151,28 +127,22 @@ module "cache" {
   }
 }
 `,
-					"stacks/platform/variables.hcl": "variable \"job_name\" {\n  type = string\n}\n\nvariable \"node_pool\" {\n  type = string\n}\n",
-					"site/e2e.vars.hcl":             "job_name = \"" + name + "\"\n",
-				})
+			"stacks/platform/variables.hcl": "variable \"job_name\" {\n  type = string\n}\n\nvariable \"node_pool\" {\n  type = string\n}\n",
+			"site/e2e.vars.hcl":             "job_name = \"" + name + "\"\n",
+		})
 
-				// The lock file of a stack directory is its user's.
-				if out, err := exec.Command(norca, "rigger", "stack", "sync", stack).CombinedOutput(); err != nil {
-					t.Fatalf("stack sync: %v: %s", err, out)
-				}
-
-				applyTwice(t, r, first, norca, stack, name)
-
-				if _, err := os.Stat(filepath.Join(conn.dir, "rigger")); err == nil {
-					t.Errorf("the copy of the stack is left in %s", conn.dir)
-				}
-			})
+		// The lock file of a stack directory is its user's.
+		if out, err := exec.Command(norca, "rigger", "stack", "sync", stack).CombinedOutput(); err != nil {
+			t.Fatalf("stack sync: %v: %s", err, out)
 		}
-	}
+
+		applyTwice(t, r, first, norca, stack, name)
+	})
 }
 
 // agentRunner is a runner of a plan of the region with the rigger section,
 // whose first server is this machine with the agent.
-func agentRunner(t *testing.T, norca, region, section string) (*Runner, *target, *localState) {
+func agentRunner(t *testing.T, norca, region, section string) (*Runner, *target) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -197,7 +167,7 @@ func agentRunner(t *testing.T, norca, region, section string) (*Runner, *target,
 	paths.BinDir = filepath.Dir(norca)
 	conn := &localState{LocalConnector: connector.NewLocalConnector(context.Background()), dir: filepath.Join(dir, "cli")}
 
-	return r, &target{node: m, isMaster: true, paths: paths, conn: conn}, conn
+	return r, &target{node: m, isMaster: true, paths: paths, conn: conn}
 }
 
 // applyTwice applies the stack of the plan, checks that the job of its
