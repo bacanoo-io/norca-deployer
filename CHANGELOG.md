@@ -144,8 +144,10 @@ GitHub release.
   and status. A binding's credentials, `ca_cert_pem` and `insecure_skip_verify` go to the sources at the origin of
   its repository only (scheme, host and port; an SSH key to ssh sources on the same host and port); the CLI also
   takes `RIGGER_GIT_*`, `RIGGER_OCI_*`, then the credentials of `rigger login`, and the ssh agent, as the `rigger`
-  program does; `gitops daemon` and `workbook watch` take the last two only with `--use-login-credentials`. The
-  operator reads a source on its node only with `-allow-file-urls`. A `stack_dir` may use modules beside it
+  program does; `gitops daemon` and `workbook watch` take the last two only with `--use-login-credentials`, and a
+  source on their machine only with `--allow-local-sources`. The operator reads a source on its node only with
+  `-allow-file-urls`. A source that differs from the lock file is refused without the commit or digest it has
+  now. A `stack_dir` may use modules beside it
   (`../modules`): it is packed from the Git checkout of the plan, else the directory of the plan; a binding's
   stack may use modules outside its `subpath`, fetched at the commit of the stack. `sync_registries` is still needed for modules of a registry: the servers check them
   against what they synced. See [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).

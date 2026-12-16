@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +58,10 @@ type Sources struct {
 	// for a program a person runs; the operator, which packs for every
 	// Binding author, only with -allow-file-urls.
 	AllowLocal bool
+
+	// LocalFlag is the flag that sets AllowLocal, which the refusal of a
+	// local source names; "" names the operator's -allow-file-urls.
+	LocalFlag string
 
 	// Environment takes the credentials of the environment of the rigger
 	// program (RIGGER_GIT_* and RIGGER_OCI_*) for a repository a binding
@@ -352,7 +357,7 @@ func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigg
 		fetcher = f
 	}
 
-	guarded := &guardedFetcher{inner: fetcher, allowLocal: p.sources.AllowLocal, cache: p.sources.Cache}
+	guarded := &guardedFetcher{inner: fetcher, allowLocal: p.sources.AllowLocal, localFlag: p.sources.LocalFlag, cache: p.sources.Cache}
 
 	opts = append([]rigger.Option{rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(guarded)}, opts...)
 
@@ -500,7 +505,8 @@ func diagsError(diags hcl.Diagnostics) error {
 }
 
 // diagText is a diagnostic as one line: its place in the stack, its summary
-// and its detail.
+// and its detail, without what a source is now where it differs from the
+// lock file (hideFound).
 func diagText(d *hcl.Diagnostic) string {
 	text := d.Summary
 	if d.Detail != "" {
@@ -511,7 +517,20 @@ func diagText(d *hcl.Diagnostic) string {
 		text = d.Subject.String() + ": " + text
 	}
 
-	return text
+	return hideFound(text)
+}
+
+// foundValue is what the Rigger library writes after the value a lock file
+// or an index records when a source differs from it: "(<recorded>, now
+// <found>)", a commit or a digest.
+var foundValue = regexp.MustCompile(`\(([^(),]+), now [^()]+\)`)
+
+// hideFound takes the commit and the digest a source has now out of the
+// text of a refusal, leaving the value recorded: the errors of a run reach
+// its events and its notifications, and whoever can push could pin a
+// source they cannot read to what they learn there.
+func hideFound(text string) string {
+	return foundValue.ReplaceAllString(text, "($1, now another)")
 }
 
 // CredentialsFor gives the credentials of a binding's repository (opts) to

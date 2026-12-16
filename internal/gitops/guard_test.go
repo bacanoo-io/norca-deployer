@@ -8,9 +8,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/credstore"
@@ -312,4 +316,202 @@ func TestGitOpsSync_ModuleOutsideTheSubpathMissing(t *testing.T) {
 	if fetches != 2 {
 		t.Errorf("%d fetches, want the stack and modules/db once", fetches)
 	}
+}
+
+// A daemon reads no source on its machine by default, but its binding's
+// own repository is fetched outside the packer: a binding of a file://
+// repository still runs, and a stack of it that names a local registry is
+// refused with the flag that allows it.
+func TestGitOpsSync_DaemonFileBinding(t *testing.T) {
+	daemon := Sources{Environment: true, LocalFlag: "--allow-local-sources"}
+
+	repo := t.TempDir()
+	site := siteStack("unused")
+	writeTree(t, repo, map[string]string{
+		"stacks/site/stack.hcl":               "rigger {\n  name      = \"site\"\n  namespace = \"production\"\n}\n\nmodule \"db\" {\n  source = \"./modules/db\"\n}\n",
+		"stacks/site/modules/db/metadata.hcl": site["modules/db/metadata.hcl"],
+	})
+	commitAll(t, repo, "")
+
+	f := &fakeNorca{}
+	r := &Runner{Client: f, Sources: daemon}
+	b := &config.GitOpsBinding{Name: "b", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: fileURL(repo), Branch: branchOf(t, repo), Subpath: "stacks/site"}}
+	if _, err := r.Run(t.Context(), b, FetchOptionsFor(b), nil); err != nil {
+		t.Fatalf("a file:// binding of a daemon: %v", err)
+	}
+	if reqs := f.asked(); len(reqs) != 1 || len(reqs[0].Files) == 0 {
+		t.Fatalf("requests %v", f.called())
+	}
+
+	registry, _ := signedRegistry(t)
+	dir := t.TempDir()
+	writeTree(t, dir, siteStack(registry))
+	syncLock(t, dir)
+	want := "a local repository is not allowed here; it is read only with --allow-local-sources"
+	if _, _, err := NewPacker(daemon).Pack(t.Context(), stackFiles(t, dir)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a local registry: %v, want %q", err, want)
+	}
+}
+
+// moveTag points tag of the repository in dir at a new commit with a
+// changed file, and returns that commit.
+func moveTag(t *testing.T, dir, tag, file string) string {
+	t.Helper()
+	writeTree(t, dir, map[string]string{file: "variable \"replicas\" {\n  default = 2\n}\n"})
+	commit := commitAll(t, dir, "")
+	r, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteTag(tag); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CreateTag(tag, plumbing.NewHash(commit), nil); err != nil {
+		t.Fatal(err)
+	}
+	return commit
+}
+
+// A source that differs from its lock file is refused without what it is
+// now, the commit or the digest: the error reaches the events and the
+// notifications of the run, and whoever pushed could pin the lock to it.
+func TestPacker_LockMismatchHidesTheSourceNow(t *testing.T) {
+	registry := t.TempDir()
+	writeTree(t, registry, map[string]string{
+		"modules/api/metadata.hcl":  "module {\n  name    = \"api\"\n  version = \"1.0.0\"\n}\n",
+		"modules/api/variables.hcl": "variable \"replicas\" {\n  default = 1\n}\n",
+	})
+	first := commitAll(t, registry, "api/v1.0.0")
+
+	dir := t.TempDir()
+	writeTree(t, dir, siteStack(fileURL(registry)))
+	syncLock(t, dir)
+	files := stackFiles(t, dir)
+	allowed := Sources{AllowLocal: true}
+
+	// The digest the lock file records, changed: the content is now another.
+	lock := string(files["rigger.lock.hcl"])
+	m := regexp.MustCompile(`digest\s*=\s*"([^"]+)"`).FindStringSubmatch(lock)
+	if m == nil {
+		t.Fatalf("no digest in the lock file:\n%s", lock)
+	}
+	real := m[1]
+	fake := real[:len(real)-4] + "0000"
+	if fake == real {
+		fake = real[:len(real)-4] + "1111"
+	}
+	changed := maps.Clone(files)
+	changed["rigger.lock.hcl"] = []byte(strings.ReplaceAll(lock, real, fake))
+	_, _, err := NewPacker(allowed).Pack(t.Context(), changed)
+	if err == nil || strings.Contains(err.Error(), real) || !strings.Contains(err.Error(), "now another") {
+		t.Fatalf("a digest that differs: %v, want it without %s", err, real)
+	}
+
+	// The tag of the version moved to another commit.
+	moved := moveTag(t, registry, "api/v1.0.0", "modules/api/variables.hcl")
+	_, _, err = NewPacker(allowed).Pack(t.Context(), files)
+	if err == nil || strings.Contains(err.Error(), moved) || !strings.Contains(err.Error(), first) {
+		t.Fatalf("a tag that moved: %v, want %s without %s", err, first, moved)
+	}
+}
+
+func TestHideFound(t *testing.T) {
+	for in, want := range map[string]string{
+		"the content of acme/api 1.0.0 is not what the lock file records (sha256:aa, now sha256:bb)": "the content of acme/api 1.0.0 is not what the lock file records (sha256:aa, now another)",
+		"r v1: the tag points to another commit than the lock file records (c1, now c2)":             "r v1: the tag points to another commit than the lock file records (c1, now another)",
+		"nothing to hide (a, b)": "nothing to hide (a, b)",
+	} {
+		if got := hideFound(in); got != want {
+			t.Errorf("hideFound(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A module of the global registry and a git source of the same repository
+// take the same lock of the cache; a fetch of the global registry that
+// names no repository takes the whole cache.
+func TestGuardedFetcher_GlobalAndGitShareALock(t *testing.T) {
+	g := &guardedFetcher{inner: fetch.New(t.TempDir()), cache: t.TempDir()}
+	global := source.Request{Source: "acme/api", Kind: source.KindGlobal, Repository: "github.com/acme/modules", Namespace: "acme", Name: "api"}
+	direct := source.Request{Source: "https://github.com/acme/modules//api", Kind: source.KindGit, Repository: "https://github.com/acme/modules"}
+	other := source.Request{Source: "https://github.com/acme/other", Kind: source.KindGit, Repository: "https://github.com/acme/other"}
+
+	waits := func(req source.Request) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		unlock, err := g.lock(ctx, req, true)
+		if err == nil {
+			unlock()
+		}
+		return err != nil
+	}
+
+	unlock, err := g.lock(t.Context(), global, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waits(direct) {
+		t.Error("a git source of the repository of a global module took its lock at the same time")
+	}
+	if waits(other) {
+		t.Error("another repository waited for the global module")
+	}
+	unlock()
+	if waits(direct) {
+		t.Error("the lock was not given back")
+	}
+
+	global.Repository = ""
+	unlock, err = g.lock(t.Context(), global, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waits(other) {
+		t.Error("a fetch of the global registry without its repository did not take the whole cache")
+	}
+	unlock()
+}
+
+// A waiter gives up when its context ends, and leaves nothing behind.
+func TestCacheLocks_CancelledWaiter(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := mirrorLocks.lock(t.Context(), dir, []string{"r"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := mirrorLocks.lock(ctx, dir, []string{"r"}, false)
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled waiter: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled waiter still waits")
+	}
+
+	unlock()
+	abs, _ := filepath.Abs(dir)
+	mirrorLocks.mu.Lock()
+	left := mirrorLocks.caches[filepath.Clean(abs)]
+	mirrorLocks.mu.Unlock()
+	if left != nil {
+		t.Fatalf("the lock of the cache stays: %+v", left)
+	}
+
+	// The key is free again.
+	unlock, err = mirrorLocks.lock(t.Context(), dir, []string{"r"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
 }

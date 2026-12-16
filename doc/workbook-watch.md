@@ -87,7 +87,9 @@ norca-deployer workbook watch --config norca-workbook.hcl --mode plan-only
 only read (release `read` and read on what the plans compare). `--no-poll` runs on webhooks only. The sources of
 the stacks are fetched with the credentials of the binding and `RIGGER_GIT_*`, `RIGGER_OCI_*` only;
 `--use-login-credentials` adds those of `rigger login` and the ssh agent, with the risk that a run a webhook starts
-may then read every repository the person who runs the watcher may read. The watcher
+may then read every repository the person who runs the watcher may read. A source that is a `file://` URL, a
+local path or `dir://` is refused unless `--allow-local-sources` lets everyone who can push read that machine's
+repositories. The watcher
 stops on `SIGINT`/`SIGTERM` (Ctrl+C), letting a running operation of the servers go on unless the policy says
 `cancel_on_shutdown`.
 

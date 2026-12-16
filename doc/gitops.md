@@ -534,6 +534,12 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   `RIGGER_GIT_*`, `RIGGER_OCI_*` only. `--use-login-credentials` adds those of `rigger login` and the ssh agent of
   the person who runs the daemon; the risk is that a run a webhook starts may then read every repository that
   person may read.
+- **Sources on the daemon's machine.** A source of a stack that is a `file://` URL, a local path or `dir://` is
+  refused; `--allow-local-sources` takes them, and everyone who can push to a binding may then read the
+  repositories and directories of that machine. The binding's own repository may still be a `file://` URL.
+- **The cache of the sources** in the cache directory of the user is shared by the daemon and `gitops run`, but
+  only the fetches of one process wait for each other: don't run `gitops run` as the same user while the daemon
+  fetches.
 - **Proxies.** With `--workbook-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
   that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
   ([Placement and proxies](workbook.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can

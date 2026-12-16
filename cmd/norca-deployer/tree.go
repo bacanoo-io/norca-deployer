@@ -396,13 +396,20 @@ func cliSources() gitops.Sources {
 const useLoginUsage = "Fetch the sources of the stacks also with the credentials of rigger login and the ssh agent of the person who runs the daemon " +
 	"(risk: a run started by a webhook reads every repository that person may read)"
 
+// allowLocalUsage is the help of the flag --allow-local-sources of the
+// daemons.
+const allowLocalUsage = "Take sources of the stacks that are a file:// URL, a local path or dir://: repositories and directories on the daemon's machine, " +
+	"which everyone who can push to a binding may then read (off: such a source is refused)"
+
 // daemonSources are where a daemon, which runs unattended from webhooks and
 // polls, fetches the sources of its stacks: into the cache of the user,
 // with the credentials of each binding and of the environment (RIGGER_*)
-// only, unless useLogin also gives it those of the person.
-func daemonSources(useLogin bool) gitops.Sources {
+// only, unless useLogin also gives it those of the person; a source on its
+// machine only with allowLocal.
+func daemonSources(useLogin, allowLocal bool) gitops.Sources {
 	s := cliSources()
 	s.Login = useLogin
+	s.AllowLocal, s.LocalFlag = allowLocal, "--allow-local-sources"
 
 	return s
 }

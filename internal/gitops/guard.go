@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/bacanoo-io/norca/rigger/fetch"
@@ -20,6 +21,8 @@ import (
 type guardedFetcher struct {
 	inner      source.Fetcher
 	allowLocal bool
+	// localFlag is the flag that allows local sources (Sources.LocalFlag).
+	localFlag string
 	// cache is the directory of the shared cache, "" for a temporary one,
 	// which no other pack uses.
 	cache string
@@ -30,7 +33,11 @@ func (g *guardedFetcher) Versions(ctx context.Context, req source.Request) ([]so
 		return nil, err
 	}
 
-	defer mirrorLocks.lock(g.cache, mirrorKey(req))()
+	unlock, err := g.lock(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	return g.inner.Versions(ctx, req)
 }
@@ -40,87 +47,178 @@ func (g *guardedFetcher) Fetch(ctx context.Context, req source.Request) (source.
 		return source.Fetched{}, err
 	}
 
-	defer mirrorLocks.lock(g.cache, mirrorKey(req))()
+	unlock, err := g.lock(ctx, req, true)
+	if err != nil {
+		return source.Fetched{}, err
+	}
+	defer unlock()
 
 	return g.inner.Fetch(ctx, req)
 }
 
 // check refuses a source the packing machine reads in place (a file://
-// URL, a path, a directory) unless the sources allow it: the operator packs
-// for every Binding author, and the repositories of its host (another
-// binding's copy in the cache among them) are not theirs to read.
+// URL, a path, a directory) unless the sources allow it: the operator and
+// the daemons pack for whoever can push, and the repositories of their
+// host (another binding's copy in the cache among them) are not theirs to
+// read.
 func (g *guardedFetcher) check(req source.Request) error {
 	if g.allowLocal || (req.Kind != source.KindDirectory && !fetch.LocalRepository(req.Repository)) {
 		return nil
+	}
+
+	if g.localFlag != "" {
+		return fmt.Errorf("%s: a local repository is not allowed here; it is read only with %s", source.Redact(req.Source), g.localFlag)
 	}
 
 	return fmt.Errorf("%s: a local repository is not allowed here; the operator reads local repositories only with -allow-file-urls",
 		source.Redact(req.Source))
 }
 
-// mirrorKey names the copy of a source in a cache: its kind and its
-// repository as the fetcher of the cache names it.
-func mirrorKey(req source.Request) string {
-	if req.Repository == "" {
-		return string(req.Kind)
+// lock takes the locks of the copies in the cache that a request reads or
+// writes, waiting no longer than ctx: the copy of its repository, keyed by
+// the repository alone (fetch.CanonicalRepository), so that a module of
+// the global registry and a git source of the same repository take the
+// same lock; for the global registry, the copy of its index too. A fetch
+// of the global registry whose repository the request does not name
+// learns it from the index only: it takes the whole cache.
+func (g *guardedFetcher) lock(ctx context.Context, req source.Request, fetching bool) (unlock func(), err error) {
+	if g.cache == "" || req.Kind == source.KindDirectory {
+		return func() {}, nil
 	}
 
-	return string(req.Kind) + " " + fetch.CanonicalRepository(req.Repository)
+	var keys []string
+
+	whole := false
+
+	if req.Kind == source.KindGlobal {
+		keys = append(keys, fetch.CanonicalRepository(g.globalRegistry()))
+		whole = fetching && req.Repository == ""
+	}
+
+	if req.Repository != "" {
+		keys = append(keys, fetch.CanonicalRepository(req.Repository))
+	}
+
+	unlock, err = mirrorLocks.lock(ctx, g.cache, keys, whole)
+	if err != nil {
+		return nil, fmt.Errorf("%s: waiting for another fetch of the same repository: %w", source.Redact(req.Source), err)
+	}
+
+	return unlock, nil
+}
+
+// globalRegistry is the address of the global registry the fetcher reads.
+func (g *guardedFetcher) globalRegistry() string {
+	if r, ok := g.inner.(interface{ GlobalRegistry() string }); ok {
+		return r.GlobalRegistry()
+	}
+
+	return fetch.DefaultGlobalRegistry
 }
 
 // mirrorLocks are the locks of the copies of the sources in the caches of
 // the process: the packers of two bindings that run at once share the
 // cache, and one fetch of a repository must not write its copy while
 // another reads or writes it.
-var mirrorLocks = &keyedLocks{held: map[string]*keyedLock{}}
+var mirrorLocks = &cacheLocks{caches: map[string]*cacheLock{}}
 
-// keyedLocks are mutexes by a key, made when one is first asked and dropped
-// when no one holds or waits for it.
-type keyedLocks struct {
-	mu   sync.Mutex
-	held map[string]*keyedLock
+// cacheLocks are the locks of the caches of the process, by directory.
+type cacheLocks struct {
+	mu     sync.Mutex
+	caches map[string]*cacheLock
 }
 
-type keyedLock struct {
-	mu sync.Mutex
-	// users hold the lock or wait for it.
+// cacheLock is the lock of one cache while someone holds a part of it or
+// waits for one: a lock per key, or the whole cache.
+type cacheLock struct {
+	held  map[string]bool
+	whole bool
+	// users hold a lock of the cache or wait for one.
 	users int
+	// changed is closed, and replaced, when a lock is given back.
+	changed chan struct{}
 }
 
-// lock locks the copy key of the cache dir and returns its unlock; a
-// temporary cache ("") is one pack's own and needs no lock.
-func (l *keyedLocks) lock(dir, key string) (unlock func()) {
-	if dir == "" {
-		return func() {}
+// free reports whether the keys, or the whole cache, can be taken.
+func (c *cacheLock) free(keys []string, whole bool) bool {
+	if c.whole {
+		return false
 	}
 
+	if whole {
+		return len(c.held) == 0
+	}
+
+	return !slices.ContainsFunc(keys, func(k string) bool { return c.held[k] })
+}
+
+// lock takes the keys of the cache dir, or the whole cache, and returns
+// what gives them back. A waiter gives up when its ctx ends.
+func (l *cacheLocks) lock(ctx context.Context, dir string, keys []string, whole bool) (unlock func(), err error) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
 
-	k := filepath.Clean(dir) + "\x00" + key
+	dir = filepath.Clean(dir)
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
 
 	l.mu.Lock()
 
-	e := l.held[k]
-	if e == nil {
-		e = &keyedLock{}
-		l.held[k] = e
+	c := l.caches[dir]
+	if c == nil {
+		c = &cacheLock{held: map[string]bool{}, changed: make(chan struct{})}
+		l.caches[dir] = c
 	}
 
-	e.users++
+	c.users++
+
+	for !c.free(keys, whole) {
+		changed := c.changed
+		l.mu.Unlock()
+
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			l.mu.Lock()
+			l.leave(dir, c)
+			l.mu.Unlock()
+
+			return nil, ctx.Err()
+		}
+
+		l.mu.Lock()
+	}
+
+	c.whole = whole
+	for _, k := range keys {
+		c.held[k] = true
+	}
+
 	l.mu.Unlock()
 
-	e.mu.Lock()
-
 	return func() {
-		e.mu.Unlock()
-
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
-		if e.users--; e.users == 0 {
-			delete(l.held, k)
+		if whole {
+			c.whole = false
 		}
+
+		for _, k := range keys {
+			delete(c.held, k)
+		}
+
+		close(c.changed)
+		c.changed = make(chan struct{})
+
+		l.leave(dir, c)
+	}, nil
+}
+
+// leave drops a user of the cache c of dir, and c when it has none; l.mu
+// is held.
+func (l *cacheLocks) leave(dir string, c *cacheLock) {
+	if c.users--; c.users == 0 {
+		delete(l.caches, dir)
 	}
 }
