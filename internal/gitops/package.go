@@ -49,10 +49,10 @@ type Sources struct {
 	// "" fetches into a temporary directory, removed after each pack.
 	Cache string
 
-	// Env takes the credentials the rigger program takes from its
-	// environment (EnvCredentials) for a repository a binding gives none
-	// for: for a program a person runs, not for the operator.
-	Env bool
+	// Rigger takes the credentials of the rigger program (RiggerCredentials:
+	// the environment, then rigger login) for a repository a binding gives
+	// none for: for a program a person runs, not for the operator.
+	Rigger bool
 }
 
 // Packer packs the stacks of one run, each once: a plan, an apply, a
@@ -357,7 +357,7 @@ func (p *Packer) newFetcher() (f *fetch.Fetcher, done func(), err error) {
 // setCredentials gives f the credentials of the run: those of the binding
 // for its host, else those of the environment when the sources take them.
 func (p *Packer) setCredentials(f *fetch.Fetcher) *fetch.Fetcher {
-	git, env := p.git, p.sources.Env
+	git, rig := p.git, p.sources.Rigger
 
 	f.SetCredentials(func(ctx context.Context, repository string) (*fetch.Credentials, error) {
 		if git != nil {
@@ -366,15 +366,15 @@ func (p *Packer) setCredentials(f *fetch.Fetcher) *fetch.Fetcher {
 			}
 		}
 
-		if env {
-			return EnvCredentials(ctx, repository)
+		if rig {
+			return RiggerCredentials(ctx, repository)
 		}
 
 		return nil, nil
 	})
 
-	if env {
-		f.SetOCICredentials(envOCICredentials)
+	if rig {
+		f.SetOCICredentials(riggerOCICredentials)
 	}
 
 	return f

@@ -142,9 +142,9 @@ GitHub release.
   between runs (`.norca-deployer/cache/rigger/` for `apply`, `norca-deployer/rigger` in the cache directory of the
   user for the other commands, `-data-dir` of `norca-gitops`), and a run packs each stack once for its plan, apply
   and status. A binding's credentials, `ca_cert_pem` and `insecure_skip_verify` go to the sources on the host of its
-  repository only; the CLI also takes `RIGGER_GIT_*`, `RIGGER_OCI_*` and the ssh agent, as the `rigger` program
-  does. A `stack_dir` may use modules beside it (`../modules`): it is packed from the Git checkout of the plan, else
-  the directory of the plan. `sync_registries` is still needed for modules of a registry: the servers check them
+  repository only; the CLI also takes `RIGGER_GIT_*`, `RIGGER_OCI_*`, then the credentials of `rigger login`, and
+  the ssh agent, as the `rigger` program does. A `stack_dir` may use modules beside it (`../modules`): it is
+  packed from the Git checkout of the plan, else the directory of the plan. `sync_registries` is still needed for modules of a registry: the servers check them
   against what they synced. See [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).
 - `workbook validate --rigger` evaluates the built stacks with the Rigger library of the deployer, in its own
   process, as `rigger stack validate` does; no `rigger` program is run, and `--rigger-bin` is gone. The jobs of the

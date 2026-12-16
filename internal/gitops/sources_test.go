@@ -24,6 +24,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/server"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 
+	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
@@ -311,6 +312,8 @@ func TestPacker_BindingCA(t *testing.T) {
 func TestPacker_EnvironmentCredentials(t *testing.T) {
 	g, dir := registryStack(t, false, "deployer", "s3cr3t")
 	host := strings.TrimPrefix(g.srv.URL, "http://")
+	credentials := filepath.Join(t.TempDir(), "credentials.json")
+	t.Setenv(credstore.FileEnv, credentials)
 
 	if _, err := NewPacker(Sources{}).SyncLock(t.Context(), os.DirFS(dir), "."); err == nil {
 		t.Fatal("the sources were read without credentials")
@@ -321,27 +324,92 @@ func TestPacker_EnvironmentCredentials(t *testing.T) {
 	t.Setenv("RIGGER_GIT_PASSWORD", "s3cr3t")
 
 	if _, err := NewPacker(Sources{}).SyncLock(t.Context(), os.DirFS(dir), "."); err == nil {
-		t.Fatal("sources without Env took the credentials of the environment")
+		t.Fatal("sources without Rigger took the credentials of the environment")
 	}
 
 	denied := g.denied.Load()
-	lockWith(t, NewPacker(Sources{Env: true}), dir)
-	if _, _, err := NewPacker(Sources{Env: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
+	lockWith(t, NewPacker(Sources{Rigger: true}), dir)
+	if _, _, err := NewPacker(Sources{Rigger: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
 		t.Fatal(err)
+	}
+	if got := g.denied.Load(); got != denied {
+		t.Errorf("%d requests went without the credentials", got-denied)
+	}
+
+	// Without the environment, those rigger login keeps.
+	t.Setenv("RIGGER_GIT_PASSWORD", "")
+	if err := credstore.New(credentials, os.Getenv).Login(g.srv.URL, "deployer", "s3cr3t"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewPacker(Sources{Rigger: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
+		t.Fatalf("with the credentials of rigger login: %v", err)
 	}
 	if got := g.denied.Load(); got != denied {
 		t.Errorf("%d requests went without the credentials", got-denied)
 	}
 }
 
+// The credentials of the environment come first, then those rigger login
+// keeps, by host, for git and OCI alike.
+func TestRiggerCredentials_Order(t *testing.T) {
+	credentials := filepath.Join(t.TempDir(), "credentials.json")
+	t.Setenv(credstore.FileEnv, credentials)
+	store := credstore.New(credentials, os.Getenv)
+	for host, user := range map[string]string{"git.example.com": "login", "other.example.com": "other-login", "registry.example.com": "oci-login"} {
+		if err := store.Login(host, user, user+"-password"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("RIGGER_GIT_HOST", "git.example.com")
+	t.Setenv("RIGGER_GIT_USERNAME", "env")
+	t.Setenv("RIGGER_GIT_PASSWORD", "env-password")
+	t.Setenv("RIGGER_OCI_HOST", "registry.example.com")
+	t.Setenv("RIGGER_OCI_USERNAME", "oci-env")
+	t.Setenv("RIGGER_OCI_PASSWORD", "oci-env-password")
+
+	for repository, want := range map[string]string{
+		"https://git.example.com/o/r":   "env",
+		"https://other.example.com/o/r": "other-login",
+		"https://github.com/o/r":        "",
+	} {
+		c, err := RiggerCredentials(t.Context(), repository)
+		if err != nil {
+			t.Fatalf("%s: %v", repository, err)
+		}
+		if got := ""; c != nil {
+			got = c.Username
+			if got != want {
+				t.Errorf("%s: user %q, want %q", repository, got, want)
+			}
+		} else if want != "" {
+			t.Errorf("%s: no credentials, want those of %s", repository, want)
+		}
+	}
+
+	if user, _, ok, err := riggerOCICredentials("registry.example.com"); err != nil || !ok || user != "oci-env" {
+		t.Errorf("OCI: %q %t %v, want those of the environment", user, ok, err)
+	}
+
+	// Without the environment, rigger login's.
+	t.Setenv("RIGGER_GIT_PASSWORD", "")
+	t.Setenv("RIGGER_OCI_PASSWORD", "")
+	if c, err := RiggerCredentials(t.Context(), "https://git.example.com/o/r"); err != nil || c == nil || c.Username != "login" {
+		t.Errorf("git without the environment: %+v %v, want rigger login's", c, err)
+	}
+	if user, _, ok, err := riggerOCICredentials("registry.example.com"); err != nil || !ok || user != "oci-login" {
+		t.Errorf("OCI without the environment: %q %t %v, want rigger login's", user, ok, err)
+	}
+}
+
 // The credentials of the environment go to the host RIGGER_GIT_HOST names,
 // over https (http on this machine only), and the password needs the host.
-func TestEnvCredentials(t *testing.T) {
+func TestRiggerCredentials_Environment(t *testing.T) {
+	t.Setenv(credstore.FileEnv, filepath.Join(t.TempDir(), "credentials.json"))
 	t.Setenv("RIGGER_GIT_USERNAME", "u")
 	t.Setenv("RIGGER_GIT_PASSWORD", "p")
 	t.Setenv("RIGGER_GIT_HOST", "")
 
-	if _, err := EnvCredentials(t.Context(), "https://git.example.com/o/r"); err == nil || !strings.Contains(err.Error(), "RIGGER_GIT_HOST") {
+	if _, err := RiggerCredentials(t.Context(), "https://git.example.com/o/r"); err == nil || !strings.Contains(err.Error(), "RIGGER_GIT_HOST") {
 		t.Fatalf("a password without a host: %v", err)
 	}
 
@@ -353,7 +421,7 @@ func TestEnvCredentials(t *testing.T) {
 		"https://git.example.com:8443/o/r":    false,
 		"https://github.com/o/r":              false,
 	} {
-		c, err := EnvCredentials(t.Context(), repository)
+		c, err := RiggerCredentials(t.Context(), repository)
 		if err != nil {
 			t.Fatalf("%s: %v", repository, err)
 		}
@@ -362,11 +430,11 @@ func TestEnvCredentials(t *testing.T) {
 		}
 	}
 
-	if _, err := EnvCredentials(t.Context(), "http://git.example.com/o/r"); err == nil || !strings.Contains(err.Error(), "https only") {
+	if _, err := RiggerCredentials(t.Context(), "http://git.example.com/o/r"); err == nil || !strings.Contains(err.Error(), "https only") {
 		t.Errorf("http to another machine: %v", err)
 	}
 
-	if c, err := EnvCredentials(t.Context(), "git@git.example.com:o/r.git"); err != nil || c == nil || !c.SSHAgent {
+	if c, err := RiggerCredentials(t.Context(), "git@git.example.com:o/r.git"); err != nil || c == nil || !c.SSHAgent {
 		t.Errorf("ssh: %+v %v, want the ssh agent", c, err)
 	}
 }

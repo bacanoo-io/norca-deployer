@@ -82,13 +82,13 @@ The package holds:
 
 The servers take no stack without the manifest. They fetch nothing: they compute the digest of every source in the package again, check it against the lock file and the manifest, and evaluate exactly what was sent. A stack that the library refuses to pack (a module that is not in the lock file, a file that is no file of a stack) stops the apply before anything is sent.
 
-The sources are fetched on the operator machine into the cache `.norca-deployer/cache/rigger/` next to the plan, which stays from one apply to the next: a later apply asks each repository only whether it changed, and transfers only what is new. They are fetched with the credentials the rigger program takes from its environment:
+The sources are fetched on the operator machine into the cache `.norca-deployer/cache/rigger/` next to the plan, which stays from one apply to the next: a later apply asks each repository only whether it changed, and transfers only what is new. They are fetched with the credentials the rigger program has, those of its environment first:
 
 - a Git repository over https with `RIGGER_GIT_USERNAME` and `RIGGER_GIT_PASSWORD`, when its host is the one `RIGGER_GIT_HOST` names, over https only (http on `localhost`); a password without `RIGGER_GIT_HOST` is an error;
 - a Git repository over ssh with the keys of the ssh agent;
 - an OCI registry with `RIGGER_OCI_USERNAME` and `RIGGER_OCI_PASSWORD`, for the host of `RIGGER_OCI_HOST`.
 
-The credentials `rigger login` keeps are not read: the Rigger library has no reader of them. Give the same credentials in the variables above.
+For a host the environment names no credentials for, those `rigger login` keeps for it are taken (the file of `RIGGER_CREDENTIALS_FILE`, else `rigger/credentials.json` in the configuration directory of the user), over https only (http on `localhost`).
 
 ## Modules of a registry
 

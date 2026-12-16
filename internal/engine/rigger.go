@@ -156,7 +156,7 @@ func (r *Runner) waitForServers(ctx context.Context, client gitops.APIClient) er
 // the cache of the state directory, kept between applies, with the
 // credentials the rigger program takes from the environment.
 func (r *Runner) riggerSources() gitops.Sources {
-	return gitops.Sources{Cache: filepath.Join(r.store.CacheDir(), "rigger"), Env: true}
+	return gitops.Sources{Cache: filepath.Join(r.store.CacheDir(), "rigger"), Rigger: true}
 }
 
 // riggerPacker is the packer of the stacks of an apply.

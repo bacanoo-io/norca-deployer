@@ -387,7 +387,7 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 // pack: into the cache of the user, with the credentials the rigger
 // program takes from the environment.
 func cliSources() gitops.Sources {
-	return gitops.Sources{Cache: gitops.UserSourceCache(), Env: true}
+	return gitops.Sources{Cache: gitops.UserSourceCache(), Rigger: true}
 }
 
 // client is a client of the region's endpoint with a token.

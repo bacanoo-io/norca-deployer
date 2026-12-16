@@ -20,6 +20,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
+	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 )
 
@@ -139,18 +140,18 @@ func UserSourceCache() string {
 	return filepath.Join(dir, "norca-deployer", "rigger")
 }
 
-// EnvCredentials are the credentials of a git repository that the rigger
-// program takes from its environment: an ssh repository authenticates with
-// the keys of the ssh agent; one over https with RIGGER_GIT_USERNAME and
-// RIGGER_GIT_PASSWORD when its host is the one RIGGER_GIT_HOST names, over
-// https only (http on localhost). The credentials rigger login keeps are
-// not read: the library does not export their store.
-func EnvCredentials(_ context.Context, repository string) (*fetch.Credentials, error) {
+// RiggerCredentials are the credentials of a git repository that the
+// rigger program has: an ssh repository authenticates with the keys of the
+// ssh agent; one over https with those of the environment
+// (RIGGER_GIT_USERNAME and RIGGER_GIT_PASSWORD when its host is the one
+// RIGGER_GIT_HOST names), else those rigger login keeps for its host, over
+// https only (http on localhost).
+func RiggerCredentials(_ context.Context, repository string) (*fetch.Credentials, error) {
 	if fetch.SSHRepository(repository) {
 		return &fetch.Credentials{SSHAgent: true}, nil
 	}
 
-	user, password, ok, err := envCredentials("GIT", fetch.RepositoryURL(repository))
+	user, password, ok, err := riggerCredentials(credstore.Git, fetch.RepositoryURL(repository))
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -158,11 +159,26 @@ func EnvCredentials(_ context.Context, repository string) (*fetch.Credentials, e
 	return &fetch.Credentials{Username: user, Password: password}, nil
 }
 
-// envOCICredentials are those of an OCI registry, by its host:
-// RIGGER_OCI_USERNAME and RIGGER_OCI_PASSWORD for the host of
-// RIGGER_OCI_HOST.
-func envOCICredentials(host string) (user, password string, ok bool, err error) {
-	return envCredentials("OCI", host)
+// riggerOCICredentials are those of an OCI registry, by its host: of
+// RIGGER_OCI_* for the host of RIGGER_OCI_HOST, else of rigger login.
+func riggerOCICredentials(host string) (user, password string, ok bool, err error) {
+	return riggerCredentials(credstore.OCI, host)
+}
+
+// riggerCredentials are the credentials of the kind for a request to
+// address: those of the environment first, then those rigger login keeps
+// (credstore, the file of RIGGER_CREDENTIALS_FILE or of the user).
+func riggerCredentials(kind credstore.Kind, address string) (user, password string, ok bool, err error) {
+	if user, password, ok, err = envCredentials(string(kind), address); err != nil || ok {
+		return user, password, ok, err
+	}
+
+	store, err := credstore.Default()
+	if err != nil {
+		return "", "", false, fmt.Errorf("the credentials of rigger login: %w", err)
+	}
+
+	return store.Lookup(kind, address)
 }
 
 // envCredentials are the credentials of the environment for a request to

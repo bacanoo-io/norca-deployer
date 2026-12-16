@@ -28,9 +28,9 @@ A binding ties one stack directory of a repository to a namespace and a region. 
 - **The credentials of the binding go to its own host only.** Its token, password or SSH key, `ca_cert_pem` and
   `insecure_skip_verify` are used for the sources on the host of the binding's repository (on any port). A
   source on another host is read without them: anonymously, and verified against the CAs of the system. A run
-  of the CLI (`gitops run`, `gitops daemon`, `workbook watch`) also takes the credentials the rigger program takes
-  from its environment, for a source the binding gives none for (`RIGGER_GIT_*`, `RIGGER_OCI_*`, the ssh agent;
-  see [Rigger stacks](rigger.md#how-the-stack-is-applied)); the operator in the cluster does not.
+  of the CLI (`gitops run`, `gitops daemon`, `workbook watch`) also takes the credentials the rigger program has,
+  for a source the binding gives none for (`RIGGER_GIT_*`, `RIGGER_OCI_*`, then those of `rigger login`, and the
+  ssh agent; see [Rigger stacks](rigger.md#how-the-stack-is-applied)); the operator in the cluster does not.
 - The sources stay in a cache between runs, so a run asks each repository only whether it changed: the CLI's
   in the cache directory of the user (`norca-deployer/rigger`), the operator's in its data directory
   (`-data-dir`). A run packs each stack once, for its plan, its apply and its status.
