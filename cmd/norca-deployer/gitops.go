@@ -418,7 +418,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
-	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
 	// Without verify keys the run asks the servers before it sends the
@@ -495,6 +495,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		Tree:          applier,
 		Notifications: notifications,
 		GitPath:       git,
+		Sources:       cliSources(),
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
@@ -1266,7 +1267,7 @@ is refused.`,
 				return err
 			}
 			out := cmd.OutOrStdout()
-			runner := &gitops.Runner{Client: client, Tree: applier, Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) }}
+			runner := &gitops.Runner{Client: client, Tree: applier, Sources: cliSources(), Report: func(e gitops.Event) { fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details) }}
 			res, err := runner.Run(cmd.Context(), b, opts, b.Values)
 			if err != nil {
 				return err

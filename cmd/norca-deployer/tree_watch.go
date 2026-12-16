@@ -176,6 +176,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		Notifications: s.notifications,
 		GitPath:       git,
 		TreeAPI:       true,
+		Sources:       cliSources(),
 	})
 
 	bound := &s.bindings[0]

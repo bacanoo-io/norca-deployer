@@ -379,7 +379,15 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 	return &tree.Runner{
 		Client: def, ClientFor: clientFor, Report: reportTo(w),
 		Tree: s.tree.Manifest.Tree.Name, Guards: guards,
+		Packer: gitops.NewPacker(cliSources()),
 	}, nil
+}
+
+// cliSources are where the commands fetch the sources of the stacks they
+// pack: into the cache of the user, with the credentials the rigger
+// program takes from the environment.
+func cliSources() gitops.Sources {
+	return gitops.Sources{Cache: gitops.UserSourceCache(), Env: true}
 }
 
 // client is a client of the region's endpoint with a token.
@@ -495,12 +503,11 @@ the request to the servers.`,
 }
 
 // newTreeValidateCmd is tree validate: the offline checks of a tree, and
-// with --rigger the installed rigger program on the built stacks.
+// with --rigger the evaluation of each built stack by the Rigger library.
 func newTreeValidateCmd() *cobra.Command {
 	var (
 		f            treeFlags
 		rigger       bool
-		bin          string
 		format       string
 		changedSince string
 	)
@@ -511,9 +518,10 @@ func newTreeValidateCmd() *cobra.Command {
 		Long: `Check a workbook without a cluster: the paths and names, the manifest, the kinds,
 the reserved names, the written stacks and their modules, the value forms
 (with the key, directory and variables of the startup configuration), and the
-syntax of every HCL file of the stacks it builds. With --rigger the installed
-rigger program runs rigger stack validate on each built stack. The servers'
-plan (workbook plan) checks the rest. With --changed-since REF it also lists the
+syntax of every HCL file of the stacks it builds. With --rigger each built stack
+is also evaluated as rigger stack validate evaluates it, with the Rigger library
+of this program; its sources are fetched, and its jobs are not decoded (their
+decoder is Norca's). The servers' plan (workbook plan) checks the rest. With --changed-since REF it also lists the
 files changed since a Git ref and the stacks and kinds they change, for the
 review of a pull request.`,
 		Args: usageArgs(cobra.NoArgs),
@@ -529,7 +537,7 @@ review of a pull request.`,
 				err = tree.CheckSyntax(s.stacks)
 			}
 			if err == nil && rigger {
-				err = tree.RiggerValidate(cmd.Context(), bin, s.stacks)
+				err = tree.RiggerValidate(cmd.Context(), gitops.NewPacker(cliSources()), s.stacks)
 			}
 			var touched []tree.Touched
 			if err == nil && changedSince != "" {
@@ -570,8 +578,7 @@ review of a pull request.`,
 	}
 
 	f.register(cmd, false)
-	cmd.Flags().BoolVar(&rigger, "rigger", false, "Also run rigger stack validate on each built stack")
-	cmd.Flags().StringVar(&bin, "rigger-bin", "rigger", "The rigger program --rigger runs")
+	cmd.Flags().BoolVar(&rigger, "rigger", false, "Also evaluate each built stack as rigger stack validate does")
 	cmd.Flags().StringVar(&format, "format", "text", "The output: text or json")
 	cmd.Flags().StringVar(&changedSince, "changed-since", "", "List the files changed since this Git ref and the stacks and kinds they change")
 	return cmd

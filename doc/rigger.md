@@ -82,7 +82,13 @@ The package holds:
 
 The servers take no stack without the manifest. They fetch nothing: they compute the digest of every source in the package again, check it against the lock file and the manifest, and evaluate exactly what was sent. A stack that the library refuses to pack (a module that is not in the lock file, a file that is no file of a stack) stops the apply before anything is sent.
 
-The sources are fetched on the operator machine into a temporary directory, removed after the pack, without credentials: a stack of the plan uses public sources, or the modules of its own directory.
+The sources are fetched on the operator machine into the cache `.norca-deployer/cache/rigger/` next to the plan, which stays from one apply to the next: a later apply asks each repository only whether it changed, and transfers only what is new. They are fetched with the credentials the rigger program takes from its environment:
+
+- a Git repository over https with `RIGGER_GIT_USERNAME` and `RIGGER_GIT_PASSWORD`, when its host is the one `RIGGER_GIT_HOST` names, over https only (http on `localhost`); a password without `RIGGER_GIT_HOST` is an error;
+- a Git repository over ssh with the keys of the ssh agent;
+- an OCI registry with `RIGGER_OCI_USERNAME` and `RIGGER_OCI_PASSWORD`, for the host of `RIGGER_OCI_HOST`.
+
+The credentials `rigger login` keeps are not read: the Rigger library has no reader of them. Give the same credentials in the variables above.
 
 ## Modules of a registry
 
@@ -98,6 +104,7 @@ rigger {
 - `global` is the global registry, which every cluster has. Another name is a registry of the cluster (an object of the kind `rigger.norca.io/Registry`), which must exist: the deployer does not create it.
 - The deployer syncs each name through the API of the first server (`PUT /v1/rigger/registry/<name>/sync`), in the region the stack names, else the region of the servers. A sync that fails stops the apply, before the stack is sent.
 - The versions of the stack do not move with a registry: its lock file names them.
+- **A stack with modules of a registry needs the registry synced**, even though the package holds the modules. The servers check each source of the package: a source counts as a module of a registry only against the index of the global registry they synced, or the mirror tag of a registry of the cluster. While the index of the global registry is not synced the servers refuse the stack with HTTP 503 rather than take its modules unchecked. Name the registries of the stack in `sync_registries`, or sync them otherwise (`rigger registry sync <name>`) before the apply.
 - A stack of only the modules of its own directory needs no registry. Rigger has no built-in modules: `builtin/<name>` is refused, and the redis module is `norca/redis` of the global registry.
 
 ## What happens
@@ -203,14 +210,15 @@ The masters come first, then the clients; the nodes of `decommission` are not in
 
 - `stack_dir` is a directory with a `stack.hcl`, relative to the plan file; a directory that is missing stops the apply, and the error names it.
 - **The stack has a directory of its own.** All of its files go to the servers in the package, so a `stack_dir` that is the directory of the plan, or one that holds it, is refused: the keys of the cluster (`certs/`) are next to the plan.
-- The modules of the stack itself are in its directory (`source = "./modules/api"`). A module from beside the directory (`source = "../modules/api"`) is not packed, and the apply stops: publish such a module in a registry, or move it into the stack.
+- The modules of the stack may be in its directory (`source = "./modules/api"`) or beside it (`source = "../modules/api"`). The stack is packed from the root of the Git checkout that holds the plan, or from the directory of the plan when it is in none, and a module source may lead anywhere inside that root, never out of it. Only the files of the stack and the modules and parts it uses are packed, not the rest of the root.
+- A link (a symbolic link, a junction on Windows) on the way to `stack_dir` is followed, and the root is taken where it leads. Inside the root no link leads a read out of it. A `stack_dir` outside the root is packed from its own directory only.
 
 ## Notes
 
 - **Secrets come first.** The secrets and Variables a module reads are written before the stack is applied: put them into `secrets.bootstrap` (generated or encrypted, see [Bootstrap secrets](secrets-and-policies.md)), not into the values of the stack as plain text. The namespace `norca-system` of the operator modules exists by then too.
-- **Modules are fetched on the operator machine**, which must reach the sources of the stack (Git, OCI, the registries it names); the servers fetch nothing for the stack. Each apply fetches them again into a temporary directory.
+- **Modules are fetched on the operator machine**, which must reach the sources of the stack (Git, OCI, the registries it names); the servers fetch nothing for the stack. They are kept in `.norca-deployer/cache/rigger/`; removing it makes the next apply fetch them again.
 - A stack in a directory (`stack_dir`) uses its own `rigger.lock.hcl`; run `rigger stack sync` (or `norca rigger stack sync`) there and commit the lock before `apply`. A module that is not in the lock file stops the apply.
 - `vars` are texts, read as `norca rigger` reads a `--var`: for a variable of the type `string`, `number` or `bool` the text itself, which the servers convert; for another type (`list(string)`, `map(number)`, an object) an HCL expression (`'["a", "b"]'`). The values of a sensitive variable are taken out of the outputs the deployer shows.
-- The environment of the operator machine does not reach the stack (`RIGGER_VAR_<name>`, credentials of sources).
+- `RIGGER_VAR_<name>` of the operator machine does not reach the stack: its values are those of `values`, `pass_nodes` and `vars`. Only the credentials of sources are taken from the environment (above).
 - `rigger.run_on`, `rigger.mode` and `rigger.binary` are no longer keys of the plan: every stack is evaluated by the servers. A plan that still has one is refused, and the error names the key.
 - `stack destroy` is not run by the deployer; removing the `rigger` section leaves the releases in place.

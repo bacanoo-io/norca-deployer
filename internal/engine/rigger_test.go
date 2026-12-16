@@ -361,6 +361,34 @@ func TestDeployRigger_RefusesWindowsServer(t *testing.T) {
 	}
 }
 
+// A stack of stack_dir may use modules beside it (../modules): it is
+// packed from the directory of the plan, and only its files and the
+// modules it uses are in the package.
+func TestDeployRigger_ModulesBesideTheStack(t *testing.T) {
+	r, first, api := bootstrapRunner(t, bootstrapPlan+"\nrigger:\n  stack_dir: stacks/platform\n")
+	dir := writeStack(t, r, "stacks/platform")
+	writeFiles(t, dir, map[string]string{"stack.hcl": testStackHCL + "\nmodule \"db\" {\n  source = \"../../modules/db\"\n}\n"})
+	writeFiles(t, r.plan.BaseDir(), map[string]string{
+		"modules/db/metadata.hcl":    "module {\n  name    = \"db\"\n  version = \"1.0.0\"\n}\n",
+		"modules/other/metadata.hcl": "module {\n  name    = \"other\"\n  version = \"1.0.0\"\n}\n",
+	})
+	riggerAnswers(api)
+
+	if err := r.deployRigger(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+
+	names := slices.Sorted(maps.Keys(archiveFiles(t, sentTo(t, api, "PUT /v1/rigger/stack/plan?namespace=platform").Files)))
+	if !slices.ContainsFunc(names, func(n string) bool { return strings.HasSuffix(n, "modules/db/metadata.hcl") }) {
+		t.Fatalf("the package has no module db: %v", names)
+	}
+	for _, n := range names {
+		if strings.Contains(n, "other") || strings.HasPrefix(n, "certs/") || strings.Contains(n, "plan") {
+			t.Errorf("the package has %s, which the stack does not use", n)
+		}
+	}
+}
+
 // A stack the servers would refuse fails before anything is sent: here one
 // whose lock file does not pin its module.
 func TestDeployRigger_StackNotPacked(t *testing.T) {

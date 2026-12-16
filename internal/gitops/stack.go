@@ -244,14 +244,15 @@ type StackRun struct {
 	Namespace string
 	Region    string
 	// Files are the files of the stack directory, by their paths below it.
-	// They go to the servers as one package (PackStack), with every source
-	// the lock file of the stack pins.
+	// They go to the servers as one package (Packer.Pack), with every
+	// source the lock file of the stack pins.
 	Files map[string][]byte
-	// Git gives the credentials of the repositories of the sources of the
-	// stack, when it is packed; nil reads them anonymously.
-	Git GitCredentials
-	// Package is the archive of a stack packed already (PackStack): it is
-	// sent as it is, instead of Files.
+	// Packer packs Files: that of the run, which packs the same files
+	// once; nil packs them with a temporary cache, reading every source
+	// anonymously.
+	Packer *Packer
+	// Package is the archive of a stack packed already (Packer.PackDir):
+	// it is sent as it is, instead of Files.
 	Package []byte
 	// Source and Version name a published stack instead of files: the
 	// address the servers fetch it from and the exact version.
@@ -518,6 +519,10 @@ type Runner struct {
 	// own, as a run that applies does.
 	Unattended bool
 
+	// Sources are where the stacks of a run fetch their sources (Packer);
+	// the zero value fetches into a temporary cache, anonymously.
+	Sources Sources
+
 	// isolation asks the servers of each region once for all the runs of
 	// the runner (apply runs every binding of a plan with one).
 	isolation IsolationCheck
@@ -607,9 +612,10 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	}
 
 	isolation := r.isolationFor(b, opts)
+	packer := r.packerFor(opts)
 
 	if b.IsTree() {
-		out, err := r.Tree.ApplyTree(ctx, withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
+		out, err := r.Tree.ApplyTree(WithPacker(ctx, packer), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 		}
@@ -628,7 +634,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Namespace: b.Namespace,
 		Region:    b.Region,
 		Files:     res.Files,
-		Git:       CredentialsFor(opts),
+		Packer:    packer,
 		Values:    merged,
 		Adopt:     r.Adopt,
 		Prune:     b.Prune(),
@@ -643,6 +649,27 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		out.Frozen = frozen
 	}
 	return out, err
+}
+
+// packerFor is the packer of a run of the binding whose repository opts
+// name: the credentials and the TLS of its repository go to the sources on
+// the same host, as the fetch of the binding uses them.
+func (r *Runner) packerFor(opts *FetchOptions) *Packer {
+	return &Packer{sources: r.Sources, git: CredentialsFor(opts), tls: tlsFor(opts)}
+}
+
+type packerKey struct{}
+
+// WithPacker is ctx with the packer of a run, for the stacks a workbook
+// binding builds (TreeApplier).
+func WithPacker(ctx context.Context, p *Packer) context.Context {
+	return context.WithValue(ctx, packerKey{}, p)
+}
+
+// PackerOf is the packer of the run of ctx (WithPacker); nil for none.
+func PackerOf(ctx context.Context) *Packer {
+	p, _ := ctx.Value(packerKey{}).(*Packer)
+	return p
 }
 
 // fetchedWhat is what a binding fetches, for the events and the errors.
@@ -785,7 +812,7 @@ func (r *Runner) HealTree(ctx context.Context, b *config.GitOpsBinding, opts *Fe
 		return nil, fmt.Errorf("gitops binding %s: the workbook at commit %s is frozen (%s): no drift is healed from it", b.Name, shortCommit(res.CommitSHA), frozen)
 	}
 
-	out, err := healer.HealTree(ctx, withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
+	out, err := healer.HealTree(WithPacker(ctx, r.packerFor(opts)), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 	}
@@ -1001,7 +1028,11 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 	case run.Package != nil:
 		req.Files = run.Package
 	default:
-		archive, warnings, err := packFiles(ctx, run.Files, run.Git)
+		packer := run.Packer
+		if packer == nil {
+			packer = &Packer{}
+		}
+		archive, warnings, err := packer.Pack(ctx, run.Files)
 		if err != nil {
 			return nil, s.errorf("%w", err)
 		}

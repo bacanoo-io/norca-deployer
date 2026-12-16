@@ -138,9 +138,17 @@ GitHub release.
   every stack a workbook builds. The package holds the files of the stack, every module and part of a source its
   lock file pins as it was fetched (under `.rigger-sources/`), and `rigger.package.json` with their digests and
   signatures; the servers take no stack without it, fetch nothing and check every source again. The archive the
-  deployer built itself is gone. The sources are fetched on the machine of the deployer (for a binding with its
-  credentials, for the repositories on the host of its repository), into a temporary directory. See
-  [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).
+  deployer built itself is gone. The sources are fetched on the machine of the deployer into a cache that stays
+  between runs (`.norca-deployer/cache/rigger/` for `apply`, `norca-deployer/rigger` in the cache directory of the
+  user for the other commands, `-data-dir` of `norca-gitops`), and a run packs each stack once for its plan, apply
+  and status. A binding's credentials, `ca_cert_pem` and `insecure_skip_verify` go to the sources on the host of its
+  repository only; the CLI also takes `RIGGER_GIT_*`, `RIGGER_OCI_*` and the ssh agent, as the `rigger` program
+  does. A `stack_dir` may use modules beside it (`../modules`): it is packed from the Git checkout of the plan, else
+  the directory of the plan. `sync_registries` is still needed for modules of a registry: the servers check them
+  against what they synced. See [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).
+- `workbook validate --rigger` evaluates the built stacks with the Rigger library of the deployer, in its own
+  process, as `rigger stack validate` does; no `rigger` program is run, and `--rigger-bin` is gone. The jobs of the
+  modules are not decoded there (the job decoder is Norca's): `workbook plan` checks them.
 - The stack of the `rigger` section is sent through the API of the first server with the runner of the bindings:
   the servers plan it, apply it as an operation, and the deployer follows its log. It waits until the servers
   answer `GET /v1/regions`, for `upgrade.health_timeout` at most (`the servers did not answer within <timeout>:

@@ -340,6 +340,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 		TestAfterApply: cfg.Limits.Test == TestAfterApply,
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
 		Isolation:      isolation,
+		Packer:         gitops.PackerOf(ctx),
 	}
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop
 
@@ -529,6 +530,7 @@ func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, 
 		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: bt.kinds}, Commit: commit, Origin: origin,
 		Isolation: isolation,
 		Only:      healOnly(drifted, b.Prune(), bt.self),
+		Packer:    gitops.PackerOf(ctx),
 	}
 
 	// A heal of the daemon and the watcher goes with their client's token;

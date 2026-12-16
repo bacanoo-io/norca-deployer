@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -65,6 +66,7 @@ type Settings struct {
 	Resync            time.Duration
 	LeaderElection    bool
 	AllowFileURLs     bool
+	DataDir           string
 }
 
 func (s *Settings) register(fs *flag.FlagSet) {
@@ -77,8 +79,34 @@ func (s *Settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.Listen, "listen", "", "address of the endpoints /webhook, /healthz, /healthz/leader and /metrics (empty: off)")
 	fs.StringVar(&s.MetricsAddr, "metrics-addr", "", "address of an endpoint with /metrics only, the series /metrics of -listen has (empty: off)")
 	fs.StringVar(&s.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
+	fs.StringVar(&s.DataDir, "data-dir", defaultDataDir(), "the directory the operator keeps the sources of the stacks in between its runs (default: data/ of NORCA_ALLOC_DIR; empty: a temporary one for each pack)")
 	fs.BoolVar(&s.AllowFileURLs, "allow-file-urls", false, "take Bindings whose repository is a file:// URL or a local path: a repository on the operator's host, which every Binding author may then read (off: such a Binding is Degraded)")
 }
+
+// defaultDataDir is the data directory of the operator's allocation,
+// which a restart of its task keeps: data/ of NORCA_ALLOC_DIR; "" outside
+// a task.
+func defaultDataDir() string {
+	if dir := os.Getenv(allocDirEnv); dir != "" {
+		return filepath.Join(dir, "data")
+	}
+
+	return ""
+}
+
+// sourceCache is the cache of the sources of the stacks in the data
+// directory; "" without one.
+func (s *Settings) sourceCache() string {
+	if s.DataDir == "" {
+		return ""
+	}
+
+	return filepath.Join(s.DataDir, "rigger-sources")
+}
+
+// allocDirEnv is the directory of the operator's allocation in its task
+// environment.
+const allocDirEnv = "NORCA_ALLOC_DIR"
 
 func (s *Settings) validate() error {
 	switch {
@@ -164,6 +192,7 @@ func Run(ctx context.Context, args []string, version string) error {
 		Namespace:         s.Namespace,
 		WorkbookNamespace: s.WorkbookNamespace,
 		AllowFileURLs:     s.AllowFileURLs,
+		Sources:           gitops.Sources{Cache: s.sourceCache()},
 		Workers:           s.Workers,
 		Resync:            s.Resync,
 		LeaderElection:    election,

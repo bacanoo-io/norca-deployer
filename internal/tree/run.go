@@ -233,6 +233,9 @@ type Runner struct {
 	// apply is made of too: a heal applies only a plan that applies the
 	// drifted releases again (healOnly).
 	Only func(s *Stack, p *gitops.StackPlan) error
+	// Packer packs the stacks of the run, each once for its plan, its
+	// apply and its status; nil packs each time with a temporary cache.
+	Packer *gitops.Packer
 }
 
 // check is why the plan of a stack may not be applied: the guards, then
@@ -298,6 +301,7 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Namespace: s.Namespace,
 		Region:    s.Region,
 		Files:     s.Files,
+		Packer:    r.Packer,
 		Values:    s.Values,
 		Prune:     r.Guards.Prune,
 		PlanOnly:  planOnly,

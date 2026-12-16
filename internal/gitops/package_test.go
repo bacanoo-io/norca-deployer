@@ -299,7 +299,7 @@ func TestPackStack_RefusesWhatIsNoStack(t *testing.T) {
 		"a source not locked": {"stack.hcl": []byte("rigger {\n  name = \"s\"\n}\n\nmodule \"a\" {\n  source  = \"norca/redis\"\n  version = \"1.0.0\"\n}\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if archive, _, err := packFiles(t.Context(), files, nil); err == nil {
+			if archive, _, err := (&Packer{}).Pack(t.Context(), files); err == nil {
 				t.Fatalf("must be refused, got %d bytes", len(archive))
 			}
 		})

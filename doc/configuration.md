@@ -381,13 +381,13 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `stack_dir` | | Directory of the stack (`stack.hcl`, `rigger.lock.hcl`), relative to the plan |
+| `stack_dir` | | Directory of the stack (`stack.hcl`, `rigger.lock.hcl`), relative to the plan. Its modules may sit beside it (`../modules`), inside the Git checkout of the plan, else the directory of the plan |
 | `stack` | | The `stack.hcl` written in the plan (a `stack { ... }` block in HCL); excludes `stack_dir` |
 | `values` | | Values files, relative to the plan, in their order; only with `stack_dir` |
 | `vars` | | Variables, each a text read as a `--var` of `norca rigger` (`name: value`); they win over the values files; only with `stack_dir` |
 | `prune` | `false` | Destroy the releases removed from the stack |
 | `pass_nodes` | `false` | Give the stack the nodes of the inventory as the variable `deployer_nodes` (a map by hostname: `address`, `host`, `role`, `node_pool`, ...); only with `stack_dir`, whose `variables.hcl` declares it. See [The nodes of the inventory](rigger.md#the-nodes-of-the-inventory) |
-| `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is sent (`global` is the global registry) |
+| `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is sent (`global` is the global registry). Still needed for a stack with modules of a registry, though the package holds them: the servers take a source as a module of a registry only against the synced index of the global registry or the mirror tag of a registry, and refuse the stack with HTTP 503 while the index of the global registry is not synced |
 | `gitops` | | GitOps bindings: stacks of repositories, see [gitops](#gitops). The section may hold them alone, without `stack` or `stack_dir` |
 
 **The stack is applied in the region its own `rigger` block names**, and in the region of the plan when it names none. `stack_dir` is a directory of its own, not the one of the plan. The deployer packs the stack and the servers evaluate it; `run_on`, `mode` and `binary` are no longer keys of the section, and a plan that has one is refused. See [Rigger stacks](rigger.md).
@@ -414,7 +414,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].version` | newest | Version constraint of the published stack |
 | `bindings[].registry` | `global` | Registry of the published stack |
 | `bindings[].values_files` | | Values files (`*.vars.hcl`) of the fetched subpath, merged in their order; `${region}` is the region of the run, a trailing `?` makes a file optional (see [values files](gitops.md#registries-values-files-outputs-and-cancel)); not of a workbook binding |
-| `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run |
+| `bindings[].sync_registries` | | Registries the servers sync before the plan, in this order; a failed sync stops the run. Needed for a stack with modules of a registry, as for `rigger.sync_registries` |
 | `bindings[].forgejo`, `gitea`, `github`, `gitlab` | | The repository, exactly one: `url`, `branch` or `ref`, `subpath` (the directory with the `stack.hcl`), `auth_secret`, `ssh_private_key`, `known_hosts`, `ca_cert_pem`, `insecure_skip_verify`; `api_url` (`github`, `gitlab`), `project_path` (`gitlab`) |
 | `bindings[].provider` | the name of the repository block | The forge API of the binding (archive, status, webhook signature): `forgejo`, `gitea`, `github` or `gitlab`. Any provider goes with any repository block, which only gives the URL, the credentials and the other repository settings |
 | `bindings[].verify.public_keys` | | Armored PGP public keys: the stack needs a commit or tag signed with one of them |

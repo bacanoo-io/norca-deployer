@@ -581,3 +581,50 @@ func realPath(t *testing.T, p string) string {
 
 	return r
 }
+
+// A local stack of a plan is packed from the Git checkout that holds the
+// plan, else from the directory of the plan, so that its modules may sit
+// beside it; a stack outside them only from its own directory. A link on
+// the way to the stack is followed.
+func TestStackRootIn(t *testing.T) {
+	t.Parallel()
+
+	// Without a checkout: the directory of the plan.
+	plan := t.TempDir()
+	stack := filepath.Join(plan, "stacks", "platform")
+	if err := os.MkdirAll(stack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, rel, err := StackRootIn(plan, stack)
+	if err != nil || root != realPath(t, plan) || rel != "stacks/platform" {
+		t.Fatalf("StackRootIn = %s, %s, %v", root, rel, err)
+	}
+
+	// A plan in a checkout: the checkout, also for a stack beside the plan.
+	repo := t.TempDir()
+	plan = filepath.Join(repo, "deploy")
+	stack = filepath.Join(repo, "stacks", "platform")
+	for _, dir := range []string{filepath.Join(repo, ".git"), plan, stack} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, rel, err = StackRootIn(plan, stack)
+	if err != nil || root != realPath(t, repo) || rel != "stacks/platform" {
+		t.Fatalf("StackRootIn in a checkout = %s, %s, %v", root, rel, err)
+	}
+
+	// A stack outside: its own directory.
+	outside := t.TempDir()
+	root, rel, err = StackRootIn(plan, outside)
+	if err != nil || root != realPath(t, outside) || rel != "." {
+		t.Fatalf("StackRootIn outside = %s, %s, %v", root, rel, err)
+	}
+
+	// A link to the stack: where it leads, in the checkout.
+	linkDir(t, filepath.Join(plan, "linked"), stack)
+	root, rel, err = StackRootIn(plan, filepath.Join(plan, "linked"))
+	if err != nil || root != realPath(t, repo) || rel != "stacks/platform" {
+		t.Fatalf("StackRootIn through a link = %s, %s, %v", root, rel, err)
+	}
+}

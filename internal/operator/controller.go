@@ -73,8 +73,11 @@ type controllerConfig struct {
 	// AllowFileURLs lets a Binding's repository be a file:// URL or a
 	// local path: a repository on the operator's host (-allow-file-urls).
 	AllowFileURLs bool
-	Workers       int
-	Resync        time.Duration
+	// Sources are where the runs fetch the sources of their stacks: the
+	// cache in the operator's data directory.
+	Sources gitops.Sources
+	Workers int
+	Resync  time.Duration
 	// LeaderElection, when set, runs the reconciles and the gitops loop on
 	// the leader only.
 	LeaderElection *controller.LeaderElectionConfig
@@ -110,6 +113,7 @@ type bindingController struct {
 	region            string
 	workbookNamespace string
 	allowFileURLs     bool
+	sources           gitops.Sources
 	debounce          time.Duration
 	// leading is the fence of every side effect: the controller's Leading.
 	leading func(ctx context.Context) error
@@ -169,6 +173,7 @@ func newBindingController(cfg controllerConfig) (*bindingController, error) {
 		region:            cfg.Region,
 		workbookNamespace: cfg.WorkbookNamespace,
 		allowFileURLs:     cfg.AllowFileURLs,
+		sources:           cfg.Sources,
 		debounce:          cfg.Debounce,
 		// The operator's own identity reads (drift checks); anything else is
 		// refused before it is sent.
@@ -550,6 +555,7 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 	rec.SetPreparer(c.prepare)
 	rec.SetMetrics(c.metrics)
 	rec.SetNotifier(c.notifier)
+	rec.SetSources(c.sources)
 	// A Binding created or changed during the term gets its loops, at its
 	// intervals, when its reconcile registers it.
 	rec.SetLoopsOnRegister(true)

@@ -385,7 +385,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 	if cli.isWindows() {
 		return fmt.Errorf("gitops: a stack can't be sent through a Windows server; run the first master on Linux or use gitops run")
 	}
-	runner := gitops.Runner{Client: remoteAPI{cli}, Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: remoteAPI{cli}, Sources: r.riggerSources(), Report: func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 

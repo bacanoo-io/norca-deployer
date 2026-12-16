@@ -608,6 +608,35 @@ func LocalRootIn(base, dir string) (root, rel, bound string, err error) {
 	return realDir, rootLayer, boundOutsidePlan, nil
 }
 
+// StackRootIn is the directory the local stack at dir of a node plan whose
+// directory is base is packed from, with the path of the stack below it,
+// written with /: its local modules and parts may be anywhere in it
+// (../modules). It is the root of the Git checkout that holds the plan,
+// else the directory of the plan; a stack outside it is packed from its
+// own directory only. Links are followed as LocalRoot follows them.
+func StackRootIn(base, dir string) (root, rel string, err error) {
+	bound, _, _, err := LocalRoot(base)
+	if err != nil {
+		return "", "", err
+	}
+
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+
+	realDir, err := resolveLinks(absDir)
+	if err != nil {
+		return "", "", err
+	}
+
+	if r := below(bound, realDir); r != "" {
+		return bound, r, nil
+	}
+
+	return realDir, rootLayer, nil
+}
+
 // resolveLinks is the absolute path p with every link on it followed:
 // filepath.EvalSymlinks, which on Windows does not follow a junction (a
 // mount point), so there each element that os.Readlink reads is followed.

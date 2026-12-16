@@ -13,16 +13,27 @@ A binding ties one stack directory of a repository to a namespace and a region. 
 2. checks the [signature](#signed-commits-and-tags) of the commit or tag, when the binding has a `verify` block;
    without one, a run that applies or that nobody started by hand first asks the servers whether they evaluate
    stacks in a process of their own ([below](#unsigned-stacks)),
-3. sends the files of the directory to the servers with `PUT /v1/rigger/stack/plan`. The servers evaluate the
-   stack and answer what an apply would do to each release,
+3. packs the stack as `norca rigger stack apply` packs it (see [Rigger stacks](rigger.md#how-the-stack-is-applied))
+   and sends the package to the servers with `PUT /v1/rigger/stack/plan`. The servers evaluate the stack and
+   answer what an apply would do to each release,
 4. stops when the plan has nothing to do (the stack is **in sync**), or when the binding
    [only plans](#policy),
 5. otherwise starts the apply with `PUT /v1/rigger/stack/apply`. The servers run it as an operation (an object
    of the kind `rigger.norca.io/Operation`); the run passes on the log of the operation and waits for its end.
 
-- `stack.hcl` must be at the root of the `subpath`. Only that directory is sent, so the modules of the stack's
-  own (`./modules/...`) must be inside it. Modules of a registry are fetched by the servers, from the registries
-  they have synced (see [Rigger stacks](rigger.md#modules-of-a-registry)).
+- `stack.hcl` must be at the root of the `subpath`. The package holds that directory, so the modules of the
+  stack's own (`./modules/...`) must be inside it, and every module and part of a source its lock file pins (a
+  registry, Git, OCI), fetched by the deployer. The servers fetch nothing for it, but they check each source
+  against the registries they have synced (see [Rigger stacks](rigger.md#modules-of-a-registry)).
+- **The credentials of the binding go to its own host only.** Its token, password or SSH key, `ca_cert_pem` and
+  `insecure_skip_verify` are used for the sources on the host of the binding's repository (on any port). A
+  source on another host is read without them: anonymously, and verified against the CAs of the system. A run
+  of the CLI (`gitops run`, `gitops daemon`, `workbook watch`) also takes the credentials the rigger program takes
+  from its environment, for a source the binding gives none for (`RIGGER_GIT_*`, `RIGGER_OCI_*`, the ssh agent;
+  see [Rigger stacks](rigger.md#how-the-stack-is-applied)); the operator in the cluster does not.
+- The sources stay in a cache between runs, so a run asks each repository only whether it changed: the CLI's
+  in the cache directory of the user (`norca-deployer/rigger`), the operator's in its data directory
+  (`-data-dir`). A run packs each stack once, for its plan, its apply and its status.
 - Files and directories whose name starts with a dot (`.env`, `.rigger/`) are not sent.
 - A stack directory can have 4096 files and 64 MiB at most, and 16 MiB compressed.
 - The `rigger` block of the stack names its namespace and its region. The `namespace` and the `region` of the

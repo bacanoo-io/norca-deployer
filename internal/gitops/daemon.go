@@ -63,6 +63,8 @@ type DaemonConfig struct {
 	// TreeAPI serves the API of tree watch (/v1/workbook/...) for the first
 	// binding, a tree binding.
 	TreeAPI bool
+	// Sources are where the runs fetch the sources of their stacks.
+	Sources Sources
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -108,6 +110,7 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	notifier := NewNotifier(cfg.Notifications, cfg.Logger, metrics)
 	reconciler.SetMetrics(metrics)
 	reconciler.SetGitPath(cfg.GitPath)
+	reconciler.SetSources(cfg.Sources)
 	reconciler.SetNotifier(notifier)
 	for _, b := range cfg.Bindings {
 		reconciler.RegisterBinding(b)

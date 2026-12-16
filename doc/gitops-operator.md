@@ -60,6 +60,10 @@ norca rigger release status norca-gitops -namespace norca-system
   `-lease-namespace`, `-workers`, `-resync` and `-listen` are the variables `namespace`, `workbook_namespace`,
   `lease_namespace`, `workers`, `resync` and `port` of the module. With one `namespace` that is not the workbook
   namespace, set `workbook_namespace` to it too, or workbook Bindings are not served.
+- **The sources of the stacks** are fetched into `rigger-sources/` of the data directory, which stays from one run to
+  the next: `-data-dir`, by default `data/` of the allocation directory (`NORCA_ALLOC_DIR/data`), kept across
+  restarts of the task. Without a task environment and without the flag, each pack fetches into a temporary
+  directory. Only the credentials and the CA of a Binding's repository are used, for the sources on its host.
 - **A repository on the operator's node** (a `file://` URL or a local path) is refused: such a Binding is `Degraded`.
   `-allow-file-urls` (the variable `allow_file_urls`) takes them, for a lab only: every author of a Binding may then
   read the Git repositories of the node, all of the node under `raw_exec`.

@@ -50,6 +50,8 @@ type Reconciler struct {
 	notifier *Notifier
 	// gitPath is the hop to the Git servers; nil connects directly.
 	gitPath *netpath.Path
+	// sources are where the runs fetch the sources of their stacks.
+	sources Sources
 	// windowTimers start a run of a binding when its change window opens;
 	// afterFunc is time.AfterFunc, which tests replace.
 	windowTimers map[string]*time.Timer
@@ -163,6 +165,21 @@ func (r *Reconciler) SetGitPath(p *netpath.Path) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gitPath = p
+}
+
+// SetSources sets where the runs fetch the sources of their stacks (a
+// temporary cache by default). Call it before the first run.
+func (r *Reconciler) SetSources(s Sources) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sources = s
+}
+
+// sourcesOf is where the runs fetch the sources of their stacks.
+func (r *Reconciler) sourcesOf() Sources {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sources
 }
 
 // fetchOptions are the fetch options of a binding over the Git path.
@@ -756,7 +773,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// plan it only to servers that evaluate it in a process of their own.
 	unattended := trigger != TriggerManual
 	named := false
-	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Report: func(e Event) {
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: unattended, Sources: r.sourcesOf(), Report: func(e Event) {
 		// What the run has learnt names the entries from here on.
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
@@ -1014,7 +1031,7 @@ func (r *Reconciler) healTree(ctx context.Context, env *runEnv, b *config.GitOps
 
 	opts := r.fetchOptions(b)
 	opts.CommitSHA = commit
-	runner := Runner{Client: env.client, Tree: env.tree, Unattended: true, Report: func(e Event) { log(e.Phase, e.Details, nil) }}
+	runner := Runner{Client: env.client, Tree: env.tree, Unattended: true, Sources: r.sourcesOf(), Report: func(e Event) { log(e.Phase, e.Details, nil) }}
 	return runner.HealTree(ctx, b, opts, drifted)
 }
 

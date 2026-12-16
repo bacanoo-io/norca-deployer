@@ -21,6 +21,7 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca/rigger/module"
@@ -53,6 +54,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	}
 
 	ctx := r.abortCtx()
+	packer := r.riggerPacker()
 
 	dir, err := r.riggerStackDir(rc.StackDir, rc.Stack)
 	if err != nil {
@@ -62,12 +64,12 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	// A stack written in the plan has its lock in the state of the
 	// deployer: a sync keeps its versions from one apply to the next.
 	if rc.Stack != "" {
-		if err := syncRiggerLock(ctx, dir); err != nil {
+		if err := syncRiggerLock(ctx, packer, dir); err != nil {
 			return err
 		}
 	}
 
-	archive, warnings, err := gitops.PackStack(ctx, os.DirFS(dir), ".", nil)
+	archive, warnings, err := r.packRiggerStack(ctx, packer, dir, rc.Stack != "")
 	if err != nil {
 		return fmt.Errorf("rigger: %s: %w", dir, err)
 	}
@@ -150,11 +152,47 @@ func (r *Runner) waitForServers(ctx context.Context, client gitops.APIClient) er
 	}
 }
 
+// riggerSources are where the stacks of an apply fetch their sources: into
+// the cache of the state directory, kept between applies, with the
+// credentials the rigger program takes from the environment.
+func (r *Runner) riggerSources() gitops.Sources {
+	return gitops.Sources{Cache: filepath.Join(r.store.CacheDir(), "rigger"), Env: true}
+}
+
+// riggerPacker is the packer of the stacks of an apply.
+func (r *Runner) riggerPacker() *gitops.Packer {
+	return gitops.NewPacker(r.riggerSources())
+}
+
+// packRiggerStack packs the stack in dir. A stack of stack_dir is packed
+// from the Git checkout that holds the plan, or the directory of the plan
+// (tree.StackRootIn), so that its local modules may sit beside it
+// (../modules); no link leads a read out of that root. A stack written in
+// the plan (inline) has no files but its own.
+func (r *Runner) packRiggerStack(ctx context.Context, packer *gitops.Packer, dir string, inline bool) ([]byte, []string, error) {
+	root, rel := dir, "."
+
+	if !inline {
+		var err error
+		if root, rel, err = tree.StackRootIn(r.plan.BaseDir(), dir); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer fsRoot.Close()
+
+	return packer.PackDir(ctx, fsRoot.FS(), rel)
+}
+
 // syncRiggerLock writes the lock file of the stack in dir, a stack written
 // in the plan, as norca rigger stack sync writes it: the versions of its
 // lock file stay, the others are resolved.
-func syncRiggerLock(ctx context.Context, dir string) error {
-	lock, err := gitops.SyncLock(ctx, os.DirFS(dir), ".", nil)
+func syncRiggerLock(ctx context.Context, packer *gitops.Packer, dir string) error {
+	lock, err := packer.SyncLock(ctx, os.DirFS(dir), ".")
 	if err != nil {
 		return fmt.Errorf("rigger: %s: %w", dir, err)
 	}
