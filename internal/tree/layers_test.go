@@ -276,8 +276,104 @@ func TestLayers_Fetched(t *testing.T) {
 func TestLocalRoot(t *testing.T) {
 	t.Parallel()
 
+	repo := writeRepo(t, fleetRepo())
+
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root, dir, inGit, err := LocalRoot(filepath.Join(repo, filepath.FromSlash(regionDir)))
+	if err != nil || dir != regionDir || !inGit {
+		t.Fatalf("LocalRoot = %s, %s, %t, %v", root, dir, inGit, err)
+	}
+
+	tr, err := LoadLocal(filepath.Join(repo, filepath.FromSlash(regionDir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+		t.Fatal("the fleet's namespace is not in the local workbook")
+	}
+}
+
+// Outside a Git checkout the layers of a local workbook stay in its own
+// directory: one above it is refused, with what to do.
+func TestLocalRoot_NoCheckout(t *testing.T) {
+	t.Parallel()
+
+	repo := writeRepo(t, fleetRepo())
+	region := filepath.Join(repo, filepath.FromSlash(regionDir))
+
+	root, dir, inGit, err := LocalRoot(region)
+	if err != nil || dir != "." || inGit || root != region {
+		t.Fatalf("LocalRoot = %s, %s, %t, %v", root, dir, inGit, err)
+	}
+
+	const want = "layers: ../../fleet is outside the workbook directory; run inside a Git checkout to use layers above it"
+	if _, err := LoadLocal(region); err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A layer whose path is or passes a symbolic link is refused: through it the
+// layer could be any directory of the machine.
+func TestLayers_SymbolicLink(t *testing.T) {
+	t.Parallel()
+
+	outside := writeRepo(t, fstest.MapFS{"cluster/quotas/x.quota.hcl": {Data: []byte(`quota "x" {}`)}})
+
+	for name, tc := range map[string]struct {
+		link, target string // the link in the repository, and where it points
+		layers       string
+		want         string
+	}{
+		"the layer":       {link: "platform/workbook/fleet", target: outside, layers: `["../../fleet", "."]`, want: "layers: ../../fleet is a symbolic link (the workbook has none)"},
+		"a parent":        {link: "platform/shared", target: outside, layers: `["../../../shared/fleet", "."]`, want: "layers: ../../../shared is a symbolic link (the workbook has none)"},
+		"inside the repo": {link: "platform/workbook/fleet", target: "", layers: `["../../fleet", "."]`, want: "layers: ../../fleet is a symbolic link (the workbook has none)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			files := fstest.MapFS{regionDir + "/workbook.hcl": {Data: []byte(strings.Replace(layeredManifest, `["../../fleet", "."]`, tc.layers, 1))}}
+			repo := writeRepo(t, files)
+
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			target := tc.target
+			if target == "" {
+				// A link to a directory of the repository is refused too.
+				target = filepath.Join(repo, "platform", "real")
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.link == "platform/shared" {
+				if err := os.MkdirAll(filepath.Join(outside, "fleet"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := os.Symlink(target, filepath.Join(repo, filepath.FromSlash(tc.link))); err != nil {
+				t.Skipf("no symbolic link can be made here: %v", err)
+			}
+
+			if _, err := LoadLocal(filepath.Join(repo, filepath.FromSlash(regionDir))); err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// writeRepo writes the files into a new temporary directory and returns it.
+func writeRepo(t *testing.T, files fstest.MapFS) string {
+	t.Helper()
+
 	repo := t.TempDir()
-	for name, f := range fleetRepo() {
+	for name, f := range files {
 		p := filepath.Join(repo, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -288,23 +384,7 @@ func TestLocalRoot(t *testing.T) {
 		}
 	}
 
-	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	root, dir, err := LocalRoot(filepath.Join(repo, filepath.FromSlash(regionDir)))
-	if err != nil || dir != regionDir {
-		t.Fatalf("LocalRoot = %s, %s, %v", root, dir, err)
-	}
-
-	tr, err := LoadAt(os.DirFS(root), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
-		t.Fatal("the fleet's namespace is not in the local workbook")
-	}
+	return repo
 }
 
 // The workbook of a node plan takes its layers from the directory of the

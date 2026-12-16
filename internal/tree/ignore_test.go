@@ -65,6 +65,60 @@ func TestIgnore_File(t *testing.T) {
 	}
 }
 
+// _ignore.hcl applies before the paths are checked: a file of the fleet
+// that the region leaves out can't fail the region, whether it differs only
+// by case from a file of the region, is a file where the region has a
+// directory, or has a name a checkout refuses. Drafts are not checked
+// across layers either, as walk does not check them.
+func TestIgnore_BeforeTheChecks(t *testing.T) {
+	t.Parallel()
+
+	const fleet = "platform/workbook/fleet/"
+
+	repo := legacyRepo(`["cluster/acl/policies/EU-ops.acl.hcl", "cluster/quotas/a:b.quota.hcl", "namespaces/apps/jobs"]`)
+	repo[fleet+"cluster/acl/policies/EU-ops.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "EU-ops" {}`)}
+	repo[fleet+"cluster/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
+	repo[fleet+"namespaces/apps/jobs"] = &fstest.MapFile{Data: []byte("a file where the region has a directory")}
+	delete(repo, fleet+"namespaces/apps/jobs/api.norca.hcl")
+	repo[regionDir+"/namespaces/apps/jobs/web.norca.hcl"] = &fstest.MapFile{Data: []byte(`job "web" {}`)}
+	// Drafts: two that differ only by case, and a file of the fleet where
+	// the region has a directory, whose later layer wins.
+	repo[fleet+"cluster/_Notes.md"] = &fstest.MapFile{Data: []byte("fleet notes")}
+	repo[regionDir+"/cluster/_notes.md"] = &fstest.MapFile{Data: []byte("eu notes")}
+	repo[fleet+"cluster/_old"] = &fstest.MapFile{Data: []byte("a draft file")}
+	repo[regionDir+"/cluster/_old/x.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "x" {}`)}
+
+	tr, err := LoadAt(repo, regionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if clusterFile(tr, "cluster/acl/policies/eu-ops.acl.hcl") == nil || clusterFile(tr, "cluster/acl/policies/EU-ops.acl.hcl") != nil {
+		t.Fatal("the region's policy is not the one in the workbook")
+	}
+
+	if len(tr.Warnings) != 0 {
+		t.Fatalf("warnings %v", tr.Warnings)
+	}
+
+	// Not left out, the same files fail the region.
+	repo[regionDir+"/"+ignoreFile] = &fstest.MapFile{Data: []byte("paths = []\n")}
+	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), "differ only by case") ||
+		!strings.Contains(err.Error(), "namespaces/apps/jobs is a file in the layer ../../fleet and a directory in the layer .") {
+		t.Fatalf("without _ignore.hcl: %v", err)
+	}
+
+	// A workbook without layers: a name a checkout refuses is not checked
+	// when _ignore.hcl leaves it out.
+	fsys := sampleTree()
+	fsys["cluster/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
+	fsys[ignoreFile] = &fstest.MapFile{Data: []byte(`paths = ["cluster/quotas/a:b.quota.hcl"]` + "\n")}
+
+	if _, err := Load(fsys); err != nil {
+		t.Fatalf("a refused name left out: %v", err)
+	}
+}
+
 // The entries of _ignore.hcl are exact paths or directories ending in /,
 // below the root, with no globs.
 func TestIgnore_Entries(t *testing.T) {

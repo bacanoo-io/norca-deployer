@@ -228,3 +228,54 @@ func TestTreeValidateChangedSince(t *testing.T) {
 		t.Fatalf("an unknown ref = %d, stderr %q", code, stderr)
 	}
 }
+
+// validate --changed-since of a region's workbook lists the changes of its
+// fleet layer too: a region whose fleet changed is changed. A fleet file the
+// region has itself, or leaves out, changes nothing of the region.
+func TestTreeValidateChangedSinceInALayer(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	t.Setenv("NORCA_DEPLOYER_WORKBOOK_CONFIG", "")
+
+	dir := t.TempDir()
+	region := filepath.Join(dir, "workbook", "regions", "eu")
+	write := func(name, data string) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	write("workbook/regions/eu/workbook.hcl", "workbook {\n  name    = \"eu\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n\nlayers = [\"../../fleet\", \".\"]\n")
+	write("workbook/regions/eu/_ignore.hcl", "paths = [\"namespaces/legacy/\"]\n")
+	write("workbook/regions/eu/cluster/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
+	write("workbook/fleet/cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("workbook/fleet/cluster/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
+	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
+	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {}\n")
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "first")
+
+	// Only the fleet changes: a job the region takes, a quota the region
+	// has itself, and a namespace the region leaves out.
+	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {\n  type = \"service\"\n}\n")
+	write("workbook/fleet/cluster/quotas/apps.quota.hcl", "quota \"apps\" {\n  description = \"fleet\"\n}\n")
+	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {\n  type = \"batch\"\n}\n")
+
+	code, stdout, stderr := execute(t, "workbook", "validate", "-d", region, "--changed-since", "HEAD")
+	want := "Changed since HEAD:\n  stack workbook-ns-apps\n    ../../fleet/namespaces/apps/jobs/api.norca.hcl (job)\n"
+	if code != exitOK || !strings.HasSuffix(stdout, want) {
+		t.Fatalf("validate --changed-since = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}

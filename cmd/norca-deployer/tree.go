@@ -236,11 +236,7 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 	}
 
 	// The layers of the workbook stay in its Git checkout, as in a binding.
-	repo, dir, err := tree.LocalRoot(f.dir)
-	if err != nil {
-		return nil, err
-	}
-	t, err := tree.LoadAt(os.DirFS(repo), dir)
+	t, err := tree.LoadLocal(f.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -540,6 +536,14 @@ review of a pull request.`,
 				var paths []string
 				if paths, err = changedPaths(cmd.Context(), f.dir, changedSince); err == nil {
 					touched = tree.TouchedBy(s.tree, s.stacks, paths)
+				}
+				// A change of a lower layer (the fleet) changes the workbook too.
+				var inLayers []tree.Touched
+				if err == nil {
+					inLayers, err = tree.TouchedInLayers(s.tree, s.stacks, f.dir, func(dir string) ([]string, error) {
+						return changedPaths(cmd.Context(), dir, changedSince)
+					})
+					touched = append(touched, inLayers...)
 				}
 			}
 

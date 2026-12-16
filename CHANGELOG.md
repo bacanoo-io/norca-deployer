@@ -10,12 +10,13 @@ GitHub release.
 - A workbook takes lower **layers**: `layers = ["../../fleet", "."]` in its manifest merges the files of the fleet
   directory below its own, a later layer winning per file, so each region keeps a workbook of its own on top of
   what all regions share. A layer stays in the repository (for a binding, the daemon fetches it at the same commit;
-  for the workbook commands, the Git checkout); a manifest or an `_ignore.hcl` in a layer, a file that is a
-  directory in another layer and two paths that differ only by case are refused. See
+  for the workbook commands, the Git checkout, else the workbook directory); a manifest or an `_ignore.hcl` in a
+  layer, a layer path through a symbolic link, a file that is a directory in another layer and two paths that
+  differ only by case are refused. `workbook validate --changed-since` lists the changes of the lower layers. See
   [Layers](doc/workbook.md#layers-one-fleet-many-regions).
 - `_ignore.hcl` at the root of a workbook leaves out files and directories (`paths`, exact paths or directories
-  ending in `/`, no globs); an object of a file left out is planned as removed. An entry that matches nothing is
-  warned about. Before, the file was refused.
+  ending in `/`, no globs) before they are checked; an object of a file left out is planned as removed. An entry
+  that matches nothing is warned about. Before, the file was refused.
 - `${region}` in the `subpath` of a stack or workbook binding is the region of the run (the binding's `region`, else
   the region of the servers, read before the fetch), so one binding fetches a directory per region. See
   [GitOps](doc/gitops.md#one-repository-for-several-regions).

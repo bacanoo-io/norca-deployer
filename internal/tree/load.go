@@ -170,6 +170,8 @@ type Tree struct {
 
 	// kvFiles are the files of kv/ by their keys, until loadKV checks them.
 	kvFiles map[string][]byte
+	// ignored are the entries of _ignore.hcl.
+	ignored []string
 }
 
 // Load reads the tree at the root of fsys (LoadAt): a layer of its manifest
@@ -182,7 +184,12 @@ func Load(fsys fs.FS) (*Tree, error) {
 // list of its paths, which is checked before any file is read (design §4,
 // file-system hazards), less those _ignore.hcl lists, and its plain files.
 func load(fsys fs.FS) (*Tree, error) {
-	paths, warnings, err := walk(fsys)
+	ign, err := readIgnore(fsys)
+	if err != nil {
+		return nil, err
+	}
+
+	paths, warnings, err := walk(fsys, ign)
 	if err != nil {
 		return nil, err
 	}
@@ -192,12 +199,7 @@ func load(fsys fs.FS) (*Tree, error) {
 		return nil, err
 	}
 
-	paths, ignoreWarnings, err := applyIgnore(fsys, paths)
-	if err != nil {
-		return nil, err
-	}
-
-	t := &Tree{Manifest: m, Warnings: append(warnings, ignoreWarnings...)}
+	t := &Tree{Manifest: m, Warnings: append(warnings, ign.warnings()...), ignored: ign.list()}
 	namespaces := map[string]*Namespace{}
 
 	var (
@@ -445,7 +447,7 @@ func (t *Tree) warnDir(f File, dirs []string) {
 // walk lists the files of a tree and checks the raw paths before any file
 // is read: no symbolic link, no name that breaks a checkout on another file
 // system (case, characters, names and length that Windows refuses).
-func walk(fsys fs.FS) ([]string, []string, error) {
+func walk(fsys fs.FS, ign *ignoreSet) ([]string, []string, error) {
 	var (
 		paths    []string
 		warnings []string
@@ -460,6 +462,15 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 		}
 
 		if p == "." {
+			return nil
+		}
+
+		// What _ignore.hcl leaves out is not checked either.
+		if ign.drops(p, d.IsDir()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+
 			return nil
 		}
 

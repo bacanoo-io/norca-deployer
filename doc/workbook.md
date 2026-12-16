@@ -142,13 +142,21 @@ layers = ["../../fleet", "."]
   one workbook, with every rule of this page.
 - **Only the manifest of the root counts.** A layer with a `workbook.hcl` (or `.yaml`) of its own is refused, and so
   is one with an `_ignore.hcl`. A path that is a file in one layer and a directory in another is refused, and so
-  are two paths of two layers that differ only by case, naming both layers. A layer with no files is warned about.
+  are two paths of two layers that differ only by case, naming both layers; drafts (names that start with `_`) are
+  not compared, and of those the later layer wins. A layer with no files is warned about.
 - **A layer stays in the repository.** For a binding that is the fetched repository: the daemon fetches the
   workbook's `subpath`, reads its manifest and fetches the layers too, at the same commit. For the workbook commands
-  it is the Git checkout the workbook is in (the nearest directory with `.git`), else the current directory, and for
-  the `workbook` line of a node plan the directory of the plan. A layer that leaves it is refused:
-  `layers: ../../../fleet is outside the repository`.
+  it is the Git checkout the workbook is in (the nearest directory with `.git`), and for the `workbook` line of a
+  node plan the directory of the plan. A layer that leaves it is refused:
+  `layers: ../../../fleet is outside the repository`. Outside a Git checkout the layers stay in the workbook's own
+  directory: `layers: ../../fleet is outside the workbook directory; run inside a Git checkout to use layers above it`.
+- **No symbolic link.** A layer whose path in the repository is, or passes, a symbolic link is refused, as a link
+  inside the workbook is: `layers: ../../fleet is a symbolic link (the workbook has none)`.
 - Directories whose names start with `.` (`.git`) are not part of a layer.
+- **A change of a layer is a change of the workbook.** A commit that changes only the fleet runs every region's
+  binding, as any new commit does, and `workbook validate --changed-since REF` lists the changed files of the lower
+  layers too (`../../fleet/namespaces/apps/jobs/api.norca.hcl`), except those a later layer has itself or
+  `_ignore.hcl` leaves out.
 
 ### `_ignore.hcl`
 
@@ -163,8 +171,10 @@ paths = [
 
 - An entry is an exact path below the root of the workbook, or a directory ending in `/`. No globs, no `..`, never
   the manifest, each once.
-- It applies to the merged files of all layers (also a workbook without layers). An entry that matches nothing is
-  warned about: `_ignore.hcl: cluster/x.hcl is in no layer`.
+- It applies first, to the files of all layers (also a workbook without layers): a path it leaves out is not read
+  and not checked, so a file of the fleet that a region leaves out can't fail the region (a name a checkout refuses,
+  a case clash, a file where the region has a directory). An entry that matches nothing is warned about:
+  `_ignore.hcl: cluster/x.hcl is in no layer`.
 - A file left out is a file removed: an object the workbook applied before is left over, and the next apply with
   `--prune` (and `--prune-jobs`, `--prune-data` for its kind) deletes it, as for a deleted file. A namespace
   directory left out whole is a stack gone, planned as such.
@@ -563,7 +573,7 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | `workbook init [-d DIR]` | writes `workbook.hcl`, `README.md`, `.gitattributes`, `.gitignore`, and a startup configuration template |
 | `workbook validate [--rigger] [--format json]` | checks the workbook offline: paths, names, kinds, manifest, written stacks, value forms, HCL syntax; `--rigger` runs the installed `rigger stack validate` on each built stack, with each of its value files and the values of the run over them (`RIGGER_VAR_<name>`); the variables of resolved values and the secrets are placeholders (never the secrets) |
 | `workbook build --out DIR` | writes the stacks the workbook is applied as, to read or to validate |
-| `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it) |
+| `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it, and a changed file of a lower layer counts as the workbook's) |
 | `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
 | `workbook plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
 | `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |

@@ -63,10 +63,16 @@ func (r *Runner) deployTree(first *target, token string) error {
 		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune}}
 
 	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
-	// The layers of the workbook stay in the directory of the plan.
+	// The layers of the workbook stay in the directory of the plan, opened
+	// as an os.Root so that no link leads a read out of it.
 	base, dir := tree.LocalRootIn(r.plan.BaseDir(), root)
+	baseRoot, err := os.OpenRoot(base)
+	if err != nil {
+		return fmt.Errorf("workbook %s: %w", ts.Path, err)
+	}
+	defer baseRoot.Close()
 	// The workbook is the plan's own directory: no isolation check.
-	res, err := applier.ApplyFS(r.abortCtx(), b, os.DirFS(base), dir, "", nil, remoteAPI{cli}, func(e gitops.Event) {
+	res, err := applier.ApplyFS(r.abortCtx(), b, baseRoot.FS(), dir, "", nil, remoteAPI{cli}, func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	}, nil)
 	if err != nil {

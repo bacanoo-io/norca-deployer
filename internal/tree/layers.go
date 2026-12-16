@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing/fstest"
 )
@@ -17,12 +18,47 @@ import (
 // rootLayer is the layer of the workbook's own directory, always the last.
 const rootLayer = "."
 
+// The boundaries a layer can't leave, as its error names them.
+const (
+	boundRepository = "the repository"
+	boundWorkbook   = "the workbook directory; run inside a Git checkout to use layers above it"
+)
+
 // LoadAt reads the workbook whose root (its manifest) is the directory dir of
 // repo, with the layers its manifest names: they are directories of repo,
 // relative to dir, and one that leaves repo is outside the repository. The
 // loader reads the merged view (LayeredFS), so a layer only contributes
 // files. Load is LoadAt of the root of a file system.
 func LoadAt(repo fs.FS, dir string) (*Tree, error) {
+	return loadAt(repo, dir, boundRepository)
+}
+
+// LoadLocal reads the workbook in the local directory dir. Its layers stay
+// in its Git checkout (LocalRoot), as a binding's stay in the fetched
+// repository; outside a checkout, in dir itself. The directory is opened as
+// an os.Root, so that no link leads a read out of it.
+func LoadLocal(dir string) (*Tree, error) {
+	repo, rel, inGit, err := LocalRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	bound := boundRepository
+	if !inGit {
+		bound = boundWorkbook
+	}
+
+	return loadAt(root.FS(), rel, bound)
+}
+
+// loadAt is LoadAt whose layers can't leave bound.
+func loadAt(repo fs.FS, dir, bound string) (*Tree, error) {
 	if !fs.ValidPath(dir) {
 		return nil, fmt.Errorf("the workbook %q is no directory below the root of its repository", dir)
 	}
@@ -44,7 +80,7 @@ func LoadAt(repo fs.FS, dir string) (*Tree, error) {
 		return load(root)
 	}
 
-	merged, warnings, err := LayeredFS(repo, dir, m.Layers)
+	merged, warnings, ign, err := layeredFS(repo, dir, m.Layers, bound)
 	if err != nil {
 		return nil, err
 	}
@@ -52,6 +88,7 @@ func LoadAt(repo fs.FS, dir string) (*Tree, error) {
 	t, err := load(merged)
 	if t != nil {
 		t.Warnings = append(warnings, t.Warnings...)
+		t.ignored = ign.list()
 	}
 
 	return t, err
@@ -60,24 +97,55 @@ func LoadAt(repo fs.FS, dir string) (*Tree, error) {
 // LayeredFS merges the layers of the workbook in the directory rootDir of
 // root into one view: the files of each layer, a later layer winning per
 // path. layers are the manifest's, relative to rootDir; the last is ".",
-// rootDir itself. A layer contributes files only: one with a manifest or an
-// _ignore.hcl at its root is refused. Two paths of two layers that differ only
-// by case are refused, as walk refuses them in one directory, and so is a
-// path that is a file in one layer and a directory in another. Directories
-// whose names start with . are left out (walk leaves them out too); a
-// symbolic link stays a link, which walk refuses. The warnings name the
-// layers without files.
+// rootDir itself.
+//
+// The _ignore.hcl of rootDir applies first: what it leaves out is neither
+// merged nor checked, so a file of the fleet a region leaves out can't fail
+// the region. A layer contributes files only: one with a manifest or an
+// _ignore.hcl at its root is refused, and so is a layer whose path in root
+// is or passes a symbolic link. Two paths of two layers that differ only by
+// case are refused, as walk refuses them in one directory, and so is a path
+// that is a file in one layer and a directory in another; drafts (names that
+// start with _) are not checked, as walk does not check them, and of those
+// the later layer wins. Directories whose names start with . are left out
+// (walk leaves them out too); a symbolic link inside a layer stays a link,
+// which walk refuses. The warnings name the layers without files and the
+// entries of _ignore.hcl that matched nothing.
 func LayeredFS(root fs.FS, rootDir string, layers []string) (fs.FS, []string, error) {
+	merged, warnings, _, err := layeredFS(root, rootDir, layers, boundRepository)
+
+	return merged, warnings, err
+}
+
+// layeredFS is LayeredFS whose layers can't leave bound; it returns the
+// _ignore.hcl it applied too.
+func layeredFS(root fs.FS, rootDir string, layers []string, bound string) (fs.FS, []string, *ignoreSet, error) {
 	if err := checkLayers(layers); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	dirs, err := layerDirs(rootDir, layers)
+	dirs, err := layerDirs(rootDir, layers, bound)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	l := &layering{root: root, merged: fstest.MapFS{}, from: map[string]string{}, lower: map[string]string{}}
+	if err := noLinks(root, rootDir, layers, dirs); err != nil {
+		return nil, nil, nil, err
+	}
+
+	ownRoot := root
+	if rootDir != rootLayer {
+		if ownRoot, err = fs.Sub(root, rootDir); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	ign, err := readIgnore(ownRoot)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	l := &layering{root: root, ignore: ign, merged: fstest.MapFS{}, from: map[string]string{}, lower: map[string]string{}}
 
 	var warnings []string
 
@@ -92,15 +160,110 @@ func LayeredFS(root fs.FS, rootDir string, layers []string) (fs.FS, []string, er
 	}
 
 	if err := errors.Join(l.errs...); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return l.merged, warnings, nil
+	return l.merged, append(warnings, ign.warnings()...), ign, nil
+}
+
+// TouchedInLayers is TouchedBy of the lower layers of the local workbook at
+// dir: changed lists the paths changed below a directory (git diff
+// --relative), and each layer's are paths of the workbook. A path that a
+// later layer has too, or that _ignore.hcl leaves out, changes nothing of
+// the workbook and is not listed. Path is the path relative to dir
+// (../../fleet/cluster/...).
+func TouchedInLayers(t *Tree, stacks []*Stack, dir string, changed func(dir string) ([]string, error)) ([]Touched, error) {
+	layers := t.Manifest.Layers
+	if len(layers) < 2 {
+		return nil, nil
+	}
+
+	var out []Touched
+
+	for i, layer := range layers[:len(layers)-1] {
+		paths, err := changed(filepath.Join(dir, filepath.FromSlash(layer)))
+		if err != nil {
+			return nil, fmt.Errorf("layers: %s: %w", layer, err)
+		}
+
+		kept := slices.DeleteFunc(paths, func(p string) bool {
+			return ignoredBy(t.ignored, p) || slices.ContainsFunc(layers[i+1:], func(later string) bool {
+				_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(later), filepath.FromSlash(p)))
+				return err == nil
+			})
+		})
+
+		for _, tc := range TouchedBy(t, stacks, kept) {
+			tc.Path = path.Join(layer, tc.Path)
+			out = append(out, tc)
+		}
+	}
+
+	return out, nil
+}
+
+// noLinks refuses a layer whose path in root, from the root down, is or
+// passes a symbolic link: through it the layer could be any directory of
+// the machine.
+func noLinks(root fs.FS, rootDir string, layers, dirs []string) error {
+	var errs []error
+
+	for i, dir := range dirs {
+		if dir == rootLayer {
+			continue
+		}
+
+		elements := strings.Split(dir, "/")
+		for j := range elements {
+			p := strings.Join(elements[:j+1], "/")
+
+			info, err := fs.Lstat(root, p)
+			if err != nil {
+				// A layer that is not there is not a directory (add).
+				break
+			}
+
+			if info.Mode()&fs.ModeSymlink != 0 {
+				link := layers[i]
+				if p != dir {
+					link = relativeTo(rootDir, p)
+				}
+
+				errs = append(errs, fmt.Errorf("layers: %s is a symbolic link (the workbook has none)", link))
+
+				break
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// relativeTo is the path p of the repository relative to the directory
+// dir, both below its root and written with /.
+func relativeTo(dir, p string) string {
+	from, to := strings.Split(dir, "/"), strings.Split(p, "/")
+	if dir == rootLayer {
+		from = nil
+	}
+
+	common := 0
+	for common < len(from) && common < len(to) && from[common] == to[common] {
+		common++
+	}
+
+	parts := make([]string, 0, len(from)-common+len(to)-common)
+	for range from[common:] {
+		parts = append(parts, "..")
+	}
+
+	return path.Join(append(parts, to[common:]...)...)
 }
 
 // layering is the merge of the layers of a workbook under way.
 type layering struct {
 	root   fs.FS
+	ignore *ignoreSet
 	merged fstest.MapFS
 	// from is the layer each merged path came from; lower the merged path
 	// of each path in lower case.
@@ -139,11 +302,15 @@ func (l *layering) add(layer, dir string, isRoot bool) (int, error) {
 			rel = strings.TrimPrefix(p, dir+"/")
 		}
 
-		if strings.HasPrefix(d.Name(), ".") {
+		switch {
+		case strings.HasPrefix(d.Name(), "."), l.ignore.drops(rel, d.IsDir()):
 			if d.IsDir() {
 				return fs.SkipDir
 			}
 
+			return nil
+		case isRoot && rel == ignoreFile:
+			// Read already: it applies to every layer.
 			return nil
 		}
 
@@ -162,8 +329,10 @@ func (l *layering) add(layer, dir string, isRoot bool) (int, error) {
 // merge adds the file or directory p of a layer at rel, the path in the
 // merged view.
 func (l *layering) merge(layer, p, rel string, d fs.DirEntry) {
+	draft := draftPath(rel)
 	key := strings.ToLower(rel)
-	if other, ok := l.lower[key]; ok && other != rel && l.from[other] != layer {
+
+	if other, ok := l.lower[key]; ok && !draft && other != rel && l.from[other] != layer {
 		// The walk of the merged view refuses two paths of one layer.
 		l.errs = append(l.errs, fmt.Errorf("%s (layer %s) and %s (layer %s) differ only by case", other, l.from[other], rel, layer))
 
@@ -171,12 +340,21 @@ func (l *layering) merge(layer, p, rel string, d fs.DirEntry) {
 	}
 
 	if prev, ok := l.merged[rel]; ok && prev.Mode.IsDir() != d.IsDir() {
-		l.errs = append(l.errs, fmt.Errorf("%s is %s in the layer %s and %s in the layer %s", rel, fileOrDir(prev.Mode.IsDir()), l.from[rel], fileOrDir(d.IsDir()), layer))
+		if !draft {
+			l.errs = append(l.errs, fmt.Errorf("%s is %s in the layer %s and %s in the layer %s", rel, fileOrDir(prev.Mode.IsDir()), l.from[rel], fileOrDir(d.IsDir()), layer))
 
-		return
+			return
+		}
+
+		// A draft of a later layer wins whole.
+		l.remove(rel)
 	}
 
-	l.lower[key], l.from[rel] = rel, layer
+	if !draft {
+		l.lower[key] = rel
+	}
+
+	l.from[rel] = layer
 
 	switch {
 	case d.IsDir():
@@ -194,6 +372,29 @@ func (l *layering) merge(layer, p, rel string, d fs.DirEntry) {
 
 		l.merged[rel] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
+}
+
+// remove takes the path rel and everything below it out of the merged view.
+func (l *layering) remove(rel string) {
+	for p := range l.merged {
+		if p == rel || strings.HasPrefix(p, rel+"/") {
+			delete(l.merged, p)
+			delete(l.from, p)
+		}
+	}
+}
+
+// draftPath reports whether walk leaves the path rel out as a draft: a name
+// on it starts with _ (or .), and is no file of a written stack or module.
+func draftPath(rel string) bool {
+	elements := strings.Split(rel, "/")
+	for i, e := range elements {
+		if ignored(e) && !writtenFile(strings.Join(elements[:i+1], "/")) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // fileOrDir says what a path of a layer is.
@@ -265,8 +466,9 @@ func relativePath(p string) bool {
 }
 
 // layerDirs are the directories of the layers in the repository: each is
-// relative to rootDir, and one that leaves the repository is refused.
-func layerDirs(rootDir string, layers []string) ([]string, error) {
+// relative to rootDir, and one that leaves the repository (bound) is
+// refused.
+func layerDirs(rootDir string, layers []string, bound string) ([]string, error) {
 	dirs := make([]string, 0, len(layers))
 
 	var errs []error
@@ -274,7 +476,7 @@ func layerDirs(rootDir string, layers []string) ([]string, error) {
 	for _, layer := range layers {
 		dir := path.Join(rootDir, layer)
 		if dir == ".." || strings.HasPrefix(dir, "../") {
-			errs = append(errs, fmt.Errorf("layers: %s is outside the repository", layer))
+			errs = append(errs, fmt.Errorf("layers: %s is outside %s", layer, bound))
 
 			continue
 		}
@@ -305,7 +507,7 @@ func (a *BindingApplier) LayerDirs(subpath string, files map[string][]byte) ([]s
 		return nil, nil //nolint:nilerr // the load of the tree reports the manifest
 	}
 
-	dirs, err := layerDirs(cleanDir(subpath), m.Layers)
+	dirs, err := layerDirs(cleanDir(subpath), m.Layers, boundRepository)
 	if err != nil {
 		return nil, err
 	}
@@ -328,17 +530,17 @@ func cleanDir(dir string) string {
 // LocalRoot is the directory the layers of the local workbook at dir stay
 // in, and the path of the workbook below it, written with /: the nearest
 // directory at or above dir that holds .git, the root of its checkout, as a
-// binding fetches the repository; else the current directory when dir is
-// below it; else dir itself, whose workbook then has no layer outside it.
-func LocalRoot(dir string) (root, rel string, err error) {
+// binding fetches the repository (inGit); else dir itself, whose workbook
+// then has no layer outside it.
+func LocalRoot(dir string) (root, rel string, inGit bool, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 
 	for d := abs; ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			return d, below(d, abs), nil
+			return d, below(d, abs), true, nil
 		}
 
 		if filepath.Dir(d) == d {
@@ -346,13 +548,7 @@ func LocalRoot(dir string) (root, rel string, err error) {
 		}
 	}
 
-	if wd, err := os.Getwd(); err == nil {
-		if r := below(wd, abs); r != "" {
-			return wd, r, nil
-		}
-	}
-
-	return abs, rootLayer, nil
+	return abs, rootLayer, false, nil
 }
 
 // LocalRootIn is LocalRoot for the workbook at dir of a node plan whose

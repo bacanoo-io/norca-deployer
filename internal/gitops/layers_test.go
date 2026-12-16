@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -283,5 +284,75 @@ func TestRun_TreeLayersSecondFetch(t *testing.T) {
 	_, err = (&Runner{Client: &fakeNorca{}, Tree: &layerSequence{second: []string{"workbook/other"}}}).Run(t.Context(), b, FetchOptionsFor(b), nil)
 	if !errors.Is(err, ErrRetryLater) || !strings.Contains(err.Error(), "changed between its two fetches (workbook/fleet, then workbook/other)") {
 		t.Fatalf("other layers at the second fetch: %v", err)
+	}
+}
+
+// A commit that changes only the fleet layer of a region's workbook is a
+// new head of the branch: the poll of the binding (the daemon's, the
+// watcher's) schedules a run, and the run fetches the changed fleet file.
+func TestReconciler_AFleetCommitRunsTheRegion(t *testing.T) {
+	t.Parallel()
+
+	const (
+		first  = "1111111111111111111111111111111111111111"
+		second = "2222222222222222222222222222222222222222"
+	)
+
+	region := map[string]string{"r/workbook/regions/eu/workbook.hcl": `layers = ["../../fleet", "."]`}
+	at := map[string]map[string]string{first: {}, second: {}}
+	for commit, quota := range map[string]string{first: `quota "apps" { description = "v1" }`, second: `quota "apps" { description = "v2" }`} {
+		maps.Copy(at[commit], region)
+		at[commit]["r/workbook/fleet/cluster/quotas/apps.quota.hcl"] = quota
+	}
+
+	var head atomic.Value
+	head.Store(first)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		commit := head.Load().(string)
+		if strings.Contains(r.URL.Path, first) {
+			commit = first
+		}
+		_, _ = w.Write(tarball(t, commit, at[commit]))
+	}))
+	t.Cleanup(srv.Close)
+
+	tree := &layeredTree{dirs: []string{"workbook/fleet"}}
+	r := NewReconciler(nil, &fakeNorca{}, time.Hour)
+	t.Cleanup(r.Close)
+	r.SetStore(&MemoryStore{})
+	r.SetTreeApplier(tree)
+	r.head = func(context.Context, *FetchOptions) (string, error) { return head.Load().(string), nil }
+
+	b := config.GitOpsBinding{Name: "eu", Region: "eu", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply},
+		Forgejo: &config.RepoConfig{URL: srv.URL + "/o/r.git", Branch: "main", Subpath: "workbook/regions/eu"}}
+	r.RegisterBinding(b)
+
+	quota := func() string {
+		return string(tree.fetched.Load().Layers["workbook/fleet/cluster/quotas/apps.quota.hcl"])
+	}
+
+	if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, &WebhookEvent{Branch: "main", CommitSHA: first}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(quota(), "v1") {
+		t.Fatalf("the first run fetched the fleet quota %q", quota())
+	}
+
+	// The fleet changes; the region's directory does not.
+	head.Store(second)
+	r.PollOnce(t.Context(), b.Name)
+
+	if !r.active(b.Name) {
+		t.Fatal("the poll scheduled no run for a commit of the fleet")
+	}
+
+	if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, &WebhookEvent{Branch: "main", CommitSHA: second}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := tree.fetched.Load(); got.CommitSHA != second || !strings.Contains(quota(), "v2") {
+		t.Fatalf("the run of the fleet commit fetched %s with the fleet quota %q", got.CommitSHA, quota())
 	}
 }
