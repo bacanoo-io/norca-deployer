@@ -460,6 +460,51 @@ func TestReconciler_AwaitingApprovalUntilTheDeploymentSucceeds(t *testing.T) {
 	}
 }
 
+// A stack whose apply ended at the gate stays pending without a new send:
+// the servers record such an apply as not done in full, so their check
+// answers it failed, but a poll that finds the same head runs nothing,
+// neither the check nor a plan nor an apply, and notifies nothing again,
+// while the deployment waits and after it was approved.
+func TestReconciler_APendingGatedStackIsNotSentAgain(t *testing.T) {
+	g := newGateFixture(t)
+	g.f.mu.Lock()
+	g.f.checkAnswers = map[string]string{"demo": checkReasonFailed}
+	g.f.mu.Unlock()
+	g.run(t, triggerPoll)
+
+	sent := func() [3]int {
+		return [3]int{g.f.count(checkCall), g.f.count(planCall), g.f.count(applyCall)}
+	}
+	before, notes := sent(), len(g.events(t))
+	if before[2] != 1 {
+		t.Fatalf("the first run applied %d times", before[2])
+	}
+
+	for range 3 {
+		g.r.PollOnce(t.Context(), g.b.Name)
+	}
+	if got := sent(); got != before || g.r.active(g.b.Name) {
+		t.Fatalf("polls of a pending stack: check, plan, apply %v, before %v; run scheduled %t", got, before, g.r.active(g.b.Name))
+	}
+	if st := g.status(t); st.Phase != PhaseAwaitingApproval {
+		t.Fatalf("after the polls: %+v", st)
+	}
+	if got := g.events(t); len(got) != notes {
+		t.Fatalf("the polls notified again: %q", got)
+	}
+
+	g.f.setRelease("cache", deployed)
+	for range 3 {
+		g.r.PollOnce(t.Context(), g.b.Name)
+	}
+	if got := sent(); got != before || g.r.active(g.b.Name) {
+		t.Fatalf("polls after the approval: check, plan, apply %v, before %v", got, before)
+	}
+	if got := g.events(t); len(got) != notes+1 {
+		t.Fatalf("notifications after the approval %q, want one more", got)
+	}
+}
+
 // A rejected deployment leaves the binding OutOfSync, and its commit is not
 // run again: not by a poll, not by a webhook, not by a heal. gitops sync
 // submits it again.
