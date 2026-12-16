@@ -522,15 +522,18 @@ func diagText(d *hcl.Diagnostic) string {
 
 // foundValue is what the Rigger library writes after the value a lock file
 // or an index records when a source differs from it: "(<recorded>, now
-// <found>)", a commit or a digest.
-var foundValue = regexp.MustCompile(`\(([^(),]+), now [^()]+\)`)
+// <found>)", the found value a commit or a digest, last before the closing
+// parenthesis in every form it has. The match is anchored on the found
+// side only: the recorded value is what the lock file says, which whoever
+// pushes writes, and may be empty or hold commas and parentheses.
+var foundValue = regexp.MustCompile(`, now [^()\s]+\)`)
 
 // hideFound takes the commit and the digest a source has now out of the
 // text of a refusal, leaving the value recorded: the errors of a run reach
 // its events and its notifications, and whoever can push could pin a
 // source they cannot read to what they learn there.
 func hideFound(text string) string {
-	return foundValue.ReplaceAllString(text, "($1, now another)")
+	return foundValue.ReplaceAllString(text, ", now another)")
 }
 
 // CredentialsFor gives the credentials of a binding's repository (opts) to

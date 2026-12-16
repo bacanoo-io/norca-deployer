@@ -79,8 +79,9 @@ func (g *guardedFetcher) check(req source.Request) error {
 // the repository alone (fetch.CanonicalRepository), so that a module of
 // the global registry and a git source of the same repository take the
 // same lock; for the global registry, the copy of its index too. A fetch
-// of the global registry whose repository the request does not name
-// learns it from the index only: it takes the whole cache.
+// of the global registry takes the whole cache: it writes the copy of the
+// repository the index names, which the request (from a lock file that
+// whoever pushes writes) may name otherwise, or not at all.
 func (g *guardedFetcher) lock(ctx context.Context, req source.Request, fetching bool) (unlock func(), err error) {
 	if g.cache == "" || req.Kind == source.KindDirectory {
 		return func() {}, nil
@@ -92,7 +93,10 @@ func (g *guardedFetcher) lock(ctx context.Context, req source.Request, fetching 
 
 	if req.Kind == source.KindGlobal {
 		keys = append(keys, fetch.CanonicalRepository(g.globalRegistry()))
-		whole = fetching && req.Repository == ""
+		// globalFetch fetches v.Repository of the index, not
+		// req.Repository: a lock of the latter could leave the copy it
+		// writes unlocked.
+		whole = fetching
 	}
 
 	if req.Repository != "" {

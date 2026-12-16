@@ -416,21 +416,38 @@ func TestPacker_LockMismatchHidesTheSourceNow(t *testing.T) {
 	}
 }
 
+// hideFound takes the found value out of every form the Rigger library
+// writes, whatever the recorded value is: it comes from a lock file that
+// whoever pushes writes, so it may be empty or hold commas, parentheses or
+// ", now".
 func TestHideFound(t *testing.T) {
 	for in, want := range map[string]string{
+		// rigger resolve.go and parts.go (lock file), resolve.go and remotestack.go (index)
 		"the content of acme/api 1.0.0 is not what the lock file records (sha256:aa, now sha256:bb)": "the content of acme/api 1.0.0 is not what the lock file records (sha256:aa, now another)",
-		"r v1: the tag points to another commit than the lock file records (c1, now c2)":             "r v1: the tag points to another commit than the lock file records (c1, now another)",
-		"nothing to hide (a, b)": "nothing to hide (a, b)",
+		"the content of acme/api 1.0.0 is not what the index lists (sha256:aa, now sha256:bb)":       "the content of acme/api 1.0.0 is not what the index lists (sha256:aa, now another)",
+		// rigger fetch.go: a tag that moved, by commit and by digest
+		"r v1: the tag points to another commit than the lock file records (c1, now c2)": "r v1: the tag points to another commit than the lock file records (c1, now another)",
+		"r:v1: the tag points to another commit than the lock file records (d1, now d2)": "r:v1: the tag points to another commit than the lock file records (d1, now another)",
+		"records (, now sha256:REAL)":                       "records (, now another)",
+		"records (x,y, now sha256:REAL)":                    "records (x,y, now another)",
+		"records (a(b)c, now sha256:REAL)":                  "records (a(b)c, now another)",
+		"records (a), now sha256:FAKE) (, now sha256:REAL)": "records (a), now another) (, now another)",
+		"nothing to hide (a, b)":                            "nothing to hide (a, b)",
 	} {
-		if got := hideFound(in); got != want {
+		got := hideFound(in)
+		if got != want {
 			t.Errorf("hideFound(%q) = %q, want %q", in, got, want)
+		}
+		if strings.Contains(got, "REAL") {
+			t.Errorf("hideFound(%q) keeps the found value: %q", in, got)
 		}
 	}
 }
 
 // A module of the global registry and a git source of the same repository
-// take the same lock of the cache; a fetch of the global registry that
-// names no repository takes the whole cache.
+// take the same lock of the cache, and a fetch of the global registry takes
+// the whole cache, since it writes the copy of the repository the index
+// names, which the lock file may name otherwise.
 func TestGuardedFetcher_GlobalAndGitShareALock(t *testing.T) {
 	g := &guardedFetcher{inner: fetch.New(t.TempDir()), cache: t.TempDir()}
 	global := source.Request{Source: "acme/api", Kind: source.KindGlobal, Repository: "github.com/acme/modules", Namespace: "acme", Name: "api"}
@@ -447,7 +464,8 @@ func TestGuardedFetcher_GlobalAndGitShareALock(t *testing.T) {
 		return err != nil
 	}
 
-	unlock, err := g.lock(t.Context(), global, true)
+	// The versions of a global module, read with its repository.
+	unlock, err := g.lock(t.Context(), global, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,22 +473,27 @@ func TestGuardedFetcher_GlobalAndGitShareALock(t *testing.T) {
 		t.Error("a git source of the repository of a global module took its lock at the same time")
 	}
 	if waits(other) {
-		t.Error("another repository waited for the global module")
+		t.Error("another repository waited for the versions of the global module")
 	}
 	unlock()
 	if waits(direct) {
 		t.Error("the lock was not given back")
 	}
 
-	global.Repository = ""
-	unlock, err = g.lock(t.Context(), global, true)
-	if err != nil {
-		t.Fatal(err)
+	// The repository of a lock file need not be the one of the index,
+	// whose copy the fetch writes: a fetch of the global registry takes the
+	// whole cache, whatever repository it names, or none.
+	for _, repository := range []string{"github.com/acme/modules", "github.com/acme/elsewhere", ""} {
+		global.Repository = repository
+		unlock, err = g.lock(t.Context(), global, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !waits(other) {
+			t.Errorf("a fetch of the global registry naming %q did not take the whole cache", repository)
+		}
+		unlock()
 	}
-	if !waits(other) {
-		t.Error("a fetch of the global registry without its repository did not take the whole cache")
-	}
-	unlock()
 }
 
 // A waiter gives up when its context ends, and leaves nothing behind.
