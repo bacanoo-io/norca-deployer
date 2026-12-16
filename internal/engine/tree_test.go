@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,6 +74,56 @@ func TestDeployTree(t *testing.T) {
 	r, first, api = bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(dir)+"\n")
 	if err := r.deployTree(first, ""); err != nil || len(api.calls) != 0 {
 		t.Fatalf("without a token: %v, %v", err, api.calls)
+	}
+}
+
+// apply --adopt reaches the workbook stage for that apply: its applies take
+// over. Without it the servers' refusal of a take-over names the flag of
+// apply, the command that ran.
+func TestDeployTree_Adopt(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		adopt bool
+	}{
+		{"with --adopt", true},
+		{"without", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(treeDir(t, ""))+"\n")
+			r.Adopt = tt.adopt
+			api.answers["GET /v1/agent/self"] = "< HTTP/1.1 200 OK\n" + `{"config":{"Region":"eu"}}`
+			api.answers["GET /v1/agent/members"] = "< HTTP/1.1 200 OK\n" +
+				`{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
+			api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
+				`{"Plan":{"stack":"workbook-cluster","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-cluster"},` +
+				`"action":"install","module":{"name":"workbook-cluster"},"changes":[{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}]}]}}`
+			api.answers["PUT /v1/rigger/stack/apply"] = "< HTTP/1.1 409 Conflict\n" +
+				"release default/workbook-cluster takes over namespace apps, which exists and no release owns: " +
+				"it is taken over only when asked to (adopt; the flag --adopt)"
+
+			err := r.deployTree(first, "token")
+			if err == nil {
+				t.Fatal("the fake refuses every apply: the stage succeeded")
+			}
+
+			call := slices.IndexFunc(api.calls, func(c string) bool { return strings.HasPrefix(c, "PUT /v1/rigger/stack/apply") })
+			if call < 0 {
+				t.Fatalf("no apply: %v, calls %v", err, api.calls)
+			}
+			var sent struct{ Adopt bool }
+			if err := json.Unmarshal([]byte(api.bodies[api.calls[call]]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.Adopt != tt.adopt {
+				t.Fatalf("the apply took over: %t, want %t", sent.Adopt, tt.adopt)
+			}
+
+			named := strings.Contains(err.Error(), "take it over with norca-deployer apply --adopt")
+			if named == tt.adopt {
+				t.Fatalf("the refusal names norca-deployer apply --adopt: %t, want %t: %v", named, !tt.adopt, err)
+			}
+		})
 	}
 }
 

@@ -65,6 +65,9 @@ type cluster struct {
 	checked [][]string
 	// adopts are the Adopt of each apply.
 	adopts []bool
+	// refuseAdopt refuses an apply without Adopt as servers refuse a
+	// take-over of an object no release owns (HTTP 409).
+	refuseAdopt bool
 }
 
 // check answers POST /v1/rigger/stack/check; c.mu is held.
@@ -156,6 +159,9 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		_ = json.Unmarshal(body, &req)
 
 		c.adopts = append(c.adopts, req.Adopt)
+		if c.refuseAdopt && !req.Adopt {
+			return http.StatusConflict, adoptRefusal, nil
+		}
 
 		commit := ""
 		if req.Origin != nil {

@@ -11,7 +11,8 @@ import (
 
 // The ACL policies, namespaces and node pools of a plan belong in the
 // workbook: each one is a warning that names the file of the workbook to
-// write instead. The objects Norca makes itself are none.
+// write instead, and that moving it needs --adopt once. The objects Norca
+// makes itself are none.
 func TestPlanWarnings_Workbook(t *testing.T) {
 	t.Parallel()
 
@@ -23,10 +24,11 @@ func TestPlanWarnings_Workbook(t *testing.T) {
 		NodePools: []NodePoolConfig{{Name: "gpu"}, {Name: "all"}, {Name: "default"}},
 	}
 
+	const adopt = " (moving it there needs --adopt once: the first apply of the workbook takes over what the plan made)"
 	want := []string{
-		"security.acl.policies: dev is written in the plan; write it as cluster/acl/policies/dev.acl.hcl of the workbook instead",
-		"namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead",
-		"node_pools: gpu is written in the plan; write it as cluster/node-pools/gpu.pool.hcl of the workbook instead",
+		"security.acl.policies: dev is written in the plan; write it as cluster/acl/policies/dev.acl.hcl of the workbook instead" + adopt,
+		"namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead" + adopt,
+		"node_pools: gpu is written in the plan; write it as cluster/node-pools/gpu.pool.hcl of the workbook instead" + adopt,
 	}
 
 	if got := p.workbookWarnings(); !slices.Equal(got, want) {

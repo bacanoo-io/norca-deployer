@@ -120,6 +120,8 @@ In the post-cluster stage, after the secrets and the node scaling Variables and 
 
 Rigger decides itself what is unchanged: it compares the digest of each release with the one in the cluster, so the deployer keeps no marker for the stack. A failed operation stops the apply.
 
+**Taking over.** The servers refuse an apply that would take over a release another stack or tool owns, or an object that exists and that no release owns (made by hand, or by an earlier `apply` of the plan's `namespaces`, `node_pools` or ACL policies), and the refusal names `norca-deployer apply --adopt`. `apply --adopt` takes them over in the Rigger stack and the workbook of the plan, for that apply only: nothing keeps it, and the GitOps bindings of the plan never take over.
+
 With ACLs enabled and no management token, the stack is skipped with a warning. A Windows first server is refused: the stack goes through the CLI of the first server, as the stacks of GitOps bindings do.
 
 ## The region of the stack

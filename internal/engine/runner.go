@@ -82,6 +82,12 @@ type Runner struct {
 	// ForceRestart restarts every agent, even when nothing changed.
 	ForceRestart bool
 
+	// Adopt has the servers take over, in the stages of the rigger stack
+	// and of the workbook, the releases another stack or manager owns and
+	// the objects that exist and no release owns (--adopt): for this apply
+	// only, never kept.
+	Adopt bool
+
 	// Abort ends at once what is in progress: the commands on the nodes, the
 	// downloads and the waits (the second interrupt). nil: never. The context
 	// of Apply is the gentle one: it is looked at between the steps, so that

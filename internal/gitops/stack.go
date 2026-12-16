@@ -294,8 +294,13 @@ type StackRun struct {
 	// <Binding>". A run of a tree names its stack.
 	Label string
 	// Adopt takes over releases other owners have, and resources that exist
-	// and no release owns (gitops run --adopt, workbook apply --adopt).
+	// and no release owns (gitops run --adopt, workbook apply --adopt,
+	// apply --adopt).
 	Adopt bool
+	// AdoptFlag is the flag of the command that runs the stack which takes
+	// over for one run ("norca-deployer apply --adopt"): a refused take-over
+	// names it. Empty for a run that has none, a binding's.
+	AdoptFlag string
 	// Check, when set, looks at the plan before an apply starts and stops
 	// the run with its error: the guards of a tree run on the plan the
 	// apply is made of, not on an older one. A plan with nothing to do is
@@ -310,6 +315,15 @@ type StackRun struct {
 	// option full, a heal, and a caller that asked already (a workbook run
 	// asks for all its stacks at once).
 	Full bool
+}
+
+// adoptAdvice is how a run of the stack takes over what it was refused.
+func (run *StackRun) adoptAdvice() string {
+	if run.AdoptFlag == "" {
+		return "a run takes it over only with --adopt (gitops run --adopt, workbook apply --adopt; a binding never does)"
+	}
+
+	return "take it over with " + run.AdoptFlag + ", for this run only"
 }
 
 // label is what the errors of the run name it by.
@@ -562,6 +576,10 @@ type Runner struct {
 	// policy (a push must not take over releases). A tree binding's applier
 	// reads it from the context of its run (AdoptOf).
 	Adopt bool
+	// AdoptFlag is the flag of the command that runs the bindings and takes
+	// over for one run ("norca-deployer gitops run --adopt"): a refused
+	// take-over names it (StackRun.AdoptFlag). Empty for a daemon's runs.
+	AdoptFlag string
 	// Unattended marks runs nobody started by hand (a webhook, the poll, a
 	// change window): without verify keys such a run sends its stack even
 	// to plan it only to servers that evaluate stacks in a process of their
@@ -676,7 +694,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	defer packer.Close()
 
 	if b.IsTree() {
-		treeCtx := WithPacker(ctx, packer)
+		treeCtx := WithAdoptFlag(WithPacker(ctx, packer), r.AdoptFlag)
 		if r.Adopt {
 			// --adopt is this run's: the binding never carries it.
 			treeCtx = WithAdopt(treeCtx)
@@ -706,6 +724,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Packer:    packer,
 		Values:    merged,
 		Adopt:     r.Adopt,
+		AdoptFlag: r.AdoptFlag,
 		Prune:     b.Prune(),
 		PlanOnly:  b.PlanOnly(),
 		Commit:    res.CommitSHA,
@@ -756,6 +775,26 @@ func WithAdopt(ctx context.Context) context.Context {
 func AdoptOf(ctx context.Context) bool {
 	adopt, _ := ctx.Value(adoptKey{}).(bool)
 	return adopt
+}
+
+type adoptFlagKey struct{}
+
+// WithAdoptFlag gives the run of ctx the flag of its command that takes
+// over for one run (StackRun.AdoptFlag): the tree applier of a workbook
+// reads it (AdoptFlagOf). "" changes nothing.
+func WithAdoptFlag(ctx context.Context, flag string) context.Context {
+	if flag == "" {
+		return ctx
+	}
+
+	return context.WithValue(ctx, adoptFlagKey{}, flag)
+}
+
+// AdoptFlagOf is the flag of the command of the run of ctx that takes over
+// (WithAdoptFlag); "" for none.
+func AdoptFlagOf(ctx context.Context) string {
+	flag, _ := ctx.Value(adoptFlagKey{}).(string)
+	return flag
 }
 
 // fetchedWhat is what a binding fetches, for the events and the errors.
@@ -1400,8 +1439,7 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		// The servers refuse such an apply; the plan says it without a try.
 		for _, rp := range plan.Plan.Releases {
 			if rp.TakesOver != "" && !s.run.Adopt {
-				return nil, s.errorf("the release %s/%s is of %s: a run takes it over only with --adopt (gitops run --adopt, workbook apply --adopt; a binding never does)",
-					rp.Release.Namespace, rp.Release.Name, rp.TakesOver)
+				return nil, s.errorf("the release %s/%s is of %s: %s", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, s.run.adoptAdvice())
 			}
 		}
 		if s.run.Check != nil {
@@ -1418,6 +1456,11 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			continue
 		}
 		if err != nil {
+			if IsAdoptRefusal(err) && !s.run.Adopt && s.run.AdoptFlag != "" {
+				// The servers' refusal names adopt; the command that ran
+				// has its own flag for it.
+				return nil, s.errorf("apply: %w\n%s", err, s.run.adoptAdvice())
+			}
 			return nil, s.errorf("apply: %w", err)
 		}
 		s.conflictSince = time.Time{}

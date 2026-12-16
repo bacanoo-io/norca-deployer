@@ -465,7 +465,9 @@ the last probe reached the region; a changed placement makes the record stale. A
   by hand, left by an uninstall, or created by `norca-deployer apply` of a node plan) is in the plan as one the
   release takes over (`"owner": "(no release)"` in the JSON plan). The servers refuse the apply of its stack (HTTP
   409, with their reason, which the run shows as it is) unless the run gives `--adopt`: `workbook apply --adopt`,
-  or `gitops run --adopt` of a workbook binding. The same flag takes over a release another stack or tool owns.
+  `gitops run --adopt` of a workbook binding, or `norca-deployer apply --adopt` for the `workbook` block of a node
+  plan. The same flag takes over a release another stack or tool owns. The refusal then ends with a line that names
+  the flag of the command that ran (`take it over with norca-deployer apply --adopt, for this run only`).
   `--adopt` is of one run: no binding, `Binding` object or saved plan keeps it, and `workbook apply plan.json`
   takes it from its own command line. The objects Norca makes itself need none: the namespaces `default` and
   `norca-system`, the node pools `all` and `default`, the scheduler and the autopilot configuration. A refused
@@ -473,8 +475,10 @@ the last probe reached the region; a changed placement makes the record stale. A
 - **A fresh cluster.** The namespaces, node pools and ACL policies that `norca-deployer apply` of the node plan
   created belong to no release. When `cluster/` declares them, the first workbook run needs `--adopt` once. When
   the refused object is one the node plan declares (a run of a binding of the plan: `gitops run` without `--url`,
-  or the daemon), the refusal ends with the line
-  `run once with --adopt: the plan created these objects before the workbook declared them`.
+  the daemon, or the `workbook` block of the plan), the refusal ends with the line
+  `run once with --adopt: the plan created these objects before the workbook declared them`, or, after the line
+  that names the flag of the command, `the plan created these objects before the workbook declared them, so no
+  release owns them yet`.
   `--deploy-plan` and the `workbook` block of the node plan refuse an object both declare before anything is
   sent ([next to a node plan](#next-to-a-node-plan)).
 
@@ -836,11 +840,14 @@ The same checks run there, before anything is sent ([configuration](configuratio
 **The node plan raises the cluster, the workbook keeps it.** `secrets.bootstrap` of the node plan and the workbook
 are both supported. The plan's `security.acl.policies`, `namespaces` and `node_pools` still work, but `norca-deployer
 validate` warns about each entry and names the workbook file to write it as, for example
-`namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead`
+`namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead
+(moving it there needs --adopt once: the first apply of the workbook takes over what the plan made)`
 (`cluster/acl/policies/<name>.acl.hcl`, `cluster/node-pools/<name>.pool.hcl` for the others; `norca-system`,
 `default` and the pools `all` and `default` give no warning). Objects can move from the plan into the workbook one
 by one; an object both claim is an error of `--deploy-plan`. An object the plan created belongs to no release, so
-the first workbook run that declares it needs `--adopt` once ([how the workbook is applied](#how-the-workbook-is-applied)).
+the first workbook run that declares it needs `--adopt` once ([how the workbook is applied](#how-the-workbook-is-applied)):
+`norca-deployer apply --adopt` when the node plan's `workbook` block applies the workbook, else
+`workbook apply --adopt`.
 
 ## Tokens on the servers
 

@@ -120,6 +120,8 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		Values:    values,
 		Sensitive: sensitive,
 		Prune:     rc.Prune,
+		Adopt:     r.Adopt,
+		AdoptFlag: ApplyAdoptFlag,
 	})
 	if err != nil {
 		return err
@@ -129,6 +131,11 @@ func (r *Runner) deployRigger(first *target, token string) error {
 
 	return nil
 }
+
+// ApplyAdoptFlag is the flag of norca-deployer apply that takes over for
+// one apply (Runner.Adopt): a refused take-over of the rigger and the
+// workbook stages names it.
+const ApplyAdoptFlag = "norca-deployer apply --adopt"
 
 // waitForServers waits until the servers answer their API (GET
 // /v1/regions), for the health timeout of the plan at most: the stack goes

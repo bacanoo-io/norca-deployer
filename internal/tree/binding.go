@@ -347,8 +347,9 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 		Isolation:      isolation,
 		Packer:         gitops.PackerOf(ctx),
 		Full:           b.Full(),
-		// gitops run --adopt, for this run only.
+		// gitops run --adopt, apply --adopt: for this run only.
 		Adopt:       gitops.AdoptOf(ctx),
+		AdoptFlag:   gitops.AdoptFlagOf(ctx),
 		PlanObjects: a.planObjects(),
 	}
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop

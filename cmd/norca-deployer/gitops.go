@@ -425,7 +425,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
-	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, AdoptFlag: "norca-deployer gitops run --adopt", Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
 	// Without verify keys the run asks the servers before it sends the

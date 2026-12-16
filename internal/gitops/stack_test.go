@@ -704,6 +704,47 @@ func TestSync_ReleaseOfAnotherOwnerFailsTheRun(t *testing.T) {
 	}
 }
 
+// A refused take-over names the flag of the command that ran the stack:
+// the plan's take-over of a release, and the servers' refusal of an apply
+// that takes over an object no release owns. A run without a flag (a
+// binding's) names the commands that have one.
+func TestSync_TakeOverNamesTheFlagOfTheCommand(t *testing.T) {
+	const flag = "norca-deployer apply --adopt"
+
+	f := &fakeNorca{plans: []fakeAnswer{planOf("", fakeRelease{name: "cache", action: "upgrade", takesOver: "the stack production/other"})}}
+	run := stackRun()
+	run.AdoptFlag = flag
+	_, _, err := syncStack(t.Context(), f, run)
+	if err == nil || !strings.Contains(err.Error(), "take it over with "+flag) || strings.Contains(err.Error(), "gitops run") {
+		t.Fatalf("the plan's take-over: %v, want the flag %s only", err, flag)
+	}
+
+	refusal := fakeAnswer{status: http.StatusConflict, body: "release production/cache takes over namespace apps, which exists and no release owns: " +
+		"it is taken over only when asked to (adopt; the flag --adopt)"}
+	for _, tt := range []struct {
+		name, flag string
+		adopt      bool
+		want       string
+	}{
+		{name: "with the flag of the command", flag: flag, want: "\ntake it over with " + flag + ", for this run only"},
+		{name: "a binding's run", want: ""},
+		{name: "a run that adopts already", flag: flag, adopt: true, want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeNorca{plans: []fakeAnswer{planOf("", fakeRelease{name: "cache", action: "upgrade"})}, applies: []fakeAnswer{refusal}}
+			run := stackRun()
+			run.AdoptFlag, run.Adopt = tt.flag, tt.adopt
+			_, _, err := syncStack(t.Context(), f, run)
+			if err == nil || !IsAdoptRefusal(err) {
+				t.Fatalf("got %v, want the servers' refusal", err)
+			}
+			if hinted := strings.Contains(err.Error(), "take it over with"); hinted != (tt.want != "") || !strings.HasSuffix(err.Error(), tt.want) {
+				t.Fatalf("got %v, want the advice %q", err, tt.want)
+			}
+		})
+	}
+}
+
 // Check looks at the plan an apply is made of: an error stops the run
 // before the apply, and the error names the run by its label.
 func TestSync_CheckStopsTheRunBeforeTheApply(t *testing.T) {

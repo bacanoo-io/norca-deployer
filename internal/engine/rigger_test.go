@@ -343,6 +343,49 @@ func TestDeployRigger_WaitsForServers(t *testing.T) {
 	})
 }
 
+// apply --adopt reaches the rigger stage for that apply: the request takes
+// over. Without it the servers' refusal of a take-over names the flag of
+// apply, the command that ran.
+func TestDeployRigger_Adopt(t *testing.T) {
+	refusal := "< HTTP/1.1 409 Conflict\n" + "release platform/cache takes over namespace apps, which exists and no release owns: " +
+		"it is taken over only when asked to (adopt; the flag --adopt)"
+
+	for _, tt := range []struct {
+		name  string
+		adopt bool
+	}{
+		{"with --adopt", true},
+		{"without", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, bootstrapPlan+"\nrigger:\n  stack_dir: stacks/platform\n")
+			writeStack(t, r, "stacks/platform")
+			riggerAnswers(api)
+			r.Adopt = tt.adopt
+			if !tt.adopt {
+				api.answers["PUT /v1/rigger/stack/apply"] = refusal
+			}
+
+			err := r.deployRigger(first, "token")
+			if tt.adopt {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "take it over with norca-deployer apply --adopt, for this run only") {
+				t.Fatalf("got %v, want the refusal that names norca-deployer apply --adopt", err)
+			}
+
+			var sent struct{ Adopt bool }
+			if err := json.Unmarshal([]byte(api.bodies["PUT /v1/rigger/stack/apply?namespace=platform"]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.Adopt != tt.adopt {
+				t.Fatalf("the apply took over: %t, want %t", sent.Adopt, tt.adopt)
+			}
+		})
+	}
+}
+
 // Without a management token the stack is not applied: the servers refuse
 // every request of it.
 func TestDeployRigger_WithoutToken(t *testing.T) {

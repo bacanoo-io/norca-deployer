@@ -140,8 +140,19 @@ GitHub release.
   import warns with the name of the variable, which `values.env` of the startup configuration must allow. A binding
   rule and an intention, which have no name in Norca, get files named after their auth method and bind name, and
   after their source and destination.
+- `norca-deployer apply --adopt` has the Rigger stack and the workbook of the plan take over, for that apply only,
+  what another stack or tool owns and the objects that exist and no release owns: the namespaces, node pools and
+  ACL policies an earlier apply made from the plan, once they move into the workbook. A refused take-over ends with
+  a line that names the flag of the command that ran (`apply`, `workbook apply` or `gitops run`), and the warning
+  of `validate` about such an object says that moving it needs `--adopt` once. See
+  [Next to a node plan](doc/workbook.md#next-to-a-node-plan).
 
 ### Changed
+
+- The sources of a stack on the git host of a binding (a module, a part, a registry) are fetched through the git
+  path of the startup configuration (`git.proxy`), as the binding is: before, only the binding went through the
+  hop, and its sources were dialled directly. A source over ssh on that host is refused with the hop named; write it
+  as an https URL. See [Placement and proxies](doc/workbook.md#placement-and-proxies).
 
 - **A Rigger stack goes to the servers as one package, on one path.** The deployer packs every stack with the
   Rigger library of Norca, as `norca rigger stack apply` packs it: the stack of the plan, the stack of a binding and

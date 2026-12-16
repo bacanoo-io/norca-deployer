@@ -103,6 +103,7 @@ Change the plan and run `apply` again. Only nodes whose binary, certificate, `no
 ```sh
 norca-deployer apply -c cluster-deploy.yaml                   # roll out changes
 norca-deployer apply -c cluster-deploy.yaml --force-restart   # restart every agent (rolling)
+norca-deployer apply -c cluster-deploy.yaml --adopt           # the Rigger stack and the workbook take over, once
 ```
 
 ## Keep the local state

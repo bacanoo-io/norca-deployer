@@ -76,7 +76,11 @@ func (r *Runner) deployTree(first *target, token string) error {
 	}
 	defer baseRoot.Close()
 	// The workbook is the plan's own directory: no isolation check.
-	ctx := gitops.WithPacker(r.abortCtx(), r.riggerPacker())
+	ctx := gitops.WithAdoptFlag(gitops.WithPacker(r.abortCtx(), r.riggerPacker()), ApplyAdoptFlag)
+	if r.Adopt {
+		// --adopt is this apply's: the plan never carries it.
+		ctx = gitops.WithAdopt(ctx)
+	}
 	res, err := applier.ApplyFS(ctx, b, baseRoot.FS(), dir, "", nil, remoteAPI{cli}, func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	}, nil)

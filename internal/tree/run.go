@@ -252,6 +252,10 @@ type Runner struct {
 	// gitops run --adopt): the choice of one run, never kept in a binding,
 	// the Binding object or a saved plan.
 	Adopt bool
+	// AdoptFlag is the flag of the command of the run that takes over
+	// ("norca-deployer workbook apply --adopt"): a refused take-over names
+	// it (gitops.StackRun.AdoptFlag). Empty for a binding's run.
+	AdoptFlag string
 	// PlanObjects are the objects the apply of the node plan creates
 	// (PlanObjects): a refused take-over of one of them says to run once
 	// with --adopt.
@@ -262,6 +266,10 @@ type Runner struct {
 // gets: the plan created it before the workbook declared it, so nobody
 // owns it yet.
 const adoptHint = "run once with --adopt: the plan created these objects before the workbook declared them"
+
+// planMadeHint is adoptHint for a run whose refusal names the flag of its
+// command already (AdoptFlag).
+const planMadeHint = "the plan created these objects before the workbook declared them, so no release owns them yet"
 
 // withAdoptHint adds adoptHint to the servers' refusal to take over without
 // adopt when the plan the apply was made of takes over an object of the
@@ -274,6 +282,10 @@ func (r *Runner) withAdoptHint(err error, p *gitops.StackPlan) error {
 	for _, rp := range p.Releases {
 		for _, c := range rp.Changes {
 			if c.Owner == gitops.Unowned && r.PlanObjects[resourceKind(c.Kind)+"/"+c.Name] {
+				if r.AdoptFlag != "" {
+					return fmt.Errorf("%w\n%s", err, planMadeHint)
+				}
+
 				return fmt.Errorf("%w\n%s", err, adoptHint)
 			}
 		}
@@ -349,6 +361,7 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Values:    s.Values,
 		Prune:     r.Guards.Prune,
 		Adopt:     r.Adopt,
+		AdoptFlag: r.AdoptFlag,
 		PlanOnly:  planOnly,
 		Commit:    r.Commit,
 		Origin:    r.Origin,

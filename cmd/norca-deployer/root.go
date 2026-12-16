@@ -13,6 +13,8 @@ var (
 	secretKeyFile string
 	force         bool
 	forceRestart  bool
+	// applyAdopt is --adopt of apply: this run only.
+	applyAdopt bool
 )
 
 // newRootCmd builds the command tree. It does not run anything, so a test can

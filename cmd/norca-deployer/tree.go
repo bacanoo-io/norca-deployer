@@ -405,6 +405,7 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 		Packer:      gitops.NewPacker(cliSources()),
 		Full:        f.full,
 		Adopt:       f.adopt,
+		AdoptFlag:   "norca-deployer workbook apply --adopt",
 		PlanObjects: s.planObjects,
 	}, nil
 }

@@ -183,6 +183,33 @@ func TestTreeRun_Adopt(t *testing.T) {
 		}
 	})
 
+	// norca-deployer apply runs the workbook as a binding: its refusal
+	// names apply --adopt, the flag of the command that ran, and the hint
+	// of the plan.yaml's objects does not name another.
+	t.Run("the flag of the command that ran", func(t *testing.T) {
+		t.Parallel()
+
+		const flag = "norca-deployer apply --adopt"
+
+		ctx := gitops.WithAdoptFlag(t.Context(), flag)
+		applier := &BindingApplier{PlanObjects: map[string]bool{"namespace/apps": true}}
+		b := &config.GitOpsBinding{Name: "workbook", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
+		c := &cluster{members: oneServer, plans: map[string]string{
+			"default": planOf("workbook-cluster", "default", "upgrade", `{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}`),
+			"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
+			"web":     planOf("workbook-ns-web", "web", "install", ""),
+		}, refuseAdopt: true}
+
+		_, err := applier.ApplyTree(ctx, b, fetchedTree(), &gitops.Origin{}, c, func(gitops.Event) {}, nil)
+		if err == nil || !strings.Contains(err.Error(), "take it over with "+flag+", for this run only\n"+planMadeHint) {
+			t.Fatalf("apply: %v, want the flag %s and the hint of the plan's objects", err, flag)
+		}
+
+		if strings.Contains(err.Error(), adoptHint) {
+			t.Fatalf("the hint names --adopt again: %v", err)
+		}
+	})
+
 	t.Run("gitops run --adopt of a workbook binding", func(t *testing.T) {
 		t.Parallel()
 

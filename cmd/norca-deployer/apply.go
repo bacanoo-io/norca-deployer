@@ -37,6 +37,7 @@ func newApplyCmd() *cobra.Command {
 			}
 			runner := engine.NewRunner(plan, vault)
 			runner.ForceRestart = forceRestart
+			runner.Adopt = applyAdopt
 			runner.Abort = abort
 			if err := runner.Apply(gentle); err != nil {
 				return fmt.Errorf("deployment failed: %w", err)
@@ -46,6 +47,8 @@ func newApplyCmd() *cobra.Command {
 	}
 
 	applyCmd.Flags().BoolVar(&forceRestart, "force-restart", false, "Restart every agent (rolling), even when nothing changed")
+	applyCmd.Flags().BoolVar(&applyAdopt, "adopt", false,
+		"Take over, in the rigger and workbook stages, the objects that exist and no release owns, and the releases another stack or manager owns (this run only)")
 
 	return applyCmd
 }
