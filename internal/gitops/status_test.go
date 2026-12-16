@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -473,6 +474,44 @@ func TestRunner_TreeBinding(t *testing.T) {
 	b.Forgejo.Subpath = ""
 	if _, err := (&Runner{Client: &fakeNorca{}, Tree: applier}).Run(t.Context(), b, FetchOptionsFor(b), nil); err == nil || !strings.Contains(err.Error(), "no workbook.hcl") {
 		t.Fatalf("no manifest: %v", err)
+	}
+}
+
+// gitops run --adopt reaches the tree applier of a workbook binding for
+// that run only: the binding carries nothing, and the next run without it
+// adopts nothing.
+func TestRunner_TreeBindingAdopt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/cluster/x.namespace.hcl": "namespace \"x\" {}"}))
+	}))
+	t.Cleanup(srv.Close)
+
+	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: srv.URL + "/o/r.git", Branch: "main", Subpath: "cluster"}}
+	before := *b
+
+	var adopted []bool
+
+	applier := treeApplierFunc(func(ctx context.Context, got *config.GitOpsBinding, _ *FetchResult, _ *Origin, _ APIClient, _ func(Event), _ *IsolationCheck) (*Result, error) {
+		adopted = append(adopted, AdoptOf(ctx))
+		if got.Name != b.Name {
+			t.Errorf("the applier got the binding %+v", got)
+		}
+		return &Result{Outcome: OutcomeInSync}, nil
+	})
+
+	for _, adopt := range []bool{true, false} {
+		if _, err := (&Runner{Client: &fakeNorca{}, Tree: applier, Adopt: adopt}).Run(t.Context(), b, FetchOptionsFor(b), nil); err != nil {
+			t.Fatalf("adopt %t: %v", adopt, err)
+		}
+	}
+
+	if !slices.Equal(adopted, []bool{true, false}) {
+		t.Fatalf("the tree applier saw adopt %v, want [true false]", adopted)
+	}
+
+	if !reflect.DeepEqual(*b, before) {
+		t.Fatalf("the run changed the binding: %+v", *b)
 	}
 }
 

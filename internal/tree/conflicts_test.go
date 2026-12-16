@@ -79,3 +79,40 @@ func TestPlanConflicts(t *testing.T) {
 		t.Errorf("an object only one side has: %v", err)
 	}
 }
+
+// A node pool in node_pools of the plan and in cluster/node-pools/ of the
+// workbook is a conflict, as a namespace is; a pool only one side has is
+// none.
+func TestPlanConflicts_NodePools(t *testing.T) {
+	t.Parallel()
+
+	fsys := sampleTree()
+	fsys["cluster/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"gpu\" {\n  description = \"GPU nodes\"\n}\n")}
+	fsys["cluster/node-pools/edge-x.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"edge-x\" {\n  name = \"edge\"\n}\n")}
+	fsys["cluster/node-pools/batch.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"batch\" {}\n")}
+
+	tr, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := &config.DeploymentPlan{NodePools: []config.NodePoolConfig{{Name: "gpu"}, {Name: "edge"}, {Name: "spot"}}}
+
+	err = PlanConflicts(tr, nil, p)
+	if err == nil {
+		t.Fatal("no conflict")
+	}
+
+	for _, want := range []string{
+		"the node pool gpu is created by apply of the plan and in cluster/node-pools/gpu.pool.hcl of the workbook",
+		"the node pool edge is created by apply of the plan and in cluster/node-pools/edge-x.pool.hcl of the workbook",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("no %q in\n%v", want, err)
+		}
+	}
+
+	if strings.Contains(err.Error(), "spot") || strings.Contains(err.Error(), "batch") {
+		t.Errorf("a node pool only one side has: %v", err)
+	}
+}

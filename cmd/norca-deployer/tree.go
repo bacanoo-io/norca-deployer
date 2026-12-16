@@ -84,6 +84,9 @@ type treeFlags struct {
 	// full plans every stack without asking the servers which of them
 	// changed (--full).
 	full bool
+	// adopt takes over what another owner or no release has (--adopt of
+	// workbook apply): this run only, never in a saved plan.
+	adopt bool
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -134,6 +137,13 @@ func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
 // registerFull registers --full, of workbook plan and apply.
 func (f *treeFlags) registerFull(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.full, "full", false, "Plan every stack, without asking the servers which of them changed since their last apply")
+}
+
+// registerAdopt registers --adopt, of workbook apply only: a plan shows a
+// take-over without it, and a saved plan never carries it.
+func (f *treeFlags) registerAdopt(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.adopt, "adopt", false,
+		"Take over the objects that exist and no release owns, and the releases another stack or manager owns (this run only)")
 }
 
 // registerNarrow registers --stack and --namespace.
@@ -219,6 +229,9 @@ type treeSetup struct {
 	// place is how the region is reached, once a client needed it; the
 	// clients of the region share its path (one session of a bastion).
 	place *tree.Placement
+	// planObjects are the objects the node plan of --deploy-plan creates
+	// (tree.PlanObjects); nil without it.
+	planObjects map[string]bool
 }
 
 // offlineRegion is the region of an offline command (validate, build) when
@@ -276,6 +289,7 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 	}
 	tree.SetAtomic(stacks, onFailure == tree.OnFailureRollback)
 
+	var planObjects map[string]bool
 	if f.deployPlan != "" {
 		p, err := config.LoadFromFile(f.deployPlan)
 		if err == nil {
@@ -285,9 +299,10 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 			done()
 			return nil, fmt.Errorf("--deploy-plan %s: %w", f.deployPlan, err)
 		}
+		planObjects = tree.PlanObjects(p)
 	}
 
-	return &treeSetup{cfg: cfg, region: region, tree: t, stacks: stacks, warnings: warnings, done: done}, nil
+	return &treeSetup{cfg: cfg, region: region, tree: t, stacks: stacks, warnings: warnings, done: done, planObjects: planObjects}, nil
 }
 
 // narrowed reports whether --stack or --namespace narrows the run.
@@ -387,8 +402,10 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 	return &tree.Runner{
 		Client: def, ClientFor: clientFor, Report: reportTo(w),
 		Tree: s.tree.Manifest.Tree.Name, Guards: guards,
-		Packer: gitops.NewPacker(cliSources()),
-		Full:   f.full,
+		Packer:      gitops.NewPacker(cliSources()),
+		Full:        f.full,
+		Adopt:       f.adopt,
+		PlanObjects: s.planObjects,
 	}, nil
 }
 
@@ -996,6 +1013,7 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 
 	f.register(cmd, true)
 	f.registerFull(cmd)
+	f.registerAdopt(cmd)
 	f.registerRollbackScope(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")

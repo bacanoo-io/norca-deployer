@@ -94,6 +94,11 @@ type BindingApplier struct {
 	// Plan, when set, is the node plan whose objects the tree must not
 	// claim (PlanConflicts).
 	Plan *config.DeploymentPlan
+	// PlanObjects are the objects the apply of the node plan of the
+	// bindings creates (PlanObjects), without the checks of Plan: a refused
+	// take-over of one says to run once with --adopt. Nil takes those of
+	// Plan.
+	PlanObjects map[string]bool
 	// Self is the watcher's own job (tree watch): a stack whose plan
 	// changes it is held for a tree apply, and its drift is never healed
 	// (design §11a, self-management).
@@ -342,6 +347,9 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 		Isolation:      isolation,
 		Packer:         gitops.PackerOf(ctx),
 		Full:           b.Full(),
+		// gitops run --adopt, for this run only.
+		Adopt:       gitops.AdoptOf(ctx),
+		PlanObjects: a.planObjects(),
 	}
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop
 
@@ -491,6 +499,16 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 	}
 
 	return res, nil
+}
+
+// planObjects are the objects of the node plan a refused take-over is
+// hinted for: PlanObjects, else those of Plan.
+func (a *BindingApplier) planObjects() map[string]bool {
+	if a.PlanObjects != nil {
+		return a.PlanObjects
+	}
+
+	return PlanObjects(a.Plan)
 }
 
 // HealTree heals the drift of releases whose write-only secrets changed (a

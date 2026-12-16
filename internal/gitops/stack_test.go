@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -33,6 +34,33 @@ func TestIsTransient_UnreadableAnswer(t *testing.T) {
 
 	if isTransient(&apiError{Status: http.StatusBadRequest}) {
 		t.Error("a refused request counts as transient")
+	}
+}
+
+// The servers' refusal to take over without adopt is a 409 that names it;
+// their other conflicts are not.
+func TestIsAdoptRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"an object no release owns", fmt.Errorf("stack x: apply: %w", &apiError{Status: http.StatusConflict,
+			Body: "release default/x takes over namespace apps, which exists and no release owns: it is taken over only when asked to (adopt; the flag --adopt)"}), true},
+		{"a release of another owner", &apiError{Status: http.StatusConflict, Body: "acl policy dev exists and no release owns it; give --adopt to take it over"}, true},
+		{"another operation runs", &apiError{Status: http.StatusConflict, Body: "the stack x has a running operation, op-1: cancel it or wait for its end"}, false},
+		{"another status", &apiError{Status: http.StatusBadRequest, Body: "give --adopt"}, false},
+		{"no answer", errors.New("connection refused"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := IsAdoptRefusal(tt.err); got != tt.want {
+				t.Fatalf("IsAdoptRefusal(%v) = %t, want %t", tt.err, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -659,11 +687,20 @@ func TestSync_FollowWaitsForTheEnd(t *testing.T) {
 func TestSync_ReleaseOfAnotherOwnerFailsTheRun(t *testing.T) {
 	f := &fakeNorca{plans: []fakeAnswer{planOf("", fakeRelease{name: "cache", action: "upgrade", takesOver: "the stack production/other"})}}
 	_, _, err := syncStack(t.Context(), f, stackRun())
-	if err == nil || !strings.Contains(err.Error(), "the release production/cache is of the stack production/other") {
+	if err == nil || !strings.Contains(err.Error(), "the release production/cache is of the stack production/other") ||
+		!strings.Contains(err.Error(), "--adopt") {
 		t.Fatalf("got %v", err)
 	}
 	if f.count(applyCall) != 0 {
 		t.Errorf("calls %v", f.called())
+	}
+
+	// With adopt the plan is applied.
+	f = &fakeNorca{plans: []fakeAnswer{planOf("", fakeRelease{name: "cache", action: "upgrade", takesOver: "the stack production/other"})}}
+	run := stackRun()
+	run.Adopt = true
+	if _, _, err := syncStack(t.Context(), f, run); err != nil || f.count(applyCall) != 1 {
+		t.Fatalf("with adopt: %v, calls %v", err, f.called())
 	}
 }
 

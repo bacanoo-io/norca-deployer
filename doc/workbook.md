@@ -455,6 +455,22 @@ the last probe reached the region; a changed placement makes the record stale. A
   stack is gone, and the deployer cannot tell its releases from those of other stacks yet. Retire it with
   `workbook destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
 - **A secret block removed** leaves the secret in the store: a stack never deletes a secret.
+- **Objects nobody owns are taken over only with `--adopt`.** An object that exists and that no release owns (made
+  by hand, left by an uninstall, or created by `norca-deployer apply` of a node plan) is in the plan as one the
+  release takes over (`"owner": "(no release)"` in the JSON plan). The servers refuse the apply of its stack (HTTP
+  409, with their reason, which the run shows as it is) unless the run gives `--adopt`: `workbook apply --adopt`,
+  or `gitops run --adopt` of a workbook binding. The same flag takes over a release another stack or tool owns.
+  `--adopt` is of one run: no binding, `Binding` object or saved plan keeps it, and `workbook apply plan.json`
+  takes it from its own command line. The objects Norca makes itself need none: the namespaces `default` and
+  `norca-system`, the node pools `all` and `default`, the scheduler and the autopilot configuration. A refused
+  stack is not recorded as applied, so the next run sends it again without `--full`.
+- **A fresh cluster.** The namespaces, node pools and ACL policies that `norca-deployer apply` of the node plan
+  created belong to no release. When `cluster/` declares them, the first workbook run needs `--adopt` once. When
+  the refused object is one the node plan declares (a run of a binding of the plan: `gitops run` without `--url`,
+  or the daemon), the refusal ends with the line
+  `run once with --adopt: the plan created these objects before the workbook declared them`.
+  `--deploy-plan` and the `workbook` block of the node plan refuse an object both declare before anything is
+  sent ([next to a node plan](#next-to-a-node-plan)).
 
 ## Secrets and value forms
 
@@ -589,7 +605,7 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it, and a changed file of a lower layer counts as the workbook's) |
 | `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
 | `workbook plan [--detailed-exitcode] [--format json] [--out FILE] [--full]` | the servers' plan of every stack that changed since their last apply, and what is blocked; `--full` plans every stack; `--out` saves it |
-| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan] [--full]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
+| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan] [--full] [--adopt]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan; `--adopt` takes over, for this run, the objects nobody owns and the releases of another owner ([above](#how-the-workbook-is-applied)) |
 | `workbook status [--versions] [--format json] [--addr A]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions; with `--addr`, the state of a running `workbook watch` |
 | `workbook diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
 | `workbook runs` | the operations of the workbook's stacks, the newest first |
@@ -645,7 +661,7 @@ norca-deployer workbook import -d cluster-config --kind variable   # Variables, 
 norca-deployer workbook import -d cluster-config --kind scheduler-config,autopilot-config
 norca-deployer workbook import -d cluster-config --kind kv-entry --kv-namespace default --kv-path consul/kv
 norca-deployer workbook plan -d cluster-config
-norca-deployer workbook apply -d cluster-config
+norca-deployer workbook apply -d cluster-config --adopt   # the imported objects belong to no release yet
 ```
 
 - Namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, admin network policies,
@@ -703,7 +719,8 @@ norca-deployer workbook apply -d cluster-config
   `norca-system` is left out with the reason: `norca-deployer apply` creates it for the operator modules. The rules
   of an ACL policy are written as a heredoc (`rules = <<-EOT`) when one keeps them byte for byte. A file that
   exists is not overwritten. A kind the servers refuse to list (ACLs off) is left out with the answer.
-- **The first apply takes the objects over.** A release takes an object that no release owns as it is: the plan
+- **The first apply takes the objects over, with `--adopt`.** The imported objects exist and no release owns them,
+  so the servers refuse the first apply without `--adopt`. A release takes such an object as it is: the plan
   right after an import shows no change to the imported objects except the owner marks. A job gets the owner marks
   of its release (`norca.owner`, `pack.release`) in its meta, which the plan shows; an object of a custom kind gets
   its release as an owner reference (`rigger.norca.io/Release`), which the plan shows as an update without a
@@ -787,14 +804,16 @@ rigger {
 - Stage A holds for the whole workbook: an invalid file, a version outside `requires`, or a stack a guard blocks
   applies nothing, and the commit is not retried until a new one. Servers on mixed versions are retried later.
 - The binding status keeps the outcome and the operation of each stack.
+- **Adopt.** A binding never takes over an object nobody owns or a release of another owner by itself: its run is
+  refused for it, with the servers' reason. `gitops run --adopt --binding NAME` takes it over in that one run.
 
 ## Next to a node plan
 
-The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, `namespaces`, the stack of
-`rigger`) and a workbook must not claim the same object. `--deploy-plan cluster-deploy.yaml` on `validate`, `build`,
-`plan` and `apply` makes such an object an error: an ACL policy, a secret or Variable path, a namespace (also
-`norca-system`, which `apply` always creates for the operator modules) or a stack name both have. The stacks of the
-plan's GitOps bindings are in their repositories and are not checked.
+The post-cluster sections of a node plan (`security.acl.policies`, `secrets.bootstrap`, `namespaces`, `node_pools`,
+the stack of `rigger`) and a workbook must not claim the same object. `--deploy-plan cluster-deploy.yaml` on
+`validate`, `build`, `plan` and `apply` makes such an object an error: an ACL policy, a secret or Variable path, a
+namespace (also `norca-system`, which `apply` always creates for the operator modules), a node pool or a stack name
+both have. The stacks of the plan's GitOps bindings are in their repositories and are not checked.
 
 A node plan can also apply the workbook as its last stage, after the `rigger` section, with its management token:
 
@@ -808,11 +827,14 @@ workbook {
 
 The same checks run there, before anything is sent ([configuration](configuration.md#workbook)).
 
-**Both ways stay.** The sections `security.acl.policies` and `secrets.bootstrap` of the node plan and the workbook are
-both supported; neither is deprecated. Which one a platform uses for its ACL policies and bootstrap secrets is the
-operator's choice: the plan's sections for a small cluster kept in one file, the workbook when the platform is kept in
-Git and changed by several teams. Objects can move from the plan into the workbook one by one; an object both claim is
-an error of `--deploy-plan`.
+**The node plan raises the cluster, the workbook keeps it.** `secrets.bootstrap` of the node plan and the workbook
+are both supported. The plan's `security.acl.policies`, `namespaces` and `node_pools` still work, but `norca-deployer
+validate` warns about each entry and names the workbook file to write it as, for example
+`namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead`
+(`cluster/acl/policies/<name>.acl.hcl`, `cluster/node-pools/<name>.pool.hcl` for the others; `norca-system`,
+`default` and the pools `all` and `default` give no warning). Objects can move from the plan into the workbook one
+by one; an object both claim is an error of `--deploy-plan`. An object the plan created belongs to no release, so
+the first workbook run that declares it needs `--adopt` once ([how the workbook is applied](#how-the-workbook-is-applied)).
 
 ## Tokens on the servers
 

@@ -172,7 +172,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `acl.enabled` | `false` | Enable ACLs |
 | `acl.auto_bootstrap` | `false` | Bootstrap once and store the token |
 | `acl.management_token_output` | `.norca-deployer/management-token-<region>` | Token file (the region is `metadata.region`) |
-| `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies) |
+| `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies). `validate` warns about each one: it belongs in `cluster/acl/policies/<name>.acl.hcl` of a [workbook](workbook.md#next-to-a-node-plan) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
 See [Security](security.md).
@@ -369,7 +369,9 @@ Namespaces `apply` creates after the cluster is up, before the secrets and the R
 `norca-system` of the operator modules is always created (description `Norca operators`); this list
 adds more, or lists `norca-system` to manage its description and meta. An existing namespace gets
 the description and meta of the plan and keeps its other settings; a namespace is never deleted.
-See [Namespaces](secrets-and-policies.md#namespaces).
+See [Namespaces](secrets-and-policies.md#namespaces). `validate` warns about each namespace of the list but
+`norca-system` and `default`: it belongs in `cluster/namespaces/<name>.namespace.hcl` of a
+[workbook](workbook.md#next-to-a-node-plan), whose first run takes it over with `--adopt`.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -454,8 +456,9 @@ section and the GitOps bindings, through the first server with the management to
 | `prune` | `false` | Allow deletes |
 | `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, CSI volumes and Consul KV keys, with `prune` |
 
-An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, or the stack of the `rigger`
-section that the workbook has too stops the stage before anything is sent: two tools never own one object.
+An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, a namespace of `namespaces`
+(or `norca-system`), a node pool of `node_pools`, or the stack of the `rigger` section that the workbook has too stops
+the stage before anything is sent: two tools never own one object.
 
 ## node_scaling
 
@@ -651,3 +654,6 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `name` | Pool name (not `all` or `default`: Norca does not let its own pools change) |
 | `description` | Description |
 | `meta` | Pool meta |
+
+`validate` warns about each pool: it belongs in `cluster/node-pools/<name>.pool.hcl` of a
+[workbook](workbook.md#next-to-a-node-plan), whose first run takes it over with `--adopt`.

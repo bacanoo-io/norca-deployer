@@ -127,11 +127,13 @@ norca-deployer workbook plan -d cluster-config
 ```
 
 `workbook import` writes namespaces, quotas, ACL policies and jobs (from the HCL source the servers keep); Variables
-only with `--kind variable`. The first apply takes the imported objects over as they are: a release takes an
-object no release owns. `norca-system`, which `norca-deployer apply` creates for the operator modules, is left out.
+only with `--kind variable`. The first apply takes the imported objects over as they are, with `--adopt`: they exist
+and no release owns them, and without it the servers refuse the apply. `norca-system`, which `norca-deployer apply`
+creates for the operator modules, is left out.
 
-When a node plan still has `security.acl.policies`, `secrets.bootstrap` or `namespaces`, give it with
-`--deploy-plan`: an object both claim is an error. Move the objects one by one.
+When a node plan still has `security.acl.policies`, `secrets.bootstrap`, `namespaces` or `node_pools`, give it with
+`--deploy-plan`: an object both claim is an error. Move the objects one by one; the first apply of a moved object
+needs `--adopt` too, as the plan created it.
 
 **Check:** `workbook validate` is clean; `workbook plan` right after the import shows **no change** to the imported
 objects, except the owner marks a job gets in its meta and the owner reference an object of a custom kind gets
@@ -196,10 +198,11 @@ The same with `workbook watch`: the binding goes into the `watch` block of `norc
 ## 5. First apply: the foundation
 
 ```sh
-norca-deployer workbook apply -d cluster-config --stack workbook-cluster
+norca-deployer workbook apply -d cluster-config --stack workbook-cluster --adopt
 ```
 
-without `--prune`.
+without `--prune`. `--adopt` takes over the imported objects and those the node plan created; a later apply
+needs it only for an object that exists and that no release owns yet.
 
 **Check:** the operation shows what was created; a second `workbook plan --stack workbook-cluster` is in sync.
 

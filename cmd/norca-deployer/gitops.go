@@ -227,17 +227,20 @@ const treeConfigUsage = "Startup configuration of the workbook commands for work
 const flagsBinding = "command-line"
 
 // resolveBinding returns the binding to run: the one of --binding, the first
-// of the plan when the flags name no repository, or one made of the flags.
-func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, error) {
+// of the plan when the flags name no repository, or one made of the flags;
+// and the plan it is of, nil for one made of the flags.
+func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *config.DeploymentPlan, error) {
 	b := &config.GitOpsBinding{}
+	var plan *config.DeploymentPlan
 	if f.url == "" {
-		plan, err := config.LoadFromFile(configFile)
+		var err error
+		plan, err = config.LoadFromFile(configFile)
 		if err != nil {
-			return nil, fmt.Errorf("--url or a binding in the configuration is required: %w", err)
+			return nil, nil, fmt.Errorf("--url or a binding in the configuration is required: %w", err)
 		}
 		bindings, err := plan.ResolvedGitOpsBindings(planResolver(plan))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for i := range bindings {
 			if f.binding == "" || bindings[i].Name == f.binding {
@@ -247,9 +250,9 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 		}
 		switch {
 		case b.Name == "" && f.binding != "":
-			return nil, fmt.Errorf("binding %q is not in the plan %s", f.binding, configFile)
+			return nil, nil, fmt.Errorf("binding %q is not in the plan %s", f.binding, configFile)
 		case b.Name == "":
-			return nil, errors.New("--url or a configured binding is required")
+			return nil, nil, errors.New("--url or a configured binding is required")
 		}
 	} else {
 		b.Name = flagsBinding
@@ -287,7 +290,7 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 	case config.GitOpsModeApply, config.GitOpsModePlanOnly:
 		policy.Mode = f.mode
 	default:
-		return nil, fmt.Errorf("--mode %q is not %s or %s", f.mode, config.GitOpsModeApply, config.GitOpsModePlanOnly)
+		return nil, nil, fmt.Errorf("--mode %q is not %s or %s", f.mode, config.GitOpsModeApply, config.GitOpsModePlanOnly)
 	}
 	if cmd.Flags().Changed("prune") {
 		policy.Prune = f.prune
@@ -303,11 +306,11 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, er
 	for _, v := range f.vars {
 		k, val, ok := strings.Cut(v, "=")
 		if !ok || k == "" {
-			return nil, fmt.Errorf("--var %q: expected name=value", v)
+			return nil, nil, fmt.Errorf("--var %q: expected name=value", v)
 		}
 		b.Values[k] = val
 	}
-	return b, nil
+	return b, plan, nil
 }
 
 // options applies the flags to the fetch options of a binding.
@@ -395,10 +398,13 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	b, err := f.resolveBinding(cmd)
+	b, plan, err := f.resolveBinding(cmd)
 	if err != nil {
 		return err
 	}
+	// A take-over the servers refuse of an object this plan creates gets
+	// the hint to adopt once.
+	applier.PlanObjects = tree.PlanObjects(plan)
 	opts, err := f.options(b)
 	if err != nil {
 		return err
@@ -475,6 +481,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	applier.PlanObjects = tree.PlanObjects(plan)
 	client, err := f.cluster.clientOver(applier.Config)
 	if err != nil {
 		return err
@@ -747,7 +754,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.BoolVar(&run.noVerify, "no-verify", false, "Do not verify signatures, even if the binding requires it (an apply then needs servers that evaluate stacks in a process of their own)")
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
 	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
-	f.BoolVar(&run.adopt, "adopt", false, "Take over the releases another stack or manager owns (this run only; a binding never does)")
+	f.BoolVar(&run.adopt, "adopt", false, "Take over the objects that exist and no release owns, and the releases another stack or manager owns, for a stack or workbook binding (this run only; a binding never does)")
 	f.BoolVar(&run.full, "full", false, "Send every stack, without asking the servers which of them changed since their last apply")
 
 	// 2. norca-deployer gitops daemon

@@ -439,8 +439,8 @@ func (p *DeploymentPlan) fillWindowsPathDefaults(pc *PathConfig) {
 
 // Warnings are what validate reports about a valid plan without refusing
 // it: what only the facts of the nodes decide, which apply checks before it
-// changes anything, and what only the servers decide, which the run of a
-// GitOps binding asks them.
+// changes anything, the objects that belong in a workbook, and what only
+// the servers decide, which the run of a GitOps binding asks them.
 func (p *DeploymentPlan) Warnings() []string {
 	var res []string
 	if w := p.hostPackagesWarning(); w != "" {
@@ -451,6 +451,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	}
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
+	res = append(res, p.workbookWarnings()...)
 	// What only the servers decide: a binding run asks them.
 	return append(res, p.gitOpsWarnings()...)
 }

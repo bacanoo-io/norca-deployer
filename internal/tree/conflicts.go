@@ -19,7 +19,8 @@ import (
 
 // PlanConflicts are the objects a node plan and a tree both claim (design
 // §3): an ACL policy of security.acl.policies, a secret or Variable of
-// secrets.bootstrap, a stack of the rigger section. Two tools must never
+// secrets.bootstrap, a namespace or node pool apply creates, a stack of the
+// rigger section. Two tools must never
 // fight over one object, so each is an error of validate. The stacks of the
 // plan's GitOps bindings are in their repositories and are not looked at.
 func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
@@ -60,6 +61,14 @@ func PlanConflicts(t *Tree, stacks []*Stack, p *config.DeploymentPlan) error {
 	for _, ns := range p.EnsuredNamespaces() {
 		if file, ok := namespaces[ns.Name]; ok {
 			errs = append(errs, fmt.Errorf("the namespace %s is created by apply of the plan and in %s of the workbook: keep it in one of them", ns.Name, file))
+		}
+	}
+
+	// A node pool the plan lists is apply's too (its description and meta).
+	pools := treeNodePools(t)
+	for _, np := range p.NodePools {
+		if file, ok := pools[np.Name]; ok {
+			errs = append(errs, fmt.Errorf("the node pool %s is created by apply of the plan and in %s of the workbook: keep it in one of them", np.Name, file))
 		}
 	}
 
@@ -136,12 +145,30 @@ func blockOf(f File, attr string) (label, value string) {
 }
 
 // treeNamespaces are the names of the namespaces of the tree, by the file
-// that has each: the name attribute, else the label of the block.
+// that has each.
 func treeNamespaces(t *Tree) map[string]string {
+	return clusterNames(t, KindNamespace)
+}
+
+// treePolicies are the names of the ACL policies of the tree, by the file
+// that has each.
+func treePolicies(t *Tree) map[string]string {
+	return clusterNames(t, KindACLPolicy)
+}
+
+// treeNodePools are the names of the node pools of the tree, by the file
+// that has each.
+func treeNodePools(t *Tree) map[string]string {
+	return clusterNames(t, KindNodePool)
+}
+
+// clusterNames are the names of the objects of a kind in cluster/, by the
+// file that has each: the name attribute, else the label of the block.
+func clusterNames(t *Tree, kind string) map[string]string {
 	out := map[string]string{}
 
 	for _, f := range t.Cluster {
-		if f.Kind != KindNamespace {
+		if f.Kind != kind {
 			continue
 		}
 
@@ -152,18 +179,29 @@ func treeNamespaces(t *Tree) map[string]string {
 	return out
 }
 
-// treePolicies are the names of the ACL policies of the tree, by the file
-// that has each: the name attribute, else the label of the block.
-func treePolicies(t *Tree) map[string]string {
-	out := map[string]string{}
+// PlanObjects are the objects the apply of a node plan creates that a
+// workbook may declare too, as "<kind>/<name>" with the kinds of the
+// release API: its namespaces (norca-system included), node pools and the
+// ACL policies of security.acl.policies. Nil without a plan.
+func PlanObjects(p *config.DeploymentPlan) map[string]bool {
+	if p == nil {
+		return nil
+	}
 
-	for _, f := range t.Cluster {
-		if f.Kind != KindACLPolicy {
-			continue
+	out := map[string]bool{}
+
+	for _, ns := range p.EnsuredNamespaces() {
+		out[KindNamespace+"/"+ns.Name] = true
+	}
+
+	for _, np := range p.NodePools {
+		out[KindNodePool+"/"+np.Name] = true
+	}
+
+	if acl := p.Security.ACL; acl != nil {
+		for _, pol := range acl.Policies {
+			out[KindACLPolicy+"/"+pol.Name] = true
 		}
-
-		label, name := blockOf(f, "name")
-		out[strings.TrimSpace(firstNonEmpty(name, label, f.Name))] = f.Path
 	}
 
 	return out

@@ -113,8 +113,8 @@ modules have the commit.
   `rigger operation follow <name>`.
 - The wait for the end of an operation has no time limit of its own. Stopping the deployer leaves a running
   operation running; `rigger operation cancel <name>` stops it.
-- A release that another stack owns or another tool applied is not taken over: the run fails and names it
-  (`gitops run --adopt` takes it over for one run).
+- A release that another stack owns or another tool applied, or an object that exists and no release owns, is not
+  taken over: the run fails and names it, with the servers' reason (`gitops run --adopt` takes it over for one run).
 
 ## A published stack
 
@@ -522,8 +522,9 @@ host with `gitlab` or `gitea` in its name is that one, any other `forgejo`.
   needs `--verify-key-file`, or the `verify` block of its binding, unless the servers evaluate stacks in a process
   of their own ([unsigned stacks](#unsigned-stacks)).
 - `--var name=value` gives a variable of the stack as text; the servers convert it to the type of the variable.
-- `--adopt` takes over releases another stack or package manager owns, for this run only. A binding never does it
-  by itself: a push must not take over releases.
+- `--adopt` takes over the objects that exist and no release owns and the releases another stack or package manager
+  owns, for this run only, of a stack binding and of a workbook binding alike. A binding never does it by itself: a
+  push must not take over releases.
 
 The cluster comes from `--server` or `NORCA_ADDR`, its token from `NORCA_TOKEN` (`--norca-token-env`), its CA from
 `--norca-ca-cert` or `NORCA_CACERT`. A cluster that verifies its clients (`security.verify_https_client`) takes the

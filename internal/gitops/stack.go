@@ -293,7 +293,8 @@ type StackRun struct {
 	// Label is what the errors name the run by; empty is "gitops binding
 	// <Binding>". A run of a tree names its stack.
 	Label string
-	// Adopt takes over releases other owners have (gitops run --adopt).
+	// Adopt takes over releases other owners have, and resources that exist
+	// and no release owns (gitops run --adopt, workbook apply --adopt).
 	Adopt bool
 	// Check, when set, looks at the plan before an apply starts and stops
 	// the run with its error: the guards of a tree run on the plan the
@@ -407,6 +408,11 @@ type (
 		// the token of the plan may not read (or write) it. The change is
 		// then no finding of the plan, only what the token could not see.
 		NotChecked string `json:"not_checked,omitempty"`
+		// Owner is the release ("<namespace>/<name>") that owns the
+		// resource now when that is another one, or Unowned for one that
+		// exists and no release owns: an apply takes it over only with
+		// adopt.
+		Owner string `json:"owner,omitempty"`
 	}
 
 	// SecretPlan is what an apply would do to a secret of the stack:
@@ -504,6 +510,19 @@ func (e *apiError) Error() string {
 // of Norca): "the stack <name> has a running operation, <operation>: ...".
 const runningOperation = "has a running operation"
 
+// Unowned is the Owner of a planned change of a resource that exists and
+// that no release owns: made by hand, or by norca-deployer apply of a node
+// plan (ReleaseOwnerNone of Norca).
+const Unowned = "(no release)"
+
+// IsAdoptRefusal reports the servers' refusal of an apply that would take
+// over a release, or a resource of another release or of none, without
+// adopt: an HTTP 409 whose text names adopt.
+func IsAdoptRefusal(err error) bool {
+	e, ok := errors.AsType[*apiError](err)
+	return ok && e.Status == http.StatusConflict && strings.Contains(e.Body, "adopt")
+}
+
 // isConflict reports the answer of the servers while another operation of
 // the stack runs. Their other conflicts do not end by waiting, and are
 // errors at once: a registry that was never synced, a release that became
@@ -538,8 +557,10 @@ type Runner struct {
 	Report func(Event)
 	// Tree runs a tree binding; without it one is refused.
 	Tree TreeApplier
-	// Adopt takes over releases another stack or manager owns: gitops run
-	// --adopt, never a policy (a push must not take over releases).
+	// Adopt takes over releases another stack or manager owns, and
+	// resources that exist and no release owns: gitops run --adopt, never a
+	// policy (a push must not take over releases). A tree binding's applier
+	// reads it from the context of its run (AdoptOf).
 	Adopt bool
 	// Unattended marks runs nobody started by hand (a webhook, the poll, a
 	// change window): without verify keys such a run sends its stack even
@@ -655,7 +676,12 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	defer packer.Close()
 
 	if b.IsTree() {
-		out, err := r.Tree.ApplyTree(WithPacker(ctx, packer), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
+		treeCtx := WithPacker(ctx, packer)
+		if r.Adopt {
+			// --adopt is this run's: the binding never carries it.
+			treeCtx = WithAdopt(treeCtx)
+		}
+		out, err := r.Tree.ApplyTree(treeCtx, withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 		}
@@ -714,6 +740,22 @@ func WithPacker(ctx context.Context, p *Packer) context.Context {
 func PackerOf(ctx context.Context) *Packer {
 	p, _ := ctx.Value(packerKey{}).(*Packer)
 	return p
+}
+
+type adoptKey struct{}
+
+// WithAdopt marks the run of ctx as one that takes over what another owner
+// or no release has (gitops run --adopt): the tree applier of a workbook
+// binding reads it (AdoptOf), since the binding never carries adopt.
+func WithAdopt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, adoptKey{}, true)
+}
+
+// AdoptOf reports whether the run of ctx takes over what another owner or
+// no release has (WithAdopt).
+func AdoptOf(ctx context.Context) bool {
+	adopt, _ := ctx.Value(adoptKey{}).(bool)
+	return adopt
 }
 
 // fetchedWhat is what a binding fetches, for the events and the errors.
@@ -1358,7 +1400,7 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 		// The servers refuse such an apply; the plan says it without a try.
 		for _, rp := range plan.Plan.Releases {
 			if rp.TakesOver != "" && !s.run.Adopt {
-				return nil, s.errorf("the release %s/%s is of %s: a binding takes over no release (apply the stack once with rigger stack apply -adopt)",
+				return nil, s.errorf("the release %s/%s is of %s: a run takes it over only with --adopt (gitops run --adopt, workbook apply --adopt; a binding never does)",
 					rp.Release.Namespace, rp.Release.Name, rp.TakesOver)
 			}
 		}

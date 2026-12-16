@@ -412,7 +412,7 @@ func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
 		"https://git.example.com/o/r.git":    "forgejo",
 	} {
 		f := &runFlags{url: url}
-		b, err := f.resolveBinding(&cobra.Command{})
+		b, _, err := f.resolveBinding(&cobra.Command{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +421,7 @@ func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
 		}
 	}
 	f := &runFlags{url: "https://github.com/o/r.git", provider: "forgejo"}
-	if b, err := f.resolveBinding(&cobra.Command{}); err != nil || b.EffectiveProvider() != "forgejo" {
+	if b, _, err := f.resolveBinding(&cobra.Command{}); err != nil || b.EffectiveProvider() != "forgejo" {
 		t.Fatalf("--provider: %v %v", b, err)
 	}
 }

@@ -63,6 +63,8 @@ type cluster struct {
 	// checked are the stacks of each check.
 	checks  map[string]string
 	checked [][]string
+	// adopts are the Adopt of each apply.
+	adopts []bool
 }
 
 // check answers POST /v1/rigger/stack/check; c.mu is held.
@@ -149,8 +151,11 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		var req struct {
 			Origin     *gitops.Origin
 			ValuesJSON json.RawMessage
+			Adopt      bool
 		}
 		_ = json.Unmarshal(body, &req)
+
+		c.adopts = append(c.adopts, req.Adopt)
 
 		commit := ""
 		if req.Origin != nil {

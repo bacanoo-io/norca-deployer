@@ -247,6 +247,39 @@ type Runner struct {
 	// full, a heal); without it Plan asks for all the stacks in one check
 	// and plans only those to send.
 	Full bool
+	// Adopt has the servers take over the releases of another owner and the
+	// objects that exist and no release owns (workbook apply --adopt,
+	// gitops run --adopt): the choice of one run, never kept in a binding,
+	// the Binding object or a saved plan.
+	Adopt bool
+	// PlanObjects are the objects the apply of the node plan creates
+	// (PlanObjects): a refused take-over of one of them says to run once
+	// with --adopt.
+	PlanObjects map[string]bool
+}
+
+// adoptHint is the line a refused take-over of an object of the node plan
+// gets: the plan created it before the workbook declared it, so nobody
+// owns it yet.
+const adoptHint = "run once with --adopt: the plan created these objects before the workbook declared them"
+
+// withAdoptHint adds adoptHint to the servers' refusal to take over without
+// adopt when the plan the apply was made of takes over an object of the
+// node plan that no release owns.
+func (r *Runner) withAdoptHint(err error, p *gitops.StackPlan) error {
+	if r.Adopt || p == nil || len(r.PlanObjects) == 0 || !gitops.IsAdoptRefusal(err) {
+		return err
+	}
+
+	for _, rp := range p.Releases {
+		for _, c := range rp.Changes {
+			if c.Owner == gitops.Unowned && r.PlanObjects[resourceKind(c.Kind)+"/"+c.Name] {
+				return fmt.Errorf("%w\n%s", err, adoptHint)
+			}
+		}
+	}
+
+	return err
 }
 
 // check is why the plan of a stack may not be applied: the guards, then
@@ -315,6 +348,7 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Packer:    r.Packer,
 		Values:    s.Values,
 		Prune:     r.Guards.Prune,
+		Adopt:     r.Adopt,
 		PlanOnly:  planOnly,
 		Commit:    r.Commit,
 		Origin:    r.Origin,
@@ -484,9 +518,19 @@ func (r *Runner) Apply(ctx context.Context, stacks []*Stack) ([]*gitops.Result, 
 			}
 		}
 
-		res, err := runner.Sync(ctx, r.run(ctx, runner.Client, s, false))
+		// made is the plan the apply was made of, for the hint of a refusal.
+		var made *gitops.StackPlan
+
+		run := r.run(ctx, runner.Client, s, false)
+		check := run.Check
+		run.Check = func(p *gitops.StackPlan) error {
+			made = p
+			return check(p)
+		}
+
+		res, err := runner.Sync(ctx, run)
 		if err != nil {
-			err = redact(err, s)
+			err = redact(r.withAdoptHint(err, made), s)
 			// A failed or interrupted operation leaves no result, but may
 			// have changed releases of the stack before it ended: those
 			// whose revision rose are of this run too.
