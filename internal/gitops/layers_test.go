@@ -87,10 +87,12 @@ func TestRun_SubpathRegion(t *testing.T) {
 type layeredTree struct {
 	dirs    []string
 	fetched atomic.Pointer[FetchResult]
+	binding atomic.Pointer[config.GitOpsBinding]
 }
 
-func (l *layeredTree) ApplyTree(_ context.Context, _ *config.GitOpsBinding, fetched *FetchResult, _ *Origin, _ APIClient, _ func(Event), _ *IsolationCheck) (*Result, error) {
+func (l *layeredTree) ApplyTree(_ context.Context, b *config.GitOpsBinding, fetched *FetchResult, _ *Origin, _ APIClient, _ func(Event), _ *IsolationCheck) (*Result, error) {
 	l.fetched.Store(fetched)
+	l.binding.Store(b)
 
 	return &Result{Outcome: OutcomeInSync}, nil
 }
@@ -183,3 +185,58 @@ func (layerError) LayerDirs(string, map[string][]byte) ([]string, error) {
 }
 
 var errLayerOutside = errors.New("layers: ../../x is outside the repository")
+
+// A workbook binding without a region is built for the region of its
+// servers, read before the fetch as for ${region}: the tree applier gets
+// the binding with that region, and the binding of the caller keeps none.
+func TestRun_TreeRegion(t *testing.T) {
+	t.Parallel()
+
+	srv := newTarballServerOf(t, map[string]string{"r/workbook/workbook.hcl": "workbook {}"})
+
+	for name, tc := range map[string]struct {
+		region  string
+		fake    *fakeNorca
+		want    string
+		reads   int
+		wantErr string
+	}{
+		"the region of the servers": {fake: &fakeNorca{region: "us"}, want: "us", reads: 1},
+		"the binding's region":      {region: "us", fake: &fakeNorca{region: "us"}, want: "us", reads: 1},
+		"servers that do not answer": {
+			fake:    &fakeNorca{regionsStatus: http.StatusBadGateway},
+			wantErr: "gitops binding b: the workbook is built for the region of the run, and the region of the servers was not read (",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b := &config.GitOpsBinding{Name: "b", Region: tc.region, Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+				Forgejo: &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main", Subpath: "workbook"}}
+			tree := &layeredTree{}
+
+			_, err := (&Runner{Client: tc.fake, Tree: tree}).Run(t.Context(), b, FetchOptionsFor(b), nil)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %q", err, tc.wantErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := tree.binding.Load(); got == nil || got.Region != tc.want || b.Region != tc.region {
+				t.Fatalf("the tree got the binding %+v; the caller's region is %q", got, b.Region)
+			}
+
+			// checkRegion reads the region of a binding that names one; the
+			// run reads it once either way.
+			if n := tc.fake.count(regionsCall); n != tc.reads {
+				t.Fatalf("read the region of the servers %d times", n)
+			}
+		})
+	}
+}

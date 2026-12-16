@@ -22,18 +22,49 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// defaultBindingRegion is the region of a tree binding that names none.
-const defaultBindingRegion = "global"
+// buildRegion is the region the stacks of a workbook binding are built
+// for: the binding's, else the region of the servers the client asks (every
+// region is its own cluster, so a binding that names none serves the region
+// of its servers). The GitOps runner gives the binding the region it read for
+// the fetch, so the servers are asked once. The region is kept for the
+// clients of the binding's stacks outside a run (knownRegion).
+func (a *BindingApplier) buildRegion(ctx context.Context, b *config.GitOpsBinding, client gitops.APIClient) (string, error) {
+	region := b.Region
+	if region == "" {
+		var err error
+		if region, err = gitops.ServersRegion(ctx, client); err != nil {
+			return "", fmt.Errorf("the binding names no region, and the region of the servers was not read (%w): set region on the binding", err)
+		}
 
-// BindingRegion is the region the stacks of a tree binding are built for:
-// the binding's, else global. A startup configuration built for a binding
-// (norca-gitops) names its region block so.
-func BindingRegion(b *config.GitOpsBinding) string {
-	if b.Region == "" {
-		return defaultBindingRegion
+		if err := config.CheckRegionName(region); err != nil {
+			return "", fmt.Errorf("the region of the servers: %w", err)
+		}
 	}
 
-	return b.Region
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.regions == nil {
+		a.regions = map[string]string{}
+	}
+
+	a.regions[b.Name] = region
+
+	return region, nil
+}
+
+// knownRegion is the region of the binding outside a run: the binding's,
+// else the one its last run was built for; "" before a run, which
+// Config.Region takes as the only region block of the configuration.
+func (a *BindingApplier) knownRegion(b *config.GitOpsBinding) string {
+	if b.Region != "" {
+		return b.Region
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	return a.regions[b.Name]
 }
 
 // The GitOps controller finds the heal of a tree binding and the clients of
@@ -72,11 +103,13 @@ type BindingApplier struct {
 	// own identity never applies (gitops-operator-design.md 5.2).
 	TokenRequired bool
 
-	// mu guards Config and Self, which a reload replaces (SetConfig), and
-	// graphs.
+	// mu guards Config and Self, which a reload replaces (SetConfig),
+	// graphs and regions.
 	mu sync.RWMutex
 	// graphs are the graphs of the trees of the last runs, by binding.
 	graphs map[string]treeGraph
+	// regions are the regions the last runs were built for, by binding.
+	regions map[string]string
 }
 
 // treeGraph is the graph of the tree of a run and its commit.
@@ -201,7 +234,10 @@ func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, rep
 		return nil, fmt.Errorf("the workbook: %w", err)
 	}
 
-	region := BindingRegion(b)
+	region, err := a.buildRegion(ctx, b, client)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg, self := a.current()
 	if cfg == nil {
@@ -848,7 +884,7 @@ func (a *BindingApplier) StackClient(b *config.GitOpsBinding, base gitops.APICli
 		cfg = &Config{}
 	}
 
-	clientFor, err := scopedClients(cfg, BindingRegion(b), base, true)
+	clientFor, err := scopedClients(cfg, a.knownRegion(b), base, true)
 	if err != nil {
 		return nil, err
 	}
@@ -870,7 +906,7 @@ func (a *BindingApplier) BindingClient(b *config.GitOpsBinding, base gitops.APIC
 		return nil, fmt.Errorf("%w: no token for the binding %s: the configuration has no region block with tokens", ErrBlocked, b.Name)
 	}
 
-	reg, err := cfg.Region(BindingRegion(b))
+	reg, err := cfg.Region(a.knownRegion(b))
 	if err != nil {
 		return nil, err
 	}

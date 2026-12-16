@@ -453,7 +453,9 @@ func (r *runSecrets) workbookConfig(ctx context.Context, spec *BindingSpec, b *c
 		return nil, err
 	}
 
-	region := tree.RegionConfig{Name: tree.BindingRegion(b), Token: defaultToken}
+	// The controller gave the binding the operator's region when it names
+	// none: the tree is built for it.
+	region := tree.RegionConfig{Name: b.Region, Token: defaultToken}
 
 	if t := spec.Tokens; t != nil {
 		for _, st := range t.Scoped {

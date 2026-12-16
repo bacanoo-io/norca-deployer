@@ -601,7 +601,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	isolation := r.isolationFor(b, opts)
 
 	if b.IsTree() {
-		out, err := r.Tree.ApplyTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
+		out, err := r.Tree.ApplyTree(ctx, withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 		}
@@ -769,7 +769,7 @@ func (r *Runner) HealTree(ctx context.Context, b *config.GitOpsBinding, opts *Fe
 		return nil, fmt.Errorf("gitops binding %s: the workbook at commit %s is frozen (%s): no drift is healed from it", b.Name, shortCommit(res.CommitSHA), frozen)
 	}
 
-	out, err := healer.HealTree(ctx, b, res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
+	out, err := healer.HealTree(ctx, withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 	}
@@ -1684,7 +1684,7 @@ func (r *Runner) checkRegion(ctx context.Context, b *config.GitOpsBinding) error
 		return nil
 	}
 
-	servers, err := serversRegion(ctx, r.Client)
+	servers, err := ServersRegion(ctx, r.Client)
 	if err != nil {
 		return fmt.Errorf("gitops binding %s: region %s: the region of the servers was not read (%w)", b.Name, b.Region, err)
 	}
@@ -1697,21 +1697,25 @@ func (r *Runner) checkRegion(ctx context.Context, b *config.GitOpsBinding) error
 	return nil
 }
 
-// runRegion is the region RegionPlaceholder stands for in the subpath
-// (opts, which a flag may have changed) and the values files of a run: the
+// runRegion is the region of a run: the one RegionPlaceholder stands for in
+// the subpath (opts, which a flag may have changed) and the values files,
+// and the one the stacks of a workbook binding are built for. It is the
 // binding's region (checkRegion checked it), else the region of the
-// servers, which is read only when the subpath or an entry names the region.
-// The region must be a region name, so that it names a directory and a file
-// of its own. It is known before the fetch: the subpath names what is
-// fetched.
+// servers, which is read only when the subpath or an entry names the region,
+// or for a workbook binding: every region is its own cluster, so a binding
+// that names none serves the region of its servers. The region must be a
+// region name, so that it names a directory and a file of its own. It is
+// known before the fetch: the subpath names what is fetched.
 func (r *Runner) runRegion(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (string, error) {
 	var what string
 
 	switch {
 	case strings.Contains(opts.Subpath, config.RegionPlaceholder):
-		what = "the subpath"
+		what = "the subpath names " + config.RegionPlaceholder
 	case b.ValuesFilesNameRegion():
-		what = "a values file"
+		what = "a values file names " + config.RegionPlaceholder
+	case b.IsTree():
+		what = "the workbook is built for the region of the run"
 	default:
 		return b.Region, nil
 	}
@@ -1719,22 +1723,36 @@ func (r *Runner) runRegion(ctx context.Context, b *config.GitOpsBinding, opts *F
 	region := b.Region
 	if region == "" {
 		var err error
-		if region, err = serversRegion(ctx, r.Client); err != nil {
+		if region, err = ServersRegion(ctx, r.Client); err != nil {
 			return "", regionNotRead(b, what, err)
 		}
 	}
 
 	if err := config.CheckRegionName(region); err != nil {
-		return "", fmt.Errorf("gitops binding %s: %s names %s: %w", b.Name, what, config.RegionPlaceholder, err)
+		return "", fmt.Errorf("gitops binding %s: %s: %w", b.Name, what, err)
 	}
 
 	return region, nil
 }
 
-// serversRegion is the region of the servers the client asks
+// withRegion is b with the region of the run: a copy when b names none, so
+// that the tree applier builds the stacks of a workbook binding for the
+// region the run read.
+func withRegion(b *config.GitOpsBinding, region string) *config.GitOpsBinding {
+	if b.Region == region {
+		return b
+	}
+
+	c := *b
+	c.Region = region
+
+	return &c
+}
+
+// ServersRegion is the region of the servers the client asks
 // (GET /v1/regions, which needs no token right): the servers list their own
 // region only.
-func serversRegion(ctx context.Context, client APIClient) (string, error) {
+func ServersRegion(ctx context.Context, client APIClient) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
@@ -1752,12 +1770,12 @@ func serversRegion(ctx context.Context, client APIClient) (string, error) {
 	return regions[0], nil
 }
 
-// regionNotRead is the error of a run whose subpath or values files (what)
-// name the region when the region of the servers was not read (err). The
-// binding's region spares the read.
+// regionNotRead is the error of a run that needs its region (what) when
+// the region of the servers was not read (err). The binding's region spares
+// the read.
 func regionNotRead(b *config.GitOpsBinding, what string, err error) error {
-	return fmt.Errorf("gitops binding %s: %s names %s, and the region of the servers was not read (%w): "+
-		"set region on the binding", b.Name, what, config.RegionPlaceholder, err)
+	return fmt.Errorf("gitops binding %s: %s, and the region of the servers was not read (%w): "+
+		"set region on the binding", b.Name, what, err)
 }
 
 // regionPath is opts with the region put in its subpath

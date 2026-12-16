@@ -4,6 +4,7 @@
 package tree
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +52,11 @@ type cluster struct {
 	// gated are the namespaces whose operation upgrades the release r, whose
 	// deployment then waits for approval.
 	gated map[string]bool
+	// region is the region of the servers (GET /v1/regions); "" is global.
+	// planRegions are the regions the stack plans named.
+	region       string
+	planRegions  []string
+	regionsAsked int
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -65,9 +72,13 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 
 	switch {
 	case u.Path == "/v1/agent/self":
-		return http.StatusOK, `{"config":{"Region":"global"}}`, nil
+		return http.StatusOK, `{"config":{"Region":"` + cmp.Or(c.region, "global") + `"}}`, nil
 	case u.Path == "/v1/agent/members":
 		return http.StatusOK, c.members, nil
+	case u.Path == "/v1/regions":
+		c.regionsAsked++
+
+		return http.StatusOK, `["` + cmp.Or(c.region, "global") + `"]`, nil
 	case u.Path == "/v1/releases":
 		return http.StatusOK, "[]", nil
 	case u.Path == "/v1/rigger/info":
@@ -79,6 +90,7 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		return http.StatusOK, c.info, nil
 	case u.Path == "/v1/rigger/stack/plan":
 		c.planned++
+		c.planRegions = append(c.planRegions, u.Query().Get("region"))
 
 		return http.StatusOK, c.plans[ns], nil
 	case u.Path == "/v1/rigger/stack/apply" && c.busy[ns]:
@@ -618,18 +630,92 @@ func TestBindingApplier_StackClient(t *testing.T) {
 	}
 }
 
-// BindingRegion is the region the stacks of a workbook binding are built
-// for: the binding's, else global.
-func TestBindingRegion(t *testing.T) {
+// A workbook binding without a region is built for the region of its
+// servers: every region is its own cluster. Its stacks go to that region,
+// and the clients of its stacks outside a run take that region's block of
+// the configuration. A binding's own region is used as it is, and servers
+// that do not say their region fail the run.
+func TestBindingApplier_ServersRegion(t *testing.T) {
 	t.Parallel()
 
-	if got := BindingRegion(&config.GitOpsBinding{Region: "eu-1"}); got != "eu-1" {
-		t.Errorf("BindingRegion = %q, want eu-1", got)
+	planOnly := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly}}
+	newCluster := func(region string) *cluster {
+		return &cluster{members: oneServer, region: region, plans: map[string]string{
+			"default": planOf("workbook-cluster", "default", "unchanged", ""),
+			"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
+			"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
+		}}
 	}
 
-	if got := BindingRegion(&config.GitOpsBinding{}); got != "global" {
-		t.Errorf("BindingRegion = %q, want global", got)
+	c := newCluster("eu")
+	a := &BindingApplier{}
+
+	if _, err := a.ApplyTree(t.Context(), planOnly, fetchedTree(), nil, c, func(gitops.Event) {}, nil); err != nil {
+		t.Fatal(err)
 	}
+
+	if len(c.planRegions) != 3 || slices.ContainsFunc(c.planRegions, func(r string) bool { return r != "eu" }) {
+		t.Fatalf("the stacks were planned in the regions %v, want eu", c.planRegions)
+	}
+
+	// The binding's own region needs no read.
+	c = newCluster("us")
+	named := *planOnly
+	named.Region = "us"
+
+	if _, err := a.ApplyTree(t.Context(), &named, fetchedTree(), nil, c, func(gitops.Event) {}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if c.regionsAsked != 0 || len(c.planRegions) != 3 || slices.ContainsFunc(c.planRegions, func(r string) bool { return r != "us" }) {
+		t.Fatalf("the stacks were planned in the regions %v after %d reads of the region, want us and none", c.planRegions, c.regionsAsked)
+	}
+
+	c = newCluster("..")
+	if _, err := a.ApplyTree(t.Context(), planOnly, fetchedTree(), nil, c, func(gitops.Event) {}, nil); err == nil ||
+		!strings.Contains(err.Error(), `the region of the servers: the region ".." is no region name`) {
+		t.Fatalf("a region that is no region name: %v", err)
+	}
+
+	if _, err := a.ApplyTree(t.Context(), planOnly, fetchedTree(), nil, regionsDown{}, func(gitops.Event) {}, nil); err == nil ||
+		!strings.Contains(err.Error(), "the binding names no region, and the region of the servers was not read (") {
+		t.Fatalf("servers that do not answer: %v", err)
+	}
+
+	// Outside a run the clients take the block of the region the last run
+	// was built for; before a run, the only block of the configuration.
+	base, err := gitops.NewHTTPClient("http://127.0.0.1:1", "base-token", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	two := &Config{Regions: []RegionConfig{{Name: "eu", Token: "eu-token"}, {Name: "us", Token: "us-token"}}}
+	withTokens := &BindingApplier{Config: two, TokenRequired: true}
+
+	if _, err := withTokens.StackClient(planOnly, base, "workbook-ns-apps"); err == nil || !strings.Contains(err.Error(), "several regions") {
+		t.Fatalf("before a run with two region blocks: %v", err)
+	}
+
+	if _, err := withTokens.buildRegion(t.Context(), planOnly, newCluster("us")); err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := withTokens.StackClient(planOnly, base, "workbook-ns-apps")
+	if hc, ok := sc.(*gitops.HTTPClient); err != nil || !ok || hc.Token != "us-token" {
+		t.Fatalf("StackClient after a run in us = %v, %v", sc, err)
+	}
+
+	bc, err := withTokens.BindingClient(planOnly, base)
+	if hc, ok := bc.(*gitops.HTTPClient); err != nil || !ok || hc.Token != "us-token" {
+		t.Fatalf("BindingClient after a run in us = %v, %v", bc, err)
+	}
+}
+
+// regionsDown is servers that answer no request.
+type regionsDown struct{}
+
+func (regionsDown) API(context.Context, string, string, []byte) (int, string, error) {
+	return http.StatusBadGateway, "bad gateway", nil
 }
 
 func TestBindingApplier_HealAllowed(t *testing.T) {

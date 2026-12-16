@@ -726,11 +726,16 @@ rigger {
 ```
 
 - A workbook binding has no `namespace`: each stack has its own.
+- **Its region.** The stacks are built for the binding's `region`, else for the region of the servers it runs
+  against, read before the fetch (`GET /v1/regions`, which needs no token right): every region is its own cluster.
+  Servers that do not answer fail the run with the request to set `region`. A stack binding without `region` goes
+  to the region of its servers too.
 - `gitops daemon --workbook-config FILE` (and `gitops run --workbook-config FILE`) reads a startup configuration of the
   workbook commands: its `values` block is what the value forms of the workbook may read, its `limits` what a run may do
   (`kinds`, `prune`, `max_changes`, `on_failure`, `rollback_scope`, `test`). Without it a workbook may hold plain and
   generated values only.
-- **Tokens per stack.** With a `region` block of the binding's region in the workbook configuration, each stack is
+- **Tokens per stack.** With a `region` block of the binding's region (or of its servers' region) in the workbook
+  configuration, each stack is
   planned and applied with its `scoped_token` (the plans with a `for = ["plan"]` one), else with the token of
   the region block, else with the daemon's. A token that is named and gives nothing (an empty variable, a file
   that can't be read) blocks the run: a stack is never applied with another token. An encrypted token is not

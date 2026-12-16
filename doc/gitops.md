@@ -353,11 +353,10 @@ empty or `..` element and ends with the file, so it names a file below the subpa
 
 `${region}` in the `subpath` picks a directory per region instead: one binding, the same in the plan of every region,
 fetches `stacks/regions/eu` in region `eu` and `stacks/regions/us` in region `us`. A workbook binding does so too,
-for a [workbook per region](workbook.md#layers-one-fleet-many-regions) (`subpath = "workbook/regions/${region}"`);
-give such a binding its `region`, as the stacks of a workbook are built for the binding's region (`global` without
-one). The region is read as for the values files, before the fetch; a subpath with another `${...}` or a `..`
-element is refused when the plan is checked. A region that has no directory fails the run, as a missing subpath
-does.
+for a [workbook per region](workbook.md#layers-one-fleet-many-regions) (`subpath = "workbook/regions/${region}"`),
+whose stacks are built for the same region. The region is read as for the values files, before the fetch; a subpath
+with another `${...}` or a `..` element is refused when the plan is checked. A region that has no directory fails
+the run, as a missing subpath does.
 
 ## Release tests
 
