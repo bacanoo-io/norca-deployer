@@ -31,10 +31,11 @@ const defaultWatchTokenEnv = "NORCA_WORKBOOK_API_TOKEN" //nolint:gosec // G101: 
 
 // watchFlags are the flags of tree watch.
 type watchFlags struct {
-	tree   treeFlags
-	listen string
-	mode   string
-	noPoll bool
+	tree     treeFlags
+	listen   string
+	mode     string
+	noPoll   bool
+	useLogin bool
 }
 
 // newTreeWatchCmd is tree watch: the GitOps controller with the one tree
@@ -73,6 +74,7 @@ API (token from api_token_env, default ` + defaultWatchTokenEnv + `; without one
 	fl.StringVar(&f.listen, "listen", "", "Listen address of the API (default: watch.listen, then "+tree.DefaultWatchListen+")")
 	fl.StringVar(&f.mode, "mode", "", "apply or plan-only: wins over the policy's mode (plan-only for a first run)")
 	fl.BoolVar(&f.noPoll, "no-poll", false, "Do not poll the Git host: run on webhooks only")
+	fl.BoolVar(&f.useLogin, "use-login-credentials", false, useLoginUsage)
 	return cmd
 }
 
@@ -176,7 +178,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		Notifications: s.notifications,
 		GitPath:       git,
 		TreeAPI:       true,
-		Sources:       cliSources(),
+		Sources:       daemonSources(f.useLogin),
 	})
 
 	bound := &s.bindings[0]

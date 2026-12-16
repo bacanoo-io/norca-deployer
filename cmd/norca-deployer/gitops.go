@@ -438,6 +438,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 // daemonFlags are the flags of gitops daemon.
 type daemonFlags struct {
 	noPoll      bool
+	useLogin    bool
 	treeConfig  string
 	cluster     clusterFlags
 	addr        string
@@ -495,7 +496,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		Tree:          applier,
 		Notifications: notifications,
 		GitPath:       git,
-		Sources:       cliSources(),
+		Sources:       daemonSources(f.useLogin),
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
@@ -763,6 +764,7 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd.Flags().StringVar(&daemon.tlsKey, "tls-key", "", "TLS key file of the daemon")
 	daemonCmd.MarkFlagsRequiredTogether("tls-cert", "tls-key")
 	daemonCmd.Flags().BoolVar(&daemon.noPoll, "no-poll", false, "Do not poll the Git hosts: run on webhooks only")
+	daemonCmd.Flags().BoolVar(&daemon.useLogin, "use-login-credentials", false, useLoginUsage)
 	daemonCmd.Flags().StringVar(&daemon.treeConfig, "workbook-config", "", treeConfigUsage)
 
 	// 3. norca-deployer gitops status

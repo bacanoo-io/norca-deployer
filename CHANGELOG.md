@@ -141,10 +141,13 @@ GitHub release.
   deployer built itself is gone. The sources are fetched on the machine of the deployer into a cache that stays
   between runs (`.norca-deployer/cache/rigger/` for `apply`, `norca-deployer/rigger` in the cache directory of the
   user for the other commands, `-data-dir` of `norca-gitops`), and a run packs each stack once for its plan, apply
-  and status. A binding's credentials, `ca_cert_pem` and `insecure_skip_verify` go to the sources on the host of its
-  repository only; the CLI also takes `RIGGER_GIT_*`, `RIGGER_OCI_*`, then the credentials of `rigger login`, and
-  the ssh agent, as the `rigger` program does. A `stack_dir` may use modules beside it (`../modules`): it is
-  packed from the Git checkout of the plan, else the directory of the plan. `sync_registries` is still needed for modules of a registry: the servers check them
+  and status. A binding's credentials, `ca_cert_pem` and `insecure_skip_verify` go to the sources at the origin of
+  its repository only (scheme, host and port; an SSH key to ssh sources on the same host and port); the CLI also
+  takes `RIGGER_GIT_*`, `RIGGER_OCI_*`, then the credentials of `rigger login`, and the ssh agent, as the `rigger`
+  program does; `gitops daemon` and `workbook watch` take the last two only with `--use-login-credentials`. The
+  operator reads a source on its node only with `-allow-file-urls`. A `stack_dir` may use modules beside it
+  (`../modules`): it is packed from the Git checkout of the plan, else the directory of the plan; a binding's
+  stack may use modules outside its `subpath`, fetched at the commit of the stack. `sync_registries` is still needed for modules of a registry: the servers check them
   against what they synced. See [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).
 - `workbook validate --rigger` evaluates the built stacks with the Rigger library of the deployer, in its own
   process, as `rigger stack validate` does; no `rigger` program is run, and `--rigger-bin` is gone. The jobs of the

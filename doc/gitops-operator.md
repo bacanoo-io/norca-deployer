@@ -63,7 +63,9 @@ norca rigger release status norca-gitops -namespace norca-system
 - **The sources of the stacks** are fetched into `rigger-sources/` of the data directory, which stays from one run to
   the next: `-data-dir`, by default `data/` of the allocation directory (`NORCA_ALLOC_DIR/data`), kept across
   restarts of the task. Without a task environment and without the flag, each pack fetches into a temporary
-  directory. Only the credentials and the CA of a Binding's repository are used, for the sources on its host.
+  directory. Only the credentials and the CA of a Binding's repository are used, for the sources at its origin
+  (scheme, host and port). A source on the operator's node (`file://`, a local path, such as the copy of another
+  Binding's repository in that directory) is refused unless the operator runs with `-allow-file-urls`.
 - **A repository on the operator's node** (a `file://` URL or a local path) is refused: such a Binding is `Degraded`.
   `-allow-file-urls` (the variable `allow_file_urls`) takes them, for a lab only: every author of a Binding may then
   read the Git repositories of the node, all of the node under `raw_exec`.
@@ -286,8 +288,9 @@ Everything follows from that:
   the image updates are settled. A stack that no token covers is left alone ("no token for stack <name>": a heal
   that would touch it heals nothing). The marker of the image updates is the Binding's, not a stack's: it goes with
   `tokens.default`, and without one the image updates are not settled (a warning in the log).
-- **A repository on the operator's node** (`file://`, a local path) is refused unless the operator runs with
-  `-allow-file-urls`, which lets every author of a Binding read the Git repositories of that node.
+- **A repository on the operator's node** (`file://`, a local path), a Binding's or a source of its stacks, is
+  refused unless the operator runs with `-allow-file-urls`, which lets every author of a Binding read the Git
+  repositories of that node, the copies of the other Bindings' sources in its data directory among them.
 - **A secret reference is a path in the Binding's own namespace**, below its own prefix or `gitops/shared/`. A
   Binding naming `gitops/other/token` is `Degraded` and reads nothing.
 - **A workbook Binding is only in the workbook namespace**, which only operators of the platform write to.

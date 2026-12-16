@@ -385,9 +385,26 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 
 // cliSources are where the commands fetch the sources of the stacks they
 // pack: into the cache of the user, with the credentials the rigger
-// program takes from the environment.
+// program takes from the environment and from the person (rigger login,
+// the ssh agent).
 func cliSources() gitops.Sources {
-	return gitops.Sources{Cache: gitops.UserSourceCache(), Rigger: true}
+	return gitops.PersonalSources(gitops.UserSourceCache())
+}
+
+// useLoginUsage is the help of the flag --use-login-credentials of the
+// daemons.
+const useLoginUsage = "Fetch the sources of the stacks also with the credentials of rigger login and the ssh agent of the person who runs the daemon " +
+	"(risk: a run started by a webhook reads every repository that person may read)"
+
+// daemonSources are where a daemon, which runs unattended from webhooks and
+// polls, fetches the sources of its stacks: into the cache of the user,
+// with the credentials of each binding and of the environment (RIGGER_*)
+// only, unless useLogin also gives it those of the person.
+func daemonSources(useLogin bool) gitops.Sources {
+	s := cliSources()
+	s.Login = useLogin
+
+	return s
 }
 
 // client is a client of the region's endpoint with a token.

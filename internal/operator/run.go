@@ -80,7 +80,7 @@ func (s *Settings) register(fs *flag.FlagSet) {
 	fs.StringVar(&s.MetricsAddr, "metrics-addr", "", "address of an endpoint with /metrics only, the series /metrics of -listen has (empty: off)")
 	fs.StringVar(&s.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
 	fs.StringVar(&s.DataDir, "data-dir", defaultDataDir(), "the directory the operator keeps the sources of the stacks in between its runs (default: data/ of NORCA_ALLOC_DIR; empty: a temporary one for each pack)")
-	fs.BoolVar(&s.AllowFileURLs, "allow-file-urls", false, "take Bindings whose repository is a file:// URL or a local path: a repository on the operator's host, which every Binding author may then read (off: such a Binding is Degraded)")
+	fs.BoolVar(&s.AllowFileURLs, "allow-file-urls", false, "take Bindings whose repository, or a source of whose stacks, is a file:// URL or a local path: a repository on the operator's host, which every Binding author may then read (off: such a Binding is Degraded, such a source refused)")
 }
 
 // defaultDataDir is the data directory of the operator's allocation,
@@ -102,6 +102,15 @@ func (s *Settings) sourceCache() string {
 	}
 
 	return filepath.Join(s.DataDir, "rigger-sources")
+}
+
+// sources are where the runs of the operator fetch the sources of their
+// stacks: into the cache of the data directory, with the credentials of
+// each Binding only. A source on the operator's host (a file:// URL, a
+// path; the copy of another Binding's repository in the cache among them)
+// is read only with -allow-file-urls, as a Binding's repository is.
+func (s *Settings) sources() gitops.Sources {
+	return gitops.Sources{Cache: s.sourceCache(), AllowLocal: s.AllowFileURLs}
 }
 
 // allocDirEnv is the directory of the operator's allocation in its task
@@ -192,7 +201,7 @@ func Run(ctx context.Context, args []string, version string) error {
 		Namespace:         s.Namespace,
 		WorkbookNamespace: s.WorkbookNamespace,
 		AllowFileURLs:     s.AllowFileURLs,
-		Sources:           gitops.Sources{Cache: s.sourceCache()},
+		Sources:           s.sources(),
 		Workers:           s.Workers,
 		Resync:            s.Resync,
 		LeaderElection:    election,

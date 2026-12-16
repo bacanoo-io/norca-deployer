@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,7 +191,7 @@ func TestPacker_PacksAStackOnce(t *testing.T) {
 	syncLock(t, dir)
 
 	counter := &countingFetcher{Fetcher: fetch.New(t.TempDir())}
-	p := &Packer{fetcher: counter}
+	p := &Packer{sources: Sources{AllowLocal: true}, fetcher: counter}
 
 	first, _, err := p.Pack(t.Context(), stackFiles(t, dir))
 	if err != nil {
@@ -220,7 +221,7 @@ func TestRunner_OneRunPacksEachStackOnce(t *testing.T) {
 	files := stackFiles(t, dir)
 
 	counter := &countingFetcher{Fetcher: fetch.New(t.TempDir())}
-	p := &Packer{fetcher: counter}
+	p := &Packer{sources: Sources{AllowLocal: true}, fetcher: counter}
 	f := &fakeNorca{}
 	r := &Runner{Client: f}
 	run := func() *StackRun { return &StackRun{Namespace: "production", Files: files, Packer: p} }
@@ -300,10 +301,19 @@ func TestPacker_BindingCA(t *testing.T) {
 		t.Fatalf("insecure_skip_verify: %v", err)
 	}
 
-	// The CA is for the binding's host only.
-	other := &FetchOptions{URL: "https://git.example.com/acme/stacks", TLS: opts.TLS}
-	if _, _, err := r.packerFor(other).Pack(t.Context(), stackFiles(t, dir)); err == nil {
-		t.Fatal("the CA of git.example.com verified 127.0.0.1")
+	// The CA and insecure_skip_verify are for the binding's origin only:
+	// neither another host nor another port of the same host.
+	u, err := url.Parse(g.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"https://git.example.com/acme/stacks", "https://" + u.Hostname() + ":1/acme/stacks"} {
+		for _, tlsc := range []*TLSConfig{opts.TLS, insecure.TLS} {
+			o := &FetchOptions{URL: other, TLS: tlsc}
+			if _, _, err := r.packerFor(o).Pack(t.Context(), stackFiles(t, dir)); err == nil {
+				t.Errorf("the TLS of %s (%+v) verified %s", other, tlsc, g.srv.URL)
+			}
+		}
 	}
 }
 
@@ -324,12 +334,12 @@ func TestPacker_EnvironmentCredentials(t *testing.T) {
 	t.Setenv("RIGGER_GIT_PASSWORD", "s3cr3t")
 
 	if _, err := NewPacker(Sources{}).SyncLock(t.Context(), os.DirFS(dir), "."); err == nil {
-		t.Fatal("sources without Rigger took the credentials of the environment")
+		t.Fatal("sources without Environment took the credentials of the environment")
 	}
 
 	denied := g.denied.Load()
-	lockWith(t, NewPacker(Sources{Rigger: true}), dir)
-	if _, _, err := NewPacker(Sources{Rigger: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
+	lockWith(t, NewPacker(Sources{Environment: true, Login: true}), dir)
+	if _, _, err := NewPacker(Sources{Environment: true, Login: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
 		t.Fatal(err)
 	}
 	if got := g.denied.Load(); got != denied {
@@ -341,7 +351,7 @@ func TestPacker_EnvironmentCredentials(t *testing.T) {
 	if err := credstore.New(credentials, os.Getenv).Login(g.srv.URL, "deployer", "s3cr3t"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := NewPacker(Sources{Rigger: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
+	if _, _, err := NewPacker(Sources{Environment: true, Login: true}).Pack(t.Context(), stackFiles(t, dir)); err != nil {
 		t.Fatalf("with the credentials of rigger login: %v", err)
 	}
 	if got := g.denied.Load(); got != denied {
@@ -386,7 +396,7 @@ func TestRiggerCredentials_Order(t *testing.T) {
 		}
 	}
 
-	if user, _, ok, err := riggerOCICredentials("registry.example.com"); err != nil || !ok || user != "oci-env" {
+	if user, _, ok, err := (Sources{Environment: true, Login: true}).lookup(credstore.OCI, "registry.example.com"); err != nil || !ok || user != "oci-env" {
 		t.Errorf("OCI: %q %t %v, want those of the environment", user, ok, err)
 	}
 
@@ -396,7 +406,7 @@ func TestRiggerCredentials_Order(t *testing.T) {
 	if c, err := RiggerCredentials(t.Context(), "https://git.example.com/o/r"); err != nil || c == nil || c.Username != "login" {
 		t.Errorf("git without the environment: %+v %v, want rigger login's", c, err)
 	}
-	if user, _, ok, err := riggerOCICredentials("registry.example.com"); err != nil || !ok || user != "oci-login" {
+	if user, _, ok, err := (Sources{Environment: true, Login: true}).lookup(credstore.OCI, "registry.example.com"); err != nil || !ok || user != "oci-login" {
 		t.Errorf("OCI without the environment: %q %t %v, want rigger login's", user, ok, err)
 	}
 }

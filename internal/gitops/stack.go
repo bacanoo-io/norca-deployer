@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -243,10 +245,15 @@ type StackRun struct {
 	// rigger block of the stack, or the servers refuse it.
 	Namespace string
 	Region    string
-	// Files are the files of the stack directory, by their paths below it.
-	// They go to the servers as one package (Packer.Pack), with every
-	// source the lock file of the stack pins.
+	// Files are the files of the stack directory, by their paths below it,
+	// or, with Dir, those of a repository, by their paths in it. They go to
+	// the servers as one package (Packer.Pack), with every source the lock
+	// file of the stack pins.
 	Files map[string][]byte
+	// Dir is the stack directory in Files when they are those of a
+	// repository: its stack takes local modules and parts outside it
+	// (../modules). "" when Files are those of the stack directory.
+	Dir string
 	// Packer packs Files: that of the run, which packs the same files
 	// once; nil packs them with a temporary cache, reading every source
 	// anonymously.
@@ -613,6 +620,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 
 	isolation := r.isolationFor(b, opts)
 	packer := r.packerFor(opts)
+	defer packer.Close()
 
 	if b.IsTree() {
 		out, err := r.Tree.ApplyTree(WithPacker(ctx, packer), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, isolation)
@@ -628,12 +636,15 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 
+	files, dir := stackFilesOf(res)
+
 	run := &StackRun{
 		Binding:   b.Name,
 		Sensitive: b.SecretValues,
 		Namespace: b.Namespace,
 		Region:    b.Region,
-		Files:     res.Files,
+		Files:     files,
+		Dir:       dir,
 		Packer:    packer,
 		Values:    merged,
 		Adopt:     r.Adopt,
@@ -706,6 +717,8 @@ func (r *Runner) fetch(ctx context.Context, b *config.GitOpsBinding, opts *Fetch
 		if res, err = r.fetchLayers(ctx, b, opts, res); err != nil {
 			return nil, err
 		}
+	} else if res, err = r.fetchStackDirs(ctx, b, opts, res); err != nil {
+		return nil, err
 	}
 	if res.Signer != "" {
 		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
@@ -756,6 +769,121 @@ func (r *Runner) fetchLayers(ctx context.Context, b *config.GitOpsBinding, opts 
 			b.Name, ErrRetryLater, strings.Join(dirs, ", "), strings.Join(again, ", "))
 	}
 	return all, nil
+}
+
+// maxStackDirFetches bounds the fetches of the directories outside its
+// subpath that a stack takes local modules and parts from: each finds those
+// the modules fetched by the one before take in turn.
+const maxStackDirFetches = 8
+
+// fetchStackDirs fetches the stack of a binding again with the directories
+// of the repository outside its subpath that it takes local modules and
+// parts from (../modules), at the commit of the first fetch, as
+// fetchLayers fetches the layers of a workbook: the stack is then packed
+// from the repository, as norca rigger stack apply packs it from the
+// checkout. Which directories they are is known only from the fetched
+// files, and those of a module fetched may name more. Each fetch is
+// verified as the first, and its limits hold for the stack and those
+// directories together. A stack that takes nothing outside its subpath is
+// res.
+func (r *Runner) fetchStackDirs(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, res *FetchResult) (*FetchResult, error) {
+	if res.Subpath == "" {
+		// A stack at the root of the repository has nothing outside it.
+		return res, nil
+	}
+
+	var asked []string
+
+	for fetches := 0; ; fetches++ {
+		more, err := outsideDirs(ctx, res, asked)
+		if err != nil {
+			return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+		}
+		if len(more) == 0 {
+			return res, nil
+		}
+
+		if fetches == maxStackDirFetches {
+			return nil, fmt.Errorf("gitops binding %s: the local modules of the stack take directories outside it more than %d deep (%s)",
+				b.Name, maxStackDirFetches, strings.Join(more, ", "))
+		}
+
+		asked = append(asked, more...)
+		slices.Sort(asked)
+
+		again := *opts
+		if res.CommitSHA != "" {
+			again.CommitSHA = res.CommitSHA
+		}
+		again.Layers = asked
+		r.report(Event{Phase: PhaseFetch, Details: "fetching " + strings.Join(asked, ", ") + ", which the stack takes local modules from, into memory", Commit: res.CommitSHA})
+
+		all, err := FetchStackInMemory(ctx, &again)
+		if err != nil {
+			return nil, fmt.Errorf("gitops binding %s: fetching the directories the stack takes local modules from: %w", b.Name, err)
+		}
+		if all.ArchiveError != "" {
+			r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used for them (" + all.ArchiveError + "): the repository was cloned", Commit: all.CommitSHA})
+		}
+		// Without a commit to pin it, the branch may have moved between
+		// the fetches: the stack fetched again must be the same.
+		if all.CommitSHA != res.CommitSHA || !maps.EqualFunc(all.Files, res.Files, bytes.Equal) {
+			return nil, fmt.Errorf("gitops binding %s: %w: the stack changed between its fetches", b.Name, ErrRetryLater)
+		}
+		res = all
+	}
+}
+
+// outsideDirs are the directories of the repository outside the subpath of
+// res that its stack reads its local modules and parts from, those its
+// load looks for and does not find, but for those asked already: a
+// directory asked has no more files. A directory below another is named
+// rather than it.
+func outsideDirs(ctx context.Context, res *FetchResult, asked []string) ([]string, error) {
+	probe := &probeFS{fsys: mapFS(repositoryFiles(res)), missing: map[string]bool{}}
+	if err := readStack(ctx, probe, res.Subpath); err != nil {
+		return nil, err
+	}
+
+	var dirs []string
+	for p := range probe.missing {
+		if _, below := belowSubpath(p, res.Subpath); below || p == "." || p == res.Subpath || strings.HasPrefix(res.Subpath, p+"/") {
+			continue
+		}
+		dirs = append(dirs, p)
+	}
+
+	// The deepest only: a module in modules/app is looked for as modules
+	// and as modules/app.
+	slices.Sort(dirs)
+	dirs = slices.DeleteFunc(dirs, func(d string) bool {
+		return slices.ContainsFunc(dirs, func(o string) bool { return strings.HasPrefix(o, d+"/") })
+	})
+
+	return slices.DeleteFunc(dirs, func(d string) bool {
+		return slices.ContainsFunc(asked, func(a string) bool { return d == a || strings.HasPrefix(d, a+"/") })
+	}), nil
+}
+
+// stackFilesOf are the files of the fetched stack of res and its directory
+// in them: those of the stack directory alone ("") when nothing outside it
+// was fetched, else those of the repository with the stack in its subpath.
+func stackFilesOf(res *FetchResult) (map[string][]byte, string) {
+	if len(res.Layers) == 0 {
+		return res.Files, ""
+	}
+	return repositoryFiles(res), res.Subpath
+}
+
+// repositoryFiles are the fetched files of res by their paths in the
+// repository: those of its subpath and of its layers.
+func repositoryFiles(res *FetchResult) map[string][]byte {
+	files := make(map[string][]byte, len(res.Files)+len(res.Layers))
+	maps.Copy(files, res.Layers)
+	for name, data := range res.Files {
+		files[path.Join(res.Subpath, name)] = data
+	}
+	return files
 }
 
 // takeFreeze takes the freeze file out of the fetched files and returns its
@@ -812,7 +940,10 @@ func (r *Runner) HealTree(ctx context.Context, b *config.GitOpsBinding, opts *Fe
 		return nil, fmt.Errorf("gitops binding %s: the workbook at commit %s is frozen (%s): no drift is healed from it", b.Name, shortCommit(res.CommitSHA), frozen)
 	}
 
-	out, err := healer.HealTree(WithPacker(ctx, r.packerFor(opts)), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
+	packer := r.packerFor(opts)
+	defer packer.Close()
+
+	out, err := healer.HealTree(WithPacker(ctx, packer), withRegion(b, region), res, OriginOf(opts.URL, res), r.Client, r.report, r.isolationFor(b, opts), drifted)
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s at commit %s: %w", b.Name, shortCommit(res.CommitSHA), err)
 	}
@@ -1032,7 +1163,7 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 		if packer == nil {
 			packer = &Packer{}
 		}
-		archive, warnings, err := packer.Pack(ctx, run.Files)
+		archive, warnings, err := packer.PackIn(ctx, run.Files, run.Dir)
 		if err != nil {
 			return nil, s.errorf("%w", err)
 		}

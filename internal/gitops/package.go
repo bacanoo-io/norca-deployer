@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -49,18 +52,36 @@ type Sources struct {
 	// "" fetches into a temporary directory, removed after each pack.
 	Cache string
 
-	// Rigger takes the credentials of the rigger program (RiggerCredentials:
-	// the environment, then rigger login) for a repository a binding gives
-	// none for: for a program a person runs, not for the operator.
-	Rigger bool
+	// AllowLocal lets a source be a repository or a directory on the file
+	// system of the machine that packs (a file:// URL, a path, dir://):
+	// for a program a person runs; the operator, which packs for every
+	// Binding author, only with -allow-file-urls.
+	AllowLocal bool
+
+	// Environment takes the credentials of the environment of the rigger
+	// program (RIGGER_GIT_* and RIGGER_OCI_*) for a repository a binding
+	// gives none for.
+	Environment bool
+
+	// Login takes the credentials of the person who runs the program for
+	// a repository a binding gives none for, after those of the
+	// environment: those rigger login keeps, and the ssh agent for an ssh
+	// repository. Not for a program that runs unattended.
+	Login bool
+}
+
+// PersonalSources are the sources of a program a person runs: local
+// sources, and the credentials of the environment and of the person.
+func PersonalSources(cache string) Sources {
+	return Sources{Cache: cache, AllowLocal: true, Environment: true, Login: true}
 }
 
 // Packer packs the stacks of one run, each once: a plan, an apply, a
 // status and a destroy of the same files in the run send the same package,
 // packed by the first. Its sources are fetched once per run into the cache
-// of its Sources. The zero Packer packs with a temporary cache and reads
-// every source anonymously. It is safe for concurrent use; one pack runs at
-// a time.
+// of its Sources. The zero Packer packs with a temporary cache, reads
+// every source anonymously and refuses local ones. It is safe for
+// concurrent use; one pack runs at a time. Close it when the run ends.
 type Packer struct {
 	sources Sources
 
@@ -82,17 +103,34 @@ func NewPacker(s Sources) *Packer {
 	return &Packer{sources: s}
 }
 
+// Close ends the run of the packer: the idle connections to the binding's
+// host, which its sources were fetched over, are closed. The packer packs
+// no more after it.
+func (p *Packer) Close() {
+	if p != nil && p.tls != nil {
+		p.tls.transport.CloseIdleConnections()
+	}
+}
+
 // Pack packs the stack of files, by their paths below its directory, into
 // the archive of the package the servers take; the same files packed again
 // in the run give the archive of the first pack, without the warnings.
 // The warnings of a pack (an unsigned version, an advisory) are returned
 // with the archive.
 func (p *Packer) Pack(ctx context.Context, files map[string][]byte) (archive []byte, warnings []string, err error) {
+	return p.PackIn(ctx, files, "")
+}
+
+// PackIn is Pack for the stack in the directory dir of files, whose local
+// modules and parts may be anywhere in them (../modules); "" is Pack.
+func (p *Packer) PackIn(ctx context.Context, files map[string][]byte, dir string) (archive []byte, warnings []string, err error) {
 	if len(files) == 0 {
 		return nil, nil, errors.New("the stack has no files")
 	}
 
-	key := filesDigest(files)
+	dir = cmp.Or(dir, ".")
+
+	key := filesDigest(files, dir)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -101,7 +139,7 @@ func (p *Packer) Pack(ctx context.Context, files map[string][]byte) (archive []b
 		return archive, nil, nil
 	}
 
-	archive, warnings, err = p.pack(ctx, mapFS(files), ".")
+	archive, warnings, err = p.pack(ctx, mapFS(files), dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -314,7 +352,9 @@ func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigg
 		fetcher = f
 	}
 
-	opts = append([]rigger.Option{rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(fetcher)}, opts...)
+	guarded := &guardedFetcher{inner: fetcher, allowLocal: p.sources.AllowLocal, cache: p.sources.Cache}
+
+	opts = append([]rigger.Option{rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(guarded)}, opts...)
 
 	eng, err := rigger.New(opts...)
 	if err != nil {
@@ -355,9 +395,10 @@ func (p *Packer) newFetcher() (f *fetch.Fetcher, done func(), err error) {
 }
 
 // setCredentials gives f the credentials of the run: those of the binding
-// for its host, else those of the environment when the sources take them.
+// for its origin, else those of the environment and of the person as the
+// sources take them.
 func (p *Packer) setCredentials(f *fetch.Fetcher) *fetch.Fetcher {
-	git, rig := p.git, p.sources.Rigger
+	git, sources := p.git, p.sources
 
 	f.SetCredentials(func(ctx context.Context, repository string) (*fetch.Credentials, error) {
 		if git != nil {
@@ -366,18 +407,53 @@ func (p *Packer) setCredentials(f *fetch.Fetcher) *fetch.Fetcher {
 			}
 		}
 
-		if rig {
-			return RiggerCredentials(ctx, repository)
-		}
-
-		return nil, nil
+		return sources.credentials(repository)
 	})
 
-	if rig {
-		f.SetOCICredentials(riggerOCICredentials)
+	if sources.Environment || sources.Login {
+		f.SetOCICredentials(func(host string) (user, password string, ok bool, err error) {
+			return sources.lookup(credstore.OCI, host)
+		})
 	}
 
 	return f
+}
+
+// readStack reads the stack in dir of fsys, and its local modules and parts,
+// without fetching any source: for what it reads, not what it finds wrong.
+func readStack(ctx context.Context, fsys fs.FS, dir string) error {
+	eng, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		return err
+	}
+	// An engine without a process of evaluations of its own has nothing to
+	// end.
+	defer func() { _ = eng.Close() }()
+
+	// The diagnostics are those of the pack, which reads the stack again.
+	_, _ = eng.ReadStack(ctx, fsys, cmp.Or(dir, "."))
+
+	return nil
+}
+
+// probeFS is a file system that notes the paths asked of it that it does
+// not have.
+type probeFS struct {
+	fsys fs.FS
+
+	mu      sync.Mutex
+	missing map[string]bool
+}
+
+func (p *probeFS) Open(name string) (fs.File, error) {
+	f, err := p.fsys.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		p.mu.Lock()
+		p.missing[path.Clean(name)] = true
+		p.mu.Unlock()
+	}
+
+	return f, err
 }
 
 // mapFS is the file system of the files of a stack, by their paths.
@@ -390,10 +466,12 @@ func mapFS(files map[string][]byte) fstest.MapFS {
 	return root
 }
 
-// filesDigest is the digest of the files of a stack: their names and their
-// contents.
-func filesDigest(files map[string][]byte) [sha256.Size]byte {
+// filesDigest is the digest of the files of a stack in dir: its
+// directory, their names and their contents.
+func filesDigest(files map[string][]byte, dir string) [sha256.Size]byte {
 	h := sha256.New()
+
+	fmt.Fprintf(h, "%d:%s", len(dir), dir)
 
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		fmt.Fprintf(h, "%d:%s%d:", len(name), name, len(files[name]))
@@ -437,36 +515,48 @@ func diagText(d *hcl.Diagnostic) string {
 }
 
 // CredentialsFor gives the credentials of a binding's repository (opts) to
-// the repositories of its sources on the same host, as the fetch of the
-// binding uses them: a token over http(s) (the user oauth2 unless one is
-// given), an SSH key with its known hosts. A repository on another host
-// gets none of them: the token of one host is never sent to another. Nil
-// when the binding has no credentials.
+// the repositories of its sources at the same origin, as the fetch of the
+// binding uses them. A token or a password over http(s) (the user oauth2
+// unless one is given) goes to the scheme, the host and the port of the
+// binding only: https, unless the binding itself is http. An SSH key with
+// its known hosts goes to ssh repositories on the same host and port only;
+// its passphrase opens the key and is never sent as a password. Nil when
+// the binding has no credentials.
 func CredentialsFor(opts *FetchOptions) GitCredentials {
 	a := opts.Auth
 	if a == nil || (a.Token == "" && a.Password == "" && a.SSHPrivateKey == "") {
 		return nil
 	}
 
-	host := repositoryHost(opts.URL)
-	if host == "" {
+	origin, ok := sourceOrigin(opts.URL)
+	if !ok {
 		return nil
 	}
 
-	c := &fetch.Credentials{Username: a.Username, Password: a.Password, SSHUser: a.Username, KnownHosts: []byte(a.KnownHosts)}
-	if a.Token != "" {
-		c.Password = a.Token
-		if c.Username == "" {
-			c.Username = "oauth2"
+	var c *fetch.Credentials
+
+	if strings.HasPrefix(origin, "ssh://") {
+		if a.SSHPrivateKey == "" {
+			return nil
+		}
+
+		c = &fetch.Credentials{SSHUser: a.Username, SSHKey: []byte(a.SSHPrivateKey), SSHKeyPassphrase: a.Password, KnownHosts: []byte(a.KnownHosts)}
+	} else {
+		c = &fetch.Credentials{Username: a.Username, Password: a.Password}
+		if a.Token != "" {
+			c.Password = a.Token
+			if c.Username == "" {
+				c.Username = "oauth2"
+			}
+		}
+
+		if c.Password == "" {
+			return nil
 		}
 	}
 
-	if a.SSHPrivateKey != "" {
-		c.SSHKey, c.SSHKeyPassphrase = []byte(a.SSHPrivateKey), a.Password
-	}
-
 	return func(_ context.Context, repository string) (*fetch.Credentials, error) {
-		if repositoryHost(repository) != host {
+		if o, ok := sourceOrigin(repository); !ok || o != origin {
 			return nil, nil
 		}
 
@@ -476,38 +566,41 @@ func CredentialsFor(opts *FetchOptions) GitCredentials {
 	}
 }
 
-// repositoryHost is the host of the address of a git repository, in lower
-// case and without a port: a URL (https://, ssh://), the form of scp
-// (git@host:owner/repo) and an address without a scheme (github.com/o/r).
-// A path of the local file system has none.
-func repositoryHost(address string) string {
-	if strings.Contains(address, "://") {
-		u, err := url.Parse(address)
-		if err != nil || u.Scheme == "file" {
-			return ""
+// sourceOrigin is the origin of the address of a git repository, its
+// scheme, host and port, in lower case and with the default port of its
+// scheme written out: a URL (https://, http://, ssh://), the form of scp
+// (git@host:owner/repo, ssh) and an address without a scheme
+// (github.com/o/r, https). A path of the local file system has none.
+func sourceOrigin(address string) (string, bool) {
+	if address == "" || fetch.LocalRepository(address) {
+		return "", false
+	}
+
+	if source.IsSCPAddress(address) {
+		rest := address
+		if _, after, ok := strings.Cut(address, "@"); ok {
+			rest = after
 		}
 
-		return strings.ToLower(u.Hostname())
-	}
-
-	if strings.HasPrefix(address, "/") || strings.HasPrefix(address, ".") || strings.Contains(address, `\`) {
-		return ""
-	}
-
-	// git@host:owner/repo
-	if at, rest, ok := strings.Cut(address, "@"); ok && !strings.Contains(at, "/") {
 		host, _, _ := strings.Cut(rest, ":")
+		if host == "" {
+			return "", false
+		}
 
-		return strings.ToLower(host)
+		return "ssh://" + strings.ToLower(host) + ":22", true
 	}
 
-	host, _, _ := strings.Cut(address, "/")
-	if !strings.Contains(host, ".") {
-		// C:/repos/x, or a name that is no host.
-		return ""
+	u, err := url.Parse(fetch.RepositoryURL(address))
+	if err != nil || u.Hostname() == "" {
+		return "", false
 	}
 
-	host, _, _ = strings.Cut(host, ":")
+	scheme := strings.ToLower(u.Scheme)
 
-	return strings.ToLower(host)
+	port := map[string]string{"https": "443", "http": "80", "ssh": "22"}[scheme]
+	if port == "" {
+		return "", false
+	}
+
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + cmp.Or(u.Port(), port), true
 }

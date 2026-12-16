@@ -27,24 +27,27 @@ import (
 // The Rigger library reads git repositories with go-git v5, whose http
 // client is one for the process. The packer installs one that takes the
 // TLS settings of a binding (its CA, insecure_skip_verify) from the context
-// of a pack, for the binding's host only, and keeps credentials to the
+// of a pack, for the binding's origin only, and keeps credentials to the
 // origin they are for, as the library's own client does.
 
-// sourceTLS is the TLS of a binding's git host for the sources of a stack.
+// sourceTLS is the TLS of a binding's git origin for the sources of a
+// stack.
 type sourceTLS struct {
-	host      string
+	// origin is that of the binding's repository (originOf).
+	origin    string
 	transport *http.Transport
 }
 
-// tlsFor is the TLS of the binding's repository (opts) for its sources on
-// the same host; nil when it changes nothing.
+// tlsFor is the TLS of the binding's repository (opts) for its sources at
+// the same origin, the scheme, the host and the port: insecure_skip_verify
+// for :443 does not cover :8443. Nil when it changes nothing.
 func tlsFor(opts *FetchOptions) *sourceTLS {
 	if opts == nil || opts.TLS == nil || (!opts.TLS.InsecureSkipVerify && opts.TLS.CACertPEM == "") {
 		return nil
 	}
 
-	host := repositoryHost(opts.URL)
-	if host == "" {
+	origin, ok := sourceOrigin(opts.URL)
+	if !ok || !strings.HasPrefix(origin, "https://") {
 		return nil
 	}
 
@@ -62,7 +65,7 @@ func tlsFor(opts *FetchOptions) *sourceTLS {
 	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // the type of net/http
 	t.TLSClientConfig = cfg
 
-	return &sourceTLS{host: host, transport: t}
+	return &sourceTLS{origin: origin, transport: t}
 }
 
 type sourceTLSKey struct{}
@@ -77,12 +80,12 @@ func withSourceTLS(ctx context.Context, t *sourceTLS) context.Context {
 	return context.WithValue(ctx, sourceTLSKey{}, t)
 }
 
-// sourceTransport sends a request to the binding's host with its TLS, and
+// sourceTransport sends a request to the binding's origin with its TLS, and
 // any other as net/http does.
 type sourceTransport struct{}
 
 func (sourceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t, ok := req.Context().Value(sourceTLSKey{}).(*sourceTLS); ok && strings.EqualFold(req.URL.Hostname(), t.host) {
+	if t, ok := req.Context().Value(sourceTLSKey{}).(*sourceTLS); ok && originOf(req.URL) == t.origin {
 		return t.transport.RoundTrip(req)
 	}
 
@@ -147,11 +150,22 @@ func UserSourceCache() string {
 // RIGGER_GIT_HOST names), else those rigger login keeps for its host, over
 // https only (http on localhost).
 func RiggerCredentials(_ context.Context, repository string) (*fetch.Credentials, error) {
+	return Sources{Environment: true, Login: true}.credentials(repository)
+}
+
+// credentials are those of a git repository the sources take, as
+// RiggerCredentials finds them: the ssh agent and rigger login only with
+// Login, the environment only with Environment.
+func (s Sources) credentials(repository string) (*fetch.Credentials, error) {
 	if fetch.SSHRepository(repository) {
+		if !s.Login {
+			return nil, nil
+		}
+
 		return &fetch.Credentials{SSHAgent: true}, nil
 	}
 
-	user, password, ok, err := riggerCredentials(credstore.Git, fetch.RepositoryURL(repository))
+	user, password, ok, err := s.lookup(credstore.Git, fetch.RepositoryURL(repository))
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -159,18 +173,19 @@ func RiggerCredentials(_ context.Context, repository string) (*fetch.Credentials
 	return &fetch.Credentials{Username: user, Password: password}, nil
 }
 
-// riggerOCICredentials are those of an OCI registry, by its host: of
-// RIGGER_OCI_* for the host of RIGGER_OCI_HOST, else of rigger login.
-func riggerOCICredentials(host string) (user, password string, ok bool, err error) {
-	return riggerCredentials(credstore.OCI, host)
-}
+// lookup returns the credentials of the kind for a request to address that
+// the sources take: those of the environment first (Environment), then
+// those rigger login keeps (Login: credstore, the file of
+// RIGGER_CREDENTIALS_FILE or of the user).
+func (s Sources) lookup(kind credstore.Kind, address string) (user, password string, ok bool, err error) {
+	if s.Environment {
+		if user, password, ok, err = envCredentials(string(kind), address); err != nil || ok {
+			return user, password, ok, err
+		}
+	}
 
-// riggerCredentials are the credentials of the kind for a request to
-// address: those of the environment first, then those rigger login keeps
-// (credstore, the file of RIGGER_CREDENTIALS_FILE or of the user).
-func riggerCredentials(kind credstore.Kind, address string) (user, password string, ok bool, err error) {
-	if user, password, ok, err = envCredentials(string(kind), address); err != nil || ok {
-		return user, password, ok, err
+	if !s.Login {
+		return "", "", false, nil
 	}
 
 	store, err := credstore.Default()

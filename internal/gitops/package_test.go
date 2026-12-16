@@ -255,7 +255,7 @@ func TestGitOpsSync_Package(t *testing.T) {
 	commitAll(t, repo, "")
 
 	f := &fakeNorca{}
-	r := &Runner{Client: f}
+	r := &Runner{Client: f, Sources: Sources{AllowLocal: true}}
 	b := &config.GitOpsBinding{Name: "b", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
 		Forgejo: &config.RepoConfig{URL: fileURL(repo), Branch: branchOf(t, repo), Subpath: "stacks/site"}}
 	if _, err := r.Run(t.Context(), b, FetchOptionsFor(b), nil); err != nil {
@@ -306,8 +306,9 @@ func TestPackStack_RefusesWhatIsNoStack(t *testing.T) {
 	}
 }
 
-// The token of a binding goes to the repositories of its sources on the
-// host of its repository, and to no other.
+// The token of a binding goes to the repositories of its sources at the
+// origin of its repository, its scheme, host and port, and to no other:
+// not over http, not to another port.
 func TestCredentialsFor(t *testing.T) {
 	opts := &FetchOptions{URL: "https://git.example.com/o/stacks.git", Auth: &AuthCredentials{Token: "ghp_x"}}
 	creds := CredentialsFor(opts)
@@ -315,6 +316,10 @@ func TestCredentialsFor(t *testing.T) {
 		"https://git.example.com/o/registry.git": true,
 		"git.example.com/o/registry":             true,
 		"https://GIT.example.com:443/o/r.git":    true,
+		"http://git.example.com/o/registry.git":  false,
+		"https://git.example.com:8443/o/r.git":   false,
+		"ssh://git@git.example.com/o/r.git":      false,
+		"git@git.example.com:o/r.git":            false,
 		"https://github.com/o/registry.git":      false,
 		"github.com/o/registry":                  false,
 		"file:///srv/registry":                   false,
@@ -329,15 +334,57 @@ func TestCredentialsFor(t *testing.T) {
 			t.Errorf("%s: credentials %t, want %t", repository, got, want)
 			continue
 		}
-		if c != nil && (c.Username != "oauth2" || c.Password != "ghp_x") {
+		if c != nil && (c.Username != "oauth2" || c.Password != "ghp_x" || c.SSHKey != nil) {
 			t.Errorf("%s: credentials %+v", repository, c)
 		}
 	}
 
-	ssh := CredentialsFor(&FetchOptions{URL: "git@git.example.com:o/stacks.git", Auth: &AuthCredentials{SSHPrivateKey: "KEY", KnownHosts: "HOSTS"}})
-	c, err := ssh(context.Background(), "ssh://git@git.example.com/o/registry.git")
-	if err != nil || c == nil || string(c.SSHKey) != "KEY" || string(c.KnownHosts) != "HOSTS" {
-		t.Errorf("ssh: %+v %v", c, err)
+	// A binding over http gives its password over http, to its origin.
+	plain := CredentialsFor(&FetchOptions{URL: "http://git.internal:3000/o/stacks.git", Auth: &AuthCredentials{Username: "u", Password: "pw"}})
+	for repository, want := range map[string]bool{
+		"http://git.internal:3000/o/registry.git":  true,
+		"https://git.internal:3000/o/registry.git": false,
+		"http://git.internal/o/registry.git":       false,
+	} {
+		if c, err := plain(context.Background(), repository); err != nil || (c != nil) != want {
+			t.Errorf("http binding, %s: %+v %v, want credentials %t", repository, c, err, want)
+		}
+	}
+}
+
+// The SSH key of a binding goes to the ssh repositories of its sources on
+// the host and port of its repository; its passphrase opens the key and
+// never reaches a source over http(s) as a password.
+func TestCredentialsFor_SSH(t *testing.T) {
+	ssh := CredentialsFor(&FetchOptions{URL: "git@git.example.com:o/stacks.git",
+		Auth: &AuthCredentials{Username: "git", SSHPrivateKey: "KEY", Password: "PASSPHRASE", KnownHosts: "HOSTS"}})
+	for repository, want := range map[string]bool{
+		"ssh://git@git.example.com/o/registry.git":    true,
+		"git@git.example.com:o/registry.git":          true,
+		"ssh://git@git.example.com:22/o/registry.git": true,
+		"ssh://git@git.example.com:2222/o/r.git":      false,
+		"git@github.com:o/registry.git":               false,
+		"https://git.example.com/o/registry.git":      false,
+		"http://git.example.com/o/registry.git":       false,
+		"git.example.com/o/registry":                  false,
+	} {
+		c, err := ssh(context.Background(), repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c != nil; got != want {
+			t.Errorf("%s: credentials %t, want %t", repository, got, want)
+			continue
+		}
+		if c == nil {
+			continue
+		}
+		if string(c.SSHKey) != "KEY" || c.SSHKeyPassphrase != "PASSPHRASE" || string(c.KnownHosts) != "HOSTS" || c.SSHUser != "git" {
+			t.Errorf("%s: credentials %+v", repository, c)
+		}
+		if c.Password != "" || c.Username != "" {
+			t.Errorf("%s: the passphrase or the user would go as Basic auth: %+v", repository, c)
+		}
 	}
 
 	if CredentialsFor(&FetchOptions{URL: "https://git.example.com/o/r.git", Auth: &AuthCredentials{}}) != nil {

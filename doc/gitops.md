@@ -21,16 +21,24 @@ A binding ties one stack directory of a repository to a namespace and a region. 
 5. otherwise starts the apply with `PUT /v1/rigger/stack/apply`. The servers run it as an operation (an object
    of the kind `rigger.norca.io/Operation`); the run passes on the log of the operation and waits for its end.
 
-- `stack.hcl` must be at the root of the `subpath`. The package holds that directory, so the modules of the
-  stack's own (`./modules/...`) must be inside it, and every module and part of a source its lock file pins (a
-  registry, Git, OCI), fetched by the deployer. The servers fetch nothing for it, but they check each source
-  against the registries they have synced (see [Rigger stacks](rigger.md#modules-of-a-registry)).
-- **The credentials of the binding go to its own host only.** Its token, password or SSH key, `ca_cert_pem` and
-  `insecure_skip_verify` are used for the sources on the host of the binding's repository (on any port). A
-  source on another host is read without them: anonymously, and verified against the CAs of the system. A run
-  of the CLI (`gitops run`, `gitops daemon`, `workbook watch`) also takes the credentials the rigger program has,
-  for a source the binding gives none for (`RIGGER_GIT_*`, `RIGGER_OCI_*`, then those of `rigger login`, and the
-  ssh agent; see [Rigger stacks](rigger.md#how-the-stack-is-applied)); the operator in the cluster does not.
+- `stack.hcl` must be at the root of the `subpath`. The package holds that directory, the stack's own modules and
+  parts, and every module and part of a source its lock file pins (a registry, Git, OCI), fetched by the deployer.
+  The stack's own modules may be outside the `subpath` (`source = "../../modules/db"`), anywhere in the
+  repository: the run fetches the directories they are in at the commit of the stack, within the limits below,
+  and packs the stack from the root of the repository, the package `norca rigger stack apply` sends from a
+  checkout. The servers fetch nothing for it, but they check each source against the registries they have synced
+  (see [Rigger stacks](rigger.md#modules-of-a-registry)).
+- **The credentials of the binding go to its own origin only.** Its token or password, `ca_cert_pem` and
+  `insecure_skip_verify` are used for the sources with the scheme, host and port of the binding's repository:
+  over https, and over http only when the binding's repository is http. Its SSH key goes to the ssh sources on
+  the same host and port; its passphrase only opens the key. Any other source is read without them:
+  anonymously, and verified against the CAs of the system. A run of the CLI (`gitops run`) also takes the
+  credentials the rigger program has, for a source the binding gives none for (`RIGGER_GIT_*`, `RIGGER_OCI_*`,
+  then those of `rigger login`, and the ssh agent; see [Rigger stacks](rigger.md#how-the-stack-is-applied)).
+  `gitops daemon` and `workbook watch` run unattended and take only `RIGGER_GIT_*` and `RIGGER_OCI_*`, unless
+  `--use-login-credentials` adds those of `rigger login` and the ssh agent: a run a webhook starts may then read
+  every repository the person who runs the daemon may read. The operator in the cluster takes none of them, and
+  reads a source on its node (`file://`, a local path) only with `-allow-file-urls`.
 - The sources stay in a cache between runs, so a run asks each repository only whether it changed: the CLI's
   in the cache directory of the user (`norca-deployer/rigger`), the operator's in its data directory
   (`-data-dir`). A run packs each stack once, for its plan, its apply and its status.
@@ -522,6 +530,10 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **What runs.** An event is a trigger only: the run takes the head its branch, or its tag, has on the Git host
   when the run starts (as the poll reads it), never the commit named in the payload. A replayed or redelivered
   old push runs the current head, which is usually already in sync.
+- **Credentials of the sources.** The stacks' sources are fetched with the credentials of each binding and
+  `RIGGER_GIT_*`, `RIGGER_OCI_*` only. `--use-login-credentials` adds those of `rigger login` and the ssh agent of
+  the person who runs the daemon; the risk is that a run a webhook starts may then read every repository that
+  person may read.
 - **Proxies.** With `--workbook-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
   that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
   ([Placement and proxies](workbook.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can

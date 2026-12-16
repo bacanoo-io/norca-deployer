@@ -154,9 +154,10 @@ func (r *Runner) waitForServers(ctx context.Context, client gitops.APIClient) er
 
 // riggerSources are where the stacks of an apply fetch their sources: into
 // the cache of the state directory, kept between applies, with the
-// credentials the rigger program takes from the environment.
+// credentials the rigger program takes from the environment and from the
+// person who applies.
 func (r *Runner) riggerSources() gitops.Sources {
-	return gitops.Sources{Cache: filepath.Join(r.store.CacheDir(), "rigger"), Rigger: true}
+	return gitops.PersonalSources(filepath.Join(r.store.CacheDir(), "rigger"))
 }
 
 // riggerPacker is the packer of the stacks of an apply.
