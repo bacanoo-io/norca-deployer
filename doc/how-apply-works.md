@@ -76,7 +76,7 @@ Clients are prepared in parallel like the servers, then restarted in batches of 
 - The **ACL policies** of `security.acl.policies`, optionally bound to jobs, and the **node pools** of `node_pools` (description and meta).
 - **Namespaces:** `norca-system`, the namespace of the operator modules, and those of `namespaces`; a missing one is created, and none is deleted (see [Namespaces](secrets-and-policies.md#namespaces)).
 - The **secrets and Variables** of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)), and with `node_scaling.enabled` the Variables of the node scaling operator.
-- **Rigger:** the stack of the `rigger` section is applied with `norca rigger stack apply` on the first server, by the servers; the plan may choose the `rigger` program of the operator machine, and the program as the one that applies (see [Rigger stacks](rigger.md)).
+- **Rigger:** the deployer packs the stack of the `rigger` section and sends the package to the servers through the CLI of the first server, once they answer; the servers evaluate and apply it (see [Rigger stacks](rigger.md)).
 - **GitOps:** the stack of each enabled binding is fetched into memory and planned by the servers; one that is not in sync is applied, or with `plan-only` its plan is shown (see [GitOps](gitops.md)).
 
 These calls use the `norca` CLI on the first server (`norca operator api`), so the API does not have to be reachable from the operator machine.
@@ -114,7 +114,7 @@ A node whose agent is not running is always started. A node is recorded in the l
 | `.norca-deployer/secrets/`, `acl-policies/`, `namespaces/` | Digests of the written secrets and policies and of the namespace entries |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
 
-On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the restart marker, copied `.deb` files and temporary CLI files; on the first server also `rigger/`, the copy of the Rigger stack while it is applied).
+On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the restart marker, copied `.deb` files and temporary CLI files).
 
 **Lost state.** Without `certs/` an `apply` makes a new CA (and, with `AUTO_GENERATE`, a new gossip key). Agents restarted with them are not trusted by the rest of the cluster ("x509: certificate signed by unknown authority", "No cluster leader"). So, after connecting to the nodes and before it changes anything, `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. A node set up with another CA stops the run: the error names the nodes and the SHA-256 fingerprints of both CAs, nothing is changed on a node, and the new CA and gossip key are not kept. Then:
 

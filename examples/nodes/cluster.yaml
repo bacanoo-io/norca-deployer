@@ -315,8 +315,8 @@ secrets:                            # Written after the cluster is up, before th
 
 rigger:                             # A Rigger stack, applied after the secrets: the base services
                                     # of the cluster as modules.
-  sync_registries: [global]         # The servers sync the global registry before the stack: they
-                                    # fetch modules only from a registry they have synced.
+  sync_registries: [global]         # The servers sync the global registry before the stack is sent.
+                                    # The deployer packs the stack, its modules fetched here.
   # prune: true                     # Uninstall the releases that were removed from the stack.
   # The stack.hcl, written in the plan (or stack_dir: <directory> for a stack
   # with files of its own). Its lock file is kept in .norca-deployer/rigger-stack/,

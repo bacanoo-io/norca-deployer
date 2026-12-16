@@ -133,6 +133,22 @@ GitHub release.
 
 ### Changed
 
+- **A Rigger stack goes to the servers as one package, on one path.** The deployer packs every stack with the
+  Rigger library of Norca, as `norca rigger stack apply` packs it: the stack of the plan, the stack of a binding and
+  every stack a workbook builds. The package holds the files of the stack, every module and part of a source its
+  lock file pins as it was fetched (under `.rigger-sources/`), and `rigger.package.json` with their digests and
+  signatures; the servers take no stack without it, fetch nothing and check every source again. The archive the
+  deployer built itself is gone. The sources are fetched on the machine of the deployer (for a binding with its
+  credentials, for the repositories on the host of its repository), into a temporary directory. See
+  [Rigger stacks](doc/rigger.md#how-the-stack-is-applied).
+- The stack of the `rigger` section is sent through the API of the first server with the runner of the bindings:
+  the servers plan it, apply it as an operation, and the deployer follows its log. It waits until the servers
+  answer `GET /v1/regions`, for `upgrade.health_timeout` at most (`the servers did not answer within <timeout>:
+  the Rigger stack runs after the cluster is up`). A stack written in the plan is synced by the deployer, its lock
+  file kept in `.norca-deployer/rigger-stack/`; `sync_registries` are synced through the API. The values go as JSON
+  values: the files of `values`, the nodes of `pass_nodes` (no longer a file in the state) and `vars`, a text of
+  `vars` read as a `--var` of `norca rigger`, by the type of its variable. A Windows first server is refused, as
+  for the bindings.
 - A workbook binding without `region` builds its stacks for the region of the servers it runs against, read before
   the fetch (`GET /v1/regions`, which needs no token right), no longer for `global`; its scoped tokens are those of
   that region's block of the workbook configuration. Servers that do not answer fail the run with the request to
@@ -178,6 +194,13 @@ GitHub release.
   `--placement`, `--proxy`), which win over the region block of the startup configuration, as they do there.
   These flags and `--config` are refused with `--addr`, where the running watcher changes its status and they did
   nothing; `--region` is refused without `--object`, and `workbook sync` refuses all of them without `--object`.
+
+### Removed
+
+- `rigger.run_on`, `rigger.mode` and `rigger.binary`: every stack is evaluated by the servers. A plan with one of
+  them is refused with `rigger.<key> is no longer supported: every stack is evaluated by the servers; remove it`.
+  `norca rigger` on the first server, the `rigger` program of the operator machine and the local port the deployer
+  served it are gone, and so is the copy of the stack on the first server.
 
 ### Fixed
 

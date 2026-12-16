@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl"
@@ -177,6 +178,9 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 		res := map[string]any{}
 		for key, val := range obj {
 			f, ok := fieldByTag(t, key)
+			if !ok && t == reflect.TypeFor[RiggerConfig]() && slices.Contains(removedRiggerKeys, key) {
+				return nil, removedRiggerKey(key)
+			}
 			if !ok {
 				return nil, fmt.Errorf("%s: unknown key %q", where(path), key)
 			}

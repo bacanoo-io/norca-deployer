@@ -383,17 +383,14 @@ See [Namespaces](secrets-and-policies.md#namespaces).
 | --- | --- | --- |
 | `stack_dir` | | Directory of the stack (`stack.hcl`, `rigger.lock.hcl`), relative to the plan |
 | `stack` | | The `stack.hcl` written in the plan (a `stack { ... }` block in HCL); excludes `stack_dir` |
-| `values` | | Values files (`-f`), relative to the plan; only with `stack_dir` |
-| `vars` | | Variables (`-var name=value`); only with `stack_dir` |
+| `values` | | Values files, relative to the plan, in their order; only with `stack_dir` |
+| `vars` | | Variables, each a text read as a `--var` of `norca rigger` (`name: value`); they win over the values files; only with `stack_dir` |
 | `prune` | `false` | Destroy the releases removed from the stack |
 | `pass_nodes` | `false` | Give the stack the nodes of the inventory as the variable `deployer_nodes` (a map by hostname: `address`, `host`, `role`, `node_pool`, ...); only with `stack_dir`, whose `variables.hcl` declares it. See [The nodes of the inventory](rigger.md#the-nodes-of-the-inventory) |
-| `run_on` | `server` | Where the program runs: `server`, `norca rigger` on the first server, on a copy of the stack; `local`, the `rigger` program on the operator machine |
-| `mode` | `embedded` | Who applies the stack: `embedded`, the servers, to which the program sends it (`-server`); `standalone`, the program |
-| `binary` | `rigger` | The rigger program of `run_on: local`: a bare name is looked up on the `PATH`, a path (with a `/`) is relative to the plan file; refused with `run_on: server` |
-| `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is applied (`global` is the global registry); only with `mode: embedded` |
+| `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is sent (`global` is the global registry) |
 | `gitops` | | GitOps bindings: stacks of repositories, see [gitops](#gitops). The section may hold them alone, without `stack` or `stack_dir` |
 
-**The stack is applied in the region its own `rigger` block names**, and in the region of the plan when it names none. `stack_dir` is a directory of its own, not the one of the plan. See [Rigger stacks](rigger.md).
+**The stack is applied in the region its own `rigger` block names**, and in the region of the plan when it names none. `stack_dir` is a directory of its own, not the one of the plan. The deployer packs the stack and the servers evaluate it; `run_on`, `mode` and `binary` are no longer keys of the section, and a plan that has one is refused. See [Rigger stacks](rigger.md).
 
 ## gitops
 

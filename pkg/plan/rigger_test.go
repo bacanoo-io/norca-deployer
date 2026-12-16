@@ -18,10 +18,10 @@ func TestValidateRigger(t *testing.T) {
 		{name: "a stack in the plan", rigger: &RiggerConfig{Stack: "rigger {}"}},
 		{name: "a stack of one attribute", rigger: &RiggerConfig{Stack: `x = 1`}},
 		{name: "no stack", rigger: &RiggerConfig{}, want: "stack or stack_dir is required"},
-		{name: "bindings without a stack of the plan", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, RunOn: RiggerOnServer, Mode: RiggerEmbedded}},
+		{name: "bindings without a stack of the plan", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}}},
 		{name: "bindings beside a stack of the plan", rigger: &RiggerConfig{StackDir: "a", GitOps: &GitOpsConfig{}}},
 		{name: "bindings and a setting of a stack", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, Vars: map[string]string{"count": "3"}}, want: "stack or stack_dir is required"},
-		{name: "bindings and where a stack runs", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, RunOn: RiggerOnLocal}, want: "stack or stack_dir is required"},
+		{name: "bindings and registries of a stack", rigger: &RiggerConfig{GitOps: &GitOpsConfig{}, SyncRegistries: []string{"global"}}, want: "stack or stack_dir is required"},
 		{name: "both forms", rigger: &RiggerConfig{StackDir: "a", Stack: "rigger {}"}, want: "stack and stack_dir exclude each other"},
 		{name: "values with stack", rigger: &RiggerConfig{Stack: "rigger {}", Values: []string{"v.hcl"}}, want: "rigger: values and vars need stack_dir"},
 		// A stack declares its variables in variables.hcl, which a stack
@@ -32,16 +32,10 @@ func TestValidateRigger(t *testing.T) {
 		{name: "a directory as stack", rigger: &RiggerConfig{Stack: "stacks/platform"}, want: `"stacks/platform" looks like a directory: a directory is stack_dir`},
 		{name: "the plan directory as stack", rigger: &RiggerConfig{Stack: " ./stack "}, want: "a directory is stack_dir"},
 		{name: "name of a variable", rigger: &RiggerConfig{StackDir: "a", Vars: map[string]string{"Count": "3"}}, want: `"Count" is not the name of a variable`},
-		{name: "the program of this machine", rigger: &RiggerConfig{StackDir: "a", RunOn: RiggerOnLocal, Mode: RiggerStandalone, Binary: "/opt/rigger"}},
-		{name: "the defaults written out", rigger: &RiggerConfig{StackDir: "a", RunOn: RiggerOnServer, Mode: RiggerEmbedded}},
-		{name: "unknown run_on", rigger: &RiggerConfig{StackDir: "a", RunOn: "host"}, want: `run_on "host"`},
-		{name: "unknown mode", rigger: &RiggerConfig{StackDir: "a", Mode: "remote"}, want: `mode "remote"`},
-		{name: "binary on the server", rigger: &RiggerConfig{StackDir: "a", Binary: "/opt/rigger"}, want: "binary is the program of run_on: local"},
 		{name: "registries the servers sync", rigger: &RiggerConfig{StackDir: "a", SyncRegistries: []string{"global", "team-modules"}}},
 		{name: "a registry without a name", rigger: &RiggerConfig{StackDir: "a", SyncRegistries: []string{""}}, want: `sync_registries: "" is not the name of a registry`},
 		{name: "a registry that reads as a flag", rigger: &RiggerConfig{StackDir: "a", SyncRegistries: []string{"-region"}}, want: `sync_registries: "-region" is not the name of a registry`},
 		{name: "a registry named twice", rigger: &RiggerConfig{StackDir: "a", SyncRegistries: []string{"global", "global"}}, want: `sync_registries: "global" is named twice`},
-		{name: "registries where the program applies", rigger: &RiggerConfig{StackDir: "a", Mode: RiggerStandalone, SyncRegistries: []string{"global"}}, want: "sync_registries is of mode: embedded"},
 	}
 
 	for _, tt := range tests {
@@ -54,39 +48,28 @@ func TestValidateRigger(t *testing.T) {
 	}
 }
 
-func TestRiggerConfigDefaults(t *testing.T) {
-	tests := []struct {
-		name         string
-		section      string
-		wantOnServer bool
-		wantEmbedded bool
-	}{
-		{name: "nothing said", section: "  stack_dir: stacks/platform\n", wantOnServer: true, wantEmbedded: true},
-		{name: "the program of this machine", section: "  stack_dir: stacks/platform\n  run_on: local\n", wantEmbedded: true},
-		{name: "the program applies", section: "  stack_dir: stacks/platform\n  mode: standalone\n", wantOnServer: true},
-	}
+// The keys that chose where a stack was evaluated are refused by name, in
+// every format: every stack is evaluated by the servers.
+func TestRiggerConfig_RemovedKeys(t *testing.T) {
+	const tail = "inventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n"
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			src := "metadata: {name: dev}\nrelease: {version: v0.2.0}\nrigger:\n" + tt.section +
-				"inventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n"
+	for key, value := range map[string]string{"run_on": "local", "mode": "standalone", "binary": "/usr/local/bin/rigger"} {
+		want := "rigger." + key + " is no longer supported: every stack is evaluated by the servers; remove it"
 
-			p, err := Parse([]byte(src), FormatYAML, t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			r := p.Rigger
-			if r.RunsOnServer() != tt.wantOnServer || r.Embedded() != tt.wantEmbedded {
-				t.Errorf("run_on %q (on the server: %t), mode %q (embedded: %t), want on the server %t, embedded %t",
-					r.RunOn, r.RunsOnServer(), r.Mode, r.Embedded(), tt.wantOnServer, tt.wantEmbedded)
-			}
-
-			// The defaults are written into the plan: a plan printed back says them.
-			if r.RunOn == "" || r.Mode == "" {
-				t.Errorf("run_on %q, mode %q: a default is missing in the loaded plan", r.RunOn, r.Mode)
-			}
-		})
+		for format, src := range map[Format]string{
+			FormatYAML: "metadata: {name: dev}\nrigger:\n  stack_dir: stacks/platform\n  " + key + ": " + value + "\n" + tail,
+			FormatJSON: `{"metadata": {"name": "dev"}, "rigger": {"stack_dir": "stacks/platform", "` + key + `": "` + value + `"},` +
+				` "inventory": {"masters": [{"host": "10.0.0.1", "hostname": "s1"}]}}`,
+			FormatHCL: "metadata {\n  name = \"dev\"\n}\n\nrigger {\n  stack_dir = \"stacks/platform\"\n  " + key + " = \"" + value + "\"\n}\n\n" +
+				"inventory {\n  masters {\n    host     = \"10.0.0.1\"\n    hostname = \"s1\"\n  }\n}\n",
+		} {
+			t.Run(key+"/"+string(format), func(t *testing.T) {
+				_, err := Parse([]byte(src), format, t.TempDir())
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("Parse() = %v, want %q", err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -99,9 +82,6 @@ rigger {
     count = "3"
   }
   prune  = true
-  run_on = "local"
-  mode   = "standalone"
-  binary = "/usr/local/bin/rigger"
   sync_registries = ["global", "team-modules"]
 }
 `
@@ -113,10 +93,6 @@ rigger {
 
 	if p.Rigger == nil || p.Rigger.StackDir != "stacks/platform" || len(p.Rigger.Values) != 1 || p.Rigger.Vars["count"] != "3" || !p.Rigger.Prune {
 		t.Fatalf("rigger = %+v", p.Rigger)
-	}
-
-	if p.Rigger.RunsOnServer() || p.Rigger.Embedded() || p.Rigger.Binary != "/usr/local/bin/rigger" {
-		t.Fatalf("rigger = %+v, want the program of this machine, standalone", p.Rigger)
 	}
 
 	if got := p.Rigger.SyncRegistries; len(got) != 2 || got[0] != "global" || got[1] != "team-modules" {

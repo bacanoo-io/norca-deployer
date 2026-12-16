@@ -237,14 +237,6 @@ func (p *DeploymentPlan) SetDefaults() {
 		s.SPIFFE.TrustDomain = strings.ToLower(p.Metadata.Name) + ".norca"
 		s.SPIFFE.derived = true
 	}
-	if r := p.Rigger; r != nil {
-		if r.RunOn == "" {
-			r.RunOn = RiggerOnServer
-		}
-		if r.Mode == "" {
-			r.Mode = RiggerEmbedded
-		}
-	}
 	if p.Secrets != nil {
 		if p.Secrets.Store == "" {
 			p.Secrets.Store = SecretStoreBuiltin

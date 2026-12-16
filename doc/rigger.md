@@ -1,6 +1,6 @@
 # Rigger stacks
 
-<!-- description: `apply` can apply one stack of Rigger modules after the cluster is up, with norca rigger on the first server or a rigger program on the operator machine. -->
+<!-- description: `apply` can apply one stack of Rigger modules after the cluster is up: the deployer packs it and the servers evaluate and apply it. -->
 
 [Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/) is the package manager of Norca: modules written in HCL, deployed as a stack with a lock file of versions and digests. `apply` can apply one Rigger stack after the cluster is up, so a new cluster comes with its base services from modules. How to write the stack and its modules is in the Rigger section of the Norca documentation: [writing a stack](https://bacanoo-io.github.io/norca-doc/docs/rigger/writing-a-stack/), [writing a module](https://bacanoo-io.github.io/norca-doc/docs/rigger/writing-a-module/), [the stack language](https://bacanoo-io.github.io/norca-doc/docs/rigger/stack-language/), [versions and lock files](https://bacanoo-io.github.io/norca-doc/docs/rigger/versions/) and [registries](https://bacanoo-io.github.io/norca-doc/docs/rigger/registries/).
 
@@ -8,11 +8,9 @@
 rigger {
   stack_dir       = "stacks/platform"                        # directory of stack.hcl (and rigger.lock.hcl)
   values          = ["stacks/platform/values/prod.vars.hcl"]
-  vars            = { count = "3" }                          # -var name=value
+  vars            = { count = "3" }                          # as --var name=value
   prune           = true                                     # destroy releases removed from the stack
   pass_nodes      = true                                     # the nodes as var.deployer_nodes
-  run_on          = "server"                                 # server (default) | local
-  mode            = "embedded"                               # embedded (default) | standalone
   sync_registries = ["global"]                               # registries the servers sync before the apply
 }
 ```
@@ -26,8 +24,6 @@ rigger:
   vars: {count: "3"}
   prune: true
   pass_nodes: true
-  run_on: server
-  mode: embedded
   sync_registries: [global]
 ```
 
@@ -74,31 +70,23 @@ rigger:
 
 The section also holds the GitOps bindings (`rigger.gitops`), which apply stacks of Git repositories; it may hold them alone, without a stack of the plan. See [GitOps](gitops.md).
 
-## Where the program runs, and who applies
+## How the stack is applied
 
-The stack is applied with the command `stack apply` of Rigger. Two settings choose how:
+Every stack is evaluated by the servers. The deployer packs the stack with the Rigger library of Norca, the packer of `norca rigger stack apply`, and sends the package to the servers through the `norca` CLI of the first server (`norca operator api`), with the management token; the API does not have to be reachable from the operator machine. The servers plan the stack, apply it as an operation, and the deployer follows the log of the operation to its end, as it does for a [GitOps binding](gitops.md).
 
-| `run_on` | The program | On the operator machine |
-| --- | --- | --- |
-| `server` (default) | `norca rigger` on the first server, on a copy of the stack | Nothing to install: the `norca` binary of the server has the commands of Rigger |
-| `local` | The `rigger` program on the operator machine | `rigger` on the `PATH`, or `binary` names it (a path is relative to the plan file) |
+The package holds:
 
-| `mode` | Who applies the stack |
-| --- | --- |
-| `embedded` (default) | The servers. The program sends them the stack (`stack apply -server`); they fetch the modules, evaluate the stack and apply it as an operation, and the program follows its log to the end |
-| `standalone` | The program. It fetches and evaluates the modules where it runs, and sends the resources of each release to the cluster (`stack apply -server=false`) |
+- the files of the stack directory, its lock file included, without the files and directories whose name starts with a dot (`.rigger/`, `.git/`, `.env`), and its local modules and parts;
+- every module and part of a source (a registry, Git, OCI) that the lock file pins, as the deployer fetched it, under `.rigger-sources/`;
+- `rigger.package.json`, the manifest of those sources with their digests and the signatures of their versions.
 
-The four combinations work. The deployer always gives `-server` or `-server=false`, so `RIGGER_SERVER` of an environment never chooses. With `run_on: local` the program reaches the cluster through a port the deployer opens on `127.0.0.1` for the run: the deployer sends the calls on with the management token, and answers only requests that carry a random token of the run, which the program gets as `NORCA_TOKEN` (other processes of the machine get 403).
+The servers take no stack without the manifest. They fetch nothing: they compute the digest of every source in the package again, check it against the lock file and the manifest, and evaluate exactly what was sent. A stack that the library refuses to pack (a module that is not in the lock file, a file that is no file of a stack) stops the apply before anything is sent.
+
+The sources are fetched on the operator machine into a temporary directory, removed after the pack, without credentials: a stack of the plan uses public sources, or the modules of its own directory.
 
 ## Modules of a registry
 
-With `embedded` the servers fetch the modules of the stack, and they fetch only from a registry they have synced: its modules are what it offered at the commit of its last sync. A new cluster has synced none, so a stack with a module of the global registry (`source = "norca/nats"`) stops there:
-
-```text
-Unexpected response code: 409 (the registry "global" has not been synced: sync it first (rigger registry sync global))
-```
-
-`sync_registries` names the registries the servers sync before the stack is applied, in the order of the list:
+`sync_registries` names the registries the servers sync before the stack is sent, in the order of the list, so that what they know of each registry is current at every apply:
 
 ```hcl
 rigger {
@@ -108,35 +96,28 @@ rigger {
 ```
 
 - `global` is the global registry, which every cluster has. Another name is a registry of the cluster (an object of the kind `rigger.norca.io/Registry`), which must exist: the deployer does not create it.
-- The program runs `registry sync <name>` for each name where it runs (`run_on`), against the region of the first server. A sync that fails stops the apply, before the stack is sent.
-- The registries are synced at every apply, so the servers move to what a registry offers now. The versions of the stack do not move with it: its lock file names them.
+- The deployer syncs each name through the API of the first server (`PUT /v1/rigger/registry/<name>/sync`), in the region the stack names, else the region of the servers. A sync that fails stops the apply, before the stack is sent.
+- The versions of the stack do not move with a registry: its lock file names them.
 - A stack of only the modules of its own directory needs no registry. Rigger has no built-in modules: `builtin/<name>` is refused, and the redis module is `norca/redis` of the global registry.
-- With `standalone` the program fetches the modules itself, and the key is refused.
 
 ## What happens
 
 In the post-cluster stage, after the secrets and the node scaling Variables and before GitOps.
 
-With `run_on: server`:
+1. `stack_dir` is checked: a directory of its own with a `stack.hcl`. With `stack`, the stack is the `stack.hcl` written to `.norca-deployer/rigger-stack/` on the operator machine, and the deployer syncs it first, as `norca rigger stack sync` does: the lock file it writes stays in `.norca-deployer/rigger-stack/`, so the versions stay from one run to the next.
+2. The stack is packed, and the package loaded as the servers load it: the name, the namespace, the region and the variables of the stack come from it.
+3. The values are read: the files of `values` in their order, the nodes of the inventory (`pass_nodes`) and `vars`, a later one winning per variable. They go to the servers with the package, as JSON values.
+4. The deployer waits until the servers answer their API (`GET /v1/regions`), for `upgrade.health_timeout` at most. Servers that do not answer fail the stage with `the servers did not answer within <timeout>: the Rigger stack runs after the cluster is up`.
+5. The registries of `sync_registries` are synced.
+6. The servers plan the stack in its namespace and region. A plan with nothing to do ends there; otherwise they apply it as an operation, and the deployer shows the records of its log as they come and waits for its end.
 
-1. The stack is copied to the first server, into `/var/lib/norca-deployer/rigger/`: every regular file of its directory, without the files and directories whose name starts with a dot (`.rigger/`, `.git/`, `.env`), and the value files. What an interrupted run left there is removed first. The files are private (`0600`); a stack of more than 4096 files or 64 MiB is refused.
-2. With `stack`, the stack is the `stack.hcl` written to `.norca-deployer/rigger-stack/` on the operator machine. `norca rigger stack sync` runs on the copy first, and the lock file it writes comes back into `.norca-deployer/rigger-stack/`, so the versions stay from one run to the next.
-3. `norca rigger stack apply <copy> [-f values]... [-f nodes] [-var name=value]... [-prune] -server` runs on the first server like every `norca` command of the deployer: against the agent of that server, with the TLS files of the node and the management token, which is in a private file and not on the command line. The output is shown when the program has ended.
-4. The copy is removed, after a failure too.
+Rigger decides itself what is unchanged: it compares the digest of each release with the one in the cluster, so the deployer keeps no marker for the stack. A failed operation stops the apply.
 
-With `run_on: local`:
-
-1. The deployer serves the HTTP API of the cluster on a local port (`127.0.0.1`, a random port). Each request goes to the first server through the `norca` CLI (`norca operator api`), with the management token, one at a time; the API does not have to be reachable from the operator machine.
-2. With `stack`, the stack is written to `.norca-deployer/rigger-stack/stack.hcl` and `rigger stack sync` runs first, so its lock file lives in the local state and keeps its versions from one run to the next.
-3. `rigger stack apply <dir> [-f values]... [-f nodes] [-var name=value]... [-prune] -server` runs with `NORCA_ADDR` set to the local port. Its output is shown as it runs. The `NORCA_*` and `NOMAD_*` variables of the environment are not passed on; the `RIGGER_*` variables reach the program (credentials of sources, the cache directory, `RIGGER_VAR_<name>`).
-
-Rigger decides itself what is unchanged: it compares the digest of each release with the one in the cluster, so the deployer keeps no marker for the stack. A failure of the program stops the apply.
-
-With ACLs enabled and no management token, the stack is skipped with a warning.
+With ACLs enabled and no management token, the stack is skipped with a warning. A Windows first server is refused: the stack goes through the CLI of the first server, as the stacks of GitOps bindings do.
 
 ## The region of the stack
 
-A stack whose `rigger` block names no region is applied in the region of the plan (`metadata.region`), so the same stack serves the plan of every region. With `run_on: server` the `norca` CLI of the first server gets the region of the plan as `NORCA_REGION`; with `run_on: local` the program gets no region and reads none from its environment, and the servers the deployer reaches take the stack as one of their own region, the region of the plan.
+A stack whose `rigger` block names no region is applied in the region of the plan (`metadata.region`), so the same stack serves the plan of every region: the servers the deployer reaches take it as one of their own region, the region of the plan.
 
 A stack may name the region of the plan:
 
@@ -211,7 +192,7 @@ module "app" {
 
 The masters come first, then the clients; the nodes of `decommission` are not in it, and neither are the machines of the node scaling operator, which are not in the inventory.
 
-- **The deployer writes the value into a values file**, `.norca-deployer/deployer-nodes.vars.hcl`, and gives it to the program as the last `-f`, after the files of `values` (with `run_on: server` it is copied to the first server with them and removed after the run). A file and not a `-var`: one argument of a command may have 128 KiB on Linux.
+- **The value goes with the values of the stack**, after those of the files of `values`, to the servers with the package. Nothing is written to the operator machine; a `.norca-deployer/deployer-nodes.vars.hcl` an earlier deployer wrote is removed.
 - **`pass_nodes` needs `stack_dir`.** Rigger refuses a value of a variable the stack does not declare, and a stack declares its variables in `variables.hcl`; a stack written in the plan (`stack`) has only its `stack.hcl`.
 - **The variable is the deployer's**: `deployer_nodes` in `vars` is refused, and every node needs a name of its own (two nodes of one hostname are refused, case does not matter).
 - The value changes when the inventory does, and Rigger upgrades the releases whose values changed with it at the next `apply`.
@@ -220,16 +201,16 @@ The masters come first, then the clients; the nodes of `decommission` are not in
 
 ## The directory of the stack
 
-- `stack_dir` is a directory with a `stack.hcl`, checked before the program runs, and the program gets it as an absolute path. The program takes a name that is no directory for a published stack (`stacks/platform` would be the stack `platform` of the namespace `stacks` in the global registry), so a directory that is missing stops the apply here.
-- **The stack has a directory of its own.** All of its files are copied to the first server or sent to the servers, so a `stack_dir` that is the directory of the plan, or one that holds it, is refused: the keys of the cluster (`certs/`) are next to the plan.
-- With `run_on: server`, the modules of the stack itself are in its directory (`source = "./modules/api"`). A module from beside the directory (`source = "../modules/api"`) is not copied, and the program stops with `Source outside the root`; apply such a stack with `run_on: local`.
+- `stack_dir` is a directory with a `stack.hcl`, relative to the plan file; a directory that is missing stops the apply, and the error names it.
+- **The stack has a directory of its own.** All of its files go to the servers in the package, so a `stack_dir` that is the directory of the plan, or one that holds it, is refused: the keys of the cluster (`certs/`) are next to the plan.
+- The modules of the stack itself are in its directory (`source = "./modules/api"`). A module from beside the directory (`source = "../modules/api"`) is not packed, and the apply stops: publish such a module in a registry, or move it into the stack.
 
 ## Notes
 
 - **Secrets come first.** The secrets and Variables a module reads are written before the stack is applied: put them into `secrets.bootstrap` (generated or encrypted, see [Bootstrap secrets](secrets-and-policies.md)), not into the values of the stack as plain text. The namespace `norca-system` of the operator modules exists by then too.
-- **Modules are fetched where the program runs**, also with `embedded`: the program loads the stack with the modules its lock file names before it sends it. With `run_on: server` that is the first server, which must reach the Git and OCI sources of the stack; its cache is the cache directory of the user the commands of the deployer run as there (`~/.cache/rigger`). With `embedded` the servers fetch the modules too.
-- A stack in a directory (`stack_dir`) uses its own `rigger.lock.hcl`; run `rigger stack sync` (or `norca rigger stack sync`) there and commit the lock before `apply`.
-- `vars` are arguments of the program, visible in the process list of the machine it runs on: no secrets in them. A value file is copied to the first server as a private file and removed with the copy.
-- A Windows first server takes no copy of a stack: use `run_on: local`.
-- With `run_on: server` the environment of the operator machine does not reach the program (`RIGGER_VAR_<name>`, credentials of sources).
+- **Modules are fetched on the operator machine**, which must reach the sources of the stack (Git, OCI, the registries it names); the servers fetch nothing for the stack. Each apply fetches them again into a temporary directory.
+- A stack in a directory (`stack_dir`) uses its own `rigger.lock.hcl`; run `rigger stack sync` (or `norca rigger stack sync`) there and commit the lock before `apply`. A module that is not in the lock file stops the apply.
+- `vars` are texts, read as `norca rigger` reads a `--var`: for a variable of the type `string`, `number` or `bool` the text itself, which the servers convert; for another type (`list(string)`, `map(number)`, an object) an HCL expression (`'["a", "b"]'`). The values of a sensitive variable are taken out of the outputs the deployer shows.
+- The environment of the operator machine does not reach the stack (`RIGGER_VAR_<name>`, credentials of sources).
+- `rigger.run_on`, `rigger.mode` and `rigger.binary` are no longer keys of the plan: every stack is evaluated by the servers. A plan that still has one is refused, and the error names the key.
 - `stack destroy` is not run by the deployer; removing the `rigger` section leaves the releases in place.

@@ -152,7 +152,7 @@ secrets {
 # The NATS cluster is a Rigger stack with one module, written in the plan as
 # the body of the stack block.
 rigger {
-  sync_registries = ["global"]         # The servers sync the global registry before they fetch the module.
+  sync_registries = ["global"]         # The servers sync the global registry before the stack is sent.
 
   stack {
     rigger {
