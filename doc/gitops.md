@@ -683,7 +683,8 @@ can reach and nothing else. Vendor the stack, so that its every module and part 
 
 1. Where the sources are reachable, after `rigger stack sync` has written the lock file:
    `rigger stack vendor stacks/platform`. The modules go into `vendor/modules/` of the stack, the published parts
-   into `parts/`, and the lock file is removed.
+   into `parts/`, and the lock file is removed. A region stack with a fleet part outside it (`../../fleet`) can't be
+   vendored: keep the modules in `modules/` of the fleet and of the region stack.
 2. Push the vendored stack to the Git server the daemon watches. The run packs it from the repository alone;
    `sync_registries` stays empty.
 
