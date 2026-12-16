@@ -102,7 +102,72 @@ cluster-config/
   the others keep their values and are not compared. One workbook at most may hold each; removing the file leaves
   the values as they are. The autopilot configuration holds the standby settings (`target_voters`,
   `standby_failover_after`), so a change of it changes how the servers fail over.
-- Not supported yet, and refused rather than ignored: the `layers` of the manifest and the file `_ignore.hcl`.
+- `_ignore.hcl` is read only at the root of the workbook ([layers](#layers-one-fleet-many-regions)); one in another
+  directory is refused, so that it is not taken for a draft.
+
+## Layers: one fleet, many regions
+
+Every region is its own cluster with its own workbook. What all regions share is kept once, in a **fleet** directory
+that each region's workbook takes as a lower **layer**:
+
+```text
+platform/workbook/
+├── fleet/                        # what every region has: no manifest of its own
+│   ├── cluster/acl/policies/dev.acl.hcl
+│   ├── cluster/quotas/apps.quota.hcl
+│   └── namespaces/apps/jobs/api.norca.hcl
+└── regions/
+    ├── eu/
+    │   ├── workbook.hcl          # layers = ["../../fleet", "."]
+    │   ├── _ignore.hcl           # what eu leaves out of the fleet
+    │   └── cluster/quotas/apps.quota.hcl   # eu's own quota wins over the fleet's
+    └── us/
+        └── workbook.hcl
+```
+
+```hcl
+# regions/eu/workbook.hcl
+workbook {
+  name    = "eu"
+  version = "norca.io/workbook/v1alpha1"
+}
+
+layers = ["../../fleet", "."]
+```
+
+- `layers` are directories relative to the workbook, written with `/`, the lowest first. The last is `"."`, the
+  workbook's own directory, and only the last. Each is named once.
+- **A later layer wins per file**: the files of all layers are merged by their path below the layer, and a path a
+  later layer has replaces the earlier one whole (files are not merged inside). The merged files are then read as
+  one workbook, with every rule of this page.
+- **Only the manifest of the root counts.** A layer with a `workbook.hcl` (or `.yaml`) of its own is refused, and so
+  is one with an `_ignore.hcl`. A path that is a file in one layer and a directory in another is refused, and so
+  are two paths of two layers that differ only by case, naming both layers. A layer with no files is warned about.
+- **A layer stays in the repository.** For a binding that is the fetched repository: the daemon fetches the
+  workbook's `subpath`, reads its manifest and fetches the layers too, at the same commit. For the workbook commands
+  it is the Git checkout the workbook is in (the nearest directory with `.git`), else the current directory, and for
+  the `workbook` line of a node plan the directory of the plan. A layer that leaves it is refused:
+  `layers: ../../../fleet is outside the repository`.
+- Directories whose names start with `.` (`.git`) are not part of a layer.
+
+### `_ignore.hcl`
+
+A region leaves out what it does not want of the fleet in `_ignore.hcl` at the root of its workbook:
+
+```hcl
+paths = [
+  "cluster/quotas/apps.quota.hcl",  # one file
+  "namespaces/legacy/",             # a directory and everything below it
+]
+```
+
+- An entry is an exact path below the root of the workbook, or a directory ending in `/`. No globs, no `..`, never
+  the manifest, each once.
+- It applies to the merged files of all layers (also a workbook without layers). An entry that matches nothing is
+  warned about: `_ignore.hcl: cluster/x.hcl is in no layer`.
+- A file left out is a file removed: an object the workbook applied before is left over, and the next apply with
+  `--prune` (and `--prune-jobs`, `--prune-data` for its kind) deletes it, as for a deleted file. A namespace
+  directory left out whole is a stack gone, planned as such.
 
 ## Consul KV
 
@@ -173,6 +238,9 @@ requires {
   norca    = ">=0.3.0 <0.5.0"
   deployer = ">=0.9.0"
 }
+
+# Optional: the lower layers whose files the workbook takes, the workbook itself last.
+layers = ["../../fleet", "."]
 ```
 
 `workbook.hcl` (or `workbook.yaml`) holds only what the files mean. How the program reaches the cluster and what it

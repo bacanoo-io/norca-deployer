@@ -33,7 +33,10 @@ type Manifest struct {
 	Tree       TreeBlock     `yaml:"workbook"`
 	Requires   *RequireBlock `yaml:"requires"`
 	StackOrder []string      `yaml:"stack_order"`
-	Layers     []string      `yaml:"layers"`
+	// Layers are the directories whose files make up the workbook, relative
+	// to its root, the lowest first; the last is ".", the root itself. A
+	// later layer wins per path (LayeredFS).
+	Layers []string `yaml:"layers"`
 }
 
 // TreeBlock is the tree block of the manifest.
@@ -133,10 +136,10 @@ func (m *Manifest) check() error {
 		errs = append(errs, fmt.Errorf("workbook.namespace %q: only %q for now", m.Tree.Namespace, defaultNamespace))
 	}
 
-	if len(m.Layers) > 0 {
-		// Read but not applied would change what a tree means without a
-		// word: refused until the layers are built (design §6.2).
-		errs = append(errs, errors.New("layers are not supported yet"))
+	// Where the layers are is checked when the workbook is read (LoadAt):
+	// the manifest alone does not know the repository.
+	if err := checkLayers(m.Layers); err != nil {
+		errs = append(errs, err)
 	}
 
 	seen := map[string]bool{}

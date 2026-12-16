@@ -66,7 +66,7 @@ func TestLoadManifest_Refused(t *testing.T) {
 		{name: "an unknown key", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `region "eu" {}`), want: `unknown key "region"`},
 		{name: "workbook-cluster in the order", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["workbook-cluster"]`), want: "always first"},
 		{name: "a stack twice", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["x", "x"]`), want: "named twice"},
-		{name: "layers, later", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `layers = ["base"]`), want: "layers are not supported yet"},
+		{name: "layers without the root last", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `layers = ["base"]`), want: `layers: the last layer is "."`},
 	}
 
 	for _, tt := range tests {

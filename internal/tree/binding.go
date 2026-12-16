@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ var (
 	_ gitops.HealDecider  = (*BindingApplier)(nil)
 	_ gitops.TreeHealer   = (*BindingApplier)(nil)
 	_ gitops.StackClients = (*BindingApplier)(nil)
+	_ gitops.TreeLayers   = (*BindingApplier)(nil)
 )
 
 // BindingApplier runs tree bindings for the GitOps controller
@@ -135,27 +137,45 @@ func (a *BindingApplier) current() (*Config, *SelfJob) {
 // stops after the plans. A non-nil isolation asks the servers before the
 // first stack is sent: no signature vouches for the tree.
 func (a *BindingApplier) ApplyTree(ctx context.Context, b *config.GitOpsBinding, fetched *gitops.FetchResult, origin *gitops.Origin, client gitops.APIClient, report func(gitops.Event), isolation *gitops.IsolationCheck) (*gitops.Result, error) {
-	fsys, err := fetchedFS(fetched)
+	repo, dir, err := fetchedFS(fetched)
 	if err != nil {
 		return nil, err
 	}
 
-	return a.ApplyFS(ctx, b, fsys, fetched.CommitSHA, origin, client, report, isolation)
+	return a.ApplyFS(ctx, b, repo, dir, fetched.CommitSHA, origin, client, report, isolation)
 }
 
-// fetchedFS is the file system of a fetched tree.
-func fetchedFS(fetched *gitops.FetchResult) (fstest.MapFS, error) {
-	fsys := fstest.MapFS{}
-	for name, data := range fetched.Files {
+// fetchedFS is the file system of a fetched tree, and the directory of the
+// tree in it: the fetched part of the repository, the tree at its subpath
+// and the layers the fetch was asked for at their paths (LayerDirs).
+func fetchedFS(fetched *gitops.FetchResult) (repo fstest.MapFS, dir string, err error) {
+	dir = cleanDir(fetched.Subpath)
+	repo = fstest.MapFS{}
+
+	add := func(name, at string, data []byte) error {
 		// The fetch gives valid names; a name that is none ("." hides the
 		// tree, a leading "/" loops a walk) is refused here too.
 		if name == "." || !fs.ValidPath(name) {
-			return nil, fmt.Errorf("the fetched workbook has the file %q, which is no path below its root", name)
+			return fmt.Errorf("the fetched workbook has the file %q, which is no path below its root", name)
 		}
-		fsys[name] = &fstest.MapFile{Data: data, Mode: 0o644}
+		repo[path.Join(at, name)] = &fstest.MapFile{Data: data, Mode: 0o644}
+
+		return nil
 	}
 
-	return fsys, nil
+	for name, data := range fetched.Files {
+		if err := add(name, dir, data); err != nil {
+			return nil, "", err
+		}
+	}
+
+	for name, data := range fetched.Layers {
+		if err := add(name, rootLayer, data); err != nil {
+			return nil, "", err
+		}
+	}
+
+	return repo, dir, nil
 }
 
 // builtTree is the tree of a binding's run built into its stacks, with
@@ -173,10 +193,10 @@ type builtTree struct {
 // forms resolved as the startup configuration allows; it checks them and
 // the versions of the servers of the region (stage A). keepGraph records
 // the graph of the tree for the binding.
-func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, client gitops.APIClient,
+func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, repo fs.FS, dir, commit string, client gitops.APIClient,
 	say func(phase, format string, args ...any), keepGraph bool,
 ) (*builtTree, error) {
-	t, err := Load(fsys)
+	t, err := LoadAt(repo, dir)
 	if err != nil {
 		return nil, fmt.Errorf("the workbook: %w", err)
 	}
@@ -245,17 +265,18 @@ func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, fsy
 	return &builtTree{tree: t, stacks: stacks, cfg: cfg, self: self, kinds: kinds, region: region}, nil
 }
 
-// ApplyFS is ApplyTree of a tree in a file system: a fetched one, or the
-// directory the tree line of a node plan names (commit and origin empty, and
-// no isolation: the plan's own files).
-func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, fsys fs.FS, commit string, origin *gitops.Origin, client gitops.APIClient,
+// ApplyFS is ApplyTree of the tree in the directory dir of repo, whose
+// layers stay in repo (LoadAt): a fetched one, or the directory the tree
+// line of a node plan names (commit and origin empty, and no isolation: the
+// plan's own files).
+func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, repo fs.FS, dir, commit string, origin *gitops.Origin, client gitops.APIClient,
 	report func(gitops.Event), isolation *gitops.IsolationCheck,
 ) (*gitops.Result, error) {
 	say := func(phase, format string, args ...any) {
 		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
 	}
 
-	bt, err := a.build(ctx, b, fsys, commit, client, say, true)
+	bt, err := a.build(ctx, b, repo, dir, commit, client, say, true)
 	if err != nil {
 		return nil, err
 	}
@@ -447,12 +468,12 @@ func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, 
 		report(gitops.Event{Phase: phase, Details: fmt.Sprintf(format, args...), Commit: commit})
 	}
 
-	fsys, err := fetchedFS(fetched)
+	repo, dir, err := fetchedFS(fetched)
 	if err != nil {
 		return nil, err
 	}
 
-	bt, err := a.build(ctx, b, fsys, commit, client, say, false)
+	bt, err := a.build(ctx, b, repo, dir, commit, client, say, false)
 	if err != nil {
 		return nil, err
 	}

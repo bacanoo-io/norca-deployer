@@ -54,6 +54,11 @@ type FetchOptions struct {
 	// RootFile is the file the subpath must have at its root: stack.hcl
 	// when empty, workbook.hcl for a tree binding.
 	RootFile string
+
+	// Layers are directories of the repository, below its root, whose files
+	// are fetched too (FetchResult.Layers): the layers of a workbook outside
+	// its subpath. They count against the limits of the stack directory.
+	Layers []string
 }
 
 // FetchResult is a fetched stack directory, in memory.
@@ -67,6 +72,14 @@ type FetchResult struct {
 
 	// Files are the files of the stack directory, by their paths below it.
 	Files map[string][]byte
+
+	// Subpath is the stack directory in the repository, cleaned and with
+	// its region put in: "" for the root.
+	Subpath string
+
+	// Layers are the files of FetchOptions.Layers outside the subpath, by
+	// their paths in the repository; nil when none were asked.
+	Layers map[string][]byte
 
 	// Signer is who signed the commit or the tag, when it was verified, and
 	// Signed what carries the signature: "commit" or "tag <name>".

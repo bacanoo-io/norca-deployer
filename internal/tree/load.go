@@ -121,10 +121,6 @@ var notSupported []string
 // none since CSI volumes have a kind.
 var namespaceNotSupported []string
 
-// reservedFiles are file names of the design that this version does not
-// read yet; a tree that has one is refused rather than half understood.
-var reservedFiles = []string{"_ignore.hcl"}
-
 // namespaceName is the rule of the name of a namespace directory: its
 // stack workbook-ns-<ns> must be a stack name of Rigger (at most 63
 // characters), so the name has at most 63-len("workbook-ns-") = 51; its
@@ -176,10 +172,16 @@ type Tree struct {
 	kvFiles map[string][]byte
 }
 
-// Load reads a tree: its manifest, the raw list of its paths, which is
-// checked before any file is read (design §4, file-system hazards), and its
-// plain files.
+// Load reads the tree at the root of fsys (LoadAt): a layer of its manifest
+// can't leave fsys.
 func Load(fsys fs.FS) (*Tree, error) {
+	return LoadAt(fsys, rootLayer)
+}
+
+// load reads a tree whose layers are merged already: its manifest, the raw
+// list of its paths, which is checked before any file is read (design §4,
+// file-system hazards), less those _ignore.hcl lists, and its plain files.
+func load(fsys fs.FS) (*Tree, error) {
 	paths, warnings, err := walk(fsys)
 	if err != nil {
 		return nil, err
@@ -190,7 +192,12 @@ func Load(fsys fs.FS) (*Tree, error) {
 		return nil, err
 	}
 
-	t := &Tree{Manifest: m, Warnings: warnings}
+	paths, ignoreWarnings, err := applyIgnore(fsys, paths)
+	if err != nil {
+		return nil, err
+	}
+
+	t := &Tree{Manifest: m, Warnings: append(warnings, ignoreWarnings...)}
 	namespaces := map[string]*Namespace{}
 
 	var (
@@ -458,13 +465,14 @@ func walk(fsys fs.FS) ([]string, []string, error) {
 
 		base := d.Name()
 		if ignored(base) && !writtenFile(p) {
-			// kv/_kv.hcl is read all the same: a link is refused there too.
-			if p == kvControl && d.Type()&fs.ModeSymlink != 0 {
+			// kv/_kv.hcl and _ignore.hcl are read all the same: a link is
+			// refused there too.
+			if (p == kvControl || p == ignoreFile) && d.Type()&fs.ModeSymlink != 0 {
 				errs = append(errs, fmt.Errorf("%s: a symbolic link (the workbook has none)", p))
 			}
 
-			if slices.Contains(reservedFiles, base) {
-				errs = append(errs, fmt.Errorf("%s: %s is reserved and not supported yet", p, base))
+			if base == ignoreFile && p != ignoreFile {
+				errs = append(errs, fmt.Errorf("%s: %s is read only in the root directory", p, ignoreFile))
 			}
 
 			if d.IsDir() {

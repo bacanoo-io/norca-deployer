@@ -538,6 +538,16 @@ type TreeHealer interface {
 		isolation *IsolationCheck, drifted []DriftedRelease) (*Result, error)
 }
 
+// TreeLayers is a TreeApplier whose trees may take directories of the
+// repository outside their subpath: the layers of a workbook, such as a
+// region's workbook/regions/eu on top of workbook/fleet. LayerDirs names
+// them from the fetched tree at subpath, by their paths in the repository;
+// none when the tree has no layers. A layer that leaves the repository is
+// an error.
+type TreeLayers interface {
+	LayerDirs(subpath string, files map[string][]byte) ([]string, error)
+}
+
 // treeManifest is the file at the root of a tree.
 const treeManifest = "workbook.hcl"
 
@@ -560,10 +570,14 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		return nil, fmt.Errorf("gitops binding %s: a workbook binding needs the workbook commands of this program", b.Name)
 	}
 
-	// The region of the values files first: a run that cannot read it
-	// fetches nothing.
-	region, err := r.valuesRegion(ctx, b)
+	// The region of the values files and of the subpath first: a run that
+	// cannot read it fetches nothing.
+	region, err := r.runRegion(ctx, b, opts)
 	if err != nil {
+		return nil, err
+	}
+
+	if opts, err = regionPath(b, opts, region); err != nil {
 		return nil, err
 	}
 
@@ -652,10 +666,53 @@ func (r *Runner) fetch(ctx context.Context, b *config.GitOpsBinding, opts *Fetch
 	if res.ArchiveError != "" {
 		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used (" + res.ArchiveError + "): the repository was cloned", Commit: res.CommitSHA})
 	}
+	if b.IsTree() {
+		if res, err = r.fetchLayers(ctx, b, opts, res); err != nil {
+			return nil, err
+		}
+	}
 	if res.Signer != "" {
 		r.report(Event{Phase: PhaseVerify, Details: res.Signature(), Commit: res.CommitSHA})
 	}
 	return res, nil
+}
+
+// fetchLayers fetches the workbook of a tree binding again with the layers
+// its manifest names outside the subpath, at the commit of the first fetch:
+// which directories they are is known only from the fetched manifest. The
+// second fetch is verified as the first, and its limits hold for the
+// workbook and its layers together. A workbook without layers is res.
+func (r *Runner) fetchLayers(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, res *FetchResult) (*FetchResult, error) {
+	lt, ok := r.Tree.(TreeLayers)
+	if !ok {
+		return res, nil
+	}
+	dirs, err := lt.LayerDirs(res.Subpath, res.Files)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+	if len(dirs) == 0 {
+		return res, nil
+	}
+
+	more := *opts
+	if res.CommitSHA != "" {
+		more.CommitSHA = res.CommitSHA
+	}
+	more.Layers = dirs
+	r.report(Event{Phase: PhaseFetch, Details: "fetching the layers " + strings.Join(dirs, ", ") + " of the workbook into memory", Commit: res.CommitSHA})
+
+	all, err := FetchStackInMemory(ctx, &more)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: fetching the layers of the workbook: %w", b.Name, err)
+	}
+	// Without a commit to pin it, the branch may have moved between the two
+	// fetches: the manifest fetched second must name the same layers.
+	again, err := lt.LayerDirs(all.Subpath, all.Files)
+	if err != nil || !slices.Equal(again, dirs) {
+		return nil, fmt.Errorf("gitops binding %s: %w: the layers of the workbook changed between its two fetches", b.Name, ErrRetryLater)
+	}
+	return all, nil
 }
 
 // takeFreeze takes the freeze file out of the fetched files and returns its
@@ -693,6 +750,15 @@ func (r *Runner) HealTree(ctx context.Context, b *config.GitOpsBinding, opts *Fe
 	}
 	if wantedCommit(opts) == "" {
 		return nil, fmt.Errorf("gitops binding %s: the heal names no commit to apply again", b.Name)
+	}
+
+	// The subpath may name the region, as in a run.
+	region, err := r.runRegion(ctx, b, opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts, err = regionPath(b, opts, region); err != nil {
+		return nil, err
 	}
 
 	res, err := r.fetch(ctx, b, opts)
@@ -1631,12 +1697,22 @@ func (r *Runner) checkRegion(ctx context.Context, b *config.GitOpsBinding) error
 	return nil
 }
 
-// valuesRegion is the region RegionPlaceholder stands for in the values
-// files of a run: the binding's region (checkRegion checked it), else the
-// region of the servers, which is read only when an entry names the region.
-// The region must be a region name, so that it names a file of its own.
-func (r *Runner) valuesRegion(ctx context.Context, b *config.GitOpsBinding) (string, error) {
-	if !b.ValuesFilesNameRegion() {
+// runRegion is the region RegionPlaceholder stands for in the subpath
+// (opts, which a flag may have changed) and the values files of a run: the
+// binding's region (checkRegion checked it), else the region of the
+// servers, which is read only when the subpath or an entry names the region.
+// The region must be a region name, so that it names a directory and a file
+// of its own. It is known before the fetch: the subpath names what is
+// fetched.
+func (r *Runner) runRegion(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (string, error) {
+	var what string
+
+	switch {
+	case strings.Contains(opts.Subpath, config.RegionPlaceholder):
+		what = "the subpath"
+	case b.ValuesFilesNameRegion():
+		what = "a values file"
+	default:
 		return b.Region, nil
 	}
 
@@ -1644,12 +1720,12 @@ func (r *Runner) valuesRegion(ctx context.Context, b *config.GitOpsBinding) (str
 	if region == "" {
 		var err error
 		if region, err = serversRegion(ctx, r.Client); err != nil {
-			return "", regionNotRead(b, err)
+			return "", regionNotRead(b, what, err)
 		}
 	}
 
 	if err := config.CheckRegionName(region); err != nil {
-		return "", fmt.Errorf("gitops binding %s: a values file names %s: %w", b.Name, config.RegionPlaceholder, err)
+		return "", fmt.Errorf("gitops binding %s: %s names %s: %w", b.Name, what, config.RegionPlaceholder, err)
 	}
 
 	return region, nil
@@ -1676,10 +1752,30 @@ func serversRegion(ctx context.Context, client APIClient) (string, error) {
 	return regions[0], nil
 }
 
-// regionNotRead is the error of a run whose values files name the region
-// when the region of the servers was not read (err). The binding's region
-// spares the read.
-func regionNotRead(b *config.GitOpsBinding, err error) error {
-	return fmt.Errorf("gitops binding %s: a values file names %s, and the region of the servers was not read (%w): "+
-		"set region on the binding", b.Name, config.RegionPlaceholder, err)
+// regionNotRead is the error of a run whose subpath or values files (what)
+// name the region when the region of the servers was not read (err). The
+// binding's region spares the read.
+func regionNotRead(b *config.GitOpsBinding, what string, err error) error {
+	return fmt.Errorf("gitops binding %s: %s names %s, and the region of the servers was not read (%w): "+
+		"set region on the binding", b.Name, what, config.RegionPlaceholder, err)
+}
+
+// regionPath is opts with the region put in its subpath
+// (config.BindingPath), so that a binding fetches stacks/regions/<region>;
+// opts itself is left as it was. A subpath that names no region is
+// opts.
+func regionPath(b *config.GitOpsBinding, opts *FetchOptions, region string) (*FetchOptions, error) {
+	if !strings.Contains(opts.Subpath, config.RegionPlaceholder) {
+		return opts, nil
+	}
+
+	subpath, err := config.BindingPath(opts.Subpath, region)
+	if err != nil {
+		return nil, fmt.Errorf("gitops binding %s: %w", b.Name, err)
+	}
+
+	resolved := *opts
+	resolved.Subpath = subpath
+
+	return &resolved, nil
 }

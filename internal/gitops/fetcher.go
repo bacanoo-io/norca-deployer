@@ -69,15 +69,17 @@ var (
 )
 
 // FetchStackInMemory fetches the stack directory of a repository purely into
-// memory: the files below the subpath, which has the stack.hcl at its root.
+// memory: the files below the subpath, which has the stack.hcl at its root,
+// and those below the layers the options name.
 func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, error) {
 	if opts.URL == "" {
 		return nil, errors.New("repository URL is required")
 	}
-	subpath, err := cleanSubpath(opts.Subpath)
+	filter, err := fetchFilterOf(opts)
 	if err != nil {
 		return nil, err
 	}
+	subpath := filter.subpath
 
 	if err := CheckVerifyKeys(opts.VerifyKeys); err != nil {
 		return nil, err
@@ -93,16 +95,21 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 	// An archive has no signatures: a verified stack is always cloned.
 	var archiveErr error
 	if len(opts.VerifyKeys) == 0 {
-		var files map[string][]byte
+		var files, layers map[string][]byte
 		var commit string
-		files, commit, archiveErr = fetchArchiveStream(ctx, provider, opts, ref, subpath)
+		files, layers, commit, archiveErr = fetchArchiveStream(ctx, provider, opts, ref, filter)
 		if archiveErr == nil && len(files) > 0 {
-			return buildFetchResult(provider, namedRef(opts, defaultBranch), subpath, commitOf(opts, commit), files, opts.RootFile)
+			res, err := buildFetchResult(provider, namedRef(opts, defaultBranch), subpath, commitOf(opts, commit), files, opts.RootFile)
+			if err != nil {
+				return nil, err
+			}
+			res.Layers = layers
+			return res, nil
 		}
 	}
 
 	// 2. Fallback: generic in-memory clone with go-git/v6.
-	c, err := fetchWithGoGit(ctx, opts, subpath)
+	c, err := fetchWithGoGit(ctx, opts, filter)
 	if err != nil {
 		if archiveErr != nil {
 			return nil, fmt.Errorf("in-memory fetch failed for %s (%s): archive: %w; clone: %w", SanitizeURL(opts.URL), ref, archiveErr, err)
@@ -113,6 +120,7 @@ func FetchStackInMemory(ctx context.Context, opts *FetchOptions) (*FetchResult, 
 	if err != nil {
 		return nil, err
 	}
+	res.Layers = c.layers
 	res.Signer, res.Signed = c.signer, c.signed
 	if archiveErr != nil && !errors.Is(archiveErr, errNoArchiveAPI) {
 		// A host whose archive API is not where it was looked for: said,
@@ -213,6 +221,47 @@ func commitOf(opts *FetchOptions, fetched string) string {
 		return c
 	}
 	return fetched
+}
+
+// fetchFilter sorts the files of a repository a fetch keeps: those below
+// the subpath, by their paths below it, and the others below a layer, by
+// their paths in the repository.
+type fetchFilter struct {
+	subpath string
+	layers  []string
+}
+
+// fetchFilterOf is the filter of the fetch options: their subpath and
+// layers, cleaned.
+func fetchFilterOf(opts *FetchOptions) (fetchFilter, error) {
+	subpath, err := cleanSubpath(opts.Subpath)
+	if err != nil {
+		return fetchFilter{}, err
+	}
+	f := fetchFilter{subpath: subpath}
+	for _, l := range opts.Layers {
+		layer, err := cleanSubpath(l)
+		if err != nil {
+			return fetchFilter{}, fmt.Errorf("layer: %w", err)
+		}
+		f.layers = append(f.layers, layer)
+	}
+	return f, nil
+}
+
+// place is where a file of the repository goes: below the subpath (layer
+// false) or below a layer, with its path there; ok is false for a file the
+// fetch leaves.
+func (f fetchFilter) place(name string) (rel string, layer, ok bool) {
+	if rel, ok := belowSubpath(name, f.subpath); ok {
+		return rel, false, true
+	}
+	for _, l := range f.layers {
+		if _, ok := belowSubpath(name, l); ok {
+			return name, true, true
+		}
+	}
+	return "", false, false
 }
 
 // cleanSubpath normalizes a subpath relative to the repository root and
@@ -349,18 +398,18 @@ func stripCredentialsOnRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions, ref, subpath string) (map[string][]byte, string, error) {
+func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions, ref string, filter fetchFilter) (files, layers map[string][]byte, commit string, err error) {
 	if !hasArchiveAPI(opts.URL) {
-		return nil, "", errNoArchiveAPI
+		return nil, nil, "", errNoArchiveAPI
 	}
 	archiveURL, headers, err := buildArchiveURLAndHeaders(provider, opts, ref)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -368,14 +417,14 @@ func fetchArchiveStream(ctx context.Context, provider string, opts *FetchOptions
 
 	resp, err := buildHTTPClient(opts.TLS, opts.Path).Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("archive endpoint returned HTTP %d", resp.StatusCode)
+		return nil, nil, "", fmt.Errorf("archive endpoint returned HTTP %d", resp.StatusCode)
 	}
-	return extractTarGzStream(resp.Body, subpath)
+	return extractTarGzStream(resp.Body, filter)
 }
 
 // archiveRoot returns the URL of the repository in the archive API of its
@@ -491,18 +540,19 @@ func (s *stackSpace) add(size int64) error {
 	return nil
 }
 
-// extractTarGzStream reads the files below subpath, which cleanSubpath has
-// normalized. git archive stores the commit in the global PAX header.
-func extractTarGzStream(body io.Reader, subpath string) (map[string][]byte, string, error) {
+// extractTarGzStream reads the files the filter keeps, whose subpath and
+// layers cleanSubpath has normalized: those below the subpath, and those of
+// the layers by their paths in the repository (nil without layers). git
+// archive stores the commit in the global PAX header.
+func extractTarGzStream(body io.Reader, filter fetchFilter) (files, layers map[string][]byte, commit string, err error) {
 	gz, err := gzip.NewReader(body)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	defer gz.Close()
 
 	tr := tar.NewReader(gz)
-	files := make(map[string][]byte)
-	commit := ""
+	files = make(map[string][]byte)
 	var space stackSpace
 
 	for {
@@ -511,7 +561,7 @@ func extractTarGzStream(body io.Reader, subpath string) (map[string][]byte, stri
 			break
 		}
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 
 		if hdr.Typeflag == tar.TypeXGlobalHeader {
@@ -533,7 +583,7 @@ func extractTarGzStream(body io.Reader, subpath string) (map[string][]byte, stri
 		if _, rest, ok := strings.Cut(name, "/"); ok {
 			relPath = rest
 		}
-		relPath, ok := belowSubpath(relPath, subpath)
+		relPath, layer, ok := filter.place(relPath)
 		if !ok {
 			continue
 		}
@@ -541,21 +591,28 @@ func extractTarGzStream(body io.Reader, subpath string) (map[string][]byte, stri
 		// x/../..) would hide the other files or a path outside: no Git
 		// host makes one.
 		if relPath == "." || !fs.ValidPath(relPath) {
-			return nil, "", fmt.Errorf("the archive has the entry %q, which is no file below the directory", hdr.Name)
+			return nil, nil, "", fmt.Errorf("the archive has the entry %q, which is no file below the directory", hdr.Name)
 		}
 
 		if err := space.add(hdr.Size); err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 		// The size in the header is what the reader returns at most.
 		content, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
-		files[relPath] = content
+		if !layer {
+			files[relPath] = content
+			continue
+		}
+		if layers == nil {
+			layers = make(map[string][]byte)
+		}
+		layers[relPath] = content
 	}
 
-	return files, commit, nil
+	return files, layers, commit, nil
 }
 
 // belowSubpath returns the path of a file relative to subpath, if it is in it.
@@ -790,7 +847,10 @@ func gitClientOptions(opts *FetchOptions) ([]client.Option, error) {
 
 // cloned is what a clone fetched.
 type cloned struct {
-	files  map[string][]byte
+	files map[string][]byte
+	// layers are the files of the layers, by their paths in the
+	// repository; nil without layers.
+	layers map[string][]byte
 	commit string
 	// head is the branch the clone checked out when the options name
 	// nothing: the default branch of the repository.
@@ -799,7 +859,7 @@ type cloned struct {
 	signer, signed string
 }
 
-func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*cloned, error) {
+func fetchWithGoGit(ctx context.Context, opts *FetchOptions, filter fetchFilter) (*cloned, error) {
 	clientOpts, err := gitClientOptions(opts)
 	if err != nil {
 		return nil, err
@@ -893,7 +953,7 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 	files := make(map[string][]byte)
 	var space stackSpace
 	err = tree.Files().ForEach(func(f *object.File) error {
-		relPath, ok := belowSubpath(f.Name, subpath)
+		relPath, layer, ok := filter.place(f.Name)
 		// A symbolic link is skipped, as the archive path skips it: its
 		// blob is the link target, not a file of the stack, and a stack
 		// must be the same whether it was cloned or read from an archive.
@@ -913,7 +973,14 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, subpath string) (*c
 		if err != nil {
 			return err
 		}
-		files[relPath] = data
+		if !layer {
+			files[relPath] = data
+			return nil
+		}
+		if res.layers == nil {
+			res.layers = make(map[string][]byte)
+		}
+		res.layers[relPath] = data
 		return nil
 	})
 	if err != nil {
@@ -980,7 +1047,7 @@ func buildFetchResult(provider, ref, subpath, commit string, files map[string][]
 		return nil, fmt.Errorf("no %s in %q of the repository: the subpath is %s", rootFile, subpath, what)
 	}
 
-	return &FetchResult{Provider: provider, CommitSHA: commit, Ref: ref, Files: files}, nil
+	return &FetchResult{Provider: provider, CommitSHA: commit, Ref: ref, Files: files, Subpath: subpath}, nil
 }
 
 // FetchOptionsFor returns the fetch options of a binding whose secrets are

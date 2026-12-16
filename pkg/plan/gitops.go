@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -323,8 +324,10 @@ func validateBinding(b *GitOpsBinding, seen map[string]bool) error {
 	if repo.URL == "" {
 		return fmt.Errorf("gitops binding %s: the url of the %s block is required", b.Name, block)
 	}
-	if slices.Contains(strings.Split(repo.Subpath, "/"), "..") {
-		return fmt.Errorf("gitops binding %s: subpath %q leaves the repository", b.Name, repo.Subpath)
+	// The region of a run is not known before it: the binding's region, else
+	// a stand-in, checks the subpath here, as the values files below.
+	if _, err := BindingPath(repo.Subpath, cmp.Or(b.Region, standInRegion)); err != nil {
+		return fmt.Errorf("gitops binding %s: %w", b.Name, err)
 	}
 	// A binding pinned with ref follows no branch: the fetch takes ref,
 	// and a push to a branch must not deploy that branch in its place.
@@ -420,8 +423,9 @@ func validateSourceBinding(b *GitOpsBinding, blocks int) error {
 	return validateMode(b)
 }
 
-// RegionPlaceholder in an entry of values_files stands for the region of the
-// run: the binding's region, else the region of the servers.
+// RegionPlaceholder in an entry of values_files, and in the subpath of a
+// binding (BindingPath), stands for the region of the run: the binding's
+// region, else the region of the servers.
 const RegionPlaceholder = "${region}"
 
 // standInRegion stands for the region of a binding that names none when it
@@ -455,6 +459,32 @@ func ValuesFile(entry, region string) (name string, optional bool, err error) {
 	}
 
 	return name, optional, nil
+}
+
+// BindingPath is the directory the subpath of a stack or workbook binding
+// names in region: RegionPlaceholder is replaced by region, as in an entry of
+// values_files (ValuesFile), so that one binding of each region can point to
+// stacks/regions/${region}. A $ that does not start RegionPlaceholder is
+// refused, and so is an element .. before or after the region is put in. A
+// subpath that names the region needs a region name (CheckRegionName).
+func BindingPath(subpath, region string) (string, error) {
+	if strings.Contains(strings.ReplaceAll(subpath, RegionPlaceholder, ""), "$") {
+		return "", fmt.Errorf("subpath %q: %s is the only placeholder", subpath, RegionPlaceholder)
+	}
+
+	if strings.Contains(subpath, RegionPlaceholder) {
+		if err := CheckRegionName(region); err != nil {
+			return "", fmt.Errorf("subpath %q names %s: %w", subpath, RegionPlaceholder, err)
+		}
+
+		subpath = strings.ReplaceAll(subpath, RegionPlaceholder, region)
+	}
+
+	if slices.Contains(strings.Split(subpath, "/"), "..") {
+		return "", fmt.Errorf("subpath %q leaves the repository", subpath)
+	}
+
+	return subpath, nil
 }
 
 // CheckRegionName refuses a region that is no region name: one that is

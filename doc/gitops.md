@@ -165,7 +165,7 @@ The repository block has:
 | --- | --- |
 | `url` | Repository URL, http(s) or SSH. Required. |
 | `branch`, `ref` | What to fetch: a branch, or any revision; not both. Without `branch`, `ref` or a tag the binding follows `main`, on every path (the fetch, the poll, the webhook filter), whatever the default branch of the repository is; a repository without `main` is an error that says to set `branch`. A `ref` is a full reference name, a branch or a tag, in this order, and a commit only as a whole 40-digit ID: `ref = "2024"` is the tag or branch `2024`, never a commit whose ID starts so. A binding pinned with `ref` takes no `webhook.filter_branches`. |
-| `subpath` | The directory of the stack. Symbolic links in it are skipped, whether the stack is cloned or read from an archive. |
+| `subpath` | The directory of the stack. Symbolic links in it are skipped, whether the stack is cloned or read from an archive. `${region}` in it is the region of the run, as in `values_files`: `stacks/regions/${region}` fetches `stacks/regions/eu` in region `eu` ([one repository for several regions](#one-repository-for-several-regions)). |
 | `auth_secret` | Token of the provider. |
 | `ssh_private_key`, `known_hosts` | Deploy key of an SSH URL. Without `known_hosts`, those of the user apply; with it, no known_hosts file of the machine is read, and the client asks for the key types the lines have. Hashed hosts (`ssh-keyscan -H`) are found, a key under `@revoked` is refused, and a `@cert-authority` line trusts no host key (host certificates are not taken). |
 | `ca_cert_pem`, `insecure_skip_verify` | TLS of the provider. |
@@ -312,7 +312,7 @@ A binding with a `workbook {}` block applies a whole workbook of `norca-deployer
   store or in a `secret` block of the stack.
   - `${region}` in an entry is the region of the run: the binding's `region`, else the region of the servers. The
     servers' region is read (`GET /v1/regions`, which needs no token right) before the fetch, when the binding names
-    a region or an entry names it. No other `${...}` is accepted.
+    no region and an entry or the `subpath` names it. No other `${...}` is accepted.
   - An entry that ends in `?` is optional: a missing file is skipped. Without `?` a missing file fails the run.
 - After an apply the outputs of the stack are logged, the sensitive ones left out, and an output `next_steps` is
   shown as text, as `rigger` does after an install. The binding status keeps them, up to 16 KiB together (in the
@@ -350,6 +350,14 @@ with `values/prod.vars.hcl` alone. Without the entry, the region file still appl
 The region of the servers is read before the repository is fetched: servers that do not answer fail the run there,
 and so does a region that is no region name (letters, digits, `_`, `.` and `-`, not first). An entry has no
 empty or `..` element and ends with the file, so it names a file below the subpath whatever the region is.
+
+`${region}` in the `subpath` picks a directory per region instead: one binding, the same in the plan of every region,
+fetches `stacks/regions/eu` in region `eu` and `stacks/regions/us` in region `us`. A workbook binding does so too,
+for a [workbook per region](workbook.md#layers-one-fleet-many-regions) (`subpath = "workbook/regions/${region}"`);
+give such a binding its `region`, as the stacks of a workbook are built for the binding's region (`global` without
+one). The region is read as for the values files, before the fetch; a subpath with another `${...}` or a `..`
+element is refused when the plan is checked. A region that has no directory fails the run, as a missing subpath
+does.
 
 ## Release tests
 

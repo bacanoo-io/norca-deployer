@@ -166,7 +166,7 @@ spec {
 
 | Field | Meaning |
 | --- | --- |
-| `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential |
+| `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential. `${region}` in the `subpath` is the region of the operator, as [in the daemon](gitops.md#one-repository-for-several-regions) |
 | `published` | A published stack of a registry instead of a repository: `source`, `version`, `registry`, as [a published stack](gitops.md#a-published-stack) |
 | `workbook` | `{}` makes the Binding a workbook Binding (the workbook namespace only) |
 | `region` | Empty or the region of the operator; another one is refused |

@@ -195,11 +195,11 @@ func TestExtract_Limits(t *testing.T) {
 		t.Fatal("too many files")
 	}
 	big := tarball(t, "", map[string]string{"r/big": strings.Repeat("x", maxStackBytes+1)})
-	if _, _, err := extractTarGzStream(bytes.NewReader(big), ""); err == nil {
+	if _, _, _, err := extractTarGzStream(bytes.NewReader(big), fetchFilter{}); err == nil {
 		t.Fatal("an oversized stack directory must be refused")
 	}
 	// Files outside the subpath take no memory and count for nothing.
-	files, _, err := extractTarGzStream(bytes.NewReader(big), "stacks")
+	files, _, _, err := extractTarGzStream(bytes.NewReader(big), fetchFilter{subpath: "stacks"})
 	if err != nil || len(files) != 0 {
 		t.Fatalf("got %v %v", files, err)
 	}
@@ -327,7 +327,7 @@ func TestFetch_RefNamesATagOrBranchBeforeAHash(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := &FetchOptions{URL: url, Subpath: "stacks/a", Ref: tc.ref}
-			res, err := fetchWithGoGit(context.Background(), opts, "stacks/a")
+			res, err := fetchWithGoGit(context.Background(), opts, fetchFilter{subpath: "stacks/a"})
 			head, herr := HeadCommit(context.Background(), opts)
 			if tc.commit == "" {
 				if err == nil || herr == nil {
@@ -1023,7 +1023,7 @@ func TestWebhookEventType(t *testing.T) {
 func TestExtract_InvalidNames(t *testing.T) {
 	for _, name := range []string{"repo-main/x/../..", "repo-main/.."} {
 		archive := tarball(t, "", map[string]string{"repo-main/workbook.hcl": "workbook {}", name: "x"})
-		if _, _, err := extractTarGzStream(bytes.NewReader(archive), ""); err == nil || !strings.Contains(err.Error(), "no file below the directory") {
+		if _, _, _, err := extractTarGzStream(bytes.NewReader(archive), fetchFilter{}); err == nil || !strings.Contains(err.Error(), "no file below the directory") {
 			t.Errorf("%q: %v", name, err)
 		}
 	}

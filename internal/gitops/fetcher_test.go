@@ -60,7 +60,7 @@ func TestExtractTarGzStream(t *testing.T) {
 	_ = gw.Close()
 
 	// Extract in memory
-	files, _, err := extractTarGzStream(&buf, "")
+	files, _, _, err := extractTarGzStream(&buf, fetchFilter{})
 	if err != nil {
 		t.Fatalf("extract failed: %v", err)
 	}
@@ -339,7 +339,7 @@ func testSSHFetchWithInMemoryKnownHosts(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			_, err := fetchWithGoGit(ctx, opts, "")
+			_, err := fetchWithGoGit(ctx, opts, fetchFilter{})
 			select {
 			case <-execs:
 			default:

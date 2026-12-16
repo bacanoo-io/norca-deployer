@@ -7,6 +7,19 @@ GitHub release.
 
 ### Added
 
+- A workbook takes lower **layers**: `layers = ["../../fleet", "."]` in its manifest merges the files of the fleet
+  directory below its own, a later layer winning per file, so each region keeps a workbook of its own on top of
+  what all regions share. A layer stays in the repository (for a binding, the daemon fetches it at the same commit;
+  for the workbook commands, the Git checkout); a manifest or an `_ignore.hcl` in a layer, a file that is a
+  directory in another layer and two paths that differ only by case are refused. See
+  [Layers](doc/workbook.md#layers-one-fleet-many-regions).
+- `_ignore.hcl` at the root of a workbook leaves out files and directories (`paths`, exact paths or directories
+  ending in `/`, no globs); an object of a file left out is planned as removed. An entry that matches nothing is
+  warned about. Before, the file was refused.
+- `${region}` in the `subpath` of a stack or workbook binding is the region of the run (the binding's `region`, else
+  the region of the servers, read before the fetch), so one binding fetches a directory per region. See
+  [GitOps](doc/gitops.md#one-repository-for-several-regions).
+
 - `ui.region_urls` of the plan lists the web UIs of the regions: the deployer writes it into the `ui` block of every
   agent's `norca.hcl`, and the region switcher of the UI links to them. Every key must be a region name, and every
   URL an absolute `http` or `https` URL without `${` or `%{`. See

@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package tree
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+)
+
+// regionDir is the workbook of the region eu in fleetRepo.
+const regionDir = "platform/workbook/regions/eu"
+
+// layeredManifest is the manifest of a region workbook with the fleet as
+// its lower layer.
+const layeredManifest = `workbook {
+  name    = "eu"
+  version = "norca.io/workbook/v1alpha1"
+}
+
+layers = ["../../fleet", "."]
+`
+
+// fleetRepo is a repository with a fleet layer and the workbook of the
+// region eu on top of it.
+func fleetRepo() fstest.MapFS {
+	return fstest.MapFS{
+		"platform/workbook/fleet/cluster/quotas/apps.quota.hcl":         {Data: []byte(`quota "apps" { description = "fleet" }`)},
+		"platform/workbook/fleet/cluster/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
+		"platform/workbook/fleet/namespaces/apps/jobs/api.norca.hcl":    {Data: []byte(`job "api" {}`)},
+		"platform/workbook/fleet/README.md":                             {Data: []byte("the fleet")},
+		regionDir + "/workbook.hcl":                                     {Data: []byte(layeredManifest)},
+		regionDir + "/cluster/quotas/apps.quota.hcl":                    {Data: []byte(`quota "apps" { description = "eu" }`)},
+		regionDir + "/cluster/acl/policies/eu-ops.acl.hcl":              {Data: []byte(`acl_policy "eu-ops" {}`)},
+		"stacks/fleet/stack.hcl":                                        {Data: []byte("not part of the workbook")},
+	}
+}
+
+// clusterFile is the file of cluster/ with the path p; nil without one.
+func clusterFile(tr *Tree, p string) *File {
+	for i := range tr.Cluster {
+		if tr.Cluster[i].Path == p {
+			return &tr.Cluster[i]
+		}
+	}
+
+	return nil
+}
+
+// A later layer wins per path; a file of the fleet only is kept, a file of
+// the region only is added.
+func TestLayers_LaterWins(t *testing.T) {
+	t.Parallel()
+
+	merged, warnings, err := LayeredFS(fleetRepo(), regionDir, []string{"../../fleet", "."})
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("LayeredFS: %v, warnings %v", err, warnings)
+	}
+
+	data, err := fs.ReadFile(merged, "cluster/quotas/apps.quota.hcl")
+	if err != nil || string(data) != `quota "apps" { description = "eu" }` {
+		t.Fatalf("the quota of the merged workbook: %q, %v; want the region's", data, err)
+	}
+
+	tr, err := LoadAt(fleetRepo(), regionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if f := clusterFile(tr, "cluster/quotas/apps.quota.hcl"); f == nil || !strings.Contains(string(f.Data), `"eu"`) {
+		t.Fatalf("the quota: %+v, want the region's", f)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+		t.Fatal("the namespace of the fleet only is not kept")
+	}
+
+	if clusterFile(tr, "cluster/acl/policies/eu-ops.acl.hcl") == nil {
+		t.Fatal("the policy of the region only is not added")
+	}
+
+	if len(tr.Namespaces) != 1 || tr.Namespaces[0].Name != "apps" || len(tr.Namespaces[0].Files) != 1 {
+		t.Fatalf("namespaces %+v, want apps with the fleet's job", tr.Namespaces)
+	}
+
+	if tr.Manifest.Tree.Name != "eu" || len(tr.Cluster) != 3 {
+		t.Fatalf("workbook %s with %d cluster files", tr.Manifest.Tree.Name, len(tr.Cluster))
+	}
+}
+
+// Only the manifest of the root counts: a layer that has one is refused.
+func TestLayers_ManifestOnlyRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := fleetRepo()
+	repo["platform/workbook/fleet/workbook.hcl"] = &fstest.MapFile{Data: []byte(goodManifest)}
+
+	const want = "../../fleet: a layer holds no workbook.hcl; only the manifest of the root counts"
+
+	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A layer that is missing, or a file, is refused.
+func TestLayers_NotADirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, layer := range []string{"../../flet", "../../fleet/README.md"} {
+		_, _, err := LayeredFS(fleetRepo(), regionDir, []string{layer, "."})
+		if want := "layers: " + layer + " is not a directory"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("layer %s: got %v, want %q", layer, err, want)
+		}
+	}
+}
+
+// Two paths of two layers that differ only by case are refused with the
+// message of walk, which names both layers: merged, they would be two files
+// a checkout on Windows can't hold.
+func TestLayers_CaseClash(t *testing.T) {
+	t.Parallel()
+
+	repo := fleetRepo()
+	repo["platform/workbook/fleet/cluster/acl/policies/Dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "dev" {}`)}
+	repo[regionDir+"/cluster/acl/policies/dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "dev" {}`)}
+
+	const want = "cluster/acl/policies/Dev.acl.hcl (layer ../../fleet) and cluster/acl/policies/dev.acl.hcl (layer .) differ only by case"
+
+	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A layer is a directory below the root of the repository: one that leaves
+// it is refused, and so is any layer of a workbook read at the root of its
+// file system (Load).
+func TestLayers_OutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	const want = "layers: ../../../../../fleet is outside the repository"
+
+	if _, _, err := LayeredFS(fleetRepo(), regionDir, []string{"../../../../../fleet", "."}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+
+	sub, err := fs.Sub(fleetRepo(), regionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load(sub); err == nil || !strings.Contains(err.Error(), "layers: ../../fleet is outside the repository") {
+		t.Fatalf("Load of the region alone: %v", err)
+	}
+}
+
+// The manifest's layers are paths relative to the workbook, the root itself
+// last, each once.
+func TestLayers_ManifestRules(t *testing.T) {
+	t.Parallel()
+
+	for layers, want := range map[string]string{
+		`["../../fleet"]`:                    `layers: the last layer is ".", the directory of the workbook itself`,
+		`[".", "../../fleet"]`:               `layers: the last layer is ".", the directory of the workbook itself`,
+		`[".", "."]`:                         `layers: the last layer is ".", the directory of the workbook itself`,
+		`["../fleet", "../fleet", "."]`:      "layers: ../fleet is named twice",
+		`["../fleet", "../x/../fleet", "."]`: "layers: ../x/../fleet is named twice",
+		`["/srv/fleet", "."]`:                `layers: "/srv/fleet" is no path relative to the workbook, written with /`,
+		`["C:/fleet", "."]`:                  `layers: "C:/fleet" is no path relative to the workbook, written with /`,
+		`["..\\fleet", "."]`:                 `is no path relative to the workbook, written with /`,
+		`["", "."]`:                          `layers: "" is no path relative to the workbook, written with /`,
+	} {
+		fsys := fstest.MapFS{"workbook.hcl": {Data: []byte(strings.Replace(layeredManifest, `["../../fleet", "."]`, layers, 1))}}
+		if _, err := LoadManifest(fsys); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("layers = %s: got %v, want %q", layers, err, want)
+		}
+	}
+}
+
+// A layer is walked as the root is: its symbolic links are kept as links,
+// which walk refuses, and its dot directories are left out.
+func TestLayers_DotDirsAndLinks(t *testing.T) {
+	t.Parallel()
+
+	repo := fleetRepo()
+	repo["platform/workbook/fleet/.git/config"] = &fstest.MapFile{Data: []byte("not read")}
+
+	merged, _, err := LayeredFS(repo, regionDir, []string{"../../fleet", "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fs.Stat(merged, ".git/config"); err == nil {
+		t.Fatal("the .git directory of a layer is merged")
+	}
+
+	repo["platform/workbook/fleet/cluster/quotas/link.quota.hcl"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("apps.quota.hcl")}
+
+	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), "cluster/quotas/link.quota.hcl: a symbolic link") {
+		t.Fatalf("a link of a layer: %v", err)
+	}
+}
+
+// A file of one layer where another has a directory is refused.
+func TestLayers_FileAndDirectory(t *testing.T) {
+	t.Parallel()
+
+	repo := fleetRepo()
+	repo[regionDir+"/cluster/quotas"] = &fstest.MapFile{Data: []byte("a file")}
+	delete(repo, regionDir+"/cluster/quotas/apps.quota.hcl")
+
+	const want = "cluster/quotas is a directory in the layer ../../fleet and a file in the layer ."
+
+	if _, _, err := LayeredFS(repo, regionDir, []string{"../../fleet", "."}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// A fetched workbook binding has the files of its layers in the fetch
+// result, by their paths in the repository: its tree is the merged one.
+func TestLayers_Fetched(t *testing.T) {
+	t.Parallel()
+
+	repo := fleetRepo()
+	a := &BindingApplier{}
+
+	files := map[string][]byte{}
+	for name, f := range repo {
+		if rel, ok := strings.CutPrefix(name, regionDir+"/"); ok {
+			files[rel] = f.Data
+		}
+	}
+
+	dirs, err := a.LayerDirs(regionDir, files)
+	if err != nil || !slices.Equal(dirs, []string{"platform/workbook/fleet"}) {
+		t.Fatalf("LayerDirs = %v, %v", dirs, err)
+	}
+
+	layers := map[string][]byte{}
+	for name, f := range repo {
+		if strings.HasPrefix(name, "platform/workbook/fleet/") {
+			layers[name] = f.Data
+		}
+	}
+
+	root, dir, err := fetchedFS(&gitops.FetchResult{Files: files, Subpath: regionDir, Layers: layers})
+	if err != nil || dir != regionDir {
+		t.Fatalf("fetchedFS: %s, %v", dir, err)
+	}
+
+	tr, err := LoadAt(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil || len(tr.Namespaces) != 1 {
+		t.Fatalf("the fleet's files are not in the fetched workbook: %+v", tr.Cluster)
+	}
+
+	// The manifest names a layer that leaves the repository: the run fails
+	// before anything else is fetched.
+	files["workbook.hcl"] = []byte(strings.Replace(layeredManifest, "../../fleet", "../../../../../fleet", 1))
+	if _, err := a.LayerDirs(regionDir, files); err == nil || !strings.Contains(err.Error(), "layers: ../../../../../fleet is outside the repository") {
+		t.Fatalf("a layer outside the repository: %v", err)
+	}
+}
+
+// A local workbook's layers stay in its Git checkout: the nearest directory
+// above it with .git.
+func TestLocalRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	for name, f := range fleetRepo() {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, f.Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root, dir, err := LocalRoot(filepath.Join(repo, filepath.FromSlash(regionDir)))
+	if err != nil || dir != regionDir {
+		t.Fatalf("LocalRoot = %s, %s, %v", root, dir, err)
+	}
+
+	tr, err := LoadAt(os.DirFS(root), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+		t.Fatal("the fleet's namespace is not in the local workbook")
+	}
+}
+
+// The workbook of a node plan takes its layers from the directory of the
+// plan; a workbook outside it has none outside itself.
+func TestLocalRootIn(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	inside := filepath.Join(base, "platform", "workbook", "regions", "eu")
+
+	if root, dir := LocalRootIn(base, inside); root != base || dir != "platform/workbook/regions/eu" {
+		t.Fatalf("inside the plan: %s, %s", root, dir)
+	}
+
+	outside := t.TempDir()
+	if root, dir := LocalRootIn(base, outside); root != outside || dir != "." {
+		t.Fatalf("outside the plan: %s, %s", root, dir)
+	}
+}

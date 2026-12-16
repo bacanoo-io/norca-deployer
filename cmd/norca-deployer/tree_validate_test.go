@@ -95,6 +95,55 @@ func TestTreeInitAndValidate(t *testing.T) {
 	}
 }
 
+// workbook validate of a region's workbook in a Git checkout reads the fleet
+// layer of its manifest from the checkout, less what its _ignore.hcl drops;
+// a layer outside the checkout is refused.
+func TestTreeValidateLayers(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_WORKBOOK_CONFIG", "")
+
+	repo := t.TempDir()
+	region := filepath.Join(repo, "workbook", "regions", "eu")
+	config := filepath.Join(repo, "norca-workbook.hcl")
+
+	write := func(name, data string) {
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, stdout, stderr := execute(t, "workbook", "init", "-d", region, "--config", config); code != exitOK {
+		t.Fatalf("init = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	manifest, err := os.ReadFile(filepath.Join(region, "workbook.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write(".git/HEAD", "ref: refs/heads/main\n")
+	write("workbook/regions/eu/workbook.hcl", string(manifest)+"\nlayers = [\"../../fleet\", \".\"]\n")
+	write("workbook/fleet/cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
+	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {}\n")
+	write("workbook/regions/eu/_ignore.hcl", "paths = [\"namespaces/legacy/\"]\n")
+
+	code, stdout, stderr := execute(t, "workbook", "validate", "-d", region, "--config", config)
+	if code != exitOK || !strings.Contains(stdout, "2 stacks (workbook-cluster, workbook-ns-apps)") {
+		t.Fatalf("validate = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	write("workbook/regions/eu/workbook.hcl", string(manifest)+"\nlayers = [\"../../../../fleet\", \".\"]\n")
+
+	code, _, stderr = execute(t, "workbook", "validate", "-d", region, "--config", config)
+	if code != exitError || !strings.Contains(stderr, "layers: ../../../../fleet is outside the repository") {
+		t.Fatalf("validate of a layer outside the checkout = %d, stderr %q", code, stderr)
+	}
+}
+
 func TestTreeFlags_Narrow(t *testing.T) {
 	t.Parallel()
 

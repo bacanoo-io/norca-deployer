@@ -140,7 +140,7 @@ func TestLoad_Refused(t *testing.T) {
 		{name: "a character Windows refuses", path: "namespaces/apps/jobs/a:b.norca.hcl", want: `the character ':'`},
 		{name: "a name Windows reserves", path: "namespaces/apps/jobs/con.norca.hcl", want: "con is a reserved name on Windows"},
 		{name: "a trailing dot", path: "namespaces/apps/jobs./x.norca.hcl", want: "does not end with a dot"},
-		{name: "a reserved file", path: "cluster/_ignore.hcl", want: "_ignore.hcl is reserved"},
+		{name: "an _ignore.hcl below the root", path: "cluster/_ignore.hcl", want: "cluster/_ignore.hcl: _ignore.hcl is read only in the root directory"},
 		{name: "a namespace name too long for its stack", path: "namespaces/" + strings.Repeat("a", 52) + "/jobs/a.norca.hcl", want: "at most 51, so that its stack workbook-ns-"},
 		{name: "a path too long", path: "namespaces/apps/jobs/" + strings.Repeat("a", 230) + ".norca.hcl", want: "characters long, at most 240"},
 	}

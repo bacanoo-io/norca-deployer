@@ -235,7 +235,12 @@ func (f *treeFlags) setup(offline bool) (*treeSetup, error) {
 		return nil, err
 	}
 
-	t, err := tree.Load(os.DirFS(f.dir))
+	// The layers of the workbook stay in its Git checkout, as in a binding.
+	repo, dir, err := tree.LocalRoot(f.dir)
+	if err != nil {
+		return nil, err
+	}
+	t, err := tree.LoadAt(os.DirFS(repo), dir)
 	if err != nil {
 		return nil, err
 	}
