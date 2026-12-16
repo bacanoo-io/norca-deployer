@@ -292,6 +292,72 @@ func TestGitOpsSync_ModulesOutsideTheSubpath(t *testing.T) {
 	}
 }
 
+// A region stack takes the fleet two directories up as a local part, whose
+// module of a registry its own lock file pins. The binding of the region
+// fetches the fleet with it and sends the package norca rigger stack apply
+// packs from the checkout: the same bytes, with the lock file of the fleet
+// and its module.
+func TestGitOpsSync_FleetPartLocksItsModules(t *testing.T) {
+	registry, _ := signedRegistry(t)
+
+	repo := t.TempDir()
+	writeTree(t, repo, map[string]string{
+		"stacks/regions/eu/stack.hcl": "rigger {\n  name      = \"eu\"\n  namespace = \"production\"\n}\n\n" +
+			"part \"fleet\" {\n  source = \"../../fleet\"\n}\n",
+		"stacks/fleet/stack.hcl": "rigger {\n  name = \"fleet\"\n\n  registry \"acme\" {\n    source = \"" + registry + "\"\n  }\n}\n\n" +
+			"module \"api\" {\n  source  = \"acme/api\"\n  version = \"~> 1.0\"\n}\n",
+	})
+
+	e, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(fetch.New(t.TempDir())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// rigger stack sync in the directory of the fleet.
+	_, lock, diags := e.SyncStack(t.Context(), os.DirFS(repo), "stacks/fleet", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	writeTree(t, repo, map[string]string{"stacks/fleet/rigger.lock.hcl": string(lock)})
+	commitAll(t, repo, "")
+
+	// norca rigger stack apply loads the stack from the root of the
+	// checkout, then packs it.
+	s, diags := e.LoadStack(t.Context(), os.DirFS(repo), "stacks/regions/eu")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	want, diags := s.Package()
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	f := &fakeNorca{}
+	r := &Runner{Client: f, Sources: Sources{AllowLocal: true}}
+	b := &config.GitOpsBinding{Name: "b", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
+		Forgejo: &config.RepoConfig{URL: fileURL(repo), Branch: branchOf(t, repo), Subpath: "stacks/regions/eu"}}
+	if _, err := r.Run(t.Context(), b, FetchOptionsFor(b), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := f.asked()
+	if len(reqs) != 1 {
+		t.Fatalf("requests %v", f.called())
+	}
+	if !bytes.Equal(reqs[0].Files, want.Archive) {
+		t.Fatalf("the package sent is not the one norca rigger packs (%d bytes, want %d)", len(reqs[0].Files), len(want.Archive))
+	}
+
+	names, _, _, err := readStackArchive(reqs[0].Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fleet/rigger.lock.hcl", "modules/api/metadata.hcl"} {
+		if !slices.ContainsFunc(names, func(n string) bool { return strings.HasSuffix(n, name) }) {
+			t.Errorf("the package has no %s: %v", name, names)
+		}
+	}
+}
+
 // A stack whose local module is not in the repository is fetched again
 // once for it, and fails to pack with the error of the module.
 func TestGitOpsSync_ModuleOutsideTheSubpathMissing(t *testing.T) {
