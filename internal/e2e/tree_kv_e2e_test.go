@@ -158,7 +158,9 @@ func TestKV(t *testing.T) {
 			t.Fatalf("a sync key changed by hand is no drift: %v\n%s", err, out)
 		}
 
-		if out, err := run(root, "apply", "--yes"); err != nil {
+		// The files did not change: only --full sends the stack, whose
+		// apply sets the drifted key back.
+		if out, err := run(root, "apply", "--yes", "--full"); err != nil {
 			t.Fatalf("apply after the drift: %v\n%s", err, tail(out))
 		}
 

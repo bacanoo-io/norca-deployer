@@ -430,7 +430,8 @@ the last probe reached the region; a changed placement makes the record stale. A
   is neither sent nor planned: the plan shows it as `unchanged (not sent)`, the outcome of a binding's run as
   `unchanged`, and it is in sync. A stack they have sent for a reason shows it (`sent: its values changed since
   its last apply`). `--full` plans every stack without asking; servers without the check have every stack sent,
-  with a warning.
+  with a warning. Without `--full`, `workbook plan` does not report drift: use `workbook diff`, or `--full`
+  (and `workbook apply --full` to set a drifted object back).
 - **Generated stacks.** The files of a directory become one module; the deployer writes its `stack.hcl` and
   `metadata.hcl`. The region of the stack is the region of the run.
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its

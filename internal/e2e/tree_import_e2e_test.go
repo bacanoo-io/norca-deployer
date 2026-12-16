@@ -205,7 +205,12 @@ func TestImport(t *testing.T) {
 	if out, err := tree("validate"); err != nil {
 		t.Fatalf("validate: %v\n%s", err, out)
 	}
-	if out, err := tree("apply", "--yes"); err != nil {
+	// The imported objects belong to no release: the servers take them over
+	// only when the run asks for it.
+	if out, err := tree("apply", "--yes"); err == nil || !strings.Contains(out, "--adopt") {
+		t.Fatalf("apply (the takeover) without --adopt: %v, want a refusal that names --adopt\n%s", err, tail(out))
+	}
+	if out, err := tree("apply", "--yes", "--adopt"); err != nil {
 		t.Fatalf("apply (the takeover): %v\n%s", err, tail(out))
 	}
 	if out, err := tree("plan", "--detailed-exitcode"); err != nil {

@@ -924,7 +924,13 @@ limits {
 			t.Errorf("diff after the changes by hand: exit code %d, want 2\n%s", res.code, res.output())
 		}
 
-		p := cli.plan(2, root)
+		// A stack whose files did not change is not sent, drifted or not:
+		// the plan shows drift with --full only, and so the apply that sets
+		// it back needs --full too.
+		if res := cli.run(root, "plan", "--detailed-exitcode"); res.code != 0 {
+			t.Errorf("the plan without --full after the changes by hand: exit code %d, want 0 (nothing sent)\n%s", res.code, res.output())
+		}
+		p := cli.plan(2, root, "--full")
 		drift := p.drift()
 		t.Logf("the drift of the plan: %v", drift)
 		want := map[string][]string{
@@ -955,9 +961,9 @@ limits {
 			t.Logf("the plan:\n%s", p.raw)
 		}
 
-		res := cli.want(0, root, "apply", "--yes")
+		res := cli.want(0, root, "apply", "--yes", "--full")
 		noSecrets(t, "the apply", res.output())
-		cli.plan(0, root)
+		cli.plan(0, root, "--full")
 		checkKinds(t, h, kindsWant{darkMode: "true", volume: volume}, example)
 	})
 
@@ -1111,7 +1117,12 @@ limits {
 			t.Logf("the plan of the imported workbook:\n%s", res.output())
 		}
 
-		cli.want(0, imported, "apply", "--yes")
+		// The objects belong to no release: the servers refuse to take them
+		// over unless the run asks for it.
+		if res := cli.run(imported, "apply", "--yes"); res.code == 0 || !strings.Contains(res.output(), "--adopt") {
+			t.Errorf("the apply of the imported workbook without --adopt: exit code %d, want a refusal that names --adopt\n%s", res.code, res.output())
+		}
+		cli.want(0, imported, "apply", "--yes", "--adopt")
 		// An object the plan updated may only have got the owner reference
 		// of its release (the owner marks of a job, for an object).
 		for _, u := range objects {
@@ -1137,7 +1148,7 @@ limits {
 
 		// The example workbook takes the platform back.
 		orphan(t, h, cli.plan(0, imported).stacks())
-		cli.want(0, root, "apply", "--yes")
+		cli.want(0, root, "apply", "--yes", "--adopt")
 		if res := cli.run(root, "plan", "--detailed-exitcode"); res.code != 0 {
 			t.Errorf("finding: the plan after the takeover by the example workbook: exit code %d\n%s", res.code, res.output())
 		}
@@ -1155,8 +1166,8 @@ limits {
 		h.t = t
 
 		// The example workbook owns the platform (also when the import
-		// stopped half way).
-		cli.want(0, root, "apply", "--yes")
+		// stopped half way, which leaves objects no release owns).
+		cli.want(0, root, "apply", "--yes", "--adopt")
 		cli.plan(0, root)
 
 		for _, dir := range []string{"cluster", "namespaces/apps", "kv"} {
