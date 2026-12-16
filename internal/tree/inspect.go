@@ -250,7 +250,8 @@ type Touched struct {
 // slashes) to the stacks and kinds they change (design §11, review item
 // G15): cluster/ is workbook-cluster, namespaces/<ns>/ is workbook-ns-<ns>,
 // stacks/<name>/ that stack, modules/<name>/ every written stack that uses
-// the module, and the manifest every stack.
+// the module, and the manifest and _ignore.hcl every stack: what the
+// latter adds or drops may be a file of any of them.
 func TouchedBy(t *Tree, stacks []*Stack, paths []string) []Touched {
 	usesModule := map[string][]string{}
 
@@ -286,7 +287,7 @@ func TouchedBy(t *Tree, stacks []*Stack, paths []string) []Touched {
 		}
 
 		switch {
-		case len(parts) == 1 && (p == manifestHCL || p == manifestYAML || p == manifestYML):
+		case len(parts) == 1 && (p == manifestHCL || p == manifestYAML || p == manifestYML || p == ignoreFile):
 			tc.Stacks = all
 		case parts[0] == clusterDir:
 			tc.Stacks = []string{ClusterStack}

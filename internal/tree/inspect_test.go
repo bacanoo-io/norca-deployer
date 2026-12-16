@@ -79,6 +79,7 @@ func TestTouchedBy(t *testing.T) {
 		"namespaces/apps/secrets/api/db.hcl",
 		"modules/postgres/metadata.hcl",
 		"workbook.hcl",
+		"_ignore.hcl",
 		"README.md",
 	})
 
@@ -88,7 +89,12 @@ func TestTouchedBy(t *testing.T) {
 		"namespaces/apps/secrets/api/db.hcl [workbook-ns-apps] secret",
 		"modules/postgres/metadata.hcl [data] ",
 		"workbook.hcl [workbook-cluster workbook-ns-apps workbook-ns-web data] ",
+		"_ignore.hcl [workbook-cluster workbook-ns-apps workbook-ns-web data] ",
 		"README.md [] ",
+	}
+
+	if len(touched) != len(want) {
+		t.Fatalf("%d paths touched, want %d", len(touched), len(want))
 	}
 
 	for i, tc := range touched {
