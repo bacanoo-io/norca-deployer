@@ -21,10 +21,8 @@ const rootLayer = "."
 
 // The boundaries a layer can't leave, as its error names them.
 const (
-	boundRepository = "the repository"
-	boundWorkbook   = "the workbook directory; run inside a Git checkout to use layers above it"
-	// boundLinkedOut names the checkout the workbook's path is in.
-	boundLinkedOut   = "the workbook directory: links lead it out of its Git checkout %s"
+	boundRepository  = "the repository"
+	boundWorkbook    = "the workbook directory; run inside a Git checkout to use layers above it"
 	boundPlan        = "the directory of the plan"
 	boundOutsidePlan = "the workbook directory, which is outside the directory of the plan"
 )
@@ -202,10 +200,25 @@ func TouchedInLayers(t *Tree, stacks []*Stack, dir string, changed func(dir stri
 	return out, nil
 }
 
+// isLink reports whether the entry p of fsys, whose fs.Lstat is info, is a
+// link: a symbolic link, or an irregular entry that fs.ReadLink reads. On
+// Windows a junction is irregular and reads as a link; another reparse
+// point (a OneDrive placeholder) is irregular too, but does not read.
+func isLink(fsys fs.FS, p string, info fs.FileInfo) bool {
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return true
+	case info.Mode()&fs.ModeIrregular != 0:
+		_, err := fs.ReadLink(fsys, p)
+		return err == nil
+	default:
+		return false
+	}
+}
+
 // noLinks refuses a layer whose path in root, from the root down, is or
-// passes a symbolic link, or a junction on Windows (which fs.Lstat reports
-// as irregular): through it the layer could be any directory of the
-// machine.
+// passes a symbolic link, or a junction on Windows: through it the layer
+// could be any directory of the machine.
 func noLinks(root fs.FS, rootDir string, layers, dirs []string) error {
 	var errs []error
 
@@ -224,7 +237,7 @@ func noLinks(root fs.FS, rootDir string, layers, dirs []string) error {
 				break
 			}
 
-			if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			if isLink(root, p, info) {
 				link := layers[i]
 				if p != dir {
 					link = relativeTo(rootDir, p)
@@ -535,10 +548,10 @@ func cleanDir(dir string) string {
 // binding fetches the repository; else dir itself, whose workbook then has
 // no layer outside it.
 //
-// Both paths are taken with their links followed (a junction or a symbolic
-// link on the way to the workbook, as an os.Root refuses to pass one): a
-// workbook that links lead out of its checkout has no layer outside itself
-// either.
+// The workbook directory is taken with its links followed (a junction or a
+// symbolic link on the way to it, which an os.Root refuses to pass), and its
+// checkout is looked for above where the links lead: a workbook that a link
+// places into another checkout takes its layers from that one.
 func LocalRoot(dir string) (root, rel, bound string, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -550,18 +563,9 @@ func LocalRoot(dir string) (root, rel, bound string, err error) {
 		return "", "", "", err
 	}
 
-	for d := abs; ; d = filepath.Dir(d) {
+	for d := real; ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			realRoot, err := resolveLinks(d)
-			if err != nil {
-				return "", "", "", err
-			}
-
-			if r := below(realRoot, real); r != "" {
-				return realRoot, r, boundRepository, nil
-			}
-
-			return real, rootLayer, fmt.Sprintf(boundLinkedOut, d), nil
+			return d, below(d, real), boundRepository, nil
 		}
 
 		if filepath.Dir(d) == d {
@@ -606,7 +610,9 @@ func LocalRootIn(base, dir string) (root, rel, bound string, err error) {
 
 // resolveLinks is the absolute path p with every link on it followed:
 // filepath.EvalSymlinks, which on Windows does not follow a junction (a
-// mount point), so there each element is read with os.Readlink.
+// mount point), so there each element that os.Readlink reads is followed.
+// Readlink reads a symbolic link and a junction only: another reparse
+// point, a OneDrive placeholder, is a plain directory here.
 func resolveLinks(p string) (string, error) {
 	if runtime.GOOS != "windows" {
 		return filepath.EvalSymlinks(p)
@@ -630,25 +636,18 @@ func resolveLinks(p string) (string, error) {
 
 			next := filepath.Join(cur, e)
 
-			info, err := os.Lstat(next)
-			if err != nil {
+			if _, err := os.Lstat(next); err != nil {
 				return "", err
 			}
 
-			if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
-				if target, err := os.Readlink(next); err == nil {
-					if links++; links > maxLinks {
-						return "", fmt.Errorf("%s: more than %d links", p, maxLinks)
-					}
-
-					if !filepath.IsAbs(target) {
-						target = filepath.Join(cur, target)
-					}
-
-					p, followed = filepath.Join(append([]string{target}, rest[i+1:]...)...), true
-
-					break
+			if target, err := os.Readlink(next); err == nil {
+				if links++; links > maxLinks {
+					return "", fmt.Errorf("%s: more than %d links", p, maxLinks)
 				}
+
+				p, followed = filepath.Join(append([]string{linkTarget(cur, target)}, rest[i+1:]...)...), true
+
+				break
 			}
 
 			cur = next
@@ -657,6 +656,20 @@ func resolveLinks(p string) (string, error) {
 		if !followed {
 			return cur, nil
 		}
+	}
+}
+
+// linkTarget is where the target of a link in the directory dir leads: an
+// absolute target as it is, one rooted without a volume (\x on Windows) on
+// the volume of dir, and a relative one below dir.
+func linkTarget(dir, target string) string {
+	switch {
+	case filepath.IsAbs(target):
+		return filepath.Clean(target)
+	case filepath.VolumeName(target) == "" && len(target) > 0 && os.IsPathSeparator(target[0]):
+		return filepath.Join(filepath.VolumeName(dir), target)
+	default:
+		return filepath.Join(dir, target)
 	}
 }
 

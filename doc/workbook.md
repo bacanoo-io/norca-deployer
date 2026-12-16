@@ -151,10 +151,11 @@ layers = ["../../fleet", "."]
   `layers: ../../../fleet is outside the repository`. Outside a Git checkout the layers stay in the workbook's own
   directory: `layers: ../../fleet is outside the workbook directory; run inside a Git checkout to use layers above it`.
   So do those of a node plan's workbook outside the directory of the plan.
-- **A link on the way to the workbook is followed.** The checkout (or the directory of the plan) and the workbook
-  directory are taken with their symbolic links and Windows junctions resolved, so a checkout reached through a
-  link works as any other. A workbook that links lead out of its checkout has no layer outside itself:
-  `layers: ../../fleet is outside the workbook directory: links lead it out of its Git checkout <dir>`.
+- **A link on the way to the workbook is followed.** The workbook directory (and the directory of the plan) are
+  taken with their symbolic links and Windows junctions resolved, and the checkout is the one above where the links
+  lead: a checkout reached through a link works as any other, and a workbook that a link places into another
+  checkout takes its layers from that one. A workbook that links lead out of any checkout has no layer outside
+  itself. Other Windows reparse points, such as OneDrive placeholders, are plain directories.
 - **No symbolic link in a layer's path.** A layer whose path in the repository is, or passes, a symbolic link (or a
   Windows junction) is refused, as a link inside the workbook is:
   `layers: ../../fleet is a symbolic link (the workbook has none)`.

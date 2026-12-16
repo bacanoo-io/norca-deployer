@@ -420,8 +420,8 @@ func TestLocalRootIn(t *testing.T) {
 
 // A link on the way to a local workbook is followed, as a junction on
 // Windows is: above its checkout, and inside it. Its layers stay in the
-// checkout the links lead to; a workbook they lead out of its checkout has
-// no layer outside itself, and the error says why.
+// checkout the links lead to, another one too; a workbook they lead out of
+// any checkout has no layer outside itself.
 func TestLocalRoot_LinkedPath(t *testing.T) {
 	t.Parallel()
 
@@ -459,38 +459,115 @@ func TestLocalRoot_LinkedPath(t *testing.T) {
 		t.Fatal("the fleet's namespace is not in the workbook read through a link inside the checkout")
 	}
 
-	// A link out of the checkout: the workbook is read, but no layer above it.
+	// A link into another checkout: the workbook takes its layers from the
+	// checkout the link leads to.
+	other := t.TempDir()
+	writeFiles(t, other, fstest.MapFS{
+		"platform/workbook/fleet/cluster/namespaces/other.namespace.hcl": {Data: []byte(`namespace "other" {}`)},
+		regionDir + "/workbook.hcl":                                      {Data: []byte(layeredManifest)},
+	})
+
+	if err := os.Mkdir(filepath.Join(other, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	linkDir(t, filepath.Join(repo, "platform", "other"), filepath.Join(other, "platform", "workbook", "regions"))
+
+	tr, err = LoadLocal(filepath.Join(repo, "platform", "other", "eu"))
+	if err != nil {
+		t.Fatalf("through a link into another checkout: %v", err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/other.namespace.hcl") == nil || clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") != nil {
+		t.Fatal("the workbook a link places into another checkout does not take that checkout's fleet")
+	}
+
+	// A link out of any checkout: the workbook is read, but no layer above it.
 	elsewhere := t.TempDir()
 	writeFiles(t, elsewhere, fstest.MapFS{"eu/workbook.hcl": {Data: []byte(layeredManifest)}})
 	linkDir(t, filepath.Join(repo, "platform", "elsewhere"), elsewhere)
 
-	want := "layers: ../../fleet is outside the workbook directory: links lead it out of its Git checkout " + repo
+	const want = "layers: ../../fleet is outside the workbook directory; run inside a Git checkout to use layers above it"
 	if _, err := LoadLocal(filepath.Join(repo, "platform", "elsewhere", "eu")); err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
 }
 
-// linkDir makes link a link to the directory target: a symbolic link, else
-// on Windows a junction (mklink /J), as a worktree is often reached there.
-// Without either the test is skipped.
+// linkDir makes link a link to the directory target: on Windows a
+// junction (mklink /J), as a worktree is often reached there and whatever
+// right the account has; elsewhere a symbolic link. Without one the test is
+// skipped.
 func linkDir(t *testing.T, link, target string) {
 	t.Helper()
 
-	err := os.Symlink(target, link)
-	if err == nil {
+	if runtime.GOOS == "windows" {
+		out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+		if err != nil {
+			t.Skipf("no junction can be made here (%v): %s", err, out)
+		}
+
 		return
 	}
 
-	if runtime.GOOS == "windows" {
-		out, jerr := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
-		if jerr == nil {
-			return
-		}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic link can be made here: %v", err)
+	}
+}
 
-		t.Skipf("no symbolic link (%v) and no junction (%v: %s) can be made here", err, jerr, out)
+// The target of a link is read as the system reads it: absolute as it is,
+// rooted without a volume on the volume of the link, else below the
+// directory of the link.
+func TestLinkTarget(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct{ dir, target, want string }{
+		"absolute": {dir: "/repo/platform", target: "/srv/fleet", want: "/srv/fleet"},
+		"relative": {dir: "/repo/platform", target: "../shared/fleet", want: "/repo/shared/fleet"},
+		"same":     {dir: "/repo/platform", target: "fleet", want: "/repo/platform/fleet"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = map[string]struct{ dir, target, want string }{
+			"absolute":           {dir: `E:\repo\platform`, target: `D:\srv\fleet`, want: `D:\srv\fleet`},
+			"rooted, no drive":   {dir: `E:\repo\platform`, target: `\srv\fleet`, want: `E:\srv\fleet`},
+			"rooted, on a share": {dir: `\\host\share\repo`, target: `\srv\fleet`, want: `\\host\share\srv\fleet`},
+			"relative":           {dir: `E:\repo\platform`, target: `..\shared\fleet`, want: `E:\repo\shared\fleet`},
+			"same":               {dir: `E:\repo\platform`, target: `fleet`, want: `E:\repo\platform\fleet`},
+		}
 	}
 
-	t.Skipf("no symbolic link can be made here: %v", err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := linkTarget(tc.dir, tc.target); got != tc.want {
+				t.Fatalf("linkTarget(%q, %q) = %q, want %q", tc.dir, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+// An irregular entry is a link only when it reads as one: a junction does,
+// another reparse point (a OneDrive placeholder) does not, and a layer in
+// one is not refused.
+func TestIsLink(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		"link":        {Mode: fs.ModeSymlink, Data: []byte("elsewhere")},
+		"placeholder": {Mode: fs.ModeIrregular | fs.ModeDir},
+		"dir":         {Mode: fs.ModeDir},
+	}
+
+	for name, want := range map[string]bool{"link": true, "placeholder": false, "dir": false} {
+		info, err := fs.Lstat(fsys, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := isLink(fsys, name, info); got != want {
+			t.Errorf("isLink(%s) = %t, want %t", name, got, want)
+		}
+	}
 }
 
 // realPath is p with its links followed, as LocalRoot reports a directory.
