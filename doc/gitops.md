@@ -106,13 +106,13 @@ modules have the commit.
   run waits, plans again every 5 seconds, and fails after 10 minutes; the commit is good, so the next poll tries it
   again (it does not wait for a new commit).
 - A stack with a module of a registry that the servers have never synced is refused, and the run fails at once:
-  sync the registry first (`rigger registry sync <name>`), or name it in `sync_registries` of the binding.
+  sync the registry first (`norca rigger registry sync <name>`), or name it in `sync_registries` of the binding.
 - A read of the log that fails is tried again after 2 seconds: a change of leader fails some. The tenth read
   in a row that fails ends the run.
 - The records of the log below `INFO` are not passed on. The servers keep the full log:
-  `rigger operation follow <name>`.
+  `norca rigger operation follow <name>`.
 - The wait for the end of an operation has no time limit of its own. Stopping the deployer leaves a running
-  operation running; `rigger operation cancel <name>` stops it.
+  operation running; `norca rigger operation cancel <name>` stops it.
 - A release that another stack owns or another tool applied, or an object that exists and no release owns, is not
   taken over: the run fails and names it, with the servers' reason (`gitops run --adopt` takes it over for one run).
 
@@ -143,7 +143,7 @@ binding "data" {
   log and the notifications.
 - **New versions.** The poll resolves the constraint and runs a version the binding has not applied. The servers
   sync no registry by themselves: with the registry in `sync_registries` the poll syncs it first (the token then
-  needs to sync registries); without, a new version is seen after someone syncs it (`rigger registry sync`).
+  needs to sync registries); without, a new version is seen after someone syncs it (`norca rigger registry sync`).
 - A published stack has no webhook, no `verify` block, no `values_files` and no `workbook`; `values` give its
   variables. `gitops rollback` takes a version for `--commit`, and by default the version applied before.
 
@@ -463,7 +463,7 @@ the namespace of the binding, item `entries`, a JSON list:
   is, and pauses the binding until a commit other than the head of that moment arrives, so the
   next poll does not apply the head again; `gitops resume` ends the pause at once. A binding whose run only plans
   (mode `plan-only`, a freeze file in the commit) is not rolled back: the command fails and leaves the status alone.
-  A rollback of one release is `rigger release rollback`, or `workbook rollback` for a workbook.
+  A rollback of one release is `norca rigger release rollback`, or `workbook rollback` for a workbook.
 - `gitops status --releases` lists the releases the stacks of each binding own, with their revision and phase.
 
 ## Signed commits and tags
@@ -656,8 +656,8 @@ the first poll or drift check. The time since the last good apply is
 
 ## Pull requests: checks in CI
 
-A pull request is checked before it is merged, by the `rigger` program in the CI of the repository. The first checks
-need no cluster:
+A pull request is checked before it is merged, in the CI of the repository. The first checks need no cluster, only
+the `rigger` program:
 
 ```shell
 rigger fmt --check .                       # every .hcl file formatted
@@ -669,24 +669,26 @@ A plan against the cluster needs a token that may read (the plan-only token of t
 
 ```shell
 NORCA_ADDR=https://norca.example:4646 NORCA_TOKEN=$PLAN_TOKEN \
-  rigger stack plan stacks/platform --server --values values/prod.vars.hcl
+  norca rigger stack plan stacks/platform --values values/prod.vars.hcl
 ```
 
-`rigger stack plan` exits with 0 when nothing would change, 2 when something would, and 1 on an error; a CI step
+`norca rigger stack plan` exits with 0 when nothing would change, 2 when something would, and 1 on an error; a CI step
 that should fail on an error only treats 2 as a success. For a workbook, `norca-deployer workbook plan --detailed-exitcode --out plan.json`
 does the same for every stack and keeps the plan for the apply (doc/workbook.md).
 
-## Without a network: bundles
+## Without a network: a vendored stack
 
-A cluster that reaches no module source gets its modules from a bundle; the daemon needs a Git server it can reach
-and nothing else.
+A deployer that reaches no module source packs only what the repository holds; the daemon then needs a Git server it
+can reach and nothing else. Vendor the stack, so that its every module and part is local:
 
 1. Where the sources are reachable, after `rigger stack sync` has written the lock file:
-   `rigger bundle create stacks/platform -o platform.riggerbundle`.
-2. Carry the bundle across, and import it into the cluster: `rigger bundle import platform.riggerbundle --server`
-   (with `NORCA_ADDR` and a token that may write). Each module is checked against the digest the bundle names.
-3. Push the stack, with its lock file, to the Git server the daemon watches. The servers fetch the modules of the
-   lock file from the imported bundle as from a synced registry; `sync_registries` stays empty.
+   `rigger stack vendor stacks/platform`. The modules go into `vendor/modules/` of the stack, the published parts
+   into `parts/`, and the lock file is removed.
+2. Push the vendored stack to the Git server the daemon watches. The run packs it from the repository alone;
+   `sync_registries` stays empty.
 
-A new version of a module needs a new bundle, imported before the commit that names it is pushed: a run whose
-module is in no bundle fails at the plan, and is tried again on the next commit.
+A vendored module is a local source: it is never signed for the servers, and an admission policy that asks for signed
+modules of a registry refuses it. A cluster that requires signed modules needs a registry it can sync, such as a
+mirror of the global registry on the internal Git server. A bundle imported into the cluster
+(`norca rigger bundle import`) serves what the servers fetch by name: a published stack bound with `source`, and
+installs from the catalog.
