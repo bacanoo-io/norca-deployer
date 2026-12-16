@@ -147,27 +147,27 @@ func blockOf(f File, attr string) (label, value string) {
 // treeNamespaces are the names of the namespaces of the tree, by the file
 // that has each.
 func treeNamespaces(t *Tree) map[string]string {
-	return clusterNames(t, KindNamespace)
+	return sharedNames(t, KindNamespace)
 }
 
 // treePolicies are the names of the ACL policies of the tree, by the file
 // that has each.
 func treePolicies(t *Tree) map[string]string {
-	return clusterNames(t, KindACLPolicy)
+	return sharedNames(t, KindACLPolicy)
 }
 
 // treeNodePools are the names of the node pools of the tree, by the file
 // that has each.
 func treeNodePools(t *Tree) map[string]string {
-	return clusterNames(t, KindNodePool)
+	return sharedNames(t, KindNodePool)
 }
 
-// clusterNames are the names of the objects of a kind in cluster/, by the
+// sharedNames are the names of the objects of a kind in shared/, by the
 // file that has each: the name attribute, else the label of the block.
-func clusterNames(t *Tree, kind string) map[string]string {
+func sharedNames(t *Tree, kind string) map[string]string {
 	out := map[string]string{}
 
-	for _, f := range t.Cluster {
+	for _, f := range t.Shared {
 		if f.Kind != kind {
 			continue
 		}

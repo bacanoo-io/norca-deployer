@@ -55,9 +55,9 @@ func TestImporter_Kinds(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"cluster/admission-policies/no-latest.admission.hcl": "admission \"no-latest\" {\n  action = \"warn\"\n  match = {\n    resources = [\"job\"]\n  }\n" +
+		"shared/admission-policies/no-latest.admission.hcl": "admission \"no-latest\" {\n  action = \"warn\"\n  match = {\n    resources = [\"job\"]\n  }\n" +
 			"  rules = [{\n    expression = \"true\"\n    message    = \"m\"\n  }]\n}\n",
-		"cluster/object-kinds/widget-example-com.kind.hcl": "kind \"widget-example-com\" {\n  name       = \"Widget\"\n  group      = \"example.com\"\n  namespaced = true\n" +
+		"shared/object-kinds/widget-example-com.kind.hcl": "kind \"widget-example-com\" {\n  name       = \"Widget\"\n  group      = \"example.com\"\n  namespaced = true\n" +
 			"  schema     = \"{}\"\n  version    = 3\n  rule {\n    expression = \"self.spec.size > 0\"\n    message    = \"size\"\n  }\n  columns {\n    column \"Size\" {\n      path = \"spec.size\"\n    }\n  }\n" +
 			"  scale {\n    spec_path = \"spec.size\"\n  }\n}\n",
 		"namespaces/shop/objects/w-1.object.hcl": "object \"w-1\" {\n  kind = \"example.com/Widget\"\n  labels = {\n    Team = \"a\"\n  }\n  spec = {\n    Size = 3\n  }\n}\n",

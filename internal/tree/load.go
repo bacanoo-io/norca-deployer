@@ -84,18 +84,28 @@ func extensionList() string {
 	return strings.Join(out, ", ")
 }
 
-// clusterDir holds the cluster-wide objects of the region, the stack
-// ClusterStack.
-const clusterDir = "cluster"
+// sharedDir holds the objects of the region that are not inside a
+// namespace, the stack SharedStack.
+const sharedDir = "shared"
 
-// errGlobalDir refuses a workbook of deployer v0.1.0, which read the
-// cluster-wide objects from global/: renaming the directory is all it takes.
-var errGlobalDir = errors.New("global/ is now cluster/: rename the directory")
+// oldSharedDirs are the earlier names of shared/: global/, which deployer
+// v0.1.0 read, and cluster/. A workbook that still has one is refused.
+var oldSharedDirs = []string{"global", "cluster"}
 
-// clusterKinds are the kinds cluster/ holds, namespaceKinds those of
+// oldDirError refuses a top-level directory of a workbook that is an earlier
+// name of shared/: renaming the directory is all it takes.
+type oldDirError struct {
+	dir string
+}
+
+func (e *oldDirError) Error() string {
+	return "the directory " + e.dir + "/ is now " + sharedDir + "/"
+}
+
+// sharedKinds are the kinds shared/ holds, namespaceKinds those of
 // namespaces/<ns>/ (design §4).
 var (
-	clusterKinds = []string{
+	sharedKinds = []string{
 		KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
 		KindAdminNetworkPolicy, KindAdmissionPolicy, KindObjectKind, KindSchedulerConfig, KindAutopilotConfig,
 	}
@@ -155,8 +165,8 @@ type Namespace struct {
 // Tree is a tree as it was read: its manifest and its files.
 type Tree struct {
 	Manifest *Manifest
-	// Cluster are the files of cluster/, the stack ClusterStack.
-	Cluster    []File
+	// Shared are the files of shared/, the stack SharedStack.
+	Shared     []File
 	Namespaces []*Namespace
 	// Stacks are the directories of stacks/, in name order; Modules the
 	// files of each directory of modules/ by their paths below it.
@@ -203,8 +213,9 @@ func load(fsys fs.FS) (*Tree, error) {
 	namespaces := map[string]*Namespace{}
 
 	var (
-		errs      []error
-		globalDir bool
+		errs    []error
+		oldDirs = map[string]bool{}
+		old     *oldDirError
 	)
 
 	for _, p := range paths {
@@ -212,13 +223,13 @@ func load(fsys fs.FS) (*Tree, error) {
 
 		switch {
 		case err == nil:
-		case errors.Is(err, errGlobalDir):
-			// Said once for the directory, not for each of its files.
-			if !globalDir {
+		case errors.As(err, &old):
+			// Said once for each directory, not for each of its files.
+			if !oldDirs[old.dir] {
 				errs = append(errs, err)
 			}
 
-			globalDir = true
+			oldDirs[old.dir] = true
 		default:
 			errs = append(errs, err)
 		}
@@ -252,17 +263,19 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		}
 	}
 
+	if slices.Contains(oldSharedDirs, parts[0]) {
+		return &oldDirError{dir: parts[0]}
+	}
+
 	switch parts[0] {
-	case "global":
-		return errGlobalDir
-	case clusterDir:
-		f, err := plainFile(fsys, p, clusterKinds)
+	case sharedDir:
+		f, err := plainFile(fsys, p, sharedKinds)
 		if err != nil {
 			return err
 		}
 
 		t.warnDir(f, parts[1:])
-		t.Cluster = append(t.Cluster, f)
+		t.Shared = append(t.Shared, f)
 
 		return nil
 	case "namespaces":
@@ -278,7 +291,7 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		return t.addWritten(p, parts, data)
 	}
 
-	return fmt.Errorf("%s: %s/ is not a directory of a workbook (cluster/, namespaces/, stacks/, modules/, kv/)", p, parts[0])
+	return fmt.Errorf("%s: %s/ is not a directory of a workbook (shared/, namespaces/, stacks/, modules/, kv/)", p, parts[0])
 }
 
 // addNamespaced sorts a file of namespaces/<ns>/ into its namespace.

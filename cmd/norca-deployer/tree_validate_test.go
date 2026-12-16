@@ -56,12 +56,12 @@ func TestTreeInitAndValidate(t *testing.T) {
 		}
 	}
 
-	write("cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("shared/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	write("namespaces/web/jobs/site.norca.hcl", "job \"site\" {}\n")
 
 	code, stdout, _ = execute(t, "workbook", "validate", "-d", treeDir, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "3 stacks (workbook-cluster, workbook-ns-apps, workbook-ns-web)") {
+	if code != exitOK || !strings.Contains(stdout, "3 stacks (workbook-shared, workbook-ns-apps, workbook-ns-web)") {
 		t.Fatalf("validate = %d, stdout %q", code, stdout)
 	}
 
@@ -126,13 +126,13 @@ func TestTreeValidateLayers(t *testing.T) {
 
 	write(".git/HEAD", "ref: refs/heads/main\n")
 	write("workbook/regions/eu/workbook.hcl", string(manifest)+"\nlayers = [\"../../fleet\", \".\"]\n")
-	write("workbook/fleet/cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("workbook/fleet/shared/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {}\n")
 	write("workbook/regions/eu/_ignore.hcl", "paths = [\"namespaces/legacy/\"]\n")
 
 	code, stdout, stderr := execute(t, "workbook", "validate", "-d", region, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "2 stacks (workbook-cluster, workbook-ns-apps)") {
+	if code != exitOK || !strings.Contains(stdout, "2 stacks (workbook-shared, workbook-ns-apps)") {
 		t.Fatalf("validate = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
@@ -148,7 +148,7 @@ func TestTreeFlags_Narrow(t *testing.T) {
 	t.Parallel()
 
 	f := &treeFlags{onlyStacks: []string{"data"}, onlyNamespaces: []string{"apps"}}
-	stacks := []*tree.Stack{{Name: "workbook-cluster"}, {Name: "workbook-ns-apps"}, {Name: "workbook-ns-web"}, {Name: "data"}}
+	stacks := []*tree.Stack{{Name: "workbook-shared"}, {Name: "workbook-ns-apps"}, {Name: "workbook-ns-web"}, {Name: "data"}}
 
 	got, err := f.narrow(stacks)
 	if err != nil || len(got) != 2 || got[0].Name != "workbook-ns-apps" || got[1].Name != "data" {
@@ -204,7 +204,7 @@ func TestTreeValidateChangedSince(t *testing.T) {
 	}
 
 	write("workbook.hcl", "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
-	write("cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("shared/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	git("init", "-q")
 	git("add", ".")
@@ -258,9 +258,9 @@ func TestTreeValidateChangedSinceInALayer(t *testing.T) {
 
 	write("workbook/regions/eu/workbook.hcl", "workbook {\n  name    = \"eu\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n\nlayers = [\"../../fleet\", \".\"]\n")
 	write("workbook/regions/eu/_ignore.hcl", "paths = [\"namespaces/legacy/\"]\n")
-	write("workbook/regions/eu/cluster/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
-	write("workbook/fleet/cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
-	write("workbook/fleet/cluster/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
+	write("workbook/regions/eu/shared/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
+	write("workbook/fleet/shared/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("workbook/fleet/shared/quotas/apps.quota.hcl", "quota \"apps\" {}\n")
 	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {}\n")
 	git("init", "-q")
@@ -270,7 +270,7 @@ func TestTreeValidateChangedSinceInALayer(t *testing.T) {
 	// Only the fleet changes: a job the region takes, a quota the region
 	// has itself, and a namespace the region leaves out.
 	write("workbook/fleet/namespaces/apps/jobs/api.norca.hcl", "job \"api\" {\n  type = \"service\"\n}\n")
-	write("workbook/fleet/cluster/quotas/apps.quota.hcl", "quota \"apps\" {\n  description = \"fleet\"\n}\n")
+	write("workbook/fleet/shared/quotas/apps.quota.hcl", "quota \"apps\" {\n  description = \"fleet\"\n}\n")
 	write("workbook/fleet/namespaces/legacy/jobs/old.norca.hcl", "job \"old\" {\n  type = \"batch\"\n}\n")
 
 	code, stdout, stderr := execute(t, "workbook", "validate", "-d", region, "--changed-since", "HEAD")

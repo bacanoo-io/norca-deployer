@@ -96,9 +96,9 @@ func TestLoad_KVDefaults(t *testing.T) {
 	t.Parallel()
 
 	tr, err := Load(kvTree(map[string]string{
-		"kv/_kv.hcl":          "trim_trailing_newline = false\nprefix \"db/\" {}\n",
-		"kv/db/password":      "hunter2\n",
-		"cluster/a.quota.hcl": "quota \"a\" {}\n",
+		"kv/_kv.hcl":         "trim_trailing_newline = false\nprefix \"db/\" {}\n",
+		"kv/db/password":     "hunter2\n",
+		"shared/a.quota.hcl": "quota \"a\" {}\n",
 	}))
 	if err != nil {
 		t.Fatal(err)

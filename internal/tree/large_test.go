@@ -18,7 +18,7 @@ func largeTree(namespaces, jobs, variables int) fstest.MapFS {
 	}
 	for n := range namespaces {
 		ns := fmt.Sprintf("ns%03d", n)
-		fsys["cluster/namespaces/"+ns+".namespace.hcl"] = &fstest.MapFile{Data: fmt.Appendf(nil, "namespace %q {\n  description = \"team %d\"\n}\n", ns, n)}
+		fsys["shared/namespaces/"+ns+".namespace.hcl"] = &fstest.MapFile{Data: fmt.Appendf(nil, "namespace %q {\n  description = \"team %d\"\n}\n", ns, n)}
 		for j := range jobs {
 			fsys[fmt.Sprintf("namespaces/%s/jobs/job%03d.norca.hcl", ns, j)] = &fstest.MapFile{Data: fmt.Appendf(nil,
 				"job \"job%03d\" {\n  type        = \"service\"\n  datacenters = [\"*\"]\n\n  group \"g\" {\n    count = 2\n\n    task \"t\" {\n      driver = \"docker\"\n\n      config {\n        image = \"registry.example/app:%d\"\n      }\n\n      resources {\n        cpu    = 100\n        memory = 128\n      }\n    }\n  }\n}\n", j, j)}

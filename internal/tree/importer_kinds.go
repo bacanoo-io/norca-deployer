@@ -63,7 +63,7 @@ func (im *Importer) admissionPolicies(ctx context.Context, out *Imported, owned 
 			return err
 		}
 
-		out.Files["cluster/admission-policies/"+name+".admission.hcl"] = data
+		out.Files["shared/admission-policies/"+name+".admission.hcl"] = data
 	}
 
 	return nil
@@ -102,7 +102,7 @@ func (im *Importer) objectKinds(ctx context.Context, out *Imported, owned map[st
 			return err
 		}
 
-		out.Files["cluster/object-kinds/"+label+".kind.hcl"] = data
+		out.Files["shared/object-kinds/"+label+".kind.hcl"] = data
 	}
 
 	return nil

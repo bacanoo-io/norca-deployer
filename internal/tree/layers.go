@@ -169,7 +169,7 @@ func layeredFS(root fs.FS, rootDir string, layers []string, bound string) (fs.FS
 // --relative), and each layer's are paths of the workbook. A path that a
 // later layer has too, or that _ignore.hcl leaves out, changes nothing of
 // the workbook and is not listed. Path is the path relative to dir
-// (../../fleet/cluster/...).
+// (../../fleet/shared/...).
 func TouchedInLayers(t *Tree, stacks []*Stack, dir string, changed func(dir string) ([]string, error)) ([]Touched, error) {
 	layers := t.Manifest.Layers
 	if len(layers) < 2 {

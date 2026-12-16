@@ -17,10 +17,10 @@ import (
 	"testing"
 )
 
-// TestRemoveNamespace removes a namespace from a tree: its file in cluster/
+// TestRemoveNamespace removes a namespace from a tree: its file in shared/
 // and its directory below namespaces/ go, and tree apply --prune
 // --prune-data uninstalls the stack of the directory first and then has
-// workbook-cluster delete the namespace, which the servers allow once the
+// workbook-shared delete the namespace, which the servers allow once the
 // stack's releases are gone (its ended operations go with the namespace).
 // NORCA_E2E_WORKBOOK=1, NORCA_ADDR.
 func TestRemoveNamespace(t *testing.T) {
@@ -47,8 +47,8 @@ func TestRemoveNamespace(t *testing.T) {
 		return fmt.Sprintf("variable %q {\n  path = %q\n\n  items {\n    level = \"info\"\n  }\n}\n", name, path)
 	}
 	write("workbook.hcl", "workbook {\n  name    = \"remove\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
-	write("cluster/namespaces/keep.namespace.hcl", "namespace \"keep\" {}\n")
-	write("cluster/namespaces/gone.namespace.hcl", "namespace \"gone\" {}\n")
+	write("shared/namespaces/keep.namespace.hcl", "namespace \"keep\" {}\n")
+	write("shared/namespaces/gone.namespace.hcl", "namespace \"gone\" {}\n")
 	write("namespaces/keep/variables/a.var.hcl", variable("a", "app/a"))
 	write("namespaces/gone/variables/b.var.hcl", variable("b", "app/b"))
 
@@ -73,21 +73,21 @@ func TestRemoveNamespace(t *testing.T) {
 	}
 
 	// The namespace goes from the tree.
-	if err := os.Remove(filepath.Join(root, "cluster/namespaces/gone.namespace.hcl")); err != nil {
+	if err := os.Remove(filepath.Join(root, "shared/namespaces/gone.namespace.hcl")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Join(root, "namespaces/gone")); err != nil {
 		t.Fatal(err)
 	}
 
-	// The plan names the stack of the directory before workbook-cluster.
+	// The plan names the stack of the directory before workbook-shared.
 	out, err := tree("plan")
 	if err != nil && !strings.Contains(err.Error(), "exit status") {
 		t.Fatalf("plan: %v\n%s", err, out)
 	}
-	orphan, cluster := strings.Index(out, "workbook-ns-gone"), strings.Index(out, "workbook-cluster")
-	if orphan < 0 || cluster < 0 || orphan > cluster {
-		t.Fatalf("the plan does not uninstall workbook-ns-gone before workbook-cluster:\n%s", out)
+	orphan, shared := strings.Index(out, "workbook-ns-gone"), strings.Index(out, "workbook-shared")
+	if orphan < 0 || shared < 0 || orphan > shared {
+		t.Fatalf("the plan does not uninstall workbook-ns-gone before workbook-shared:\n%s", out)
 	}
 
 	if out, err := tree("apply", "--yes", "--prune", "--prune-data"); err != nil {

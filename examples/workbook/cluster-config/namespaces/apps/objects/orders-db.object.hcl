@@ -1,4 +1,4 @@
-# An object of the kind of cluster/object-kinds/: workbook-cluster, applied
+# An object of the kind of shared/object-kinds/: workbook-shared, applied
 # before this namespace, registers the kind.
 object "orders-db" {
   kind = "example.com/Database"

@@ -668,7 +668,7 @@ func kindsTree(t *testing.T, example, region string, volume bool) string {
 	}
 
 	regionAttr := regexp.MustCompile(`(region\s*=\s*)"global"`)
-	for _, name := range []string{"stacks/web-settings/stack.hcl", "cluster/quotas/apps-quota.quota.hcl"} {
+	for _, name := range []string{"stacks/web-settings/stack.hcl", "shared/quotas/apps-quota.quota.hcl"} {
 		p := filepath.Join(root, filepath.FromSlash(name))
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -832,7 +832,7 @@ limits {
 				}
 			}
 		}
-		if got := fmt.Sprint(stacks); !strings.Contains(got, "workbook-cluster") || !strings.Contains(got, "workbook-ns-apps") ||
+		if got := fmt.Sprint(stacks); !strings.Contains(got, "workbook-shared") || !strings.Contains(got, "workbook-ns-apps") ||
 			!strings.Contains(got, "web-settings") {
 			t.Fatalf("the stacks of the plan: %s", got)
 		}
@@ -934,8 +934,8 @@ limits {
 		drift := p.drift()
 		t.Logf("the drift of the plan: %v", drift)
 		want := map[string][]string{
-			"workbook-cluster": {"acl-role", "acl-auth-method", "scheduler-config", "kv-entry"},
-			"workbook-apps":    {"network-policy"},
+			"workbook-shared": {"acl-role", "acl-auth-method", "scheduler-config", "kv-entry"},
+			"workbook-apps":   {"network-policy"},
 		}
 		if volume {
 			want["workbook-apps"] = append(want["workbook-apps"], "volume")
@@ -954,7 +954,7 @@ limits {
 				}
 			}
 		}
-		if slices.ContainsFunc(drift["workbook-cluster"]["kv-entry"], func(n string) bool { return strings.Contains(n, "dark-mode") }) {
+		if slices.ContainsFunc(drift["workbook-shared"]["kv-entry"], func(n string) bool { return strings.Contains(n, "dark-mode") }) {
 			t.Error("a create-only key changed by hand is drift")
 		}
 		if t.Failed() {
@@ -1008,13 +1008,13 @@ limits {
 		}
 
 		patterns := []string{
-			"cluster/namespaces/apps.namespace.hcl", "cluster/namespaces/web.namespace.hcl",
-			"cluster/quotas/apps-quota.quota.hcl", "cluster/node-pools/apps.pool.hcl",
-			"cluster/acl/policies/apps-developer.acl.hcl", "cluster/acl/roles/apps-developer.role.hcl",
-			"cluster/acl/auth-methods/sso.auth.hcl", "cluster/acl/binding-rules/*.binding.hcl",
-			"cluster/network-policies/no-metadata.admin-network.hcl", "cluster/admission-policies/apps-baseline.admission.hcl",
-			"cluster/object-kinds/database-example-com.kind.hcl",
-			"cluster/operator/default.scheduler.hcl", "cluster/operator/default.autopilot.hcl",
+			"shared/namespaces/apps.namespace.hcl", "shared/namespaces/web.namespace.hcl",
+			"shared/quotas/apps-quota.quota.hcl", "shared/node-pools/apps.pool.hcl",
+			"shared/acl/policies/apps-developer.acl.hcl", "shared/acl/roles/apps-developer.role.hcl",
+			"shared/acl/auth-methods/sso.auth.hcl", "shared/acl/binding-rules/*.binding.hcl",
+			"shared/network-policies/no-metadata.admin-network.hcl", "shared/admission-policies/apps-baseline.admission.hcl",
+			"shared/object-kinds/database-example-com.kind.hcl",
+			"shared/operator/default.scheduler.hcl", "shared/operator/default.autopilot.hcl",
 			"namespaces/apps/variables/*.var.hcl",
 			"namespaces/apps/objects/orders-db.object.hcl", "namespaces/apps/services/billing.external.hcl",
 			"namespaces/apps/network-policies/api-ingress.network.hcl", "namespaces/apps/intentions/*.intention.hcl",
@@ -1170,12 +1170,12 @@ limits {
 		cli.want(0, root, "apply", "--yes", "--adopt")
 		cli.plan(0, root)
 
-		for _, dir := range []string{"cluster", "namespaces/apps", "kv"} {
+		for _, dir := range []string{"shared", "namespaces/apps", "kv"} {
 			if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(dir))); err != nil {
 				t.Fatal(err)
 			}
 		}
-		writeFile(t, root, "cluster/namespaces/web.namespace.hcl", "namespace \"web\" {\n  description = \"The settings the written stack web-settings keeps\"\n}\n")
+		writeFile(t, root, "shared/namespaces/web.namespace.hcl", "namespace \"web\" {\n  description = \"The settings the written stack web-settings keeps\"\n}\n")
 		// The stack order names only stacks of the workbook: the one of the
 		// removed namespace goes from it.
 		writeFile(t, root, "workbook.hcl", "workbook {\n  name        = \"example\"\n  version     = \"norca.io/workbook/v1alpha1\"\n  environment = \"dev\"\n}\n")

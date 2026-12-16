@@ -56,20 +56,20 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// stack_order names workbook-ns-apps; workbook-cluster is always first.
+	// stack_order names workbook-ns-apps; workbook-shared is always first.
 	names := []string{}
 	for _, s := range stacks {
 		names = append(names, s.Name)
 	}
 
-	if strings.Join(names, " ") != "workbook-cluster workbook-ns-apps workbook-ns-web" {
+	if strings.Join(names, " ") != "workbook-shared workbook-ns-apps workbook-ns-web" {
 		t.Fatalf("stacks %v", names)
 	}
 
-	cluster, apps := stacks[0], stacks[1]
+	shared, apps := stacks[0], stacks[1]
 
-	if cluster.Namespace != defaultNamespace || apps.Namespace != "apps" || apps.Region != "eu-1" {
-		t.Fatalf("stacks %+v %+v", cluster, apps)
+	if shared.Namespace != defaultNamespace || apps.Namespace != "apps" || apps.Region != "eu-1" {
+		t.Fatalf("stacks %+v %+v", shared, apps)
 	}
 
 	wantStack := "rigger {\n  name      = \"workbook-ns-apps\"\n  namespace = \"apps\"\n  region    = \"eu-1\"\n}\n\nmodule \"workbook-apps\" {\n  source = \"./modules/workbook-apps\"\n}\n"
@@ -113,12 +113,12 @@ func TestBuild(t *testing.T) {
 	}
 }
 
-func TestBuild_ClusterStack(t *testing.T) {
+func TestBuild_SharedStack(t *testing.T) {
 	t.Parallel()
 
 	tr, err := Load(fstest.MapFS{
-		"workbook.hcl":                          {Data: []byte("workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
-		"cluster/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
+		"workbook.hcl":                         {Data: []byte("workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
+		"shared/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,23 +129,57 @@ func TestBuild_ClusterStack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ClusterStack != "workbook-cluster" || len(stacks) != 1 || stacks[0].Name != "workbook-cluster" {
-		t.Fatalf("ClusterStack %q, stacks %v", ClusterStack, stacks)
+	if SharedStack != "workbook-shared" || len(stacks) != 1 || stacks[0].Name != "workbook-shared" {
+		t.Fatalf("SharedStack %q, stacks %v", SharedStack, stacks)
 	}
 
 	s := stacks[0]
-	if s.release != "workbook-cluster" || s.Namespace != defaultNamespace || !IsGeneratedStack(s.Name) {
+	if s.release != "workbook-shared" || s.Namespace != defaultNamespace || !IsGeneratedStack(s.Name) {
 		t.Fatalf("stack %+v", s)
 	}
 
-	wantStack := "rigger {\n  name      = \"workbook-cluster\"\n  namespace = \"default\"\n  region    = \"eu-1\"\n}\n\n" +
-		"module \"workbook-cluster\" {\n  source = \"./modules/workbook-cluster\"\n}\n"
+	wantStack := "rigger {\n  name      = \"workbook-shared\"\n  namespace = \"default\"\n  region    = \"eu-1\"\n}\n\n" +
+		"module \"workbook-shared\" {\n  source = \"./modules/workbook-shared\"\n}\n"
 	if got := string(s.Files["stack.hcl"]); got != wantStack {
 		t.Fatalf("stack.hcl =\n%s\nwant\n%s", got, wantStack)
 	}
 
-	if s.Files["modules/workbook-cluster/apps.namespace.hcl"] == nil {
+	if s.Files["modules/workbook-shared/apps.namespace.hcl"] == nil {
 		t.Fatalf("files %v", keys(s.Files))
+	}
+}
+
+// A namespace named shared does not collide with the shared stack: its stack
+// is workbook-ns-shared, and its release workbook-shared is in the namespace
+// shared, while the shared stack's release of the same name is in default.
+func TestBuild_NamespaceShared(t *testing.T) {
+	t.Parallel()
+
+	tr, err := Load(fstest.MapFS{
+		"workbook.hcl":                           {Data: []byte("workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
+		"shared/namespaces/shared.namespace.hcl": {Data: []byte(`namespace "shared" {}`)},
+		"namespaces/shared/jobs/api.norca.hcl":   {Data: []byte(`job "api" {}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stacks, err := Build(tr, "eu-1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(stacks) != 2 {
+		t.Fatalf("stacks %v", stacks)
+	}
+
+	shared, ns := stacks[0], stacks[1]
+	if shared.Name != SharedStack || shared.Namespace != defaultNamespace || shared.release != "workbook-shared" {
+		t.Fatalf("the shared stack %s in %s, release %s", shared.Name, shared.Namespace, shared.release)
+	}
+
+	if ns.Name != "workbook-ns-shared" || ns.Namespace != "shared" || ns.release != "workbook-shared" {
+		t.Fatalf("the namespace stack %s in %s, release %s", ns.Name, ns.Namespace, ns.release)
 	}
 }
 
@@ -227,7 +261,7 @@ func TestBuild_AuthMethodSecret(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["cluster/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: authMethodFile(encryptedPassword)}
+	fsys["shared/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: authMethodFile(encryptedPassword)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -239,36 +273,36 @@ func TestBuild_AuthMethodSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cluster := stacks[0]
-	for name, data := range cluster.Files {
+	shared := stacks[0]
+	for name, data := range shared.Files {
 		if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), encryptedPassword) {
 			t.Fatalf("%s holds the client secret:\n%s", name, data)
 		}
 	}
 
-	auth := string(cluster.Files["modules/workbook-cluster/okta.auth.hcl"])
+	auth := string(shared.Files["modules/workbook-shared/okta.auth.hcl"])
 	if !strings.Contains(auth, "oidc_client_secret = var.workbook_secret_1") || !strings.Contains(auth, `oidc_client_id     = "norca"`) {
 		t.Fatalf("okta.auth.hcl =\n%s", auth)
 	}
 
 	wantModuleVars := "variable \"workbook_secret_1\" {\n  type      = string\n  sensitive = true\n}\n"
-	if got := string(cluster.Files["modules/workbook-cluster/variables.hcl"]); got != wantModuleVars {
+	if got := string(shared.Files["modules/workbook-shared/variables.hcl"]); got != wantModuleVars {
 		t.Fatalf("variables.hcl of the module =\n%s\nwant\n%s", got, wantModuleVars)
 	}
 
-	if got := string(cluster.Files["variables.hcl"]); got != "variable \"workbook_secret_1\" {\n  sensitive = true\n}\n" {
+	if got := string(shared.Files["variables.hcl"]); got != "variable \"workbook_secret_1\" {\n  sensitive = true\n}\n" {
 		t.Fatalf("variables.hcl of the stack =\n%s", got)
 	}
 
-	if !strings.Contains(string(cluster.Files["stack.hcl"]), "values = {\n    workbook_secret_1 = var.workbook_secret_1\n  }") {
-		t.Fatalf("stack.hcl =\n%s", cluster.Files["stack.hcl"])
+	if !strings.Contains(string(shared.Files["stack.hcl"]), "values = {\n    workbook_secret_1 = var.workbook_secret_1\n  }") {
+		t.Fatalf("stack.hcl =\n%s", shared.Files["stack.hcl"])
 	}
 
-	if cluster.Values["workbook_secret_1"] != "s3cret" || len(cluster.Sensitive) != 1 || len(tr.Warnings) != 0 {
-		t.Fatalf("values %v, sensitive %v, warnings %v", cluster.Values, cluster.Sensitive, tr.Warnings)
+	if shared.Values["workbook_secret_1"] != "s3cret" || len(shared.Sensitive) != 1 || len(tr.Warnings) != 0 {
+		t.Fatalf("values %v, sensitive %v, warnings %v", shared.Values, shared.Sensitive, tr.Warnings)
 	}
 
-	for name, data := range cluster.Files {
+	for name, data := range shared.Files {
 		if strings.HasSuffix(name, ".hcl") {
 			mustParse(t, name, data)
 		}
@@ -285,7 +319,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 		t.Helper()
 
 		fsys := sampleTree()
-		fsys["cluster/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: data}
+		fsys["shared/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: data}
 
 		tr, err := Load(fsys)
 		if err != nil {
@@ -305,7 +339,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !strings.Contains(string(stacks[0].Files["modules/workbook-cluster/okta.auth.hcl"]), `"plain"`) || len(stacks[0].Values) != 0 {
+		if !strings.Contains(string(stacks[0].Files["modules/workbook-shared/okta.auth.hcl"]), `"plain"`) || len(stacks[0].Values) != 0 {
 			t.Fatalf("files %v values %v", keys(stacks[0].Files), stacks[0].Values)
 		}
 
@@ -363,7 +397,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 			t.Fatalf("err %v warnings %v", err, tr.Warnings)
 		}
 
-		if string(stacks[0].Files["modules/workbook-cluster/okta.auth.hcl"]) != string(data) || stacks[0].Files["variables.hcl"] != nil {
+		if string(stacks[0].Files["modules/workbook-shared/okta.auth.hcl"]) != string(data) || stacks[0].Files["variables.hcl"] != nil {
 			t.Fatalf("files %v", keys(stacks[0].Files))
 		}
 	})

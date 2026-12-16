@@ -139,8 +139,8 @@ func Graph(t *Tree, stacks []*Stack) []GraphStack {
 		if ws == nil {
 			// A generated stack has one release.
 			release := releasePrefix + strings.TrimPrefix(s.Name, namespacePrefix)
-			if s.Name == ClusterStack {
-				release = ClusterStack
+			if s.Name == SharedStack {
+				release = SharedStack
 			}
 
 			gs.Releases = append(gs.Releases, GraphRelease{Release: release})
@@ -248,7 +248,7 @@ type Touched struct {
 
 // TouchedBy maps changed paths of a tree (relative to its root, with
 // slashes) to the stacks and kinds they change (design §11, review item
-// G15): cluster/ is workbook-cluster, namespaces/<ns>/ is workbook-ns-<ns>,
+// G15): shared/ is workbook-shared, namespaces/<ns>/ is workbook-ns-<ns>,
 // stacks/<name>/ that stack, modules/<name>/ every written stack that uses
 // the module, and the manifest and _ignore.hcl every stack: what the
 // latter adds or drops may be a file of any of them.
@@ -289,8 +289,8 @@ func TouchedBy(t *Tree, stacks []*Stack, paths []string) []Touched {
 		switch {
 		case len(parts) == 1 && (p == manifestHCL || p == manifestYAML || p == manifestYML || p == ignoreFile):
 			tc.Stacks = all
-		case parts[0] == clusterDir:
-			tc.Stacks = []string{ClusterStack}
+		case parts[0] == sharedDir:
+			tc.Stacks = []string{SharedStack}
 		case parts[0] == "namespaces" && len(parts) > 2:
 			tc.Stacks = []string{namespacePrefix + parts[1]}
 			if parts[2] == "secrets" {

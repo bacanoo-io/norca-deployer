@@ -18,12 +18,12 @@ func TestLoad_ObjectNames(t *testing.T) {
 	for _, tt := range []struct {
 		name, path, data, want string
 	}{
-		{"a name in capitals with dots", "cluster/acl/Team.Ops.acl.hcl", `policy "Team.Ops" {}`, `"Team.Ops"`},
-		{"a name of 64 characters", "cluster/acl/" + strings.Repeat("a", 64) + ".acl.hcl", "", "at most 63"},
-		{"another label", "cluster/acl/x.acl.hcl", `policy "other" {}`, `labelled "other"`},
+		{"a name in capitals with dots", "shared/acl/Team.Ops.acl.hcl", `policy "Team.Ops" {}`, `"Team.Ops"`},
+		{"a name of 64 characters", "shared/acl/" + strings.Repeat("a", 64) + ".acl.hcl", "", "at most 63"},
+		{"another label", "shared/acl/x.acl.hcl", `policy "other" {}`, `labelled "other"`},
 		{"another job id", "namespaces/apps/jobs/api.norca.hcl", "job \"web\" {\n  namespace = \"apps\"\n}\n", `labelled "web"`},
-		{"an unlabelled kind", "cluster/operator/default.scheduler.hcl", "scheduler_config {}\n", ""},
-		{"a label that matches", "cluster/acl/ops_team.acl.hcl", `policy "ops_team" {}`, ""},
+		{"an unlabelled kind", "shared/operator/default.scheduler.hcl", "scheduler_config {}\n", ""},
+		{"a label that matches", "shared/acl/ops_team.acl.hcl", `policy "ops_team" {}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

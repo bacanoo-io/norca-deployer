@@ -19,7 +19,7 @@ import (
 // upgrades a job; the others are unchanged.
 func checkCluster(checks map[string]string) *cluster {
 	return &cluster{members: oneServer, checks: checks, plans: map[string]string{
-		"default": planOf("workbook-cluster", "default", "unchanged", ""),
+		"default": planOf("workbook-shared", "default", "unchanged", ""),
 		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
@@ -57,14 +57,14 @@ func TestRun_SkipsUnchanged(t *testing.T) {
 	t.Parallel()
 
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
-	c := checkCluster(map[string]string{"workbook-cluster": "unchanged", "workbook-ns-apps": "package", "workbook-ns-web": "unchanged"})
+	c := checkCluster(map[string]string{"workbook-shared": "unchanged", "workbook-ns-apps": "package", "workbook-ns-web": "unchanged"})
 
 	res, events := applyChecked(t, b, c)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if len(c.checked) != 1 || !slices.Equal(c.checked[0], []string{"workbook-cluster", "workbook-ns-apps", "workbook-ns-web"}) {
+	if len(c.checked) != 1 || !slices.Equal(c.checked[0], []string{"workbook-shared", "workbook-ns-apps", "workbook-ns-web"}) {
 		t.Fatalf("checked %v", c.checked)
 	}
 
@@ -73,7 +73,7 @@ func TestRun_SkipsUnchanged(t *testing.T) {
 		t.Fatalf("planned %d, applies %v", c.planned, c.applies)
 	}
 
-	want := map[string]string{"workbook-cluster": gitops.OutcomeUnchanged, "workbook-ns-apps": gitops.OutcomeApplied, "workbook-ns-web": gitops.OutcomeUnchanged}
+	want := map[string]string{"workbook-shared": gitops.OutcomeUnchanged, "workbook-ns-apps": gitops.OutcomeApplied, "workbook-ns-web": gitops.OutcomeUnchanged}
 	if got := outcomes(res); !maps.Equal(got, want) || res.Outcome != gitops.OutcomeApplied {
 		t.Fatalf("outcomes %v, run %s", got, res.Outcome)
 	}
@@ -97,7 +97,7 @@ func TestRun_Full(t *testing.T) {
 	t.Parallel()
 
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Full: true}}
-	c := checkCluster(map[string]string{"workbook-cluster": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
+	c := checkCluster(map[string]string{"workbook-shared": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
 
 	res, _ := applyChecked(t, b, c)
 
@@ -109,7 +109,7 @@ func TestRun_Full(t *testing.T) {
 	c.mu.Unlock()
 
 	tr, stacks := sampleStacks(t)
-	c = checkCluster(map[string]string{"workbook-cluster": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
+	c = checkCluster(map[string]string{"workbook-shared": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
 
 	plans, err := (&Runner{Client: c, Tree: tr.Manifest.Tree.Name, Full: true}).Plan(t.Context(), stacks)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestRun_Full(t *testing.T) {
 
 	// Without --full the plan asks, plans nothing, and shows the stacks as
 	// not sent.
-	c = checkCluster(map[string]string{"workbook-cluster": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
+	c = checkCluster(map[string]string{"workbook-shared": "unchanged", "workbook-ns-apps": "unchanged", "workbook-ns-web": "unchanged"})
 
 	if plans, err = (&Runner{Client: c, Tree: tr.Manifest.Tree.Name}).Plan(t.Context(), stacks); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestRun_KeptReleaseIsSent(t *testing.T) {
 	t.Parallel()
 
 	newCluster := func() *cluster {
-		return &cluster{members: oneServer, checks: map[string]string{"workbook-cluster": "unchanged", "workbook-ns-apps": "failed", "workbook-ns-web": "unchanged"}, plans: map[string]string{
+		return &cluster{members: oneServer, checks: map[string]string{"workbook-shared": "unchanged", "workbook-ns-apps": "failed", "workbook-ns-web": "unchanged"}, plans: map[string]string{
 			"apps": planOf("workbook-ns-apps", "apps", "remove", `{"kind":"service","name":"api","action":"delete"}`),
 		}}
 	}

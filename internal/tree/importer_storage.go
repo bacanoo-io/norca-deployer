@@ -245,7 +245,7 @@ func (im *Importer) schedulerConfig(ctx context.Context, out *Imported, owned ma
 	pb.SetAttributeValue("batch_scheduler_enabled", cty.BoolVal(p.BatchSchedulerEnabled))
 	pb.SetAttributeValue("service_scheduler_enabled", cty.BoolVal(p.ServiceSchedulerEnabled))
 
-	out.Files["cluster/operator/default.scheduler.hcl"] = hclwrite.Format(f.Bytes())
+	out.Files["shared/operator/default.scheduler.hcl"] = hclwrite.Format(f.Bytes())
 
 	return nil
 }
@@ -290,7 +290,7 @@ func (im *Importer) autopilotConfig(ctx context.Context, out *Imported, owned ma
 	body.SetAttributeValue("standby_failover_after", duration(c.StandbyFailoverAfter))
 	body.SetAttributeValue("standby_cooldown", duration(c.StandbyCooldown))
 
-	out.Files["cluster/operator/default.autopilot.hcl"] = hclwrite.Format(f.Bytes())
+	out.Files["shared/operator/default.autopilot.hcl"] = hclwrite.Format(f.Bytes())
 
 	return nil
 }

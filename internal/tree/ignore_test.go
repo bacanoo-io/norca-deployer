@@ -27,15 +27,15 @@ func legacyRepo(paths string) fstest.MapFS {
 func TestIgnore_File(t *testing.T) {
 	t.Parallel()
 
-	repo := legacyRepo(`["cluster/quotas/apps.quota.hcl", "namespaces/legacy/", "cluster/x.hcl"]`)
-	delete(repo, regionDir+"/cluster/quotas/apps.quota.hcl")
+	repo := legacyRepo(`["shared/quotas/apps.quota.hcl", "namespaces/legacy/", "shared/x.hcl"]`)
+	delete(repo, regionDir+"/shared/quotas/apps.quota.hcl")
 
 	tr, err := LoadAt(repo, regionDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if clusterFile(tr, "cluster/quotas/apps.quota.hcl") != nil {
+	if sharedFile(tr, "shared/quotas/apps.quota.hcl") != nil {
 		t.Fatal("the ignored quota of the fleet is in the workbook")
 	}
 
@@ -45,7 +45,7 @@ func TestIgnore_File(t *testing.T) {
 		}
 	}
 
-	if !slices.Contains(tr.Warnings, "_ignore.hcl: cluster/x.hcl is in no layer") {
+	if !slices.Contains(tr.Warnings, "_ignore.hcl: shared/x.hcl is in no layer") {
 		t.Fatalf("warnings %v", tr.Warnings)
 	}
 
@@ -59,9 +59,9 @@ func TestIgnore_File(t *testing.T) {
 	}
 
 	fsys := sampleTree()
-	fsys["cluster/"+ignoreFile] = &fstest.MapFile{Data: []byte("paths = []\n")}
-	if _, err := Load(fsys); err == nil || !strings.Contains(err.Error(), "cluster/_ignore.hcl: "+want) {
-		t.Fatalf("an _ignore.hcl of cluster/: %v", err)
+	fsys["shared/"+ignoreFile] = &fstest.MapFile{Data: []byte("paths = []\n")}
+	if _, err := Load(fsys); err == nil || !strings.Contains(err.Error(), "shared/_ignore.hcl: "+want) {
+		t.Fatalf("an _ignore.hcl of shared/: %v", err)
 	}
 }
 
@@ -75,25 +75,25 @@ func TestIgnore_BeforeTheChecks(t *testing.T) {
 
 	const fleet = "platform/workbook/fleet/"
 
-	repo := legacyRepo(`["cluster/acl/policies/EU-ops.acl.hcl", "cluster/quotas/a:b.quota.hcl", "namespaces/apps/jobs"]`)
-	repo[fleet+"cluster/acl/policies/EU-ops.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "EU-ops" {}`)}
-	repo[fleet+"cluster/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
+	repo := legacyRepo(`["shared/acl/policies/EU-ops.acl.hcl", "shared/quotas/a:b.quota.hcl", "namespaces/apps/jobs"]`)
+	repo[fleet+"shared/acl/policies/EU-ops.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "EU-ops" {}`)}
+	repo[fleet+"shared/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
 	repo[fleet+"namespaces/apps/jobs"] = &fstest.MapFile{Data: []byte("a file where the region has a directory")}
 	delete(repo, fleet+"namespaces/apps/jobs/api.norca.hcl")
 	repo[regionDir+"/namespaces/apps/jobs/web.norca.hcl"] = &fstest.MapFile{Data: []byte(`job "web" {}`)}
 	// Drafts: two that differ only by case, and a file of the fleet where
 	// the region has a directory, whose later layer wins.
-	repo[fleet+"cluster/_Notes.md"] = &fstest.MapFile{Data: []byte("fleet notes")}
-	repo[regionDir+"/cluster/_notes.md"] = &fstest.MapFile{Data: []byte("eu notes")}
-	repo[fleet+"cluster/_old"] = &fstest.MapFile{Data: []byte("a draft file")}
-	repo[regionDir+"/cluster/_old/x.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "x" {}`)}
+	repo[fleet+"shared/_Notes.md"] = &fstest.MapFile{Data: []byte("fleet notes")}
+	repo[regionDir+"/shared/_notes.md"] = &fstest.MapFile{Data: []byte("eu notes")}
+	repo[fleet+"shared/_old"] = &fstest.MapFile{Data: []byte("a draft file")}
+	repo[regionDir+"/shared/_old/x.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "x" {}`)}
 
 	tr, err := LoadAt(repo, regionDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if clusterFile(tr, "cluster/acl/policies/eu-ops.acl.hcl") == nil || clusterFile(tr, "cluster/acl/policies/EU-ops.acl.hcl") != nil {
+	if sharedFile(tr, "shared/acl/policies/eu-ops.acl.hcl") == nil || sharedFile(tr, "shared/acl/policies/EU-ops.acl.hcl") != nil {
 		t.Fatal("the region's policy is not the one in the workbook")
 	}
 
@@ -111,8 +111,8 @@ func TestIgnore_BeforeTheChecks(t *testing.T) {
 	// A workbook without layers: a name a checkout refuses is not checked
 	// when _ignore.hcl leaves it out.
 	fsys := sampleTree()
-	fsys["cluster/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
-	fsys[ignoreFile] = &fstest.MapFile{Data: []byte(`paths = ["cluster/quotas/a:b.quota.hcl"]` + "\n")}
+	fsys["shared/quotas/a:b.quota.hcl"] = &fstest.MapFile{Data: []byte(`quota "a" {}`)}
+	fsys[ignoreFile] = &fstest.MapFile{Data: []byte(`paths = ["shared/quotas/a:b.quota.hcl"]` + "\n")}
 
 	if _, err := Load(fsys); err != nil {
 		t.Fatalf("a refused name left out: %v", err)
@@ -125,12 +125,12 @@ func TestIgnore_Entries(t *testing.T) {
 	t.Parallel()
 
 	for paths, want := range map[string]string{
-		`["cluster/*.quota.hcl"]`:     `_ignore.hcl: "cluster/*.quota.hcl": an exact path or a directory ending in /, no globs`,
-		`["/cluster/a.quota.hcl"]`:    `_ignore.hcl: "/cluster/a.quota.hcl": a path below the root of the workbook`,
-		`["cluster/../workbook.hcl"]`: `_ignore.hcl: "cluster/../workbook.hcl": a path below the root of the workbook`,
-		`["cluster\\a.quota.hcl"]`:    `_ignore.hcl: "cluster\\a.quota.hcl": a path below the root of the workbook`,
-		`["workbook.hcl"]`:            `_ignore.hcl: "workbook.hcl": the manifest is never ignored`,
-		`["a.hcl", "a.hcl"]`:          `_ignore.hcl: "a.hcl" is named twice`,
+		`["shared/*.quota.hcl"]`:     `_ignore.hcl: "shared/*.quota.hcl": an exact path or a directory ending in /, no globs`,
+		`["/shared/a.quota.hcl"]`:    `_ignore.hcl: "/shared/a.quota.hcl": a path below the root of the workbook`,
+		`["shared/../workbook.hcl"]`: `_ignore.hcl: "shared/../workbook.hcl": a path below the root of the workbook`,
+		`["shared\\a.quota.hcl"]`:    `_ignore.hcl: "shared\\a.quota.hcl": a path below the root of the workbook`,
+		`["workbook.hcl"]`:           `_ignore.hcl: "workbook.hcl": the manifest is never ignored`,
+		`["a.hcl", "a.hcl"]`:         `_ignore.hcl: "a.hcl" is named twice`,
 	} {
 		if _, err := LoadAt(legacyRepo(paths), regionDir); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("paths = %s: got %v, want %q", paths, err, want)

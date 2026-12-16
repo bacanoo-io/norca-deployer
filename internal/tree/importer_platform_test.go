@@ -73,20 +73,20 @@ func TestImporter_PlatformKinds(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"cluster/acl/roles/developers.role.hcl": `role "developers" { description = "Devs" policies = ["read"] }`,
-		"cluster/acl/roles/ops-team.role.hcl":   `role "ops-team" { name = "Ops Team" policies = ["read", "write"] }`,
-		"cluster/acl/auth-methods/sso.auth.hcl": `auth_method "sso" { type = "OIDC" max_token_ttl = "1h0m0s" ` +
+		"shared/acl/roles/developers.role.hcl": `role "developers" { description = "Devs" policies = ["read"] }`,
+		"shared/acl/roles/ops-team.role.hcl":   `role "ops-team" { name = "Ops Team" policies = ["read", "write"] }`,
+		"shared/acl/auth-methods/sso.auth.hcl": `auth_method "sso" { type = "OIDC" max_token_ttl = "1h0m0s" ` +
 			`default = true config { oidc_discovery_url = "https://idp.example.com" oidc_client_id = "norca" ` +
 			`oidc_client_secret = "!env:NORCA_AUTH_SSO_CLIENT_SECRET" bound_audiences = ["norca"] claim_mappings = { email = "email" } } }`,
-		"cluster/acl/auth-methods/jwt.auth.hcl": `auth_method "jwt" { type = "JWT" max_token_ttl = "30m0s" ` +
+		"shared/acl/auth-methods/jwt.auth.hcl": `auth_method "jwt" { type = "JWT" max_token_ttl = "30m0s" ` +
 			`config { jwt_validation_pub_keys = ["PEM"] jwks_url = "https://idp.example.com/keys" clock_skew_leeway = "5s" } }`,
-		"cluster/acl/binding-rules/sso-developers.binding.hcl": `binding_rule "sso-developers" { description = "admins" auth_method = "sso" ` +
+		"shared/acl/binding-rules/sso-developers.binding.hcl": `binding_rule "sso-developers" { description = "admins" auth_method = "sso" ` +
 			`selector = "\"admins\" in list.groups" bind_type = "role" bind_name = "developers" }`,
-		"cluster/acl/binding-rules/sso-developers-2.binding.hcl": `binding_rule "sso-developers-2" { auth_method = "sso" ` +
+		"shared/acl/binding-rules/sso-developers-2.binding.hcl": `binding_rule "sso-developers-2" { auth_method = "sso" ` +
 			`selector = "\"devs\" in list.groups" bind_type = "role" bind_name = "developers" }`,
-		"cluster/node-pools/gpu.pool.hcl": `node_pool "gpu" { description = "GPUs" meta { tier = "gpu" } ` +
+		"shared/node-pools/gpu.pool.hcl": `node_pool "gpu" { description = "GPUs" meta { tier = "gpu" } ` +
 			`scheduler_config { scheduler_algorithm = "spread" memory_oversubscription_enabled = true } }`,
-		"cluster/network-policies/no-metadata.admin-network.hcl": `admin_network_policy "no-metadata" { priority = 10 namespaces = ["*"] ` +
+		"shared/network-policies/no-metadata.admin-network.hcl": `admin_network_policy "no-metadata" { priority = 10 namespaces = ["*"] ` +
 			`egress { name = "metadata" action = "deny" to { cidr = ["169.254.169.254/32"] } } enforcement = "required" }`,
 		"namespaces/shop/network-policies/db.network.hcl": `network_policy "db" { description = "db from web" selector { app = "db" } ` +
 			`ingress { from { namespace = "web" selector { app = "web" } } ports = ["5432/tcp"] } default_deny = ["egress"] enforcement = "required" }`,

@@ -43,11 +43,11 @@ func TestFormat(t *testing.T) {
 
 	messy := "namespace \"apps\" {\ndescription=\"x\"\n  meta = { a = \"b\" }\n}\n"
 	root := writeTree(t, map[string]string{
-		"workbook.hcl":                          "workbook {\n  name    = \"t\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"cluster/namespaces/apps.namespace.hcl": messy,
-		"namespaces/apps/jobs/bad.norca.hcl":    "job \"x\" {\n",
-		".git/config.hcl":                       "a=1\n",
-		"README.md":                             "a=1\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"t\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"shared/namespaces/apps.namespace.hcl": messy,
+		"namespaces/apps/jobs/bad.norca.hcl":   "job \"x\" {\n",
+		".git/config.hcl":                      "a=1\n",
+		"README.md":                            "a=1\n",
 	})
 
 	// Check: nothing written, the messy file named, the broken one too.
@@ -55,10 +55,10 @@ func TestFormat(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bad.norca.hcl") {
 		t.Fatalf("a syntax error: %v", err)
 	}
-	if !slices.Equal(res.Changed, []string{"cluster/namespaces/apps.namespace.hcl"}) || !slices.Equal(res.Invalid, []string{"namespaces/apps/jobs/bad.norca.hcl"}) {
+	if !slices.Equal(res.Changed, []string{"shared/namespaces/apps.namespace.hcl"}) || !slices.Equal(res.Invalid, []string{"namespaces/apps/jobs/bad.norca.hcl"}) {
 		t.Fatalf("result %+v", res)
 	}
-	if readFile(t, root, "cluster/namespaces/apps.namespace.hcl") != messy {
+	if readFile(t, root, "shared/namespaces/apps.namespace.hcl") != messy {
 		t.Fatal("check wrote a file")
 	}
 
@@ -66,7 +66,7 @@ func TestFormat(t *testing.T) {
 	if _, err := Format(root, false); err == nil {
 		t.Fatal("the broken file is not reported")
 	}
-	got := readFile(t, root, "cluster/namespaces/apps.namespace.hcl")
+	got := readFile(t, root, "shared/namespaces/apps.namespace.hcl")
 	if got != "namespace \"apps\" {\n  description = \"x\"\n  meta        = { a = \"b\" }\n}\n" {
 		t.Fatalf("formatted %q", got)
 	}

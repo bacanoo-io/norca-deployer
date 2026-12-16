@@ -78,7 +78,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 		t.Error("the volume a release owns is written")
 	}
 
-	sched := squash(string(out.Files["cluster/operator/default.scheduler.hcl"]))
+	sched := squash(string(out.Files["shared/operator/default.scheduler.hcl"]))
 	for _, want := range []string{
 		`scheduler_config {`, `scheduler_algorithm = "spread"`, `memory_oversubscription_enabled = true`,
 		`preemption_config { system_scheduler_enabled = true sysbatch_scheduler_enabled = false batch_scheduler_enabled = false service_scheduler_enabled = true }`,
@@ -100,7 +100,7 @@ func TestImporter_StorageKinds(t *testing.T) {
 		t.Errorf("a warning names a switch that is off: %v", out.Warnings)
 	}
 
-	auto := squash(string(out.Files["cluster/operator/default.autopilot.hcl"]))
+	auto := squash(string(out.Files["shared/operator/default.autopilot.hcl"]))
 	for _, want := range []string{
 		`autopilot_config {`, `cleanup_dead_servers = true`, `last_contact_threshold = "200ms"`, `max_trailing_logs = 250`,
 		`min_quorum = 0`, `server_stabilization_time = "10s"`, `target_voters = 3`, `standby_failover_after = "1m0s"`,
@@ -154,7 +154,7 @@ func TestImporter_StorageDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out.Files["cluster/operator/default.scheduler.hcl"] != nil || out.Files["namespaces/shop/volumes/data.volume.hcl"] == nil {
+	if out.Files["shared/operator/default.scheduler.hcl"] != nil || out.Files["namespaces/shop/volumes/data.volume.hcl"] == nil {
 		t.Fatalf("files %v", keys(out.Files))
 	}
 }
@@ -206,7 +206,7 @@ func TestImporter_SchedulerSwitchesOn(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			sched := string(out.Files["cluster/operator/default.scheduler.hcl"])
+			sched := string(out.Files["shared/operator/default.scheduler.hcl"])
 			if !strings.Contains(sched, "scheduler_algorithm") || strings.Contains(sched, "reject_job_registration") || strings.Contains(sched, "pause_eval_broker") {
 				t.Errorf("default.scheduler.hcl:\n%s\nwant the block without the switches", sched)
 			}

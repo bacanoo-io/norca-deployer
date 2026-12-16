@@ -165,7 +165,7 @@ func (r *treeRepo) commit(message string, files map[string]string) string {
 func tree(level string, extra map[string]string) map[string]string {
 	files := map[string]string{
 		"workbook.hcl":                           "workbook {\n  name    = \"tw\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"cluster/namespaces/tw.namespace.hcl":    "namespace \"tw\" {\n  description = \"workbook watch e2e\"\n}\n",
+		"shared/namespaces/tw.namespace.hcl":     "namespace \"tw\" {\n  description = \"workbook watch e2e\"\n}\n",
 		"namespaces/tw/variables/config.var.hcl": "variable \"config\" {\n  path = \"tw/config\"\n\n  items {\n    level = \"" + level + "\"\n  }\n}\n",
 	}
 	for k, v := range extra {

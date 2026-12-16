@@ -20,10 +20,10 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// ClusterStack is the reserved name of the generated stack of cluster/, the
-// cluster-wide objects of the region (design §4.1); its release has the same
-// name.
-const ClusterStack = "workbook-cluster"
+// SharedStack is the reserved name of the generated stack of shared/, the
+// objects of the region that are not inside a namespace (design §4.1); its
+// release has the same name.
+const SharedStack = "workbook-shared"
 
 // The reserved names of the other generated stacks (design §4.1):
 // workbook-ns-<ns> for namespaces/<ns>/, whose release is workbook-<ns>.
@@ -37,9 +37,9 @@ const (
 func NamespaceStack(namespace string) string { return namespacePrefix + namespace }
 
 // IsGeneratedStack reports whether name is the name of a generated stack:
-// workbook-cluster or the stack of a namespace directory.
+// workbook-shared or the stack of a namespace directory.
 func IsGeneratedStack(name string) bool {
-	return name == ClusterStack || strings.HasPrefix(name, namespacePrefix)
+	return name == SharedStack || strings.HasPrefix(name, namespacePrefix)
 }
 
 // secretVarPrefix starts the names of the stack variables that carry the
@@ -98,7 +98,7 @@ type secretFile struct {
 }
 
 // Build builds the stacks of a tree for a region, in the order they are
-// applied: workbook-cluster from cluster/, workbook-ns-<ns> from each
+// applied: workbook-shared from shared/, workbook-ns-<ns> from each
 // namespaces/<ns>/, and each written stack of stacks/ with the shared
 // modules it uses and its values, runValues (the values of the region)
 // over its values/default.vars.hcl. The value forms are resolved with r;
@@ -111,8 +111,8 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 		errs   []error
 	)
 
-	if len(t.Cluster) > 0 || (t.KV != nil && len(t.KV.Entries) > 0) {
-		s, err := buildStack(ClusterStack, ClusterStack, t.Manifest.Tree.Namespace, region, t.Cluster, nil, r, t.KV)
+	if len(t.Shared) > 0 || (t.KV != nil && len(t.KV.Entries) > 0) {
+		s, err := buildStack(SharedStack, SharedStack, t.Manifest.Tree.Namespace, region, t.Shared, nil, r, t.KV)
 		if err != nil {
 			errs = append(errs, err)
 		} else {
@@ -157,7 +157,7 @@ func Build(t *Tree, region string, runValues map[string]any, r *values.Resolver)
 	return order(stacks, t.Manifest.StackOrder)
 }
 
-// order puts the stacks in the order of design §4.1: workbook-cluster first, then
+// order puts the stacks in the order of design §4.1: workbook-shared first, then
 // those named in stack_order, in that order, then the other generated
 // namespace stacks in name order, then the other written stacks.
 func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
@@ -168,9 +168,9 @@ func order(stacks []*Stack, stackOrder []string) ([]*Stack, error) {
 
 	var out []*Stack
 
-	if s := byName[ClusterStack]; s != nil {
+	if s := byName[SharedStack]; s != nil {
 		out = append(out, s)
-		delete(byName, ClusterStack)
+		delete(byName, SharedStack)
 	}
 
 	var errs []error
@@ -219,7 +219,7 @@ const MaxReleaseResources = 256
 
 // buildStack builds one generated stack: stack.hcl with one module block,
 // the implicit module of the plain files below modules/<release>/ (and of
-// the Consul KV entries kv, for workbook-cluster), and the secret blocks and
+// the Consul KV entries kv, for workbook-shared), and the secret blocks and
 // their sensitive variables.
 func buildStack(name, release, namespace, region string, files, secrets []File, r *values.Resolver, kv *KV) (*Stack, error) {
 	s := &Stack{Name: name, Namespace: namespace, Region: region, Files: map[string][]byte{}, Values: map[string]any{}, release: release}

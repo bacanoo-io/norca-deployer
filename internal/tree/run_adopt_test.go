@@ -19,13 +19,13 @@ import (
 
 // adoptRefusal is how the servers refuse an apply that would take over an
 // object that exists and no release owns (CheckAdopt of Rigger, HTTP 409).
-const adoptRefusal = "release default/workbook-cluster takes over namespace apps, which exists and no release owns: " +
+const adoptRefusal = "release default/workbook-shared takes over namespace apps, which exists and no release owns: " +
 	"it is taken over only when asked to (adopt; the flag --adopt)"
 
-// adoptPlan is the plan of the stack workbook-cluster whose namespace apps
+// adoptPlan is the plan of the stack workbook-shared whose namespace apps
 // exists and no release owns.
-const adoptPlan = `{"Plan":{"stack":"workbook-cluster","region":"eu-1","releases":[{"release":{"namespace":"default","name":"workbook-cluster"},` +
-	`"action":"install","module":{"name":"workbook-cluster"},"changes":[{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}]}]}}`
+const adoptPlan = `{"Plan":{"stack":"workbook-shared","region":"eu-1","releases":[{"release":{"namespace":"default","name":"workbook-shared"},` +
+	`"action":"install","module":{"name":"workbook-shared"},"changes":[{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}]}]}}`
 
 // adoptServers answer as servers that take over an object no release owns
 // only with Adopt: the plan shows the take-over, an apply without Adopt is
@@ -58,7 +58,7 @@ func (a *adoptServers) API(_ context.Context, method, path string, body []byte) 
 
 		a.checks = append(a.checks, answer)
 
-		return http.StatusOK, `{"Results":[{"Namespace":"default","Stack":"workbook-cluster","Answer":"` + answer + `","Reason":"` + reason + `"}]}`, nil
+		return http.StatusOK, `{"Results":[{"Namespace":"default","Stack":"workbook-shared","Answer":"` + answer + `","Reason":"` + reason + `"}]}`, nil
 	case u.Path == "/v1/rigger/stack/plan":
 		return http.StatusOK, adoptPlan, nil
 	case u.Path == "/v1/rigger/stack/apply":
@@ -85,11 +85,11 @@ func (a *adoptServers) API(_ context.Context, method, path string, body []byte) 
 	return http.StatusNotFound, "not in the fake: " + path, nil
 }
 
-// clusterStack is the stack of cluster/ with the namespace apps.
-func clusterStack() *Stack {
+// sharedStack is the stack of shared/ with the namespace apps.
+func sharedStack() *Stack {
 	return &Stack{
-		Name: ClusterStack, Namespace: "default", Region: "eu-1",
-		Files: map[string][]byte{"stack.hcl": []byte("rigger {\n  name      = \"workbook-cluster\"\n  namespace = \"default\"\n}\n")},
+		Name: SharedStack, Namespace: "default", Region: "eu-1",
+		Files: map[string][]byte{"stack.hcl": []byte("rigger {\n  name      = \"workbook-shared\"\n  namespace = \"default\"\n}\n")},
 	}
 }
 
@@ -106,7 +106,7 @@ func TestTreeRun_Adopt(t *testing.T) {
 		t.Parallel()
 
 		srv := &adoptServers{}
-		stacks := []*Stack{clusterStack()}
+		stacks := []*Stack{sharedStack()}
 
 		r := &Runner{Client: srv, Tree: "acme"}
 
@@ -170,7 +170,7 @@ func TestTreeRun_Adopt(t *testing.T) {
 
 				r := &Runner{Client: &adoptServers{}, Tree: "acme", PlanObjects: PlanObjects(tt.plan)}
 
-				_, err := r.Apply(t.Context(), []*Stack{clusterStack()})
+				_, err := r.Apply(t.Context(), []*Stack{sharedStack()})
 				if err == nil || !strings.Contains(err.Error(), adoptRefusal) {
 					t.Fatalf("apply: %v", err)
 				}
@@ -195,7 +195,7 @@ func TestTreeRun_Adopt(t *testing.T) {
 		applier := &BindingApplier{PlanObjects: map[string]bool{"namespace/apps": true}}
 		b := &config.GitOpsBinding{Name: "workbook", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 		c := &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("workbook-cluster", "default", "upgrade", `{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}`),
+			"default": planOf("workbook-shared", "default", "upgrade", `{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}`),
 			"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
 			"web":     planOf("workbook-ns-web", "web", "install", ""),
 		}, refuseAdopt: true}
@@ -224,7 +224,7 @@ func TestTreeRun_Adopt(t *testing.T) {
 			{"without", func(ctx context.Context) context.Context { return ctx }, false},
 		} {
 			c := &cluster{members: oneServer, plans: map[string]string{
-				"default": planOf("workbook-cluster", "default", "upgrade", `{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}`),
+				"default": planOf("workbook-shared", "default", "upgrade", `{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}`),
 				"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
 				"web":     planOf("workbook-ns-web", "web", "install", ""),
 			}}

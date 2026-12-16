@@ -18,11 +18,11 @@ func treeDir(t *testing.T, policy string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"workbook.hcl":                          "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"cluster/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"shared/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
 	}
 	if policy != "" {
-		files["cluster/acl/policies/"+policy+".acl.hcl"] = "policy \"" + policy + "\" {\n  rules = \"node { policy = \\\"read\\\" }\"\n}\n"
+		files["shared/acl/policies/"+policy+".acl.hcl"] = "policy \"" + policy + "\" {\n  rules = \"node { policy = \\\"read\\\" }\"\n}\n"
 	}
 	for name, data := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
@@ -46,7 +46,7 @@ func TestDeployTree(t *testing.T) {
 	api.answers["GET /v1/agent/members"] = "< HTTP/1.1 200 OK\n" + `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
 	api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
-		`{"Plan":{"stack":"workbook-cluster","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-cluster"},"action":"install","module":{"name":"workbook-cluster"}}]}}`
+		`{"Plan":{"stack":"workbook-shared","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-shared"},"action":"install","module":{"name":"workbook-shared"}}]}}`
 
 	if err := r.deployTree(first, "token"); err != nil {
 		t.Fatal(err)
@@ -96,10 +96,10 @@ func TestDeployTree_Adopt(t *testing.T) {
 				`{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
 			api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
 			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
-				`{"Plan":{"stack":"workbook-cluster","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-cluster"},` +
-				`"action":"install","module":{"name":"workbook-cluster"},"changes":[{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}]}]}}`
+				`{"Plan":{"stack":"workbook-shared","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-shared"},` +
+				`"action":"install","module":{"name":"workbook-shared"},"changes":[{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"}]}]}}`
 			api.answers["PUT /v1/rigger/stack/apply"] = "< HTTP/1.1 409 Conflict\n" +
-				"release default/workbook-cluster takes over namespace apps, which exists and no release owns: " +
+				"release default/workbook-shared takes over namespace apps, which exists and no release owns: " +
 				"it is taken over only when asked to (adopt; the flag --adopt)"
 
 			err := r.deployTree(first, "token")

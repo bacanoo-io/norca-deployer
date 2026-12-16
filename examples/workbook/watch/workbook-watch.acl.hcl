@@ -2,7 +2,7 @@
 # job_acl), for a binding whose auto_apply names jobs, Variables, external
 # services and objects in the namespaces apps and web. It may write the
 # releases there and what they hold; it may not write namespaces, quotas or
-# ACL policies, so workbook-cluster stays a manual workbook apply. A plan-only
+# ACL policies, so workbook-shared stays a manual workbook apply. A plan-only
 # watcher needs only the read capabilities.
 policy "workbook-watch" {
   name        = "workbook-watch"

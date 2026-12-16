@@ -34,22 +34,22 @@ layers = ["../../fleet", "."]
 // region eu on top of it.
 func fleetRepo() fstest.MapFS {
 	return fstest.MapFS{
-		"platform/workbook/fleet/cluster/quotas/apps.quota.hcl":         {Data: []byte(`quota "apps" { description = "fleet" }`)},
-		"platform/workbook/fleet/cluster/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
-		"platform/workbook/fleet/namespaces/apps/jobs/api.norca.hcl":    {Data: []byte(`job "api" {}`)},
-		"platform/workbook/fleet/README.md":                             {Data: []byte("the fleet")},
-		regionDir + "/workbook.hcl":                                     {Data: []byte(layeredManifest)},
-		regionDir + "/cluster/quotas/apps.quota.hcl":                    {Data: []byte(`quota "apps" { description = "eu" }`)},
-		regionDir + "/cluster/acl/policies/eu-ops.acl.hcl":              {Data: []byte(`policy "eu-ops" {}`)},
-		"stacks/fleet/stack.hcl":                                        {Data: []byte("not part of the workbook")},
+		"platform/workbook/fleet/shared/quotas/apps.quota.hcl":         {Data: []byte(`quota "apps" { description = "fleet" }`)},
+		"platform/workbook/fleet/shared/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
+		"platform/workbook/fleet/namespaces/apps/jobs/api.norca.hcl":   {Data: []byte(`job "api" {}`)},
+		"platform/workbook/fleet/README.md":                            {Data: []byte("the fleet")},
+		regionDir + "/workbook.hcl":                                    {Data: []byte(layeredManifest)},
+		regionDir + "/shared/quotas/apps.quota.hcl":                    {Data: []byte(`quota "apps" { description = "eu" }`)},
+		regionDir + "/shared/acl/policies/eu-ops.acl.hcl":              {Data: []byte(`policy "eu-ops" {}`)},
+		"stacks/fleet/stack.hcl":                                       {Data: []byte("not part of the workbook")},
 	}
 }
 
-// clusterFile is the file of cluster/ with the path p; nil without one.
-func clusterFile(tr *Tree, p string) *File {
-	for i := range tr.Cluster {
-		if tr.Cluster[i].Path == p {
-			return &tr.Cluster[i]
+// sharedFile is the file of shared/ with the path p; nil without one.
+func sharedFile(tr *Tree, p string) *File {
+	for i := range tr.Shared {
+		if tr.Shared[i].Path == p {
+			return &tr.Shared[i]
 		}
 	}
 
@@ -66,7 +66,7 @@ func TestLayers_LaterWins(t *testing.T) {
 		t.Fatalf("LayeredFS: %v, warnings %v", err, warnings)
 	}
 
-	data, err := fs.ReadFile(merged, "cluster/quotas/apps.quota.hcl")
+	data, err := fs.ReadFile(merged, "shared/quotas/apps.quota.hcl")
 	if err != nil || string(data) != `quota "apps" { description = "eu" }` {
 		t.Fatalf("the quota of the merged workbook: %q, %v; want the region's", data, err)
 	}
@@ -76,15 +76,15 @@ func TestLayers_LaterWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f := clusterFile(tr, "cluster/quotas/apps.quota.hcl"); f == nil || !strings.Contains(string(f.Data), `"eu"`) {
+	if f := sharedFile(tr, "shared/quotas/apps.quota.hcl"); f == nil || !strings.Contains(string(f.Data), `"eu"`) {
 		t.Fatalf("the quota: %+v, want the region's", f)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+	if sharedFile(tr, "shared/namespaces/apps.namespace.hcl") == nil {
 		t.Fatal("the namespace of the fleet only is not kept")
 	}
 
-	if clusterFile(tr, "cluster/acl/policies/eu-ops.acl.hcl") == nil {
+	if sharedFile(tr, "shared/acl/policies/eu-ops.acl.hcl") == nil {
 		t.Fatal("the policy of the region only is not added")
 	}
 
@@ -92,8 +92,8 @@ func TestLayers_LaterWins(t *testing.T) {
 		t.Fatalf("namespaces %+v, want apps with the fleet's job", tr.Namespaces)
 	}
 
-	if tr.Manifest.Tree.Name != "eu" || len(tr.Cluster) != 3 {
-		t.Fatalf("workbook %s with %d cluster files", tr.Manifest.Tree.Name, len(tr.Cluster))
+	if tr.Manifest.Tree.Name != "eu" || len(tr.Shared) != 3 {
+		t.Fatalf("workbook %s with %d shared files", tr.Manifest.Tree.Name, len(tr.Shared))
 	}
 }
 
@@ -130,10 +130,10 @@ func TestLayers_CaseClash(t *testing.T) {
 	t.Parallel()
 
 	repo := fleetRepo()
-	repo["platform/workbook/fleet/cluster/acl/policies/Dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
-	repo[regionDir+"/cluster/acl/policies/dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
+	repo["platform/workbook/fleet/shared/acl/policies/Dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
+	repo[regionDir+"/shared/acl/policies/dev.acl.hcl"] = &fstest.MapFile{Data: []byte(`policy "dev" {}`)}
 
-	const want = "cluster/acl/policies/Dev.acl.hcl (layer ../../fleet) and cluster/acl/policies/dev.acl.hcl (layer .) differ only by case"
+	const want = "shared/acl/policies/Dev.acl.hcl (layer ../../fleet) and shared/acl/policies/dev.acl.hcl (layer .) differ only by case"
 
 	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
@@ -202,9 +202,9 @@ func TestLayers_DotDirsAndLinks(t *testing.T) {
 		t.Fatal("the .git directory of a layer is merged")
 	}
 
-	repo["platform/workbook/fleet/cluster/quotas/link.quota.hcl"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("apps.quota.hcl")}
+	repo["platform/workbook/fleet/shared/quotas/link.quota.hcl"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("apps.quota.hcl")}
 
-	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), "cluster/quotas/link.quota.hcl: a symbolic link") {
+	if _, err := LoadAt(repo, regionDir); err == nil || !strings.Contains(err.Error(), "shared/quotas/link.quota.hcl: a symbolic link") {
 		t.Fatalf("a link of a layer: %v", err)
 	}
 }
@@ -214,10 +214,10 @@ func TestLayers_FileAndDirectory(t *testing.T) {
 	t.Parallel()
 
 	repo := fleetRepo()
-	repo[regionDir+"/cluster/quotas"] = &fstest.MapFile{Data: []byte("a file")}
-	delete(repo, regionDir+"/cluster/quotas/apps.quota.hcl")
+	repo[regionDir+"/shared/quotas"] = &fstest.MapFile{Data: []byte("a file")}
+	delete(repo, regionDir+"/shared/quotas/apps.quota.hcl")
 
-	const want = "cluster/quotas is a directory in the layer ../../fleet and a file in the layer ."
+	const want = "shared/quotas is a directory in the layer ../../fleet and a file in the layer ."
 
 	if _, _, err := LayeredFS(repo, regionDir, []string{"../../fleet", "."}); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
@@ -261,8 +261,8 @@ func TestLayers_Fetched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil || len(tr.Namespaces) != 1 {
-		t.Fatalf("the fleet's files are not in the fetched workbook: %+v", tr.Cluster)
+	if sharedFile(tr, "shared/namespaces/apps.namespace.hcl") == nil || len(tr.Namespaces) != 1 {
+		t.Fatalf("the fleet's files are not in the fetched workbook: %+v", tr.Shared)
 	}
 
 	// The manifest names a layer that leaves the repository: the run fails
@@ -294,7 +294,7 @@ func TestLocalRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+	if sharedFile(tr, "shared/namespaces/apps.namespace.hcl") == nil {
 		t.Fatal("the fleet's namespace is not in the local workbook")
 	}
 }
@@ -323,7 +323,7 @@ func TestLocalRoot_NoCheckout(t *testing.T) {
 func TestLayers_SymbolicLink(t *testing.T) {
 	t.Parallel()
 
-	outside := writeRepo(t, fstest.MapFS{"cluster/quotas/x.quota.hcl": {Data: []byte(`quota "x" {}`)}})
+	outside := writeRepo(t, fstest.MapFS{"shared/quotas/x.quota.hcl": {Data: []byte(`quota "x" {}`)}})
 
 	for name, tc := range map[string]struct {
 		link, target string // the link in the repository, and where it points
@@ -442,7 +442,7 @@ func TestLocalRoot_LinkedPath(t *testing.T) {
 		t.Fatalf("through a link above the checkout: %v", err)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+	if sharedFile(tr, "shared/namespaces/apps.namespace.hcl") == nil {
 		t.Fatal("the fleet's namespace is not in the workbook read through a link")
 	}
 
@@ -455,7 +455,7 @@ func TestLocalRoot_LinkedPath(t *testing.T) {
 		t.Fatalf("through a link inside the checkout: %v", err)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+	if sharedFile(tr, "shared/namespaces/apps.namespace.hcl") == nil {
 		t.Fatal("the fleet's namespace is not in the workbook read through a link inside the checkout")
 	}
 
@@ -463,8 +463,8 @@ func TestLocalRoot_LinkedPath(t *testing.T) {
 	// checkout the link leads to.
 	other := t.TempDir()
 	writeFiles(t, other, fstest.MapFS{
-		"platform/workbook/fleet/cluster/namespaces/other.namespace.hcl": {Data: []byte(`namespace "other" {}`)},
-		regionDir + "/workbook.hcl":                                      {Data: []byte(layeredManifest)},
+		"platform/workbook/fleet/shared/namespaces/other.namespace.hcl": {Data: []byte(`namespace "other" {}`)},
+		regionDir + "/workbook.hcl":                                     {Data: []byte(layeredManifest)},
 	})
 
 	if err := os.Mkdir(filepath.Join(other, ".git"), 0o755); err != nil {
@@ -478,7 +478,7 @@ func TestLocalRoot_LinkedPath(t *testing.T) {
 		t.Fatalf("through a link into another checkout: %v", err)
 	}
 
-	if clusterFile(tr, "cluster/namespaces/other.namespace.hcl") == nil || clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") != nil {
+	if sharedFile(tr, "shared/namespaces/other.namespace.hcl") == nil || sharedFile(tr, "shared/namespaces/apps.namespace.hcl") != nil {
 		t.Fatal("the workbook a link places into another checkout does not take that checkout's fleet")
 	}
 

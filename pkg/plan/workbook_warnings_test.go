@@ -26,9 +26,9 @@ func TestPlanWarnings_Workbook(t *testing.T) {
 
 	const adopt = " (moving it there needs --adopt once: the first apply of the workbook takes over what the plan made)"
 	want := []string{
-		"security.acl.policies: dev is written in the plan; write it as cluster/acl/policies/dev.acl.hcl of the workbook instead" + adopt,
-		"namespaces: apps is written in the plan; write it as cluster/namespaces/apps.namespace.hcl of the workbook instead" + adopt,
-		"node_pools: gpu is written in the plan; write it as cluster/node-pools/gpu.pool.hcl of the workbook instead" + adopt,
+		"security.acl.policies: dev is written in the plan; write it as shared/acl/policies/dev.acl.hcl of the workbook instead" + adopt,
+		"namespaces: apps is written in the plan; write it as shared/namespaces/apps.namespace.hcl of the workbook instead" + adopt,
+		"node_pools: gpu is written in the plan; write it as shared/node-pools/gpu.pool.hcl of the workbook instead" + adopt,
 	}
 
 	if got := p.workbookWarnings(); !slices.Equal(got, want) {

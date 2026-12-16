@@ -5,7 +5,7 @@ package plan
 
 import "fmt"
 
-// workbookWarnings are the objects of the plan that belong in the cluster/
+// workbookWarnings are the objects of the plan that belong in the shared/
 // directory of a workbook: each ACL policy of security.acl.policies, each
 // namespace and each node pool, with the workbook file to write instead.
 // The plan still creates them, and no release owns what it created: the
@@ -23,19 +23,19 @@ func (p *DeploymentPlan) workbookWarnings() []string {
 
 	if acl := p.Security.ACL; acl != nil {
 		for _, pol := range acl.Policies {
-			warn("security.acl.policies", pol.Name, "cluster/acl/policies/"+pol.Name+".acl.hcl")
+			warn("security.acl.policies", pol.Name, "shared/acl/policies/"+pol.Name+".acl.hcl")
 		}
 	}
 
 	for _, ns := range p.Namespaces {
 		if ns.Name != SystemNamespace && ns.Name != "default" {
-			warn("namespaces", ns.Name, "cluster/namespaces/"+ns.Name+".namespace.hcl")
+			warn("namespaces", ns.Name, "shared/namespaces/"+ns.Name+".namespace.hcl")
 		}
 	}
 
 	for _, np := range p.NodePools {
 		if np.Name != "all" && np.Name != "default" {
-			warn("node_pools", np.Name, "cluster/node-pools/"+np.Name+".pool.hcl")
+			warn("node_pools", np.Name, "shared/node-pools/"+np.Name+".pool.hcl")
 		}
 	}
 

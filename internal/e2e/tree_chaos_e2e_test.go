@@ -56,7 +56,7 @@ const (
 func chaosTree(level string) map[string]string {
 	return map[string]string{
 		"workbook.hcl":                              "workbook {\n  name    = \"chaos\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"cluster/namespaces/chaos.namespace.hcl":    "namespace \"chaos\" {\n  description = \"workbook watch chaos test\"\n}\n",
+		"shared/namespaces/chaos.namespace.hcl":     "namespace \"chaos\" {\n  description = \"workbook watch chaos test\"\n}\n",
 		"namespaces/chaos/variables/config.var.hcl": "variable \"config\" {\n  path = \"chaos/config\"\n\n  items {\n    level = \"" + level + "\"\n  }\n}\n",
 		"namespaces/chaos/jobs/web.norca.hcl": `job "web" {
   type        = "service"

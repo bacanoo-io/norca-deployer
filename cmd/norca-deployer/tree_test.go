@@ -32,10 +32,10 @@ func TestTreeBuildCommand(t *testing.T) {
 
 	dir := t.TempDir()
 	files := map[string]string{
-		"workbook.hcl":                          "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"cluster/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
-		"namespaces/apps/jobs/api.norca.hcl":    "job \"api\" {}\n",
-		"namespaces/apps/secrets/api/db.hcl":    "items = {\n  password = \"!env:APP_DB_PASSWORD\"\n}\n",
+		"workbook.hcl":                         "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"shared/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"namespaces/apps/jobs/api.norca.hcl":   "job \"api\" {}\n",
+		"namespaces/apps/secrets/api/db.hcl":   "items = {\n  password = \"!env:APP_DB_PASSWORD\"\n}\n",
 	}
 	for name, content := range files {
 		p := filepath.Join(dir, "workbook", filepath.FromSlash(name))
@@ -54,7 +54,7 @@ func TestTreeBuildCommand(t *testing.T) {
 		t.Fatalf("workbook build = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	for _, name := range []string{"workbook-cluster/stack.hcl", "workbook-ns-apps/stack.hcl", "workbook-ns-apps/modules/workbook-apps/api.norca.hcl", "workbook-ns-apps/secrets.hcl", "workbook-ns-apps/variables.hcl"} {
+	for _, name := range []string{"workbook-shared/stack.hcl", "workbook-ns-apps/stack.hcl", "workbook-ns-apps/modules/workbook-apps/api.norca.hcl", "workbook-ns-apps/secrets.hcl", "workbook-ns-apps/variables.hcl"} {
 		data, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)

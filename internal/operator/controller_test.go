@@ -800,7 +800,7 @@ func platformSecrets() map[string]map[string]string {
 // workbookPlans has the fake plan the stacks of workbookFiles: the cluster
 // one unchanged, the others with a change of their job.
 func workbookPlans(c *testCluster) {
-	c.setPlan("default", planAnswer("workbook-cluster", "default", "eu-1", "unchanged", ""))
+	c.setPlan("default", planAnswer("workbook-shared", "default", "eu-1", "unchanged", ""))
 	c.setPlan("apps", planAnswer("workbook-ns-apps", "apps", "eu-1", "upgrade", `{"kind":"job","name":"gitops","action":"update"}`))
 	c.setPlan("web", planAnswer("workbook-ns-web", "web", "eu-1", "upgrade", `{"kind":"job","name":"site","action":"update"}`))
 }

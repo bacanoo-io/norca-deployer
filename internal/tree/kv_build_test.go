@@ -14,7 +14,7 @@ import (
 var resourceNameRule = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // The keys of kv/ become kv_entry files of the implicit module of
-// workbook-cluster, even without cluster/: a text as value, other bytes as
+// workbook-shared, even without shared/: a text as value, other bytes as
 // value_base64, the flags and the mode, and an encrypted value decrypted
 // into a plain variable that no file holds.
 func TestBuild_KV(t *testing.T) {
@@ -53,12 +53,12 @@ entry "flags/dark-mode" {
 		t.Fatal(err)
 	}
 
-	if len(stacks) != 1 || stacks[0].Name != ClusterStack {
+	if len(stacks) != 1 || stacks[0].Name != SharedStack {
 		t.Fatalf("stacks %v", stacks)
 	}
 
 	s := stacks[0]
-	dir := "modules/" + ClusterStack + "/"
+	dir := "modules/" + SharedStack + "/"
 
 	file := func(key string) string {
 		t.Helper()

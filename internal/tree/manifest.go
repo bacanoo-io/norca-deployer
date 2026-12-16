@@ -23,7 +23,7 @@ const (
 	manifestYML  = "workbook.yml"
 )
 
-// defaultNamespace is the namespace of the stack workbook-cluster, the only one
+// defaultNamespace is the namespace of the stack workbook-shared, the only one
 // allowed until a tree needs another (design §13a, G19).
 const defaultNamespace = "default"
 
@@ -45,7 +45,7 @@ type TreeBlock struct {
 	Name string `yaml:"name"`
 	// Version is the format of the tree (FormatVersion).
 	Version string `yaml:"version"`
-	// Namespace is the namespace of the stack workbook-cluster.
+	// Namespace is the namespace of the stack workbook-shared.
 	Namespace string `yaml:"namespace"`
 	// Environment names the environment, for information only.
 	Environment string `yaml:"environment"`
@@ -145,8 +145,8 @@ func (m *Manifest) check() error {
 	seen := map[string]bool{}
 
 	for _, s := range m.StackOrder {
-		if s == ClusterStack {
-			errs = append(errs, fmt.Errorf("stack_order: %s is always first and is not named", ClusterStack))
+		if s == SharedStack {
+			errs = append(errs, fmt.Errorf("stack_order: %s is always first and is not named", SharedStack))
 		}
 
 		if seen[s] {

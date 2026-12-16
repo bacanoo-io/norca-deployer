@@ -17,11 +17,11 @@ import (
 //	go test -run '^$' -fuzz FuzzLoad -fuzztime 60s ./internal/tree
 func FuzzLoad(f *testing.F) {
 	f.Add("namespaces/apps/jobs/api.norca.hcl", `job "api" {}`)
-	f.Add("cluster/namespaces/apps.namespace.hcl", `namespace "apps" {}`)
+	f.Add("shared/namespaces/apps.namespace.hcl", `namespace "apps" {}`)
 	f.Add("namespaces/apps/secrets/db.hcl", "items = { a = \"!env:X\" }")
 	f.Add("stacks/s/stack.hcl", "rigger {\n  name = \"s\"\n}\n")
 	f.Add("namespaces/APPS/jobs/../x.norca.hcl", "job \"x\" {}")
-	f.Add("cluster/CON.namespace.hcl", "")
+	f.Add("shared/CON.namespace.hcl", "")
 	f.Fuzz(func(t *testing.T, name, data string) {
 		if !fs.ValidPath(name) {
 			// The fetch and ApplyTree refuse such names before Load.
@@ -37,7 +37,7 @@ func FuzzLoad(f *testing.F) {
 		if err != nil {
 			return
 		}
-		files := append([]File{}, tr.Cluster...)
+		files := append([]File{}, tr.Shared...)
 		for _, ns := range tr.Namespaces {
 			files = append(files, ns.Files...)
 			files = append(files, ns.Secrets...)

@@ -151,29 +151,29 @@ func TestImport(t *testing.T) {
 	t.Logf("import:\n%s", out)
 
 	// The operator configurations are imported only when asked for.
-	if _, err := os.Stat(filepath.Join(root, "cluster", "operator")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "shared", "operator")); err == nil {
 		t.Fatal("the default import wrote the operator configurations")
 	}
 	if out, err := tree("import", "--kind", "scheduler-config,autopilot-config"); err != nil {
 		t.Fatalf("import of the operator configurations: %v\n%s", err, out)
 	}
 	files := []string{
-		"cluster/namespaces/imp.namespace.hcl",
-		"cluster/quotas/small.quota.hcl",
-		"cluster/admission-policies/no-latest.admission.hcl",
-		"cluster/object-kinds/widget-example-com.kind.hcl",
-		"cluster/node-pools/imp-pool.pool.hcl",
-		"cluster/network-policies/imp-no-metadata.admin-network.hcl",
+		"shared/namespaces/imp.namespace.hcl",
+		"shared/quotas/small.quota.hcl",
+		"shared/admission-policies/no-latest.admission.hcl",
+		"shared/object-kinds/widget-example-com.kind.hcl",
+		"shared/node-pools/imp-pool.pool.hcl",
+		"shared/network-policies/imp-no-metadata.admin-network.hcl",
 		"namespaces/imp/objects/widget-1.object.hcl",
 		"namespaces/imp/services/billing.external.hcl",
 		"namespaces/imp/network-policies/imp-db.network.hcl",
 		"namespaces/imp/intentions/web-to-db.intention.hcl",
-		"cluster/operator/default.scheduler.hcl",
-		"cluster/operator/default.autopilot.hcl",
+		"shared/operator/default.scheduler.hcl",
+		"shared/operator/default.autopilot.hcl",
 	}
 	if acls {
-		files = append(files, "cluster/acl/policies/imp-read.acl.hcl", "cluster/acl/roles/imp-reader.role.hcl",
-			"cluster/acl/auth-methods/imp-sso.auth.hcl", "cluster/acl/binding-rules/imp-sso-imp-reader.binding.hcl")
+		files = append(files, "shared/acl/policies/imp-read.acl.hcl", "shared/acl/roles/imp-reader.role.hcl",
+			"shared/acl/auth-methods/imp-sso.auth.hcl", "shared/acl/binding-rules/imp-sso-imp-reader.binding.hcl")
 	}
 	for _, f := range files {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))

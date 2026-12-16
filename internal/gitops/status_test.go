@@ -447,7 +447,7 @@ func (f treeApplierFunc) ApplyTree(ctx context.Context, b *config.GitOpsBinding,
 // hands it to the tree applier; without one it is refused.
 func TestRunner_TreeBinding(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/cluster/x.namespace.hcl": "namespace \"x\" {}"}))
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/shared/x.namespace.hcl": "namespace \"x\" {}"}))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -466,7 +466,7 @@ func TestRunner_TreeBinding(t *testing.T) {
 	})
 
 	res, err := (&Runner{Client: &fakeNorca{}, Tree: applier}).Run(t.Context(), b, FetchOptionsFor(b), nil)
-	if err != nil || res.Outcome != OutcomeInSync || got == nil || got.Files["workbook.hcl"] == nil || got.Files["cluster/x.namespace.hcl"] == nil {
+	if err != nil || res.Outcome != OutcomeInSync || got == nil || got.Files["workbook.hcl"] == nil || got.Files["shared/x.namespace.hcl"] == nil {
 		t.Fatalf("workbook run: %+v, %v, %+v", res, err, got)
 	}
 
@@ -482,7 +482,7 @@ func TestRunner_TreeBinding(t *testing.T) {
 // adopts nothing.
 func TestRunner_TreeBindingAdopt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/cluster/x.namespace.hcl": "namespace \"x\" {}"}))
+		_, _ = w.Write(tarball(t, "", map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/shared/x.namespace.hcl": "namespace \"x\" {}"}))
 	}))
 	t.Cleanup(srv.Close)
 

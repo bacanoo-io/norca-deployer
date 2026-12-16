@@ -117,10 +117,10 @@ func TestRun_TreeLayers(t *testing.T) {
 	var fetches atomic.Int32
 
 	files := map[string]string{
-		"r/workbook/fleet/cluster/acl/policies/dev.acl.hcl": `policy "dev" {}`,
-		"r/workbook/regions/eu/workbook.hcl":                `layers = ["../../fleet", "."]`,
-		"r/workbook/regions/us/workbook.hcl":                `layers = ["../../fleet", "."]`,
-		"r/stacks/other/stack.hcl":                          stackHCL,
+		"r/workbook/fleet/shared/acl/policies/dev.acl.hcl": `policy "dev" {}`,
+		"r/workbook/regions/eu/workbook.hcl":               `layers = ["../../fleet", "."]`,
+		"r/workbook/regions/us/workbook.hcl":               `layers = ["../../fleet", "."]`,
+		"r/stacks/other/stack.hcl":                         stackHCL,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
@@ -148,7 +148,7 @@ func TestRun_TreeLayers(t *testing.T) {
 		t.Fatalf("the files of the subpath: %v", slices.Collect(maps.Keys(got.Files)))
 	}
 
-	if _, ok := got.Layers["workbook/fleet/cluster/acl/policies/dev.acl.hcl"]; !ok || len(got.Layers) != 1 {
+	if _, ok := got.Layers["workbook/fleet/shared/acl/policies/dev.acl.hcl"]; !ok || len(got.Layers) != 1 {
 		t.Fatalf("the files of the layers: %v", slices.Collect(maps.Keys(got.Layers)))
 	}
 
@@ -268,8 +268,8 @@ func TestRun_TreeLayersSecondFetch(t *testing.T) {
 	t.Parallel()
 
 	srv := newTarballServerOf(t, map[string]string{
-		"r/workbook/fleet/cluster/a.quota.hcl": `quota "a" {}`,
-		"r/workbook/regions/eu/workbook.hcl":   `layers = ["../../fleet", "."]`,
+		"r/workbook/fleet/shared/a.quota.hcl": `quota "a" {}`,
+		"r/workbook/regions/eu/workbook.hcl":  `layers = ["../../fleet", "."]`,
 	})
 	b := &config.GitOpsBinding{Name: "b", Region: "eu", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModePlanOnly},
 		Forgejo: &config.RepoConfig{URL: srv + "/o/r.git", Branch: "main", Subpath: "workbook/regions/eu"}}
@@ -302,7 +302,7 @@ func TestReconciler_AFleetCommitRunsTheRegion(t *testing.T) {
 	at := map[string]map[string]string{first: {}, second: {}}
 	for commit, quota := range map[string]string{first: `quota "apps" { description = "v1" }`, second: `quota "apps" { description = "v2" }`} {
 		maps.Copy(at[commit], region)
-		at[commit]["r/workbook/fleet/cluster/quotas/apps.quota.hcl"] = quota
+		at[commit]["r/workbook/fleet/shared/quotas/apps.quota.hcl"] = quota
 	}
 
 	var head atomic.Value
@@ -329,7 +329,7 @@ func TestReconciler_AFleetCommitRunsTheRegion(t *testing.T) {
 	r.RegisterBinding(b)
 
 	quota := func() string {
-		return string(tree.fetched.Load().Layers["workbook/fleet/cluster/quotas/apps.quota.hcl"])
+		return string(tree.fetched.Load().Layers["workbook/fleet/shared/quotas/apps.quota.hcl"])
 	}
 
 	if err := r.ReconcileBinding(t.Context(), b.Name, triggerPoll, &WebhookEvent{Branch: "main", CommitSHA: first}); err != nil {

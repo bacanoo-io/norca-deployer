@@ -172,7 +172,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `acl.enabled` | `false` | Enable ACLs |
 | `acl.auto_bootstrap` | `false` | Bootstrap once and store the token |
 | `acl.management_token_output` | `.norca-deployer/management-token-<region>` | Token file (the region is `metadata.region`) |
-| `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies). `validate` warns about each one: it belongs in `cluster/acl/policies/<name>.acl.hcl` of a [workbook](workbook.md#next-to-a-node-plan) |
+| `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies). `validate` warns about each one: it belongs in `shared/acl/policies/<name>.acl.hcl` of a [workbook](workbook.md#next-to-a-node-plan) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 
 See [Security](security.md).
@@ -370,7 +370,7 @@ Namespaces `apply` creates after the cluster is up, before the secrets and the R
 adds more, or lists `norca-system` to manage its description and meta. An existing namespace gets
 the description and meta of the plan and keeps its other settings; a namespace is never deleted.
 See [Namespaces](secrets-and-policies.md#namespaces). `validate` warns about each namespace of the list but
-`norca-system` and `default`: it belongs in `cluster/namespaces/<name>.namespace.hcl` of a
+`norca-system` and `default`: it belongs in `shared/namespaces/<name>.namespace.hcl` of a
 [workbook](workbook.md#next-to-a-node-plan), whose first run takes it over with `--adopt` (`apply --adopt` for the
 plan's `workbook` block).
 
@@ -656,6 +656,6 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `description` | Description |
 | `meta` | Pool meta |
 
-`validate` warns about each pool: it belongs in `cluster/node-pools/<name>.pool.hcl` of a
+`validate` warns about each pool: it belongs in `shared/node-pools/<name>.pool.hcl` of a
 [workbook](workbook.md#next-to-a-node-plan), whose first run takes it over with `--adopt` (`apply --adopt` for the
 plan's `workbook` block).

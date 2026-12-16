@@ -221,7 +221,7 @@ func (im *Importer) namespaces(ctx context.Context, out *Imported, owned map[str
 			return err
 		}
 
-		out.Files["cluster/namespaces/"+label+".namespace.hcl"] = data
+		out.Files["shared/namespaces/"+label+".namespace.hcl"] = data
 	}
 
 	return nil
@@ -255,7 +255,7 @@ func (im *Importer) quotas(ctx context.Context, out *Imported, owned map[string]
 			continue
 		}
 
-		out.Files["cluster/quotas/"+q.Name+".quota.hcl"] = data
+		out.Files["shared/quotas/"+q.Name+".quota.hcl"] = data
 	}
 
 	return nil
@@ -305,7 +305,7 @@ func (im *Importer) policies(ctx context.Context, out *Imported, owned map[strin
 			return err
 		}
 
-		out.Files["cluster/acl/policies/"+label+".acl.hcl"] = data
+		out.Files["shared/acl/policies/"+label+".acl.hcl"] = data
 	}
 
 	return nil

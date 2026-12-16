@@ -372,7 +372,7 @@ func TestBindingStatus_PauseUntilNewCommit(t *testing.T) {
 func TestDestroyStacksAndOwnedReleases(t *testing.T) {
 	f := &fakeNorca{}
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}}
-	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "workbook-cluster", Namespace: "default"}, {Stack: "workbook-ns-apps", Namespace: "apps"}}}
+	st := &BindingStatus{Stacks: []StackOutcome{{Stack: "workbook-shared", Namespace: "default"}, {Stack: "workbook-ns-apps", Namespace: "apps"}}}
 
 	if err := DestroyStacks(t.Context(), &Runner{Client: f}, b, st); err != nil {
 		t.Fatal(err)

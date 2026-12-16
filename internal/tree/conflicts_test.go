@@ -18,8 +18,8 @@ func TestPlanConflicts(t *testing.T) {
 	t.Parallel()
 
 	fsys := withWrittenStack(sampleTree())
-	fsys["cluster/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops\" {\n  name = \"ops\"\n}\n")}
-	fsys["cluster/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
+	fsys["shared/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops\" {\n  name = \"ops\"\n}\n")}
+	fsys["shared/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -64,11 +64,11 @@ func TestPlanConflicts(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"the ACL policy ops is in security.acl.policies of the plan and in cluster/acl/policies/ops.acl.hcl",
+		"the ACL policy ops is in security.acl.policies of the plan and in shared/acl/policies/ops.acl.hcl",
 		"the secret apps/api/db is in secrets.bootstrap of the plan and in namespaces/apps/secrets/api/db.hcl",
 		"the Variable apps/api-config is in secrets.bootstrap of the plan and in namespaces/apps/variables/api-config.var.hcl",
 		"the stack data is the stack of the plan's rigger section and a stack of the workbook",
-		"the namespace norca-system is created by apply of the plan and in cluster/namespaces/norca-system.namespace.hcl",
+		"the namespace norca-system is created by apply of the plan and in shared/namespaces/norca-system.namespace.hcl",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in\n%v", want, err)
@@ -80,16 +80,16 @@ func TestPlanConflicts(t *testing.T) {
 	}
 }
 
-// A node pool in node_pools of the plan and in cluster/node-pools/ of the
+// A node pool in node_pools of the plan and in shared/node-pools/ of the
 // workbook is a conflict, as a namespace is; a pool only one side has is
 // none.
 func TestPlanConflicts_NodePools(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["cluster/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"gpu\" {\n  description = \"GPU nodes\"\n}\n")}
-	fsys["cluster/node-pools/edge-x.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"edge-x\" {\n  name = \"edge\"\n}\n")}
-	fsys["cluster/node-pools/batch.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"batch\" {}\n")}
+	fsys["shared/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"gpu\" {\n  description = \"GPU nodes\"\n}\n")}
+	fsys["shared/node-pools/edge-x.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"edge-x\" {\n  name = \"edge\"\n}\n")}
+	fsys["shared/node-pools/batch.pool.hcl"] = &fstest.MapFile{Data: []byte("node_pool \"batch\" {}\n")}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -104,8 +104,8 @@ func TestPlanConflicts_NodePools(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"the node pool gpu is created by apply of the plan and in cluster/node-pools/gpu.pool.hcl of the workbook",
-		"the node pool edge is created by apply of the plan and in cluster/node-pools/edge-x.pool.hcl of the workbook",
+		"the node pool gpu is created by apply of the plan and in shared/node-pools/gpu.pool.hcl of the workbook",
+		"the node pool edge is created by apply of the plan and in shared/node-pools/edge-x.pool.hcl of the workbook",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in\n%v", want, err)

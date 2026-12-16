@@ -52,7 +52,7 @@ func TestBuild_WrittenStack(t *testing.T) {
 	}
 
 	// The generated stacks first, the written ones after them.
-	if !slices.Equal(names, []string{"workbook-cluster", "workbook-ns-apps", "workbook-ns-web", "data"}) {
+	if !slices.Equal(names, []string{"workbook-shared", "workbook-ns-apps", "workbook-ns-web", "data"}) {
 		t.Fatalf("stacks %v", names)
 	}
 
@@ -142,6 +142,13 @@ func TestBuild_WrittenStackRefused(t *testing.T) {
 				f["stacks/workbook-ns-x/stack.hcl"] = &fstest.MapFile{Data: []byte(stackHCL("workbook-ns-x", ""))}
 			},
 			want: "the name workbook-ns-x is reserved",
+		},
+		{
+			name: "the name of the shared stack",
+			edit: func(f fstest.MapFS) {
+				f["stacks/workbook-shared/stack.hcl"] = &fstest.MapFile{Data: []byte(stackHCL("workbook-shared", ""))}
+			},
+			want: "the name workbook-shared is reserved",
 		},
 		{
 			name: "a reserved release name",
