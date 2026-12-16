@@ -57,6 +57,51 @@ type cluster struct {
 	region       string
 	planRegions  []string
 	regionsAsked int
+	// checks answer POST /v1/rigger/stack/check per stack: "unchanged", or
+	// the reason of a send ("package", "failed", ...); a stack not in it is
+	// sent as new. nil answers HTTP 404, as servers without the check do.
+	// checked are the stacks of each check.
+	checks  map[string]string
+	checked [][]string
+}
+
+// check answers POST /v1/rigger/stack/check; c.mu is held.
+func (c *cluster) check(body []byte) (int, string, error) {
+	var req struct {
+		Stacks []struct{ Namespace, Stack string }
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return 0, "", err
+	}
+
+	names := make([]string, 0, len(req.Stacks))
+	for _, s := range req.Stacks {
+		names = append(names, s.Stack)
+	}
+
+	c.checked = append(c.checked, names)
+
+	if c.checks == nil {
+		return http.StatusNotFound, "unknown Rigger stack path", nil
+	}
+
+	results := make([]map[string]string, 0, len(req.Stacks))
+
+	for _, s := range req.Stacks {
+		res := map[string]string{"Namespace": s.Namespace, "Stack": s.Stack, "Answer": "send", "Reason": "new"}
+		if answer, ok := c.checks[s.Stack]; ok {
+			res["Reason"] = answer
+			if answer == "unchanged" {
+				res["Answer"], res["Reason"] = "unchanged", ""
+			}
+		}
+
+		results = append(results, res)
+	}
+
+	out, err := json.Marshal(map[string]any{"Results": results})
+
+	return http.StatusOK, string(out), err
 }
 
 func (c *cluster) API(_ context.Context, method, path string, body []byte) (int, string, error) {
@@ -88,6 +133,8 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		}
 
 		return http.StatusOK, c.info, nil
+	case u.Path == "/v1/rigger/stack/check" && method == http.MethodPost:
+		return c.check(body)
 	case u.Path == "/v1/rigger/stack/plan":
 		c.planned++
 		c.planRegions = append(c.planRegions, u.Query().Get("region"))

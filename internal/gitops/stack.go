@@ -76,6 +76,7 @@ const (
 const (
 	PhaseFetch     = "FETCH"
 	PhaseVerify    = "VERIFY"
+	PhaseCheck     = "CHECK" // the servers' check of which stacks changed
 	PhasePlan      = "PLAN"
 	PhaseApply     = "APPLY"
 	PhaseOperation = "OPERATION"
@@ -127,6 +128,11 @@ type Result struct {
 	// Gated are the releases the run applied whose deployments wait for
 	// approval: the binding is AwaitingApproval until they are decided.
 	Gated []GatedRelease `json:"gated,omitempty"`
+	// Unchanged: the servers' check found the stack as they applied it
+	// last; it was not sent, and the run is OutcomeInSync.
+	Unchanged bool `json:"unchanged,omitempty"`
+	// SendReason is why the servers' check had the stack sent, in words.
+	SendReason string `json:"send_reason,omitempty"`
 }
 
 // StackOutcome is how a stack of a tree binding's run ended.
@@ -137,12 +143,20 @@ type StackOutcome struct {
 	Operation string `json:"operation,omitempty"`
 	// Reason says why a stack with changes was not applied (OutcomeHeld).
 	Reason string `json:"reason,omitempty"`
+	// SendReason is why the servers' check had the stack sent, in words:
+	// the stack of a release kept without prune is sent until an apply with
+	// prune removes it, and is in sync meanwhile.
+	SendReason string `json:"send_reason,omitempty"`
 }
 
 // OutcomeHeld is a stack of a tree binding that the run planned and left
 // for a person: its plan changes a kind outside the policy's auto_apply,
 // or a stack before it was held.
 const OutcomeHeld = "held"
+
+// OutcomeUnchanged is a stack of a tree binding that the servers' check
+// found as they applied it last: it was not sent, and is in sync.
+const OutcomeUnchanged = "unchanged"
 
 // ReleaseOutcome is what an operation did to a release: its action
 // (install, upgrade, remove, ...) and the revision it made.
@@ -164,10 +178,12 @@ func (r *Result) String() string {
 	if r.Stacks != nil {
 		what = fmt.Sprintf("workbook %s (%d stacks)", r.Stack, len(r.Stacks))
 	}
-	switch r.Outcome {
-	case OutcomeInSync:
+	switch {
+	case r.Outcome == OutcomeInSync && r.Unchanged:
+		return fmt.Sprintf("%s%s is in sync: %s", what, at, NotSent)
+	case r.Outcome == OutcomeInSync:
 		return fmt.Sprintf("%s%s is in sync", what, at)
-	case OutcomePlanned:
+	case r.Outcome == OutcomePlanned:
 		return fmt.Sprintf("%s%s planned, nothing applied", what, at)
 	}
 	waits := ""
@@ -288,6 +304,11 @@ type StackRun struct {
 	// signature vouches for its files, so they are sent only to servers
 	// that evaluate stacks in a process of their own (Runner.Run sets it).
 	Isolation *IsolationCheck
+	// Full has Sync send the stack without asking the servers first whether
+	// it changed since their last apply (CheckStacks): --full, the binding
+	// option full, a heal, and a caller that asked already (a workbook run
+	// asks for all its stacks at once).
+	Full bool
 }
 
 // label is what the errors of the run name it by.
@@ -530,6 +551,11 @@ type Runner struct {
 	// the zero value fetches into a temporary cache, anonymously.
 	Sources Sources
 
+	// Full sends every stack of a run without asking the servers first
+	// whether it changed since their last apply (--full); the binding
+	// option full does so for its runs.
+	Full bool
+
 	// isolation asks the servers of each region once for all the runs of
 	// the runner (apply runs every binding of a plan with one).
 	isolation IsolationCheck
@@ -580,6 +606,12 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 	// nothing.
 	if err := r.checkRegion(ctx, b); err != nil {
 		return nil, err
+	}
+
+	// --full is the binding option full for this run: the tree applier
+	// reads it from the binding.
+	if r.Full && !b.Full() {
+		b = b.WithFull()
 	}
 
 	if b.IsSource() {
@@ -653,6 +685,7 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Commit:    res.CommitSHA,
 		Origin:    OriginOf(opts.URL, res),
 		Isolation: isolation,
+		Full:      b.Full(),
 	}
 
 	out, err := r.syncAndTest(ctx, b, run)
@@ -1083,9 +1116,11 @@ func (r *Runner) report(e Event) {
 	}
 }
 
-// Sync has the servers bring the cluster to a fetched stack. It plans the
-// stack; when the plan has nothing to do the stack is in sync, and a run
-// that only plans stops there too. Otherwise it starts the apply and
+// Sync has the servers bring the cluster to a fetched stack. Unless the run
+// is Full it first asks the servers whether the stack changed since their
+// last apply (CheckStacks): an unchanged one is not sent, and is in sync. It
+// plans the stack; when the plan has nothing to do the stack is in sync, and
+// a run that only plans stops there too. Otherwise it starts the apply and
 // follows its operation to the end, passing on the records of its log. An
 // operation that ends Interrupted is applied again, maxApplies times at
 // most. While another operation of the stack runs (the HTTP 409 that names
@@ -1097,7 +1132,50 @@ func (r *Runner) Sync(ctx context.Context, run *StackRun) (*Result, error) {
 		return nil, err
 	}
 
+	if !run.Full {
+		if res, err := s.check(ctx); res != nil || err != nil {
+			return res, err
+		}
+	}
+
 	return s.do(ctx)
+}
+
+// check asks the servers whether the stack of s changed since their last
+// apply: the result of the run when it did not, nil when it is to be sent.
+func (s *stackSync) check(ctx context.Context) (*Result, error) {
+	entry, err := s.checkEntry(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if entry.sent {
+		// A published stack has no package to compare: it is sent.
+		return nil, nil
+	}
+
+	checks, err := CheckStacks(ctx, []*CheckEntry{entry}, s.runner.report)
+	if err != nil {
+		return nil, s.errorf("%w", err)
+	}
+
+	c := checks[0]
+	if c.Unchanged {
+		s.stack = c.Stack
+		s.report(PhasePlan, "the stack %s is %s: the servers applied it last as it is", s.stack, NotSent)
+
+		res := s.result(OutcomeInSync)
+		res.Unchanged = true
+
+		return res, nil
+	}
+
+	// A new stack is sent without a word: it is the first apply.
+	if s.sendReason = c.SendReason(); s.sendReason != "" && c.Reason != checkReasonNew {
+		s.report(PhasePlan, "the stack %s is sent: %s", c.Stack, s.sendReason)
+	}
+
+	return nil, nil
 }
 
 // Plan has the servers plan a stack and returns their plan and warnings,
@@ -1163,15 +1241,16 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 		if packer == nil {
 			packer = &Packer{}
 		}
-		archive, warnings, err := packer.PackIn(ctx, run.Files, run.Dir)
+		pk, warnings, err := packer.packIn(ctx, run.Files, run.Dir)
 		if err != nil {
 			return nil, s.errorf("%w", err)
 		}
 		for _, w := range warnings {
 			r.report(Event{Phase: PhaseVerify, Details: w, Commit: run.Commit})
 		}
-		req.Files = archive
+		req.Files, s.name = pk.archive, pk.stack
 	}
+	s.archive = req.Files
 	var err error
 	if len(run.Values) > 0 {
 		if req.ValuesJSON, err = json.Marshal(run.Values); err != nil {
@@ -1190,6 +1269,13 @@ type stackSync struct {
 	runner *Runner
 	run    *StackRun
 	body   []byte
+
+	// archive is the package the body sends, nil for a published stack;
+	// name the name of the stack it records, once known (checkEntry).
+	archive []byte
+	name    string
+	// sendReason is why the servers' check had the stack sent, in words.
+	sendReason string
 
 	// stack is the name of the stack, once a plan answered it.
 	stack string
@@ -1232,7 +1318,7 @@ func (s *stackSync) report(phase, format string, args ...any) {
 }
 
 func (s *stackSync) result(outcome string) *Result {
-	return &Result{Outcome: outcome, Stack: s.stack, Commit: s.run.Commit, Operation: s.operation}
+	return &Result{Outcome: outcome, Stack: s.stack, Commit: s.run.Commit, Operation: s.operation, SendReason: s.sendReason}
 }
 
 func (s *stackSync) do(ctx context.Context) (*Result, error) {

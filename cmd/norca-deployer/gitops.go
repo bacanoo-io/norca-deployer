@@ -200,6 +200,7 @@ type runFlags struct {
 	noVerify   bool
 	treeConfig string
 	adopt      bool
+	full       bool
 }
 
 // treeApplier is the applier of the tree bindings, with the startup
@@ -418,7 +419,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
-	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Sources: cliSources(), Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
 	// Without verify keys the run asks the servers before it sends the
@@ -747,6 +748,7 @@ func newGitOpsCmd() *cobra.Command {
 	runCmd.MarkFlagsMutuallyExclusive("verify-key-file", "no-verify")
 	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
 	f.BoolVar(&run.adopt, "adopt", false, "Take over the releases another stack or manager owns (this run only; a binding never does)")
+	f.BoolVar(&run.full, "full", false, "Send every stack, without asking the servers which of them changed since their last apply")
 
 	// 2. norca-deployer gitops daemon
 	daemon := &daemonFlags{}
@@ -899,6 +901,9 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		line := s.Stack + " " + s.Outcome
 		if s.Reason != "" {
 			line += ": " + s.Reason
+		}
+		if s.SendReason != "" {
+			line += " (sent: " + s.SendReason + ")"
 		}
 		fmt.Fprintf(out, "    %-9s %s\n", "Stack:", line)
 	}

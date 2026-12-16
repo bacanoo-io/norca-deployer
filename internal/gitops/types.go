@@ -128,7 +128,7 @@ type LogEntry struct {
 	Operation   string    `json:"operation,omitempty"` // the operation of the servers, once it started
 	Author      string    `json:"author,omitempty"`
 	Message     string    `json:"message,omitempty"`
-	Phase       string    `json:"phase"` // "TRIGGER", "FETCH", "VERIFY", "PLAN", "APPLY", "OPERATION", "SUCCESS", "FAILED"
+	Phase       string    `json:"phase"` // "TRIGGER", "FETCH", "VERIFY", "CHECK", "PLAN", "APPLY", "OPERATION", "SUCCESS", "FAILED"
 	Details     string    `json:"details"`
 	DurationMs  int64     `json:"duration_ms,omitempty"`
 	Error       string    `json:"error,omitempty"`

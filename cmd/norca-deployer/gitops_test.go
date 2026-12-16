@@ -76,6 +76,10 @@ type cluster struct {
 	// info is the answer of GET /v1/rigger/info; empty is HTTP 404, as
 	// servers before the evaluation in a process of their own answer.
 	info string
+	// checks counts the checks of which stacks changed
+	// (POST /v1/rigger/stack/check), which the test cluster does not have:
+	// HTTP 404, and every stack is sent. They are not in calls.
+	checks int
 }
 
 func newCluster(t *testing.T) (*cluster, string) {
@@ -92,6 +96,11 @@ func (c *cluster) handler() http.Handler {
 		body, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/rigger/stack/check" {
+			c.checks++
+			http.Error(w, "unknown Rigger stack path", http.StatusNotFound)
+			return
+		}
 		c.calls = append(c.calls, r.Method+" "+r.URL.RequestURI())
 		c.tokens = append(c.tokens, r.Header.Get("X-Nomad-Token"))
 		var members map[string]json.RawMessage
@@ -232,6 +241,11 @@ func TestGitOpsRun_PlansAStackOfTheFlags(t *testing.T) {
 	if len(c.calls) != 1 || c.calls[0] != "PUT /v1/rigger/stack/plan?namespace=production" || c.tokens[0] != "cluster-token" {
 		t.Fatalf("calls %v tokens %v", c.calls, c.tokens)
 	}
+	// The servers were asked first whether the stack changed; the test
+	// cluster cannot tell, and the stack is sent with a warning.
+	if c.checks != 1 || !strings.Contains(stdout, "[CHECK] warning: the servers cannot check stacks; every stack is sent") {
+		t.Errorf("%d checks, stdout:\n%s", c.checks, stdout)
+	}
 	body := c.bodies[0]
 	// The values of --var are text: the servers convert them to the types
 	// of the variables.
@@ -357,6 +371,16 @@ func TestGitOpsRun_BindingOfThePlan(t *testing.T) {
 	c.mu.Lock()
 	if got := string(c.bodies[0]["ValuesJSON"]); got != `{"name":"web","replicas":3}` {
 		t.Errorf("values %s", got)
+	}
+	c.mu.Unlock()
+
+	// --full sends the stack without asking the servers whether it changed.
+	if code, _, stderr = execute(t, "gitops", "run", "-c", plan, "--server", server, "--full"); code != exitOK {
+		t.Fatalf("--full: code %d stderr %s", code, stderr)
+	}
+	c.mu.Lock()
+	if c.checks != 1 || len(c.calls) != 2 {
+		t.Errorf("--full: %d checks, calls %v", c.checks, c.calls)
 	}
 	c.mu.Unlock()
 

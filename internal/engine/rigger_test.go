@@ -261,6 +261,12 @@ rigger:
 		t.Fatalf("calls %v, want %v", api.calls, want)
 	}
 
+	// The servers were asked first whether the stack changed; the fake
+	// cannot tell, and the stack is sent.
+	if api.checks != 1 {
+		t.Errorf("%d checks, want 1", api.checks)
+	}
+
 	sent := sentTo(t, api, api.calls[1])
 	if !sent.Prune {
 		t.Error("prune was not sent")

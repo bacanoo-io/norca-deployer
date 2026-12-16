@@ -100,7 +100,14 @@ type Packer struct {
 
 	mu    sync.Mutex
 	cache *fetch.Fetcher
-	packs map[[sha256.Size]byte][]byte
+	packs map[[sha256.Size]byte]packed
+}
+
+// packed is a stack packed: the archive of its package, and the name of the
+// stack its manifest records, which the servers name the stack by.
+type packed struct {
+	archive []byte
+	stack   string
 }
 
 // NewPacker returns the packer of a run that fetches as s says.
@@ -129,8 +136,18 @@ func (p *Packer) Pack(ctx context.Context, files map[string][]byte) (archive []b
 // PackIn is Pack for the stack in the directory dir of files, whose local
 // modules and parts may be anywhere in them (../modules); "" is Pack.
 func (p *Packer) PackIn(ctx context.Context, files map[string][]byte, dir string) (archive []byte, warnings []string, err error) {
+	pk, warnings, err := p.packIn(ctx, files, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return pk.archive, warnings, nil
+}
+
+// packIn is PackIn with the name of the stack the package records.
+func (p *Packer) packIn(ctx context.Context, files map[string][]byte, dir string) (packed, []string, error) {
 	if len(files) == 0 {
-		return nil, nil, errors.New("the stack has no files")
+		return packed{}, nil, errors.New("the stack has no files")
 	}
 
 	dir = cmp.Or(dir, ".")
@@ -140,22 +157,22 @@ func (p *Packer) PackIn(ctx context.Context, files map[string][]byte, dir string
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if archive, ok := p.packs[key]; ok {
-		return archive, nil, nil
+	if pk, ok := p.packs[key]; ok {
+		return pk, nil, nil
 	}
 
-	archive, warnings, err = p.pack(ctx, mapFS(files), dir)
+	pk, warnings, err := p.pack(ctx, mapFS(files), dir)
 	if err != nil {
-		return nil, nil, err
+		return packed{}, nil, err
 	}
 
 	if p.packs == nil {
-		p.packs = map[[sha256.Size]byte][]byte{}
+		p.packs = map[[sha256.Size]byte]packed{}
 	}
 
-	p.packs[key] = archive
+	p.packs[key] = pk
 
-	return archive, warnings, nil
+	return pk, warnings, nil
 }
 
 // PackDir packs the stack in the directory dir of root, whose modules and
@@ -164,11 +181,16 @@ func (p *Packer) PackDir(ctx context.Context, root fs.FS, dir string) (archive [
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return p.pack(ctx, root, dir)
+	pk, warnings, err := p.pack(ctx, root, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return pk.archive, warnings, nil
 }
 
 // pack packs the stack in dir of root; p.mu is held.
-func (p *Packer) pack(ctx context.Context, root fs.FS, dir string) (archive []byte, warnings []string, err error) {
+func (p *Packer) pack(ctx context.Context, root fs.FS, dir string) (pk packed, warnings []string, err error) {
 	var pkg *rigger.Package
 
 	var diags hcl.Diagnostics
@@ -177,23 +199,23 @@ func (p *Packer) pack(ctx context.Context, root fs.FS, dir string) (archive []by
 		pkg, diags = eng.Package(ctx, root, dir)
 	})
 	if err != nil {
-		return nil, nil, err
+		return packed{}, nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
 		// The end of the run, which the diagnostics only quote.
-		return nil, nil, fmt.Errorf("the stack was not packed: %w", err)
+		return packed{}, nil, fmt.Errorf("the stack was not packed: %w", err)
 	}
 
 	if diags.HasErrors() {
-		return nil, nil, fmt.Errorf("the stack was not packed: %w", diagsError(diags))
+		return packed{}, nil, fmt.Errorf("the stack was not packed: %w", diagsError(diags))
 	}
 
 	for _, d := range diags {
 		warnings = append(warnings, diagText(d))
 	}
 
-	return pkg.Archive, warnings, nil
+	return packed{archive: pkg.Archive, stack: pkg.Manifest.Stack}, warnings, nil
 }
 
 // SyncLock resolves the sources of the stack in the directory dir of root,

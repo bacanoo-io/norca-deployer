@@ -7,6 +7,16 @@ GitHub release.
 
 ### Added
 
+- A run sends only the stacks that changed. Before it sends any, a stack binding, a workbook binding, `workbook
+  plan` and `workbook apply` ask the servers in one check (`POST /v1/rigger/stack/check`, 1000 stacks at most
+  each) which of their stacks changed since the servers last applied them in full: the package, the values, how
+  the servers evaluate stacks, or what the apply put in place. A stack answered unchanged is neither sent nor
+  planned: a plan shows it as `unchanged (not sent)`, the outcome of a run as `unchanged`, and it is in sync. A
+  stack sent for a reason shows it, so a stack whose last apply kept a release without prune is in sync, not
+  failed. `--full` (`gitops run`, `workbook plan`, `workbook apply`) and the policy option `full = true` send every
+  stack without asking; servers without the check have every stack sent, with the warning `the servers cannot
+  check stacks; every stack is sent`. A heal asks nothing. See
+  [Only the stacks that changed](doc/gitops.md#only-the-stacks-that-changed).
 - A workbook takes lower **layers**: `layers = ["../../fleet", "."]` in its manifest merges the files of the fleet
   directory below its own, a later layer winning per file, so each region keeps a workbook of its own on top of
   what all regions share. A layer stays in the repository (for a binding, the daemon fetches it at the same commit;

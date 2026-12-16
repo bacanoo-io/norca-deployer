@@ -30,6 +30,10 @@ type apiRecorder struct {
 	answers  map[string]string // "METHOD path": the verbose output of the answer
 	// queued holds answers given once each, in order, before answers.
 	queued map[string][]string
+	// checks counts the checks of which stacks changed
+	// (POST /v1/rigger/stack/check), which the fake does not have: HTTP
+	// 404, and every stack is sent. They are not in calls.
+	checks int
 }
 
 var apiCallRe = regexp.MustCompile(`'-X' '([A-Z]+)' '([^']+)'`)
@@ -44,6 +48,10 @@ func (a *apiRecorder) conn() *connector.FakeConnector {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		call := m[1] + " " + m[2]
+		if path, _, _ := strings.Cut(m[2], "?"); m[1] == "POST" && path == "/v1/rigger/stack/check" {
+			a.checks++
+			return "< HTTP/1.1 404 Not Found\nunknown Rigger stack path", nil, true
+		}
 		a.calls = append(a.calls, call)
 		a.bodies[call] = string(f.Files["/var/lib/norca-deployer/cli.body"])
 		path, _, _ := strings.Cut(m[2], "?")

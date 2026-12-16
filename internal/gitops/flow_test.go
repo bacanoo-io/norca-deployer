@@ -589,7 +589,7 @@ func TestDaemon_DebounceRunsTheLatestPushOnce(t *testing.T) {
 	}
 	// A push runs the plan-only binding unattended, and its archive has no
 	// signature: the servers are asked first how they evaluate stacks.
-	if calls := f.norca.called(); len(calls) != 2 || calls[0] != infoCall+"?namespace=production" || calls[1] != planCall+"?namespace=production" {
+	if calls := f.norca.called(); len(calls) != 3 || calls[0] != infoCall+"?namespace=production" || calls[1] != checkCall || calls[2] != planCall+"?namespace=production" {
 		t.Fatalf("calls %v", calls)
 	}
 	// The servers are told where the stack came from: the address without

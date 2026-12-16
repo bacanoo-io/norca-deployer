@@ -425,6 +425,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding; without it no tag does |
 | `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack; `plan-only`: they plan it, and the plan is logged. `apply`, and a `plan-only` binding that a webhook or the poll runs, need `verify` unless the servers evaluate stacks in a process of their own, which the run asks them ([unsigned stacks](gitops.md#unsigned-stacks)); `validate` warns of it |
 | `bindings[].policy.prune` | `false` | Uninstall the releases the stack owns and no longer has |
+| `bindings[].policy.full` | `false` | Send every stack of a run, without asking the servers which of them changed since their last apply ([only the stacks that changed](gitops.md#only-the-stacks-that-changed)) |
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
 | `bindings[].policy.drift` | `report` | `heal`: a binding that applies sets a drifted release back to its deployed revision (a stack binding); a release whose volume or auth-method secrets drifted is left drifted and reported ([GitOps](gitops.md#status-retries-and-pause)) |

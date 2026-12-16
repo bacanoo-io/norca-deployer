@@ -81,6 +81,9 @@ type treeFlags struct {
 	// configuration (design §11b).
 	placement string
 	proxy     string
+	// full plans every stack without asking the servers which of them
+	// changed (--full).
+	full bool
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -126,6 +129,11 @@ func (f *treeFlags) registerReach(cmd *cobra.Command, withFormat bool) {
 	if withFormat {
 		f.registerFormat(cmd)
 	}
+}
+
+// registerFull registers --full, of workbook plan and apply.
+func (f *treeFlags) registerFull(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.full, "full", false, "Plan every stack, without asking the servers which of them changed since their last apply")
 }
 
 // registerNarrow registers --stack and --namespace.
@@ -380,6 +388,7 @@ func (f *treeFlags) runner(s *treeSetup, w io.Writer) (*tree.Runner, error) {
 		Client: def, ClientFor: clientFor, Report: reportTo(w),
 		Tree: s.tree.Manifest.Tree.Name, Guards: guards,
 		Packer: gitops.NewPacker(cliSources()),
+		Full:   f.full,
 	}, nil
 }
 
@@ -891,6 +900,7 @@ blocked; 1 an error.`,
 	}
 
 	f.register(cmd, true)
+	f.registerFull(cmd)
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "Exit with 2 when there are changes and 3 when the run is blocked")
 	cmd.Flags().StringVar(&out, "out", "", "Save the plan to this file, for workbook apply FILE")
 	return cmd
@@ -985,6 +995,7 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 	}
 
 	f.register(cmd, true)
+	f.registerFull(cmd)
 	f.registerRollbackScope(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "Apply without asking")
 	cmd.Flags().BoolVar(&yesReally, "yes-really", false, "Apply a run of more changes than limits.max_changes")
@@ -1147,6 +1158,11 @@ type stackPlanJSON struct {
 	Plan      *gitops.StackPlan `json:"plan"`
 	Warnings  []string          `json:"warnings,omitempty"`
 	Blocked   string            `json:"blocked,omitempty"`
+	// NotSent: the servers' check found the stack as they applied it last;
+	// it was not sent, and its plan is empty.
+	NotSent bool `json:"not_sent,omitempty"`
+	// SendReason is why the servers' check had the stack sent, in words.
+	SendReason string `json:"send_reason,omitempty"`
 	// Hints are notes for the reader, such as a delete and a create that
 	// may be a rename.
 	Hints []string `json:"hints,omitempty"`
@@ -1169,7 +1185,7 @@ func writePlan(w io.Writer, f *treeFlags, s *treeSetup, plans []*tree.Planned, y
 	}
 	pending := false
 	for _, p := range plans {
-		sp := stackPlanJSON{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Plan: p.Plan, Warnings: p.Warnings}
+		sp := stackPlanJSON{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Plan: p.Plan, Warnings: p.Warnings, NotSent: p.NotSent, SendReason: p.SendReason}
 		if p.Blocked != nil {
 			sp.Blocked = p.Blocked.Error()
 		}

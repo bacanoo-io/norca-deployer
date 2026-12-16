@@ -194,6 +194,12 @@ type Planned struct {
 	// Prune is whether the run prunes: a release to remove is a change
 	// only then.
 	Prune bool
+	// NotSent: the servers' check found the stack as they applied it last;
+	// it was neither sent nor planned, and its plan is empty.
+	NotSent bool
+	// SendReason is why the servers' check had the stack sent, in words;
+	// empty when they gave none or were not asked.
+	SendReason string
 }
 
 // Runner plans and applies the stacks of a tree through the stacks API of
@@ -236,6 +242,11 @@ type Runner struct {
 	// Packer packs the stacks of the run, each once for its plan, its
 	// apply and its status; nil packs each time with a temporary cache.
 	Packer *gitops.Packer
+	// Full plans every stack without asking the servers first which of
+	// them changed since their last apply (--full, the binding option
+	// full, a heal); without it Plan asks for all the stacks in one check
+	// and plans only those to send.
+	Full bool
 }
 
 // check is why the plan of a stack may not be applied: the guards, then
@@ -308,6 +319,9 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Commit:    r.Commit,
 		Origin:    r.Origin,
 		Isolation: r.Isolation,
+		// Plan asked the servers for all the stacks at once: an apply
+		// sends a stack it planned.
+		Full: true,
 		// The plan the apply is made of passes the same guards, with the
 		// resources of the releases it removes.
 		Check: func(p *gitops.StackPlan) error {
@@ -368,12 +382,30 @@ func removedResources(ctx context.Context, client gitops.APIClient, p *gitops.St
 }
 
 // Plan has the servers plan every stack, in order, applying nothing, and
-// says for each whether a guard would block its apply. An error of a plan
-// stops there.
+// says for each whether a guard would block its apply. Unless the run is
+// Full it first asks the servers in one check which stacks changed since
+// their last apply: a stack they answer unchanged is not sent, and its plan
+// is empty (NotSent). An error of a plan stops there.
 func (r *Runner) Plan(ctx context.Context, stacks []*Stack) ([]*Planned, error) {
+	checks, err := r.checkStacks(ctx, stacks)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]*Planned, 0, len(stacks))
 
-	for _, s := range stacks {
+	for i, s := range stacks {
+		var c gitops.StackCheck
+		if checks != nil {
+			c = checks[i]
+		}
+
+		if c.Unchanged {
+			out = append(out, &Planned{Stack: s, Plan: &gitops.StackPlan{Stack: s.Name, Region: s.Region}, Prune: r.Guards.Prune, NotSent: true})
+
+			continue
+		}
+
 		runner, err := r.stacks(s.Name, true)
 		if err != nil {
 			return out, err
@@ -389,10 +421,45 @@ func (r *Runner) Plan(ctx context.Context, stacks []*Stack) ([]*Planned, error) 
 		}
 
 		redactPlan(plan, s)
-		out = append(out, &Planned{Stack: s, Plan: plan, Warnings: warnings, Blocked: r.check(s, plan), Prune: r.Guards.Prune})
+		out = append(out, &Planned{
+			Stack: s, Plan: plan, Warnings: warnings, Blocked: r.check(s, plan), Prune: r.Guards.Prune,
+			SendReason: c.SendReason(),
+		})
 	}
 
 	return out, nil
+}
+
+// checkStacks asks the servers which stacks changed since their last apply
+// (gitops.CheckStacks), each with the client of its plan: one check for all
+// the stacks that share a client. Nil when the run is Full.
+func (r *Runner) checkStacks(ctx context.Context, stacks []*Stack) ([]gitops.StackCheck, error) {
+	if r.Full || len(stacks) == 0 {
+		return nil, nil
+	}
+
+	entries := make([]*gitops.CheckEntry, 0, len(stacks))
+
+	for _, s := range stacks {
+		runner, err := r.stacks(s.Name, true)
+		if err != nil {
+			return nil, err
+		}
+
+		e, err := runner.CheckEntry(ctx, r.run(ctx, runner.Client, s, true))
+		if err != nil {
+			return nil, redact(err, s)
+		}
+
+		entries = append(entries, e)
+	}
+
+	checks, err := gitops.CheckStacks(ctx, entries, r.Report)
+	if err != nil {
+		return nil, fmt.Errorf("workbook %s: %w", r.Tree, err)
+	}
+
+	return checks, nil
 }
 
 // Apply applies the stacks in order, each after the guards passed on the

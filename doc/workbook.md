@@ -425,6 +425,12 @@ the last probe reached the region; a changed placement makes the record stale. A
 
 - **Order.** `workbook-cluster` first, then the stacks of `stack_order`, then the other `workbook-ns-*` stacks by name,
   then the other written stacks by name. One stack at a time: the first stack that fails stops the run.
+- **Only the stacks that changed.** Before the plans, the run asks the servers in one check which of its stacks
+  changed since their last apply ([GitOps](gitops.md#only-the-stacks-that-changed)). A stack they answer unchanged
+  is neither sent nor planned: the plan shows it as `unchanged (not sent)`, the outcome of a binding's run as
+  `unchanged`, and it is in sync. A stack they have sent for a reason shows it (`sent: its values changed since
+  its last apply`). `--full` plans every stack without asking; servers without the check have every stack sent,
+  with a warning.
 - **Generated stacks.** The files of a directory become one module; the deployer writes its `stack.hcl` and
   `metadata.hcl`. The region of the stack is the region of the run.
 - **Written stacks** are sent as they are. The directory name is the stack's name and must be the `name` of its
@@ -582,8 +588,8 @@ A pull request flow: CI runs `workbook validate --changed-since origin/main` and
 | `workbook build --out DIR` | writes the stacks the workbook is applied as, to read or to validate |
 | `workbook validate --changed-since REF` | also lists the files changed since a Git ref by the stacks and kinds they change (`modules/<name>/` counts for every written stack that uses it, and a changed file of a lower layer counts as the workbook's) |
 | `workbook graph [--format text\|dot\|mermaid]` | the order of the stacks and, per written stack, which releases wait for which; from the files |
-| `workbook plan [--detailed-exitcode] [--format json] [--out FILE]` | the servers' plan of every stack and what is blocked; `--out` saves it |
-| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
+| `workbook plan [--detailed-exitcode] [--format json] [--out FILE] [--full]` | the servers' plan of every stack that changed since their last apply, and what is blocked; `--full` plans every stack; `--out` saves it |
+| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan] [--full]` | plans, shows the plans, asks, and applies the stacks in order; with `PLAN_FILE` applies a saved plan |
 | `workbook status [--versions] [--format json] [--addr A]` | the releases of each stack, their revision, status and drift, its last operation, orphan releases, and the versions; with `--addr`, the state of a running `workbook watch` |
 | `workbook diff [--detailed-exitcode]` | only the drift of the releases (2 with `--detailed-exitcode` when a release drifted) |
 | `workbook runs` | the operations of the workbook's stacks, the newest first |
@@ -622,7 +628,8 @@ object) read no workbook either: a flag of the workbook with them (`-d`, `--stac
 | 3 | the run is blocked: a guard, mixed versions, or a stale saved plan |
 | 4 | a rollback after a failure failed |
 
-`--format json` writes the plan as `norca.io/workbook/plan/v1`, the status as `norca.io/workbook/status/v1`, the
+`--format json` writes the plan as `norca.io/workbook/plan/v1` (a stack not sent has `not_sent`, one sent for a
+reason `send_reason`), the status as `norca.io/workbook/status/v1`, the
 result of `validate` as `norca.io/workbook/validate/v1`, of `test` as `norca.io/workbook/test/v1`, the drift as
 `norca.io/workbook/diff/v1` and the operations as `norca.io/workbook/runs/v1`; a saved plan is
 `norca.io/workbook/savedplan/v1`.

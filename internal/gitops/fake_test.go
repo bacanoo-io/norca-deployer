@@ -136,6 +136,50 @@ type fakeNorca struct {
 	// setRelease and setDeployment change them under the lock.
 	releases    map[string]fakeAnswer
 	deployments map[string]fakeAnswer
+
+	// checkAnswers answer POST /v1/rigger/stack/check per stack name:
+	// "unchanged", or the reason of a send ("package", "failed", ...; ""
+	// for none); a stack not in it is sent as new. checkStatus, when not
+	// 0, answers every check with that status: 404 is servers without it.
+	// checks are the stacks of each check the fake answered or refused.
+	checkAnswers map[string]string
+	checkStatus  int
+	checks       [][]stackCheck
+}
+
+// checkAnswer is the answer of POST /v1/rigger/stack/check.
+func (f *fakeNorca) checkAnswer(body []byte) fakeAnswer {
+	var req struct{ Stacks []stackCheck }
+	if err := json.Unmarshal(body, &req); err != nil {
+		panic(err)
+	}
+	f.checks = append(f.checks, req.Stacks)
+	if f.checkStatus != 0 {
+		return fakeAnswer{status: f.checkStatus, body: "unknown Rigger stack path"}
+	}
+	results := make([]stackCheckResult, 0, len(req.Stacks))
+	for _, c := range req.Stacks {
+		res := stackCheckResult{Namespace: c.Namespace, Stack: c.Stack, Answer: checkSend, Reason: checkReasonNew}
+		if answer, ok := f.checkAnswers[c.Stack]; ok {
+			res.Reason = answer
+			if answer == checkUnchanged {
+				res.Answer, res.Reason = checkUnchanged, ""
+			}
+		}
+		results = append(results, res)
+	}
+	out, err := json.Marshal(struct{ Results []stackCheckResult }{results})
+	if err != nil {
+		panic(err)
+	}
+	return fakeAnswer{status: http.StatusOK, body: string(out)}
+}
+
+// checked returns the stacks of each check so far.
+func (f *fakeNorca) checked() [][]stackCheck {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]stackCheck(nil), f.checks...)
 }
 
 // setRelease sets the answer of GET /v1/release/<name>.
@@ -191,6 +235,8 @@ func (f *fakeNorca) API(ctx context.Context, method, path string, body []byte) (
 			region = "eu"
 		}
 		a = fakeAnswer{status: http.StatusOK, body: `["` + region + `"]`}
+	case method == http.MethodPost && u.Path == stackCheckPath:
+		a = f.checkAnswer(body)
 	case method == http.MethodPut && u.Path == "/v1/rigger/stack/plan":
 		f.record(path, body)
 		if a = next(&f.plans); a == (fakeAnswer{}) {
@@ -367,6 +413,7 @@ func (f *fakeNorca) asked() []fakeRequest {
 }
 
 const (
+	checkCall   = "POST /v1/rigger/stack/check"
 	planCall    = "PUT /v1/rigger/stack/plan"
 	applyCall   = "PUT /v1/rigger/stack/apply"
 	regionsCall = "GET /v1/regions"

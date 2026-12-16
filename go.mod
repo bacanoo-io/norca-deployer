@@ -4,7 +4,8 @@ go 1.27.5
 
 // The Norca API client and the controller SDK of the checkout next to this
 // repository, as in norca-platform. Only cmd/norca-gitops (internal/operator)
-// imports them; the norca-deployer binary must not.
+// imports them; the norca-deployer binary must not (a test of internal/gitops
+// may: it keeps the hash of the values of a stack check that of the API).
 //
 // The Rigger library of the same checkout packs every stack that both
 // programs send to the servers (internal/gitops, Engine.Package), as norca

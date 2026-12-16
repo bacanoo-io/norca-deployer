@@ -341,6 +341,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
 		Isolation:      isolation,
 		Packer:         gitops.PackerOf(ctx),
+		Full:           b.Full(),
 	}
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop
 
@@ -361,13 +362,18 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 
 	for _, p := range plans {
 		outcome := gitops.OutcomeInSync
-		if HasChanges(p) {
+
+		switch {
+		case p.NotSent:
+			// In sync, as a stack the servers planned unchanged.
+			outcome = gitops.OutcomeUnchanged
+		case HasChanges(p):
 			outcome = gitops.OutcomePlanned
 			pending = append(pending, p.Stack)
 		}
 
 		say(gitops.PhasePlan, "stack %s: %s", p.Stack.Name, planLine(p))
-		res.Stacks = append(res.Stacks, gitops.StackOutcome{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Outcome: outcome})
+		res.Stacks = append(res.Stacks, gitops.StackOutcome{Stack: p.Stack.Name, Namespace: p.Stack.Namespace, Outcome: outcome, SendReason: p.SendReason})
 	}
 
 	var blocked []string
@@ -531,6 +537,10 @@ func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, 
 		Isolation: isolation,
 		Only:      healOnly(drifted, b.Prune(), bt.self),
 		Packer:    gitops.PackerOf(ctx),
+		// A drifted release is applied again whatever the record of its
+		// stack says: the servers' check does not look at the resources
+		// of a release.
+		Full: true,
 	}
 
 	// A heal of the daemon and the watcher goes with their client's token;
@@ -695,13 +705,19 @@ func planLine(p *Planned) string {
 		}
 	}
 
-	if len(parts) == 0 {
-		return "nothing to do"
+	line := strings.Join(parts, ", ")
+
+	switch {
+	case p.NotSent:
+		return gitops.NotSent
+	case len(parts) == 0:
+		line = "nothing to do"
+	case p.Blocked != nil:
+		line += "; blocked"
 	}
 
-	line := strings.Join(parts, ", ")
-	if p.Blocked != nil {
-		line += "; blocked"
+	if p.SendReason != "" {
+		line += " (sent: " + p.SendReason + ")"
 	}
 
 	return line

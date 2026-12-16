@@ -14,11 +14,13 @@ A binding ties one stack directory of a repository to a namespace and a region. 
    without one, a run that applies or that nobody started by hand first asks the servers whether they evaluate
    stacks in a process of their own ([below](#unsigned-stacks)),
 3. packs the stack as `norca rigger stack apply` packs it (see [Rigger stacks](rigger.md#how-the-stack-is-applied))
-   and sends the package to the servers with `PUT /v1/rigger/stack/plan`. The servers evaluate the stack and
+   and [asks the servers](#only-the-stacks-that-changed) whether it changed since their last apply: a stack
+   that did not is not sent, and is **in sync**,
+4. sends the package to the servers with `PUT /v1/rigger/stack/plan`. The servers evaluate the stack and
    answer what an apply would do to each release,
-4. stops when the plan has nothing to do (the stack is **in sync**), or when the binding
+5. stops when the plan has nothing to do (the stack is **in sync**), or when the binding
    [only plans](#policy),
-5. otherwise starts the apply with `PUT /v1/rigger/stack/apply`. The servers run it as an operation (an object
+6. otherwise starts the apply with `PUT /v1/rigger/stack/apply`. The servers run it as an operation (an object
    of the kind `rigger.norca.io/Operation`); the run passes on the log of the operation and waits for its end.
 
 - `stack.hcl` must be at the root of the `subpath`. The package holds that directory, the stack's own modules and
@@ -43,6 +45,33 @@ A binding ties one stack directory of a repository to a namespace and a region. 
   in the cache directory of the user (`norca-deployer/rigger`), the operator's in its data directory
   (`-data-dir`). A run packs each stack once, for its plan, its apply and its status.
 - Files and directories whose name starts with a dot (`.env`, `.rigger/`) are not sent.
+
+### Only the stacks that changed
+
+Before a run sends its stacks, it asks the servers in one request (`POST /v1/rigger/stack/check`) which of them
+changed since the servers last applied them in full. For each stack the request holds its namespace, its name,
+the digest of its package and the hash of its values; nothing is rendered. A stack the servers answer
+`unchanged` is not sent: the run shows it as `unchanged (not sent)` and it is in sync, as a stack whose plan has
+nothing to do. The servers have a stack sent, with a reason the run shows, when they have no record of an apply
+of it, when its package or its values changed, when they evaluate stacks otherwise since (a new version, other
+settings), when its last apply did not do all it planned (it failed, still runs, or kept a release to remove
+without `prune`), or when something that apply put in place is gone or changed (a release uninstalled, rolled
+back or taken over, a secret written).
+
+- A workbook run asks once for all its stacks, a stack binding once for its stack; a check holds at most 1000
+  stacks, so a larger run sends several.
+- A stack whose last apply kept a release because `prune` was off is sent on every run until an apply with
+  `prune` removes the release; without `prune` it stays in sync, and its outcome gives the reason it was sent.
+- A stack the token may not plan is answered as one to send, with no reason: its plan then fails as before, with
+  the error of the servers.
+- A release whose resources drifted is no change to the check: [drift](#status-retries-and-pause) and its heal
+  see it, and a heal asks nothing.
+- A published stack is always sent: the servers fetch it themselves.
+- Servers without the check (HTTP 404) have every stack sent, with one warning per run: `the servers cannot
+  check stacks; every stack is sent`. A check that fails otherwise has the stacks sent too, with a warning that
+  names the failure.
+- `--full` (`gitops run`, `workbook plan`, `workbook apply`) and the policy option `full = true` send every stack
+  without asking.
 - A stack directory can have 4096 files and 64 MiB at most, and 16 MiB compressed.
 - The `rigger` block of the stack names its namespace and its region. The `namespace` and the `region` of the
   binding are where the request is sent, and must be the same: the servers refuse a stack of another namespace
@@ -203,6 +232,7 @@ them for `values` only.
 policy {
   mode          = "plan-only"   # apply (default) | plan-only
   prune         = true          # default false
+  full          = false         # true: send every stack, without asking the servers which changed
   poll_interval = "60s"         # default 60s, at least 10s; "off" polls never
   max_failures  = 3             # failed runs in a row before the binding is Degraded; 0 never
   drift         = "report"      # report (default) | heal: set drifted releases back to their deployed revision
@@ -215,6 +245,8 @@ policy {
   releases to install, upgrade and remove, the secrets and the generated values.
 - `prune = true` uninstalls the releases the stack owns and no longer has. Without it they stay, and the plan
   says so; a stack that differs from the cluster only by such releases is in sync.
+- `full = true` sends every stack of a run to the servers, which plan it, instead of only those that changed
+  since their last apply ([only the stacks that changed](#only-the-stacks-that-changed)).
 
 ### Unsigned stacks
 
@@ -486,7 +518,7 @@ host with `gitlab` or `gitea` in its name is that one, any other `forgejo`.
 `--tag`, `--ref` and `--commit` select other revisions. `--ssh-key-file`, `--known-hosts-file`, `--ca-cert`,
 `--insecure-skip-tls-verify` and `--api-url` match the settings above.
 
-- `--mode apply` or `--mode plan-only`, and `--prune`, are the [policy](#policy) of the run. A run that applies
+- `--mode apply` or `--mode plan-only`, `--prune`, and `--full`, are the [policy](#policy) of the run. A run that applies
   needs `--verify-key-file`, or the `verify` block of its binding, unless the servers evaluate stacks in a process
   of their own ([unsigned stacks](#unsigned-stacks)).
 - `--var name=value` gives a variable of the stack as text; the servers convert it to the type of the variable.

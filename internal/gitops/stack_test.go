@@ -86,7 +86,8 @@ func TestSync_InSyncStopsAfterThePlan(t *testing.T) {
 	if res.Outcome != OutcomeInSync || res.Stack != "demo" || res.Commit != sha || res.Operation != "" {
 		t.Errorf("result %+v", res)
 	}
-	if calls := f.called(); len(calls) != 1 || !strings.HasPrefix(calls[0], planCall) {
+	// The servers' check had the stack sent: it is new to them.
+	if calls := f.called(); len(calls) != 2 || calls[0] != checkCall+"?region=eu" || !strings.HasPrefix(calls[1], planCall) {
 		t.Errorf("calls %v", calls)
 	}
 	if !hasLine(details(events, PhasePlan), "the stack demo is in sync") {
@@ -154,7 +155,8 @@ func TestSync_PlanOnlyLogsThePlanAndStops(t *testing.T) {
 	if res.Outcome != OutcomePlanned || res.Stack != "demo" {
 		t.Errorf("result %+v", res)
 	}
-	if calls := f.called(); len(calls) != 1 || !strings.HasPrefix(calls[0], planCall) {
+	// The servers' check had the stack sent: it is new to them.
+	if calls := f.called(); len(calls) != 2 || calls[0] != checkCall+"?region=eu" || !strings.HasPrefix(calls[1], planCall) {
 		t.Errorf("calls %v", calls)
 	}
 	plan := details(events, PhasePlan)
@@ -188,8 +190,10 @@ func TestSync_ApplyFollowsTheOperationToItsEnd(t *testing.T) {
 		t.Errorf("result %+v", res)
 	}
 
-	// Every request goes to the namespace and the region of the stack.
+	// Every request goes to the namespace and the region of the stack,
+	// the check to its region (the namespace is in its body).
 	want := []string{
+		checkCall + "?region=eu",
 		planCall + "?namespace=production&region=eu",
 		applyCall + "?namespace=production&region=eu",
 		"GET /v1/rigger/operation/" + op + "/log?namespace=production&region=eu&wait=10s",
@@ -277,8 +281,12 @@ func TestSync_SendsTheStackAsFiles(t *testing.T) {
 	if keys := slices.Sorted(maps.Keys(f.asked()[0].Keys)); !slices.Equal(keys, []string{"Files", "Prune"}) {
 		t.Errorf("members %v", keys)
 	}
-	if calls := f.called(); calls[0] != planCall || calls[1] != applyCall {
+	// The check names the namespace of the stack's rigger block.
+	if calls := f.called(); calls[0] != checkCall || calls[1] != planCall || calls[2] != applyCall {
 		t.Errorf("calls %v", calls)
+	}
+	if checks := f.checked(); len(checks) != 1 || checks[0][0].Namespace != "production" || checks[0][0].Stack != "demo" {
+		t.Errorf("checks %+v", checks)
 	}
 }
 
@@ -751,7 +759,7 @@ func TestSync_PlanThatIsRefusedFailsTheRun(t *testing.T) {
 			if answer.body != "" && answer.status != http.StatusOK && !strings.Contains(err.Error(), answer.body) {
 				t.Errorf("the answer of the servers is not in: %v", err)
 			}
-			if len(f.called()) != 1 {
+			if len(f.called()) != 2 {
 				t.Errorf("calls %v", f.called())
 			}
 		})

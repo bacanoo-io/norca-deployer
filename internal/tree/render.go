@@ -48,6 +48,13 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 	for _, p := range plans {
 		fmt.Fprintf(w, "Stack %s (namespace %s)\n", p.Stack.Name, p.Stack.Namespace)
 
+		switch {
+		case p.NotSent:
+			fmt.Fprintf(w, "  %s\n", gitops.NotSent)
+		case p.SendReason != "":
+			fmt.Fprintf(w, "  sent: %s\n", p.SendReason)
+		}
+
 		for _, rp := range p.Plan.Releases {
 			line := fmt.Sprintf("  %s release %s  %s", sign(rp.Action), rp.Release.Name, rp.Action)
 			if rp.Action == actionRemove && !p.Prune {

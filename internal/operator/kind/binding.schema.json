@@ -94,6 +94,7 @@
           "properties": {
             "mode":               {"type": "string", "enum": ["apply", "plan-only"]},
             "prune":              {"type": "boolean"},
+            "full":               {"type": "boolean"},
             "poll_interval":      {"type": "string"},
             "max_failures":       {"type": "integer", "minimum": 0},
             "auto_apply":         {"type": "array", "items": {"type": "string"}},

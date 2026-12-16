@@ -763,6 +763,10 @@ type GitOpsPolicy struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool `yaml:"prune,omitempty" json:"prune,omitempty"`
+	// Full sends every stack of a run without asking the servers first
+	// which of them changed since their last apply; without it a run sends
+	// only those.
+	Full bool `yaml:"full,omitempty" json:"full,omitempty"`
 	// PollInterval is how often the daemon asks the Git host for the head
 	// of the branch or tag, next to the webhook (default 60s; "off" polls
 	// never).
@@ -935,6 +939,10 @@ func (b *GitOpsBinding) PlanOnly() bool { return b.Mode() == GitOpsModePlanOnly 
 // Prune reports whether an apply uninstalls the releases the stack owns and
 // no longer has.
 func (b *GitOpsBinding) Prune() bool { return b.Policy != nil && b.Policy.Prune }
+
+// Full reports whether a run sends every stack without asking the servers
+// which of them changed.
+func (b *GitOpsBinding) Full() bool { return b.Policy != nil && b.Policy.Full }
 
 // VerifyConfig requires a stack to come from a commit or tag signed with one
 // of the keys. The block turns it on; enabled = false turns it off.

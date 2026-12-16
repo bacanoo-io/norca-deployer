@@ -249,6 +249,19 @@ func (b *GitOpsBinding) WithMode(mode string) *GitOpsBinding {
 	return &c
 }
 
+// WithFull returns a copy of the binding whose runs send every stack
+// (--full).
+func (b *GitOpsBinding) WithFull() *GitOpsBinding {
+	c := *b
+	p := GitOpsPolicy{}
+	if b.Policy != nil {
+		p = *b.Policy
+	}
+	p.Full = true
+	c.Policy = &p
+	return &c
+}
+
 // checkNotGenerated refuses a generated value or NKey (!generate:,
 // !nkey-seed:, !nkey-public:) in a secret of a binding: apply makes them for
 // the values of a binding only, and resolves the secrets as secrets, so such
