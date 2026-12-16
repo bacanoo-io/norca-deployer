@@ -722,10 +722,10 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 }
 
 // packerFor is the packer of a run of the binding whose repository opts
-// name: the credentials and the TLS of its repository go to the sources on
-// the same host, as the fetch of the binding uses them.
+// name: the credentials, the TLS and the git path of its repository go to
+// the sources on the same host, as the fetch of the binding uses them.
 func (r *Runner) packerFor(opts *FetchOptions) *Packer {
-	return &Packer{sources: r.Sources, git: CredentialsFor(opts), tls: tlsFor(opts)}
+	return &Packer{sources: r.Sources, git: CredentialsFor(opts), route: routeFor(opts)}
 }
 
 type packerKey struct{}

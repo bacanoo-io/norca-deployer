@@ -388,6 +388,11 @@ region "eu-1" {
 - **The environment** (`HTTPS_PROXY`, `NO_PROXY`) is read only by a profile with `use_env = true`. A configuration
   without `placement`, `proxy` and `git` blocks changes nothing: the flows connect directly or through the
   variables of the environment, as before.
+- **The sources of the stacks** on the git host of a binding (a `module`, a `part` or a `registry` at the same
+  host name, any port) go through `git.proxy` too, as the fetch of the binding does; the binding's CA and
+  `insecure_skip_verify` still cover its own scheme, host and port only. Sources on other hosts connect as before.
+  The hop takes `https://` and `http://` sources only: a source over ssh on that host (`git@git.internal:o/r`) is
+  refused with the hop named; write it as an `https://` URL of the same repository.
 - **A bastion** is one SSH session per region with a keepalive; each request is a `direct-tcpip` channel. The
   bastion needs no SFTP. A session that broke is opened again at the next request; a connection the bastion refuses
   (no route, a forwarding it does not allow) fails alone, and the session stays.

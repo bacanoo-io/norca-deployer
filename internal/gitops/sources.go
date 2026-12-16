@@ -20,34 +20,84 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 )
 
 // The Rigger library reads git repositories with go-git v5, whose http
 // client is one for the process. The packer installs one that takes the
-// TLS settings of a binding (its CA, insecure_skip_verify) from the context
-// of a pack, for the binding's origin only, and keeps credentials to the
-// origin they are for, as the library's own client does.
+// route of a binding's git host from the context of a pack: the TLS
+// settings of the binding (its CA, insecure_skip_verify) for the binding's
+// origin only, and the git path of the startup configuration (the hop to
+// the git host) for every request to the binding's host, as the fetch of
+// the binding itself goes. It keeps credentials to the origin they are
+// for, as the library's own client does.
 
-// sourceTLS is the TLS of a binding's git origin for the sources of a
-// stack.
-type sourceTLS struct {
-	// origin is that of the binding's repository (originOf).
-	origin    string
-	transport *http.Transport
+// sourceRoute is how the sources of a stack on the git host of a binding
+// are reached.
+type sourceRoute struct {
+	// origin is that of the binding's repository (originOf); host is its
+	// host name, in lower case.
+	origin, host string
+	// atOrigin sends the requests to origin: with the TLS of the binding,
+	// over the path when there is one. Nil when onHost sends them.
+	atOrigin *http.Transport
+	// onHost sends the other requests to host over the git path. Nil
+	// without a path: they go as net/http sends them.
+	onHost *http.Transport
+	// hop names the hop of the git path (netpath.Path.Name), "" for a
+	// direct path or none: a source on host over ssh, which cannot take
+	// the hop, is refused with it.
+	hop string
 }
 
-// tlsFor is the TLS of the binding's repository (opts) for its sources at
-// the same origin, the scheme, the host and the port: insecure_skip_verify
-// for :443 does not cover :8443. Nil when it changes nothing.
-func tlsFor(opts *FetchOptions) *sourceTLS {
-	if opts == nil || opts.TLS == nil || (!opts.TLS.InsecureSkipVerify && opts.TLS.CACertPEM == "") {
+// routeFor is the route of the binding's repository (opts) for its sources:
+// its TLS for the sources at the same origin, the scheme, the host and the
+// port (insecure_skip_verify for :443 does not cover :8443), and its git
+// path (opts.Path) for those on the same host, whatever the scheme and the
+// port. Nil when it changes nothing.
+func routeFor(opts *FetchOptions) *sourceRoute {
+	if opts == nil {
 		return nil
 	}
 
 	origin, ok := sourceOrigin(opts.URL)
-	if !ok || !strings.HasPrefix(origin, "https://") {
+	if !ok {
+		return nil
+	}
+
+	r := &sourceRoute{origin: origin, host: originHost(origin)}
+
+	cfg := originTLS(opts, origin)
+
+	switch {
+	case opts.Path != nil:
+		// The connection layer says how the host is reached: the proxy
+		// variables of the environment are not read, as for the binding.
+		r.onHost = netpath.Transport(opts.Path, nil)
+		if cfg != nil {
+			r.atOrigin = netpath.Transport(opts.Path, cfg)
+		}
+
+		if opts.Path.Profile != nil {
+			r.hop = opts.Path.Name()
+		}
+	case cfg != nil:
+		t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // the type of net/http
+		t.TLSClientConfig = cfg
+		r.atOrigin = t
+	default:
+		return nil
+	}
+
+	return r
+}
+
+// originTLS is the TLS configuration of the binding's https origin; nil
+// when its TLS settings change nothing or the origin is no https one.
+func originTLS(opts *FetchOptions, origin string) *tls.Config {
+	if opts.TLS == nil || (!opts.TLS.InsecureSkipVerify && opts.TLS.CACertPEM == "") || !strings.HasPrefix(origin, "https://") {
 		return nil
 	}
 
@@ -62,31 +112,85 @@ func tlsFor(opts *FetchOptions) *sourceTLS {
 		cfg.RootCAs = pool
 	}
 
-	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // the type of net/http
-	t.TLSClientConfig = cfg
-
-	return &sourceTLS{origin: origin, transport: t}
+	return cfg
 }
 
-type sourceTLSKey struct{}
+// originHost is the host name of an origin of sourceOrigin
+// (scheme://host:port).
+func originHost(origin string) string {
+	_, hostPort, _ := strings.Cut(origin, "://")
+	if i := strings.LastIndex(hostPort, ":"); i >= 0 {
+		return hostPort[:i]
+	}
 
-// withSourceTLS is ctx with the TLS of a binding's host; nil changes
-// nothing.
-func withSourceTLS(ctx context.Context, t *sourceTLS) context.Context {
-	if t == nil {
+	return hostPort
+}
+
+// transportFor is the transport of a request to u; nil sends it as net/http
+// does.
+func (r *sourceRoute) transportFor(u *url.URL) *http.Transport {
+	if r.atOrigin != nil && originOf(u) == r.origin {
+		return r.atOrigin
+	}
+
+	if r.onHost != nil && strings.EqualFold(u.Hostname(), r.host) {
+		return r.onHost
+	}
+
+	return nil
+}
+
+// refuseSSH is why a source over ssh at repository is not fetched: it is on
+// the host of the binding, which the git path reaches over a hop, and the
+// library dials ssh without it. Nil for another source.
+func (r *sourceRoute) refuseSSH(repository string) error {
+	if r == nil || r.hop == "" || !fetch.SSHRepository(repository) {
+		return nil
+	}
+
+	origin, ok := sourceOrigin(repository)
+	if !ok || originHost(origin) != r.host {
+		return nil
+	}
+
+	return fmt.Errorf("the git path of the startup configuration reaches %s over the %s, and a source over ssh does not take it: "+
+		"write the source as an https URL of the same repository", r.host, r.hop)
+}
+
+// close closes the idle connections of the route.
+func (r *sourceRoute) close() {
+	if r == nil {
+		return
+	}
+
+	for _, t := range []*http.Transport{r.atOrigin, r.onHost} {
+		if t != nil {
+			t.CloseIdleConnections()
+		}
+	}
+}
+
+type sourceRouteKey struct{}
+
+// withSourceRoute is ctx with the route of a binding's git host; nil
+// changes nothing.
+func withSourceRoute(ctx context.Context, r *sourceRoute) context.Context {
+	if r == nil {
 		return ctx
 	}
 
-	return context.WithValue(ctx, sourceTLSKey{}, t)
+	return context.WithValue(ctx, sourceRouteKey{}, r)
 }
 
-// sourceTransport sends a request to the binding's origin with its TLS, and
-// any other as net/http does.
+// sourceTransport sends a request on the binding's git host by its route
+// (sourceRoute), and any other as net/http does.
 type sourceTransport struct{}
 
 func (sourceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t, ok := req.Context().Value(sourceTLSKey{}).(*sourceTLS); ok && originOf(req.URL) == t.origin {
-		return t.transport.RoundTrip(req)
+	if r, ok := req.Context().Value(sourceRouteKey{}).(*sourceRoute); ok {
+		if t := r.transportFor(req.URL); t != nil {
+			return t.RoundTrip(req)
+		}
 	}
 
 	return http.DefaultTransport.RoundTrip(req)

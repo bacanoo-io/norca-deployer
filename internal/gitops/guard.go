@@ -26,6 +26,8 @@ type guardedFetcher struct {
 	// cache is the directory of the shared cache, "" for a temporary one,
 	// which no other pack uses.
 	cache string
+	// route is that of the binding's git host; nil for none.
+	route *sourceRoute
 }
 
 func (g *guardedFetcher) Versions(ctx context.Context, req source.Request) ([]source.Available, error) {
@@ -56,12 +58,18 @@ func (g *guardedFetcher) Fetch(ctx context.Context, req source.Request) (source.
 	return g.inner.Fetch(ctx, req)
 }
 
-// check refuses a source the packing machine reads in place (a file://
-// URL, a path, a directory) unless the sources allow it: the operator and
-// the daemons pack for whoever can push, and the repositories of their
-// host (another binding's copy in the cache among them) are not theirs to
-// read.
+// check refuses a source over ssh on the binding's git host when its git
+// path has a hop (sourceRoute.refuseSSH): fetched directly, or from what
+// the cache kept of it, it would leave the hop. It refuses a source the
+// packing machine reads in place (a file:// URL, a path, a directory)
+// unless the sources allow it: the operator and the daemons pack for
+// whoever can push, and the repositories of their host (another binding's
+// copy in the cache among them) are not theirs to read.
 func (g *guardedFetcher) check(req source.Request) error {
+	if err := g.route.refuseSSH(req.Repository); err != nil {
+		return fmt.Errorf("%s: %w", source.Redact(req.Source), err)
+	}
+
 	if g.allowLocal || (req.Kind != source.KindDirectory && !fetch.LocalRepository(req.Repository)) {
 		return nil
 	}

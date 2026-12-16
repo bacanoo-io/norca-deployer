@@ -90,10 +90,10 @@ func PersonalSources(cache string) Sources {
 type Packer struct {
 	sources Sources
 
-	// git and tls are those of a binding's repository, for its sources on
-	// the same host (Runner.packerFor).
-	git GitCredentials
-	tls *sourceTLS
+	// git and route are those of a binding's repository, for its sources
+	// on the same host (Runner.packerFor).
+	git   GitCredentials
+	route *sourceRoute
 
 	// fetcher replaces the fetcher of the cache (tests).
 	fetcher source.Fetcher
@@ -119,8 +119,8 @@ func NewPacker(s Sources) *Packer {
 // host, which its sources were fetched over, are closed. The packer packs
 // no more after it.
 func (p *Packer) Close() {
-	if p != nil && p.tls != nil {
-		p.tls.transport.CloseIdleConnections()
+	if p != nil {
+		p.route.close()
 	}
 }
 
@@ -363,8 +363,8 @@ func LoadPackage(ctx context.Context, archive []byte) (*rigger.Stack, error) {
 
 // withEngine runs use with an engine of the Rigger library, with opts,
 // that fetches with the fetcher of the run and logs nothing: the
-// diagnostics say what went wrong. Its context carries the TLS settings of
-// the binding's host. p.mu is held.
+// diagnostics say what went wrong. Its context carries the route of the
+// binding's git host (sourceRoute). p.mu is held.
 func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigger.Engine), opts ...rigger.Option) error {
 	installSourceTransport()
 
@@ -379,7 +379,10 @@ func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigg
 		fetcher = f
 	}
 
-	guarded := &guardedFetcher{inner: fetcher, allowLocal: p.sources.AllowLocal, localFlag: p.sources.LocalFlag, cache: p.sources.Cache}
+	guarded := &guardedFetcher{
+		inner: fetcher, allowLocal: p.sources.AllowLocal, localFlag: p.sources.LocalFlag, cache: p.sources.Cache,
+		route: p.route,
+	}
 
 	opts = append([]rigger.Option{rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(guarded)}, opts...)
 
@@ -389,7 +392,7 @@ func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigg
 	}
 	defer func() { _ = eng.Close() }()
 
-	use(withSourceTLS(ctx, p.tls), eng)
+	use(withSourceRoute(ctx, p.route), eng)
 
 	return nil
 }

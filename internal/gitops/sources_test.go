@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/pem"
+	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +27,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/server"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 
+	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -446,5 +449,102 @@ func TestRiggerCredentials_Environment(t *testing.T) {
 
 	if c, err := RiggerCredentials(t.Context(), "git@git.example.com:o/r.git"); err != nil || c == nil || !c.SSHAgent {
 		t.Errorf("ssh: %+v %v, want the ssh agent", c, err)
+	}
+}
+
+// hopDialer is the hop of a git path in a test: it reaches the host name
+// only it knows, which no resolver does, at the address of a test server,
+// and counts its dials.
+type hopDialer struct {
+	name, addr string
+	dials      atomic.Int32
+}
+
+func (d *hopDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	d.dials.Add(1)
+	if addr != d.name {
+		return nil, fmt.Errorf("the hop reaches %s only, not %s", d.name, addr)
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, d.addr)
+}
+
+// The sources on the binding's git host go over the git path of the
+// startup configuration, as the fetch of the binding does: the host is
+// reachable through the hop only.
+func TestPacker_GitPath(t *testing.T) {
+	g, _ := registryStack(t, false, "", "")
+	u, err := url.Parse(g.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hop := &hopDialer{name: "git.hop.invalid:" + u.Port(), addr: u.Host}
+	path := &netpath.Path{Dialer: hop, Profile: &netpath.Profile{Name: "bastion", Type: netpath.TypeSSH}}
+	opts := &FetchOptions{URL: "http://" + hop.name + "/acme/stacks", Path: path}
+	r := &Runner{}
+
+	dir := t.TempDir()
+	writeTree(t, dir, siteStack("http://"+hop.name+"/acme/registry"))
+
+	if _, err := (&Packer{}).SyncLock(t.Context(), os.DirFS(dir), "."); err == nil {
+		t.Fatal("the host of the hop was reached without the git path")
+	}
+
+	lockWith(t, r.packerFor(opts), dir)
+	p := r.packerFor(opts)
+	defer p.Close()
+	if _, _, err := p.Pack(t.Context(), stackFiles(t, dir)); err != nil {
+		t.Fatal(err)
+	}
+	if hop.dials.Load() == 0 || g.packs.Load() == 0 {
+		t.Fatalf("dials over the hop %d, transfers %d", hop.dials.Load(), g.packs.Load())
+	}
+
+	// The path is that of the host, whatever the scheme and the port;
+	// another host goes as net/http sends it.
+	route := routeFor(opts)
+	for address, want := range map[string]*http.Transport{
+		"http://" + hop.name + "/o/r":        route.onHost,
+		"https://git.hop.invalid:8443/o/r":   route.onHost,
+		"https://GIT.HOP.INVALID/o/r":        route.onHost,
+		"https://github.com/o/r":             nil,
+		"https://git.hop.invalid.example/o/": nil,
+	} {
+		target, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := route.transportFor(target); got != want {
+			t.Errorf("%s: transport %p, want %p", address, got, want)
+		}
+	}
+}
+
+// A source over ssh on the binding's git host cannot take the hop of the
+// git path: it is refused with the hop named, not dialled directly.
+func TestPacker_GitPathRefusesSSHSources(t *testing.T) {
+	hop := &hopDialer{name: "git.hop.invalid:22", addr: "127.0.0.1:1"}
+	path := &netpath.Path{Dialer: hop, Profile: &netpath.Profile{Name: "bastion", Type: netpath.TypeSSH}}
+	opts := &FetchOptions{URL: "https://git.hop.invalid/acme/stacks", Path: path}
+
+	dir := t.TempDir()
+	writeTree(t, dir, siteStack("git@git.hop.invalid:acme/registry.git"))
+
+	_, err := (&Runner{}).packerFor(opts).SyncLock(t.Context(), os.DirFS(dir), ".")
+	if err == nil || !strings.Contains(err.Error(), "ssh proxy bastion") || !strings.Contains(err.Error(), "https URL") {
+		t.Fatalf("an ssh source on the host of the hop: %v, want the refusal that names the hop", err)
+	}
+	if hop.dials.Load() != 0 {
+		t.Errorf("the refused source was dialled %d times", hop.dials.Load())
+	}
+
+	// An ssh source on another host, and any over a direct path, are not
+	// the hop's.
+	route := routeFor(opts)
+	if err := route.refuseSSH("git@github.com:acme/registry.git"); err != nil {
+		t.Errorf("another host: %v", err)
+	}
+	direct := routeFor(&FetchOptions{URL: opts.URL, Path: netpath.Direct()})
+	if err := direct.refuseSSH("git@git.hop.invalid:acme/registry.git"); err != nil {
+		t.Errorf("a direct path: %v", err)
 	}
 }

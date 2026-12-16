@@ -575,7 +575,8 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   fetches.
 - **Proxies.** With `--workbook-config`, the daemon (and `gitops run`) reaches the API through the `placement` of
   that startup configuration and the Git servers through its `git.proxy`: HTTP CONNECT, SOCKS5 or an SSH bastion
-  ([Placement and proxies](workbook.md#placement-and-proxies)). `placement.inbound = "none"` says no webhook can
+  ([Placement and proxies](workbook.md#placement-and-proxies)). The sources of a stack on the binding's git host
+  take the same hop; one over ssh there is refused (write it as `https://`). `placement.inbound = "none"` says no webhook can
   reach the daemon: the bindings poll.
 - **Logs and status.** `GET /v1/gitops/logs`, `/v1/gitops/status` (with the binding status of each binding) and
   `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the
