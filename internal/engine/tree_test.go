@@ -75,3 +75,22 @@ func TestDeployTree(t *testing.T) {
 		t.Fatalf("without a token: %v, %v", err, api.calls)
 	}
 }
+
+// A workbook outside the directory of the plan has no layer outside itself:
+// the error names that bound, the workbook directory.
+func TestDeployTree_LayerOutsideTheWorkbook(t *testing.T) {
+	dir := treeDir(t, "")
+	manifest := "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n\nlayers = [\"../fleet\", \".\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "workbook.hcl"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r, first, api := bootstrapRunner(t, bootstrapPlan+"\nworkbook:\n  path: "+filepath.ToSlash(dir)+"\n  mode: plan-only\n")
+	const want = "layers: ../fleet is outside the workbook directory, which is outside the directory of the plan"
+	if err := r.deployTree(first, "token"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+	if len(api.calls) != 0 {
+		t.Fatalf("calls before the layer was refused: %v", api.calls)
+	}
+}

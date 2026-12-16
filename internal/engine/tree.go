@@ -65,7 +65,11 @@ func (r *Runner) deployTree(first *target, token string) error {
 	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
 	// The layers of the workbook stay in the directory of the plan, opened
 	// as an os.Root so that no link leads a read out of it.
-	base, dir := tree.LocalRootIn(r.plan.BaseDir(), root)
+	base, dir, bound, err := tree.LocalRootIn(r.plan.BaseDir(), root)
+	if err != nil {
+		return fmt.Errorf("workbook %s: %w", ts.Path, err)
+	}
+	applier.LayerBound = bound
 	baseRoot, err := os.OpenRoot(base)
 	if err != nil {
 		return fmt.Errorf("workbook %s: %w", ts.Path, err)

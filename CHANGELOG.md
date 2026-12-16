@@ -136,7 +136,9 @@ GitHub release.
 - A workbook binding without `region` builds its stacks for the region of the servers it runs against, read before
   the fetch (`GET /v1/regions`, which needs no token right), no longer for `global`; its scoped tokens are those of
   that region's block of the workbook configuration. Servers that do not answer fail the run with the request to
-  set `region`. A stack binding without `region` already went to the region of its servers. See
+  set `region`. A stack binding without `region` already went to the region of its servers. A startup
+  configuration with only a `region "global"` block, run against servers of another region, now fails with
+  `region "<r>" is not in the startup configuration`: name the region block after the region of the servers. See
   [Workbook](doc/workbook.md#a-workbook-binding-of-the-gitops-daemon).
 - The cluster-wide objects of a workbook (namespaces, quotas, node pools, the ACL kinds, admin network policies,
   admission policies, object kinds, the scheduler and autopilot configuration) live in `cluster/`, which was

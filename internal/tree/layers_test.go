@@ -6,7 +6,9 @@ package tree
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -282,9 +284,9 @@ func TestLocalRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, dir, inGit, err := LocalRoot(filepath.Join(repo, filepath.FromSlash(regionDir)))
-	if err != nil || dir != regionDir || !inGit {
-		t.Fatalf("LocalRoot = %s, %s, %t, %v", root, dir, inGit, err)
+	root, dir, bound, err := LocalRoot(filepath.Join(repo, filepath.FromSlash(regionDir)))
+	if err != nil || root != realPath(t, repo) || dir != regionDir || bound != boundRepository {
+		t.Fatalf("LocalRoot = %s, %s, %s, %v", root, dir, bound, err)
 	}
 
 	tr, err := LoadLocal(filepath.Join(repo, filepath.FromSlash(regionDir)))
@@ -305,9 +307,9 @@ func TestLocalRoot_NoCheckout(t *testing.T) {
 	repo := writeRepo(t, fleetRepo())
 	region := filepath.Join(repo, filepath.FromSlash(regionDir))
 
-	root, dir, inGit, err := LocalRoot(region)
-	if err != nil || dir != "." || inGit || root != region {
-		t.Fatalf("LocalRoot = %s, %s, %t, %v", root, dir, inGit, err)
+	root, dir, bound, err := LocalRoot(region)
+	if err != nil || dir != "." || bound != boundWorkbook || root != realPath(t, region) {
+		t.Fatalf("LocalRoot = %s, %s, %s, %v", root, dir, bound, err)
 	}
 
 	const want = "layers: ../../fleet is outside the workbook directory; run inside a Git checkout to use layers above it"
@@ -316,8 +318,8 @@ func TestLocalRoot_NoCheckout(t *testing.T) {
 	}
 }
 
-// A layer whose path is or passes a symbolic link is refused: through it the
-// layer could be any directory of the machine.
+// A layer whose path is or passes a symbolic link (on Windows, a junction)
+// is refused: through it the layer could be any directory of the machine.
 func TestLayers_SymbolicLink(t *testing.T) {
 	t.Parallel()
 
@@ -357,9 +359,7 @@ func TestLayers_SymbolicLink(t *testing.T) {
 				}
 			}
 
-			if err := os.Symlink(target, filepath.Join(repo, filepath.FromSlash(tc.link))); err != nil {
-				t.Skipf("no symbolic link can be made here: %v", err)
-			}
+			linkDir(t, filepath.Join(repo, filepath.FromSlash(tc.link)), target)
 
 			if _, err := LoadLocal(filepath.Join(repo, filepath.FromSlash(regionDir))); err == nil || err.Error() != tc.want {
 				t.Fatalf("got %v, want %q", err, tc.want)
@@ -373,8 +373,17 @@ func writeRepo(t *testing.T, files fstest.MapFS) string {
 	t.Helper()
 
 	repo := t.TempDir()
+	writeFiles(t, repo, files)
+
+	return repo
+}
+
+// writeFiles writes the files below the directory dir.
+func writeFiles(t *testing.T, dir string, files fstest.MapFS) {
+	t.Helper()
+
 	for name, f := range files {
-		p := filepath.Join(repo, filepath.FromSlash(name))
+		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -383,8 +392,6 @@ func writeRepo(t *testing.T, files fstest.MapFS) string {
 			t.Fatal(err)
 		}
 	}
-
-	return repo
 }
 
 // The workbook of a node plan takes its layers from the directory of the
@@ -394,13 +401,106 @@ func TestLocalRootIn(t *testing.T) {
 
 	base := t.TempDir()
 	inside := filepath.Join(base, "platform", "workbook", "regions", "eu")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
-	if root, dir := LocalRootIn(base, inside); root != base || dir != "platform/workbook/regions/eu" {
-		t.Fatalf("inside the plan: %s, %s", root, dir)
+	root, dir, bound, err := LocalRootIn(base, inside)
+	if err != nil || root != realPath(t, base) || dir != "platform/workbook/regions/eu" || bound != boundPlan {
+		t.Fatalf("inside the plan: %s, %s, %s, %v", root, dir, bound, err)
 	}
 
 	outside := t.TempDir()
-	if root, dir := LocalRootIn(base, outside); root != outside || dir != "." {
-		t.Fatalf("outside the plan: %s, %s", root, dir)
+
+	root, dir, bound, err = LocalRootIn(base, outside)
+	if err != nil || root != realPath(t, outside) || dir != "." || bound != boundOutsidePlan {
+		t.Fatalf("outside the plan: %s, %s, %s, %v", root, dir, bound, err)
 	}
+}
+
+// A link on the way to a local workbook is followed, as a junction on
+// Windows is: above its checkout, and inside it. Its layers stay in the
+// checkout the links lead to; a workbook they lead out of its checkout has
+// no layer outside itself, and the error says why.
+func TestLocalRoot_LinkedPath(t *testing.T) {
+	t.Parallel()
+
+	// A link above the checkout: base/via is base/real, the checkout is
+	// base/real/repo.
+	base := t.TempDir()
+	repo := filepath.Join(base, "real", "repo")
+	writeFiles(t, repo, fleetRepo())
+
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	linkDir(t, filepath.Join(base, "via"), filepath.Join(base, "real"))
+
+	tr, err := LoadLocal(filepath.Join(base, "via", "repo", filepath.FromSlash(regionDir)))
+	if err != nil {
+		t.Fatalf("through a link above the checkout: %v", err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+		t.Fatal("the fleet's namespace is not in the workbook read through a link")
+	}
+
+	// A link inside the checkout, on the way to the workbook: its layers are
+	// read from where the workbook is.
+	linkDir(t, filepath.Join(repo, "platform", "regions"), filepath.Join(repo, "platform", "workbook", "regions"))
+
+	tr, err = LoadLocal(filepath.Join(repo, "platform", "regions", "eu"))
+	if err != nil {
+		t.Fatalf("through a link inside the checkout: %v", err)
+	}
+
+	if clusterFile(tr, "cluster/namespaces/apps.namespace.hcl") == nil {
+		t.Fatal("the fleet's namespace is not in the workbook read through a link inside the checkout")
+	}
+
+	// A link out of the checkout: the workbook is read, but no layer above it.
+	elsewhere := t.TempDir()
+	writeFiles(t, elsewhere, fstest.MapFS{"eu/workbook.hcl": {Data: []byte(layeredManifest)}})
+	linkDir(t, filepath.Join(repo, "platform", "elsewhere"), elsewhere)
+
+	want := "layers: ../../fleet is outside the workbook directory: links lead it out of its Git checkout " + repo
+	if _, err := LoadLocal(filepath.Join(repo, "platform", "elsewhere", "eu")); err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+// linkDir makes link a link to the directory target: a symbolic link, else
+// on Windows a junction (mklink /J), as a worktree is often reached there.
+// Without either the test is skipped.
+func linkDir(t *testing.T, link, target string) {
+	t.Helper()
+
+	err := os.Symlink(target, link)
+	if err == nil {
+		return
+	}
+
+	if runtime.GOOS == "windows" {
+		out, jerr := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+		if jerr == nil {
+			return
+		}
+
+		t.Skipf("no symbolic link (%v) and no junction (%v: %s) can be made here", err, jerr, out)
+	}
+
+	t.Skipf("no symbolic link can be made here: %v", err)
+}
+
+// realPath is p with its links followed, as LocalRoot reports a directory.
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+
+	r, err := resolveLinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return r
 }

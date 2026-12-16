@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing/fstest"
@@ -22,6 +23,10 @@ const rootLayer = "."
 const (
 	boundRepository = "the repository"
 	boundWorkbook   = "the workbook directory; run inside a Git checkout to use layers above it"
+	// boundLinkedOut names the checkout the workbook's path is in.
+	boundLinkedOut   = "the workbook directory: links lead it out of its Git checkout %s"
+	boundPlan        = "the directory of the plan"
+	boundOutsidePlan = "the workbook directory, which is outside the directory of the plan"
 )
 
 // LoadAt reads the workbook whose root (its manifest) is the directory dir of
@@ -38,7 +43,7 @@ func LoadAt(repo fs.FS, dir string) (*Tree, error) {
 // repository; outside a checkout, in dir itself. The directory is opened as
 // an os.Root, so that no link leads a read out of it.
 func LoadLocal(dir string) (*Tree, error) {
-	repo, rel, inGit, err := LocalRoot(dir)
+	repo, rel, bound, err := LocalRoot(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -48,11 +53,6 @@ func LoadLocal(dir string) (*Tree, error) {
 		return nil, err
 	}
 	defer root.Close()
-
-	bound := boundRepository
-	if !inGit {
-		bound = boundWorkbook
-	}
 
 	return loadAt(root.FS(), rel, bound)
 }
@@ -203,8 +203,9 @@ func TouchedInLayers(t *Tree, stacks []*Stack, dir string, changed func(dir stri
 }
 
 // noLinks refuses a layer whose path in root, from the root down, is or
-// passes a symbolic link: through it the layer could be any directory of
-// the machine.
+// passes a symbolic link, or a junction on Windows (which fs.Lstat reports
+// as irregular): through it the layer could be any directory of the
+// machine.
 func noLinks(root fs.FS, rootDir string, layers, dirs []string) error {
 	var errs []error
 
@@ -223,7 +224,7 @@ func noLinks(root fs.FS, rootDir string, layers, dirs []string) error {
 				break
 			}
 
-			if info.Mode()&fs.ModeSymlink != 0 {
+			if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 				link := layers[i]
 				if p != dir {
 					link = relativeTo(rootDir, p)
@@ -528,19 +529,39 @@ func cleanDir(dir string) string {
 }
 
 // LocalRoot is the directory the layers of the local workbook at dir stay
-// in, and the path of the workbook below it, written with /: the nearest
+// in, the path of the workbook below it, written with /, and that boundary
+// as the error of a layer that leaves it names it. It is the nearest
 // directory at or above dir that holds .git, the root of its checkout, as a
-// binding fetches the repository (inGit); else dir itself, whose workbook
-// then has no layer outside it.
-func LocalRoot(dir string) (root, rel string, inGit bool, err error) {
+// binding fetches the repository; else dir itself, whose workbook then has
+// no layer outside it.
+//
+// Both paths are taken with their links followed (a junction or a symbolic
+// link on the way to the workbook, as an os.Root refuses to pass one): a
+// workbook that links lead out of its checkout has no layer outside itself
+// either.
+func LocalRoot(dir string) (root, rel, bound string, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", err
+	}
+
+	real, err := resolveLinks(abs)
+	if err != nil {
+		return "", "", "", err
 	}
 
 	for d := abs; ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			return d, below(d, abs), true, nil
+			realRoot, err := resolveLinks(d)
+			if err != nil {
+				return "", "", "", err
+			}
+
+			if r := below(realRoot, real); r != "" {
+				return realRoot, r, boundRepository, nil
+			}
+
+			return real, rootLayer, fmt.Sprintf(boundLinkedOut, d), nil
 		}
 
 		if filepath.Dir(d) == d {
@@ -548,23 +569,95 @@ func LocalRoot(dir string) (root, rel string, inGit bool, err error) {
 		}
 	}
 
-	return abs, rootLayer, false, nil
+	return real, rootLayer, boundWorkbook, nil
 }
 
 // LocalRootIn is LocalRoot for the workbook at dir of a node plan whose
 // directory is base: its layers stay in base, the directory of the plan.
-// A workbook outside base has no layer outside itself.
-func LocalRootIn(base, dir string) (root, rel string) {
-	absBase, errBase := filepath.Abs(base)
-	absDir, errDir := filepath.Abs(dir)
-
-	if errBase == nil && errDir == nil {
-		if r := below(absBase, absDir); r != "" {
-			return absBase, r
-		}
+// A workbook outside base has no layer outside itself. Links are followed
+// as LocalRoot follows them.
+func LocalRootIn(base, dir string) (root, rel, bound string, err error) {
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return "", "", "", err
 	}
 
-	return dir, rootLayer
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	realBase, err := resolveLinks(absBase)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	realDir, err := resolveLinks(absDir)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	if r := below(realBase, realDir); r != "" {
+		return realBase, r, boundPlan, nil
+	}
+
+	return realDir, rootLayer, boundOutsidePlan, nil
+}
+
+// resolveLinks is the absolute path p with every link on it followed:
+// filepath.EvalSymlinks, which on Windows does not follow a junction (a
+// mount point), so there each element is read with os.Readlink.
+func resolveLinks(p string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return filepath.EvalSymlinks(p)
+	}
+
+	const maxLinks = 255
+
+	links := 0
+	p = filepath.Clean(p)
+
+	for {
+		vol := filepath.VolumeName(p)
+		rest := strings.Split(strings.Trim(p[len(vol):], `\`), `\`)
+		cur := vol + `\`
+		followed := false
+
+		for i, e := range rest {
+			if e == "" {
+				continue
+			}
+
+			next := filepath.Join(cur, e)
+
+			info, err := os.Lstat(next)
+			if err != nil {
+				return "", err
+			}
+
+			if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+				if target, err := os.Readlink(next); err == nil {
+					if links++; links > maxLinks {
+						return "", fmt.Errorf("%s: more than %d links", p, maxLinks)
+					}
+
+					if !filepath.IsAbs(target) {
+						target = filepath.Join(cur, target)
+					}
+
+					p, followed = filepath.Join(append([]string{target}, rest[i+1:]...)...), true
+
+					break
+				}
+			}
+
+			cur = next
+		}
+
+		if !followed {
+			return cur, nil
+		}
+	}
 }
 
 // below is the path of target below root, written with /; "" when target

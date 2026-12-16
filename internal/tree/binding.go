@@ -5,6 +5,7 @@ package tree
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -102,6 +103,10 @@ type BindingApplier struct {
 	// the token of the client the run was given. norca-gitops sets it, whose
 	// own identity never applies (gitops-operator-design.md 5.2).
 	TokenRequired bool
+	// LayerBound is what the layers of the workbook can't leave, as the
+	// error of a layer that leaves it names it (LocalRootIn); empty is the
+	// repository, the fetched one of a binding.
+	LayerBound string
 
 	// mu guards Config and Self, which a reload replaces (SetConfig),
 	// graphs and regions.
@@ -229,7 +234,7 @@ type builtTree struct {
 func (a *BindingApplier) build(ctx context.Context, b *config.GitOpsBinding, repo fs.FS, dir, commit string, client gitops.APIClient,
 	say func(phase, format string, args ...any), keepGraph bool,
 ) (*builtTree, error) {
-	t, err := LoadAt(repo, dir)
+	t, err := loadAt(repo, dir, cmp.Or(a.LayerBound, boundRepository))
 	if err != nil {
 		return nil, fmt.Errorf("the workbook: %w", err)
 	}
