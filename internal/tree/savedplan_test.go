@@ -24,7 +24,7 @@ func savedOf(t *testing.T, p *gitops.StackPlan, g Guards, deployer string, now t
 	tr := &Tree{Manifest: &Manifest{Tree: TreeBlock{Name: "acme"}}}
 	versions := &VersionReport{Servers: map[string]int{"0.3.0": 3}}
 
-	return NewSavedPlan(tr, "eu-1", []*Planned{{Stack: testStack(), Plan: p}}, g, versions, deployer, now)
+	return NewSavedPlan(tr, "eu-1", []*Planned{{Stack: testStack(), Plan: p}}, g, false, versions, deployer, now)
 }
 
 func TestSavedPlan(t *testing.T) {
@@ -81,6 +81,81 @@ func TestSavedPlan(t *testing.T) {
 				t.Fatalf("CheckApply = %v, want a stale plan with %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// A saved plan records --full and the stacks the servers' check did not
+// have sent. A stack not sent was approved as one that changes nothing: a
+// plan of it that keeps everything holds, one that changes anything does
+// not. A plan made with --full is no plan made without it, either way.
+func TestSavedPlan_FullAndNotSent(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	tr := &Tree{Manifest: &Manifest{Tree: TreeBlock{Name: "acme"}}}
+	notSent := &Planned{Stack: testStack(), Plan: &gitops.StackPlan{Stack: "workbook-ns-apps"}, NotSent: true}
+	saved := NewSavedPlan(tr, "eu-1", []*Planned{notSent}, Guards{}, false, nil, "v0.9.1", now)
+
+	if saved.Full || !saved.Stacks[0].NotSent {
+		t.Fatalf("saved %+v, want without --full and the stack not sent", saved)
+	}
+
+	path := filepath.Join(t.TempDir(), "plan.json")
+	if err := WriteSavedPlan(path, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	back, err := ReadSavedPlan(path)
+	if err != nil || back.Full || !back.Stacks[0].NotSent {
+		t.Fatalf("read back %+v, %v", back, err)
+	}
+
+	kept := &gitops.StackPlan{
+		Stack:    "workbook-ns-apps",
+		Releases: []gitops.ReleasePlan{{Release: gitops.ReleaseRef{Namespace: "apps", Name: "workbook-apps"}, Action: actionUnchanged}},
+		Secrets:  []gitops.SecretPlan{{Path: "apps/db", Action: secretKeep}},
+	}
+
+	tests := []struct {
+		name  string
+		fresh *Planned
+		full  bool
+		want  string
+	}{
+		{name: "not sent again", fresh: notSent},
+		{name: "planned now, keeping everything", fresh: &Planned{Stack: testStack(), Plan: kept}},
+		{
+			name: "planned now, with a change", fresh: &Planned{Stack: testStack(), Plan: planWith("upgrade")},
+			want: "release apps/workbook-apps upgrade (module ) was not in the plan",
+		},
+		{name: "planned with --full", fresh: &Planned{Stack: testStack(), Plan: kept}, full: true, want: "the plan was made without --full, this run with --full"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fresh := NewSavedPlan(tr, "eu-1", []*Planned{tt.fresh}, Guards{}, tt.full, nil, "v0.9.1", now)
+			err := CheckApply(back, fresh, DefaultMaxPlanAge, now)
+
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatalf("CheckApply = %v", err)
+			case tt.want != "" && (!errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("CheckApply = %v, want a stale plan with %q", err, tt.want)
+			}
+		})
+	}
+
+	// The reverse: a plan made with --full that changes a stack is no plan
+	// without it, whose check would leave the stack unsent and apply
+	// nothing of what was approved.
+	update := planWith("upgrade", gitops.ResourceChange{Kind: "job", Name: "api", Action: "update"})
+	withFull := NewSavedPlan(tr, "eu-1", []*Planned{{Stack: testStack(), Plan: update}}, Guards{}, true, nil, "v0.9.1", now)
+	without := NewSavedPlan(tr, "eu-1", []*Planned{notSent}, Guards{}, false, nil, "v0.9.1", now)
+	if err := CheckApply(withFull, without, DefaultMaxPlanAge, now); !errors.Is(err, ErrBlocked) ||
+		!strings.Contains(err.Error(), "the plan was made with --full, this run without --full") {
+		t.Fatalf("CheckApply = %v, want a stale plan for --full", err)
 	}
 }
 

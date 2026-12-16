@@ -42,19 +42,25 @@ type SavedPlan struct {
 	Prune       bool      `json:"prune"`
 	PruneJobs   bool      `json:"prune_jobs"`
 	PruneData   bool      `json:"prune_data"`
-	Fingerprint string    `json:"fingerprint"`
+	// Full: the plan was made with --full, every stack planned without the
+	// servers' check; an apply of it plans the same way.
+	Full        bool   `json:"full"`
+	Fingerprint string `json:"fingerprint"`
 
 	Stacks []SavedStack `json:"stacks"`
 }
 
 // SavedStack is the plan of one stack.
 type SavedStack struct {
-	Stack     string              `json:"stack"`
-	Namespace string              `json:"namespace"`
-	Digest    string              `json:"digest"`
-	Releases  []SavedRelease      `json:"releases"`
-	Secrets   []gitops.SecretPlan `json:"secrets,omitempty"`
-	Generate  []string            `json:"generate,omitempty"`
+	Stack     string `json:"stack"`
+	Namespace string `json:"namespace"`
+	Digest    string `json:"digest"`
+	// NotSent: the servers' check found the stack unchanged, so it was not
+	// planned: the plan approves that it changes nothing.
+	NotSent  bool                `json:"not_sent,omitempty"`
+	Releases []SavedRelease      `json:"releases"`
+	Secrets  []gitops.SecretPlan `json:"secrets,omitempty"`
+	Generate []string            `json:"generate,omitempty"`
 }
 
 // SavedRelease is the plan of a release.
@@ -186,11 +192,12 @@ func savedStack(s *Stack, p *gitops.StackPlan) SavedStack {
 	return out
 }
 
-// NewSavedPlan is the saved form of the plans of a run.
-func NewSavedPlan(t *Tree, region string, plans []*Planned, g Guards, versions *VersionReport, deployer string, now time.Time) *SavedPlan {
+// NewSavedPlan is the saved form of the plans of a run; full says the run
+// planned every stack without the servers' check (--full).
+func NewSavedPlan(t *Tree, region string, plans []*Planned, g Guards, full bool, versions *VersionReport, deployer string, now time.Time) *SavedPlan {
 	sp := &SavedPlan{
 		Schema: SavedPlanSchema, Tree: t.Manifest.Tree.Name, Region: region, Deployer: deployer, Created: now.UTC(),
-		Prune: g.Prune, PruneJobs: g.PruneJobs, PruneData: g.PruneData, Stacks: []SavedStack{},
+		Prune: g.Prune, PruneJobs: g.PruneJobs, PruneData: g.PruneData, Full: full, Stacks: []SavedStack{},
 	}
 
 	if versions != nil {
@@ -201,6 +208,7 @@ func NewSavedPlan(t *Tree, region string, plans []*Planned, g Guards, versions *
 
 	for _, p := range plans {
 		ss := savedStack(p.Stack, p.Plan)
+		ss.NotSent = p.NotSent
 		sp.Stacks = append(sp.Stacks, ss)
 		fmt.Fprintf(h, "%s\x00%s\x00", ss.Stack, ss.Digest)
 	}
@@ -305,6 +313,10 @@ func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) er
 		}
 	}
 
+	if saved.Full != fresh.Full {
+		diffs = append(diffs, fmt.Sprintf("the plan was made %s, this run %s", withFull(saved.Full), withFull(fresh.Full)))
+	}
+
 	if saved.TreeHash != fresh.TreeHash {
 		diffs = append(diffs, "the workbook changed since the plan")
 	}
@@ -316,6 +328,15 @@ func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) er
 	}
 
 	return fmt.Errorf("%w: stale plan: %s", ErrBlocked, strings.Join(diffs, "; "))
+}
+
+// withFull says whether a plan was made with --full.
+func withFull(full bool) string {
+	if full {
+		return "with --full"
+	}
+
+	return "without --full"
 }
 
 // stackDiffs are the differences of the plans of the stacks.
@@ -371,6 +392,15 @@ func StackDiff(saved, fresh SavedStack) []string {
 		allowed[fmt.Sprintf("secret %s %s", sec.Path, secretKeep)] = true
 	}
 
+	// A stack the saved plan did not send was approved as one that changes
+	// nothing: a plan of it now (the check answered otherwise) may show
+	// what it would keep.
+	if saved.NotSent {
+		for _, line := range keptLines(fresh) {
+			allowed[line] = true
+		}
+	}
+
 	for _, line := range releaseLines(fresh) {
 		if !allowed[line] {
 			diffs = append(diffs, fmt.Sprintf("stack %s: %s was not in the plan", saved.Stack, line))
@@ -407,6 +437,26 @@ func releaseLines(s SavedStack) []string {
 	}
 
 	slices.Sort(lines)
+
+	return lines
+}
+
+// keptLines are the lines of a plan of a stack that change nothing: its
+// releases unchanged or disabled, and the secrets it keeps.
+func keptLines(s SavedStack) []string {
+	var lines []string
+
+	for _, r := range s.Releases {
+		if r.Action == actionUnchanged || r.Action == actionDisabled {
+			lines = append(lines, releaseLine(r, r.Action))
+		}
+	}
+
+	for _, sec := range s.Secrets {
+		if sec.Action == secretKeep {
+			lines = append(lines, fmt.Sprintf("secret %s %s", sec.Path, secretKeep))
+		}
+	}
 
 	return lines
 }

@@ -898,7 +898,7 @@ blocked; 1 an error.`,
 				return err
 			}
 			if out != "" {
-				sp := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, s.versions, buildVersion(), time.Now())
+				sp := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, runner.Full, s.versions, buildVersion(), time.Now())
 				if err := tree.WriteSavedPlan(out, sp); err != nil {
 					return err
 				}
@@ -960,13 +960,21 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 				return usageError{fmt.Errorf("--max-plan-age must be positive, not %s", maxAge)}
 			}
 
+			var saved *tree.SavedPlan
+			if len(args) == 1 {
+				var err error
+				if saved, err = savedPlanOf(cmd, args[0], &f); err != nil {
+					return err
+				}
+			}
+
 			s, plans, runner, err := treePlan(cmd, &f)
 			if err != nil {
 				return err
 			}
 
-			if len(args) == 1 {
-				approved, err := checkSavedPlan(cmd, args[0], s, plans, runner, maxAge, replan)
+			if saved != nil {
+				approved, err := checkSavedPlan(cmd, args[0], saved, s, plans, runner, maxAge, replan)
 				if err != nil || replan {
 					return err
 				}
@@ -1025,16 +1033,36 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 	return cmd
 }
 
-// checkSavedPlan compares the plan made now with a saved one and returns
-// the saved plans of the stacks, which the apply of each stack is checked
-// against. A stale plan is blocked; with replan the result is only shown.
-func checkSavedPlan(cmd *cobra.Command, path string, s *treeSetup, plans []*tree.Planned, runner *tree.Runner, maxAge time.Duration, replan bool) (map[string]tree.SavedStack, error) {
+// savedPlanOf reads the saved plan at path for an apply of it, which plans
+// as the saved plan was made: with --full when it was, and without the
+// servers' check then; a --full the command line gives otherwise is
+// refused.
+func savedPlanOf(cmd *cobra.Command, path string, f *treeFlags) (*tree.SavedPlan, error) {
 	saved, err := tree.ReadSavedPlan(path)
 	if err != nil {
 		return nil, err
 	}
 
-	fresh := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, s.versions, buildVersion(), time.Now())
+	if cmd.Flags().Changed("full") && f.full != saved.Full {
+		made := "without --full"
+		if saved.Full {
+			made = "with --full"
+		}
+
+		return nil, usageError{fmt.Errorf("--full=%t: the plan %s was made %s, and its apply plans the same way; leave --full out", f.full, path, made)}
+	}
+
+	f.full = saved.Full
+
+	return saved, nil
+}
+
+// checkSavedPlan compares the plan made now with the saved one read from
+// path and returns the saved plans of the stacks, which the apply of each
+// stack is checked against. A stale plan is blocked; with replan the result
+// is only shown.
+func checkSavedPlan(cmd *cobra.Command, path string, saved *tree.SavedPlan, s *treeSetup, plans []*tree.Planned, runner *tree.Runner, maxAge time.Duration, replan bool) (map[string]tree.SavedStack, error) {
+	fresh := tree.NewSavedPlan(s.tree, s.region.Name, plans, runner.Guards, runner.Full, s.versions, buildVersion(), time.Now())
 	stale := tree.CheckApply(saved, fresh, maxAge, time.Now())
 
 	if replan {

@@ -197,6 +197,22 @@ func TestTreePlanCommand(t *testing.T) {
 		t.Fatalf("apply --replan of a fresh plan = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
+	// The apply of a saved plan plans as the plan was made: a --full it
+	// was not made with is refused, and one made with --full is applied
+	// with it, without --full on the command line.
+	if code, _, stderr := execute(t, args("workbook", "apply", saved, "--full", "--replan")...); code != exitUsage || !strings.Contains(stderr, "was made without --full") {
+		t.Fatalf("apply --full of a plan made without = %d, stderr %q", code, stderr)
+	}
+
+	savedFull := filepath.Join(dir, "plan-full.json")
+	if code, _, stderr := execute(t, args("workbook", "plan", "--full", "--out", savedFull)...); code != exitOK || !strings.Contains(stderr, "saved the plan") {
+		t.Fatalf("plan --full --out = %d, stderr %q", code, stderr)
+	}
+
+	if code, stdout, stderr := execute(t, args("workbook", "apply", savedFull, "--replan")...); code != exitOK || !strings.Contains(stdout, "still holds") {
+		t.Fatalf("apply --replan of a plan made with --full = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
 	srv.mu.Lock()
 	srv.plans["apps"] = stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"},{"kind":"variable","name":"cfg","action":"create"}`)
 	srv.mu.Unlock()
