@@ -710,22 +710,24 @@ func planLine(p *Planned) string {
 	var parts []string
 
 	for _, rp := range p.Plan.Releases {
-		part := rp.Release.Name + " " + rp.Action
+		var part strings.Builder
+
+		part.WriteString(rp.Release.Name + " " + rp.Action)
 		if n := len(rp.Changes); n > 0 {
-			part += fmt.Sprintf(" (%d changes)", n)
+			fmt.Fprintf(&part, " (%d changes)", n)
 		}
 
 		if rp.TakesOver != "" {
-			part += " (takes over " + rp.TakesOver + ")"
+			part.WriteString(" (takes over " + rp.TakesOver + ")")
 		}
 
 		for _, c := range rp.Changes {
 			if mark := gitops.TakeOverMark(c); mark != "" {
-				part += " [" + c.Kind + " " + c.Name + " " + mark + "]"
+				part.WriteString(" [" + c.Kind + " " + c.Name + " " + mark + "]")
 			}
 		}
 
-		parts = append(parts, part)
+		parts = append(parts, part.String())
 	}
 
 	for _, sp := range p.Plan.Secrets {

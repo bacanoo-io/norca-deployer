@@ -32,16 +32,16 @@ const DefaultMaxPlanAge = 24 * time.Hour
 // changes the servers planned. It holds no secret value, only digests and
 // names; an apply builds and plans everything again and compares.
 type SavedPlan struct {
-	Schema      string    `json:"schema"`
-	Tree        string    `json:"workbook"`
-	Region      string    `json:"region"`
-	TreeHash    string    `json:"workbook_hash"`
-	Deployer    string    `json:"deployer"`
-	Norca       []string  `json:"norca,omitempty"`
-	Created     time.Time `json:"created"`
-	Prune       bool      `json:"prune"`
-	PruneJobs   bool      `json:"prune_jobs"`
-	PruneData   bool      `json:"prune_data"`
+	Schema    string    `json:"schema"`
+	Tree      string    `json:"workbook"`
+	Region    string    `json:"region"`
+	TreeHash  string    `json:"workbook_hash"`
+	Deployer  string    `json:"deployer"`
+	Norca     []string  `json:"norca,omitempty"`
+	Created   time.Time `json:"created"`
+	Prune     bool      `json:"prune"`
+	PruneJobs bool      `json:"prune_jobs"`
+	PruneData bool      `json:"prune_data"`
 	// Full: the plan was made with --full, every stack planned without the
 	// servers' check; an apply of it plans the same way.
 	Full        bool   `json:"full"`

@@ -119,8 +119,8 @@ func originTLS(opts *FetchOptions, origin string) *tls.Config {
 // (scheme://host:port).
 func originHost(origin string) string {
 	_, hostPort, _ := strings.Cut(origin, "://")
-	if i := strings.LastIndex(hostPort, ":"); i >= 0 {
-		return hostPort[:i]
+	if host, _, ok := strings.CutLast(hostPort, ":"); ok {
+		return host
 	}
 
 	return hostPort
