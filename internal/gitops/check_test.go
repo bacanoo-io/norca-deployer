@@ -289,6 +289,122 @@ func TestValuesHash_IsTheServers(t *testing.T) {
 	}
 }
 
+// checkClient answers every check with answer, and keeps the body it got.
+type checkClient struct {
+	answer string
+	body   []byte
+}
+
+func (c *checkClient) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+	if method != http.MethodPost || !strings.HasPrefix(path, stackCheckPath) {
+		return http.StatusNotFound, "not in the fake: " + path, nil
+	}
+	c.body = body
+	return http.StatusOK, c.answer, nil
+}
+
+// An answer counts for the stack of its name in its namespace only: an
+// answer of the same name in another namespace, or out of order, has the
+// stack sent. A stack that names no namespace is answered for the default
+// one, as the servers do.
+func TestCheckStacks_AnswerOfAnotherNamespace(t *testing.T) {
+	answer := func(results ...api.RiggerStackCheckResult) string {
+		out, err := json.Marshal(struct{ Results []api.RiggerStackCheckResult }{results})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	entries := func(c APIClient, namespaces ...string) []*CheckEntry {
+		out := make([]*CheckEntry, len(namespaces))
+		for i, ns := range namespaces {
+			out[i] = &CheckEntry{client: c, region: "eu", check: stackCheck{Namespace: ns, Stack: "web"}}
+		}
+		return out
+	}
+
+	swapped := &checkClient{answer: answer(
+		api.RiggerStackCheckResult{Namespace: "b", Stack: "web", Answer: api.RiggerCheckUnchanged},
+		api.RiggerStackCheckResult{Namespace: "a", Stack: "web", Answer: api.RiggerCheckSend, Reason: api.RiggerCheckReasonPackage},
+	)}
+	checks, err := CheckStacks(t.Context(), entries(swapped, "a", "b"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range checks {
+		if c.Unchanged || c.Reason != "" {
+			t.Errorf("stack %d took the answer of another namespace: %+v", i, c)
+		}
+	}
+
+	defaulted := &checkClient{answer: answer(api.RiggerStackCheckResult{Namespace: "default", Stack: "web", Answer: api.RiggerCheckUnchanged})}
+	if checks, err := CheckStacks(t.Context(), entries(defaulted, ""), nil); err != nil || !checks[0].Unchanged {
+		t.Errorf("a stack without a namespace answered for the default one: %+v, %v", checks, err)
+	}
+}
+
+// The check speaks the wire format of the API of Norca: the body is that of
+// its request type for the same stacks, an answer of its result type reads
+// as it means, and the answers, the reasons and the most stacks of one
+// check are its constants.
+func TestCheckWire_IsTheAPIs(t *testing.T) {
+	stacks := []stackCheck{
+		{Namespace: "production", Stack: "web", PackageDigest: "sha256:aa", ValuesHash: "sha256:bb"},
+		{Stack: "db", PackageDigest: "sha256:cc", ValuesHash: "sha256:dd"},
+	}
+	want := make([]api.RiggerStackCheck, len(stacks))
+	for i, s := range stacks {
+		want[i] = api.RiggerStackCheck{Namespace: s.Namespace, Stack: s.Stack, PackageDigest: s.PackageDigest, ValuesHash: s.ValuesHash}
+	}
+	wantBody, err := json.Marshal(struct{ Stacks []api.RiggerStackCheck }{want})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	answer, err := json.Marshal(struct{ Results []api.RiggerStackCheckResult }{[]api.RiggerStackCheckResult{
+		{Namespace: "production", Stack: "web", Answer: api.RiggerCheckUnchanged},
+		{Namespace: "default", Stack: "db", Answer: api.RiggerCheckSend, Reason: api.RiggerCheckReasonMissing},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &checkClient{answer: string(answer)}
+	got, err := postCheck(t.Context(), c, "eu", stacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(c.body) != string(wantBody) {
+		t.Errorf("body\n%s\nwant that of the API\n%s", c.body, wantBody)
+	}
+	if !got[0].Unchanged || got[1].Unchanged || got[1].Reason != api.RiggerCheckReasonMissing {
+		t.Errorf("the answer of the API read as %+v", got)
+	}
+
+	// The result type decodes field by field into the deployer's.
+	var res stackCheckResult
+	if err := json.Unmarshal([]byte(`{"Namespace":"n","Stack":"s","Answer":"send","Reason":"values"}`), &res); err != nil ||
+		res != (stackCheckResult{Namespace: "n", Stack: "s", Answer: api.RiggerCheckSend, Reason: api.RiggerCheckReasonValues}) {
+		t.Errorf("decoded %+v, %v", res, err)
+	}
+
+	for name, pair := range map[string][2]any{
+		"unchanged":  {checkUnchanged, api.RiggerCheckUnchanged},
+		"send":       {checkSend, api.RiggerCheckSend},
+		"new":        {checkReasonNew, api.RiggerCheckReasonNew},
+		"package":    {checkReasonPackage, api.RiggerCheckReasonPackage},
+		"values":     {checkReasonValues, api.RiggerCheckReasonValues},
+		"servers":    {checkReasonServers, api.RiggerCheckReasonServers},
+		"failed":     {checkReasonFailed, api.RiggerCheckReasonFailed},
+		"missing":    {checkReasonMissing, api.RiggerCheckReasonMissing},
+		"max stacks": {stackCheckMax, api.RiggerStackCheckMax},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("%s: %v, the API's %v", name, pair[0], pair[1])
+		}
+	}
+}
+
 // checkEntries are n stacks s0, s1, ... of the region eu, asked with f.
 func checkEntries(f *fakeNorca, n int) []*CheckEntry {
 	out := make([]*CheckEntry, n)

@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -159,7 +160,9 @@ func (f *fakeNorca) checkAnswer(body []byte) fakeAnswer {
 	}
 	results := make([]stackCheckResult, 0, len(req.Stacks))
 	for _, c := range req.Stacks {
-		res := stackCheckResult{Namespace: c.Namespace, Stack: c.Stack, Answer: checkSend, Reason: checkReasonNew}
+		// The servers answer the namespace of the request for a stack
+		// that names none.
+		res := stackCheckResult{Namespace: cmp.Or(c.Namespace, checkDefaultNamespace), Stack: c.Stack, Answer: checkSend, Reason: checkReasonNew}
 		if answer, ok := f.checkAnswers[c.Stack]; ok {
 			res.Reason = answer
 			if answer == checkUnchanged {

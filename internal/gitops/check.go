@@ -53,6 +53,10 @@ const stackCheckMax = 1000
 // stackCheckPath is the check of the servers.
 const stackCheckPath = "/v1/rigger/stack/check"
 
+// checkDefaultNamespace is the namespace the servers answer for a stack of
+// a check that names none: that of the request, which names none either.
+const checkDefaultNamespace = "default"
+
 // checkUnavailable is the warning of a run whose servers have no check: an
 // HTTP 404, as servers before it answer.
 const checkUnavailable = "the servers cannot check stacks; every stack is sent"
@@ -315,8 +319,9 @@ func postCheck(ctx context.Context, client APIClient, region string, stacks []st
 		out[i] = StackCheck{Stack: stacks[i].Stack}
 
 		switch {
-		case res.Stack != stacks[i].Stack:
-			// An answer of another stack tells nothing of this one: sent.
+		case res.Stack != stacks[i].Stack || res.Namespace != cmp.Or(stacks[i].Namespace, checkDefaultNamespace):
+			// An answer of another stack, or of the same name in another
+			// namespace, tells nothing of this one: sent.
 		case res.Answer == checkUnchanged:
 			out[i].Unchanged = true
 		default:
