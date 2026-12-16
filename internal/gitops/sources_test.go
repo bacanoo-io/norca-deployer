@@ -362,6 +362,32 @@ func TestPacker_EnvironmentCredentials(t *testing.T) {
 	}
 }
 
+// A pack takes the credentials of the environment before those rigger login
+// keeps for the same host (the ruling for the deployer: the environment
+// first, then rigger login): with both set, the server sees the user of
+// the environment only.
+func TestPacker_EnvironmentBeforeLogin(t *testing.T) {
+	g, dir := registryStack(t, false, "deployer", "s3cr3t")
+	credentials := filepath.Join(t.TempDir(), "credentials.json")
+	t.Setenv(credstore.FileEnv, credentials)
+
+	if err := credstore.New(credentials, os.Getenv).Login(g.srv.URL, "login-user", "login-password"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RIGGER_GIT_HOST", g.srv.URL)
+	t.Setenv("RIGGER_GIT_USERNAME", "deployer")
+	t.Setenv("RIGGER_GIT_PASSWORD", "s3cr3t")
+
+	sources := Sources{Environment: true, Login: true}
+	lockWith(t, NewPacker(sources), dir)
+	if _, _, err := NewPacker(sources).Pack(t.Context(), stackFiles(t, dir)); err != nil {
+		t.Fatalf("with the credentials of the environment and of rigger login: %v", err)
+	}
+	if denied := g.denied.Load(); denied != 0 {
+		t.Errorf("%d requests went with the credentials of rigger login", denied)
+	}
+}
+
 // The credentials of the environment come first, then those rigger login
 // keeps, by host, for git and OCI alike.
 func TestRiggerCredentials_Order(t *testing.T) {
