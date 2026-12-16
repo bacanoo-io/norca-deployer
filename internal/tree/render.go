@@ -61,10 +61,20 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 				line += " (only with --prune; kept otherwise)"
 			}
 
+			if rp.TakesOver != "" {
+				// --adopt takes it over: no line may hide that.
+				line += " (takes over " + rp.TakesOver + ")"
+			}
+
 			fmt.Fprintln(w, line)
 
 			for _, c := range rp.Changes {
-				fmt.Fprintf(w, "    %s %-16s %s\n", sign(c.Action), c.Kind, c.Name)
+				change := fmt.Sprintf("    %s %-16s %s", sign(c.Action), c.Kind, c.Name)
+				if mark := gitops.TakeOverMark(c); mark != "" {
+					change += " " + mark
+				}
+
+				fmt.Fprintln(w, change)
 
 				if c.Error != "" {
 					fmt.Fprintf(w, "        refused: %s\n", c.Error)

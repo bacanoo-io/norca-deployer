@@ -463,7 +463,9 @@ the last probe reached the region; a changed placement makes the record stale. A
 - **A secret block removed** leaves the secret in the store: a stack never deletes a secret.
 - **Objects nobody owns are taken over only with `--adopt`.** An object that exists and that no release owns (made
   by hand, left by an uninstall, or created by `norca-deployer apply` of a node plan) is in the plan as one the
-  release takes over (`"owner": "(no release)"` in the JSON plan). The servers refuse the apply of its stack (HTTP
+  release takes over: `(takes over: no release)` after its change in the text plan, `"owner": "(no release)"` in
+  the JSON plan. A resource of another release is marked `(takes over: <namespace>/<release>)`, and a release
+  another stack owns `(takes over <owner>)` after its release line, so no take-over of `--adopt` goes unshown. The servers refuse the apply of its stack (HTTP
   409, with their reason, which the run shows as it is) unless the run gives `--adopt`: `workbook apply --adopt`,
   `gitops run --adopt` of a workbook binding, or `norca-deployer apply --adopt` for the `workbook` block of a node
   plan. The same flag takes over a release another stack or tool owns. The refusal then ends with a line that names

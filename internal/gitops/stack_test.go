@@ -745,6 +745,37 @@ func TestSync_TakeOverNamesTheFlagOfTheCommand(t *testing.T) {
 	}
 }
 
+// The plan a run reports marks a change of a resource the apply would take
+// over: of another release, or of none.
+func TestSync_PlanMarksTakeOvers(t *testing.T) {
+	plan := planOf(`{"Plan":{"releases":[{"release":{"namespace":"production","name":"web"},"action":"upgrade",` +
+		`"module":{"name":"web","version":"1.0.0"},"changes":[` +
+		`{"kind":"namespace","name":"apps","action":"update","owner":"(no release)"},` +
+		`{"kind":"job","name":"api","action":"update","owner":"production/other"},` +
+		`{"kind":"job","name":"batch","action":"update"}]}]}}`)
+	run := stackRun()
+	run.PlanOnly = true
+
+	_, events, err := syncStack(t.Context(), &fakeNorca{plans: []fakeAnswer{plan}}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	all := strings.Join(details(events, PhasePlan), "\n")
+	for _, want := range []string{
+		"; namespace apps: update (takes over: no release)",
+		"; job api: update (takes over: production/other)",
+		"; job batch: update",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the plan has no %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "batch: update (takes over") {
+		t.Errorf("a change without a take-over is marked:\n%s", all)
+	}
+}
+
 // Check looks at the plan an apply is made of: an error stops the run
 // before the apply, and the error names the run by its label.
 func TestSync_CheckStopsTheRunBeforeTheApply(t *testing.T) {

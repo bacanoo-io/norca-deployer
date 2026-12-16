@@ -715,6 +715,16 @@ func planLine(p *Planned) string {
 			part += fmt.Sprintf(" (%d changes)", n)
 		}
 
+		if rp.TakesOver != "" {
+			part += " (takes over " + rp.TakesOver + ")"
+		}
+
+		for _, c := range rp.Changes {
+			if mark := gitops.TakeOverMark(c); mark != "" {
+				part += " [" + c.Kind + " " + c.Name + " " + mark + "]"
+			}
+		}
+
 		parts = append(parts, part)
 	}
 

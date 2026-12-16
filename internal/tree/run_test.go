@@ -193,6 +193,51 @@ func TestRenderPlan(t *testing.T) {
 	}
 }
 
+// The text plan marks every take-over, which --adopt would make: a change
+// of a resource another release or no release owns, and a release another
+// stack owns. The one-line plan of a binding run marks them too.
+func TestRenderPlan_TakeOvers(t *testing.T) {
+	t.Parallel()
+
+	tr := &Tree{Manifest: &Manifest{Tree: TreeBlock{Name: "acme"}}}
+	p := planWith("upgrade",
+		gitops.ResourceChange{Kind: "namespace", Name: "apps", Action: "update", Owner: gitops.Unowned},
+		gitops.ResourceChange{Kind: "job", Name: "api", Action: "update", Owner: "web/workbook-web"},
+		gitops.ResourceChange{Kind: "job", Name: "batch", Action: "update"})
+	p.Releases[0].TakesOver = "the stack production/other"
+	planned := &Planned{Stack: testStack(), Plan: p}
+
+	var buf bytes.Buffer
+
+	RenderPlan(&buf, tr, "eu-1", []*Planned{planned})
+
+	out := buf.String()
+	for _, want := range []string{
+		"~ release workbook-apps  upgrade (takes over the stack production/other)\n",
+		"~ namespace        apps (takes over: no release)\n",
+		"~ job              api (takes over: web/workbook-web)\n",
+		"~ job              batch\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the plan has no %q:\n%s", want, out)
+		}
+	}
+
+	line := planLine(planned)
+	for _, want := range []string{
+		"workbook-apps upgrade (3 changes) (takes over the stack production/other)",
+		"[namespace apps (takes over: no release)]",
+		"[job api (takes over: web/workbook-web)]",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the line of the plan has no %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "batch") {
+		t.Errorf("a change without a take-over is marked: %s", line)
+	}
+}
+
 func TestRenameHints(t *testing.T) {
 	t.Parallel()
 

@@ -149,6 +149,10 @@ GitHub release.
 
 ### Changed
 
+- The text plan marks every take-over: a change of a resource no release owns ends with `(takes over: no
+  release)`, one of another release with `(takes over: <namespace>/<release>)`, and a release another stack owns
+  with `(takes over <owner>)`; the plan lines of a binding run mark them too. Before, only the JSON plan showed
+  them, and `workbook apply --adopt --yes` took them over without a line that said so.
 - The sources of a stack on the git host of a binding (a module, a part, a registry) are fetched through the git
   path of the startup configuration (`git.proxy`), as the binding is: before, only the binding went through the
   hop, and its sources were dialled directly. A source over ssh on that host is refused with the hop named; write it

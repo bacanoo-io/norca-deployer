@@ -529,6 +529,21 @@ const runningOperation = "has a running operation"
 // plan (ReleaseOwnerNone of Norca).
 const Unowned = "(no release)"
 
+// TakeOverMark is how a text plan marks a change of a resource an apply
+// would take over: "(takes over: <owner>)" for one of another release,
+// "(takes over: no release)" for one that exists and no release owns, ""
+// for none.
+func TakeOverMark(c ResourceChange) string {
+	switch c.Owner {
+	case "":
+		return ""
+	case Unowned:
+		return "(takes over: no release)"
+	default:
+		return "(takes over: " + c.Owner + ")"
+	}
+}
+
 // IsAdoptRefusal reports the servers' refusal of an apply that would take
 // over a release, or a resource of another release or of none, without
 // adopt: an HTTP 409 whose text names adopt.
@@ -1810,6 +1825,9 @@ func (s *stackSync) reportPlan(resp *stackPlanResponse) bool {
 				break
 			}
 			line += fmt.Sprintf("; %s %s: %s", c.Kind, c.Name, c.Action)
+			if mark := TakeOverMark(c); mark != "" {
+				line += " " + mark
+			}
 		}
 		lines = append(lines, line)
 		changes = true
