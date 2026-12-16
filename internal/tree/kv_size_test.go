@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// The KV values of workbook-global are stored as they are in the content
+// The KV values of workbook-cluster are stored as they are in the content
 // of its release revision, which the servers bound (compressed and
 // encoded) only when they apply it, never in a plan. Values that already
 // exceed the bound compressed are refused offline (doc/errors.md 4.7);

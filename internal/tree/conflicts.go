@@ -140,7 +140,7 @@ func blockOf(f File, attr string) (label, value string) {
 func treeNamespaces(t *Tree) map[string]string {
 	out := map[string]string{}
 
-	for _, f := range t.Global {
+	for _, f := range t.Cluster {
 		if f.Kind != KindNamespace {
 			continue
 		}
@@ -157,7 +157,7 @@ func treeNamespaces(t *Tree) map[string]string {
 func treePolicies(t *Tree) map[string]string {
 	out := map[string]string{}
 
-	for _, f := range t.Global {
+	for _, f := range t.Cluster {
 		if f.Kind != KindACLPolicy {
 			continue
 		}

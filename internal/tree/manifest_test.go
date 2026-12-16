@@ -64,7 +64,7 @@ func TestLoadManifest_Refused(t *testing.T) {
 		{name: "bad name", fsys: tree(`workbook {` + "\n" + `name = "Acme_Prod"` + "\n" + v + "\n}"), want: "workbook.name"},
 		{name: "another namespace", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n" + `namespace = "platform"` + "\n}"), want: `only "default"`},
 		{name: "an unknown key", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `region "eu" {}`), want: `unknown key "region"`},
-		{name: "workbook-global in the order", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["workbook-global"]`), want: "always first"},
+		{name: "workbook-cluster in the order", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["workbook-cluster"]`), want: "always first"},
 		{name: "a stack twice", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `stack_order = ["x", "x"]`), want: "named twice"},
 		{name: "layers, later", fsys: tree(`workbook {` + "\n" + `name = "a"` + "\n" + v + "\n}\n" + `layers = ["base"]`), want: "layers are not supported yet"},
 	}

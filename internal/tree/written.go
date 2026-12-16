@@ -237,7 +237,7 @@ func buildWritten(t *Tree, ws *WrittenStack, region string, runValues map[string
 	switch {
 	case sh.name != ws.Name:
 		errs = append(errs, fmt.Errorf("%s: rigger.name is %q; a written stack is named as its directory", where, sh.name))
-	case sh.name == globalStack || strings.HasPrefix(sh.name, namespacePrefix):
+	case sh.name == ClusterStack || strings.HasPrefix(sh.name, namespacePrefix):
 		errs = append(errs, fmt.Errorf("%s: the name %s is reserved for the stacks the deployer generates", where, sh.name))
 	}
 

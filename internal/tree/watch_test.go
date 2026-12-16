@@ -197,7 +197,7 @@ func TestBindingApplier_Self(t *testing.T) {
 			t.Parallel()
 
 			c := &cluster{members: oneServer, plans: map[string]string{
-				"default": planOf("workbook-global", "default", "unchanged", ""),
+				"default": planOf("workbook-cluster", "default", "unchanged", ""),
 				"apps":    tt.apps,
 				"web":     planOf("workbook-ns-web", "web", "upgrade", `{"kind":"job","name":"site","action":"update"}`),
 			}}
@@ -256,7 +256,7 @@ func TestBindingApplier_Graph(t *testing.T) {
 	}
 
 	c := &cluster{members: oneServer, plans: map[string]string{
-		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"default": planOf("workbook-cluster", "default", "unchanged", ""),
 		"apps":    planOf("workbook-ns-apps", "apps", "unchanged", ""),
 		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
@@ -267,7 +267,7 @@ func TestBindingApplier_Graph(t *testing.T) {
 	}
 
 	commit, out, ok, err := a.RenderGraph("cluster", "text")
-	if err != nil || !ok || commit != fetched.CommitSHA || !strings.HasPrefix(string(out), "1. workbook-global\n") {
+	if err != nil || !ok || commit != fetched.CommitSHA || !strings.HasPrefix(string(out), "1. workbook-cluster\n") {
 		t.Fatalf("graph %q, %q, %v, %v", commit, out, ok, err)
 	}
 	if _, out, _, err := a.RenderGraph("cluster", "json"); err != nil || !strings.Contains(string(out), `"stack":"workbook-ns-apps"`) {

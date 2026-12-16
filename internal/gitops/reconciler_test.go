@@ -157,7 +157,7 @@ func (treeDecider) HealAllowed(*config.GitOpsBinding, []DriftedRelease) (bool, e
 // good commit, which resolves and sends the secrets.
 func TestReconciler_HealWriteOnlySecrets(t *testing.T) {
 	good := strings.Repeat("b", 40)
-	treeSrv := newTarballServerOf(t, map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/global/x.namespace.hcl": `namespace "x" {}`})
+	treeSrv := newTarballServerOf(t, map[string]string{"r/cluster/workbook.hcl": "workbook {}", "r/cluster/cluster/x.namespace.hcl": `namespace "x" {}`})
 	stackSrv := newTarballServer(t)
 
 	stackBinding := config.GitOpsBinding{Name: "stack", Namespace: "production", Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply, Drift: config.GitOpsDriftHeal},

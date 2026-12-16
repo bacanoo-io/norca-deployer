@@ -6,5 +6,5 @@ workbook {
   environment = "dev"
 }
 
-# Applied right after workbook-global; the written stack web-settings follows.
+# Applied right after workbook-cluster; the written stack web-settings follows.
 stack_order = ["workbook-ns-apps"]

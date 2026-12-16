@@ -21,7 +21,7 @@ import (
 // The Consul KV entries of a tree (design §7.12): the files below kv/ are
 // keys of the built-in Consul KV of Norca, their contents the values, and
 // kv/_kv.hcl names the key space and the prefixes the workbook manages.
-// The keys are resources of the stack workbook-global (kind kv-entry).
+// The keys are resources of the stack workbook-cluster (kind kv-entry).
 
 // KindKVEntry is a key of the built-in Consul KV.
 const KindKVEntry = "kv-entry"

@@ -915,8 +915,8 @@ func TestRun_FetchErrorNamesNoCredentials(t *testing.T) {
 }
 
 // An error names the stack once: a tree names it in its label, a binding
-// gets it from the plan (the e2e of the tree read "stack workbook-global: stack
-// workbook-global").
+// gets it from the plan (the e2e of the tree read "stack workbook-cluster: stack
+// workbook-cluster").
 func TestStackSync_Errorf(t *testing.T) {
 	t.Parallel()
 
@@ -925,16 +925,16 @@ func TestStackSync_Errorf(t *testing.T) {
 		run  *StackRun
 		want string
 	}{
-		{name: "a workbook", run: &StackRun{Label: "workbook acme: stack workbook-global"}, want: "workbook acme: stack workbook-global: operation op-1: failed"},
-		{name: "a binding", run: &StackRun{Binding: "platform", Commit: "0123456789abcdef"}, want: "gitops binding platform: stack workbook-global at commit 0123456789ab: operation op-1: failed"},
-		{name: "a label of another stack", run: &StackRun{Label: "workbook acme: stack workbook-global-old"}, want: "workbook acme: stack workbook-global-old: stack workbook-global: operation op-1: failed"},
+		{name: "a workbook", run: &StackRun{Label: "workbook acme: stack workbook-cluster"}, want: "workbook acme: stack workbook-cluster: operation op-1: failed"},
+		{name: "a binding", run: &StackRun{Binding: "platform", Commit: "0123456789abcdef"}, want: "gitops binding platform: stack workbook-cluster at commit 0123456789ab: operation op-1: failed"},
+		{name: "a label of another stack", run: &StackRun{Label: "workbook acme: stack workbook-cluster-old"}, want: "workbook acme: stack workbook-cluster-old: stack workbook-cluster: operation op-1: failed"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := &stackSync{run: tt.run, stack: "workbook-global", operation: "op-1"}
+			s := &stackSync{run: tt.run, stack: "workbook-cluster", operation: "op-1"}
 			if got := s.errorf("failed").Error(); got != tt.want {
 				t.Errorf("errorf = %q, want %q", got, tt.want)
 			}

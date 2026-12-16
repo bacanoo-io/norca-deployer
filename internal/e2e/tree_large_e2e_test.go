@@ -49,8 +49,8 @@ func TestLargeNamespace(t *testing.T) {
 		}
 	}
 	write("workbook.hcl", "workbook {\n  name    = \"large\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
-	write("global/namespaces/bigjobs.namespace.hcl", "namespace \"bigjobs\" {}\n")
-	write("global/namespaces/bigvars.namespace.hcl", "namespace \"bigvars\" {}\n")
+	write("cluster/namespaces/bigjobs.namespace.hcl", "namespace \"bigjobs\" {}\n")
+	write("cluster/namespaces/bigvars.namespace.hcl", "namespace \"bigvars\" {}\n")
 	size := 0
 	for j := range jobs {
 		body := fmt.Sprintf("job \"job%04d\" {\n  type        = \"service\"\n  datacenters = [\"*\"]\n\n  group \"g\" {\n    task \"t\" {\n      driver = \"raw_exec\"\n\n      config {\n        command = \"/bin/sleep\"\n        args    = [\"3600\"]\n      }\n\n      resources {\n        cpu    = 10\n        memory = 16\n      }\n    }\n  }\n}\n", j)
@@ -81,14 +81,14 @@ func TestLargeNamespace(t *testing.T) {
 	}
 
 	// The releases go at the end: the next test of the agent has a tree
-	// whose workbook-global would otherwise find these namespaces to delete.
+	// whose workbook-cluster would otherwise find these namespaces to delete.
 	t.Cleanup(func() {
 		// The tree builds again for the destroy: the objects over the limit
 		// go first.
 		for v := variables; v < 257; v++ {
 			_ = os.Remove(filepath.Join(root, fmt.Sprintf("namespaces/bigvars/variables/v%04d.var.hcl", v)))
 		}
-		for _, stack := range []string{"workbook-ns-bigvars", "workbook-global"} {
+		for _, stack := range []string{"workbook-ns-bigvars", "workbook-cluster"} {
 			if out, _, err := tree("destroy", "--stack", stack, "--yes"); err != nil {
 				t.Logf("destroy %s: %v\n%s", stack, err, tail(out))
 				// What keeps a namespace: the objects of Rigger left in it.
@@ -101,10 +101,10 @@ func TestLargeNamespace(t *testing.T) {
 	})
 
 	// The namespaces first, then the plans of the two big stacks.
-	if out, took, err := tree("apply", "--yes", "--stack", "workbook-global"); err != nil {
-		t.Fatalf("workbook-global: %v\n%s", err, out)
+	if out, took, err := tree("apply", "--yes", "--stack", "workbook-cluster"); err != nil {
+		t.Fatalf("workbook-cluster: %v\n%s", err, out)
 	} else {
-		t.Logf("apply workbook-global: %s", took.Round(time.Millisecond))
+		t.Logf("apply workbook-cluster: %s", took.Round(time.Millisecond))
 	}
 	out, took, err := tree("plan", "--stack", "workbook-ns-bigjobs")
 	if err != nil && !strings.Contains(err.Error(), "exit status 2") {

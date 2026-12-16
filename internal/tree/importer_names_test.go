@@ -36,8 +36,8 @@ func TestImporter_NamesThatAreNoLabels(t *testing.T) {
 	}
 
 	for file, want := range map[string]string{
-		"global/namespaces/ops-team.namespace.hcl":        `name = "Ops.Team"`,
-		"global/acl/policies/ops-readonly.acl.hcl":        `name = "Ops.ReadOnly"`,
+		"cluster/namespaces/ops-team.namespace.hcl":       `name = "Ops.Team"`,
+		"cluster/acl/policies/ops-readonly.acl.hcl":       `name = "Ops.ReadOnly"`,
 		"namespaces/default/variables/app-config.var.hcl": `path = "App/Config"`,
 	} {
 		if data := squash(string(res.Files[file])); !strings.Contains(data, want) {

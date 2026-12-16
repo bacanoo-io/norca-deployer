@@ -56,20 +56,20 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// stack_order names workbook-ns-apps; workbook-global is always first.
+	// stack_order names workbook-ns-apps; workbook-cluster is always first.
 	names := []string{}
 	for _, s := range stacks {
 		names = append(names, s.Name)
 	}
 
-	if strings.Join(names, " ") != "workbook-global workbook-ns-apps workbook-ns-web" {
+	if strings.Join(names, " ") != "workbook-cluster workbook-ns-apps workbook-ns-web" {
 		t.Fatalf("stacks %v", names)
 	}
 
-	global, apps := stacks[0], stacks[1]
+	cluster, apps := stacks[0], stacks[1]
 
-	if global.Namespace != defaultNamespace || apps.Namespace != "apps" || apps.Region != "eu-1" {
-		t.Fatalf("stacks %+v %+v", global, apps)
+	if cluster.Namespace != defaultNamespace || apps.Namespace != "apps" || apps.Region != "eu-1" {
+		t.Fatalf("stacks %+v %+v", cluster, apps)
 	}
 
 	wantStack := "rigger {\n  name      = \"workbook-ns-apps\"\n  namespace = \"apps\"\n  region    = \"eu-1\"\n}\n\nmodule \"workbook-apps\" {\n  source = \"./modules/workbook-apps\"\n}\n"
@@ -110,6 +110,42 @@ func TestBuild(t *testing.T) {
 				mustParse(t, s.Name+"/"+name, data)
 			}
 		}
+	}
+}
+
+func TestBuild_ClusterStack(t *testing.T) {
+	t.Parallel()
+
+	tr, err := Load(fstest.MapFS{
+		"workbook.hcl":                          {Data: []byte("workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")},
+		"cluster/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stacks, err := Build(tr, "eu-1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ClusterStack != "workbook-cluster" || len(stacks) != 1 || stacks[0].Name != "workbook-cluster" {
+		t.Fatalf("ClusterStack %q, stacks %v", ClusterStack, stacks)
+	}
+
+	s := stacks[0]
+	if s.release != "workbook-cluster" || s.Namespace != defaultNamespace || !IsGeneratedStack(s.Name) {
+		t.Fatalf("stack %+v", s)
+	}
+
+	wantStack := "rigger {\n  name      = \"workbook-cluster\"\n  namespace = \"default\"\n  region    = \"eu-1\"\n}\n\n" +
+		"module \"workbook-cluster\" {\n  source = \"./modules/workbook-cluster\"\n}\n"
+	if got := string(s.Files["stack.hcl"]); got != wantStack {
+		t.Fatalf("stack.hcl =\n%s\nwant\n%s", got, wantStack)
+	}
+
+	if s.Files["modules/workbook-cluster/apps.namespace.hcl"] == nil {
+		t.Fatalf("files %v", keys(s.Files))
 	}
 }
 
@@ -191,7 +227,7 @@ func TestBuild_AuthMethodSecret(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: authMethodFile(encryptedPassword)}
+	fsys["cluster/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: authMethodFile(encryptedPassword)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -203,36 +239,36 @@ func TestBuild_AuthMethodSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	global := stacks[0]
-	for name, data := range global.Files {
+	cluster := stacks[0]
+	for name, data := range cluster.Files {
 		if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), encryptedPassword) {
 			t.Fatalf("%s holds the client secret:\n%s", name, data)
 		}
 	}
 
-	auth := string(global.Files["modules/workbook-global/okta.auth.hcl"])
+	auth := string(cluster.Files["modules/workbook-cluster/okta.auth.hcl"])
 	if !strings.Contains(auth, "oidc_client_secret = var.workbook_secret_1") || !strings.Contains(auth, `oidc_client_id     = "norca"`) {
 		t.Fatalf("okta.auth.hcl =\n%s", auth)
 	}
 
 	wantModuleVars := "variable \"workbook_secret_1\" {\n  type      = string\n  sensitive = true\n}\n"
-	if got := string(global.Files["modules/workbook-global/variables.hcl"]); got != wantModuleVars {
+	if got := string(cluster.Files["modules/workbook-cluster/variables.hcl"]); got != wantModuleVars {
 		t.Fatalf("variables.hcl of the module =\n%s\nwant\n%s", got, wantModuleVars)
 	}
 
-	if got := string(global.Files["variables.hcl"]); got != "variable \"workbook_secret_1\" {\n  sensitive = true\n}\n" {
+	if got := string(cluster.Files["variables.hcl"]); got != "variable \"workbook_secret_1\" {\n  sensitive = true\n}\n" {
 		t.Fatalf("variables.hcl of the stack =\n%s", got)
 	}
 
-	if !strings.Contains(string(global.Files["stack.hcl"]), "values = {\n    workbook_secret_1 = var.workbook_secret_1\n  }") {
-		t.Fatalf("stack.hcl =\n%s", global.Files["stack.hcl"])
+	if !strings.Contains(string(cluster.Files["stack.hcl"]), "values = {\n    workbook_secret_1 = var.workbook_secret_1\n  }") {
+		t.Fatalf("stack.hcl =\n%s", cluster.Files["stack.hcl"])
 	}
 
-	if global.Values["workbook_secret_1"] != "s3cret" || len(global.Sensitive) != 1 || len(tr.Warnings) != 0 {
-		t.Fatalf("values %v, sensitive %v, warnings %v", global.Values, global.Sensitive, tr.Warnings)
+	if cluster.Values["workbook_secret_1"] != "s3cret" || len(cluster.Sensitive) != 1 || len(tr.Warnings) != 0 {
+		t.Fatalf("values %v, sensitive %v, warnings %v", cluster.Values, cluster.Sensitive, tr.Warnings)
 	}
 
-	for name, data := range global.Files {
+	for name, data := range cluster.Files {
 		if strings.HasSuffix(name, ".hcl") {
 			mustParse(t, name, data)
 		}
@@ -249,7 +285,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 		t.Helper()
 
 		fsys := sampleTree()
-		fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: data}
+		fsys["cluster/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: data}
 
 		tr, err := Load(fsys)
 		if err != nil {
@@ -269,7 +305,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !strings.Contains(string(stacks[0].Files["modules/workbook-global/okta.auth.hcl"]), `"plain"`) || len(stacks[0].Values) != 0 {
+		if !strings.Contains(string(stacks[0].Files["modules/workbook-cluster/okta.auth.hcl"]), `"plain"`) || len(stacks[0].Values) != 0 {
 			t.Fatalf("files %v values %v", keys(stacks[0].Files), stacks[0].Values)
 		}
 
@@ -327,7 +363,7 @@ func TestBuild_AuthMethodSecretForms(t *testing.T) {
 			t.Fatalf("err %v warnings %v", err, tr.Warnings)
 		}
 
-		if string(stacks[0].Files["modules/workbook-global/okta.auth.hcl"]) != string(data) || stacks[0].Files["variables.hcl"] != nil {
+		if string(stacks[0].Files["modules/workbook-cluster/okta.auth.hcl"]) != string(data) || stacks[0].Files["variables.hcl"] != nil {
 			t.Fatalf("files %v", keys(stacks[0].Files))
 		}
 	})

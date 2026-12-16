@@ -52,7 +52,7 @@ func TestBuild_WrittenStack(t *testing.T) {
 	}
 
 	// The generated stacks first, the written ones after them.
-	if !slices.Equal(names, []string{"workbook-global", "workbook-ns-apps", "workbook-ns-web", "data"}) {
+	if !slices.Equal(names, []string{"workbook-cluster", "workbook-ns-apps", "workbook-ns-web", "data"}) {
 		t.Fatalf("stacks %v", names)
 	}
 

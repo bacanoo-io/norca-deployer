@@ -1055,7 +1055,7 @@ func treePlan(cmd *cobra.Command, f *treeFlags) (*treeSetup, []*tree.Planned, *t
 
 	// The releases of generated stacks whose directories are gone: their
 	// stacks are planned empty, so that the plan shows their removal, and
-	// first, so that their namespaces are empty when workbook-global deletes
+	// first, so that their namespaces are empty when workbook-cluster deletes
 	// them.
 	switch {
 	case !f.narrowed():

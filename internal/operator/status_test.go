@@ -83,7 +83,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 		Binding: b.Name, Phase: gitops.PhaseInSync,
 		LastSeenCommit: "c2", LastAppliedCommit: "c2", PreviousAppliedCommit: "c1", LastGoodCommit: "c2",
 		LastApplied: now, LastRun: now, Updated: now, LastOperation: "op-1",
-		Stacks: []gitops.StackOutcome{{Stack: "workbook-global", Namespace: "default", Outcome: gitops.OutcomeInSync}},
+		Stacks: []gitops.StackOutcome{{Stack: "workbook-cluster", Namespace: "default", Outcome: gitops.OutcomeInSync}},
 	}
 
 	if err := store.Save(t.Context(), b, want); err != nil {

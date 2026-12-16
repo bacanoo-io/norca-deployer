@@ -18,8 +18,8 @@ func TestPlanConflicts(t *testing.T) {
 	t.Parallel()
 
 	fsys := withWrittenStack(sampleTree())
-	fsys["global/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops\" {\n  name = \"ops\"\n}\n")}
-	fsys["global/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
+	fsys["cluster/acl/policies/ops.acl.hcl"] = &fstest.MapFile{Data: []byte("policy \"ops\" {\n  name = \"ops\"\n}\n")}
+	fsys["cluster/namespaces/norca-system.namespace.hcl"] = &fstest.MapFile{Data: []byte("namespace \"norca-system\" {}\n")}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -64,11 +64,11 @@ func TestPlanConflicts(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"the ACL policy ops is in security.acl.policies of the plan and in global/acl/policies/ops.acl.hcl",
+		"the ACL policy ops is in security.acl.policies of the plan and in cluster/acl/policies/ops.acl.hcl",
 		"the secret apps/api/db is in secrets.bootstrap of the plan and in namespaces/apps/secrets/api/db.hcl",
 		"the Variable apps/api-config is in secrets.bootstrap of the plan and in namespaces/apps/variables/api-config.var.hcl",
 		"the stack data is the stack of the plan's rigger section and a stack of the workbook",
-		"the namespace norca-system is created by apply of the plan and in global/namespaces/norca-system.namespace.hcl",
+		"the namespace norca-system is created by apply of the plan and in cluster/namespaces/norca-system.namespace.hcl",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in\n%v", want, err)

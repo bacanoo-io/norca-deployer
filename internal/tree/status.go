@@ -132,7 +132,7 @@ type releaseObject struct {
 	}
 }
 
-// Orphans lists the releases owned by a generated stack (workbook-global,
+// Orphans lists the releases owned by a generated stack (workbook-cluster,
 // workbook-ns-*) that is not among stacks.
 func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([]Orphan, error) {
 	q := url.Values{"namespace": {"*"}}
@@ -158,7 +158,7 @@ func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([
 			continue
 		}
 
-		if o.Name == globalStack || strings.HasPrefix(o.Name, namespacePrefix) {
+		if o.Name == ClusterStack || strings.HasPrefix(o.Name, namespacePrefix) {
 			out = append(out, Orphan{Namespace: rel.Namespace, Release: rel.Name, Owner: o.Namespace + "/" + o.Name})
 		}
 	}
@@ -172,7 +172,7 @@ func (r *Runner) Orphans(ctx context.Context, stacks []*Stack, region string) ([
 
 // WithOrphans puts the stacks of orphan releases (OrphanStacks) before the
 // stacks of the tree: a namespace directory that is removed is uninstalled
-// before workbook-global deletes the namespace, which the servers refuse while
+// before workbook-cluster deletes the namespace, which the servers refuse while
 // its releases are there.
 func WithOrphans(stacks []*Stack, orphans []Orphan, region string) []*Stack {
 	return append(OrphanStacks(orphans, region), stacks...)

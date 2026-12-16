@@ -70,7 +70,7 @@ GitHub release.
   gated stack. New notification events `awaiting-approval` and `rejected`.
 - The workbook takes keys of the built-in Consul KV of Norca in `kv/` (a file per key, `kv/_kv.hcl` with the key
   space, the prefixes in mode `sync` or `create-only` and inline entries), which it refused before; they need Norca
-  servers whose Rigger has the kind `kv-entry`. The keys are resources of `workbook-global`, owned one by one; a
+  servers whose Rigger has the kind `kv-entry`. The keys are resources of `workbook-cluster`, owned one by one; a
   removed key is deleted with `--prune --prune-data` (kind group `data`). `workbook import --kind kv-entry`
   (`--kv-namespace`, `--kv-path`, `--kv-backend`) writes an existing key space. An external NATS or a real Consul is
   not supported.
@@ -85,24 +85,24 @@ GitHub release.
   values, a quota still in use); they were dropped before.
 - The workbook takes CSI volumes (`.volume.hcl` in `namespaces/<ns>/volumes/`, a `volume` block holding what
   `norca volume register` reads), which it refused before, and the scheduler and autopilot configuration of the region
-  (`.scheduler.hcl` and `.autopilot.hcl` in `global/operator/`); they need Norca servers whose Rigger has the
+  (`.scheduler.hcl` and `.autopilot.hcl` in `cluster/operator/`); they need Norca servers whose Rigger has the
   kinds `volume`, `scheduler-config` and `autopilot-config`. A volume is registered, never created, and its
   delete (a deregistration; the data stays) needs `--prune-data` as a Variable does; the values of its `secrets`
   block may be value forms, resolved by the deployer and sent as sensitive values. The workbook owns only the
   fields its scheduler or autopilot file sets; removing the file leaves the values. Volumes belong to the kind
   group `data`, all three to `foundation`.
 - The workbook takes network policies (`.network.hcl` in `namespaces/<ns>/network-policies/`), admin network
-  policies (`.admin-network.hcl` in `global/network-policies/`), both in the format of `norca network-policy apply`,
+  policies (`.admin-network.hcl` in `cluster/network-policies/`), both in the format of `norca network-policy apply`,
   and service intentions (`.intention.hcl` in `namespaces/<ns>/intentions/`), which it refused before; they need
   Norca servers whose Rigger has these kinds. The two policy kinds form the new kind group `network`; all three
   belong to `foundation`. The example workbook has one of each.
 - The error of a file whose extension names no kind lists every extension the workbook takes (it listed those of
   the first version only).
-- The workbook takes node pools (`.pool.hcl`, in the format of `norca node pool apply`) in `global/node-pools/`,
+- The workbook takes node pools (`.pool.hcl`, in the format of `norca node pool apply`) in `cluster/node-pools/`,
   which it refused before; they need Norca servers whose Rigger has the kind `node-pool`. They belong to the kind
   group `foundation`. The example workbook has one.
 - The workbook takes ACL roles (`.role.hcl`), auth methods (`.auth.hcl`) and binding rules (`.binding.hcl`) in
-  `global/acl/roles/`, `global/acl/auth-methods/` and `global/acl/binding-rules/`, which it refused before; they
+  `cluster/acl/roles/`, `cluster/acl/auth-methods/` and `cluster/acl/binding-rules/`, which it refused before; they
   need Norca servers whose Rigger has these kinds. They belong to the kind groups `acl` and `foundation`. The OIDC
   client secret of an auth method may be a value form (`!env:`, `@file`, `!enc:`): it is resolved by the deployer
   and sent as a sensitive value, never written into the files of a stack; in plain text it is taken with a
@@ -119,6 +119,10 @@ GitHub release.
 
 ### Changed
 
+- The cluster-wide objects of a workbook (namespaces, quotas, node pools, the ACL kinds, admin network policies,
+  admission policies, object kinds, the scheduler and autopilot configuration) live in `cluster/`, which was
+  `global/`, and form the stack and release `workbook-cluster`. A workbook with a `global/` directory is refused,
+  with the request to rename it to `cluster/`. `workbook import` and `workbook init` write `cluster/`.
 - Every region is its own cluster, with a plan of its own. A plan with the block `federation` (`join`,
   `authoritative_region`, `replication_token_file`) is refused: "federation is no longer supported: every region is
   its own cluster; remove the federation block". The servers get no `authoritative_region`, no `replication_token`
@@ -346,7 +350,7 @@ GitHub release.
 - `rollback_scope = run` also rolls back the releases the failing stack upgraded before its operation failed or was
   interrupted. Only the stacks before it were rolled back; the failing stack's own upgrades stayed.
 - `workbook import` writes the schema `version` of an object kind. It was left out, so a kind at version 3 went
-  into the tree at 1, and the servers refused the first apply of `workbook-global`.
+  into the tree at 1, and the servers refused the first apply of the stack of the cluster-wide objects.
 - The libvirt daemon of Ubuntu 26.04 and later gets `libvirt-daemon-lock`, as Debian 13 does: virtlockd is in that
   package there, which only a Recommends pulls, and apt installs without them, so `virtlockd.socket` was missing.
 - The removal of the libvirt migration setup restarts only the daemons that run (`systemctl try-restart`,

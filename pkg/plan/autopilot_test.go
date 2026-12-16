@@ -124,10 +124,10 @@ func TestAutopilotValidation(t *testing.T) {
 		"the workbook owns the autopilot configuration": {
 			autopilot: "autopilot: {target_voters: 3}\nworkbook: {path: wb}\n",
 			files: map[string]string{
-				"wb/workbook.hcl":                          "",
-				"wb/global/operator/default.autopilot.hcl": "autopilot_config {\n  target_voters = 3\n}\n",
+				"wb/workbook.hcl": "",
+				"wb/cluster/operator/default.autopilot.hcl": "autopilot_config {\n  target_voters = 3\n}\n",
 			},
-			err: "wb/global/operator/default.autopilot.hcl",
+			err: "wb/cluster/operator/default.autopilot.hcl",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestAutopilotValidation(t *testing.T) {
 
 	// A workbook without an autopilot file goes with the section.
 	p, err := loadPlanText(t, "plan.yaml", "autopilot: {target_voters: 3}\nworkbook: {path: wb}\n"+autopilotMasters,
-		map[string]string{"wb/workbook.hcl": "", "wb/global/operator/default.scheduler.hcl": "scheduler_config {}\n"})
+		map[string]string{"wb/workbook.hcl": "", "wb/cluster/operator/default.scheduler.hcl": "scheduler_config {}\n"})
 	if err != nil {
 		t.Fatal(err)
 	}

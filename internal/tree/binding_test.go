@@ -149,7 +149,7 @@ func TestBindingApplierWaitedInSync(t *testing.T) {
 		verified := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 		origin := &gitops.Origin{Repository: "https://git.example/acme/platform", Commit: strings.Repeat("a", 40)}
 		c := &cluster{members: oneServer, busy: map[string]bool{"apps": true}, plans: map[string]string{
-			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"default": planOf("workbook-cluster", "default", "unchanged", ""),
 			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 			"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 		}}
@@ -180,7 +180,7 @@ func TestBindingApplier_AGatedStack(t *testing.T) {
 	verified := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 	origin := &gitops.Origin{Repository: "https://git.example/acme/platform", Commit: strings.Repeat("a", 40)}
 	c := &cluster{members: oneServer, gated: map[string]bool{"apps": true}, plans: map[string]string{
-		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"default": planOf("workbook-cluster", "default", "unchanged", ""),
 		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 		"web":     planOf("workbook-ns-web", "web", "install", ""),
 	}}
@@ -216,7 +216,7 @@ func TestBindingApplierChecksAnUnsignedTree(t *testing.T) {
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 	newCluster := func(info string) *cluster {
 		return &cluster{members: oneServer, info: info, plans: map[string]string{
-			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"default": planOf("workbook-cluster", "default", "unchanged", ""),
 			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 			"web":     planOf("workbook-ns-web", "web", "install", ""),
 		}}
@@ -273,7 +273,7 @@ func TestBindingApplier(t *testing.T) {
 
 	newCluster := func() *cluster {
 		return &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"default": planOf("workbook-cluster", "default", "unchanged", ""),
 			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 			"web":     planOf("workbook-ns-web", "web", "install", ""),
 		}}
@@ -353,7 +353,7 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 	}
 	newCluster := func() *cluster {
 		return &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("workbook-global", "default", "unchanged", ""),
+			"default": planOf("workbook-cluster", "default", "unchanged", ""),
 			"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 			"web":     planOf("workbook-ns-web", "web", "upgrade", `{"kind":"variable","name":"cfg","action":"update"}`),
 		}}
@@ -375,11 +375,11 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 		reason  string
 	}{
 		{name: "jobs", auto: []string{"job"}, applies: "apps",
-			want: "workbook-global=in-sync workbook-ns-apps=applied workbook-ns-web=held", reason: "changes the kind variable"},
+			want: "workbook-cluster=in-sync workbook-ns-apps=applied workbook-ns-web=held", reason: "changes the kind variable"},
 		{name: "Variables only", auto: []string{"data"}, applies: "",
-			want: "workbook-global=in-sync workbook-ns-apps=held workbook-ns-web=held", reason: "the stack workbook-ns-apps before it is held"},
-		{name: "none", auto: []string{}, applies: "", want: "workbook-global=in-sync workbook-ns-apps=held workbook-ns-web=held"},
-		{name: "unset", auto: nil, applies: "apps,web", want: "workbook-global=in-sync workbook-ns-apps=applied workbook-ns-web=applied"},
+			want: "workbook-cluster=in-sync workbook-ns-apps=held workbook-ns-web=held", reason: "the stack workbook-ns-apps before it is held"},
+		{name: "none", auto: []string{}, applies: "", want: "workbook-cluster=in-sync workbook-ns-apps=held workbook-ns-web=held"},
+		{name: "unset", auto: nil, applies: "apps,web", want: "workbook-cluster=in-sync workbook-ns-apps=applied workbook-ns-web=applied"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -423,7 +423,7 @@ func TestBindingApplier_AutoApply(t *testing.T) {
 // planned and applied with its own; one that gives nothing blocks the run.
 func TestBindingApplier_ScopedTokens(t *testing.T) {
 	c := &cluster{members: oneServer, plans: map[string]string{
-		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"default": planOf("workbook-cluster", "default", "unchanged", ""),
 		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
@@ -491,7 +491,7 @@ func TestBindingApplier_TokenRequired(t *testing.T) {
 	t.Parallel()
 
 	c := &cluster{members: oneServer, plans: map[string]string{
-		"default": planOf("workbook-global", "default", "unchanged", ""),
+		"default": planOf("workbook-cluster", "default", "unchanged", ""),
 		"apps":    planOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"api","action":"update"}`),
 		"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
 	}}
@@ -526,7 +526,7 @@ func TestBindingApplier_TokenRequired(t *testing.T) {
 	b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}
 
 	_, err = (&BindingApplier{Config: cfg, TokenRequired: true}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, client, func(gitops.Event) {}, nil)
-	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-global") || len(c.applies) != 0 {
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-cluster") || len(c.applies) != 0 {
 		t.Fatalf("a stack without a token: %v, applies %v", err, c.applies)
 	}
 
@@ -636,7 +636,7 @@ func TestBindingApplier_HealAllowed(t *testing.T) {
 	t.Parallel()
 
 	drift := func(types ...string) []gitops.DriftedRelease {
-		d := gitops.DriftedRelease{Release: "workbook-global"}
+		d := gitops.DriftedRelease{Release: "workbook-cluster"}
 		for _, ty := range types {
 			d.Resources = append(d.Resources, gitops.DriftResource{Type: ty, Name: "x", Reason: "modified"})
 		}
@@ -736,7 +736,7 @@ func TestBindingApplier_HealTree(t *testing.T) {
 
 	t.Run("healed", func(t *testing.T) {
 		c := &cluster{members: oneServer, plans: map[string]string{
-			"default": planOf("workbook-global", "default", "install", ""),
+			"default": planOf("workbook-cluster", "default", "install", ""),
 			"apps":    healPlanOf("workbook-ns-apps", "apps", `{"kind":"volume","name":"data","action":"update"}`),
 			"web":     planOf("workbook-ns-web", "web", "install", ""),
 		}}
@@ -796,15 +796,15 @@ func TestBindingApplier_HealTree(t *testing.T) {
 	// A drifted stack no token names is not healed with the client's.
 	t.Run("token required: no token", func(t *testing.T) {
 		c := &cluster{members: oneServer, plans: map[string]string{
-			"default": healPlanOf("workbook-global", "default", `{"kind":"volume","name":"data","action":"update"}`),
+			"default": healPlanOf("workbook-cluster", "default", `{"kind":"volume","name":"data","action":"update"}`),
 		}}
 		client, tokens := serve(t, c)
-		global := []gitops.DriftedRelease{{Stack: "workbook-global", Namespace: "default", Release: "r",
+		cluster := []gitops.DriftedRelease{{Stack: "workbook-cluster", Namespace: "default", Release: "r",
 			Resources: []gitops.DriftResource{{Type: "volume", Name: "data", Reason: "modified"}}}}
 
-		_, err := (&BindingApplier{Config: cfg(), TokenRequired: true}).HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, global)
-		if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-global") {
-			t.Fatalf("got %v, want no token for stack workbook-global", err)
+		_, err := (&BindingApplier{Config: cfg(), TokenRequired: true}).HealTree(t.Context(), b, fetched, origin, client, func(gitops.Event) {}, nil, cluster)
+		if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "no token for stack workbook-cluster") {
+			t.Fatalf("got %v, want no token for stack workbook-cluster", err)
 		}
 
 		c.mu.Lock()

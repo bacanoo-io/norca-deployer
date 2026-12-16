@@ -12,13 +12,13 @@ import (
 	"testing/fstest"
 )
 
-// sampleTree is a tree with global objects, two namespaces and a secret.
+// sampleTree is a tree with cluster-wide objects, two namespaces and a secret.
 func sampleTree() fstest.MapFS {
 	return fstest.MapFS{
 		"workbook.hcl":                                 {Data: []byte(goodManifest)},
 		"README.md":                                    {Data: []byte("the workbook")},
-		"global/namespaces/apps.namespace.hcl":         {Data: []byte(`namespace "apps" {}`)},
-		"global/acl/policies/developer.acl.hcl":        {Data: []byte(`acl_policy "developer" {}`)},
+		"cluster/namespaces/apps.namespace.hcl":        {Data: []byte(`namespace "apps" {}`)},
+		"cluster/acl/policies/developer.acl.hcl":       {Data: []byte(`acl_policy "developer" {}`)},
 		"namespaces/apps/jobs/api.norca.hcl":           {Data: []byte(`job "api" {}`)},
 		"namespaces/apps/variables/api-config.var.hcl": {Data: []byte(`variable "api-config" {}`)},
 		"namespaces/apps/secrets/api/db.hcl":           {Data: []byte("items = {\n  user = \"api\"\n}\n")},
@@ -35,7 +35,7 @@ func TestLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(tr.Global) != 2 || len(tr.Namespaces) != 2 || len(tr.Warnings) != 0 {
+	if len(tr.Cluster) != 2 || len(tr.Namespaces) != 2 || len(tr.Warnings) != 0 {
 		t.Fatalf("workbook %+v", tr)
 	}
 
@@ -45,7 +45,7 @@ func TestLoad(t *testing.T) {
 	}
 
 	kinds := map[string]string{}
-	for _, f := range append(tr.Global, apps.Files...) {
+	for _, f := range append(tr.Cluster, apps.Files...) {
 		kinds[f.Name] = f.Kind
 	}
 
@@ -54,11 +54,53 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoad_ClusterDir(t *testing.T) {
+	t.Parallel()
+
+	tr, err := Load(fstest.MapFS{
+		"workbook.hcl":                     {Data: []byte(goodManifest)},
+		"cluster/acl/policies/dev.acl.hcl": {Data: []byte(`acl_policy "dev" {}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(tr.Cluster) != 1 {
+		t.Fatalf("cluster files %+v", tr.Cluster)
+	}
+
+	if f := tr.Cluster[0]; f.Path != "cluster/acl/policies/dev.acl.hcl" || f.Kind != KindACLPolicy || f.Name != "dev" {
+		t.Fatalf("cluster file %+v", f)
+	}
+}
+
+// TestLoad_GlobalDirRefused: the released v0.1.0 read the cluster-wide
+// objects from global/; a workbook of it is told to rename the directory,
+// once however many files it has.
+func TestLoad_GlobalDirRefused(t *testing.T) {
+	t.Parallel()
+
+	const want = "global/ is now cluster/: rename the directory"
+
+	_, err := Load(fstest.MapFS{
+		"workbook.hcl":                         {Data: []byte(goodManifest)},
+		"global/x.acl.hcl":                     {Data: []byte(`acl_policy "x" {}`)},
+		"global/namespaces/apps.namespace.hcl": {Data: []byte(`namespace "apps" {}`)},
+	})
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+
+	if n := strings.Count(err.Error(), want); n != 1 {
+		t.Fatalf("the refusal is said %d times, want once: %v", n, err)
+	}
+}
+
 func TestLoad_Warnings(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["global/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "developer" {}`)}
+	fsys["cluster/quotas/developer.acl.hcl"] = &fstest.MapFile{Data: []byte(`acl_policy "developer" {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -83,14 +125,14 @@ func TestLoad_Refused(t *testing.T) {
 		{name: "a Consul KV key without kv/_kv.hcl", path: "kv/app/config", want: "the keys of kv/ need kv/_kv.hcl"},
 		{name: "a file directly in stacks/", path: "stacks/stack.hcl", want: "a file of stacks/ is in the directory of its stack"},
 		{name: "a stack name in capitals", path: "stacks/Data/stack.hcl", want: `"Data": lower case letters`},
-		{name: "a volume in global/", path: "global/volumes/a.volume.hcl", want: "a volume does not belong in global/"},
+		{name: "a volume in cluster/", path: "cluster/volumes/a.volume.hcl", want: "a volume does not belong in cluster/"},
 		{name: "a scheduler configuration in a namespace", path: "namespaces/apps/operator/a.scheduler.hcl", want: "a scheduler-config does not belong in namespaces/"},
 		{name: "an autopilot configuration in a namespace", path: "namespaces/apps/operator/a.autopilot.hcl", want: "a autopilot-config does not belong in namespaces/"},
 		{name: "an admin network policy in a namespace", path: "namespaces/apps/network-policies/a.admin-network.hcl", want: "a admin-network-policy does not belong in namespaces/"},
-		{name: "a network policy in global/", path: "global/network-policies/a.network.hcl", want: "a network-policy does not belong in global/"},
-		{name: "an intention in global/", path: "global/intentions/a.intention.hcl", want: "a service-intention does not belong in global/"},
+		{name: "a network policy in cluster/", path: "cluster/network-policies/a.network.hcl", want: "a network-policy does not belong in cluster/"},
+		{name: "an intention in cluster/", path: "cluster/intentions/a.intention.hcl", want: "a service-intention does not belong in cluster/"},
 		{name: "an extension of no kind", path: "namespaces/apps/jobs/api.hcl", want: "the extension names no kind (.norca.hcl, .namespace.hcl, .quota.hcl, .pool.hcl, .acl.hcl, .role.hcl"},
-		{name: "a job in global/", path: "global/jobs/api.norca.hcl", want: "a job does not belong in global/"},
+		{name: "a job in cluster/", path: "cluster/jobs/api.norca.hcl", want: "a job does not belong in cluster/"},
 		{name: "a namespace in a namespace", path: "namespaces/apps/ns/x.namespace.hcl", want: "a namespace does not belong in namespaces/"},
 		{name: "an unknown directory", path: "regions/eu-1/scheduler.json", want: "regions/ is not a directory of a workbook"},
 		{name: "a bad namespace name", path: "namespaces/Apps_1/jobs/a.norca.hcl", want: `namespace "Apps_1"`},
@@ -98,7 +140,7 @@ func TestLoad_Refused(t *testing.T) {
 		{name: "a character Windows refuses", path: "namespaces/apps/jobs/a:b.norca.hcl", want: `the character ':'`},
 		{name: "a name Windows reserves", path: "namespaces/apps/jobs/con.norca.hcl", want: "con is a reserved name on Windows"},
 		{name: "a trailing dot", path: "namespaces/apps/jobs./x.norca.hcl", want: "does not end with a dot"},
-		{name: "a reserved file", path: "global/_ignore.hcl", want: "_ignore.hcl is reserved"},
+		{name: "a reserved file", path: "cluster/_ignore.hcl", want: "_ignore.hcl is reserved"},
 		{name: "a namespace name too long for its stack", path: "namespaces/" + strings.Repeat("a", 52) + "/jobs/a.norca.hcl", want: "at most 51, so that its stack workbook-ns-"},
 		{name: "a path too long", path: "namespaces/apps/jobs/" + strings.Repeat("a", 230) + ".norca.hcl", want: "characters long, at most 240"},
 	}
@@ -186,23 +228,23 @@ func TestLoad_SymbolicLink(t *testing.T) {
 }
 
 // The ACL roles, auth methods and binding rules, the node pools and the
-// admin network policies are kinds of global/, the network policies and
+// admin network policies are kinds of cluster/, the network policies and
 // intentions kinds of a namespace, by their extensions, in the directories
 // of design §4.
-func TestLoad_GlobalKinds(t *testing.T) {
+func TestLoad_ClusterKinds(t *testing.T) {
 	t.Parallel()
 
 	fsys := sampleTree()
-	fsys["global/acl/roles/developer.role.hcl"] = &fstest.MapFile{Data: []byte(`role "developer" {}`)}
-	fsys["global/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: []byte(`auth_method "okta" {}`)}
-	fsys["global/acl/binding-rules/developers.binding.hcl"] = &fstest.MapFile{Data: []byte(`binding_rule "developers" {}`)}
-	fsys["global/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte(`node_pool "gpu" {}`)}
-	fsys["global/network-policies/baseline.admin-network.hcl"] = &fstest.MapFile{Data: []byte(`admin_network_policy "baseline" {}`)}
+	fsys["cluster/acl/roles/developer.role.hcl"] = &fstest.MapFile{Data: []byte(`role "developer" {}`)}
+	fsys["cluster/acl/auth-methods/okta.auth.hcl"] = &fstest.MapFile{Data: []byte(`auth_method "okta" {}`)}
+	fsys["cluster/acl/binding-rules/developers.binding.hcl"] = &fstest.MapFile{Data: []byte(`binding_rule "developers" {}`)}
+	fsys["cluster/node-pools/gpu.pool.hcl"] = &fstest.MapFile{Data: []byte(`node_pool "gpu" {}`)}
+	fsys["cluster/network-policies/baseline.admin-network.hcl"] = &fstest.MapFile{Data: []byte(`admin_network_policy "baseline" {}`)}
 	fsys["namespaces/apps/network-policies/db.network.hcl"] = &fstest.MapFile{Data: []byte(`network_policy "db" {}`)}
 	fsys["namespaces/apps/intentions/web-to-api.intention.hcl"] = &fstest.MapFile{Data: []byte(`intention "web-to-api" {}`)}
 	fsys["namespaces/apps/volumes/data.volume.hcl"] = &fstest.MapFile{Data: []byte(`id = "data"`)}
-	fsys["global/operator/default.scheduler.hcl"] = &fstest.MapFile{Data: []byte(`scheduler_config {}`)}
-	fsys["global/operator/default.autopilot.hcl"] = &fstest.MapFile{Data: []byte(`autopilot_config {}`)}
+	fsys["cluster/operator/default.scheduler.hcl"] = &fstest.MapFile{Data: []byte(`scheduler_config {}`)}
+	fsys["cluster/operator/default.autopilot.hcl"] = &fstest.MapFile{Data: []byte(`autopilot_config {}`)}
 
 	tr, err := Load(fsys)
 	if err != nil {
@@ -214,7 +256,7 @@ func TestLoad_GlobalKinds(t *testing.T) {
 	}
 
 	got := map[string]string{}
-	for _, f := range tr.Global {
+	for _, f := range tr.Cluster {
 		got[f.Path] = f.Kind + " " + f.Name
 	}
 
@@ -227,14 +269,14 @@ func TestLoad_GlobalKinds(t *testing.T) {
 	for p, want := range map[string]string{
 		"namespaces/apps/network-policies/db.network.hcl":     KindNetworkPolicy + " db",
 		"namespaces/apps/intentions/web-to-api.intention.hcl": KindServiceIntention + " web-to-api",
-		"global/acl/roles/developer.role.hcl":                 KindACLRole + " developer",
-		"global/acl/auth-methods/okta.auth.hcl":               KindACLAuthMethod + " okta",
-		"global/acl/binding-rules/developers.binding.hcl":     KindACLBindingRule + " developers",
-		"global/node-pools/gpu.pool.hcl":                      KindNodePool + " gpu",
-		"global/network-policies/baseline.admin-network.hcl":  KindAdminNetworkPolicy + " baseline",
+		"cluster/acl/roles/developer.role.hcl":                KindACLRole + " developer",
+		"cluster/acl/auth-methods/okta.auth.hcl":              KindACLAuthMethod + " okta",
+		"cluster/acl/binding-rules/developers.binding.hcl":    KindACLBindingRule + " developers",
+		"cluster/node-pools/gpu.pool.hcl":                     KindNodePool + " gpu",
+		"cluster/network-policies/baseline.admin-network.hcl": KindAdminNetworkPolicy + " baseline",
 		"namespaces/apps/volumes/data.volume.hcl":             KindVolume + " data",
-		"global/operator/default.scheduler.hcl":               KindSchedulerConfig + " default",
-		"global/operator/default.autopilot.hcl":               KindAutopilotConfig + " default",
+		"cluster/operator/default.scheduler.hcl":              KindSchedulerConfig + " default",
+		"cluster/operator/default.autopilot.hcl":              KindAutopilotConfig + " default",
 	} {
 		if got[p] != want {
 			t.Errorf("%s = %q, want %q", p, got[p], want)

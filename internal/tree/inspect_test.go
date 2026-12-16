@@ -47,8 +47,8 @@ func TestGraph(t *testing.T) {
 	graph := Graph(tr, stacks)
 
 	for format, want := range map[string][]string{
-		"text":    {"1. workbook-global", "   - workbook-global", "2. workbook-ns-apps", "   - workbook-apps", "4. data", "   - web (after cache, db)"},
-		"dot":     {`"data/db" -> "data/web";`, `"data/cache" -> "data/web";`, `"workbook-global/workbook-global" -> "workbook-ns-apps/workbook-apps" [style=dashed];`},
+		"text":    {"1. workbook-cluster", "   - workbook-cluster", "2. workbook-ns-apps", "   - workbook-apps", "4. data", "   - web (after cache, db)"},
+		"dot":     {`"data/db" -> "data/web";`, `"data/cache" -> "data/web";`, `"workbook-cluster/workbook-cluster" -> "workbook-ns-apps/workbook-apps" [style=dashed];`},
 		"mermaid": {"flowchart LR", "data__db --> data__web", "workbook_ns_apps__ -.-> workbook_ns_web__"},
 	} {
 		var out bytes.Buffer
@@ -74,7 +74,7 @@ func TestTouchedBy(t *testing.T) {
 	tr, stacks := graphTree(t)
 
 	touched := TouchedBy(tr, stacks, []string{
-		"global/acl/policies/developer.acl.hcl",
+		"cluster/acl/policies/developer.acl.hcl",
 		"namespaces/apps/jobs/api.norca.hcl",
 		"namespaces/apps/secrets/api/db.hcl",
 		"modules/postgres/metadata.hcl",
@@ -83,11 +83,11 @@ func TestTouchedBy(t *testing.T) {
 	})
 
 	want := []string{
-		"global/acl/policies/developer.acl.hcl [workbook-global] acl-policy",
+		"cluster/acl/policies/developer.acl.hcl [workbook-cluster] acl-policy",
 		"namespaces/apps/jobs/api.norca.hcl [workbook-ns-apps] job",
 		"namespaces/apps/secrets/api/db.hcl [workbook-ns-apps] secret",
 		"modules/postgres/metadata.hcl [data] ",
-		"workbook.hcl [workbook-global workbook-ns-apps workbook-ns-web data] ",
+		"workbook.hcl [workbook-cluster workbook-ns-apps workbook-ns-web data] ",
 		"README.md [] ",
 	}
 

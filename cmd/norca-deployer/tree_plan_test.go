@@ -80,7 +80,7 @@ func TestTreePlanCommand(t *testing.T) {
 	t.Setenv("T_APPS", "token-apps")
 
 	srv := &treeServer{releases: "[]", members: membersOf("0.3.0", "0.3.1"), tokens: map[string]string{}, plans: map[string]string{
-		"default": stackPlanOf("workbook-global", "default", "unchanged", ""),
+		"default": stackPlanOf("workbook-cluster", "default", "unchanged", ""),
 		"apps":    stackPlanOf("workbook-ns-apps", "apps", "upgrade", `{"kind":"job","name":"old","action":"delete"}`),
 	}}
 	ts := httptest.NewServer(srv)
@@ -88,9 +88,9 @@ func TestTreePlanCommand(t *testing.T) {
 
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"workbook/workbook.hcl":                         "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"workbook/global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
-		"workbook/namespaces/apps/jobs/api.norca.hcl":   "job \"api\" {}\n",
+		"workbook/workbook.hcl":                          "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"workbook/cluster/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"workbook/namespaces/apps/jobs/api.norca.hcl":    "job \"api\" {}\n",
 		"norca-workbook.hcl": "region \"global\" {\n  address   = \"" + ts.URL + "\"\n  token_env = \"T_DEFAULT\"\n\n" +
 			"  scoped_token \"apps\" {\n    token_env = \"T_APPS\"\n    stacks    = [\"workbook-ns-apps\"]\n  }\n}\n\nsync_registries = [\"global\"]\n",
 	} {
@@ -234,7 +234,7 @@ func TestTreePruneStopsWhenTheOrphansAreNotRead(t *testing.T) {
 	t.Setenv("T_DEFAULT", "token-default")
 
 	srv := &treeServer{refuseReleases: true, members: membersOf("0.3.0"), tokens: map[string]string{}, plans: map[string]string{
-		"default": stackPlanOf("workbook-global", "default", "unchanged", ""),
+		"default": stackPlanOf("workbook-cluster", "default", "unchanged", ""),
 	}}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

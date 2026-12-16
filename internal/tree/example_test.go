@@ -61,7 +61,7 @@ func TestExampleTree(t *testing.T) {
 		names = append(names, s.Name)
 	}
 
-	if !slices.Equal(names, []string{"workbook-global", "workbook-ns-apps", "web-settings"}) {
+	if !slices.Equal(names, []string{"workbook-cluster", "workbook-ns-apps", "web-settings"}) {
 		t.Fatalf("stacks %v", names)
 	}
 
@@ -75,14 +75,14 @@ func TestExampleTree(t *testing.T) {
 	}
 
 	// The client secret of the auth method sso travels as a sensitive value
-	// of workbook-global, in no file of the stack.
+	// of workbook-cluster, in no file of the stack.
 	if !slices.Contains(stacks[0].Sensitive, "example-client-secret") {
 		t.Fatal("the client secret of the example is not resolved")
 	}
 
 	for name, data := range stacks[0].Files {
 		if strings.Contains(string(data), "example-client-secret") {
-			t.Fatalf("%s of workbook-global holds the client secret", name)
+			t.Fatalf("%s of workbook-cluster holds the client secret", name)
 		}
 	}
 

@@ -105,7 +105,7 @@ func (im *Importer) roles(ctx context.Context, out *Imported, owned map[string]b
 
 		body.SetAttributeValue("policies", stringList(policies))
 
-		out.Files["global/acl/roles/"+label+".role.hcl"] = hclwrite.Format(f.Bytes())
+		out.Files["cluster/acl/roles/"+label+".role.hcl"] = hclwrite.Format(f.Bytes())
 	}
 
 	return nil
@@ -233,7 +233,7 @@ func (im *Importer) authMethods(ctx context.Context, out *Imported, owned map[st
 			}
 		}
 
-		out.Files["global/acl/auth-methods/"+label+".auth.hcl"] = hclwrite.Format(f.Bytes())
+		out.Files["cluster/acl/auth-methods/"+label+".auth.hcl"] = hclwrite.Format(f.Bytes())
 	}
 
 	return nil
@@ -305,7 +305,7 @@ func (im *Importer) bindingRules(ctx context.Context, out *Imported, owned map[s
 		setString(body, "bind_type", r.BindType)
 		setString(body, "bind_name", r.BindName)
 
-		out.Files["global/acl/binding-rules/"+label+".binding.hcl"] = hclwrite.Format(f.Bytes())
+		out.Files["cluster/acl/binding-rules/"+label+".binding.hcl"] = hclwrite.Format(f.Bytes())
 	}
 
 	return nil
@@ -367,7 +367,7 @@ func (im *Importer) nodePools(ctx context.Context, out *Imported, owned map[stri
 			}
 		}
 
-		out.Files["global/node-pools/"+label+".pool.hcl"] = hclwrite.Format(f.Bytes())
+		out.Files["cluster/node-pools/"+label+".pool.hcl"] = hclwrite.Format(f.Bytes())
 	}
 
 	return nil
@@ -486,7 +486,7 @@ func (im *Importer) adminNetworkPolicies(ctx context.Context, out *Imported, own
 			continue
 		}
 
-		out.Files["global/network-policies/"+label+".admin-network.hcl"] = renderNetworkPolicy("admin_network_policy", label, p)
+		out.Files["cluster/network-policies/"+label+".admin-network.hcl"] = renderNetworkPolicy("admin_network_policy", label, p)
 	}
 
 	return nil

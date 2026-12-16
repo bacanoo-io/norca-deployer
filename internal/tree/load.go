@@ -84,10 +84,18 @@ func extensionList() string {
 	return strings.Join(out, ", ")
 }
 
-// globalKinds are the kinds global/ holds, namespaceKinds those of
+// clusterDir holds the cluster-wide objects of the region, the stack
+// ClusterStack.
+const clusterDir = "cluster"
+
+// errGlobalDir refuses a workbook of deployer v0.1.0, which read the
+// cluster-wide objects from global/: renaming the directory is all it takes.
+var errGlobalDir = errors.New("global/ is now cluster/: rename the directory")
+
+// clusterKinds are the kinds cluster/ holds, namespaceKinds those of
 // namespaces/<ns>/ (design §4).
 var (
-	globalKinds = []string{
+	clusterKinds = []string{
 		KindNamespace, KindQuota, KindNodePool, KindACLPolicy, KindACLRole, KindACLAuthMethod, KindACLBindingRule,
 		KindAdminNetworkPolicy, KindAdmissionPolicy, KindObjectKind, KindSchedulerConfig, KindAutopilotConfig,
 	}
@@ -150,8 +158,9 @@ type Namespace struct {
 
 // Tree is a tree as it was read: its manifest and its files.
 type Tree struct {
-	Manifest   *Manifest
-	Global     []File
+	Manifest *Manifest
+	// Cluster are the files of cluster/, the stack ClusterStack.
+	Cluster    []File
 	Namespaces []*Namespace
 	// Stacks are the directories of stacks/, in name order; Modules the
 	// files of each directory of modules/ by their paths below it.
@@ -184,10 +193,24 @@ func Load(fsys fs.FS) (*Tree, error) {
 	t := &Tree{Manifest: m, Warnings: warnings}
 	namespaces := map[string]*Namespace{}
 
-	var errs []error
+	var (
+		errs      []error
+		globalDir bool
+	)
 
 	for _, p := range paths {
-		if err := t.add(fsys, p, namespaces); err != nil {
+		err := t.add(fsys, p, namespaces)
+
+		switch {
+		case err == nil:
+		case errors.Is(err, errGlobalDir):
+			// Said once for the directory, not for each of its files.
+			if !globalDir {
+				errs = append(errs, err)
+			}
+
+			globalDir = true
+		default:
 			errs = append(errs, err)
 		}
 	}
@@ -222,13 +245,15 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 
 	switch parts[0] {
 	case "global":
-		f, err := plainFile(fsys, p, globalKinds)
+		return errGlobalDir
+	case clusterDir:
+		f, err := plainFile(fsys, p, clusterKinds)
 		if err != nil {
 			return err
 		}
 
 		t.warnDir(f, parts[1:])
-		t.Global = append(t.Global, f)
+		t.Cluster = append(t.Cluster, f)
 
 		return nil
 	case "namespaces":
@@ -244,7 +269,7 @@ func (t *Tree) add(fsys fs.FS, p string, namespaces map[string]*Namespace) error
 		return t.addWritten(p, parts, data)
 	}
 
-	return fmt.Errorf("%s: %s/ is not a directory of a workbook (global/, namespaces/, stacks/, modules/, kv/)", p, parts[0])
+	return fmt.Errorf("%s: %s/ is not a directory of a workbook (cluster/, namespaces/, stacks/, modules/, kv/)", p, parts[0])
 }
 
 // addNamespaced sorts a file of namespaces/<ns>/ into its namespace.

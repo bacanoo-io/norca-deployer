@@ -24,7 +24,7 @@ const testConfig = `region "eu-1" {
 
   scoped_token "foundation" {
     token_env = "TOKEN_FOUNDATION"
-    stacks    = ["workbook-global"]
+    stacks    = ["workbook-cluster"]
   }
 
   scoped_token "apps" {
@@ -108,7 +108,7 @@ func TestLoadConfig(t *testing.T) {
 		plan  bool
 		want  string
 	}{
-		{stack: "workbook-global", want: "foundation"},
+		{stack: "workbook-cluster", want: "foundation"},
 		{stack: "workbook-ns-app-web", want: "apps"},
 		{stack: "workbook-ns-app-shop", want: "shop"},
 		{stack: "workbook-ns-other", want: ""},

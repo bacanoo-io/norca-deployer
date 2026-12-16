@@ -73,8 +73,8 @@ const readme = `# %s
 A workbook of norca-deployer: the objects of a Norca platform, applied as Rigger
 stacks with ` + "`norca-deployer workbook plan`" + ` and ` + "`workbook apply`" + `.
 
-- global/: cluster-wide objects (namespaces, quotas, ACL policies, admission
-  policies, object kinds), the stack workbook-global
+- cluster/: cluster-wide objects (namespaces, quotas, ACL policies, admission
+  policies, object kinds), the stack workbook-cluster
 - namespaces/<ns>/: the objects of a namespace (jobs, Variables, external
   services, objects, secrets), the stack workbook-ns-<ns>
 - stacks/<name>/: Rigger stacks written by hand

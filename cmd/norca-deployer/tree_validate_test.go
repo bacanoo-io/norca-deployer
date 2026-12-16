@@ -56,12 +56,12 @@ func TestTreeInitAndValidate(t *testing.T) {
 		}
 	}
 
-	write("global/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	write("namespaces/web/jobs/site.norca.hcl", "job \"site\" {}\n")
 
 	code, stdout, _ = execute(t, "workbook", "validate", "-d", treeDir, "--config", config)
-	if code != exitOK || !strings.Contains(stdout, "3 stacks (workbook-global, workbook-ns-apps, workbook-ns-web)") {
+	if code != exitOK || !strings.Contains(stdout, "3 stacks (workbook-cluster, workbook-ns-apps, workbook-ns-web)") {
 		t.Fatalf("validate = %d, stdout %q", code, stdout)
 	}
 
@@ -99,7 +99,7 @@ func TestTreeFlags_Narrow(t *testing.T) {
 	t.Parallel()
 
 	f := &treeFlags{onlyStacks: []string{"data"}, onlyNamespaces: []string{"apps"}}
-	stacks := []*tree.Stack{{Name: "workbook-global"}, {Name: "workbook-ns-apps"}, {Name: "workbook-ns-web"}, {Name: "data"}}
+	stacks := []*tree.Stack{{Name: "workbook-cluster"}, {Name: "workbook-ns-apps"}, {Name: "workbook-ns-web"}, {Name: "data"}}
 
 	got, err := f.narrow(stacks)
 	if err != nil || len(got) != 2 || got[0].Name != "workbook-ns-apps" || got[1].Name != "data" {
@@ -155,7 +155,7 @@ func TestTreeValidateChangedSince(t *testing.T) {
 	}
 
 	write("workbook.hcl", "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n")
-	write("global/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
+	write("cluster/namespaces/apps.namespace.hcl", "namespace \"apps\" {}\n")
 	write("namespaces/apps/jobs/api.norca.hcl", "job \"api\" {}\n")
 	git("init", "-q")
 	git("add", ".")

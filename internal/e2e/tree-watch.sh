@@ -3,7 +3,7 @@
 # tree_large_e2e_test.go) in a container: an agent built from a Norca
 # checkout (norca agent -dev, no ACLs) and the tests of this checkout
 # against it. Each test gets an agent of its own: a platform is one workbook,
-# and two workbooks on one agent would share the stack workbook-global.
+# and two workbooks on one agent would share the stack workbook-cluster.
 #
 #   internal/e2e/tree-watch.sh /path/to/norca [image]
 #

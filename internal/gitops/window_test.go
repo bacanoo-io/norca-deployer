@@ -71,7 +71,7 @@ func (c *treeCalls) applier() TreeApplier {
 		if b.PlanOnly() {
 			outcome = OutcomePlanned
 		}
-		return &Result{Outcome: outcome, Stack: "t", Commit: res.CommitSHA, Stacks: []StackOutcome{{Stack: "workbook-global", Outcome: outcome}}}, nil
+		return &Result{Outcome: outcome, Stack: "t", Commit: res.CommitSHA, Stacks: []StackOutcome{{Stack: "workbook-cluster", Outcome: outcome}}}, nil
 	})
 }
 

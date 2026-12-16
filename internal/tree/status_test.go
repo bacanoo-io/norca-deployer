@@ -146,17 +146,17 @@ func TestRunner_PlanOfARemovedRelease(t *testing.T) {
 }
 
 // The stacks of removed namespace directories come before the stacks of
-// the tree: workbook-global deletes their namespaces after them.
+// the tree: workbook-cluster deletes their namespaces after them.
 func TestWithOrphans(t *testing.T) {
 	t.Parallel()
 
-	stacks := []*Stack{{Name: "workbook-global"}, {Name: "workbook-ns-apps"}}
+	stacks := []*Stack{{Name: "workbook-cluster"}, {Name: "workbook-ns-apps"}}
 	got := WithOrphans(stacks, []Orphan{{Namespace: "gone", Owner: "gone/workbook-ns-gone"}}, "global")
 	names := make([]string, 0, len(got))
 	for _, s := range got {
 		names = append(names, s.Name)
 	}
-	if strings.Join(names, ",") != "workbook-ns-gone,workbook-global,workbook-ns-apps" {
+	if strings.Join(names, ",") != "workbook-ns-gone,workbook-cluster,workbook-ns-apps" {
 		t.Fatalf("order %v", names)
 	}
 }
@@ -176,7 +176,7 @@ func TestOrphansOf(t *testing.T) {
 		t.Fatalf("OrphansOf = %v, %v", kept, missing)
 	}
 
-	if !IsGeneratedStack("workbook-global") || !IsGeneratedStack("workbook-ns-web") || IsGeneratedStack("data") {
+	if !IsGeneratedStack("workbook-cluster") || !IsGeneratedStack("workbook-ns-web") || IsGeneratedStack("data") {
 		t.Error("IsGeneratedStack")
 	}
 }

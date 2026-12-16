@@ -2,12 +2,12 @@
 
 A small workbook for `norca-deployer workbook` ([doc/workbook.md](../../doc/workbook.md)):
 
-- `cluster-config/global/`: the namespaces `apps` and `web`, an ACL policy, an ACL role, an OIDC auth method and
+- `cluster-config/cluster/`: the namespaces `apps` and `web`, an ACL policy, an ACL role, an OIDC auth method and
   a binding rule, a quota, a node pool, an admin network policy, an admission policy, an object kind and the
   scheduler and autopilot configuration of the region (in part: the fields the files set), applied as the stack
-  `workbook-global`,
+  `workbook-cluster`,
 - `cluster-config/kv/`: keys of the built-in Consul KV (a `sync` prefix with a JSON file, a `create-only` prefix
-  with an inline entry), applied with `workbook-global`,
+  with an inline entry), applied with `workbook-cluster`,
 - `cluster-config/namespaces/apps/`: a job, a Variable, a secret, an object of the kind, an external service, a
   network policy and an intention, applied as the stack `workbook-ns-apps`,
 - `cluster-config/stacks/web-settings/`: a Rigger stack written by hand, which uses the shared module
@@ -36,4 +36,4 @@ never becomes healthy. The job needs bridge mode because the network policies of
 enforced only on allocations with a network namespace of their own, and with the default enforcement `required`
 the scheduler places no selected task group in host mode. For the same reason the admin policy `no-metadata`
 selects `apps` only; with `namespaces = ["*"]` no host-mode job of the cluster could be placed. Without ACLs the
-servers refuse the ACL kinds (`ACL support disabled`) and `workbook-global` is rolled back.
+servers refuse the ACL kinds (`ACL support disabled`) and `workbook-cluster` is rolled back.

@@ -17,11 +17,11 @@ func treeDir(t *testing.T, policy string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"workbook.hcl":                         "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
-		"global/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"workbook.hcl":                          "workbook {\n  name    = \"prod\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"cluster/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
 	}
 	if policy != "" {
-		files["global/acl/policies/"+policy+".acl.hcl"] = "policy \"" + policy + "\" {\n  rules = \"node { policy = \\\"read\\\" }\"\n}\n"
+		files["cluster/acl/policies/"+policy+".acl.hcl"] = "policy \"" + policy + "\" {\n  rules = \"node { policy = \\\"read\\\" }\"\n}\n"
 	}
 	for name, data := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
@@ -45,7 +45,7 @@ func TestDeployTree(t *testing.T) {
 	api.answers["GET /v1/agent/members"] = "< HTTP/1.1 200 OK\n" + `{"Members":[{"Name":"s1","Status":"alive","Tags":{"role":"nomad","region":"eu","norca_vsn":"0.3.0"}}]}`
 	api.answers["GET /v1/releases"] = "< HTTP/1.1 200 OK\n[]"
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" +
-		`{"Plan":{"stack":"workbook-global","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-global"},"action":"install","module":{"name":"workbook-global"}}]}}`
+		`{"Plan":{"stack":"workbook-cluster","region":"eu","releases":[{"release":{"namespace":"default","name":"workbook-cluster"},"action":"install","module":{"name":"workbook-cluster"}}]}}`
 
 	if err := r.deployTree(first, "token"); err != nil {
 		t.Fatal(err)

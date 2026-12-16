@@ -1,5 +1,5 @@
 # The keys of the built-in Consul KV the workbook manages (the stack
-# workbook-global): the key space of the clients' kv block, and the prefixes.
+# workbook-cluster): the key space of the clients' kv block, and the prefixes.
 namespace = "default"
 path      = "consul/kv"
 

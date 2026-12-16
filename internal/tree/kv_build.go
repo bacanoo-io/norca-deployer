@@ -22,7 +22,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 )
 
-// The Consul KV entries of a tree in the implicit module of workbook-global:
+// The Consul KV entries of a tree in the implicit module of workbook-cluster:
 // a <name>.kv.hcl file per key with a kv_entry "<key>" block, the resource
 // kind of Rigger (rigger-design.md 4.5). A resource of Rigger is named by
 // its file, whose name allows no slash or dot, so the name is made of the

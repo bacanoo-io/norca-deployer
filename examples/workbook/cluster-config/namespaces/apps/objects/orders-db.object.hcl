@@ -1,4 +1,4 @@
-# An object of the kind of global/object-kinds/: workbook-global, applied
+# An object of the kind of cluster/object-kinds/: workbook-cluster, applied
 # before this namespace, registers the kind.
 object "orders-db" {
   kind = "example.com/Database"

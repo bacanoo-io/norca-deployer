@@ -45,9 +45,9 @@ func TestImporter(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"global/namespaces/shop.namespace.hcl": "namespace \"shop\" {\n  description = \"the shop\"\n  meta = {\n    team = \"web\"\n  }\n}\n",
-		"global/acl/policies/ops.acl.hcl":      "policy \"ops\" {\n  description = \"Operators\"\n  rules       = <<-EOT\n    namespace \"*\" {\n      policy = \"write\"\n    }\n  EOT\n}\n",
-		"namespaces/shop/jobs/web.norca.hcl":   "job \"web\" {}\n",
+		"cluster/namespaces/shop.namespace.hcl": "namespace \"shop\" {\n  description = \"the shop\"\n  meta = {\n    team = \"web\"\n  }\n}\n",
+		"cluster/acl/policies/ops.acl.hcl":      "policy \"ops\" {\n  description = \"Operators\"\n  rules       = <<-EOT\n    namespace \"*\" {\n      policy = \"write\"\n    }\n  EOT\n}\n",
+		"namespaces/shop/jobs/web.norca.hcl":    "job \"web\" {}\n",
 	}
 
 	for name, data := range want {
@@ -60,15 +60,15 @@ func TestImporter(t *testing.T) {
 	// the servers decode it with.
 	wantQuota := `quota "small" { description = "a small one" enforce = "submit" limit { region = "global" variables_limit = 100 ` +
 		`region_limit { cpu = 1000 memory = 512 } } task_defaults { cpu = 100 memory = 128 } task_max { cores = 2 memory_max = 1024 } }`
-	if got := squash(string(res.Files["global/quotas/small.quota.hcl"])); got != wantQuota {
+	if got := squash(string(res.Files["cluster/quotas/small.quota.hcl"])); got != wantQuota {
 		t.Errorf("quota:\n%s\nwant\n%s", got, wantQuota)
 	}
 
 	// The default namespace, the objects of releases, a job without HCL
 	// source and the launches of a periodic job are left out; Variables
 	// are not imported unless asked for.
-	for _, name := range []string{"global/namespaces/default.namespace.hcl", "global/namespaces/owned.namespace.hcl",
-		"global/namespaces/norca-system.namespace.hcl", "namespaces/shop/jobs/by-a-release.norca.hcl",
+	for _, name := range []string{"cluster/namespaces/default.namespace.hcl", "cluster/namespaces/owned.namespace.hcl",
+		"cluster/namespaces/norca-system.namespace.hcl", "namespaces/shop/jobs/by-a-release.norca.hcl",
 		"namespaces/shop/jobs/api.norca.hcl", "namespaces/shop/variables/config-api.var.hcl",
 		"namespaces/shop/jobs/flags.norca.hcl", "namespaces/shop/jobs/varfile.norca.hcl"} {
 		if res.Files[name] != nil {
