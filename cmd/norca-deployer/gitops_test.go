@@ -725,7 +725,9 @@ func linkCAStatusJSON(installed bool, notAfter time.Time, fingerprint string) st
 
 // gitops run keeps the link CA of a plan with region_links before it runs
 // the binding, and never creates the link root: with an empty ca_dir it
-// stops, saying to run apply, and runs no binding.
+// stops, saying to run apply, and runs no binding. The binding is
+// plan-only, so a due intermediate is only reported, with the key that is
+// in the clear.
 func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
 	testMasterKey(t)
 	c := &cluster{}
@@ -765,13 +767,29 @@ func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
 		t.Fatalf("gitops run wrote a root: %v", err)
 	}
 
+	// The binding is plan-only: the region has no intermediate, and the
+	// run says one is due but requests and installs nothing.
+	fp := writeLinkRoot(t, caDir, time.Now())
+	mu.Lock()
+	linkCall = nil
+	mu.Unlock()
+	code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", srv.URL)
+	if code != exitOK || !strings.Contains(stdout, "an intermediate is due (the region had none); plan-only, nothing installed") ||
+		!strings.Contains(stdout, "UNENCRYPTED") || !strings.Contains(stdout, "[OK] stack demo planned") {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	mu.Lock()
+	if want := []string{"GET /v1/mtls/link-ca/status?region=eu"}; !slices.Equal(linkCall, want) {
+		t.Fatalf("plan-only link CA calls %v", linkCall)
+	}
+	mu.Unlock()
+
 	// The region has a valid intermediate of the root of ca_dir: nothing
 	// to sign, and the binding runs.
-	fp := writeLinkRoot(t, caDir, time.Now())
 	mu.Lock()
 	status, linkCall = linkCAStatusJSON(true, time.Now().AddDate(1, 6, 0), fp), nil
 	mu.Unlock()
-	code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", srv.URL)
+	code, stdout, stderr = execute(t, "gitops", "run", "-c", plan, "--server", srv.URL)
 	if code != exitOK || !strings.Contains(stdout, "[OK] Link CA of region eu (eu.link): the intermediate is valid until") ||
 		!strings.Contains(stdout, "[OK] stack demo planned") {
 		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
@@ -807,7 +825,7 @@ func TestLinkCAMaintenance(t *testing.T) {
 		t.Fatalf("maintenance %v, %v", maintain != nil, err)
 	}
 	report, err := maintain(t.Context())
-	if err != nil || !strings.Contains(report, "[WARN] The link root") {
+	if err != nil || !strings.Contains(report, "[WARN] The link root") || !strings.Contains(report, "UNENCRYPTED") {
 		t.Fatalf("first pass: %q, %v", report, err)
 	}
 	if report, err = maintain(t.Context()); err != nil || report != "" {

@@ -427,13 +427,13 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 
 	start := time.Now()
 	// The link CA of region links before the stacks: a task of a region
-	// link waits for it.
+	// link waits for it. A plan-only run only reports it.
 	if plan != nil && plan.Security.RegionLinks != nil {
 		vault, err := vaultIfAvailable()
 		if err != nil {
 			return err
 		}
-		res, err := keepLinkCA(ctx, plan, client, vault)
+		res, err := keepLinkCA(ctx, plan, client, vault, b.Mode() == config.GitOpsModePlanOnly)
 		if err != nil {
 			return err
 		}
@@ -548,9 +548,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 
 // keepLinkCA runs the link CA step of region links outside apply (gitops
 // run and gitops daemon): it installs or renews the intermediate of the
-// region and never creates the link root.
-func keepLinkCA(ctx context.Context, plan *config.DeploymentPlan, client gitops.APIClient, vault *crypto.Vault) (engine.LinkCAResult, error) {
-	res, err := engine.EnsureLinkCA(ctx, plan, client, engine.LinkCAOptions{Vault: vault})
+// region, or with reportOnly (plan-only) says that one is due, and never
+// creates the link root.
+func keepLinkCA(ctx context.Context, plan *config.DeploymentPlan, client gitops.APIClient, vault *crypto.Vault, reportOnly bool) (engine.LinkCAResult, error) {
+	res, err := engine.EnsureLinkCA(ctx, plan, client, engine.LinkCAOptions{Vault: vault, ReportOnly: reportOnly})
 	if err != nil {
 		return res, fmt.Errorf("region links: %w", err)
 	}
@@ -559,7 +560,9 @@ func keepLinkCA(ctx context.Context, plan *config.DeploymentPlan, client gitops.
 
 // linkCAMaintenance is the maintenance of gitops daemon for a plan with
 // security.region_links: the link CA step on every pass; nil without it.
-// A pass reports what it changed, and a warning when it is new.
+// A pass reports what it changed, and its warnings (a root key in the
+// clear, the end of the root) when they differ from those of the pass
+// before: each once while it stays.
 func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (func(context.Context) (string, error), error) {
 	if plan.Security.RegionLinks == nil {
 		return nil, nil
@@ -571,12 +574,13 @@ func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (fu
 	// The passes run one after the other, in the loop of the daemon.
 	var warned string
 	return func(ctx context.Context) (string, error) {
-		res, err := keepLinkCA(ctx, plan, client, vault)
+		res, err := keepLinkCA(ctx, plan, client, vault, false)
 		if err != nil {
 			return "", err
 		}
-		newWarning := res.Warning != "" && res.Warning != warned
-		warned = res.Warning
+		warnings := res.Warnings()
+		newWarning := warnings != "" && warnings != warned
+		warned = warnings
 		if !res.Changed() && !newWarning {
 			return "", nil
 		}

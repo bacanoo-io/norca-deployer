@@ -4,8 +4,9 @@ go 1.27.5
 
 // The Norca API client and the controller SDK of the checkout next to this
 // repository, as in norca-platform. Only cmd/norca-gitops (internal/operator)
-// imports them; the norca-deployer binary must not (a test of internal/gitops
-// may: it keeps the hash of the values of a stack check that of the API).
+// imports them; the norca-deployer binary must not (a test may: one of
+// internal/gitops keeps the hash of the values of a stack check that of the
+// API, one of internal/engine the link CA wire structs those of the API).
 // The one exception is api/mtls/linkca, the offline link CA of region links,
 // which uses the standard library only: the deployer signs the link
 // intermediates with it.

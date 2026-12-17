@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,5 +104,48 @@ func TestDaemonShutdownStopsMaintenance(t *testing.T) {
 	defer mu.Unlock()
 	if seen.Err() == nil {
 		t.Fatal("the context of the maintenance is not done after Shutdown")
+	}
+}
+
+// A daemon shut down before it started starts no maintenance: Start
+// returns http.ErrServerClosed and the maintenance is never called.
+func TestDaemonShutdownBeforeStart(t *testing.T) {
+	var calls atomic.Int32
+	d := NewDaemon(DaemonConfig{
+		ListenAddr: "127.0.0.1:0",
+		Maintain: func(context.Context) (string, error) {
+			calls.Add(1)
+			return "", nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := d.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); !errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("Start after Shutdown: %v", err)
+	}
+	d.maintainWG.Wait()
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("the maintenance ran %d times after Shutdown", n)
+	}
+}
+
+// A context that has ended runs no pass, although the timer of the first
+// pass is ready too and select may pick it.
+func TestRunMaintenance_EndedContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var calls atomic.Int32
+	maintain := func(context.Context) (string, error) {
+		calls.Add(1)
+		return "", nil
+	}
+	for range 100 {
+		runMaintenance(ctx, NewRingLogger(1), maintain, time.Hour)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("%d passes with an ended context", n)
 	}
 }

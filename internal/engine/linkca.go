@@ -36,9 +36,9 @@ const (
 )
 
 // linkIntermediateYears is the lifetime of a link intermediate as linkca
-// signs it (two years, cut at the end of the root). The status of the
-// servers gives only the end of the installed intermediate, so its lifetime
-// is counted back from there.
+// signs it (two years, cut at the end of the root). The status gives the
+// start and the end of the installed intermediate; a server that gives no
+// start (an older one) has the lifetime counted back from the end with it.
 const linkIntermediateYears = 2
 
 // Why the step installs an intermediate (LinkCAResult.Reason).
@@ -56,6 +56,10 @@ type LinkCAOptions struct {
 	// encrypt a root key it finds in the clear once a master key is
 	// available: apply. gitops run and gitops daemon never write the root.
 	MayCreateRoot bool
+	// ReportOnly has the step check and report only: it requests, signs
+	// and installs nothing, and says when an intermediate is due (gitops
+	// run in plan-only mode). It never creates or rewrites the root either.
+	ReportOnly bool
 	// Now is the time the step signs at; zero is time.Now.
 	Now time.Time
 	// Vault is the master key of the deployer: a new root key is written
@@ -84,10 +88,13 @@ type LinkCAResult struct {
 	KeyEncrypted  bool
 	KeyInTheClear bool
 	// Installed reports that the step installed a new intermediate, and
-	// Reason why.
+	// Reason why. Due is the reason of an intermediate that is due but was
+	// not installed (LinkCAOptions.ReportOnly).
 	Installed bool
 	Reason    string
-	// NotAfter is the end of the intermediate the region has now.
+	Due       string
+	// NotAfter is the end of the intermediate the region has now; zero
+	// when it has none.
 	NotAfter time.Time
 	// Warning is about the end of the link root, which the deployer does
 	// not rotate.
@@ -115,18 +122,34 @@ func (r LinkCAResult) String() string {
 		fmt.Fprintf(&b, "link root key %s encrypted with the master key; ", r.RootKey)
 	}
 	until := r.NotAfter.UTC().Format(time.DateOnly)
-	if r.Installed {
+	switch {
+	case r.Installed:
 		fmt.Fprintf(&b, "intermediate installed (%s), valid until %s", r.Reason, until)
-	} else {
+	case r.Due != "" && r.NotAfter.IsZero():
+		fmt.Fprintf(&b, "an intermediate is due (%s); plan-only, nothing installed", r.Due)
+	case r.Due != "":
+		fmt.Fprintf(&b, "a new intermediate is due (%s); plan-only, nothing installed: the installed one is valid until %s", r.Due, until)
+	default:
 		fmt.Fprintf(&b, "the intermediate is valid until %s", until)
 	}
-	if r.KeyInTheClear {
-		fmt.Fprintf(&b, "\n[WARN] The link root key is stored UNENCRYPTED in %s (create a master key with 'secret create-key')", r.RootKey)
-	}
-	if r.Warning != "" {
-		b.WriteString("\n[WARN] " + r.Warning)
+	if w := r.Warnings(); w != "" {
+		b.WriteString("\n" + w)
 	}
 	return b.String()
+}
+
+// Warnings returns the warnings of the result, one [WARN] line each: a root
+// key in the clear and the end of the root. Empty without one.
+func (r LinkCAResult) Warnings() string {
+	var lines []string
+	if r.KeyInTheClear {
+		lines = append(lines, fmt.Sprintf("[WARN] The link root key is stored UNENCRYPTED in %s "+
+			"(create a master key with 'secret create-key'; the next apply encrypts it)", r.RootKey))
+	}
+	if r.Warning != "" {
+		lines = append(lines, "[WARN] "+r.Warning)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // EnsureLinkCA keeps the link CA of the region of a plan with
@@ -146,7 +169,9 @@ func (r LinkCAResult) String() string {
 // one expired, or when less than a third of its lifetime is left: the
 // servers make the key and its request, the root signs it with the region of
 // the plan, and the servers install it. Otherwise it only reads the status
-// of the region, which needs operator read.
+// of the region, which needs operator read; with opts.ReportOnly it only
+// reports that one is due. apply (opts.MayCreateRoot) also reads the root
+// key on every run, so that a missing or wrong master key fails at once.
 func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.APIClient, opts LinkCAOptions) (LinkCAResult, error) {
 	if p.Security.RegionLinks == nil {
 		return LinkCAResult{}, nil
@@ -177,8 +202,9 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 	if err != nil {
 		return res, err
 	}
+	mayWrite := opts.MayCreateRoot && !opts.ReportOnly
 	if root == nil {
-		if err := missingLinkRoot(st, region, certPath, keyPath, auto, opts.MayCreateRoot); err != nil {
+		if err := missingLinkRoot(st, region, certPath, keyPath, auto, mayWrite); err != nil {
 			return res, err
 		}
 		if root, err = createLinkRoot(certPath, keyPath, opts.Vault, now); err != nil {
@@ -194,8 +220,21 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 			"(from the plan repository or a backup), or security.region_links.ca naming its files",
 			region, st.RootFingerprint, certPath, root.fingerprint)
 	}
-	if auto && opts.MayCreateRoot && !res.RootCreated {
-		if res.KeyEncrypted, res.KeyInTheClear, err = protectLinkRootKey(p, keyPath, opts.Vault); err != nil {
+	var keyPEM []byte
+	switch {
+	case mayWrite:
+		if auto && !res.RootCreated {
+			if res.KeyEncrypted, res.KeyInTheClear, err = protectLinkRootKey(p, keyPath, opts.Vault); err != nil {
+				return res, err
+			}
+		}
+		// apply reads the key on every run, so that a lost or changed
+		// master key shows now and not when the intermediate is due.
+		if keyPEM, err = root.key(opts.Vault); err != nil {
+			return res, err
+		}
+	case auto:
+		if res.KeyInTheClear, err = linkRootKeyInTheClear(keyPath); err != nil {
 			return res, err
 		}
 	}
@@ -204,17 +243,24 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 			"does not rotate the link root", certPath, root.cert.NotAfter.UTC().Format(time.DateOnly))
 	}
 
-	res.NotAfter = st.NotAfter
+	if st.Installed {
+		res.NotAfter = st.NotAfter
+	}
 	reason := linkRenewal(st, now)
 	// An intermediate that ends with the root is not renewed for its age:
 	// a new one could not last longer.
 	if reason == "" || (reason == linkReasonLifetime && !root.cert.NotAfter.After(st.NotAfter)) {
 		return res, nil
 	}
+	if opts.ReportOnly {
+		res.Due = reason
+		return res, nil
+	}
 
-	keyPEM, err := root.key(opts.Vault)
-	if err != nil {
-		return res, err
+	if keyPEM == nil {
+		if keyPEM, err = root.key(opts.Vault); err != nil {
+			return res, err
+		}
 	}
 	csr, err := api.request(ctx)
 	if err != nil {
@@ -248,7 +294,11 @@ func linkRenewal(st linkCAStatus, now time.Time) string {
 	case !now.Before(st.NotAfter):
 		return linkReasonExpired
 	}
-	lifetime := st.NotAfter.Sub(st.NotAfter.AddDate(-linkIntermediateYears, 0, 0))
+	lifetime := st.NotAfter.Sub(st.NotBefore)
+	if st.NotBefore.IsZero() || lifetime <= 0 {
+		// An older server gives no start: the lifetime linkca signs with.
+		lifetime = st.NotAfter.Sub(st.NotAfter.AddDate(-linkIntermediateYears, 0, 0))
+	}
 	if st.NotAfter.Sub(now) < lifetime/3 {
 		return linkReasonLifetime
 	}
@@ -396,10 +446,24 @@ func protectLinkRootKey(p *config.DeploymentPlan, keyPath string, vault *crypto.
 	if vault == nil {
 		return false, true, nil
 	}
-	if _, err := state.OpenReadOnly(p, vault).WriteSecret(keyPath, string(data)); err != nil {
+	store, err := state.Open(p, vault)
+	if err != nil {
+		return false, true, err
+	}
+	if _, err := store.WriteSecret(keyPath, string(data)); err != nil {
 		return false, true, fmt.Errorf("encrypting the link root key %s: %w", keyPath, err)
 	}
 	return true, false, nil
+}
+
+// linkRootKeyInTheClear reports whether the root key of ca_dir is in the
+// clear, for the runs that never rewrite it (gitops run and gitops daemon).
+func linkRootKeyInTheClear(keyPath string) (bool, error) {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false, fmt.Errorf("reading the link root key: %w", err)
+	}
+	return !strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix), nil
 }
 
 // writeNewFile writes data to a file that must not exist yet, and flushes
@@ -433,18 +497,28 @@ func parseCertificatePEM(data []byte) (*x509.Certificate, error) {
 }
 
 // linkCAStatus is the status of the link CA of a region, as the servers
-// answer it (api.MTLSLinkCAStatus).
+// answer it: the wire form of api.MTLSLinkCAStatus, kept here so that the
+// deployer binary does not link the api package and its dependencies.
+// TestLinkCAWireContract holds it, and linkCAInstall, to the api module.
 type linkCAStatus struct {
 	TrustDomain     string
 	Installed       bool
 	NotAfter        time.Time
+	NotBefore       time.Time
 	RootFingerprint string
 	Pending         bool
 }
 
+// linkCAInstall is the body of an install of the link CA (the body of
+// api.MTLS.LinkCAInstall).
+type linkCAInstall struct {
+	CertPEM string
+	RootPEM string
+}
+
 // linkCAClient calls the link CA API of the servers for a region: the
-// region is named in every call, so that the servers of another region of
-// the cluster's federation forward it to the right one.
+// region is named in every call, so that the servers of another region
+// refuse it instead of answering for their own.
 type linkCAClient struct {
 	api    gitops.APIClient
 	region string
@@ -488,7 +562,7 @@ func (c linkCAClient) request(ctx context.Context) (string, error) {
 // install installs the intermediate of the pending request with the root
 // that signed it.
 func (c linkCAClient) install(ctx context.Context, certPEM, rootPEM []byte) error {
-	body, err := json.Marshal(struct{ CertPEM, RootPEM string }{string(certPEM), string(rootPEM)})
+	body, err := json.Marshal(linkCAInstall{CertPEM: string(certPEM), RootPEM: string(rootPEM)})
 	if err != nil {
 		return err
 	}

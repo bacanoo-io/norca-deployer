@@ -14,11 +14,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
@@ -52,9 +56,12 @@ type fakeLinkCA struct {
 	pending     *ecdsa.PrivateKey
 	certPEM     []byte
 	rootPEM     []byte
+	notBefore   time.Time
 	notAfter    time.Time
 	fingerprint string
 	calls       []string
+	// older makes the status that of a server before NotBefore.
+	older bool
 }
 
 func newFakeLinkCA(t *testing.T, region string) *fakeLinkCA {
@@ -77,10 +84,14 @@ func (f *fakeLinkCA) API(_ context.Context, method, path string, body []byte) (i
 	f.calls = append(f.calls, method+" "+p)
 	switch method + " " + p {
 	case http.MethodGet + " " + linkStatusPath:
-		out, err := json.Marshal(map[string]any{
+		st := map[string]any{
 			"TrustDomain": f.trustDomain, "Installed": f.certPEM != nil, "NotAfter": f.notAfter,
-			"RootFingerprint": f.fingerprint, "Pending": f.pending != nil,
-		})
+			"NotBefore": f.notBefore, "RootFingerprint": f.fingerprint, "Pending": f.pending != nil,
+		}
+		if f.older {
+			delete(st, "NotBefore")
+		}
+		out, err := json.Marshal(st)
 		if err != nil {
 			return 0, "", err
 		}
@@ -135,7 +146,15 @@ func (f *fakeLinkCA) install(certPEM, rootPEM []byte) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.certPEM, f.rootPEM, f.notAfter, f.fingerprint, f.pending = certPEM, rootPEM, cert.NotAfter, fp, nil
+	f.certPEM, f.rootPEM, f.notBefore, f.notAfter, f.fingerprint, f.pending = certPEM, rootPEM, cert.NotBefore, cert.NotAfter, fp, nil
+}
+
+// setValidity has the status give another validity of the installed
+// intermediate, as one signed by hand with another lifetime.
+func (f *fakeLinkCA) setValidity(notBefore, notAfter time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notBefore, f.notAfter = notBefore, notAfter
 }
 
 // installForeign gives the region an intermediate of another root, made
@@ -365,16 +384,21 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		path := filepath.Join(caDir, config.LinkRootKeyFile)
 		plain := readBytes(t, path)
 
-		// The daemon never rewrites the root.
+		// The daemon never rewrites the root, but says that its key is in
+		// the clear.
 		vault := testVault(t)
-		if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Vault: vault}); err != nil {
+		res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Vault: vault})
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(readBytes(t, path), plain) {
 			t.Fatal("a run that may not create the root rewrote its key")
 		}
+		if !res.KeyInTheClear || !strings.Contains(res.Warnings(), "UNENCRYPTED") || res.Changed() {
+			t.Fatalf("daemon run: %+v", res)
+		}
 
-		res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: vault})
+		res, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: vault})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -388,38 +412,145 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		}
 	})
 
-	t.Run("an encrypted key without the master key", func(t *testing.T) {
-		plan, _ := linkPlan(t, config.LinkCAAutoGenerate)
-		api := newFakeLinkCA(t, "eu")
-		vault := testVault(t)
-		if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: vault}); err != nil {
+	// apply reads the key on every run: a missing or another master key
+	// fails it at once. gitops run and the daemon read it only to sign.
+	for _, tt := range []struct {
+		name    string
+		vault   func(t *testing.T) *crypto.Vault
+		wantErr string
+	}{
+		{"an encrypted key without the master key", func(*testing.T) *crypto.Vault { return nil }, "no master key is available"},
+		{"a key encrypted with another master key", testVault, "link root key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+			api := newFakeLinkCA(t, "eu")
+			if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: testVault(t)}); err != nil {
+				t.Fatal(err)
+			}
+			key := readBytes(t, filepath.Join(caDir, config.LinkRootKeyFile))
+			vault := tt.vault(t)
+
+			n := api.callCount()
+			_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: vault})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("apply with nothing to sign: got %v, want %q", err, tt.wantErr)
+			}
+			sameCalls(t, api.callsSince(n), statusOnly)
+			if !slices.Equal(readBytes(t, filepath.Join(caDir, config.LinkRootKeyFile)), key) {
+				t.Fatal("apply rewrote the key")
+			}
+
+			// Nothing to sign: gitops run does not read the key.
+			if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Vault: vault}); err != nil {
+				t.Fatalf("a run with nothing to sign needs no master key: %v", err)
+			}
+			// A request is pending: the key is needed.
+			api.mu.Lock()
+			api.newRequest()
+			api.mu.Unlock()
+			n = api.callCount()
+			_, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Vault: vault})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("got %v, want %q", err, tt.wantErr)
+			}
+			sameCalls(t, api.callsSince(n), statusOnly)
+		})
+	}
+
+	t.Run("a key that is not the root's", func(t *testing.T) {
+		plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+		now := time.Now()
+		writeRoot(t, caDir, now)
+		_, otherKey, err := linkca.CreateRoot(now)
+		if err != nil {
 			t.Fatal(err)
 		}
-		// Nothing to sign: the key is not read.
-		if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{}); err != nil {
-			t.Fatalf("a run with nothing to sign needs no master key: %v", err)
+		if err := os.WriteFile(filepath.Join(caDir, config.LinkRootKeyFile), otherKey, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		// A request is pending: the key is needed.
+		api := newFakeLinkCA(t, "eu")
+		_, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: now})
+		if err == nil || !strings.Contains(err.Error(), "not the key of its certificate") {
+			t.Fatalf("got %v", err)
+		}
+		sameCalls(t, api.callsSince(0), statusOnly)
+	})
+}
+
+// gitops run in plan-only mode reports an intermediate that is due, and
+// requests, signs and installs nothing.
+func TestLinkCA_ReportOnly(t *testing.T) {
+	t.Run("a region without an intermediate", func(t *testing.T) {
+		plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+		writeRoot(t, caDir, time.Now())
+		api := newFakeLinkCA(t, "eu")
+		res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{ReportOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameCalls(t, api.callsSince(0), statusOnly)
+		if res.Installed || res.Changed() || res.Due != linkReasonFirst || !res.NotAfter.IsZero() {
+			t.Fatalf("result %+v", res)
+		}
+		if s := res.String(); !strings.Contains(s, "plan-only") || strings.Contains(s, "0001") {
+			t.Errorf("String() = %q", s)
+		}
+	})
+
+	t.Run("a pending request", func(t *testing.T) {
+		plan, _ := linkPlan(t, config.LinkCAAutoGenerate)
+		api := newFakeLinkCA(t, "eu")
+		if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true}); err != nil {
+			t.Fatal(err)
+		}
+		first, _ := api.installed()
 		api.mu.Lock()
 		api.newRequest()
 		api.mu.Unlock()
-		_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{})
-		if err == nil || !strings.Contains(err.Error(), "master key") {
-			t.Fatalf("got %v, want the missing master key", err)
+		n := api.callCount()
+		res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{ReportOnly: true})
+		if err != nil {
+			t.Fatal(err)
 		}
+		sameCalls(t, api.callsSince(n), statusOnly)
+		if cert, _ := api.installed(); res.Installed || res.Due != linkReasonPending || !slices.Equal(cert, first) {
+			t.Fatalf("result %+v", res)
+		}
+		if s := res.String(); !strings.Contains(s, "plan-only") || !strings.Contains(s, "valid until") {
+			t.Errorf("String() = %q", s)
+		}
+	})
+
+	t.Run("never creates the root", func(t *testing.T) {
+		plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+		api := newFakeLinkCA(t, "eu")
+		_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, ReportOnly: true})
+		if err == nil || !strings.Contains(err.Error(), "norca-deployer apply") {
+			t.Fatalf("got %v", err)
+		}
+		noRoot(t, caDir)
 	})
 }
 
 // An intermediate with less than a third of its lifetime left is renewed;
-// one with more is kept.
+// one with more is kept. The lifetime is that of the status (NotAfter -
+// NotBefore); a server that gives no NotBefore has two years assumed.
 func TestLinkCA_RenewsPastTwoThirds(t *testing.T) {
+	const day = 24 * time.Hour
 	tests := []struct {
-		name  string
-		left  time.Duration // of the installed intermediate
-		renew bool
+		name     string
+		left     time.Duration // of the installed intermediate
+		lifetime time.Duration // that the status gives; 0: as signed (two years)
+		older    bool          // a server without NotBefore
+		renew    bool
 	}{
-		{"less than a third left", 200 * 24 * time.Hour, true},
-		{"more than a third left", 300 * 24 * time.Hour, false},
+		{name: "less than a third left", left: 200 * day, renew: true},
+		{name: "more than a third left", left: 300 * day, renew: false},
+		{name: "a short one with more than a third left", left: 25 * day, lifetime: 60 * day, renew: false},
+		{name: "a short one with less than a third left", left: 15 * day, lifetime: 60 * day, renew: true},
+		{name: "an older server: two years assumed", left: 25 * day, lifetime: 60 * day, older: true, renew: true},
+		{name: "an older server, more than a third of two years left", left: 300 * day, older: true, renew: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -432,6 +563,10 @@ func TestLinkCA_RenewsPastTwoThirds(t *testing.T) {
 				t.Fatal(err)
 			}
 			first, _ := api.installed()
+			if tt.lifetime != 0 {
+				api.setValidity(now.Add(tt.left-tt.lifetime), now.Add(tt.left))
+			}
+			api.older = tt.older
 
 			n := api.callCount()
 			res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Now: now})
@@ -618,27 +753,129 @@ func TestLinkCA_FilesOfARoot(t *testing.T) {
 // A root of which only one file is in ca_dir is an error: the step never
 // writes over the half of a root.
 func TestLinkCA_IncompleteRoot(t *testing.T) {
-	plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
-	writeRoot(t, caDir, time.Now())
-	if err := os.Remove(filepath.Join(caDir, config.LinkRootCertFile)); err != nil {
-		t.Fatal(err)
-	}
-	key := readBytes(t, filepath.Join(caDir, config.LinkRootKeyFile))
-	api := newFakeLinkCA(t, "eu")
+	for _, tt := range []struct{ name, missing, kept string }{
+		{"a key without its certificate", config.LinkRootCertFile, config.LinkRootKeyFile},
+		{"a certificate without its key", config.LinkRootKeyFile, config.LinkRootCertFile},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+			writeRoot(t, caDir, time.Now())
+			if err := os.Remove(filepath.Join(caDir, tt.missing)); err != nil {
+				t.Fatal(err)
+			}
+			kept := readBytes(t, filepath.Join(caDir, tt.kept))
+			api := newFakeLinkCA(t, "eu")
 
-	_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true})
-	if err == nil || !strings.Contains(err.Error(), config.LinkRootCertFile) {
-		t.Fatalf("got %v, want an error naming %s", err, config.LinkRootCertFile)
+			_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true})
+			if err == nil || !strings.Contains(err.Error(), tt.missing) {
+				t.Fatalf("got %v, want an error naming %s", err, tt.missing)
+			}
+			if _, err := os.Stat(filepath.Join(caDir, tt.missing)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s was written: %v", tt.missing, err)
+			}
+			if !slices.Equal(readBytes(t, filepath.Join(caDir, tt.kept)), kept) {
+				t.Fatalf("%s was rewritten", tt.kept)
+			}
+			sameCalls(t, api.callsSince(0), statusOnly)
+		})
 	}
-	if _, err := os.Stat(filepath.Join(caDir, config.LinkRootCertFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a certificate was written: %v", err)
+}
+
+// createLinkRoot never writes over a file: a key that is there stops it
+// before anything is written, and a certificate that is there stops it
+// with the key it wrote removed again.
+func TestCreateLinkRoot_RefusesExistingFiles(t *testing.T) {
+	for _, tt := range []struct{ name, existing string }{
+		{"the key is there", config.LinkRootKeyFile},
+		{"the certificate is there", config.LinkRootCertFile},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			certPath, keyPath := filepath.Join(dir, config.LinkRootCertFile), filepath.Join(dir, config.LinkRootKeyFile)
+			existing := filepath.Join(dir, tt.existing)
+			if err := os.WriteFile(existing, []byte("there before"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := createLinkRoot(certPath, keyPath, nil, time.Now()); !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("got %v, want fs.ErrExist", err)
+			}
+			if got := string(readBytes(t, existing)); got != "there before" {
+				t.Fatalf("%s rewritten: %q", tt.existing, got)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("files left: %v", entries)
+			}
+		})
 	}
-	if !slices.Equal(readBytes(t, filepath.Join(caDir, config.LinkRootKeyFile)), key) {
-		t.Fatal("the key was rewritten")
-	}
-	if got := api.callsSince(0); slices.Contains(got, "PUT "+linkRequestPath) {
-		t.Fatalf("calls: %v", got)
-	}
+}
+
+// The wire structs of the link CA are those of the api module: every field
+// of api.MTLSLinkCAStatus goes through linkCAStatus unchanged, and an install
+// sends the body api.MTLS.LinkCAInstall sends.
+func TestLinkCAWireContract(t *testing.T) {
+	t.Run("status", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		want := api.MTLSLinkCAStatus{
+			TrustDomain: "eu.link", Installed: true, NotAfter: now.AddDate(2, 0, 0), NotBefore: now,
+			RootFingerprint: "ab12", Pending: true,
+		}
+		if n, m := reflect.TypeFor[api.MTLSLinkCAStatus]().NumField(), reflect.TypeFor[linkCAStatus]().NumField(); n != m {
+			t.Fatalf("api.MTLSLinkCAStatus has %d fields, linkCAStatus %d", n, m)
+		}
+		wire, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st linkCAStatus
+		if err := json.Unmarshal(wire, &st); err != nil {
+			t.Fatal(err)
+		}
+		back, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got api.MTLSLinkCAStatus
+		if err := json.Unmarshal(back, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("through linkCAStatus:\n%+v\nwant\n%+v", got, want)
+		}
+	})
+
+	t.Run("install", func(t *testing.T) {
+		var body []byte
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ = io.ReadAll(r.Body)
+			_, _ = w.Write([]byte("{}"))
+		}))
+		t.Cleanup(srv.Close)
+		client, err := api.NewClient(&api.Config{Address: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.MTLS().LinkCAInstall("cert", "root", nil); err != nil {
+			t.Fatal(err)
+		}
+		ours, err := json.Marshal(linkCAInstall{CertPEM: "cert", RootPEM: "root"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a, b map[string]any
+		if err := json.Unmarshal(body, &a); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(ours, &b); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("api sends %s, the deployer %s", body, ours)
+		}
+	})
 }
 
 // The servers name the trust domain of their region: another one than the

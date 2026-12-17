@@ -113,12 +113,15 @@ type Daemon struct {
 
 	// maintain and maintainEvery are those of the configuration; the
 	// loop that runs them ends with maintainCtx, which Shutdown cancels,
-	// and maintainWG waits for it.
-	maintain       func(ctx context.Context) (string, error)
-	maintainEvery  time.Duration
-	maintainCtx    context.Context
-	maintainCancel context.CancelFunc
-	maintainWG     sync.WaitGroup
+	// and maintainWG waits for it. maintainMu orders the start of the loop
+	// and Shutdown: once maintainStopped is set, no loop starts.
+	maintain        func(ctx context.Context) (string, error)
+	maintainEvery   time.Duration
+	maintainCtx     context.Context
+	maintainCancel  context.CancelFunc
+	maintainWG      sync.WaitGroup
+	maintainMu      sync.Mutex
+	maintainStopped bool
 }
 
 // NewDaemon creates a new GitOps Daemon.
@@ -190,22 +193,30 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	return d
 }
 
-// Start begins listening for webhook events, and starts the maintenance.
+// Start begins listening for webhook events, and once the listener is up
+// starts the maintenance.
 func (d *Daemon) Start() error {
 	d.reconciler.SetNoPoll(!d.poll)
 	d.reconciler.StartPolling()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", d.server.Addr)
+	if err != nil {
+		return err
+	}
 	d.startMaintenance()
 	if d.tlsCertFile != "" {
-		return d.server.ListenAndServeTLS(d.tlsCertFile, d.tlsKeyFile)
+		return d.server.ServeTLS(ln, d.tlsCertFile, d.tlsKeyFile)
 	}
-	return d.server.ListenAndServe()
+	return d.server.Serve(ln)
 }
 
 // Shutdown gracefully stops the daemon. A pass of the maintenance under way
-// is cancelled and waited for.
+// is cancelled and waited for, and none starts any more.
 func (d *Daemon) Shutdown(ctx context.Context) error {
 	err := d.server.Shutdown(ctx)
+	d.maintainMu.Lock()
+	d.maintainStopped = true
 	d.maintainCancel()
+	d.maintainMu.Unlock()
 	d.maintainWG.Wait()
 	d.reconciler.Close()
 	d.notifier.Wait(ctx)
@@ -213,9 +224,14 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 }
 
 // startMaintenance starts the loop of the maintenance, if the daemon has
-// one; Shutdown ends it.
+// one and Shutdown has not run; Shutdown ends it.
 func (d *Daemon) startMaintenance() {
 	if d.maintain == nil {
+		return
+	}
+	d.maintainMu.Lock()
+	defer d.maintainMu.Unlock()
+	if d.maintainStopped {
 		return
 	}
 	d.maintainWG.Go(func() { runMaintenance(d.maintainCtx, d.logger, d.maintain, d.maintainEvery) })
@@ -231,6 +247,11 @@ func runMaintenance(ctx context.Context, logger *RingLogger, maintain func(conte
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		}
+		// When the timer and the end are both ready, select may pick the
+		// timer: no pass with a context that has ended.
+		if ctx.Err() != nil {
+			return
 		}
 		report, err := maintain(ctx)
 		switch {
