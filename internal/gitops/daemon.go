@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -32,6 +33,17 @@ const refusedLogEvery = time.Minute
 // before its signature can be checked, so the requests of a stranger must
 // not hold the memory of many of them.
 const WebhookReaders = 8
+
+// DefaultMaintainEvery is how often the daemon runs its maintenance
+// (DaemonConfig.Maintain) when the configuration does not say.
+const DefaultMaintainEvery = time.Hour
+
+// PhaseMaintain is the phase of the log entries of the maintenance of the
+// daemon, and triggerMaintenance their trigger.
+const (
+	PhaseMaintain      = "MAINTAIN"
+	triggerMaintenance = "maintenance"
+)
 
 // DaemonConfig holds parameters for running the GitOps background daemon.
 type DaemonConfig struct {
@@ -65,6 +77,13 @@ type DaemonConfig struct {
 	TreeAPI bool
 	// Sources are where the runs fetch the sources of their stacks.
 	Sources Sources
+	// Maintain, when set, runs when the daemon starts and then every
+	// MaintainEvery (DefaultMaintainEvery if zero) until it shuts down,
+	// whatever the bindings do: norca-deployer keeps the link CA of region
+	// links with it. What it reports is logged; an empty report is a pass
+	// with nothing to say, and an error is logged as a failure.
+	Maintain      func(ctx context.Context) (string, error)
+	MaintainEvery time.Duration
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -91,6 +110,15 @@ type Daemon struct {
 	refusedMu     sync.Mutex
 	refusedLogged time.Time
 	refusedSince  int
+
+	// maintain and maintainEvery are those of the configuration; the
+	// loop that runs them ends with maintainCtx, which Shutdown cancels,
+	// and maintainWG waits for it.
+	maintain       func(ctx context.Context) (string, error)
+	maintainEvery  time.Duration
+	maintainCtx    context.Context
+	maintainCancel context.CancelFunc
+	maintainWG     sync.WaitGroup
 }
 
 // NewDaemon creates a new GitOps Daemon.
@@ -128,7 +156,11 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		tlsCertFile: cfg.TLSCertFile,
 		tlsKeyFile:  cfg.TLSKeyFile,
 		readers:     make(chan struct{}, WebhookReaders),
+
+		maintain:      cfg.Maintain,
+		maintainEvery: cmp.Or(cfg.MaintainEvery, DefaultMaintainEvery),
 	}
+	d.maintainCtx, d.maintainCancel = context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/gitops/webhook", d.handleWebhook)
@@ -158,22 +190,59 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	return d
 }
 
-// Start begins listening for webhook events.
+// Start begins listening for webhook events, and starts the maintenance.
 func (d *Daemon) Start() error {
 	d.reconciler.SetNoPoll(!d.poll)
 	d.reconciler.StartPolling()
+	d.startMaintenance()
 	if d.tlsCertFile != "" {
 		return d.server.ListenAndServeTLS(d.tlsCertFile, d.tlsKeyFile)
 	}
 	return d.server.ListenAndServe()
 }
 
-// Shutdown gracefully stops the daemon.
+// Shutdown gracefully stops the daemon. A pass of the maintenance under way
+// is cancelled and waited for.
 func (d *Daemon) Shutdown(ctx context.Context) error {
 	err := d.server.Shutdown(ctx)
+	d.maintainCancel()
+	d.maintainWG.Wait()
 	d.reconciler.Close()
 	d.notifier.Wait(ctx)
 	return err
+}
+
+// startMaintenance starts the loop of the maintenance, if the daemon has
+// one; Shutdown ends it.
+func (d *Daemon) startMaintenance() {
+	if d.maintain == nil {
+		return
+	}
+	d.maintainWG.Go(func() { runMaintenance(d.maintainCtx, d.logger, d.maintain, d.maintainEvery) })
+}
+
+// runMaintenance runs maintain now and then every interval until ctx ends,
+// logging what each pass reports and its failure.
+func runMaintenance(ctx context.Context, logger *RingLogger, maintain func(context.Context) (string, error), every time.Duration) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		report, err := maintain(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return // a pass cut by the shutdown is no failure
+		case err != nil:
+			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: "FAILED", Details: "The maintenance of the daemon failed", Error: err.Error()})
+		case report != "":
+			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: PhaseMaintain, Details: report})
+		}
+		timer.Reset(every)
+	}
 }
 
 // protected requires the API token, or a loopback client without one.

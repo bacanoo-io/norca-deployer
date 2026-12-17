@@ -7,6 +7,13 @@ GitHub release.
 
 ### Added
 
+- `security.region_links` keeps the link CA of region links: `ca: AUTO_GENERATE` with a `ca_dir` that the plans of
+  every region share has the first `apply` create the link root there (its key encrypted with the master key when
+  there is one), and `apply`, `gitops run` and every hour `gitops daemon` install the link intermediate of the
+  region and renew it when less than a third of its lifetime is left or a request is pending; `ca:
+  "<certificate>,<key>"` uses an existing root. Only `apply` creates a root, and never for a region that already
+  has an intermediate: a missing or different root stops the step with both fingerprints. A region with links
+  needs a name of letters, digits and `-`. See [Region links](doc/multi-region.md#region-links).
 - A run sends only the stacks that changed. Before it sends any, a stack binding, a workbook binding, `workbook
   plan` and `workbook apply` ask the servers in one check (`POST /v1/rigger/stack/check`, 1000 stacks at most
   each) which of their stacks changed since the servers last applied them in full: the package, the values, how

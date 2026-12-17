@@ -43,6 +43,37 @@ Plans in one directory share the CA and the gossip key. That works, since the re
 
 What `apply` writes into the cluster of a region is recorded with the region of the plan, so the plans of several regions in one directory do not skip each other's writes.
 
+## Region links
+
+The links of the region-link module trust one **link root**, shared by the regions, and each region signs the certificates of its links with a **link intermediate** that the root signed for that region only. With `security.region_links` the deployer keeps both: nobody makes a link certificate by hand. Put the same block into the plan of every region:
+
+```yaml
+security:
+  region_links:
+    ca: AUTO_GENERATE
+    ca_dir: ../link-ca   # the same directory for the plans of every region
+```
+
+```text
+regions/
+  link-ca/
+    link-root.pem       # the link root (a certificate, public)
+    link-root.key       # its key, encrypted with the master key
+  eu-central/
+    cluster.yaml
+  us-east/
+    cluster.yaml
+```
+
+- **The root.** The first `apply` that finds no root in `ca_dir`, for a region without an intermediate, creates it (ECDSA P-256, valid for 10 years). Apply one region first and keep `ca_dir` (commit it to the plan repository) before you apply the next: two first applies at once, on two machines, would make two roots. `ca_dir` may also hold a root made by `norca mtls link-ca create-root -out <dir>`; `ca: "<certificate>,<key>"` names the files of a root kept elsewhere, which the deployer never writes.
+- **The intermediate.** `apply`, `gitops run` and `gitops daemon` then look at the intermediate of the region. It gets one when it has none, when less than a third of its lifetime (2 years) is left, or when a request waits for one: run `norca mtls link-ca request` in a region to renew its intermediate early, and the next `apply`, `gitops run` or pass of `gitops daemon` completes it. The servers make the key of the intermediate, which never leaves the region; the deployer signs the request with the region of the plan. A new intermediate chains to the same root, so the links of the other regions notice nothing.
+- **Never a new root.** A region that has an intermediate keeps its root: when `ca_dir` holds no root, or another one, the step stops with an error that names the fingerprint of the region's root and the directory it looked in, and changes nothing. Moving a region to another link root (a root rotation) is not automated; when the root has less than 2 years left, the step warns that the intermediates end with it.
+- **Region names.** A region with links needs a name of letters, digits and `-` (not first or last, at most 63 characters): its link trust domain is `<lowered region>.link`. The names of two linked regions must differ after lowering (`US-East` and `us-east` have one trust domain).
+
+The root key is the one secret of the links: whoever has it can make an intermediate for any region. With a master key (see [Security](security.md#the-link-root-of-region-links)) it is written encrypted in the form of the other secrets of the deployer, so `ca_dir` can be committed to the plan repository and used by every machine or CI runner that has the master key. Without one it is written in the clear (mode 0600) and `apply` warns; create a master key before you share `ca_dir`, and the next `apply` encrypts the key in place.
+
+`apply` uses the management token. `gitops run` and `gitops daemon` use the token of the environment (`NORCA_TOKEN`): it needs `operator:read` to check the intermediate and `operator:write` to renew it.
+
 ## The CLI and the API
 
 Point the CLI at an address of the region it works on, with a token of that region:

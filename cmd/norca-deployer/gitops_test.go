@@ -33,6 +33,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -655,4 +658,172 @@ func TestPlanResolverUnusableMasterKey(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "master key") || !strings.Contains(err.Error(), "invalid format") {
 		t.Fatalf("err = %v, want the error of the master key", err)
 	}
+}
+
+// testMasterKey has the commands use a master key made for the test, never
+// one of the environment.
+func testMasterKey(t *testing.T) {
+	t.Helper()
+	encoded, _, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", encoded)
+}
+
+// linkCAPlan writes a plan of region eu with security.region_links and a
+// binding, next to the ca_dir it names; it returns the plan file and
+// ca_dir.
+func linkCAPlan(t *testing.T) (planFile, caDir string) {
+	t.Helper()
+	base := t.TempDir()
+	dir := filepath.Join(base, "eu")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := "metadata: {name: prod, region: eu}\nsecurity:\n  region_links: {ca: AUTO_GENERATE, ca_dir: ../link-ca}\n" +
+		"inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + stackRepo(t) + "\n          subpath: stacks/a\n" +
+		"        policy:\n          mode: plan-only\n          poll_interval: 'off'\n"
+	planFile = filepath.Join(dir, "plan.yaml")
+	if err := os.WriteFile(planFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return planFile, filepath.Join(base, "link-ca")
+}
+
+// writeLinkRoot writes a link root valid from start into caDir and returns
+// its fingerprint.
+func writeLinkRoot(t *testing.T, caDir string, start time.Time) string {
+	t.Helper()
+	certPEM, keyPEM, err := linkca.CreateRoot(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{config.LinkRootCertFile: certPEM, config.LinkRootKeyFile: keyPEM} {
+		if err := os.WriteFile(filepath.Join(caDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fp, err := linkca.RootFingerprint(certPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fp
+}
+
+// linkCAStatusJSON is the answer of the link CA status of region eu.
+func linkCAStatusJSON(installed bool, notAfter time.Time, fingerprint string) string {
+	data, _ := json.Marshal(map[string]any{
+		"TrustDomain": "eu.link", "Installed": installed, "NotAfter": notAfter, "RootFingerprint": fingerprint, "Pending": false,
+	})
+	return string(data)
+}
+
+// gitops run keeps the link CA of a plan with region_links before it runs
+// the binding, and never creates the link root: with an empty ca_dir it
+// stops, saying to run apply, and runs no binding.
+func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
+	testMasterKey(t)
+	c := &cluster{}
+	stacks := c.handler()
+	var (
+		mu       sync.Mutex
+		status   = linkCAStatusJSON(false, time.Time{}, "")
+		linkCall []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1/mtls/link-ca") {
+			stacks.ServeHTTP(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		linkCall = append(linkCall, r.Method+" "+r.URL.RequestURI())
+		if r.Method != http.MethodGet {
+			http.Error(w, "the test cluster has nothing to sign", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(status))
+	}))
+	t.Cleanup(srv.Close)
+	plan, caDir := linkCAPlan(t)
+
+	code, _, stderr := execute(t, "gitops", "run", "-c", plan, "--server", srv.URL)
+	if code != exitError || !strings.Contains(stderr, "norca-deployer apply") {
+		t.Fatalf("code %d stderr %s", code, stderr)
+	}
+	c.mu.Lock()
+	if len(c.calls) != 0 {
+		t.Errorf("the binding ran: %v", c.calls)
+	}
+	c.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(caDir, config.LinkRootCertFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("gitops run wrote a root: %v", err)
+	}
+
+	// The region has a valid intermediate of the root of ca_dir: nothing
+	// to sign, and the binding runs.
+	fp := writeLinkRoot(t, caDir, time.Now())
+	mu.Lock()
+	status, linkCall = linkCAStatusJSON(true, time.Now().AddDate(1, 6, 0), fp), nil
+	mu.Unlock()
+	code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", srv.URL)
+	if code != exitOK || !strings.Contains(stdout, "[OK] Link CA of region eu (eu.link): the intermediate is valid until") ||
+		!strings.Contains(stdout, "[OK] stack demo planned") {
+		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"GET /v1/mtls/link-ca/status?region=eu"}; !slices.Equal(linkCall, want) {
+		t.Fatalf("link CA calls %v", linkCall)
+	}
+}
+
+// The maintenance of gitops daemon is the link CA step of a plan with
+// region_links; a pass reports a warning once, not on every pass.
+func TestLinkCAMaintenance(t *testing.T) {
+	testMasterKey(t)
+	planFile, caDir := linkCAPlan(t)
+	plan, err := config.LoadFromFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A root with 100 days left: the intermediate ends with it.
+	start := time.Now().AddDate(-10, 0, 0).Add(100 * 24 * time.Hour)
+	fp := writeLinkRoot(t, caDir, start)
+	client := fakeAPI(func(method, path string) (int, string) {
+		if method != http.MethodGet || path != "/v1/mtls/link-ca/status?region=eu" {
+			return http.StatusBadRequest, "unexpected " + method + " " + path
+		}
+		return http.StatusOK, linkCAStatusJSON(true, start.AddDate(10, 0, 0), fp)
+	})
+
+	maintain, err := linkCAMaintenance(plan, client)
+	if err != nil || maintain == nil {
+		t.Fatalf("maintenance %v, %v", maintain != nil, err)
+	}
+	report, err := maintain(t.Context())
+	if err != nil || !strings.Contains(report, "[WARN] The link root") {
+		t.Fatalf("first pass: %q, %v", report, err)
+	}
+	if report, err = maintain(t.Context()); err != nil || report != "" {
+		t.Fatalf("second pass: %q, %v", report, err)
+	}
+
+	plan.Security.RegionLinks = nil
+	if maintain, err := linkCAMaintenance(plan, client); err != nil || maintain != nil {
+		t.Fatalf("without region_links: %v, %v", maintain != nil, err)
+	}
+}
+
+// fakeAPI is an APIClient that answers with a function.
+type fakeAPI func(method, path string) (int, string)
+
+func (f fakeAPI) API(_ context.Context, method, path string, _ []byte) (int, string, error) {
+	code, out := f(method, path)
+	return code, out, nil
 }

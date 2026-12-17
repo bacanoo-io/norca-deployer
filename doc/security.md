@@ -105,6 +105,15 @@ With `libvirt.migration` the VM hosts of a region get certificates of **a CA of 
 
 See [libvirt on the hosts](libvirt.md#the-libvirt-ca).
 
+## The link root of region links
+
+With `security.region_links` (see [Region links](multi-region.md#region-links)) the regions share one **link root**, which signs the link intermediate of each region. Its key is **the one secret to keep safe** for region links: whoever has it can make an intermediate for any region, and so speak for that region on its links. It never enters a cluster: the deployer signs on the machine it runs on.
+
+- **Where it lives.** With `ca: AUTO_GENERATE` the root is `<ca_dir>/link-root.pem` and its key `<ca_dir>/link-root.key`, in the directory that the plans of every region share. `ca: "<certificate>,<key>"` names the files of a root kept elsewhere.
+- **The key at rest** is written **encrypted with the master key** when there is one, in the `!enc:` form of the other secrets of the deployer, with mode 0600. `ca_dir` can then be committed to the plan repository and used by every machine or CI runner that has the master key, and only by those. Without a master key the key is written in the clear and `apply` warns at every run; a master key that appears later encrypts it in place on the next `apply` (`gitops run` and `gitops daemon` never rewrite it). A key named by `ca: "<certificate>,<key>"` is yours and is never rewritten; an encrypted one is decrypted with the master key.
+- **When it is read.** The certificate is read on every run, to compare its fingerprint with the root of the region. The key is read only to sign an intermediate (the first one of a region, and each renewal), so `gitops daemon` needs the master key only for those.
+- **Never a second root.** A region that already has an intermediate keeps its root: a missing or different root in `ca_dir` stops the step with an error that names both fingerprints and the directory, and nothing is changed. The deployer has no rotation for the link root.
+
 ## Gossip encryption
 
 `security.gossip_encryption_key` accepts:
@@ -121,7 +130,7 @@ With `security.acl.enabled: true` the agents run with ACLs. With `auto_bootstrap
 
 The stored token is never set aside or replaced. Each run asks the cluster whether it accepts it; only the answer "ACL token not found" counts as a refusal, and a cluster that cannot answer stops the run after `upgrade.health_timeout` seconds instead. With `auto_bootstrap: true`, a cluster whose ACLs were never bootstrapped (the nodes were set up anew) is bootstrapped with the stored token, so the token stays the same. A cluster bootstrapped with another token stops the run: put its management token into the file (see "State of an earlier cluster" in [How apply works](how-apply-works.md)).
 
-If the cluster was bootstrapped earlier but the token file is missing, `apply` warns and skips the tasks that need the token (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings); it cannot bootstrap a second time.
+If the cluster was bootstrapped earlier but the token file is missing, `apply` warns and skips the tasks that need the token (the link CA of region links, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings); it cannot bootstrap a second time.
 
 ## Secrets in the plan
 
@@ -141,7 +150,7 @@ The first of these that is set is the key. When it cannot be read or is not a ke
 - `scripts[].env` values
 - `security.gossip_encryption_key`
 
-An encrypted value that cannot be decrypted is an error; it is never sent as is. With a master key, the deployer's own secrets are also stored encrypted: the gossip key, the management token (and the bootstrap secret kept before it), the installed nodes, the generated values and NKey seeds, and the key of the generated CA. A master key that appears later encrypts the ones still in plain text in place on the next `apply` (each is reported as "encrypted with the master key"); commands that change nothing, such as `plan`, leave them as they are. Files you name in the plan (`security.pki.ca_key_path`, `consul.token_file`) are read, and decrypted when encrypted, but never rewritten.
+An encrypted value that cannot be decrypted is an error; it is never sent as is. With a master key, the deployer's own secrets are also stored encrypted: the gossip key, the management token (and the bootstrap secret kept before it), the installed nodes, the generated values and NKey seeds, the key of the generated CA, and the key of the link root of region links. A master key that appears later encrypts the ones still in plain text in place on the next `apply` (each is reported as "encrypted with the master key"); commands that change nothing, such as `plan`, leave them as they are. Files you name in the plan (`security.pki.ca_key_path`, `consul.token_file`) are read, and decrypted when encrypted, but never rewritten.
 
 ## SSH host keys
 
@@ -158,6 +167,7 @@ When the known hosts files have keys of the node, the deployer asks the node onl
 ## Files
 
 - `init` writes the plan with mode 0600 and overwrites an existing file only with `--force`.
-- `secret create-key` never overwrites an existing key: the key decrypts your existing secrets. **Do not lose it: with it gone, the encrypted CA key cannot be read.**
+- `secret create-key` never overwrites an existing key: the key decrypts your existing secrets. **Do not lose it: with it gone, the encrypted CA key and the encrypted link root key cannot be read.**
+- `ca_dir` of `security.region_links`: `link-root.pem` (mode 0644, public) and `link-root.key` (mode 0600, encrypted with the master key when there is one). The root is created once and never replaced; only a key in the clear is rewritten, encrypted, once a master key exists.
 - The key files of `pki issue-intermediate` and `pki issue-node-ca` (`certs/*-ca-key.pem`, mode 0600) are plain text: the operator or the PKI that uses them needs the key itself.
 - On the nodes, the TLS directory is 0700, keys are 0600, and script environment files are 0600 and deleted after use.

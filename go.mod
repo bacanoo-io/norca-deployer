@@ -6,6 +6,9 @@ go 1.27.5
 // repository, as in norca-platform. Only cmd/norca-gitops (internal/operator)
 // imports them; the norca-deployer binary must not (a test of internal/gitops
 // may: it keeps the hash of the values of a stack check that of the API).
+// The one exception is api/mtls/linkca, the offline link CA of region links,
+// which uses the standard library only: the deployer signs the link
+// intermediates with it.
 //
 // The Rigger library of the same checkout packs every stack that both
 // programs send to the servers (internal/gitops, Engine.Package), as norca

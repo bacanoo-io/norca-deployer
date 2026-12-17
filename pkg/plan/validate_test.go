@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -303,5 +304,67 @@ func TestValidateGossipKeyOfAnotherEncryptedForm(t *testing.T) {
 	p.Security.GossipEncryptionKey = "!enc:v1:aes-gcm:AAAA"
 	if err := p.Validate(); err != nil {
 		t.Fatalf("refused: %v", err)
+	}
+}
+
+// security.region_links takes AUTO_GENERATE with a ca_dir, or the files of
+// a link root; and a region with links needs a name that is one DNS label,
+// which a name with "." or "_" is not (the link trust domain).
+func TestPlanValidate_RegionLinks(t *testing.T) {
+	tests := []struct {
+		name   string
+		region string
+		links  *RegionLinksConfig
+		err    string // "" is valid
+	}{
+		{"auto generate", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, ""},
+		{"the files of a root", "us-east", &RegionLinksConfig{CA: "root.pem,root.key"}, ""},
+		{"the files of a root with spaces", "eu", &RegionLinksConfig{CA: " root.pem , keys/root.key "}, ""},
+		{"no links: a dot in the region", "eu.west", nil, ""},
+		{"no links: an underscore in the region", "us_east", nil, ""},
+		{"no ca", "eu", &RegionLinksConfig{CADir: "../link-ca"}, "security.region_links.ca"},
+		{"an unknown ca value", "eu", &RegionLinksConfig{CA: "GENERATE", CADir: "../link-ca"}, "security.region_links.ca"},
+		{"a lower case auto generate", "eu", &RegionLinksConfig{CA: "auto_generate", CADir: "../link-ca"}, "security.region_links.ca"},
+		{"one path", "eu", &RegionLinksConfig{CA: "root.pem"}, "security.region_links.ca"},
+		{"three paths", "eu", &RegionLinksConfig{CA: "a.pem,b.key,c"}, "security.region_links.ca"},
+		{"an empty key path", "eu", &RegionLinksConfig{CA: "root.pem,"}, "security.region_links.ca"},
+		{"auto generate without ca_dir", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate}, "security.region_links.ca_dir"},
+		{"the files of a root and a ca_dir", "eu", &RegionLinksConfig{CA: "root.pem,root.key", CADir: "../link-ca"}, "security.region_links.ca_dir"},
+		{"a dot in the region", "eu.west", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
+		{"an underscore in the region", "us_east", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
+		{"a region ending with a dash", "eu-", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := validPlan()
+			p.Metadata.Region = tt.region
+			p.Security.RegionLinks = tt.links
+			err := p.Validate()
+			switch {
+			case tt.err == "" && err != nil:
+				t.Fatalf("valid plan rejected: %v", err)
+			case tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)):
+				t.Fatalf("got %v, want an error with %q", err, tt.err)
+			}
+		})
+	}
+}
+
+// The link root is <ca_dir>/link-root.pem and .key next to the plan with
+// AUTO_GENERATE, else the files ca names, also relative to the plan.
+func TestLinkRootPaths(t *testing.T) {
+	base := t.TempDir()
+	p := &DeploymentPlan{baseDir: base}
+	p.Security.RegionLinks = &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}
+	cert, key, auto := p.LinkRootPaths()
+	dir := filepath.Join(base, "../link-ca")
+	if cert != filepath.Join(dir, LinkRootCertFile) || key != filepath.Join(dir, LinkRootKeyFile) || !auto {
+		t.Fatalf("got %q %q %v", cert, key, auto)
+	}
+
+	p.Security.RegionLinks = &RegionLinksConfig{CA: " root.pem , keys/root.key "}
+	cert, key, auto = p.LinkRootPaths()
+	if cert != filepath.Join(base, "root.pem") || key != filepath.Join(base, "keys/root.key") || auto {
+		t.Fatalf("got %q %q %v", cert, key, auto)
 	}
 }

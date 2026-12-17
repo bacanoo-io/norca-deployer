@@ -532,6 +532,12 @@ client certificate of `--norca-client-cert` and `--norca-client-key`, or of `NOR
 `NORCA_CLIENT_KEY` (`certs/cli.pem` and `certs/cli-key.pem` of the plan directory, for an operator). The same
 flags serve `gitops daemon` and the other `gitops` commands that reach the cluster.
 
+**Region links.** A run of a binding of a plan with `security.region_links` first keeps the link CA of the region,
+as `apply` does, but never creates the link root: with the root of `ca_dir` it installs the first intermediate of
+the region, or renews it ([Region links](multi-region.md#region-links)). An error of this step stops the run before
+the binding. The token then needs `operator:read`, and `operator:write` when an intermediate is installed; an
+encrypted root key needs the master key. A run with `--url` reads no plan and does not do it.
+
 ## gitops daemon
 
 The daemon runs where you run it, outside the cluster. The same engine runs as a job of the cluster, with bindings
@@ -579,6 +585,12 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
   take the same hop; one over ssh there is refused (write it as `https://`), and an OCI source there is fetched
   directly, not through the hop. `placement.inbound = "none"` says no webhook can
   reach the daemon: the bindings poll.
+- **Region links.** With `security.region_links` in the plan, the daemon keeps the link CA of the region when it
+  starts and then every hour, whatever the bindings do: it renews the intermediate of the region when less than a
+  third of its lifetime is left or a request is pending (`norca mtls link-ca request`), and never creates the link
+  root ([Region links](multi-region.md#region-links)). A pass that changed something, or that has a new warning, is
+  logged with the phase `MAINTAIN`, a failed one with `FAILED`; these entries name no binding, so `gitops logs`
+  without a binding shows them. It needs the token and the master key that `gitops run` needs for it.
 - **Logs and status.** `GET /v1/gitops/logs`, `/v1/gitops/status` (with the binding status of each binding) and
   `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the
   token of `NORCA_GITOPS_API_TOKEN` (`--api-token-env`). Without one they answer on the loopback interface only.
@@ -591,7 +603,7 @@ norca-deployer gitops logs platform -f
 
 An entry of the log names the binding, the commit and, once the run knows them, the stack and the operation.
 Its phases are `TRIGGER`, `FETCH`, `VERIFY`, `PLAN`, `APPLY`, `OPERATION` (a record of the log of the operation)
-and `SUCCESS` or `FAILED`. `-f` prints every entry logged after the ones shown (`GET /v1/gitops/logs?after=log-<n>`
+and `SUCCESS` or `FAILED`, and `MAINTAIN` for the link CA of region links. `-f` prints every entry logged after the ones shown (`GET /v1/gitops/logs?after=log-<n>`
 gives them all, with the newest ID in the `X-Gitops-Log-Last` header); when the log dropped entries before they
 were read (more than `log_buffer_size` in between), it says how many (`X-Gitops-Log-Missed`). When the daemon
 restarted (its IDs start again at `log-1`), it says so and prints the new log from its start

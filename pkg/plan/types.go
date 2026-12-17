@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -530,6 +531,57 @@ type SecurityConfig struct {
 	GossipEncryptionKey string     `yaml:"gossip_encryption_key" json:"gossip_encryption_key"`
 	PKI                 *PKIConfig `yaml:"pki,omitempty" json:"pki,omitempty"`
 	ACL                 *ACLConfig `yaml:"acl,omitempty" json:"acl,omitempty"`
+	// RegionLinks has the deployer keep the link CA of region links: the
+	// link root that the regions share and the intermediate of this
+	// region, signed by it and renewed before it expires.
+	RegionLinks *RegionLinksConfig `yaml:"region_links,omitempty" json:"region_links,omitempty"`
+}
+
+// RegionLinksConfig is security.region_links, the link CA of region links.
+type RegionLinksConfig struct {
+	// CA is AUTO_GENERATE, a link root that apply creates once in CADir,
+	// or "<certificate>,<key>", the files of an existing link root (the
+	// key may be encrypted with the master key). Relative paths are
+	// relative to the plan.
+	CA string `yaml:"ca" json:"ca"`
+	// CADir is where AUTO_GENERATE keeps the link root (link-root.pem and
+	// link-root.key), relative to the plan: a directory that the plans of
+	// every region share.
+	CADir string `yaml:"ca_dir,omitempty" json:"ca_dir,omitempty"`
+}
+
+// Link root files and the AUTO_GENERATE value of security.region_links.
+const (
+	// LinkCAAutoGenerate has apply create the link root in ca_dir.
+	LinkCAAutoGenerate = "AUTO_GENERATE"
+	// LinkRootCertFile and LinkRootKeyFile are the files of the link root
+	// in ca_dir. The key is encrypted with the master key when one exists.
+	LinkRootCertFile = "link-root.pem"
+	LinkRootKeyFile  = "link-root.key"
+)
+
+// linkRootFiles splits the value of security.region_links.ca that names the
+// files of a link root: "<certificate>,<key>", both set.
+func linkRootFiles(ca string) (cert, key string, ok bool) {
+	cert, key, ok = strings.Cut(ca, ",")
+	cert, key = strings.TrimSpace(cert), strings.TrimSpace(key)
+	if !ok || cert == "" || key == "" || strings.Contains(key, ",") {
+		return "", "", false
+	}
+	return cert, key, true
+}
+
+// LinkRootPaths returns the files of the link root of security.region_links
+// on the deployer machine, and whether they are the ones AUTO_GENERATE keeps
+// in ca_dir (which apply may create). The plan must have region_links.
+func (p *DeploymentPlan) LinkRootPaths() (cert, key string, auto bool) {
+	rl := p.Security.RegionLinks
+	if rl.CA == LinkCAAutoGenerate {
+		dir := p.ResolveLocalPath(rl.CADir)
+		return filepath.Join(dir, LinkRootCertFile), filepath.Join(dir, LinkRootKeyFile), true
+	}
+	cert, key, _ = linkRootFiles(rl.CA)
+	return p.ResolveLocalPath(cert), p.ResolveLocalPath(key), false
 }
 
 type PKIConfig struct {

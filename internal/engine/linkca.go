@@ -1,0 +1,522 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The link CA API of the servers (operator read for the status, operator
+// write for a request and an install).
+const (
+	linkCAStatusPath  = "/v1/mtls/link-ca/status"
+	linkCARequestPath = "/v1/mtls/link-ca/request"
+	linkCAInstallPath = "/v1/mtls/link-ca"
+)
+
+// linkIntermediateYears is the lifetime of a link intermediate as linkca
+// signs it (two years, cut at the end of the root). The status of the
+// servers gives only the end of the installed intermediate, so its lifetime
+// is counted back from there.
+const linkIntermediateYears = 2
+
+// Why the step installs an intermediate (LinkCAResult.Reason).
+const (
+	linkReasonFirst    = "the region had none"
+	linkReasonPending  = "a request was pending"
+	linkReasonExpired  = "the installed one had expired"
+	linkReasonLifetime = "less than a third of the lifetime of the installed one was left"
+)
+
+// LinkCAOptions are the options of EnsureLinkCA.
+type LinkCAOptions struct {
+	// MayCreateRoot lets the step create the link root of AUTO_GENERATE
+	// when ca_dir holds none and the region has no intermediate, and
+	// encrypt a root key it finds in the clear once a master key is
+	// available: apply. gitops run and gitops daemon never write the root.
+	MayCreateRoot bool
+	// Now is the time the step signs at; zero is time.Now.
+	Now time.Time
+	// Vault is the master key of the deployer: a new root key is written
+	// encrypted with it, and an encrypted one is read with it. Without one
+	// a new key is written in the clear.
+	Vault *crypto.Vault
+}
+
+// LinkCAResult is what EnsureLinkCA found and did. The zero value is the
+// result of a plan without security.region_links.
+type LinkCAResult struct {
+	// Region and TrustDomain are the region of the plan and its link
+	// trust domain (<lowered region>.link).
+	Region      string
+	TrustDomain string
+	// RootCert and RootKey are the files of the link root, RootFingerprint
+	// the SHA-256 fingerprint of its certificate.
+	RootCert        string
+	RootKey         string
+	RootFingerprint string
+	// RootCreated reports that the step created the root.
+	RootCreated bool
+	// KeyEncrypted reports that the step encrypted a root key it found in
+	// the clear; KeyInTheClear that the root key of ca_dir is in the clear
+	// and no master key was given to encrypt it.
+	KeyEncrypted  bool
+	KeyInTheClear bool
+	// Installed reports that the step installed a new intermediate, and
+	// Reason why.
+	Installed bool
+	Reason    string
+	// NotAfter is the end of the intermediate the region has now.
+	NotAfter time.Time
+	// Warning is about the end of the link root, which the deployer does
+	// not rotate.
+	Warning string
+}
+
+// Changed reports whether the step created or rewrote the root or installed
+// an intermediate.
+func (r LinkCAResult) Changed() bool {
+	return r.RootCreated || r.KeyEncrypted || r.Installed
+}
+
+// String says what the step did and what the region has, on one line, and
+// the warnings on lines of their own.
+func (r LinkCAResult) String() string {
+	if r.Region == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[OK] Link CA of region %s (%s): ", r.Region, r.TrustDomain)
+	if r.RootCreated {
+		fmt.Fprintf(&b, "link root created (%s, SHA-256 fingerprint %s); ", r.RootCert, r.RootFingerprint)
+	}
+	if r.KeyEncrypted {
+		fmt.Fprintf(&b, "link root key %s encrypted with the master key; ", r.RootKey)
+	}
+	until := r.NotAfter.UTC().Format(time.DateOnly)
+	if r.Installed {
+		fmt.Fprintf(&b, "intermediate installed (%s), valid until %s", r.Reason, until)
+	} else {
+		fmt.Fprintf(&b, "the intermediate is valid until %s", until)
+	}
+	if r.KeyInTheClear {
+		fmt.Fprintf(&b, "\n[WARN] The link root key is stored UNENCRYPTED in %s (create a master key with 'secret create-key')", r.RootKey)
+	}
+	if r.Warning != "" {
+		b.WriteString("\n[WARN] " + r.Warning)
+	}
+	return b.String()
+}
+
+// EnsureLinkCA keeps the link CA of the region of a plan with
+// security.region_links (nothing to do without it): the link root that the
+// regions share, on the deployer machine, and the intermediate of the region
+// that the root signs, which the servers keep.
+//
+// With AUTO_GENERATE and opts.MayCreateRoot (apply), a ca_dir without a root
+// gets a new one, when the region has no intermediate: the key encrypted
+// with the master key when one is given. The step never makes a root for a
+// region that has an intermediate, and never uses a root other than the one
+// the region's intermediate chains to: both stop it with an error and
+// nothing changed.
+//
+// The region gets a new intermediate when it has none, when a request is
+// pending (norca mtls link-ca request: an early renewal), when the installed
+// one expired, or when less than a third of its lifetime is left: the
+// servers make the key and its request, the root signs it with the region of
+// the plan, and the servers install it. Otherwise it only reads the status
+// of the region, which needs operator read.
+func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.APIClient, opts LinkCAOptions) (LinkCAResult, error) {
+	if p.Security.RegionLinks == nil {
+		return LinkCAResult{}, nil
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	region := p.Metadata.Region
+	trustDomain, err := linkca.TrustDomain(region)
+	if err != nil {
+		return LinkCAResult{}, err
+	}
+	certPath, keyPath, auto := p.LinkRootPaths()
+	res := LinkCAResult{Region: region, TrustDomain: trustDomain, RootCert: certPath, RootKey: keyPath}
+	api := linkCAClient{api: client, region: region}
+
+	st, err := api.status(ctx)
+	if err != nil {
+		return res, err
+	}
+	if st.TrustDomain != trustDomain {
+		return res, fmt.Errorf("the servers give region %q the link trust domain %q, the plan %q: does the API address reach another region?",
+			region, st.TrustDomain, trustDomain)
+	}
+
+	root, err := readLinkRoot(certPath, keyPath)
+	if err != nil {
+		return res, err
+	}
+	if root == nil {
+		if err := missingLinkRoot(st, region, certPath, keyPath, auto, opts.MayCreateRoot); err != nil {
+			return res, err
+		}
+		if root, err = createLinkRoot(certPath, keyPath, opts.Vault, now); err != nil {
+			return res, err
+		}
+		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
+	}
+	res.RootFingerprint = root.fingerprint
+	if st.Installed && !strings.EqualFold(st.RootFingerprint, root.fingerprint) {
+		return res, fmt.Errorf("region %q uses the link root with SHA-256 fingerprint %s, but the link root of the plan (%s) has the "+
+			"fingerprint %s; nothing was changed.\nThe deployer never moves a region to another link root: that is a root rotation, "+
+			"which it does not do. Use the link root of the region: the ca_dir that the plans of the other regions share "+
+			"(from the plan repository or a backup), or security.region_links.ca naming its files",
+			region, st.RootFingerprint, certPath, root.fingerprint)
+	}
+	if auto && opts.MayCreateRoot && !res.RootCreated {
+		if res.KeyEncrypted, res.KeyInTheClear, err = protectLinkRootKey(p, keyPath, opts.Vault); err != nil {
+			return res, err
+		}
+	}
+	if root.cert.NotAfter.Before(now.AddDate(linkIntermediateYears, 0, 0)) {
+		res.Warning = fmt.Sprintf("The link root %s ends on %s: the intermediates it signs end with it, and the deployer "+
+			"does not rotate the link root", certPath, root.cert.NotAfter.UTC().Format(time.DateOnly))
+	}
+
+	res.NotAfter = st.NotAfter
+	reason := linkRenewal(st, now)
+	// An intermediate that ends with the root is not renewed for its age:
+	// a new one could not last longer.
+	if reason == "" || (reason == linkReasonLifetime && !root.cert.NotAfter.After(st.NotAfter)) {
+		return res, nil
+	}
+
+	keyPEM, err := root.key(opts.Vault)
+	if err != nil {
+		return res, err
+	}
+	csr, err := api.request(ctx)
+	if err != nil {
+		return res, err
+	}
+	// The region is the plan's: the servers' request names none that
+	// counts.
+	certPEM, err := linkca.SignIntermediate([]byte(csr), root.certPEM, keyPEM, region, now)
+	if err != nil {
+		return res, fmt.Errorf("signing the link intermediate of region %q: %w", region, err)
+	}
+	if err := api.install(ctx, certPEM, root.certPEM); err != nil {
+		return res, err
+	}
+	cert, err := parseCertificatePEM(certPEM)
+	if err != nil {
+		return res, err
+	}
+	res.Installed, res.Reason, res.NotAfter = true, reason, cert.NotAfter
+	return res, nil
+}
+
+// linkRenewal returns why the region needs a new intermediate, or "" when
+// the installed one stays.
+func linkRenewal(st linkCAStatus, now time.Time) string {
+	switch {
+	case !st.Installed:
+		return linkReasonFirst
+	case st.Pending:
+		return linkReasonPending
+	case !now.Before(st.NotAfter):
+		return linkReasonExpired
+	}
+	lifetime := st.NotAfter.Sub(st.NotAfter.AddDate(-linkIntermediateYears, 0, 0))
+	if st.NotAfter.Sub(now) < lifetime/3 {
+		return linkReasonLifetime
+	}
+	return ""
+}
+
+// missingLinkRoot returns why the step may not create the link root that
+// is not on the deployer machine; nil when it may.
+func missingLinkRoot(st linkCAStatus, region, certPath, keyPath string, auto, mayCreate bool) error {
+	dir := filepath.Dir(certPath)
+	switch {
+	case st.Installed:
+		return fmt.Errorf("region %q has a link intermediate of the link root with SHA-256 fingerprint %s, but %s holds no link root "+
+			"(%s and %s are not there); nothing was changed.\nThe deployer never makes a new root for a region that has one: "+
+			"it would cut the links of the region. Use the ca_dir that the plans of the other regions share (from the plan "+
+			"repository or a backup), or set security.region_links.ca to the files of that root",
+			region, st.RootFingerprint, dir, filepath.Base(certPath), filepath.Base(keyPath))
+	case !auto:
+		return fmt.Errorf("security.region_links.ca: the link root %s and its key %s are not there", certPath, keyPath)
+	case !mayCreate:
+		return fmt.Errorf("%s holds no link root and region %q has no link intermediate yet: run norca-deployer apply with "+
+			"this plan to create the root (gitops run and gitops daemon never create one)", dir, region)
+	}
+	return nil
+}
+
+// linkRoot is the link root on the deployer machine: its certificate, and
+// where its key is, which is read only to sign.
+type linkRoot struct {
+	certPEM     []byte
+	cert        *x509.Certificate
+	fingerprint string
+	keyPath     string
+}
+
+// readLinkRoot reads the certificate of the link root; nil when neither of
+// its files is there. One file without the other is an error: the step
+// never writes over the half of a root.
+func readLinkRoot(certPath, keyPath string) (*linkRoot, error) {
+	certPEM, certErr := os.ReadFile(certPath)
+	_, keyErr := os.Stat(keyPath)
+	certMissing, keyMissing := errors.Is(certErr, fs.ErrNotExist), errors.Is(keyErr, fs.ErrNotExist)
+	switch {
+	case certMissing && keyMissing:
+		return nil, nil
+	case certMissing:
+		return nil, fmt.Errorf("the link root key %s is there but not its certificate %s (did a run stop half way?): "+
+			"restore the certificate, or remove the key if no region uses its root", keyPath, certPath)
+	case keyMissing:
+		return nil, fmt.Errorf("the link root %s is there but not its key %s: restore the key", certPath, keyPath)
+	case certErr != nil:
+		return nil, fmt.Errorf("reading the link root: %w", certErr)
+	case keyErr != nil:
+		return nil, fmt.Errorf("reading the link root key: %w", keyErr)
+	}
+	cert, err := parseCertificatePEM(certPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the link root %s: %w", certPath, err)
+	}
+	if !cert.IsCA {
+		return nil, fmt.Errorf("the link root %s is not a CA certificate", certPath)
+	}
+	fingerprint, err := linkca.RootFingerprint(certPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the link root %s: %w", certPath, err)
+	}
+	return &linkRoot{certPEM: certPEM, cert: cert, fingerprint: fingerprint, keyPath: keyPath}, nil
+}
+
+// key reads the key of the root, decrypting one encrypted with the master
+// key, and checks that it is the key of the certificate.
+func (r *linkRoot) key(vault *crypto.Vault) ([]byte, error) {
+	data, err := os.ReadFile(r.keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the link root key: %w", err)
+	}
+	key := strings.TrimSpace(string(data))
+	if strings.HasPrefix(key, crypto.EncryptedPrefix) {
+		if vault == nil {
+			return nil, fmt.Errorf("the link root key %s is encrypted with the master key, and no master key is available "+
+				"(--secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)", r.keyPath)
+		}
+		if key, err = vault.Decrypt(key); err != nil {
+			return nil, fmt.Errorf("the link root key %s: %w", r.keyPath, err)
+		}
+	}
+	if _, err := tls.X509KeyPair(r.certPEM, []byte(key)); err != nil {
+		return nil, fmt.Errorf("the link root key %s is not the key of its certificate: %w", r.keyPath, err)
+	}
+	return []byte(key), nil
+}
+
+// createLinkRoot creates a link root and writes its files, the key first
+// (encrypted when vault is set, mode 0600), neither over an existing file.
+func createLinkRoot(certPath, keyPath string, vault *crypto.Vault, now time.Time) (*linkRoot, error) {
+	certPEM, keyPEM, err := linkca.CreateRoot(now)
+	if err != nil {
+		return nil, fmt.Errorf("creating the link root: %w", err)
+	}
+	keyData := keyPEM
+	if vault != nil {
+		enc, err := vault.Encrypt(string(keyPEM))
+		if err != nil {
+			return nil, fmt.Errorf("encrypting the link root key: %w", err)
+		}
+		keyData = []byte(enc + "\n")
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
+		return nil, fmt.Errorf("creating the directory of the link root: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		return nil, fmt.Errorf("creating the directory of the link root key: %w", err)
+	}
+	if err := writeNewFile(keyPath, keyData, 0o600); err != nil {
+		return nil, fmt.Errorf("writing the link root key: %w", err)
+	}
+	if err := writeNewFile(certPath, certPEM, 0o644); err != nil {
+		// A key without its certificate is no root: it goes.
+		_ = os.Remove(keyPath)
+		return nil, fmt.Errorf("writing the link root: %w", err)
+	}
+	cert, err := parseCertificatePEM(certPEM)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint, err := linkca.RootFingerprint(certPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &linkRoot{certPEM: certPEM, cert: cert, fingerprint: fingerprint, keyPath: keyPath}, nil
+}
+
+// protectLinkRootKey encrypts the root key of ca_dir in place when it is in
+// the clear and a master key is given, as apply does with the key of the
+// cluster CA. It reports whether it encrypted the key, and whether the key
+// stays in the clear.
+func protectLinkRootKey(p *config.DeploymentPlan, keyPath string, vault *crypto.Vault) (encrypted, plain bool, err error) {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false, false, fmt.Errorf("reading the link root key: %w", err)
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix) {
+		return false, false, nil
+	}
+	if vault == nil {
+		return false, true, nil
+	}
+	if _, err := state.OpenReadOnly(p, vault).WriteSecret(keyPath, string(data)); err != nil {
+		return false, true, fmt.Errorf("encrypting the link root key %s: %w", keyPath, err)
+	}
+	return true, false, nil
+}
+
+// writeNewFile writes data to a file that must not exist yet, and flushes
+// it to the disk. A file it could not finish is removed.
+func writeNewFile(path string, data []byte, perm os.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(path)
+		}
+	}()
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// parseCertificatePEM parses the first block of PEM data, a certificate.
+func parseCertificatePEM(data []byte) (*x509.Certificate, error) {
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("no PEM certificate")
+	}
+	return x509.ParseCertificate(block.Bytes)
+}
+
+// linkCAStatus is the status of the link CA of a region, as the servers
+// answer it (api.MTLSLinkCAStatus).
+type linkCAStatus struct {
+	TrustDomain     string
+	Installed       bool
+	NotAfter        time.Time
+	RootFingerprint string
+	Pending         bool
+}
+
+// linkCAClient calls the link CA API of the servers for a region: the
+// region is named in every call, so that the servers of another region of
+// the cluster's federation forward it to the right one.
+type linkCAClient struct {
+	api    gitops.APIClient
+	region string
+}
+
+func (c linkCAClient) path(p string) string {
+	return p + "?" + url.Values{"region": {c.region}}.Encode()
+}
+
+func (c linkCAClient) status(ctx context.Context) (linkCAStatus, error) {
+	what := fmt.Sprintf("the link CA status of region %q", c.region)
+	code, out, err := c.api.API(ctx, http.MethodGet, c.path(linkCAStatusPath), nil)
+	if err != nil || code != http.StatusOK {
+		return linkCAStatus{}, apiError(what, code, out, err)
+	}
+	var st linkCAStatus
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		return linkCAStatus{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return st, nil
+}
+
+// request has the servers make the key of a new intermediate and returns
+// its CSR.
+func (c linkCAClient) request(ctx context.Context) (string, error) {
+	what := fmt.Sprintf("the link CA request of region %q", c.region)
+	code, out, err := c.api.API(ctx, http.MethodPut, c.path(linkCARequestPath), nil)
+	if err != nil || code != http.StatusOK {
+		return "", apiError(what, code, out, err)
+	}
+	var resp struct{ CSR string }
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		return "", fmt.Errorf("%s: %w", what, err)
+	}
+	if resp.CSR == "" {
+		return "", fmt.Errorf("%s: the answer has no CSR", what)
+	}
+	return resp.CSR, nil
+}
+
+// install installs the intermediate of the pending request with the root
+// that signed it.
+func (c linkCAClient) install(ctx context.Context, certPEM, rootPEM []byte) error {
+	body, err := json.Marshal(struct{ CertPEM, RootPEM string }{string(certPEM), string(rootPEM)})
+	if err != nil {
+		return err
+	}
+	code, out, err := c.api.API(ctx, http.MethodPut, c.path(linkCAInstallPath), body)
+	if err != nil || code != http.StatusOK {
+		return apiError(fmt.Sprintf("the link CA install of region %q", c.region), code, out, err)
+	}
+	return nil
+}
+
+// applyLinkCA keeps the link CA of region links (security.region_links)
+// through the first server: it creates the link root once and installs or
+// renews the intermediate of the region (EnsureLinkCA).
+func (r *Runner) applyLinkCA(first *target, token string) error {
+	if r.plan.Security.RegionLinks == nil {
+		return nil
+	}
+	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
+		fmt.Printf("    [WARN] No management token: the link CA of region links is not kept\n")
+		return nil
+	}
+	res, err := EnsureLinkCA(r.abortCtx(), r.plan, remoteAPI{first.cli(r, token)},
+		LinkCAOptions{MayCreateRoot: true, Vault: r.vault})
+	if err != nil {
+		return fmt.Errorf("region links: %w", err)
+	}
+	for line := range strings.SplitSeq(res.String(), "\n") {
+		fmt.Printf("    %s\n", line)
+	}
+	return nil
+}

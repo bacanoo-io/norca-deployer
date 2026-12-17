@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
+
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
@@ -209,6 +211,9 @@ func (p *DeploymentPlan) validateCluster() error {
 	if p.Security.VerifyHTTPSClient && !p.Security.TLSEnabled {
 		return fmt.Errorf("security.verify_https_client needs tls_enabled")
 	}
+	if err := p.validateRegionLinks(); err != nil {
+		return err
+	}
 
 	if err := p.validateRigger(); err != nil {
 		return err
@@ -224,6 +229,36 @@ func (p *DeploymentPlan) validateCluster() error {
 	}
 	if err := p.validateACLPolicies(); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateRegionLinks checks security.region_links: AUTO_GENERATE with a
+// ca_dir, or the files of a link root without one; and a region name that
+// has a link trust domain, by the rule of the servers (linkca.TrustDomain).
+func (p *DeploymentPlan) validateRegionLinks() error {
+	rl := p.Security.RegionLinks
+	if rl == nil {
+		return nil
+	}
+	if _, err := linkca.TrustDomain(p.Metadata.Region); err != nil {
+		return fmt.Errorf("metadata.region: security.region_links needs a region name that is one DNS label "+
+			"of letters, digits and '-' (no '.' or '_'), the link trust domain of the region: %w", err)
+	}
+	switch _, _, files := linkRootFiles(rl.CA); {
+	case rl.CA == LinkCAAutoGenerate:
+		if strings.TrimSpace(rl.CADir) == "" {
+			return fmt.Errorf("security.region_links.ca_dir is required with ca %s: the directory of the link root, "+
+				"shared by the plans of every region", LinkCAAutoGenerate)
+		}
+	case files:
+		if rl.CADir != "" {
+			return fmt.Errorf("security.region_links.ca_dir is only for ca %s: with the files of a link root in ca, leave it out",
+				LinkCAAutoGenerate)
+		}
+	default:
+		return fmt.Errorf("security.region_links.ca %q must be %s or \"<certificate>,<key>\", the files of a link root",
+			rl.CA, LinkCAAutoGenerate)
 	}
 	return nil
 }

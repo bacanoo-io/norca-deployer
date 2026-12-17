@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/netpath"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -425,6 +426,19 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
 	start := time.Now()
+	// The link CA of region links before the stacks: a task of a region
+	// link waits for it.
+	if plan != nil && plan.Security.RegionLinks != nil {
+		vault, err := vaultIfAvailable()
+		if err != nil {
+			return err
+		}
+		res, err := keepLinkCA(ctx, plan, client, vault)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, res)
+	}
 	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, AdoptFlag: "norca-deployer gitops run --adopt", Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
@@ -490,6 +504,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	maintain, err := linkCAMaintenance(plan, client)
+	if err != nil {
+		return err
+	}
 
 	d := gitops.NewDaemon(gitops.DaemonConfig{
 		ListenAddr:    f.addr,
@@ -506,10 +524,15 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		Notifications: notifications,
 		GitPath:       git,
 		Sources:       daemonSources(f.useLogin, f.allowLocal),
+		Maintain:      maintain,
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
 	fmt.Fprintf(out, "Endpoints:  POST /v1/gitops/webhook, GET /v1/gitops/logs, GET /v1/gitops/status, POST /v1/gitops/sync/<binding>, GET /metrics\n")
+	if maintain != nil {
+		fmt.Fprintf(out, "Region links: the link CA of region %s is checked at the start and every %s\n",
+			plan.Metadata.Region, gitops.DefaultMaintainEvery)
+	}
 	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
 	fmt.Fprintf(out, "Bindings registered: %d\n", len(bindings))
 	for _, b := range bindings {
@@ -521,6 +544,44 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	}
 
 	return serveDaemon(out, d)
+}
+
+// keepLinkCA runs the link CA step of region links outside apply (gitops
+// run and gitops daemon): it installs or renews the intermediate of the
+// region and never creates the link root.
+func keepLinkCA(ctx context.Context, plan *config.DeploymentPlan, client gitops.APIClient, vault *crypto.Vault) (engine.LinkCAResult, error) {
+	res, err := engine.EnsureLinkCA(ctx, plan, client, engine.LinkCAOptions{Vault: vault})
+	if err != nil {
+		return res, fmt.Errorf("region links: %w", err)
+	}
+	return res, nil
+}
+
+// linkCAMaintenance is the maintenance of gitops daemon for a plan with
+// security.region_links: the link CA step on every pass; nil without it.
+// A pass reports what it changed, and a warning when it is new.
+func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (func(context.Context) (string, error), error) {
+	if plan.Security.RegionLinks == nil {
+		return nil, nil
+	}
+	vault, err := vaultIfAvailable()
+	if err != nil {
+		return nil, err
+	}
+	// The passes run one after the other, in the loop of the daemon.
+	var warned string
+	return func(ctx context.Context) (string, error) {
+		res, err := keepLinkCA(ctx, plan, client, vault)
+		if err != nil {
+			return "", err
+		}
+		newWarning := res.Warning != "" && res.Warning != warned
+		warned = res.Warning
+		if !res.Changed() && !newWarning {
+			return "", nil
+		}
+		return res.String(), nil
+	}, nil
 }
 
 // serveDaemon runs a daemon until it fails or the process is told to stop;

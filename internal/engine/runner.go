@@ -1058,9 +1058,9 @@ func (r *Runner) resolveConsulToken() error {
 	return nil
 }
 
-// postClusterTasks bootstraps ACLs, writes what the plan has for the running
-// cluster (policies, node pools, namespaces, secrets, the node scaling
-// Variables) and applies the Rigger stack and the GitOps bindings, all
+// postClusterTasks bootstraps ACLs, keeps the link CA of region links,
+// writes what the plan has for the running cluster (policies, node pools,
+// namespaces, secrets, the node scaling Variables) and applies the Rigger stack and the GitOps bindings, all
 // through the first server.
 //
 // The first interrupt (ctx) lets the step in progress finish and starts no
@@ -1076,6 +1076,9 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 	}{
 		{"the decommission", r.decommission},
 		{"the autopilot configuration", r.applyAutopilot},
+		// Before the stacks: a task of a region link waits for the link
+		// CA of its region.
+		{"the link CA", r.applyLinkCA},
 		{"the ACL policies", r.applyACLPolicies},
 		{"the node pools", r.applyNodePools},
 		{"the namespaces", r.applyNamespaces},
@@ -1150,7 +1153,7 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	if accepted {
 		return r.storeManagementToken(tokenPath, secret)
 	}
-	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
+	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (the link CA, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
 	return "", nil
 }
 
