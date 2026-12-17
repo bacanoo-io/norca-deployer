@@ -7,7 +7,7 @@ A region has its own servers and Raft quorum, its own ACLs and tokens, and its o
 - a server joins the servers of its own region only: a Serf member of another region is refused;
 - a request for another region (`-region` of the CLI, `?region=` of the API) is refused with HTTP 400, "region `<b>` is not served here: every region is its own cluster; send the request to an address of region `<b>`";
 - `/v1/regions` lists the region of the servers only;
-- workload mTLS and service discovery are region-local: a service finds and trusts the services of its own region only.
+- workload mTLS and service discovery are region-local: a service finds and trusts the services of its own region only. To let a service of one region reach a service of another, link the regions with the region-link module of the norca registry: see [Region links](https://bacanoo-io.github.io/norca-doc/docs/networking/region-links/).
 
 ## One plan per region
 
