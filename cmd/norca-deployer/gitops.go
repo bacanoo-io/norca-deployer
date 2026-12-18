@@ -142,7 +142,8 @@ func secretResolver() func(string) (string, error) {
 			return "", keyErr
 		}
 		if vault == nil {
-			return "", errors.New("an encrypted secret is configured but no master key is available (use --secret-key or NORCA_DEPLOYER_SECRET_KEY)")
+			return "", errors.New("an encrypted secret is configured but no master key is available " +
+				"(use --secret-key, NORCA_DEPLOYER_SECRET_KEY, --secret-key-file or .norca-deployer.key)")
 		}
 		return vault.ResolveSecret(v)
 	}
