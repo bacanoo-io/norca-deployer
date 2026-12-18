@@ -176,6 +176,16 @@ func (f *fakeLinkCA) installForeign(now time.Time) string {
 	return f.fingerprint
 }
 
+// dropIntermediate drops the installed intermediate and makes a request,
+// keeping the root, as the servers do for norca mtls link-ca request
+// -force when the key of the intermediate was lost.
+func (f *fakeLinkCA) dropIntermediate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.newRequest()
+	f.certPEM, f.notBefore, f.notAfter = nil, time.Time{}, time.Time{}
+}
+
 // callsSince returns the calls after the first n.
 func (f *fakeLinkCA) callsSince(n int) []string {
 	f.mu.Lock()
@@ -658,6 +668,72 @@ func TestLinkCA_RefusesMissingRootWithIntermediate(t *testing.T) {
 	}
 	sameCalls(t, api.callsSince(0), statusOnly)
 	noRoot(t, caDir)
+}
+
+// After the servers dropped an intermediate whose key was lost (norca mtls
+// link-ca request -force), they still name the root of the region: with an
+// empty ca_dir the step stops and creates no root, not even by apply, and
+// with another root it stops too.
+func TestLinkCA_DroppedIntermediateKeepsTheRoot(t *testing.T) {
+	plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+	now := time.Now()
+	api := newFakeLinkCA(t, "eu")
+	theirs := api.installForeign(now)
+	api.dropIntermediate()
+
+	_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: now})
+	if err == nil {
+		t.Fatal("no error with an empty ca_dir")
+	}
+	for _, want := range []string{theirs, caDir, "never makes a new root"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error has no %q:\n%v", want, err)
+		}
+	}
+	noRoot(t, caDir)
+
+	ours := writeRoot(t, caDir, now)
+	_, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: now})
+	if err == nil {
+		t.Fatal("no error with another root")
+	}
+	for _, want := range []string{ours, theirs, "never moves a region to another link root"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error has no %q:\n%v", want, err)
+		}
+	}
+	sameCalls(t, api.callsSince(0), []string{"GET " + linkStatusPath, "GET " + linkStatusPath})
+	if cert, _ := api.installed(); cert != nil {
+		t.Fatal("an intermediate was installed")
+	}
+}
+
+// After a dropped intermediate, the root of the region in ca_dir signs the
+// new one: the daemon completes the recovery without making a root.
+func TestLinkCA_ReinstallsAfterDroppedIntermediate(t *testing.T) {
+	plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+	now := time.Now()
+	api := newFakeLinkCA(t, "eu")
+	if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := api.installed()
+	fp := api.fingerprint
+	api.dropIntermediate()
+
+	n := api.callCount()
+	res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameCalls(t, api.callsSince(n), firstInstall)
+	cert, _ := api.installed()
+	if !res.Installed || res.RootCreated || cert == nil || slices.Equal(cert, first) || api.fingerprint != fp {
+		t.Fatalf("result %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(caDir, config.LinkRootCertFile)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // gitops run and gitops daemon never create a root: with an empty ca_dir

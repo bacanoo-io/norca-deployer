@@ -220,7 +220,9 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
 	}
 	res.RootFingerprint = root.fingerprint
-	if st.Installed && !strings.EqualFold(st.RootFingerprint, root.fingerprint) {
+	// The servers name the root of the region also after they dropped an
+	// intermediate whose key was lost (norca mtls link-ca request -force).
+	if st.RootFingerprint != "" && !strings.EqualFold(st.RootFingerprint, root.fingerprint) {
 		return res, fmt.Errorf("region %q uses the link root with SHA-256 fingerprint %s, but the link root of the plan (%s) has the "+
 			"fingerprint %s; nothing was changed.\nThe deployer never moves a region to another link root: that is a root rotation, "+
 			"which it does not do. Use the link root of the region: the ca_dir that the plans of the other regions share "+
@@ -317,8 +319,8 @@ func linkRenewal(st linkCAStatus, now time.Time) string {
 func missingLinkRoot(st linkCAStatus, region, certPath, keyPath string, auto, mayCreate bool) error {
 	dir := filepath.Dir(certPath)
 	switch {
-	case st.Installed:
-		return fmt.Errorf("region %q has a link intermediate of the link root with SHA-256 fingerprint %s, but %s holds no link root "+
+	case st.Installed || st.RootFingerprint != "":
+		return fmt.Errorf("region %q uses the link root with SHA-256 fingerprint %s, but %s holds no link root "+
 			"(%s and %s are not there); nothing was changed.\nThe deployer never makes a new root for a region that has one: "+
 			"it would cut the links of the region. Use the ca_dir that the plans of the other regions share (from the plan "+
 			"repository or a backup), or set security.region_links.ca to the files of that root",

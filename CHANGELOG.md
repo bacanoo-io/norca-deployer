@@ -12,7 +12,8 @@ GitHub release.
   there is one), and `apply`, `gitops run` and every hour `gitops daemon` install the link intermediate of the
   region and renew it when less than a third of its lifetime is left or a request is pending; `ca:
   "<certificate>,<key>"` uses an existing root. Only `apply` creates a root, and never for a region that already
-  has an intermediate: a missing root stops the step with the fingerprint of the region's root, a different one
+  has an intermediate, or whose intermediate the servers dropped because its key was lost (`norca mtls link-ca
+  request -force`): a missing root stops the step with the fingerprint of the region's root, a different one
   with both fingerprints. `apply` checks the root key on every run; a plan-only `gitops run` only reports an
   intermediate that is due. A region with links
   needs a name of letters, digits and `-`. See [Region links](doc/multi-region.md#region-links).
