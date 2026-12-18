@@ -33,6 +33,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -410,6 +411,25 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		if keyPEM != string(plain) || !res.KeyEncrypted || !res.Changed() {
 			t.Fatalf("result %+v", res)
 		}
+		// One line says that the other plans sharing ca_dir need this
+		// master key now.
+		want := "[WARN] The link root key " + path + " is now encrypted with the master key of this run: " +
+			"every other plan that shares " + caDir + " needs this same master key from now on"
+		if w := res.Warnings(); w != want {
+			t.Fatalf("Warnings() = %q, want %q", w, want)
+		}
+		if !strings.Contains(res.String(), "\n"+want) {
+			t.Fatalf("String() = %q", res.String())
+		}
+
+		// The next apply finds the key encrypted and says nothing more.
+		res, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Vault: vault})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.KeyEncrypted || res.Warnings() != "" {
+			t.Fatalf("second apply: %+v, warnings %q", res, res.Warnings())
+		}
 	})
 
 	// apply reads the key on every run: a missing or another master key
@@ -420,7 +440,9 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		wantErr string
 	}{
 		{"an encrypted key without the master key", func(*testing.T) *crypto.Vault { return nil }, "no master key is available"},
-		{"a key encrypted with another master key", testVault, "link root key"},
+		{"a key encrypted with another master key", testVault,
+			"most likely because another master key encrypted it: every plan that shares the link root (its ca_dir) " +
+				"must use the same master key (the same --secret-key, --secret-key-file, NORCA_DEPLOYER_SECRET_KEY or .norca-deployer.key)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
@@ -874,6 +896,97 @@ func TestLinkCAWireContract(t *testing.T) {
 		}
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("api sends %s, the deployer %s", body, ours)
+		}
+	})
+
+	// The api module and the deployer call the same three paths, and the
+	// reply to a request in the deployer's shape (linkCARequestReply) gives
+	// both the CSR.
+	t.Run("calls", func(t *testing.T) {
+		const csr = "-----BEGIN CERTIFICATE REQUEST-----\ncsr\n-----END CERTIFICATE REQUEST-----\n"
+		status := api.MTLSLinkCAStatus{
+			TrustDomain: "eu.link", Installed: true, NotAfter: time.Now().UTC().Truncate(time.Second).AddDate(2, 0, 0),
+			RootFingerprint: "ab12",
+		}
+		var (
+			mu    sync.Mutex
+			calls []string
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path+" region="+r.URL.Query().Get("region"))
+			mu.Unlock()
+			// The headers of a query of the servers, which the api module reads.
+			w.Header().Set("X-Nomad-Index", "7")
+			w.Header().Set("X-Nomad-LastContact", "0")
+			w.Header().Set("X-Nomad-KnownLeader", "true")
+			var reply any
+			switch r.Method + " " + r.URL.Path {
+			case http.MethodGet + " " + linkCAStatusPath:
+				reply = status
+			case http.MethodPut + " " + linkCARequestPath:
+				reply = linkCARequestReply{CSR: csr}
+			case http.MethodPut + " " + linkCAInstallPath:
+				reply = struct{}{}
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(reply); err != nil {
+				t.Error(err)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		want := []string{
+			"GET " + linkCAStatusPath + " region=eu",
+			"PUT " + linkCARequestPath + " region=eu",
+			"PUT " + linkCAInstallPath + " region=eu",
+		}
+		takeCalls := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			got := calls
+			calls = nil
+			return got
+		}
+
+		client, err := api.NewClient(&api.Config{Address: srv.URL, Region: "eu"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiStatus, err := client.MTLS().LinkCAStatus(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiCSR, err := client.MTLS().LinkCARequest(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.MTLS().LinkCAInstall("cert", "root", nil); err != nil {
+			t.Fatal(err)
+		}
+		sameCalls(t, takeCalls(), want)
+
+		ours := linkCAClient{api: &gitops.HTTPClient{BaseURL: srv.URL, HTTP: srv.Client()}, region: "eu"}
+		st, err := ours.status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ourCSR, err := ours.request(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ours.install(t.Context(), []byte("cert"), []byte("root")); err != nil {
+			t.Fatal(err)
+		}
+		sameCalls(t, takeCalls(), want)
+
+		if apiCSR != csr || ourCSR != csr {
+			t.Fatalf("CSR: api %q, deployer %q, want %q", apiCSR, ourCSR, csr)
+		}
+		if !reflect.DeepEqual(*apiStatus, status) || st.TrustDomain != status.TrustDomain || !st.NotAfter.Equal(status.NotAfter) ||
+			st.RootFingerprint != status.RootFingerprint || !st.Installed {
+			t.Fatalf("status: api %+v, deployer %+v, want %+v", *apiStatus, st, status)
 		}
 	})
 }

@@ -139,9 +139,16 @@ func (r LinkCAResult) String() string {
 }
 
 // Warnings returns the warnings of the result, one [WARN] line each: a root
-// key in the clear and the end of the root. Empty without one.
+// key the step encrypted in place, a root key in the clear and the end of
+// the root. Empty without one.
 func (r LinkCAResult) Warnings() string {
 	var lines []string
+	if r.KeyEncrypted {
+		// The plans of the other regions read the same key: a run of one of
+		// them without this master key fails from now on.
+		lines = append(lines, fmt.Sprintf("[WARN] The link root key %s is now encrypted with the master key of this run: "+
+			"every other plan that shares %s needs this same master key from now on", r.RootKey, filepath.Dir(r.RootKey)))
+	}
 	if r.KeyInTheClear {
 		lines = append(lines, fmt.Sprintf("[WARN] The link root key is stored UNENCRYPTED in %s "+
 			"(create a master key with 'secret create-key'; the next apply encrypts it)", r.RootKey))
@@ -382,7 +389,10 @@ func (r *linkRoot) key(vault *crypto.Vault) ([]byte, error) {
 				"(--secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)", r.keyPath)
 		}
 		if key, err = vault.Decrypt(key); err != nil {
-			return nil, fmt.Errorf("the link root key %s: %w", r.keyPath, err)
+			return nil, fmt.Errorf("the link root key %s can't be decrypted with the master key of this run, most likely "+
+				"because another master key encrypted it: every plan that shares the link root (its ca_dir) must use the "+
+				"same master key (the same --secret-key, --secret-key-file, NORCA_DEPLOYER_SECRET_KEY or "+
+				".norca-deployer.key): %w", r.keyPath, err)
 		}
 	}
 	if _, err := tls.X509KeyPair(r.certPEM, []byte(key)); err != nil {
@@ -499,7 +509,8 @@ func parseCertificatePEM(data []byte) (*x509.Certificate, error) {
 // linkCAStatus is the status of the link CA of a region, as the servers
 // answer it: the wire form of api.MTLSLinkCAStatus, kept here so that the
 // deployer binary does not link the api package and its dependencies.
-// TestLinkCAWireContract holds it, and linkCAInstall, to the api module.
+// TestLinkCAWireContract holds it, linkCAInstall, linkCARequestReply and the
+// paths of the API to the api module.
 type linkCAStatus struct {
 	TrustDomain     string
 	Installed       bool
@@ -514,6 +525,12 @@ type linkCAStatus struct {
 type linkCAInstall struct {
 	CertPEM string
 	RootPEM string
+}
+
+// linkCARequestReply is the answer of the servers to a link CA request (the
+// reply api.MTLS.LinkCARequest decodes).
+type linkCARequestReply struct {
+	CSR string
 }
 
 // linkCAClient calls the link CA API of the servers for a region: the
@@ -549,7 +566,7 @@ func (c linkCAClient) request(ctx context.Context) (string, error) {
 	if err != nil || code != http.StatusOK {
 		return "", apiError(what, code, out, err)
 	}
-	var resp struct{ CSR string }
+	var resp linkCARequestReply
 	if err := json.Unmarshal([]byte(out), &resp); err != nil {
 		return "", fmt.Errorf("%s: %w", what, err)
 	}
