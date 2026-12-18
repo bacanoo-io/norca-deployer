@@ -556,8 +556,64 @@ type RegionLinksConfig struct {
 	CA string `yaml:"ca" json:"ca"`
 	// CADir is where AUTO_GENERATE keeps the link root (link-root.pem and
 	// link-root.key), relative to the plan: a directory that the plans of
-	// every region share.
+	// every region share. A rotation of the link root keeps its next root
+	// and its state there too.
 	CADir string `yaml:"ca_dir,omitempty" json:"ca_dir,omitempty"`
+
+	// The rotation of an AUTO_GENERATE link root, which apply and gitops
+	// daemon do on their own.
+	//
+	// RotateRootPercentLeft is how much of the lifetime of the link root is
+	// left, in percent, when the next root is prepared: 1 to 99, default a
+	// third of the lifetime, the rule of the workload CA of the servers.
+	RotateRootPercentLeft int `yaml:"rotate_root_percent_left,omitempty" json:"rotate_root_percent_left,omitempty"`
+	// ActivationDelay is how long after its preparation the next root
+	// becomes the root (a Go duration, default 720h, 30 days): every region
+	// must be applied, or run its daemon, within it, so that each trusts
+	// the next root before any region switches to it.
+	ActivationDelay string `yaml:"activation_delay,omitempty" json:"activation_delay,omitempty"`
+	// PreviousRootGrace is added to the longest lifetime of a link
+	// certificate (24 hours) after the switch before the previous root
+	// leaves the link bundles (a Go duration, default 1h).
+	PreviousRootGrace string `yaml:"previous_root_grace,omitempty" json:"previous_root_grace,omitempty"`
+}
+
+// The defaults of the rotation of the link root.
+const (
+	DefaultLinkActivationDelay   = 30 * 24 * time.Hour
+	DefaultLinkPreviousRootGrace = time.Hour
+)
+
+// RotateRootWhenLeft returns how much of a link root that lives lifetime is
+// left when its next root is prepared.
+func (rl *RegionLinksConfig) RotateRootWhenLeft(lifetime time.Duration) time.Duration {
+	if rl.RotateRootPercentLeft <= 0 {
+		return lifetime / 3
+	}
+	return lifetime / 100 * time.Duration(rl.RotateRootPercentLeft)
+}
+
+// LinkActivationDelay returns activation_delay, or its default.
+func (rl *RegionLinksConfig) LinkActivationDelay() time.Duration {
+	return durationOr(rl.ActivationDelay, DefaultLinkActivationDelay)
+}
+
+// LinkPreviousRootGrace returns previous_root_grace, or its default.
+func (rl *RegionLinksConfig) LinkPreviousRootGrace() time.Duration {
+	return durationOr(rl.PreviousRootGrace, DefaultLinkPreviousRootGrace)
+}
+
+// durationOr parses a Go duration that validation has checked; empty is
+// def.
+func durationOr(s string, def time.Duration) time.Duration {
+	if s == "" {
+		return def
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return def
+	}
+	return d
 }
 
 // Link root files and the AUTO_GENERATE value of security.region_links.
@@ -568,6 +624,14 @@ const (
 	// in ca_dir. The key is encrypted with the master key when one exists.
 	LinkRootCertFile = "link-root.pem"
 	LinkRootKeyFile  = "link-root.key"
+	// LinkNextRootCertFile and LinkNextRootKeyFile are the next root of a
+	// rotation in ca_dir, and LinkRotationFile its state: when the next
+	// root becomes the root, the previous root that the regions still
+	// trust and when it leaves, and the roots a one-step rotation
+	// replaced.
+	LinkNextRootCertFile = "link-root-next.pem"
+	LinkNextRootKeyFile  = "link-root-next.key"
+	LinkRotationFile     = "link-rotation.json"
 )
 
 // linkRootFiles splits the value of security.region_links.ca that names the
@@ -592,6 +656,16 @@ func (p *DeploymentPlan) LinkRootPaths() (cert, key string, auto bool) {
 	}
 	cert, key, _ = linkRootFiles(rl.CA)
 	return p.ResolveLocalPath(cert), p.ResolveLocalPath(key), false
+}
+
+// LinkCADir returns the ca_dir of an AUTO_GENERATE link root on the deployer
+// machine; "" with the files of a link root in ca.
+func (p *DeploymentPlan) LinkCADir() string {
+	rl := p.Security.RegionLinks
+	if rl == nil || rl.CA != LinkCAAutoGenerate {
+		return ""
+	}
+	return p.ResolveLocalPath(rl.CADir)
 }
 
 type PKIConfig struct {

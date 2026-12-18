@@ -65,6 +65,7 @@ norca-deployer apply -c cluster-deploy.yaml
 | `secret encrypt <text>` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`) |
 | `pki issue-intermediate --name <name>` | Issue an intermediate CA signed by the cluster CA, for a system with a PKI of its own |
 | `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
+| `pki rotate-link-root [--immediately]` | Prepare the next link root of region links now, or with `--immediately` replace a compromised one at once |
 | `node-scaling install-script [--arch <arch>]` | Print the POSIX sh script that installs the norca binary, the CNI plugins, `norca-join` and the agent unit on a machine of the node scaling operator (for its image, or run at the first boot) |
 | `gitops run\|daemon\|status\|...` | Rigger stacks applied from Git repositories ([GitOps](doc/gitops.md)) |
 | `workbook init\|validate\|plan\|apply\|import\|watch\|...` | The objects of a running platform from a workbook (a directory of files), applied as Rigger stacks ([Platform workbook](doc/workbook.md)) |

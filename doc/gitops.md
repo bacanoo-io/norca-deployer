@@ -534,8 +534,10 @@ flags serve `gitops daemon` and the other `gitops` commands that reach the clust
 
 **Region links.** A run of a binding of a plan with `security.region_links` first keeps the link CA of the region,
 as `apply` does, but never creates the link root: with the root of `ca_dir` it installs the first intermediate of
-the region, or renews it ([Region links](multi-region.md#region-links)). A plan-only run (`--mode plan-only`, or a
-binding whose policy is plan-only) only reports an intermediate that is due, and requests and installs nothing. An
+the region, or renews it ([Region links](multi-region.md#region-links)), and does the steps of a rotation of the
+link root that are due, as `gitops daemon` does ([Rotating the link root](multi-region.md#rotating-the-link-root)). A
+plan-only run (`--mode plan-only`, or a binding whose policy is plan-only) only reports an intermediate and the steps
+of a rotation that are due, and writes, requests and installs nothing. An
 error of this step stops the run before the binding. The token then needs `operator:read`, and `operator:write` when
 an intermediate is installed; an encrypted root key needs the master key, only to sign. A root key in the clear is
 warned about. A run with `--url` reads no plan and does not do it.
@@ -590,8 +592,12 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. A shared URL fin
 - **Region links.** With `security.region_links` in the plan, the daemon keeps the link CA of the region when it
   starts and then every hour, whatever the bindings do and whatever their mode: it renews the intermediate of the
   region when less than a third of its lifetime is left or a request is pending (`norca mtls link-ca request`), and
-  never creates the link root ([Region links](multi-region.md#region-links)). A pass that changed something, or whose
-  warnings (a root key in the clear, the end of the root) differ from those of the pass before, is logged with the
+  never creates the link root ([Region links](multi-region.md#region-links)). It rotates an `AUTO_GENERATE` link root
+  on its own: it prepares the next root in `ca_dir`, has the region trust it, switches the region after the
+  activation delay and lets the previous root go a day later
+  ([Rotating the link root](multi-region.md#rotating-the-link-root)); commit `ca_dir` after a pass that says it
+  changed it. A pass that changed something, or whose
+  warnings (a root key in the clear, the end of a root it does not rotate) differ from those of the pass before, is logged with the
   phase `MAINTAIN`, a failed one with `FAILED`; these entries name no binding, so `gitops logs` without a binding
   shows them. It needs the token and the master key that `gitops run` needs for it. The daemon reads the plan and
   the master key when it starts: restart it after adding or changing `security.region_links` or the master key.

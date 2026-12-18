@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -92,6 +93,66 @@ func newPkiCmd() *cobra.Command {
 	nodeCACmd.Flags().IntVar(&nodeCA.Years, "years", 0, "Validity in years (instead of --days)")
 	nodeCACmd.Flags().BoolVar(&force, "force", false, "Replace an existing node CA of the region")
 	pkiCmd.AddCommand(nodeCACmd)
+	pkiCmd.AddCommand(newRotateLinkRootCmd())
 
 	return pkiCmd
+}
+
+// newRotateLinkRootCmd builds pki rotate-link-root.
+func newRotateLinkRootCmd() *cobra.Command {
+	var immediately bool
+	cmd := &cobra.Command{
+		Use:   "rotate-link-root",
+		Args:  usageArgs(cobra.NoArgs),
+		Short: "Start a rotation of the link root of region links (security.region_links.ca AUTO_GENERATE)",
+		Long: "Starts a rotation of the link root in ca_dir, on the deployer machine only.\n\n" +
+			"By default it prepares the next root now (link-root-next.pem and link-root-next.key), which becomes\n" +
+			"the root after security.region_links.activation_delay (default 720h): what apply and gitops daemon do\n" +
+			"on their own when a third of the lifetime of the root is left. Commit ca_dir, then apply every region\n" +
+			"(or let its daemon run) before the activation, so that each trusts the next root; the first run after\n" +
+			"the activation switches the region, and its previous root stays trusted for a day and\n" +
+			"previous_root_grace more.\n\n" +
+			"With --immediately (a compromised root) it replaces the root at once and gives up a next root. Each\n" +
+			"region moves to the new root at its next apply or daemon pass, and drops the old roots from its link\n" +
+			"bundle at once: the links between a region that moved and one that has not fail until every region\n" +
+			"has moved. Apply every region right after it.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			plan, err := config.LoadFromFile(configFile)
+			if err != nil {
+				return err
+			}
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
+			res, err := engine.RotateLinkRoot(plan, vault, immediately, time.Now())
+			if err != nil {
+				return err
+			}
+			if immediately {
+				fmt.Fprintf(out, "[OK] Link root replaced at once: the new root has the SHA-256 fingerprint %s\n", res.Fingerprint)
+				for _, fp := range res.Replaced {
+					fmt.Fprintf(out, "  replaced: %s\n", fp)
+				}
+				fmt.Fprintln(out, "[WARN] The links between a region that moved to the new root and one that has not fail: "+
+					"commit ca_dir and apply every region now")
+			} else {
+				fmt.Fprintf(out, "[OK] Next link root prepared (SHA-256 fingerprint %s): it becomes the root on %s\n",
+					res.Fingerprint, res.ActivateAt.Format(time.RFC3339))
+				fmt.Fprintln(out, "  Commit ca_dir, and apply every region (or let its gitops daemon run) before then.")
+			}
+			for _, f := range res.Files {
+				fmt.Fprintf(out, "  %s\n", f)
+			}
+			if vault == nil {
+				fmt.Fprintln(out, "[WARN] The new link root key is stored UNENCRYPTED (create a master key with 'secret create-key'; "+
+					"the next apply encrypts it)")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&immediately, "immediately", false,
+		"Replace the root at once (a compromised root): links fail until every region is applied")
+	return cmd
 }

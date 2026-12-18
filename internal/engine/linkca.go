@@ -33,6 +33,7 @@ const (
 	linkCAStatusPath  = "/v1/mtls/link-ca/status"
 	linkCARequestPath = "/v1/mtls/link-ca/request"
 	linkCAInstallPath = "/v1/mtls/link-ca"
+	linkCATrustPath   = "/v1/mtls/link-ca/trust"
 )
 
 // linkIntermediateYears is the lifetime of a link intermediate as linkca
@@ -47,6 +48,8 @@ const (
 	linkReasonPending  = "a request was pending"
 	linkReasonExpired  = "the installed one had expired"
 	linkReasonLifetime = "less than a third of the lifetime of the installed one was left"
+	linkReasonSwitch   = "the region switches to the next link root"
+	linkReasonReplace  = "a one-step rotation replaced the link root of the region"
 )
 
 // LinkCAOptions are the options of EnsureLinkCA.
@@ -96,15 +99,25 @@ type LinkCAResult struct {
 	// NotAfter is the end of the intermediate the region has now; zero
 	// when it has none.
 	NotAfter time.Time
-	// Warning is about the end of the link root, which the deployer does
-	// not rotate.
+	// Warning is about the end of a link root that the deployer does not
+	// rotate: one whose files security.region_links.ca names.
 	Warning string
+
+	// Rotation lists the steps of a rotation of the link root that the
+	// step did, RotationDue those it would do (LinkCAOptions.ReportOnly).
+	// CADirChanged reports that it wrote ca_dir, which the operator
+	// commits for the plans of the other regions. TrustWarning is about a
+	// next root of the region that ca_dir does not hold.
+	Rotation     []string
+	RotationDue  []string
+	CADirChanged bool
+	TrustWarning string
 }
 
-// Changed reports whether the step created or rewrote the root or installed
-// an intermediate.
+// Changed reports whether the step created or rewrote the root, installed
+// an intermediate or did a step of a rotation.
 func (r LinkCAResult) Changed() bool {
-	return r.RootCreated || r.KeyEncrypted || r.Installed
+	return r.RootCreated || r.KeyEncrypted || r.Installed || len(r.Rotation) > 0
 }
 
 // String says what the step did and what the region has, on one line, and
@@ -132,6 +145,12 @@ func (r LinkCAResult) String() string {
 	default:
 		fmt.Fprintf(&b, "the intermediate is valid until %s", until)
 	}
+	for _, step := range r.Rotation {
+		fmt.Fprintf(&b, "\n[OK] Link root rotation: %s", step)
+	}
+	for _, step := range r.RotationDue {
+		fmt.Fprintf(&b, "\n[DUE] Link root rotation: %s; plan-only, nothing done", step)
+	}
 	if w := r.Warnings(); w != "" {
 		b.WriteString("\n" + w)
 	}
@@ -139,9 +158,26 @@ func (r LinkCAResult) String() string {
 }
 
 // Warnings returns the warnings of the result, one [WARN] line each: a root
-// key the step encrypted in place, a root key in the clear and the end of
-// the root. Empty without one.
+// key the step encrypted in place, a root key in the clear, the end of a
+// root the deployer does not rotate, a ca_dir that a rotation changed and a
+// next root that ca_dir does not hold. Empty without one.
 func (r LinkCAResult) Warnings() string {
+	lines := r.steadyWarnings()
+	if r.CADirChanged {
+		lines = append(lines, fmt.Sprintf("[WARN] The link root rotation changed %s: commit it, so that the plans of every "+
+			"region use the same link roots", filepath.Dir(r.RootCert)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// SteadyWarnings returns the warnings that stay from one run to the next
+// while nothing changes: Warnings without the one about a ca_dir that this
+// run changed, which goes with the change.
+func (r LinkCAResult) SteadyWarnings() string {
+	return strings.Join(r.steadyWarnings(), "\n")
+}
+
+func (r LinkCAResult) steadyWarnings() []string {
 	var lines []string
 	if r.KeyEncrypted {
 		// The plans of the other regions read the same key: a run of one of
@@ -156,7 +192,10 @@ func (r LinkCAResult) Warnings() string {
 	if r.Warning != "" {
 		lines = append(lines, "[WARN] "+r.Warning)
 	}
-	return strings.Join(lines, "\n")
+	if r.TrustWarning != "" {
+		lines = append(lines, "[WARN] "+r.TrustWarning)
+	}
+	return lines
 }
 
 // EnsureLinkCA keeps the link CA of the region of a plan with
@@ -219,15 +258,43 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		}
 		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
 	}
+	files, _ := linkCADir(p)
+	var (
+		rot  linkRotation
+		next *linkRoot
+	)
+	if auto {
+		if rot, next, err = files.readRotation(root); err != nil {
+			return res, err
+		}
+		if !opts.ReportOnly {
+			if root, next, err = res.keepCADir(files, &rot, root, next, opts.Vault, now); err != nil {
+				return res, err
+			}
+		}
+	}
 	res.RootFingerprint = root.fingerprint
-	// The servers name the root of the region also after they dropped an
-	// intermediate whose key was lost (norca mtls link-ca request -force).
-	if st.RootFingerprint != "" && !strings.EqualFold(st.RootFingerprint, root.fingerprint) {
+
+	// What the install does to the roots of the region: nothing, a switch
+	// to the root of the plan, or the replacement of a root that a one-step
+	// rotation replaced. The servers name the root of the region also after
+	// they dropped an intermediate whose key was lost (norca mtls link-ca
+	// request -force).
+	var move string
+	switch servers := st.RootFingerprint; {
+	case servers == "" || strings.EqualFold(servers, root.fingerprint):
+	case strings.EqualFold(st.NextRootFingerprint, root.fingerprint) ||
+		(auto && strings.EqualFold(servers, rot.PreviousFingerprint)):
+		move = linkReasonSwitch
+	case auto && rot.replaced(servers):
+		move = linkReasonReplace
+	default:
 		return res, fmt.Errorf("region %q uses the link root with SHA-256 fingerprint %s, but the link root of the plan (%s) has the "+
-			"fingerprint %s; nothing was changed.\nThe deployer never moves a region to another link root: that is a root rotation, "+
-			"which it does not do. Use the link root of the region: the ca_dir that the plans of the other regions share "+
-			"(from the plan repository or a backup), or security.region_links.ca naming its files",
-			region, st.RootFingerprint, certPath, root.fingerprint)
+			"fingerprint %s, and the region neither trusts it as its next root nor uses a root that this ca_dir rotated or "+
+			"replaced; nothing was changed.\nUse the link root of the region: the ca_dir that the plans of the other regions "+
+			"share (from the plan repository or a backup), or security.region_links.ca naming its files. To move the regions "+
+			"to another root, rotate it (norca-deployer pki rotate-link-root)",
+			region, servers, certPath, root.fingerprint)
 	}
 	var keyPEM []byte
 	switch {
@@ -247,49 +314,169 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 			return res, err
 		}
 	}
-	if root.cert.NotAfter.Before(now.AddDate(linkIntermediateYears, 0, 0)) {
+	if !auto && root.cert.NotAfter.Before(now.AddDate(linkIntermediateYears, 0, 0)) {
 		res.Warning = fmt.Sprintf("The link root %s ends on %s: the intermediates it signs end with it, and the deployer "+
-			"does not rotate the link root", certPath, root.cert.NotAfter.UTC().Format(time.DateOnly))
+			"rotates only a link root of %s (in ca_dir): rotate this one with norca mtls link-ca trust and install",
+			certPath, root.cert.NotAfter.UTC().Format(time.DateOnly), config.LinkCAAutoGenerate)
 	}
 
 	if st.Installed {
 		res.NotAfter = st.NotAfter
 	}
-	reason := linkRenewal(st, now)
-	// An intermediate that ends with the root is not renewed for its age:
-	// a new one could not last longer.
-	if reason == "" || (reason == linkReasonLifetime && !root.cert.NotAfter.After(st.NotAfter)) {
-		return res, nil
+	reason := move
+	if reason == "" {
+		reason = linkRenewal(st, now)
+		// An intermediate that ends with the root is not renewed for its
+		// age: a new one could not last longer.
+		if reason == linkReasonLifetime && !root.cert.NotAfter.After(st.NotAfter) {
+			reason = ""
+		}
 	}
 	if opts.ReportOnly {
 		res.Due = reason
+		if auto {
+			res.RotationDue = reportRotation(files, st, rot, root, next, move, now)
+		}
 		return res, nil
 	}
-
-	if keyPEM == nil {
-		if keyPEM, err = root.key(opts.Vault); err != nil {
+	if reason != "" {
+		if move == linkReasonSwitch && !strings.EqualFold(st.NextRootFingerprint, root.fingerprint) {
+			// The region trusts the root before it switches to it: a
+			// region that missed the activation joins late.
+			if err := api.trust(ctx, linkCATrust{NextRootPEM: string(root.certPEM)}); err != nil {
+				return res, err
+			}
+		}
+		if keyPEM == nil {
+			if keyPEM, err = root.key(opts.Vault); err != nil {
+				return res, err
+			}
+		}
+		csr, err := api.request(ctx)
+		if err != nil {
+			return res, err
+		}
+		// The region is the plan's: the servers' request names none that
+		// counts.
+		certPEM, err := linkca.SignIntermediate([]byte(csr), root.certPEM, keyPEM, region, now)
+		if err != nil {
+			return res, fmt.Errorf("signing the link intermediate of region %q: %w", region, err)
+		}
+		if err := api.install(ctx, certPEM, root.certPEM, move == linkReasonReplace); err != nil {
+			return res, err
+		}
+		cert, err := parseCertificatePEM(certPEM)
+		if err != nil {
+			return res, err
+		}
+		res.Installed, res.Reason, res.NotAfter = true, reason, cert.NotAfter
+		switch move {
+		case linkReasonSwitch:
+			res.Rotation = append(res.Rotation, fmt.Sprintf("region switched to the link root %s; its previous root %s "+
+				"stays in its link bundle", root.fingerprint, st.RootFingerprint))
+		case linkReasonReplace:
+			res.Rotation = append(res.Rotation, fmt.Sprintf("region moved to the link root %s at once; the replaced root %s "+
+				"left its link bundle", root.fingerprint, st.RootFingerprint))
+		}
+		if move != "" {
+			if st, err = api.status(ctx); err != nil {
+				return res, err
+			}
+		}
+	}
+	if auto {
+		if err := res.keepTrust(ctx, api, st, rot, root, next); err != nil {
 			return res, err
 		}
 	}
-	csr, err := api.request(ctx)
-	if err != nil {
-		return res, err
-	}
-	// The region is the plan's: the servers' request names none that
-	// counts.
-	certPEM, err := linkca.SignIntermediate([]byte(csr), root.certPEM, keyPEM, region, now)
-	if err != nil {
-		return res, fmt.Errorf("signing the link intermediate of region %q: %w", region, err)
-	}
-	if err := api.install(ctx, certPEM, root.certPEM); err != nil {
-		return res, err
-	}
-	cert, err := parseCertificatePEM(certPEM)
-	if err != nil {
-		return res, err
-	}
-	res.Installed, res.Reason, res.NotAfter = true, reason, cert.NotAfter
 	return res, nil
+}
+
+// keepCADir does the steps of the rotation of an AUTO_GENERATE link root in
+// ca_dir that are due at now: the next root becomes the root once its
+// activation time came, the previous root is let go once its leaves can
+// have expired, and a root that nears its end gets its next root. It
+// returns the root and the next root after them.
+func (r *LinkCAResult) keepCADir(f linkCADirFiles, rot *linkRotation, root, next *linkRoot, vault *crypto.Vault,
+	now time.Time,
+) (*linkRoot, *linkRoot, error) {
+	if next != nil && !now.Before(rot.ActivateAt) {
+		previous := root.fingerprint
+		if err := f.switchToNext(rot, root, next, now); err != nil {
+			return root, next, err
+		}
+		// The key of the next root is the key of the root now.
+		root, next = &linkRoot{certPEM: next.certPEM, cert: next.cert, fingerprint: next.fingerprint, keyPath: f.key}, nil
+		r.CADirChanged = true
+		r.Rotation = append(r.Rotation, fmt.Sprintf("the next link root %s became the root of ca_dir; the previous root %s "+
+			"stays trusted until %s", root.fingerprint, previous, rot.DropPreviousAt.Format(time.RFC3339)))
+	}
+	if rot.PreviousFingerprint != "" && !now.Before(rot.DropPreviousAt) {
+		previous := rot.PreviousFingerprint
+		rot.PreviousFingerprint, rot.SwitchedAt, rot.DropPreviousAt = "", time.Time{}, time.Time{}
+		if err := f.writeRotation(*rot); err != nil {
+			return root, next, err
+		}
+		r.CADirChanged = true
+		r.Rotation = append(r.Rotation, fmt.Sprintf("the previous link root %s is no longer trusted", previous))
+	}
+	if next == nil && rot.PreviousFingerprint == "" && f.rotationDue(root, now) {
+		var err error
+		if next, err = f.prepareNext(rot, vault, now); err != nil {
+			return root, nil, err
+		}
+		r.CADirChanged = true
+		r.Rotation = append(r.Rotation, fmt.Sprintf("next link root prepared (%s, SHA-256 fingerprint %s): it becomes the root "+
+			"on %s, and every region must trust it before then (apply it, or run its gitops daemon)",
+			f.nextCert, next.fingerprint, rot.ActivateAt.Format(time.RFC3339)))
+	}
+	return root, next, nil
+}
+
+// keepTrust has the servers of the region trust the roots of the rotation of
+// ca_dir besides the root: the next root while it waits for its activation,
+// and the previous root until ca_dir lets it go.
+func (r *LinkCAResult) keepTrust(ctx context.Context, api linkCAClient, st linkCAStatus, rot linkRotation, root, next *linkRoot) error {
+	switch {
+	case next != nil && !strings.EqualFold(st.NextRootFingerprint, next.fingerprint):
+		if err := api.trust(ctx, linkCATrust{NextRootPEM: string(next.certPEM)}); err != nil {
+			return err
+		}
+		r.Rotation = append(r.Rotation, fmt.Sprintf("the region trusts the next link root %s", next.fingerprint))
+	case next == nil && st.NextRootFingerprint != "" && !strings.EqualFold(st.NextRootFingerprint, root.fingerprint):
+		r.TrustWarning = fmt.Sprintf("The region trusts the next link root %s, which ca_dir does not hold: if it came from "+
+			"another copy of ca_dir, use that copy; to give it up, run norca mtls link-ca trust -remove-next", st.NextRootFingerprint)
+	}
+	if st.PreviousRootFingerprint != "" && rot.PreviousFingerprint == "" {
+		if err := api.trust(ctx, linkCATrust{RemovePrevious: true}); err != nil {
+			return err
+		}
+		r.Rotation = append(r.Rotation, fmt.Sprintf("the previous link root %s left the link bundle of the region",
+			st.PreviousRootFingerprint))
+	}
+	return nil
+}
+
+// reportRotation returns the steps of the rotation that a run that only reports
+// would do.
+func reportRotation(f linkCADirFiles, st linkCAStatus, rot linkRotation, root, next *linkRoot, move string, now time.Time) []string {
+	var due []string
+	switch {
+	case next != nil && !now.Before(rot.ActivateAt):
+		due = append(due, fmt.Sprintf("the next link root %s becomes the root", next.fingerprint))
+	case next != nil && !strings.EqualFold(st.NextRootFingerprint, next.fingerprint):
+		due = append(due, fmt.Sprintf("the region must trust the next link root %s", next.fingerprint))
+	case next == nil && rot.PreviousFingerprint == "" && f.rotationDue(root, now):
+		due = append(due, "a next link root is due")
+	}
+	if move == linkReasonSwitch {
+		due = append(due, fmt.Sprintf("the region switches to the link root %s", root.fingerprint))
+	}
+	if rot.PreviousFingerprint != "" && !now.Before(rot.DropPreviousAt) ||
+		st.PreviousRootFingerprint != "" && rot.PreviousFingerprint == "" && move == "" {
+		due = append(due, "the previous link root leaves the link bundle")
+	}
+	return due
 }
 
 // linkRenewal returns why the region needs a new intermediate, or "" when
@@ -519,14 +706,27 @@ type linkCAStatus struct {
 	NotAfter        time.Time
 	NotBefore       time.Time
 	RootFingerprint string
-	Pending         bool
+
+	NextRootFingerprint     string
+	PreviousRootFingerprint string
+
+	Pending bool
 }
 
 // linkCAInstall is the body of an install of the link CA (the body of
-// api.MTLS.LinkCAInstall).
+// api.MTLS.LinkCAInstallOpts).
 type linkCAInstall struct {
-	CertPEM string
-	RootPEM string
+	CertPEM     string
+	RootPEM     string
+	ReplaceRoot bool `json:",omitempty"`
+}
+
+// linkCATrust is the body of a change of the link roots a region trusts
+// (api.LinkCATrustRequest).
+type linkCATrust struct {
+	NextRootPEM    string `json:",omitempty"`
+	RemoveNext     bool   `json:",omitempty"`
+	RemovePrevious bool   `json:",omitempty"`
 }
 
 // linkCARequestReply is the answer of the servers to a link CA request (the
@@ -579,15 +779,28 @@ func (c linkCAClient) request(ctx context.Context) (string, error) {
 }
 
 // install installs the intermediate of the pending request with the root
-// that signed it.
-func (c linkCAClient) install(ctx context.Context, certPEM, rootPEM []byte) error {
-	body, err := json.Marshal(linkCAInstall{CertPEM: string(certPEM), RootPEM: string(rootPEM)})
+// that signed it; replaceRoot makes that root the only one of the region.
+func (c linkCAClient) install(ctx context.Context, certPEM, rootPEM []byte, replaceRoot bool) error {
+	body, err := json.Marshal(linkCAInstall{CertPEM: string(certPEM), RootPEM: string(rootPEM), ReplaceRoot: replaceRoot})
 	if err != nil {
 		return err
 	}
 	code, out, err := c.api.API(ctx, http.MethodPut, c.path(linkCAInstallPath), body)
 	if err != nil || code != http.StatusOK {
 		return apiError(fmt.Sprintf("the link CA install of region %q", c.region), code, out, err)
+	}
+	return nil
+}
+
+// trust changes the link roots the region trusts besides its root.
+func (c linkCAClient) trust(ctx context.Context, change linkCATrust) error {
+	body, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	code, out, err := c.api.API(ctx, http.MethodPut, c.path(linkCATrustPath), body)
+	if err != nil || code != http.StatusOK {
+		return apiError(fmt.Sprintf("the link CA trust change of region %q", c.region), code, out, err)
 	}
 	return nil
 }

@@ -174,7 +174,10 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `acl.policies[]` | | `name`, `description`, `rules` (the policy; a block in HCL) or `rules_file`, `job` (`namespace`, `job_id`, `group`, `task`); see [ACL policies](secrets-and-policies.md#acl-policies). `validate` warns about each one: it belongs in `shared/acl/policies/<name>.acl.hcl` of a [workbook](workbook.md#next-to-a-node-plan) |
 | `auto_generate_certificates` | | Reserved; certificates are always generated when TLS is on |
 | `region_links.ca` | | The link CA of region links: `AUTO_GENERATE` (`apply` creates the link root once in `ca_dir`), or `"<certificate>,<key>"`, the files of an existing link root (relative to the plan; the key may be encrypted with the master key) |
-| `region_links.ca_dir` | | With `AUTO_GENERATE`: the directory of the link root (`link-root.pem`, `link-root.key`), relative to the plan. The plans of every region name the same directory |
+| `region_links.ca_dir` | | With `AUTO_GENERATE`: the directory of the link root (`link-root.pem`, `link-root.key`, and during a rotation `link-root-next.pem`, `link-root-next.key` and `link-rotation.json`), relative to the plan. The plans of every region name the same directory |
+| `region_links.rotate_root_percent_left` | a third | With `AUTO_GENERATE`: the percent of the lifetime of the link root left (1 to 99) when `apply` or `gitops daemon` prepares the next root ([Rotating the link root](multi-region.md#rotating-the-link-root)) |
+| `region_links.activation_delay` | `720h` | With `AUTO_GENERATE`: how long after its preparation the next link root becomes the root (a Go duration). Every region must be applied, or run its daemon, within it |
+| `region_links.previous_root_grace` | `1h` | With `AUTO_GENERATE`: added to the 24 hours a link certificate lasts at most, after the switch, before the previous root leaves the link bundles (a Go duration) |
 
 See [Security](security.md) and, for `region_links`, [Region links](multi-region.md#region-links).
 

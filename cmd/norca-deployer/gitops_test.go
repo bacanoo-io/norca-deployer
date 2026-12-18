@@ -802,7 +802,9 @@ func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
 }
 
 // The maintenance of gitops daemon is the link CA step of a plan with
-// region_links; a pass reports a warning once, not on every pass.
+// region_links; a pass reports a warning once, not on every pass. A root
+// with less than a third of its lifetime left gets its next root, which the
+// region trusts, on the first pass.
 func TestLinkCAMaintenance(t *testing.T) {
 	testMasterKey(t)
 	planFile, caDir := linkCAPlan(t)
@@ -813,11 +815,26 @@ func TestLinkCAMaintenance(t *testing.T) {
 	// A root with 100 days left: the intermediate ends with it.
 	start := time.Now().AddDate(-10, 0, 0).Add(100 * 24 * time.Hour)
 	fp := writeLinkRoot(t, caDir, start)
-	client := fakeAPI(func(method, path string) (int, string) {
-		if method != http.MethodGet || path != "/v1/mtls/link-ca/status?region=eu" {
-			return http.StatusBadRequest, "unexpected " + method + " " + path
+	var next string
+	client := fakeBodyAPI(func(method, path string, body []byte) (int, string) {
+		switch {
+		case method == http.MethodGet && path == "/v1/mtls/link-ca/status?region=eu":
+			data, _ := json.Marshal(map[string]any{
+				"TrustDomain": "eu.link", "Installed": true, "NotAfter": start.AddDate(10, 0, 0), "RootFingerprint": fp,
+				"NextRootFingerprint": next,
+			})
+			return http.StatusOK, string(data)
+		case method == http.MethodPut && path == "/v1/mtls/link-ca/trust?region=eu":
+			var in struct{ NextRootPEM string }
+			if err := json.Unmarshal(body, &in); err != nil {
+				return http.StatusBadRequest, err.Error()
+			}
+			if next, err = linkca.RootFingerprint([]byte(in.NextRootPEM)); err != nil {
+				return http.StatusBadRequest, err.Error()
+			}
+			return http.StatusOK, "{}"
 		}
-		return http.StatusOK, linkCAStatusJSON(true, start.AddDate(10, 0, 0), fp)
+		return http.StatusBadRequest, "unexpected " + method + " " + path
 	})
 
 	maintain, err := linkCAMaintenance(plan, client)
@@ -825,8 +842,12 @@ func TestLinkCAMaintenance(t *testing.T) {
 		t.Fatalf("maintenance %v, %v", maintain != nil, err)
 	}
 	report, err := maintain(t.Context())
-	if err != nil || !strings.Contains(report, "[WARN] The link root") || !strings.Contains(report, "UNENCRYPTED") {
+	if err != nil || !strings.Contains(report, "next link root prepared") || !strings.Contains(report, "trusts the next link root "+next) ||
+		!strings.Contains(report, "[WARN] The link root rotation changed") || !strings.Contains(report, "UNENCRYPTED") {
 		t.Fatalf("first pass: %q, %v", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(caDir, config.LinkNextRootCertFile)); err != nil {
+		t.Fatalf("no next root: %v", err)
 	}
 	if report, err = maintain(t.Context()); err != nil || report != "" {
 		t.Fatalf("second pass: %q, %v", report, err)
@@ -958,10 +979,11 @@ func TestLinkCAMaintenance_RenewsTheIntermediate(t *testing.T) {
 	}
 }
 
-// fakeAPI is an APIClient that answers with a function.
-type fakeAPI func(method, path string) (int, string)
+// fakeBodyAPI is an APIClient that answers with a function of the body
+// too.
+type fakeBodyAPI func(method, path string, body []byte) (int, string)
 
-func (f fakeAPI) API(_ context.Context, method, path string, _ []byte) (int, string, error) {
-	code, out := f(method, path)
+func (f fakeBodyAPI) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+	code, out := f(method, path, body)
 	return code, out, nil
 }

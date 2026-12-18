@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 
@@ -259,6 +260,44 @@ func (p *DeploymentPlan) validateRegionLinks() error {
 	default:
 		return fmt.Errorf("security.region_links.ca %q must be %s or \"<certificate>,<key>\", the files of a link root",
 			rl.CA, LinkCAAutoGenerate)
+	}
+	return rl.validateRotation()
+}
+
+// validateRotation checks the settings of the rotation of the link root:
+// only with AUTO_GENERATE, the deployer rotates no root of files named in
+// ca.
+func (rl *RegionLinksConfig) validateRotation() error {
+	if rl.CA != LinkCAAutoGenerate {
+		for _, s := range []struct {
+			key string
+			set bool
+		}{
+			{"rotate_root_percent_left", rl.RotateRootPercentLeft != 0},
+			{"activation_delay", rl.ActivationDelay != ""},
+			{"previous_root_grace", rl.PreviousRootGrace != ""},
+		} {
+			if s.set {
+				return fmt.Errorf("security.region_links.%s is only for ca %s: the deployer rotates no link root "+
+					"whose files ca names", s.key, LinkCAAutoGenerate)
+			}
+		}
+		return nil
+	}
+	if rl.RotateRootPercentLeft < 0 || rl.RotateRootPercentLeft > 99 {
+		return fmt.Errorf("security.region_links.rotate_root_percent_left %d must be 1 to 99: the percent of the lifetime "+
+			"of the link root left when the next root is prepared", rl.RotateRootPercentLeft)
+	}
+	for _, s := range [][2]string{
+		{"activation_delay", rl.ActivationDelay},
+		{"previous_root_grace", rl.PreviousRootGrace},
+	} {
+		if s[1] == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(s[1]); err != nil || d < 0 {
+			return fmt.Errorf("security.region_links.%s %q must be a duration of zero or more, such as 720h or 90m", s[0], s[1])
+		}
 	}
 	return nil
 }

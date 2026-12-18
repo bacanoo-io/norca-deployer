@@ -59,6 +59,9 @@ regions/
   link-ca/
     link-root.pem       # the link root (a certificate, public)
     link-root.key       # its key, encrypted with the master key
+    link-root-next.pem  # during a rotation: the next root and its key
+    link-root-next.key
+    link-rotation.json  # during a rotation: its state
   eu-central/
     cluster.yaml
   us-east/
@@ -67,8 +70,36 @@ regions/
 
 - **The root.** The first `apply` that finds no root in `ca_dir`, for a region without an intermediate, creates it (ECDSA P-256, valid for 10 years). Apply one region first and keep `ca_dir` (commit it to the plan repository) before you apply the next: two first applies at once, on two machines, would make two roots. `ca_dir` may also hold a root made by `norca mtls link-ca create-root -out <dir>`; `ca: "<certificate>,<key>"` names the files of a root kept elsewhere, which the deployer never writes.
 - **The intermediate.** `apply`, `gitops run` and `gitops daemon` then look at the intermediate of the region. It gets one when it has none, when less than a third of its own lifetime is left (from its start to its end of validity; 2 years for an intermediate the deployer signs, less when the root ends sooner), or when a request waits for one: run `norca mtls link-ca request` in a region to renew its intermediate early, and the next `apply`, `gitops run` or pass of `gitops daemon` completes it (a `gitops run` in plan-only mode only reports that one is due). The servers make the key of the intermediate, which never leaves the region; the deployer signs the request with the region of the plan. A new intermediate chains to the same root, so the links of the other regions notice nothing.
-- **Never a new root.** A region that has an intermediate keeps its root: when `ca_dir` holds no root, or another one, the step stops with an error that names the fingerprint of the region's root and the directory it looked in, and changes nothing. The same holds after the servers dropped an intermediate whose key was lost (`norca mtls link-ca request -force`, after a restore that lost a root key of the keyring): they still name the root of the region, and the next `apply`, `gitops run` or pass of `gitops daemon` signs the new intermediate with the root in `ca_dir`. Moving a region to another link root (a root rotation) is not automated; when the root has less than 2 years left, the step warns that the intermediates end with it.
+- **Never a stray root.** A region that has an intermediate keeps its root: when `ca_dir` holds no root, or another one that is not part of a rotation of `ca_dir`, the step stops with an error that names the fingerprint of the region's root and the directory it looked in, and changes nothing. The same holds after the servers dropped an intermediate whose key was lost (`norca mtls link-ca request -force`, after a restore that lost a root key of the keyring): they still name the root of the region, and the next `apply`, `gitops run` or pass of `gitops daemon` signs the new intermediate with the root in `ca_dir`. A root of `ca: "<certificate>,<key>"` is not rotated by the deployer: when it has less than 2 years left the step warns; rotate it with `norca mtls link-ca trust` and `install`, and once a region trusts the root the plan names as its next root, the step switches the region to it.
 - **Region names.** A region with links needs a name of letters, digits and `-` (not first or last, at most 63 characters): its link trust domain is `<lowered region>.link`. The names of two linked regions must differ after lowering (`US-East` and `us-east` have one trust domain).
+
+### Rotating the link root
+
+The deployer rotates an `AUTO_GENERATE` link root in two steps, without an interruption of the links:
+
+1. **Preparation.** When less than a third of the lifetime of the root is left (`rotate_root_percent_left`, in percent; a third by default, the rule the servers use for their own workload CA), `apply` or a pass of `gitops daemon` creates the next root in `ca_dir` (`link-root-next.pem` and `.key`, the key encrypted with the master key) and records in `link-rotation.json` when it becomes the root: after `activation_delay` (default `720h`, 30 days). `norca-deployer pki rotate-link-root` prepares it at once, for a rotation you want now. Each run of a region from then on has the servers of the region trust the next root besides the root (`norca mtls link-ca status` shows it as the next root): it enters the link bundle of the tasks at once, and signs nothing yet.
+2. **Switch.** The first `apply`, `gitops run` or pass of `gitops daemon` after the activation time makes the next root the root of `ca_dir` (the old root key is deleted: it signs nothing any more) and installs an intermediate of the new root in the region, which switches it. The old root stays in the link bundle of the region as the **previous root**, so the links with the regions that have not switched yet keep working. A region whose servers do not trust the new root yet (it missed every run during the delay) trusts it first, then switches.
+3. **End.** A link certificate lasts at most 24 hours (whatever `leaf_cert_ttl` of the servers says), so once 24 hours and `previous_root_grace` (default `1h`) have passed after the switch of `ca_dir`, the next run lets the previous root go: `link-rotation.json` is removed, and the previous root leaves the link bundle of each region at its next run.
+
+```yaml
+security:
+  region_links:
+    ca: AUTO_GENERATE
+    ca_dir: ../link-ca
+    rotate_root_percent_left: 33   # default: a third of the lifetime
+    activation_delay: 720h          # default
+    previous_root_grace: 1h         # default
+```
+
+What the rotation needs from you:
+
+- **Commit `ca_dir`** after each step that changed it (the run warns: `The link root rotation changed ...`): the plans of every region must use the same next root and the same root. Where the plans of the regions run on several machines, each with a copy of `ca_dir`, each copy may prepare a next root of its own: commit one of them (the first) to every copy before the activation, and the runs of the other regions trust that one instead of their own.
+- **Run every region within the activation delay**: `apply` it, or keep its `gitops daemon` running, so that each region trusts the next root before any region switches. A region that did not trust it when another region switched cannot verify the links of that region until it runs.
+- **Run every region soon after the activation**, together: each region switches at its own first run after it, and the previous root leaves a region's link bundle at its first run a day and `previous_root_grace` after the switch of its `ca_dir`. A region that switches later than that has its links fail until it switches and its tasks renew their link certificates.
+
+A rotation waits while a previous root is still trusted, and `ca_dir` keeps at most one next root.
+
+**A compromised root** is replaced in one step: `norca-deployer pki rotate-link-root --immediately` makes a new root in `ca_dir` at once, gives up a next root, and lists the old roots as replaced in `link-rotation.json`. Each region then moves to the new root at its next `apply`, `gitops run` or pass of `gitops daemon` (`norca mtls link-ca install -replace-root`): the old roots leave its link bundle at once, so **the links between a region that moved and one that has not fail until every region has moved**. Commit `ca_dir` and apply every region right after the command. The deployer never does this on its own.
 
 The root key is the one secret of the links: whoever has it can make an intermediate for any region. With a master key (see [Security](security.md#the-link-root-of-region-links)) it is written encrypted in the form of the other secrets of the deployer, so `ca_dir` can be committed to the plan repository and used by every machine or CI runner that has the master key. Without one it is written in the clear (mode 0600) and `apply` warns; create a master key before you share `ca_dir`, and the next `apply` encrypts the key in place. Every plan that shares `ca_dir` must use the same master key (the same `NORCA_DEPLOYER_SECRET_KEY`, `--secret-key` or `--secret-key-file`, or a copy of the same `.norca-deployer.key` in `eu-central/` and `us-east/`): `.norca-deployer.key` is read from the directory a plan is applied from, so a key created per region would encrypt the root key for one region only.
 

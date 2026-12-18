@@ -42,12 +42,15 @@ const (
 	linkStatusPath  = "/v1/mtls/link-ca/status"
 	linkRequestPath = "/v1/mtls/link-ca/request"
 	linkInstallPath = "/v1/mtls/link-ca"
+	linkTrustPath   = "/v1/mtls/link-ca/trust"
 )
 
 // fakeLinkCA is the link CA of a region as its servers keep it, behind the
 // endpoints EnsureLinkCA calls: a request makes a key and its CSR, an
 // install checks the intermediate as the servers do (linkca.CheckIntermediate)
-// and keeps it.
+// and keeps it; the roots of a rotation follow the rules of the servers: a
+// next root that a trust change sets, the switch to it by an install, the
+// previous root until it is removed, and ReplaceRoot.
 type fakeLinkCA struct {
 	t      *testing.T
 	region string
@@ -60,6 +63,8 @@ type fakeLinkCA struct {
 	notBefore   time.Time
 	notAfter    time.Time
 	fingerprint string
+	next        string
+	previous    string
 	calls       []string
 	// older makes the status that of a server before NotBefore.
 	older bool
@@ -88,6 +93,7 @@ func (f *fakeLinkCA) API(_ context.Context, method, path string, body []byte) (i
 		st := map[string]any{
 			"TrustDomain": f.trustDomain, "Installed": f.certPEM != nil, "NotAfter": f.notAfter,
 			"NotBefore": f.notBefore, "RootFingerprint": f.fingerprint, "Pending": f.pending != nil,
+			"NextRootFingerprint": f.next, "PreviousRootFingerprint": f.previous,
 		}
 		if f.older {
 			delete(st, "NotBefore")
@@ -105,7 +111,10 @@ func (f *fakeLinkCA) API(_ context.Context, method, path string, body []byte) (i
 		}
 		return http.StatusOK, string(out), nil
 	case http.MethodPut + " " + linkInstallPath:
-		var in struct{ CertPEM, RootPEM string }
+		var in struct {
+			CertPEM, RootPEM string
+			ReplaceRoot      bool
+		}
 		if err := json.Unmarshal(body, &in); err != nil {
 			return http.StatusBadRequest, err.Error(), nil
 		}
@@ -115,7 +124,46 @@ func (f *fakeLinkCA) API(_ context.Context, method, path string, body []byte) (i
 		if err := linkca.CheckIntermediate([]byte(in.CertPEM), []byte(in.RootPEM), f.region, f.pending.Public()); err != nil {
 			return http.StatusBadRequest, err.Error(), nil
 		}
+		fp, err := linkca.RootFingerprint([]byte(in.RootPEM))
+		if err != nil {
+			return http.StatusBadRequest, err.Error(), nil
+		}
+		switch {
+		case in.ReplaceRoot:
+			f.next, f.previous = "", ""
+		case f.fingerprint == "" || fp == f.fingerprint:
+		case fp == f.next:
+			f.previous, f.next = f.fingerprint, ""
+		default:
+			return http.StatusConflict, "the intermediate chains to a root the region neither uses nor trusts as next", nil
+		}
 		f.install([]byte(in.CertPEM), []byte(in.RootPEM))
+		return http.StatusOK, "{}", nil
+	case http.MethodPut + " " + linkTrustPath:
+		var in struct {
+			NextRootPEM                string
+			RemoveNext, RemovePrevious bool
+		}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return http.StatusBadRequest, err.Error(), nil
+		}
+		switch {
+		case f.fingerprint == "":
+			return http.StatusConflict, "the region has no link root yet", nil
+		case in.RemoveNext:
+			f.next = ""
+		case in.RemovePrevious:
+			f.previous = ""
+		default:
+			if err := linkca.CheckRoot([]byte(in.NextRootPEM)); err != nil {
+				return http.StatusBadRequest, err.Error(), nil
+			}
+			fp, err := linkca.RootFingerprint([]byte(in.NextRootPEM))
+			if err != nil || fp == f.fingerprint || fp == f.previous {
+				return http.StatusBadRequest, "refused next root", nil
+			}
+			f.next = fp
+		}
 		return http.StatusOK, "{}", nil
 	}
 	return http.StatusNotFound, "no such path", nil
@@ -697,7 +745,7 @@ func TestLinkCA_DroppedIntermediateKeepsTheRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error with another root")
 	}
-	for _, want := range []string{ours, theirs, "never moves a region to another link root"} {
+	for _, want := range []string{ours, theirs, "neither trusts it as its next root", "pki rotate-link-root"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error has no %q:\n%v", want, err)
 		}
@@ -775,12 +823,26 @@ func TestLinkCA_CompletesAPendingRequest(t *testing.T) {
 }
 
 // An intermediate that already ends with its root is not renewed: a new
-// one could not last longer. The result says when the root ends.
+// one could not last longer. The result says when a root that the deployer
+// does not rotate (its files named in ca) ends.
 func TestLinkCA_RootExpiryCapsRenewal(t *testing.T) {
-	plan, caDir := linkPlan(t, config.LinkCAAutoGenerate)
+	plan, _ := linkPlan(t, "../root/link.pem,../root/link.key")
+	certPath, keyPath, _ := plan.LinkRootPaths()
 	now := time.Now()
 	// A root of ten years with 100 days left.
-	writeRoot(t, caDir, now.AddDate(-10, 0, 0).Add(100*24*time.Hour))
+	certPEM, keyPEM, err := linkca.CreateRoot(now.AddDate(-10, 0, 0).Add(100 * 24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	api := newFakeLinkCA(t, "eu")
 	res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{Now: now})
 	if err != nil {
@@ -800,7 +862,7 @@ func TestLinkCA_RootExpiryCapsRenewal(t *testing.T) {
 	if cert, _ := api.installed(); res.Installed || !slices.Equal(cert, first) {
 		t.Fatalf("renewed: %+v", res)
 	}
-	if !strings.Contains(res.Warning, "link root") || !strings.Contains(res.String(), res.Warning) {
+	if !strings.Contains(res.Warning, "rotates only a link root of AUTO_GENERATE") || !strings.Contains(res.String(), res.Warning) {
 		t.Fatalf("warning %q, String() %q", res.Warning, res)
 	}
 }
@@ -919,7 +981,7 @@ func TestLinkCAWireContract(t *testing.T) {
 		now := time.Now().UTC().Truncate(time.Second)
 		want := api.MTLSLinkCAStatus{
 			TrustDomain: "eu.link", Installed: true, NotAfter: now.AddDate(2, 0, 0), NotBefore: now,
-			RootFingerprint: "ab12", Pending: true,
+			RootFingerprint: "ab12", NextRootFingerprint: "cd34", PreviousRootFingerprint: "ef56", Pending: true,
 		}
 		if n, m := reflect.TypeFor[api.MTLSLinkCAStatus]().NumField(), reflect.TypeFor[linkCAStatus]().NumField(); n != m {
 			t.Fatalf("api.MTLSLinkCAStatus has %d fields, linkCAStatus %d", n, m)
@@ -945,7 +1007,9 @@ func TestLinkCAWireContract(t *testing.T) {
 		}
 	})
 
-	t.Run("install", func(t *testing.T) {
+	// The bodies of an install, with and without ReplaceRoot, and of each
+	// trust change are the same from the api module and the deployer.
+	t.Run("bodies", func(t *testing.T) {
 		var body []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ = io.ReadAll(r.Body)
@@ -956,22 +1020,39 @@ func TestLinkCAWireContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := client.MTLS().LinkCAInstall("cert", "root", nil); err != nil {
-			t.Fatal(err)
+		same := func(call func() error, ours any) {
+			t.Helper()
+			if err := call(); err != nil {
+				t.Fatal(err)
+			}
+			wire, err := json.Marshal(ours)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var a, b map[string]any
+			if err := json.Unmarshal(body, &a); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(wire, &b); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("api sends %s, the deployer %s", body, wire)
+			}
 		}
-		ours, err := json.Marshal(linkCAInstall{CertPEM: "cert", RootPEM: "root"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var a, b map[string]any
-		if err := json.Unmarshal(body, &a); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(ours, &b); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(a, b) {
-			t.Fatalf("api sends %s, the deployer %s", body, ours)
+		m := client.MTLS()
+		same(func() error { return m.LinkCAInstall("cert", "root", nil) }, linkCAInstall{CertPEM: "cert", RootPEM: "root"})
+		same(func() error {
+			return m.LinkCAInstallOpts("cert", "root", &api.LinkCAInstallOptions{ReplaceRoot: true}, nil)
+		}, linkCAInstall{CertPEM: "cert", RootPEM: "root", ReplaceRoot: true})
+		same(func() error { return m.LinkCATrust(&api.LinkCATrustRequest{NextRootPEM: "next"}, nil) },
+			linkCATrust{NextRootPEM: "next"})
+		same(func() error { return m.LinkCATrust(&api.LinkCATrustRequest{RemoveNext: true}, nil) },
+			linkCATrust{RemoveNext: true})
+		same(func() error { return m.LinkCATrust(&api.LinkCATrustRequest{RemovePrevious: true}, nil) },
+			linkCATrust{RemovePrevious: true})
+		if n, m := reflect.TypeFor[api.LinkCATrustRequest]().NumField(), reflect.TypeFor[linkCATrust]().NumField(); n != m {
+			t.Fatalf("api.LinkCATrustRequest has %d fields, linkCATrust %d", n, m)
 		}
 	})
 
@@ -1002,7 +1083,7 @@ func TestLinkCAWireContract(t *testing.T) {
 				reply = status
 			case http.MethodPut + " " + linkCARequestPath:
 				reply = linkCARequestReply{CSR: csr}
-			case http.MethodPut + " " + linkCAInstallPath:
+			case http.MethodPut + " " + linkCAInstallPath, http.MethodPut + " " + linkCATrustPath:
 				reply = struct{}{}
 			default:
 				http.NotFound(w, r)
@@ -1017,6 +1098,7 @@ func TestLinkCAWireContract(t *testing.T) {
 			"GET " + linkCAStatusPath + " region=eu",
 			"PUT " + linkCARequestPath + " region=eu",
 			"PUT " + linkCAInstallPath + " region=eu",
+			"PUT " + linkCATrustPath + " region=eu",
 		}
 		takeCalls := func() []string {
 			mu.Lock()
@@ -1041,6 +1123,9 @@ func TestLinkCAWireContract(t *testing.T) {
 		if err := client.MTLS().LinkCAInstall("cert", "root", nil); err != nil {
 			t.Fatal(err)
 		}
+		if err := client.MTLS().LinkCATrust(&api.LinkCATrustRequest{RemovePrevious: true}, nil); err != nil {
+			t.Fatal(err)
+		}
 		sameCalls(t, takeCalls(), want)
 
 		ours := linkCAClient{api: &gitops.HTTPClient{BaseURL: srv.URL, HTTP: srv.Client()}, region: "eu"}
@@ -1052,7 +1137,10 @@ func TestLinkCAWireContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ours.install(t.Context(), []byte("cert"), []byte("root")); err != nil {
+		if err := ours.install(t.Context(), []byte("cert"), []byte("root"), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := ours.trust(t.Context(), linkCATrust{RemovePrevious: true}); err != nil {
 			t.Fatal(err)
 		}
 		sameCalls(t, takeCalls(), want)

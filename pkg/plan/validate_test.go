@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateBecomeMethodAndHostFacts(t *testing.T) {
@@ -333,6 +334,18 @@ func TestPlanValidate_RegionLinks(t *testing.T) {
 		{"a dot in the region", "eu.west", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
 		{"an underscore in the region", "us_east", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
 		{"a region ending with a dash", "eu-", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca"}, "metadata.region"},
+		{"rotation settings", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca",
+			RotateRootPercentLeft: 25, ActivationDelay: "48h", PreviousRootGrace: "0s"}, ""},
+		{"a percent of 100", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca", RotateRootPercentLeft: 100},
+			"security.region_links.rotate_root_percent_left"},
+		{"a negative percent", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca", RotateRootPercentLeft: -1},
+			"security.region_links.rotate_root_percent_left"},
+		{"a delay that is no duration", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca", ActivationDelay: "30d"},
+			"security.region_links.activation_delay"},
+		{"a negative grace", "eu", &RegionLinksConfig{CA: LinkCAAutoGenerate, CADir: "../link-ca", PreviousRootGrace: "-1h"},
+			"security.region_links.previous_root_grace"},
+		{"rotation of the files of a root", "eu", &RegionLinksConfig{CA: "root.pem,root.key", ActivationDelay: "1h"},
+			"security.region_links.activation_delay is only for ca AUTO_GENERATE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -347,6 +360,26 @@ func TestPlanValidate_RegionLinks(t *testing.T) {
 				t.Fatalf("got %v, want an error with %q", err, tt.err)
 			}
 		})
+	}
+}
+
+// The rotation settings have the defaults of the workload CA of the servers
+// (a third of the lifetime left) and of the design (30 days of activation
+// delay, one hour of grace).
+func TestRegionLinksRotationDefaults(t *testing.T) {
+	rl := &RegionLinksConfig{}
+	if got := rl.RotateRootWhenLeft(300 * time.Hour); got != 100*time.Hour {
+		t.Fatalf("a third of 300h: %s", got)
+	}
+	if rl.LinkActivationDelay() != 720*time.Hour || rl.LinkPreviousRootGrace() != time.Hour {
+		t.Fatalf("defaults %s %s", rl.LinkActivationDelay(), rl.LinkPreviousRootGrace())
+	}
+	rl = &RegionLinksConfig{RotateRootPercentLeft: 20, ActivationDelay: "2h", PreviousRootGrace: "5m"}
+	if got := rl.RotateRootWhenLeft(300 * time.Hour); got != 60*time.Hour {
+		t.Fatalf("20 percent of 300h: %s", got)
+	}
+	if rl.LinkActivationDelay() != 2*time.Hour || rl.LinkPreviousRootGrace() != 5*time.Minute {
+		t.Fatalf("set %s %s", rl.LinkActivationDelay(), rl.LinkPreviousRootGrace())
 	}
 }
 

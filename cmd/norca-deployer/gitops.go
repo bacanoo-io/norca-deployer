@@ -562,8 +562,8 @@ func keepLinkCA(ctx context.Context, plan *config.DeploymentPlan, client gitops.
 // linkCAMaintenance is the maintenance of gitops daemon for a plan with
 // security.region_links: the link CA step on every pass; nil without it.
 // A pass reports what it changed, and its warnings (a root key in the
-// clear, the end of the root) when they differ from those of the pass
-// before: each once while it stays.
+// clear, the end of a root the deployer does not rotate) when they differ
+// from those of the pass before: each once while it stays.
 func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (func(context.Context) (string, error), error) {
 	if plan.Security.RegionLinks == nil {
 		return nil, nil
@@ -579,7 +579,7 @@ func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (fu
 		if err != nil {
 			return "", err
 		}
-		warnings := res.Warnings()
+		warnings := res.SteadyWarnings()
 		newWarning := warnings != "" && warnings != warned
 		warned = warnings
 		if !res.Changed() && !newWarning {

@@ -17,6 +17,15 @@ GitHub release.
   with both fingerprints. `apply` checks the root key on every run; a plan-only `gitops run` only reports an
   intermediate that is due. A region with links
   needs a name of letters, digits and `-`. See [Region links](doc/multi-region.md#region-links).
+- The link root of `security.region_links` with `ca: AUTO_GENERATE` is rotated without an interruption: when a
+  third of its lifetime is left (`rotate_root_percent_left`), `apply` or `gitops daemon` prepares the next root in
+  `ca_dir`, every run of a region has its servers trust it, the first run after `activation_delay` (default `720h`)
+  switches `ca_dir` and the region to it, and the previous root leaves the link bundles a day and
+  `previous_root_grace` (default `1h`) after the switch. `pki rotate-link-root` prepares a next root at once, and
+  `pki rotate-link-root --immediately` replaces a compromised root in one step: each region moves to the new root
+  at its next run, and the links between the regions that moved and those that have not fail until every region
+  has. Commit `ca_dir` after each step that changed it. A plan-only `gitops run` only reports the steps that are
+  due. See [Rotating the link root](doc/multi-region.md#rotating-the-link-root).
 - A run sends only the stacks that changed. Before it sends any, a stack binding, a workbook binding, `workbook
   plan` and `workbook apply` ask the servers in one check (`POST /v1/rigger/stack/check`, 1000 stacks at most
   each) which of their stacks changed since the servers last applied them in full: the package, the values, how
