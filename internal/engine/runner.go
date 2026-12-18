@@ -46,6 +46,9 @@ type Runner struct {
 	gossipKey string
 	// consulToken is the Consul ACL token of the agents (plan.consul).
 	consulToken string
+	// admissionFiles are the files of the admission webhooks, read once
+	// for every server.
+	admissionFiles []admissionFile
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
@@ -206,6 +209,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
 	}
 	if err := r.resolveConsulToken(); err != nil {
+		return err
+	}
+	if r.admissionFiles, err = resolveAdmissionFiles(r.plan, r.store); err != nil {
 		return err
 	}
 
@@ -546,6 +552,16 @@ func (r *Runner) prepareNode(t *target) error {
 		changed, err := r.provisionCertificates(t)
 		if err != nil {
 			return fmt.Errorf("certificate provisioning error: %w", err)
+		}
+		t.changed = t.changed || changed
+	}
+
+	// 5b. The files of the admission webhooks, on the servers; the files of
+	// webhooks the plan no longer has are removed.
+	if t.isMaster {
+		changed, err := syncAdmissionFiles(conn, paths, r.admissionFiles)
+		if err != nil {
+			return fmt.Errorf("admission webhook files: %w", err)
 		}
 		t.changed = t.changed || changed
 	}

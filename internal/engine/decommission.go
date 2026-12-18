@@ -606,6 +606,8 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	for _, f := range []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile} {
 		sb.WriteString(" " + q(p.TLSDir+"/"+f))
 	}
+	// The files of the admission webhooks (syncAdmissionFiles).
+	sb.WriteString(" " + q(p.TLSDir) + "/admission-*.pem")
 	sb.WriteString("\nrmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString(libvirt)
 	sb.WriteString("rm -rf /var/lib/norca-deployer\n")
@@ -628,6 +630,7 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	for _, f := range files {
 		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + q(f) + "; ")
 	}
+	sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + "; ")
 	// The scripts of the plan and their markers, as /var/lib/norca-deployer
 	// on Linux.
 	sb.WriteString("Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath " + q(scripts.WindowsDeployerDir) + "; ")

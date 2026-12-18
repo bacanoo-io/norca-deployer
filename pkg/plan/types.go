@@ -27,6 +27,21 @@ type DeploymentPlan struct {
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.
 	Bus *BusConfig `yaml:"bus,omitempty" json:"bus,omitempty"`
+	// MTLS is the mtls block of every server: the native mTLS certificate
+	// authority of the region.
+	MTLS *MTLSConfig `yaml:"mtls,omitempty" json:"mtls,omitempty"`
+	// Keyring is the keyring block of every server: the seal of the
+	// keyring.
+	Keyring *KeyringConfig `yaml:"keyring,omitempty" json:"keyring,omitempty"`
+	// Admission is the admission block of every server: the admission
+	// webhooks, with their files uploaded to the servers.
+	Admission *AdmissionConfig `yaml:"admission,omitempty" json:"admission,omitempty"`
+	// Autoscaler is the autoscaler block of every server: the built-in
+	// autoscaler of the leader.
+	Autoscaler *AutoscalerConfig `yaml:"autoscaler,omitempty" json:"autoscaler,omitempty"`
+	// NativeServiceDiscovery is the native_service_discovery block of every
+	// server.
+	NativeServiceDiscovery *ServerDiscoveryConfig `yaml:"native_service_discovery,omitempty" json:"native_service_discovery,omitempty"`
 	// Tree is a tree of norca-deployer workbook that apply applies after the
 	// rigger section (platform-management-design.md §3).
 	Tree *TreeStage `yaml:"workbook,omitempty" json:"workbook,omitempty"`
@@ -742,6 +757,9 @@ type SecretsConfig struct {
 	// are skipped, Variables are still written.
 	Store     string            `yaml:"store,omitempty" json:"store,omitempty"`
 	Bootstrap []BootstrapSecret `yaml:"bootstrap,omitempty" json:"bootstrap,omitempty"`
+	// Server is the secrets block written into the server block of every
+	// server: the audit file and the limits of the built-in store.
+	Server *SecretsServerConfig `yaml:"server,omitempty" json:"server,omitempty"`
 }
 
 // Kinds of BootstrapSecret.Type.
@@ -1341,6 +1359,12 @@ type ClientSettings struct {
 	// services outside Norca.
 	Reserved        *ReservedConfig        `yaml:"reserved,omitempty" json:"reserved,omitempty"`
 	DrainOnShutdown *DrainOnShutdownConfig `yaml:"drain_on_shutdown,omitempty" json:"drain_on_shutdown,omitempty"`
+	// The Norca blocks of the client: the defaults of its service lookups,
+	// its usage reports, its use of the system bus and its DNS server.
+	NativeServiceDiscovery *ClientDiscoveryConfig `yaml:"native_service_discovery,omitempty" json:"native_service_discovery,omitempty"`
+	Usage                  *ClientUsageConfig     `yaml:"usage,omitempty" json:"usage,omitempty"`
+	Bus                    *ClientBusConfig       `yaml:"bus,omitempty" json:"bus,omitempty"`
+	DNS                    *ClientDNSConfig       `yaml:"dns,omitempty" json:"dns,omitempty"`
 	// Extra is HCL appended inside the client block of norca.hcl, for
 	// settings the deployer does not model.
 	Extra string `yaml:"extra,omitempty" json:"extra,omitempty" plan:"content"`

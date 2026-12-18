@@ -174,6 +174,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		}
 		writeMetricsStore(&sb, plan.MetricsStore)
 		writeBus(&sb, plan.Bus)
+		writeNorcaServerBlocks(&sb, plan, paths)
 		writeExtra(&sb, node.ServerSettings.Extra)
 
 		sb.WriteString("}\n\n")
@@ -226,6 +227,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		// Host volumes including native application directories
 		sb.WriteString(paths.GenerateHostVolumeBlocks(node.ClientSettings))
+		writeClientNorcaBlocks(&sb, cs)
 		writeExtra(&sb, cs.Extra)
 
 		sb.WriteString("}\n")

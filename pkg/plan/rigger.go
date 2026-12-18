@@ -45,6 +45,10 @@ type RiggerConfig struct {
 	// GitOps are the GitOps bindings: stacks in repositories, apart from
 	// the stack of the plan and its settings above.
 	GitOps *GitOpsConfig `yaml:"gitops,omitempty" json:"gitops,omitempty"`
+	// Server is the rigger block written into the server block of every
+	// server: the limits of what Rigger fetches and evaluates there. It
+	// needs no stack.
+	Server *RiggerServerConfig `yaml:"server,omitempty" json:"server,omitempty"`
 }
 
 // removedRiggerKeys are the keys of the section that chose where a stack
@@ -79,10 +83,10 @@ func (r *RiggerConfig) UnmarshalYAML(node *yaml.Node) error {
 	return node.Decode((*plain)(r))
 }
 
-// onlyGitOps reports a section of GitOps bindings without a stack of the
-// plan and without a setting of one.
-func (r *RiggerConfig) onlyGitOps() bool {
-	return r.GitOps != nil && !r.HasStack() &&
+// withoutStack reports a section of GitOps bindings or of the rigger block
+// of the servers, without a stack of the plan and without a setting of one.
+func (r *RiggerConfig) withoutStack() bool {
+	return (r.GitOps != nil || r.Server != nil) && !r.HasStack() &&
 		len(r.Values) == 0 && len(r.Vars) == 0 && !r.Prune && !r.PassNodes && len(r.SyncRegistries) == 0
 }
 
@@ -109,7 +113,7 @@ func (p *DeploymentPlan) validateRigger() error {
 	}
 
 	switch {
-	case r.onlyGitOps():
+	case r.withoutStack():
 		return nil
 	case r.StackDir == "" && r.Stack == "":
 		return errors.New("rigger: stack or stack_dir is required")

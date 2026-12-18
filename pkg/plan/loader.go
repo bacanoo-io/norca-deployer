@@ -449,6 +449,9 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.driverWarning(); w != "" {
 		res = append(res, w)
 	}
+	if w := p.keyringWarning(); w != "" {
+		res = append(res, w)
+	}
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	res = append(res, p.workbookWarnings()...)
@@ -509,6 +512,14 @@ func (p *DeploymentPlan) Validate() error {
 	}
 	if err := p.validateBus(); err != nil {
 		return err
+	}
+	for _, validate := range []func() error{
+		p.validateMTLS, p.validateKeyring, p.validateAdmission, p.validateAutoscaler,
+		p.validateServerDiscovery, p.validateRiggerServer, p.validateSecretsServer,
+	} {
+		if err := validate(); err != nil {
+			return err
+		}
 	}
 	if err := p.validateConsul(); err != nil {
 		return err

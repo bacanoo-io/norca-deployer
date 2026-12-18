@@ -170,6 +170,18 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 	if r.DrainOnShutdown == nil {
 		r.DrainOnShutdown = d.DrainOnShutdown
 	}
+	if r.NativeServiceDiscovery == nil {
+		r.NativeServiceDiscovery = d.NativeServiceDiscovery
+	}
+	if r.Usage == nil {
+		r.Usage = d.Usage
+	}
+	if r.Bus == nil {
+		r.Bus = d.Bus
+	}
+	if r.DNS == nil {
+		r.DNS = d.DNS
+	}
 	if len(d.Meta) > 0 {
 		meta := map[string]string{}
 		maps.Copy(meta, d.Meta)
@@ -260,7 +272,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 				return fmt.Errorf("%s: raw_exec_allowed_devices: %q is neither \"*\" nor a device path under /dev", what, dev)
 			}
 		}
-		return nil
+		return validateClientBlocks(what, cs)
 	}
 	if err := check("client_defaults", p.ClientDefaults); err != nil {
 		return err

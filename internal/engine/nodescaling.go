@@ -126,6 +126,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	// The host volumes, as on an inventory client; the install script of
 	// the machine creates their directories.
 	sb.WriteString(paths.GenerateHostVolumeBlocks(cs))
+	writeClientNorcaBlocks(&sb, cs)
 	writeExtra(&sb, cs.Extra)
 	sb.WriteString("}\n")
 
