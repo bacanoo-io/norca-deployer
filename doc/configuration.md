@@ -59,6 +59,11 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
+| `mtls` | | The certificate authority of native mTLS on the servers: its trust domain and the lifetimes of its certificates |
+| `keyring` | | The seal of the keyring of the servers |
+| `admission` | | Admission webhooks the servers call before they accept a job or a Variable |
+| `autoscaler` | | The built-in autoscaler of the servers and its node scaling |
+| `native_service_discovery` | | The default overflow fraction of topology-aware routing on the servers |
 | `consul` | | A Consul agent on every node; without it the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
@@ -247,6 +252,143 @@ bus:
   leafnodes: true
 ```
 
+## mtls
+
+The certificate authority of native mTLS: the leader of the region signs the workload certificates of the task groups that have an `mtls` service. The deployer writes the same `mtls` block into the server block of `norca.hcl` on every server. Without this section, or with no key set, no block is written and the defaults of Norca apply: the CA runs, with the trust domain `<region>.norca`.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` (Norca) | Run the CA. With `false` the servers refuse jobs with an `mtls` block. `false` is an error together with `security.region_links`: the servers change the link CA only while the CA runs |
+| `trust_domain` | `<metadata.region>.norca` (Norca) | SPIFFE trust domain of the workload certificates: lower case letters, digits, `.`, `-` and `_`, at most 255 characters. **A change rotates the CA in one step**: the new CA signs at once |
+| `leaf_cert_ttl` | `24h` (Norca) | Lifetime of a workload certificate, a Go duration of at least `10m`. Clients renew a certificate after two thirds of its lifetime. **The link certificates of region links take it too, but never last longer than 24 hours**, whatever this key says |
+| `ca_cert_ttl` | `43800h` (5 years, Norca) | Lifetime of the CA certificate; at least ten times `leaf_cert_ttl` |
+| `ca_activation_delay` | `720h` (Norca) | Time between the preparation of the next CA and its activation; `0s` activates it at once. Not negative |
+
+A lifetime of `0s` is the default of Norca, as in Norca. The plan is checked like Norca checks the block: a key that is not a Go duration, a `leaf_cert_ttl` under ten minutes and a `ca_cert_ttl` under ten times `leaf_cert_ttl` (the default one when the plan sets none) are errors.
+
+Three trust domains are in play, and none of them sets another:
+
+- `mtls.trust_domain`: the workload certificates of the region (`<region>.norca`).
+- `security.pki.spiffe.trust_domain`: the URI SANs of the agent certificates the deployer issues (`<metadata.name>.norca`).
+- `<region>.link`: the link certificates of [region links](multi-region.md#region-links), fixed by Norca.
+
+A changed value is a changed configuration: `apply` restarts the servers one by one ([How apply works](how-apply-works.md)). **Do not set an `mtls` block in `server_settings.extra` as well**; this holds for every section below. See the [`mtls` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/mtls) of Norca.
+
+```yaml
+mtls:
+  leaf_cert_ttl: 12h
+  ca_activation_delay: 168h
+```
+
+## keyring
+
+The seal of the keyring of the servers: it wraps the root keys of the keyring (Variables, workload identities) and the key of the built-in secret store on their disks. The deployer writes the same `keyring` block into the server block of `norca.hcl` on every server, as Norca asks: all servers of a region have the same seal. Without this section no block is written, and Norca uses the `aead` seal and logs a warning.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `seal` | | `shares` (the unseal key is split into shares) or `aead` (the key is stored next to the keyring; for development only). Required when the section is set. `awskms`, `gcpckms`, `scwkms` and `transit` are refused: Norca does not implement them yet |
+| `shares` | `5` (Norca) | With `shares`: the shares the first `norca operator keyring rewrap -to shares` makes, 2 to 255 |
+| `threshold` | `3` (Norca), or `shares` when that is less | With `shares`: the shares that unseal a server, 2 to `shares` |
+
+**The deployer only writes the block. It never holds, prints or enters an unseal share**, and its master key (`secret create-key`) is another key: it encrypts the secrets of the plan on the machine of the deployer, and the servers never see it. With `seal: shares`:
+
+- A new region is uninitialized until `norca operator keyring rewrap -to shares` makes the shares; the block alone converts no keyring either.
+- **Every server `apply` starts or restarts is sealed until its share holders run `norca operator unseal`.** A sealed leader refuses Variables, the secret store and mTLS certificates, so the steps after the cluster is up (`secrets`, `node_scaling`, `rigger`, `workbook`) fail until the leader is unsealed. `validate` and `plan` warn about it.
+
+A changed value is a changed configuration: `apply` restarts the servers one by one. See the [`keyring` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/keyring) and [Operating the seal](https://bacanoo-io.github.io/norca-doc/docs/operations/seal-unseal) of Norca.
+
+```yaml
+keyring:
+  seal: shares
+  shares: 5
+  threshold: 3
+```
+
+## admission
+
+Admission webhooks: the servers send a job (and with `resources: [variable]` a Variable write) to each webhook that matches it before they accept it. The deployer writes the same `admission` block into the server block of `norca.hcl` on every server, a `webhook "<name>"` block per entry. Without this section, or with no webhook, no block is written.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `webhooks[].name` | | Name of the webhook (the label of its block): letters, digits, `_`, `.` and `-`, not first; each name once. It names the files of the webhook on the servers |
+| `webhooks[].url` | | The absolute `http` or `https` URL the review is posted to; required |
+| `webhooks[].mode` | `validate` (Norca) | `validate` or `mutate` (the webhook may change the job with a JSON patch) |
+| `webhooks[].timeout` | `5s` (Norca) | Timeout of one call, a Go duration, not negative |
+| `webhooks[].failure_policy` | `fail` (Norca) | `fail` refuses the request when the webhook cannot be reached; `ignore` accepts it |
+| `webhooks[].namespaces`, `exclude_namespaces` | all, none | Namespaces (glob patterns) whose requests are sent, and those that never are |
+| `webhooks[].resources` | `[job]` (Norca) | `job`, `variable`; a `mutate` webhook cannot have `variable` |
+| `webhooks[].variable_paths` | all | Patterns of the Variable paths sent; needs `variable` |
+| `webhooks[].include_variable_items` | `false` | Send the decrypted items of a Variable; needs `variable` and an `https` URL (or `http` to a loopback address) |
+| `webhooks[].ca_file` | | Local PEM file (relative to the plan) of the CA certificates that check the certificate of the webhook |
+| `webhooks[].cert_file`, `key_file` | | Local PEM files (relative to the plan) of a client certificate and its key for mTLS with the webhook; both or neither. The key may be encrypted with the master key (`!enc:`) |
+| `webhooks[].tls_server_name` | | Server name checked in the certificate of the webhook, in place of the host of `url` |
+
+The files are read on the machine of the deployer and uploaded to every server, into the TLS directory of its paths (`/etc/norca.d/tls` on Linux): `admission-<name>-ca.pem` and `admission-<name>.pem` (0644), and `admission-<name>-key.pem` (0600); `norca.hcl` names them there. They are checked before any node is changed: a CA or certificate file must hold PEM certificates only, and the key must be the one of the certificate. A changed file restarts the servers one by one, as a changed configuration does, and the files of a webhook the plan no longer has are removed. `decommission` removes them with the other TLS files. The plan is checked like Norca checks the block, so a mistake shows up in `validate`, not at the start of a server. See the [`admission` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/admission) of Norca.
+
+```yaml
+admission:
+  webhooks:
+    - name: policy
+      url: https://policy.internal:8443/review
+      failure_policy: fail
+      exclude_namespaces: [norca-system]
+      ca_file: certs/policy-ca.pem
+      cert_file: certs/norca-admission.pem
+      key_file: certs/norca-admission-key.pem
+```
+
+## autoscaler
+
+The built-in autoscaler of the servers: the leader runs the scaling policies of the jobs and, with `node_scaling`, grows the node groups of the node scaling operator for work that does not fit. The deployer writes the same `autoscaler` block into the server block of `norca.hcl` on every server. Without this section, or with no key set, no block is written and the defaults of Norca apply. This section is not the top-level [`node_scaling`](#node_scaling) of the plan, which writes the Variables of the node scaling operator; `autoscaler.node_scaling` is the block of the servers that asks for nodes.
+
+| Key | Default (Norca) | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run the built-in autoscaler on the leader |
+| `default_engine` | `builtin` | `builtin` or `external`: the engine of scaling policies that do not name one |
+| `min_eval_interval`, `default_evaluation_interval` | `10s` | The least `evaluation_interval` of a policy, and the one of a policy without it; positive Go durations |
+| `min_cooldown`, `default_cooldown` | `10s`, `5m` | The least `cooldown` of a policy, and the one of a policy without it; not negative |
+| `settle_timeout`, `hold_warn`, `reported_ttl_max` | `10m`, `10m`, `5m` | Positive Go durations; see the Norca page |
+| `client_metrics_interval` | `10s` | The window the clients aggregate their usage over; at least `1s` |
+| `metrics_window` | `5m` | How long the leader keeps the usage; not shorter than `client_metrics_interval` |
+| `eval_workers`, `rate_limit`, `rate_limit_burst` | `10`, `10`, `50` | Evaluations at once, scaling actions per second and their burst; positive |
+| `plugin_dir` | | Directory of external plugins on the servers; required by a plugin that is not built in |
+| `apms[]`, `strategies[]` | | Plugins, a block `apm "<name>"` or `strategy "<name>"` each: `name`, `driver` (default the name), `args`, `config` (a map of texts). The built-in APMs are `nomad-apm` and `prometheus`, the built-in strategies `target-value`, `threshold`, `fixed-value`, `pass-through` and `backlog`; a built-in strategy takes no `config`, `norca` is no APM name and `backlog` no strategy name |
+| `node_scaling.expander` | `spread` | `spread`, `fill`, `priority` or `weighted`: which group of a pool grows |
+| `node_scaling.interval` | `30s` | How often the blocked work is looked at; a Go duration, not negative |
+| `node_scaling.pools[]` | | Per pool, a block `pool "<name>"` each: `name`, `expander`, `max_nodes`, `max_step` (not negative), `max_nodes_counts` (`ready` or `spec`), `balance`, `reserve_datacenter_loss` |
+
+The plan is checked like Norca checks the block. A name given twice (an APM, a strategy, a pool) is an error, where Norca would keep the last block. A changed value is a changed configuration: `apply` restarts the servers one by one. See the [`autoscaler` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/autoscaler) of Norca and [Node scaling](node-scaling-machines.md).
+
+```yaml
+autoscaler:
+  settle_timeout: 5m
+  apms:
+    - name: prometheus
+      config:
+        address: http://prometheus.service.norca:9090
+  node_scaling:
+    expander: spread
+    interval: 30s
+    pools:
+      - name: workers
+        max_nodes: 20
+```
+
+## native_service_discovery
+
+The server side of the native service catalog. The deployer writes the same `native_service_discovery` block into the server block of `norca.hcl` on every server; without this section, or with no key set, no block is written. The client side is [`client_settings.native_service_discovery`](#client_settings).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `default_overflow_fraction` | `0.2` (Norca) | The overflow fraction of topology-aware routing that the servers fill in for `discovery` blocks without one, `0` to `1`; `0` turns the overflow rule off for them. Jobs keep their value until they are submitted again |
+
+See the [`native_service_discovery` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/native_service_discovery) of Norca.
+
+```yaml
+native_service_discovery:
+  default_overflow_fraction: 0.1
+```
+
 ## consul
 
 **Norca does not need Consul.** Without this section every agent gets `auto_advertise = false`, so it does not try to register itself in a Consul agent on `127.0.0.1:8500`. With it, the agents register in the Consul agent of their node, for example the one of the `consul` module. The servers are always joined by the plan, never through Consul (`server_auto_join` and `client_auto_join` are always `false`).
@@ -349,6 +491,30 @@ Present: the nodes it selects become VM hosts. See [libvirt on the hosts](libvir
 | --- | --- | --- |
 | `store` | `builtin` | `builtin` or `external` (secrets of the built-in store are then skipped) |
 | `bootstrap[]` | | `type` (`secret`, `variable`), `path`, `namespace`, `items`, `overwrite`; see [Bootstrap secrets](secrets-and-policies.md) |
+| `server` | | The `secrets` block of the servers, below |
+
+### secrets.server
+
+The secret store of the servers. The deployer writes these keys as the `secrets` block into the server block of `norca.hcl` on every server; without them no block is written and the defaults of Norca apply. `store` and `bootstrap` are not part of the block: they are what the deployer writes into the store after the cluster is up.
+
+| Key | Default (Norca) | Description |
+| --- | --- | --- |
+| `audit_file` | | Absolute path of the append-only audit file on each server: every value read and every change of a secret |
+| `audit_rotate_bytes`, `audit_rotate_duration`, `audit_rotate_max_files` | `0`, none, `0` | Rotate the audit file by size (bytes) or age (a Go duration), and keep that many rotated files (`0`: all). Need `audit_file` |
+| `vault_fallback` | `true` | Accept jobs with `vault` blocks while the server has no Vault configuration |
+| `expiry_warning` | `168h` | How long before the expiry of a secret the leader announces it; positive |
+| `operator_max_concurrent` | `10` | Calls in flight to the operator of an operator-backed secret; not negative |
+| `operator_timeout` | `10s` | Bounds a request to an operator, with the wait for its turn; at least `1s` |
+
+The plan is checked like Norca checks the block; a rotation key without `audit_file` is an error here, where Norca would ignore it. See the [`secrets` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/secrets) of Norca.
+
+```yaml
+secrets:
+  server:
+    audit_file: /var/log/norca/secrets-audit.log
+    audit_rotate_duration: 24h
+    audit_rotate_max_files: 30
+```
 
 ## namespaces[]
 
@@ -379,6 +545,28 @@ plan's `workbook` block).
 | `pass_nodes` | `false` | Give the stack the nodes of the inventory as the variable `deployer_nodes` (a map by hostname: `address`, `host`, `role`, `node_pool`, ...); only with `stack_dir`, whose `variables.hcl` declares it. See [The nodes of the inventory](rigger.md#the-nodes-of-the-inventory) |
 | `sync_registries` | | Rigger registries of the cluster that the servers sync before the stack is sent (`global` is the global registry). Still needed for a stack with modules of a registry, though the package holds them: the servers take a source as a module of a registry only against the synced index of the global registry or the mirror tag of a registry, and refuse the stack with HTTP 503 while the index of the global registry is not synced |
 | `gitops` | | GitOps bindings: stacks of repositories, see [gitops](#gitops). The section may hold them alone, without `stack` or `stack_dir` |
+| `server` | | The `rigger` block of the servers, below. The section may hold it alone, without `stack` or `stack_dir` |
+
+### rigger.server
+
+The limits of Rigger on the servers: the Git fetches of GitOps and the evaluation of modules and stacks. The deployer writes these keys as the `rigger` block into the server block of `norca.hcl` on every server; without them no block is written and the defaults of Norca apply.
+
+| Key | Default (Norca) | Description |
+| --- | --- | --- |
+| `fetch_tree_max_bytes`, `fetch_file_max_bytes`, `fetch_mirror_max_bytes` | `1GiB`, `128MiB`, `1GiB` | Sizes (`512MiB`, `2GiB`): the files of the tree of one fetched commit, one file of it, and one clone or fetch of a mirror |
+| `fetch_tree_max_files` | `100000` | Files of the tree of one fetched commit |
+| `evaluation_max_steps` | `1000000` | Steps of one evaluation of a module or a stack |
+| `evaluation_max_memory` | `1GiB` | Memory of the process that evaluates the modules and stacks; a size |
+| `evaluation_max_time` | `60s` | How long one evaluation in that process may take; a Go duration, not negative |
+
+Sizes and numbers are checked like Norca checks them. See the [`rigger` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/rigger) of Norca.
+
+```yaml
+rigger:
+  server:
+    evaluation_max_memory: 512MiB
+    evaluation_max_time: 2m
+```
 
 **The stack is applied in the region its own `rigger` block names**, and in the region of the plan when it names none. `stack_dir` is a directory of its own, not the one of the plan. The deployer packs the stack and the servers evaluate it; `run_on`, `mode` and `binary` are no longer keys of the section, and a plan that has one is refused. See [Rigger stacks](rigger.md).
 
@@ -611,7 +799,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `bootstrap_expect` | number of masters with the role `voter` | Must equal the number of masters with the role `voter` |
 | `raft_multiplier` | `1` | Raft timing multiplier, `1` to `10` |
 | `log_level` | `INFO` | Agent log level: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`, in any case |
-| `extra` | | HCL appended inside the server block (an `extra { ... }` block in HCL) |
+| `extra` | | HCL appended inside the server block (an `extra { ... }` block in HCL), after the blocks the plan writes. A block the plan has a section for (`backup`, `metrics_store`, `bus`, `mtls`, `keyring`, `admission`, `autoscaler`, `native_service_discovery`, `rigger.server`, `secrets.server`) belongs in that section: the same block in `extra` too is a second block, which the agent refuses or reads in place of the first |
 
 ### client_settings
 
@@ -630,10 +818,31 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `host_networks[]` | | `name`, `interface` or `cidr`, `reserved_ports` |
 | `reserved` | | `cpu`, `memory`, `disk`, `reserved_ports` |
 | `drain_on_shutdown` | | `deadline` (default 1h), `force`, `ignore_system_jobs` |
-| `extra` | | HCL appended inside the client block (an `extra { ... }` block in HCL) |
+| `native_service_discovery.default_healthy_only` | `false` (Norca) | Service lookups of the workloads of the client return only healthy instances unless they ask otherwise |
+| `usage.enabled` | `true` (Norca) | The client reports the usage of its task groups and of its host on the system bus |
+| `usage.app_metrics` | `true` (Norca) | The client reads the metrics endpoints of its allocations (the `metrics` block of a job) |
+| `usage.app_scrape_timeout` | `2s` (Norca) | How long one read of a metrics endpoint may take; a positive Go duration |
+| `bus.enabled` | `true` (Norca) | The client uses the system bus of the servers |
+| `dns` | | The built-in DNS server of the client: `enabled`, `bind` (`host:port`, default `127.0.0.1:8600`), `domain` (`norca`), `consul_compat`, `recursors`, `ttl` (`5s`), `namespaces` (`[default]`); see [Client blocks of Norca](#client-blocks-of-norca) |
+| `extra` | | HCL appended inside the client block (an `extra { ... }` block in HCL), after the blocks the plan writes; a block of the keys above belongs in its key, not in `extra` |
 | `cni_subnet`, `cni_plugins` | | Reserved; not applied yet |
 
 `client_defaults` takes the same keys; see [Node labels, pools and resources](node-labels-and-pools.md).
+
+#### Client blocks of Norca
+
+`native_service_discovery`, `usage`, `bus` and `dns` become blocks of the same names in the client block of `norca.hcl`, on every node that runs a client and on the machines of the node scaling operator (`node_scaling.client`). A node that sets one of them takes it whole in place of the one of `client_defaults`. A block without a key set writes nothing, and the defaults of Norca apply. The `dns` keys are checked like Norca checks them: `bind` is `host:port`, `domain` a DNS name, `ttl` a Go duration (not negative), `namespaces` names or glob patterns whose first one is a name, and `consul_compat` cannot go with the domain `consul`. The `token` of the `dns` block is not a key of the plan: without it the DNS server reads the catalog with the node's own identity. See the [`client` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/client) and the [`dns` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/dns) of Norca.
+
+```yaml
+client_defaults:
+  native_service_discovery:
+    default_healthy_only: true
+  usage:
+    app_scrape_timeout: 3s
+  dns:
+    enabled: true
+    recursors: [1.1.1.1]
+```
 
 ### node_pools[]
 

@@ -116,6 +116,15 @@ With `security.region_links` (see [Region links](multi-region.md#region-links)) 
 - **Never a stray root.** A region that already has an intermediate keeps its root, and nothing is changed: when `ca_dir` holds no root the step stops with an error that names the fingerprint of the region's root and the directory, and when it holds another root that no rotation of `ca_dir` led to, with both fingerprints and the directory. A region whose intermediate the servers dropped because its key was lost (`norca mtls link-ca request -force`) still has its root: the step refuses the same way, and with the root of the region it installs a new intermediate.
 - **Rotation.** An `AUTO_GENERATE` root is rotated in two steps when a third of its lifetime is left, or at once with `pki rotate-link-root --immediately` when its key may be known to someone else: see [Rotating the link root](multi-region.md#rotating-the-link-root). The key of the old root is deleted at the switch. A one-step rotation cuts the links between the regions that moved and those that have not until every region is applied.
 
+## Workload mTLS and the keyring of the servers
+
+Two security blocks of the servers are sections of the plan, written into `norca.hcl` of every server:
+
+- **[`mtls`](configuration.md#mtls)**: the CA of native mTLS, which the leader runs. Its trust domain (`<region>.norca`) is not `pki.spiffe.trust_domain`, which goes into the agent certificates the deployer issues, nor `<region>.link`, the trust domain of region links. `leaf_cert_ttl` sets the lifetime of the workload certificates; the link certificates take it too but last at most 24 hours. Region links need the CA: `mtls.enabled: false` with `security.region_links` is an error.
+- **[`keyring`](configuration.md#keyring)**: the seal of the keyring. The deployer never holds or enters unseal shares, and its master key is not part of the seal. With `seal: shares` each server that `apply` starts or restarts is sealed until its share holders unseal it.
+
+The files of [admission webhooks](configuration.md#admission) (a CA bundle, a client certificate and its key) are read on the machine of the deployer, the key decrypted with the master key when it is encrypted, and uploaded into the TLS directory of every server.
+
 ## Gossip encryption
 
 `security.gossip_encryption_key` accepts:
@@ -172,4 +181,4 @@ When the known hosts files have keys of the node, the deployer asks the node onl
 - `secret create-key` never overwrites an existing key: the key decrypts your existing secrets. **Do not lose it: with it gone, the encrypted CA key and the encrypted link root key cannot be read.**
 - `ca_dir` of `security.region_links`: `link-root.pem` (mode 0644, public) and `link-root.key` (mode 0600, encrypted with the master key when there is one), and during a rotation `link-root-next.pem`, `link-root-next.key` (the same modes) and `link-rotation.json` (mode 0644). The root is replaced only by a rotation; a key in the clear is rewritten, encrypted, once a master key exists.
 - The key files of `pki issue-intermediate` and `pki issue-node-ca` (`certs/*-ca-key.pem`, mode 0600) are plain text: the operator or the PKI that uses them needs the key itself.
-- On the nodes, the TLS directory is 0700, keys are 0600, and script environment files are 0600 and deleted after use.
+- On the nodes, the TLS directory is 0700, keys are 0600, and script environment files are 0600 and deleted after use. The files of the admission webhooks are in the TLS directory of the servers: `admission-<name>-ca.pem` and `admission-<name>.pem` (0644), `admission-<name>-key.pem` (0600).

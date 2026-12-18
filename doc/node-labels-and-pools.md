@@ -135,7 +135,7 @@ Without it the agents keep their default range 20000-32000 and the configuration
 
 ## Settings the deployer does not model
 
-`client_settings.extra` and `server_settings.extra` are appended inside the client or server block of `norca.hcl`, for keys such as `max_kill_timeout`, `cpu_total_compute` or `num_schedulers`:
+`client_settings.extra` and `server_settings.extra` are appended inside the client or server block of `norca.hcl`, for keys such as `max_kill_timeout`, `cpu_total_compute` or `num_schedulers`. The blocks of Norca that the plan has sections for are written from those sections, which the deployer checks: on the servers [`mtls`](configuration.md#mtls), [`keyring`](configuration.md#keyring), [`admission`](configuration.md#admission), [`autoscaler`](configuration.md#autoscaler), [`native_service_discovery`](configuration.md#native_service_discovery), [`rigger.server`](configuration.md#riggerserver), [`secrets.server`](configuration.md#secretsserver), `backup`, `metrics_store` and `bus`; on the clients the [Norca blocks of `client_settings`](configuration.md#client-blocks-of-norca). Do not write those blocks in `extra` as well:
 
 ```yaml
 client_settings:

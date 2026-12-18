@@ -167,6 +167,30 @@ bus {                                  # The same bus block on every server (the
   consul_kv_max_bytes = "256MiB"       # Size limit of the Consul KV; its values are encrypted
 }                                      # with the keyring.
 
+mtls {                                 # The same mtls block on every server: the CA of native mTLS.
+  leaf_cert_ttl = "12h"                # Workload certificates (at least 10m); link certificates of
+}                                      # region links take it too, but last 24h at most.
+
+# The seal of the keyring. With shares every server that apply restarts is
+# sealed until its share holders unseal it (norca operator unseal); the
+# deployer never holds the shares.
+# keyring {
+#   seal      = "shares"
+#   shares    = 5
+#   threshold = 3
+# }
+
+# Admission webhooks the servers call before they accept a job; the files are
+# uploaded into the TLS directory of every server.
+# admission {
+#   webhooks {
+#     name               = "policy"
+#     url                = "https://policy.internal:8443/review"
+#     exclude_namespaces = ["norca-system"]
+#     ca_file            = "certs/policy-ca.pem"
+#   }
+# }
+
 # Names in /etc/hosts of the Linux nodes, in a section of the deployer (a few
 # names; DNS for many):
 # hosts {

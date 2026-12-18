@@ -7,6 +7,18 @@ GitHub release.
 
 ### Added
 
+- Sections for the blocks of Norca that only `server_settings.extra` and `client_settings.extra` could set,
+  checked as Norca checks them and written into `norca.hcl`: `mtls` (the CA of native mTLS: `enabled`,
+  `trust_domain`, `leaf_cert_ttl`, `ca_cert_ttl`, `ca_activation_delay`; `mtls.enabled: false` with
+  `security.region_links` is an error), `keyring` (the seal: `shares` or `aead`; `validate` warns that a server
+  restarted with the shares seal is sealed), `admission` (webhooks; their CA, certificate and key files are read
+  on the machine of the deployer, the key decrypted with the master key when it is encrypted, and uploaded into
+  the TLS directory of every server), `autoscaler` (with its APM and strategy plugins and `node_scaling`),
+  `native_service_discovery` (`default_overflow_fraction`), `rigger.server` (the Rigger limits of the servers) and
+  `secrets.server` (the audit file and the operator limits of the secret store) on the servers, and
+  `native_service_discovery`, `usage`, `bus` and `dns` in `client_settings`, `client_defaults` and
+  `node_scaling.client`. A section without a key writes no block. See the
+  [Configuration Reference](doc/configuration.md#mtls).
 - `security.region_links` keeps the link CA of region links: `ca: AUTO_GENERATE` with a `ca_dir` that the plans of
   every region share has the first `apply` create the link root there (its key encrypted with the master key when
   there is one), and `apply`, `gitops run` and every hour `gitops daemon` install the link intermediate of the
