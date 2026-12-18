@@ -42,3 +42,21 @@ func TestValidateKeyring(t *testing.T) {
 		}
 	}
 }
+
+// validate warns about what the shares seal means for an apply;
+// aead and no keyring section are silent.
+func TestKeyringWarning(t *testing.T) {
+	for seal, want := range map[string]bool{"": false, "aead": false, "shares": true} {
+		p := validPlan()
+		if seal != "" {
+			p.Keyring = &KeyringConfig{Seal: seal}
+		}
+		found := false
+		for _, w := range p.Warnings() {
+			found = found || strings.Contains(w, "keyring: with the shares seal every server that apply starts or restarts is sealed")
+		}
+		if found != want {
+			t.Errorf("seal %q: warning %v, want %v", seal, found, want)
+		}
+	}
+}

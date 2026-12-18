@@ -293,7 +293,7 @@ The seal of the keyring of the servers: it wraps the root keys of the keyring (V
 **The deployer only writes the block. It never holds, prints or enters an unseal share**, and its master key (`secret create-key`) is another key: it encrypts the secrets of the plan on the machine of the deployer, and the servers never see it. With `seal: shares`:
 
 - A new region is uninitialized until `norca operator keyring rewrap -to shares` makes the shares; the block alone converts no keyring either.
-- **Every server `apply` starts or restarts is sealed until its share holders run `norca operator unseal`.** A sealed leader refuses Variables, the secret store and mTLS certificates, so the steps after the cluster is up (`secrets`, `node_scaling`, `rigger`, `workbook`) fail until the leader is unsealed. `validate` and `plan` warn about it.
+- **Every server `apply` starts or restarts is sealed until its share holders run `norca operator unseal`.** A sealed leader refuses Variables, the secret store and mTLS certificates, so the steps after the cluster is up (`secrets`, `node_scaling`, `rigger`, `workbook`) fail until the leader is unsealed. `validate` warns about it.
 
 A changed value is a changed configuration: `apply` restarts the servers one by one. See the [`keyring` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/keyring) and [Operating the seal](https://bacanoo-io.github.io/norca-doc/docs/operations/seal-unseal) of Norca.
 
