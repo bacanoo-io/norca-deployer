@@ -78,7 +78,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	sb.WriteString("  ca_file   = {{hcl .CAFile}}\n")
 	sb.WriteString("  cert_file = {{hcl .CertFile}}\n")
 	sb.WriteString("  key_file  = {{hcl .KeyFile}}\n\n")
-	sb.WriteString(fmt.Sprintf("  verify_server_hostname = %t\n", plan.Security.VerifyServerHostname))
+	sb.WriteString(fmt.Sprintf("  verify_server_hostname = %t\n", plan.Security.VerifiesServerHostname()))
 	sb.WriteString(fmt.Sprintf("  verify_https_client    = %t\n", plan.Security.VerifyHTTPSClient))
 	sb.WriteString("}\n\n")
 

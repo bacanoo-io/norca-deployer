@@ -159,7 +159,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | Key | Default | Description |
 | --- | --- | --- |
 | `tls_enabled` | `false` | mTLS for HTTP and RPC |
-| `verify_server_hostname` | `false` | Check role names on RPC |
+| `verify_server_hostname` | `true` | Check the role names of the RPC certificates (`server.<region>.norca`, `client.<region>.norca`); `false` accepts any certificate of the cluster CA as a server's |
 | `verify_https_client` | `false` | Require client certificates on the HTTP API; issues `certs/cli.pem` |
 | `gossip_encryption_key` | | `AUTO_GENERATE`, a base64 key (16/24/32 bytes), an `!enc:` secret, or empty |
 | `pki.ca_cert_path`, `pki.ca_key_path` | | Use an existing CA; set both or neither |

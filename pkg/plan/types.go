@@ -522,7 +522,13 @@ func (p PortsConfig) BusPorts() (bus, cluster int) {
 type SecurityConfig struct {
 	TLSEnabled               bool `yaml:"tls_enabled" json:"tls_enabled"`
 	AutoGenerateCertificates bool `yaml:"auto_generate_certificates" json:"auto_generate_certificates"`
-	VerifyServerHostname     bool `yaml:"verify_server_hostname" json:"verify_server_hostname"`
+	// VerifyServerHostname has the agents check the role in the RPC
+	// certificates: server.<region>.norca for the servers (Raft, server
+	// RPCs) and client.<region>.norca for the clients. Unset means true:
+	// with false any certificate of the cluster CA, a client's or the
+	// worker pool certificate too, is accepted as a server's. Read it with
+	// VerifiesServerHostname.
+	VerifyServerHostname *bool `yaml:"verify_server_hostname,omitempty" json:"verify_server_hostname,omitempty"`
 	// VerifyHTTPSClient requires a client certificate on the HTTP API; the
 	// deployer then issues certs/cli.pem for operators.
 	VerifyHTTPSClient bool `yaml:"verify_https_client,omitempty" json:"verify_https_client,omitempty"`
@@ -535,6 +541,12 @@ type SecurityConfig struct {
 	// link root that the regions share and the intermediate of this
 	// region, signed by it and renewed before it expires.
 	RegionLinks *RegionLinksConfig `yaml:"region_links,omitempty" json:"region_links,omitempty"`
+}
+
+// VerifiesServerHostname returns verify_server_hostname of the agents: true
+// unless the plan sets it to false.
+func (s *SecurityConfig) VerifiesServerHostname() bool {
+	return s.VerifyServerHostname == nil || *s.VerifyServerHostname
 }
 
 // RegionLinksConfig is security.region_links, the link CA of region links.

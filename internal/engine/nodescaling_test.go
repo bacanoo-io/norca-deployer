@@ -25,7 +25,6 @@ metadata: {name: prod, region: eu}
 release: {version: v0.2.0}
 security:
   tls_enabled: true
-  verify_server_hostname: true
   acl: {enabled: true}
   pki:
     spiffe: {enabled: true, trust_domain: prod.example}

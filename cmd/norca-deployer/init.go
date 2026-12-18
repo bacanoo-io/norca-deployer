@@ -40,7 +40,7 @@ func newInitCmd() *cobra.Command {
 				Security: config.SecurityConfig{
 					TLSEnabled:               true,
 					AutoGenerateCertificates: true,
-					VerifyServerHostname:     true,
+					VerifyServerHostname:     new(true),
 					GossipEncryptionKey:      "AUTO_GENERATE",
 					PKI: &config.PKIConfig{
 						GenerateWorkerPoolCert: true,

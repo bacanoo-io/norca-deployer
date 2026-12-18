@@ -20,7 +20,7 @@ With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
 
 Node certificates are valid for 3 years, and never beyond the end of the CA that signs them. The deployer has no CA rotation: when the CA has less than 180 days left, `apply` warns.
 
-Norca checks the role names, not the peer IP addresses (`verify_server_hostname: true`). A client certificate is therefore independent of the node address. With `pki.generate_worker_pool_cert: true`, `certs/client-pool.pem` is issued once for clients that join outside the deployer.
+Norca checks the role names, not the peer IP addresses (`verify_server_hostname`, on unless the plan sets it to `false`): a Raft connection or a server RPC needs `server.<region>.norca`, a client RPC `client.<region>.norca`. A client certificate is therefore independent of the node address, and it cannot act as a server's. With `verify_server_hostname: false` only the CA is checked: any certificate of the cluster CA, a client's or the worker pool certificate too, is taken for a server's by the agents that connect to it, and is accepted for Raft and the server RPCs. With `pki.generate_worker_pool_cert: true`, `certs/client-pool.pem` is issued once for clients that join outside the deployer.
 
 An existing certificate on a node is kept while it is signed by the CA, carries the expected names (and exactly the expected SPIFFE ID) and is valid for more than 30 days (or, near the end of the CA, until the CA ends: a new certificate could not live longer). Otherwise it is re-issued and the agent restarts.
 

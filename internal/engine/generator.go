@@ -129,7 +129,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 			sb.WriteString(fmt.Sprintf("  distrusted_ca_file = %q\n", joinPath(paths, paths.TLSDir, distrustedCAFile)))
 		}
 		sb.WriteString("\n")
-		sb.WriteString(fmt.Sprintf("  verify_server_hostname = %t\n", plan.Security.VerifyServerHostname))
+		sb.WriteString(fmt.Sprintf("  verify_server_hostname = %t\n", plan.Security.VerifiesServerHostname()))
 		sb.WriteString(fmt.Sprintf("  verify_https_client    = %t\n", plan.Security.VerifyHTTPSClient))
 		sb.WriteString("}\n\n")
 	}
