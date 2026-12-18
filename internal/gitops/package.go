@@ -328,7 +328,8 @@ func validateValueFiles(ctx context.Context, eng *rigger.Engine, s *rigger.Stack
 
 // uncheckedJobs takes the job of a module without decoding it, named by
 // its label. The job specification is Norca's, and so is its decoder, which
-// this program does not link (it carries no Norca package): a validation
+// this program does not link (it carries no Norca package but the link CA
+// rules of api/mtls/linkca): a validation
 // here checks a stack but its jobs, and the servers' plan checks those.
 type uncheckedJobs struct{}
 

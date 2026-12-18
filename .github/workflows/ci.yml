@@ -56,10 +56,12 @@ jobs:
         run: go vet ./...
 
       # norca-deployer never carries the Norca API client or the controller
-      # SDK: only norca-gitops (internal/operator) imports them.
+      # SDK: only norca-gitops (internal/operator) imports them. The one
+      # exception is api/mtls/linkca, the link CA certificate rules shared
+      # with the servers; it imports only the standard library.
       - name: norca-deployer imports no Norca package
         run: |
-          deps="$(go list -deps ./cmd/norca-deployer)"
+          deps="$(go list -deps ./cmd/norca-deployer | grep -v -x github.com/bacanoo-io/norca/norca/api/mtls/linkca || true)"
           test "$(grep -c bacanoo-io/norca/norca <<<"$deps")" = 0 || { grep bacanoo-io/norca/norca <<<"$deps"; exit 1; }
 
       - name: Test
