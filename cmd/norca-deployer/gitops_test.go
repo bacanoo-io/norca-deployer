@@ -838,6 +838,126 @@ func TestLinkCAMaintenance(t *testing.T) {
 	}
 }
 
+// linkCARegion is the link CA API of region eu for the daemon's maintenance
+// test: it keeps the key of the pending request, checks an installed
+// intermediate as the servers do, and reports it in the status.
+type linkCARegion struct {
+	fingerprint string
+	key         *ecdsa.PrivateKey
+	notBefore   time.Time
+	notAfter    time.Time
+	calls       []string
+}
+
+func (r *linkCARegion) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+	r.calls = append(r.calls, method+" "+path)
+	switch {
+	case method == http.MethodGet && path == "/v1/mtls/link-ca/status?region=eu":
+		data, err := json.Marshal(map[string]any{
+			"TrustDomain": "eu.link", "Installed": true, "NotBefore": r.notBefore, "NotAfter": r.notAfter,
+			"RootFingerprint": r.fingerprint, "Pending": r.key != nil,
+		})
+		return http.StatusOK, string(data), err
+	case method == http.MethodPut && path == "/v1/mtls/link-ca/request?region=eu":
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return 0, "", err
+		}
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+		if err != nil {
+			return 0, "", err
+		}
+		r.key = key
+		data, err := json.Marshal(map[string]string{"CSR": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))})
+		return http.StatusOK, string(data), err
+	case method == http.MethodPut && path == "/v1/mtls/link-ca?region=eu":
+		if refusal := r.install(body); refusal != "" {
+			return http.StatusBadRequest, refusal, nil
+		}
+		return http.StatusOK, "{}", nil
+	}
+	return http.StatusBadRequest, "unexpected " + method + " " + path, nil
+}
+
+// install checks an install as the servers do and returns why it is
+// refused, or "" when the intermediate is installed.
+func (r *linkCARegion) install(body []byte) string {
+	var in struct{ CertPEM, RootPEM string }
+	if err := json.Unmarshal(body, &in); err != nil {
+		return err.Error()
+	}
+	if r.key == nil {
+		return "no pending request"
+	}
+	if err := linkca.CheckIntermediate([]byte(in.CertPEM), []byte(in.RootPEM), "eu", r.key.Public()); err != nil {
+		return err.Error()
+	}
+	if fp, err := linkca.RootFingerprint([]byte(in.RootPEM)); err != nil || fp != r.fingerprint {
+		return fmt.Sprintf("root %s, %v", fp, err)
+	}
+	block, _ := pem.Decode([]byte(in.CertPEM))
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err.Error()
+	}
+	r.key, r.notBefore, r.notAfter = nil, cert.NotBefore, cert.NotAfter
+	return ""
+}
+
+// A pass of the daemon's maintenance renews an intermediate past two thirds
+// of its lifetime: it requests, signs with the root of ca_dir for the
+// region of the plan and installs, and the next pass finds nothing to do.
+// The root key is read without the step of apply that encrypts it: the
+// daemon never writes ca_dir.
+func TestLinkCAMaintenance_RenewsTheIntermediate(t *testing.T) {
+	testMasterKey(t)
+	planFile, caDir := linkCAPlan(t)
+	plan, err := config.LoadFromFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := writeLinkRoot(t, caDir, time.Now().AddDate(-1, 0, 0))
+	before, err := os.ReadFile(filepath.Join(caDir, config.LinkRootKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two years, of which 100 days are left: past two thirds.
+	region := &linkCARegion{fingerprint: fp, notAfter: time.Now().Add(100 * 24 * time.Hour)}
+	region.notBefore = region.notAfter.AddDate(-2, 0, 0)
+
+	maintain, err := linkCAMaintenance(plan, region)
+	if err != nil || maintain == nil {
+		t.Fatalf("maintenance %v, %v", maintain != nil, err)
+	}
+	report, err := maintain(t.Context())
+	if err != nil || !strings.Contains(report, "intermediate installed (") {
+		t.Fatalf("first pass: %q, %v (calls %v)", report, err, region.calls)
+	}
+	want := []string{
+		"GET /v1/mtls/link-ca/status?region=eu",
+		"PUT /v1/mtls/link-ca/request?region=eu",
+		"PUT /v1/mtls/link-ca?region=eu",
+	}
+	if !slices.Equal(region.calls, want) {
+		t.Fatalf("calls %v, want %v", region.calls, want)
+	}
+	if left := time.Until(region.notAfter); left < 700*24*time.Hour {
+		t.Fatalf("the new intermediate ends on %s", region.notAfter)
+	}
+
+	region.calls = nil
+	if report, err = maintain(t.Context()); err != nil || strings.Contains(report, "installed") {
+		t.Fatalf("second pass: %q, %v", report, err)
+	}
+	if want := []string{"GET /v1/mtls/link-ca/status?region=eu"}; !slices.Equal(region.calls, want) {
+		t.Fatalf("second pass calls %v", region.calls)
+	}
+	after, err := os.ReadFile(filepath.Join(caDir, config.LinkRootKeyFile))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the daemon changed the root key file: %v", err)
+	}
+}
+
 // fakeAPI is an APIClient that answers with a function.
 type fakeAPI func(method, path string) (int, string)
 
