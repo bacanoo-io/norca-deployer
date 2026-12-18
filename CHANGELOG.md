@@ -40,10 +40,6 @@ GitHub release.
   the region of the servers, read before the fetch), so one binding fetches a directory per region. See
   [GitOps](doc/gitops.md#one-repository-for-several-regions).
 
-- `ui.region_urls` of the plan lists the web UIs of the regions: the deployer writes it into the `ui` block of every
-  agent's `norca.hcl`, and the region switcher of the UI links to them. Every key must be a region name, and every
-  URL an absolute `http` or `https` URL without `${` or `%{`. See
-  [Multi-region](doc/multi-region.md#the-region-links-of-the-ui).
 - A binding's `values_files` (the daemon's, and the new `values_files` of a Binding of `norca-gitops`) can name a
   values file of each region kept outside `regions/`, or raise the region file above the entries before it:
   `${region}` in an entry is the binding's `region`, else the region of the servers, read before the fetch

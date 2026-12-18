@@ -513,9 +513,6 @@ func (p *DeploymentPlan) Validate() error {
 	if err := p.validateConsul(); err != nil {
 		return err
 	}
-	if err := p.validateUI(); err != nil {
-		return err
-	}
 	if err := p.validateHostPackages(); err != nil {
 		return err
 	}

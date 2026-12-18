@@ -85,18 +85,9 @@ NORCA_ADDR=https://us-east.example.com:4646    NORCA_TOKEN=<token of us-east>   
 
 A job, a Rigger stack or a GitOps binding is submitted in each region on its own. A stack or a binding that names a region is refused by the servers of any other region, so let it name none (it is then of the region of the servers it reaches) or the region it is sent to.
 
-## The region links of the UI
+## The web UI of a region
 
-The web UI of a region shows its own region. Its region switcher links to the UIs of the other regions that the plan lists in `ui.region_urls` ([configuration](configuration.md#ui)); the deployer writes them into the `ui` block of every agent:
-
-```yaml
-ui:
-  region_urls:
-    eu-central: https://eu-central.example.com:4646/ui
-    us-east: https://us-east.example.com:4646/ui
-```
-
-Put the same map into the plan of every region: the agents ignore the entry of their own region. The UI of the other region asks for a sign-in with a token of that region.
+The web UI of a region manages that region only and links to no other region. Open the UI of each region at an address of that region and sign in with a token of that region.
 
 ## One GitOps repository for every region
 

@@ -142,7 +142,6 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	}
 
 	writeConsul(&sb, plan.Consul, opts.ConsulToken)
-	writeUI(&sb, plan.UI)
 
 	// Server block
 	if isMaster {
@@ -268,28 +267,6 @@ func writeConsul(sb *strings.Builder, c *config.ConsulConfig, token string) {
 	}
 	sb.WriteString("  server_auto_join = false\n")
 	sb.WriteString("  client_auto_join = false\n")
-	sb.WriteString("}\n\n")
-}
-
-// writeUI writes the ui block of an agent: the region links of the web UI.
-// Without links there is no block. A ui block without enabled turns the UI
-// of Norca off, so the block keeps it on as it is without one.
-func writeUI(sb *strings.Builder, u *config.UIConfig) {
-	if u.Empty() {
-		return
-	}
-	regions := u.Regions()
-	width := 0
-	for _, r := range regions {
-		width = max(width, len(strconv.Quote(r)))
-	}
-	sb.WriteString("ui {\n")
-	sb.WriteString("  enabled = true\n\n")
-	sb.WriteString("  region_urls = {\n")
-	for _, r := range regions {
-		sb.WriteString(fmt.Sprintf("    %-*s = %q\n", width, strconv.Quote(r), u.RegionURLs[r]))
-	}
-	sb.WriteString("  }\n")
 	sb.WriteString("}\n\n")
 }
 

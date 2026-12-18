@@ -4,7 +4,6 @@
 package engine
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
-	"github.com/hashicorp/hcl"
 )
 
 func TestGenerateBackupBlock(t *testing.T) {
@@ -347,25 +345,15 @@ func genPlan() *config.DeploymentPlan {
 // output (NORCA_DEPLOYER_UPDATE_GOLDEN=1).
 var goldenUpdate = os.Getenv("NORCA_DEPLOYER_UPDATE_GOLDEN") == "1"
 
-// A server and a client render as their golden files: of a plan with ACLs,
-// of one with the region links of the UI, and of one without either. The
-// servers join the servers of the plan only.
+// A server and a client render as their golden files: of a plan with ACLs
+// and of one without. The servers join the servers of the plan only.
 func TestGenerateGolden(t *testing.T) {
 	acl := func() *config.DeploymentPlan {
 		plan := genPlan()
 		plan.Security.ACL = &config.ACLConfig{Enabled: true}
 		return plan
 	}
-	ui := func() *config.DeploymentPlan {
-		plan := genPlan()
-		plan.UI = &config.UIConfig{RegionURLs: map[string]string{
-			"us":      "https://us.example.com:4646/ui",
-			"eu-1":    "https://eu-1.example.com:4646/ui",
-			"ap.east": "http://10.0.2.11:4646",
-		}}
-		return plan
-	}
-	for name, mk := range map[string]func() *config.DeploymentPlan{"acl": acl, "plain": genPlan, "ui": ui} {
+	for name, mk := range map[string]func() *config.DeploymentPlan{"acl": acl, "plain": genPlan} {
 		for _, master := range []bool{true, false} {
 			file := name + "-client.hcl"
 			if master {
@@ -395,44 +383,6 @@ func TestGenerateGolden(t *testing.T) {
 					t.Errorf("the configuration changed:\n--- got\n%s\n--- want\n%s", got, want)
 				}
 			})
-		}
-	}
-}
-
-// Norca reads the ui block of the written configuration back as the plan
-// set it (its parser, HCL 1, into the fields of its ui block): quotes,
-// backslashes, a lone $ or %, and letters beyond ASCII in a URL included.
-func TestGenerateUIReadsBack(t *testing.T) {
-	t.Parallel()
-
-	want := map[string]string{
-		"eu-1":    `https://eu-1.example.com:4646/ui/"a"\b?c=é&d=$e%20f`,
-		"us":      "https://us.example.com/ui",
-		"ap.east": "http://10.0.2.11:4646",
-	}
-	plan := genPlan()
-	plan.UI = &config.UIConfig{RegionURLs: want}
-	for _, master := range []bool{true, false} {
-		node := &plan.Inventory.Clients[0]
-		if master {
-			node = &plan.Inventory.Masters[0]
-		}
-		text := GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), master, GenOptions{})
-
-		var got struct {
-			UI *struct {
-				Enabled    *bool             `hcl:"enabled"`
-				RegionURLs map[string]string `hcl:"region_urls"`
-			} `hcl:"ui"`
-		}
-		if err := hcl.Decode(&got, text); err != nil {
-			t.Fatalf("server %t: %v\n%s", master, err, text)
-		}
-		if got.UI == nil || got.UI.Enabled == nil || !*got.UI.Enabled {
-			t.Fatalf("server %t: the ui block does not keep the UI on: %+v", master, got.UI)
-		}
-		if !maps.Equal(got.UI.RegionURLs, want) {
-			t.Fatalf("server %t: region_urls read back as %q, want %q", master, got.UI.RegionURLs, want)
 		}
 	}
 }
