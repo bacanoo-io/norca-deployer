@@ -34,7 +34,7 @@ require (
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/go-git/go-git/v6 v6.0.0-beta.1
-	github.com/hashicorp/cronexpr v1.1.2
+	github.com/hashicorp/cronexpr v1.1.3
 	github.com/hashicorp/hcl v1.0.0
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/nats-io/nkeys v0.4.17
