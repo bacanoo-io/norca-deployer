@@ -92,7 +92,7 @@ network {
 
 ## Reserved resources
 
-`reserved` keeps CPU (MHz), memory and disk (MB) and ports for the operating system and for the services outside Norca (Docker, sshd, monitoring agents); the scheduler does not offer them to allocations:
+`reserved` keeps CPU (MHz), memory and disk (MB) and ports for the operating system and for the services outside Norca (Docker, sshd, monitoring agents); the scheduler does not offer them to allocations. The disk is taken once from the size of the volume of the alloc dir:
 
 ```yaml
 client_settings:
