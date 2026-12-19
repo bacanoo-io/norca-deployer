@@ -415,7 +415,8 @@ func validateHostFacts(n *NodeConfig) error {
 var agentLogLevels = []string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF"}
 
 // validateServerSettings refuses what the Norca agent refuses at its start:
-// a raft_multiplier outside 1 to 10, an unknown log level.
+// a raft_multiplier outside 1 to 10, an unknown log level, a
+// worker_shutdown_timeout that is no duration or is negative.
 func validateServerSettings(s *ServerSettings) error {
 	if s == nil {
 		return nil
@@ -425,6 +426,15 @@ func validateServerSettings(s *ServerSettings) error {
 	}
 	if s.LogLevel != "" && !slices.Contains(agentLogLevels, strings.ToUpper(s.LogLevel)) {
 		return fmt.Errorf("server_settings.log_level %q must be one of %s", s.LogLevel, strings.Join(agentLogLevels, ", "))
+	}
+	if s.WorkerShutdownTimeout != "" {
+		d, err := time.ParseDuration(s.WorkerShutdownTimeout)
+		if err != nil {
+			return fmt.Errorf("server_settings.worker_shutdown_timeout %q is not a duration such as \"30s\"", s.WorkerShutdownTimeout)
+		}
+		if d < 0 {
+			return fmt.Errorf("server_settings.worker_shutdown_timeout %q must not be negative", s.WorkerShutdownTimeout)
+		}
 	}
 	return nil
 }

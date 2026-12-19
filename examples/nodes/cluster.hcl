@@ -462,6 +462,7 @@ inventory {
       bootstrap_expect = 3
       raft_multiplier  = 1
       log_level        = "INFO"
+      # worker_shutdown_timeout = "30s" # Wait for the scheduling workers on shutdown; 0 = no wait.
       # role           = "voter"         # voter (default), standby or observer.
     }
   }

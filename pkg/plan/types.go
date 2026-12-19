@@ -1329,6 +1329,10 @@ type ServerSettings struct {
 	BootstrapExpect int    `yaml:"bootstrap_expect" json:"bootstrap_expect"`
 	RaftMultiplier  int    `yaml:"raft_multiplier,omitempty" json:"raft_multiplier,omitempty"`
 	LogLevel        string `yaml:"log_level,omitempty" json:"log_level,omitempty"`
+	// WorkerShutdownTimeout is how long the server waits for its scheduling
+	// workers when it shuts down (norca server.worker_shutdown_timeout): a
+	// duration, "0" for no wait. Empty leaves the agent default, 30s.
+	WorkerShutdownTimeout string `yaml:"worker_shutdown_timeout,omitempty" json:"worker_shutdown_timeout,omitempty"`
 	// Extra is HCL appended inside the server block of norca.hcl.
 	Extra string `yaml:"extra,omitempty" json:"extra,omitempty" plan:"content"`
 }

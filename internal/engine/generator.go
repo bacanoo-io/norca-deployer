@@ -160,6 +160,9 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		if node.ServerSettings.RaftMultiplier > 1 {
 			sb.WriteString(fmt.Sprintf("  raft_multiplier  = %d\n", node.ServerSettings.RaftMultiplier))
 		}
+		if t := node.ServerSettings.WorkerShutdownTimeout; t != "" {
+			sb.WriteString(fmt.Sprintf("  worker_shutdown_timeout = %q\n", t))
+		}
 		if opts.GossipKey != "" {
 			sb.WriteString(fmt.Sprintf("  encrypt          = %q\n", opts.GossipKey))
 		}

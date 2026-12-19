@@ -799,6 +799,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `bootstrap_expect` | number of masters with the role `voter` | Must equal the number of masters with the role `voter` |
 | `raft_multiplier` | `1` | Raft timing multiplier, `1` to `10` |
 | `log_level` | `INFO` | Agent log level: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`, in any case |
+| `worker_shutdown_timeout` | `30s` (the agent default) | How long the server waits for its scheduling workers when it shuts down, so that the evaluations they hold go back to the broker at once: a duration such as `45s`, `0` for no wait; a negative value is refused. Written as `worker_shutdown_timeout` of the server block |
 | `extra` | | HCL appended inside the server block (an `extra { ... }` block in HCL), after the blocks the plan writes. A block the plan has a section for (`backup`, `metrics_store`, `bus`, `mtls`, `keyring`, `admission`, `autoscaler`, `native_service_discovery`, `rigger.server`, `secrets.server`) belongs in that section: the same block in `extra` too is a second block, which the agent refuses or reads in place of the first |
 
 ### client_settings

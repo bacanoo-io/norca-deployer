@@ -243,6 +243,12 @@ func TestValidateWhatTheAgentRefuses(t *testing.T) {
 	}{
 		"raft_multiplier": {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{RaftMultiplier: 100} }, "raft_multiplier"},
 		"log_level":       {func(p *DeploymentPlan) { p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "verbose"} }, "log_level"},
+		"worker_shutdown_timeout not a duration": {func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ServerSettings = &ServerSettings{WorkerShutdownTimeout: "30"}
+		}, "worker_shutdown_timeout"},
+		"worker_shutdown_timeout negative": {func(p *DeploymentPlan) {
+			p.Inventory.Masters[0].ServerSettings = &ServerSettings{WorkerShutdownTimeout: "-5s"}
+		}, "worker_shutdown_timeout"},
 		"backup schedule": {func(p *DeploymentPlan) { p.Backup = backup(); p.Backup.Schedule = "every day" }, "backup.schedule"},
 		"backup s3 path": {func(p *DeploymentPlan) {
 			p.Backup = backup()
@@ -257,9 +263,10 @@ func TestValidateWhatTheAgentRefuses(t *testing.T) {
 		}
 	}
 
-	// What the agent takes stays: a log level in any case, a cron schedule.
+	// What the agent takes stays: a log level in any case, a cron schedule,
+	// a worker wait of 0 (no wait).
 	p := validPlan()
-	p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "debug", RaftMultiplier: 5}
+	p.Inventory.Masters[0].ServerSettings = &ServerSettings{LogLevel: "debug", RaftMultiplier: 5, WorkerShutdownTimeout: "0"}
 	p.Backup = backup()
 	p.Backup.Schedule = "0 3 * * *"
 	p.SetDefaults()

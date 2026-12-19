@@ -431,6 +431,7 @@ inventory:
         bootstrap_expect: 3
         raft_multiplier: 1          # Raft timing; higher values tolerate slower networks.
         log_level: INFO
+        # worker_shutdown_timeout: 30s   # Wait for the scheduling workers on shutdown; 0 = no wait.
         # role: voter               # voter (default), standby (votes only when a voter fails)
                                     # or observer (never votes; may take the backups).
     - host: 203.0.113.11

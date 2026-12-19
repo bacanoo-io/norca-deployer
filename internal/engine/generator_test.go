@@ -264,6 +264,17 @@ func TestGenerateClientLabels(t *testing.T) {
 		t.Errorf("server config: extra missing or a client block on a server only node:\n%s", hcl)
 	}
 
+	// The worker wait is written only when the plan sets it; without it the
+	// agent default (30s) stays.
+	if strings.Contains(hcl, "worker_shutdown_timeout") {
+		t.Errorf("worker_shutdown_timeout written without a plan value:\n%s", hcl)
+	}
+	server.ServerSettings.WorkerShutdownTimeout = "45s"
+	hcl = GenerateNorcaConfig(server, plan, storage.ResolveNodePaths(server, plan), true, GenOptions{})
+	if !strings.Contains(hcl, "server {") || !strings.Contains(hcl, "  worker_shutdown_timeout = \"45s\"\n") {
+		t.Errorf("server config lacks worker_shutdown_timeout:\n%s", hcl)
+	}
+
 	// Without network.dynamic_ports the agent default stays (no restart of
 	// existing clusters).
 	plan.Network.DynamicPorts = nil

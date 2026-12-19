@@ -7,6 +7,9 @@ GitHub release.
 
 ### Added
 
+- `server_settings.worker_shutdown_timeout`: how long a server that shuts down waits for its scheduling workers
+  (Norca `server.worker_shutdown_timeout`), a duration, `0` for no wait. A value that is no duration or is
+  negative is refused, as the agent refuses it; without the key the agent default, 30s, stays.
 - Sections for the blocks of Norca that only `server_settings.extra` and `client_settings.extra` could set,
   checked as Norca checks them and written into `norca.hcl`: `mtls` (the CA of native mTLS: `enabled`,
   `trust_domain`, `leaf_cert_ttl`, `ca_cert_ttl`, `ca_activation_delay`; `mtls.enabled: false` with
