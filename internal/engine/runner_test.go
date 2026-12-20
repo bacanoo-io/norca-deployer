@@ -16,6 +16,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -33,6 +34,10 @@ type fakeCluster struct {
 	onHealth func(host string)
 	// onRestart runs (under the lock) when a node is restarted.
 	onRestart func(host string)
+	// stops are the signals the units of the nodes stopped the agents
+	// with, "<host> <signal>": SIGTERM when the restart set the flag of a
+	// restart without a drain first, as the ExecStop of the unit does.
+	stops []string
 }
 
 func (c *fakeCluster) conn(host string) *connector.FakeConnector {
@@ -41,8 +46,13 @@ func (c *fakeCluster) conn(host string) *connector.FakeConnector {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		switch {
-		case strings.HasPrefix(cmd, "systemctl restart norca"):
+		case strings.Contains(cmd, "systemctl restart norca"):
 			c.events = append(c.events, "restart "+host)
+			sig := "SIGINT"
+			if flag := strings.Index(cmd, ": >"+service.NoDrainFlag+" && "); flag >= 0 && flag < strings.Index(cmd, "systemctl restart norca") {
+				sig = "SIGTERM"
+			}
+			c.stops = append(c.stops, host+" "+sig)
 			if c.onRestart != nil {
 				c.onRestart(host)
 			}
@@ -426,6 +436,31 @@ func TestClientBatches(t *testing.T) {
 	}
 	if restarts != 3 {
 		t.Fatalf("restarts = %d, want 3 (unchanged client kept running): %v", restarts, cluster.events)
+	}
+}
+
+// The rolling restart of the servers and the clients sets the flag of a
+// restart without a drain before each restart: the units stop the agents
+// with SIGTERM, so a client with drain_on_shutdown is not drained by apply.
+func TestRollingRestartDoesNotDrain(t *testing.T) {
+	r, masters, clients, cluster := testRunner(t, 3, 2)
+	for _, n := range append(append([]*target{}, masters...), clients...) {
+		n.wasRunning = true
+		n.changed = true
+	}
+	if err := r.restartMasters(t.Context(), masters); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.restartClients(t.Context(), clients); err != nil {
+		t.Fatal(err)
+	}
+	if len(cluster.stops) != 5 {
+		t.Fatalf("stops = %q, want one for each of the 5 nodes", cluster.stops)
+	}
+	for _, s := range cluster.stops {
+		if !strings.HasSuffix(s, " SIGTERM") {
+			t.Fatalf("a restart stopped the agent with another signal than SIGTERM (it drains): %q", cluster.stops)
+		}
 	}
 }
 

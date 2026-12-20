@@ -66,6 +66,12 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	}
 	sb.WriteString(fmt.Sprintf("log_level  = %q\n", logLevel))
 	writeLogFile(&sb, plan, paths)
+	if drainsOnShutdown(node, isMaster) {
+		// drain_on_shutdown drains on a graceful leave: a stop with SIGINT.
+		sb.WriteString("\n# drain_on_shutdown: a stop with SIGINT (a reboot, systemctl stop) drains\n")
+		sb.WriteString("# the node; a restart of norca-deployer sends SIGTERM and does not.\n")
+		sb.WriteString(leaveOnInterruptLine + "\n")
+	}
 	sb.WriteString("\n")
 
 	// Ports
@@ -201,6 +207,9 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		}
 		if cs.GCDiskUsageThreshold > 0 {
 			sb.WriteString(fmt.Sprintf("  gc_disk_usage_threshold = %d\n", cs.GCDiskUsageThreshold))
+		}
+		if cs.MaxKillTimeout != "" {
+			sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", cs.MaxKillTimeout))
 		}
 		if cs.NodeClass != "" {
 			sb.WriteString(fmt.Sprintf("  node_class = %q\n", cs.NodeClass))

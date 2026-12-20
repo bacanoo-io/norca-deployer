@@ -212,7 +212,8 @@ type fakeAPI struct {
 	failUninstall map[string]bool
 	down          map[string]bool // servers whose agent was stopped
 	leaveOnInt    map[string]bool
-	noHCL         map[string]bool // nodes without a norca.hcl
+	noHCL         map[string]bool   // nodes without a norca.hcl
+	hcl           map[string]string // the norca.hcl of a node, when not the default
 	slowStart     map[string]bool
 	clientNode    string // the name of the client node n2; "" is w2
 	// staleNode lists before n2 a node n1 of the same name that is down:
@@ -261,7 +262,7 @@ const fakeHCL = "/etc/norca.d/norca.hcl"
 func (a *fakeAPI) node(name string) *connector.FakeConnector {
 	f := probed(debianProbe)
 	if !a.noHCL[name] {
-		f.Files[fakeHCL] = []byte("server {\n  enabled = true\n}\n")
+		f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
 	}
 	ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 	f.Handler = func(cmd string) (string, error, bool) {
@@ -271,10 +272,10 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			a.down, a.leaveOnInt = map[string]bool{}, map[string]bool{}
 		}
 		switch {
-		case strings.HasPrefix(cmd, "systemctl restart norca"):
+		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
 			a.down[name] = a.slowStart[name]
-			a.leaveOnInt[name] = strings.Contains(string(f.Files[fakeHCL]), "leave_on_interrupt = true")
+			a.leaveOnInt[name] = hasLeaveOnInterrupt(f.Files[fakeHCL])
 			return "", nil, true
 		case strings.HasPrefix(cmd, "systemctl stop norca") || strings.Contains(cmd, "systemctl disable --now norca"):
 			if !a.down[name] {
@@ -529,6 +530,27 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
 		t.Fatal("data removed without purge_data")
+	}
+}
+
+// A norca.hcl that already sets leave_on_interrupt at the top level, however
+// it is spaced, does not get it a second time: a duplicate attribute would
+// stop the agent from starting.
+func TestDecommissionWritesLeaveOnInterruptOnce(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "s3": "master"})
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
+	hcl := "server {\n  enabled = true\n}\n\nleave_on_interrupt  =  true\n"
+	api := &fakeAPI{servers: []string{"s1", "s3"}, hcl: map[string]string{"s3": hcl}}
+	r, first, nodes := decomRunner(t, plan, inst, api)
+
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(nodes["s3"].Files[fakeHCL]); got != hcl {
+		t.Fatalf("norca.hcl of the leaving server changed:\n%s", got)
+	}
+	if got := strings.Join(api.events, ", "); !strings.Contains(got, "stop s3, left s3") {
+		t.Fatalf("events: %s", got)
 	}
 }
 

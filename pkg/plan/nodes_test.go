@@ -58,6 +58,156 @@ func TestClientDefaultsMerge(t *testing.T) {
 	}
 }
 
+// A master does not take drain_on_shutdown from client_defaults, and
+// validate warns, naming it: the drain needs leave_on_interrupt, which would
+// make its server leave Raft on every stop. The clients still take it. In
+// the client_settings of a master the block is refused.
+func TestMasterDrainOnShutdown(t *testing.T) {
+	p := &DeploymentPlan{
+		ClientDefaults: &ClientSettings{NodePool: "apps", DrainOnShutdown: &DrainOnShutdownConfig{Deadline: "2m"}},
+		Inventory: InventoryConfig{
+			Masters: []NodeConfig{
+				{Host: "10.0.0.1", Hostname: "s1"},                                    // no client
+				{Host: "10.0.0.2", Hostname: "s2", ClientSettings: &ClientSettings{}}, // a client too
+				{Host: "10.0.0.3", Hostname: "s3", ClientSettings: &ClientSettings{}}, // a client too
+			},
+			Clients: []NodeConfig{{Host: "10.0.1.1", Hostname: "w1"}},
+		},
+	}
+	p.SetDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("an inherited drain_on_shutdown is refused: %v", err)
+	}
+	for _, m := range p.Inventory.Masters[1:] {
+		if m.ClientSettings.DrainOnShutdown != nil {
+			t.Fatalf("master %s took drain_on_shutdown from client_defaults", m.Hostname)
+		}
+		if m.ClientSettings.NodePool != "apps" {
+			t.Fatalf("master %s lost the other client defaults: %+v", m.Hostname, m.ClientSettings)
+		}
+	}
+	if d := p.Inventory.Clients[0].ClientSettings.DrainOnShutdown; d == nil || d.Deadline != "2m" {
+		t.Fatalf("the client did not take drain_on_shutdown: %+v", d)
+	}
+	var warning string
+	for _, w := range p.Warnings() {
+		if strings.Contains(w, "drain_on_shutdown") {
+			warning = w
+		}
+	}
+	if !strings.Contains(warning, "s2, s3") || strings.Contains(warning, "s1") {
+		t.Fatalf("warning = %q, want one naming s2 and s3 (not s1, which runs no client)", warning)
+	}
+
+	// Without client_defaults.drain_on_shutdown there is nothing to warn.
+	q := &DeploymentPlan{
+		ClientDefaults: &ClientSettings{NodePool: "apps"},
+		Inventory:      InventoryConfig{Masters: []NodeConfig{{Host: "10.0.0.2", ClientSettings: &ClientSettings{}}}},
+	}
+	q.SetDefaults()
+	for _, w := range q.Warnings() {
+		if strings.Contains(w, "drain_on_shutdown") {
+			t.Fatalf("unexpected warning: %s", w)
+		}
+	}
+
+	// The master's own block is refused.
+	own := &DeploymentPlan{
+		Inventory: InventoryConfig{Masters: []NodeConfig{{Host: "10.0.0.2", Hostname: "s2",
+			ClientSettings: &ClientSettings{DrainOnShutdown: &DrainOnShutdownConfig{}}}}},
+	}
+	own.SetDefaults()
+	err := own.Validate()
+	if err == nil || !strings.Contains(err.Error(), "master s2: client_settings.drain_on_shutdown is not allowed") {
+		t.Fatalf("got %v, want the refusal of drain_on_shutdown on master s2", err)
+	}
+}
+
+// A Windows client with drain_on_shutdown gets no leave_on_interrupt, and
+// validate says so.
+func TestWindowsDrainOnShutdownWarning(t *testing.T) {
+	p := &DeploymentPlan{
+		Inventory: InventoryConfig{
+			Masters: []NodeConfig{{Host: "10.0.0.1"}},
+			Clients: []NodeConfig{
+				{Host: "10.0.1.1", Hostname: "win1", Platform: "windows", ClientSettings: &ClientSettings{DrainOnShutdown: &DrainOnShutdownConfig{}}},
+				{Host: "10.0.1.2", Hostname: "lin1", ClientSettings: &ClientSettings{DrainOnShutdown: &DrainOnShutdownConfig{}}},
+			},
+		},
+	}
+	p.SetDefaults()
+	var warning string
+	for _, w := range p.Warnings() {
+		if strings.Contains(w, "Windows clients") {
+			warning = w
+		}
+	}
+	if !strings.Contains(warning, "win1") || strings.Contains(warning, "lin1") {
+		t.Fatalf("warning = %q, want one naming win1 only", warning)
+	}
+}
+
+// max_kill_timeout is refused when the agent would refuse it: a value that is
+// no Go duration, or a client block with the key twice (the typed key and
+// extra). The agent takes a negative duration and so does validate. The
+// settings checked are the merged ones: a typed key of client_defaults and
+// the extra of a node or of node_scaling.client meet in one client block.
+func TestMaxKillTimeoutValidation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		defaults, client, scaling *ClientSettings
+		want                      string // "" for a valid plan
+	}{
+		"duration":            {client: &ClientSettings{MaxKillTimeout: "45s"}},
+		"negative":            {client: &ClientSettings{MaxKillTimeout: "-5s"}},
+		"zero":                {client: &ClientSettings{MaxKillTimeout: "0"}},
+		"extra only":          {client: &ClientSettings{Extra: "max_kill_timeout = \"45s\"\n"}},
+		"no duration":         {client: &ClientSettings{MaxKillTimeout: "soon"}, want: "client 10.0.1.1: max_kill_timeout"},
+		"no unit":             {client: &ClientSettings{MaxKillTimeout: "5"}, want: "max_kill_timeout"},
+		"defaults":            {defaults: &ClientSettings{MaxKillTimeout: "1x"}, want: "client_defaults: max_kill_timeout"},
+		"node scaling":        {scaling: &ClientSettings{MaxKillTimeout: "1x"}, want: "node_scaling.client: max_kill_timeout"},
+		"twice":               {client: &ClientSettings{MaxKillTimeout: "45s", Extra: "max_kill_timeout = \"1m\"\n"}, want: "twice"},
+		"twice, merged":       {defaults: &ClientSettings{MaxKillTimeout: "45s"}, client: &ClientSettings{Extra: "max_kill_timeout = \"1m\"\n"}, want: "client 10.0.1.1: max_kill_timeout is set"},
+		"twice, scaled":       {defaults: &ClientSettings{MaxKillTimeout: "45s"}, scaling: &ClientSettings{Extra: "max_kill_timeout = \"1m\"\n"}, want: "node_scaling.client: max_kill_timeout is set"},
+		"in a block of extra": {client: &ClientSettings{MaxKillTimeout: "45s", Extra: "options {\n  max_kill_timeout = \"1m\"\n}\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &DeploymentPlan{
+				Network:        NetworkConfig{BindAddress: "0.0.0.0"},
+				ClientDefaults: tc.defaults,
+				Inventory: InventoryConfig{
+					Masters: []NodeConfig{{Host: "10.0.0.1"}},
+					Clients: []NodeConfig{{Host: "10.0.1.1", ClientSettings: tc.client}},
+				},
+			}
+			if tc.scaling != nil {
+				p.NodeScaling = &NodeScalingConfig{Client: tc.scaling}
+			}
+			p.SetDefaults()
+			err := p.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate = %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A client takes max_kill_timeout from client_defaults when it sets none.
+func TestMaxKillTimeoutDefaults(t *testing.T) {
+	d := &ClientSettings{MaxKillTimeout: "45s"}
+	if got := MergeClientSettings(d, &ClientSettings{}).MaxKillTimeout; got != "45s" {
+		t.Fatalf("merged = %q, want the default 45s", got)
+	}
+	if got := MergeClientSettings(d, &ClientSettings{MaxKillTimeout: "2m"}).MaxKillTimeout; got != "2m" {
+		t.Fatalf("merged = %q, want the node's 2m", got)
+	}
+}
+
 func TestNodeSettingsValidation(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cs   ClientSettings

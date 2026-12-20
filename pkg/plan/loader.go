@@ -452,6 +452,12 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.keyringWarning(); w != "" {
 		res = append(res, w)
 	}
+	if w := p.masterDrainWarning(); w != "" {
+		res = append(res, w)
+	}
+	if w := p.windowsDrainWarning(); w != "" {
+		res = append(res, w)
+	}
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	res = append(res, p.workbookWarnings()...)

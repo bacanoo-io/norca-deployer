@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"gopkg.in/yaml.v3"
 )
 
@@ -37,6 +39,44 @@ var (
 // builtinDrivers are the task drivers Norca has; another name may be a
 // plugin, which validate warns about.
 var builtinDrivers = []string{"docker", "exec", "exec2", "java", "qemu", "raw_exec"}
+
+// masterDrainWarning names the masters that run a client and do not take
+// client_defaults.drain_on_shutdown: the drain needs leave_on_interrupt,
+// which would also make the server leave Raft on every stop.
+func (p *DeploymentPlan) masterDrainWarning() string {
+	if p.ClientDefaults == nil || p.ClientDefaults.DrainOnShutdown == nil {
+		return ""
+	}
+	var names []string
+	for i := range p.Inventory.Masters {
+		if p.Inventory.Masters[i].ClientSettings != nil {
+			names = append(names, NodeKey(&p.Inventory.Masters[i]))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("client_defaults.drain_on_shutdown does not apply to the masters %s, which run a client: "+
+		"the drain needs leave_on_interrupt, which would also make their servers leave Raft on every stop", strings.Join(names, ", "))
+}
+
+// windowsDrainWarning names the Windows clients with drain_on_shutdown: a
+// Windows service has one stop, which an apply restart sends too, so they
+// get no leave_on_interrupt and do not drain on shutdown.
+func (p *DeploymentPlan) windowsDrainWarning() string {
+	var names []string
+	for i := range p.Inventory.Clients {
+		n := &p.Inventory.Clients[i]
+		if strings.EqualFold(n.Platform, "windows") && n.ClientSettings != nil && n.ClientSettings.DrainOnShutdown != nil {
+			names = append(names, NodeKey(n))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("drain_on_shutdown has no effect on the Windows clients %s: a Windows service has a single stop, "+
+		"which an apply restart sends too, so the deployer gives them no leave_on_interrupt", strings.Join(names, ", "))
+}
 
 // driverWarning names the drivers of the plan that are no built-in driver
 // of Norca.
@@ -80,7 +120,8 @@ func (p *DeploymentPlan) DynamicPortRange() (int, int) {
 // applyClientDefaults merges client_defaults into the client settings of the
 // clients and of the masters that run a client. The node's own values win:
 // strings and numbers when set, map entries by key, lists and blocks when
-// given. Booleans are true when either sets them.
+// given. Booleans are true when either sets them. A master does not take
+// drain_on_shutdown (see masterDrainWarning).
 func (p *DeploymentPlan) applyClientDefaults() {
 	d := p.ClientDefaults
 	if d == nil {
@@ -93,7 +134,11 @@ func (p *DeploymentPlan) applyClientDefaults() {
 			}
 			n.ClientSettings = &ClientSettings{}
 		}
+		own := n.ClientSettings.DrainOnShutdown
 		n.ClientSettings = mergeClientSettings(d, n.ClientSettings)
+		if isMaster {
+			n.ClientSettings.DrainOnShutdown = own
+		}
 	}
 	for i := range p.Inventory.Masters {
 		merge(&p.Inventory.Masters[i], true)
@@ -142,6 +187,7 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 	str(&r.NodeClass, d.NodeClass)
 	str(&r.NodePool, d.NodePool)
 	str(&r.Extra, d.Extra)
+	str(&r.MaxKillTimeout, d.MaxKillTimeout)
 	if r.GCDiskUsageThreshold == 0 {
 		r.GCDiskUsageThreshold = d.GCDiskUsageThreshold
 	}
@@ -189,6 +235,43 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 		r.Meta = meta
 	}
 	return &r
+}
+
+// checkMaxKillTimeout refuses a max_kill_timeout that the agent refuses: one
+// that is no Go duration (the agent takes any duration, a negative one too),
+// or one that the extra of the same settings sets as well: the agent refuses
+// a key that the client block has twice.
+func checkMaxKillTimeout(what string, cs *ClientSettings) error {
+	if cs.MaxKillTimeout == "" {
+		return nil
+	}
+	if _, err := time.ParseDuration(cs.MaxKillTimeout); err != nil {
+		return fmt.Errorf("%s: max_kill_timeout: %w", what, err)
+	}
+	if extraSetsAttribute(cs.Extra, "max_kill_timeout") {
+		return fmt.Errorf("%s: max_kill_timeout is set and its extra sets max_kill_timeout too: "+
+			"the client block would have the key twice, which the agent refuses; remove it from extra", what)
+	}
+	return nil
+}
+
+// extraSetsAttribute reports whether the HCL of an extra sets the attribute
+// name at its top level, in the block the extra is written into. An extra
+// that does not parse sets nothing here.
+func extraSetsAttribute(extra, name string) bool {
+	if extra == "" {
+		return false
+	}
+	file, diags := hclsyntax.ParseConfig([]byte(extra), "extra", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return false
+	}
+	_, ok = body.Attributes[name]
+	return ok
 }
 
 // validateNodeSettings checks the client settings that end up in norca.hcl
@@ -254,6 +337,9 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if strings.Contains(cs.Extra, "\x00") {
 			return fmt.Errorf("%s: extra contains a NUL byte", what)
 		}
+		if err := checkMaxKillTimeout(what, cs); err != nil {
+			return err
+		}
 		for _, d := range cs.Drivers {
 			if !driverNameRe.MatchString(d) {
 				return fmt.Errorf("%s: drivers: %q is not the name of a driver", what, d)
@@ -281,10 +367,22 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if err := check("node_scaling.client", ns.Client); err != nil {
 			return err
 		}
+		// A scaled node gets node_scaling.client merged with
+		// client_defaults when its template is written.
+		if ns.Client != nil && p.ClientDefaults != nil {
+			if err := checkMaxKillTimeout("node_scaling.client", mergeClientSettings(p.ClientDefaults, ns.Client)); err != nil {
+				return err
+			}
+		}
 	}
 	for i := range p.Inventory.Masters {
-		if err := check("master "+NodeKey(&p.Inventory.Masters[i]), p.Inventory.Masters[i].ClientSettings); err != nil {
+		m := &p.Inventory.Masters[i]
+		if err := check("master "+NodeKey(m), m.ClientSettings); err != nil {
 			return err
+		}
+		if m.ClientSettings != nil && m.ClientSettings.DrainOnShutdown != nil {
+			return fmt.Errorf("master %s: client_settings.drain_on_shutdown is not allowed on a master: "+
+				"the drain needs leave_on_interrupt, which would also make its server leave Raft on every stop", NodeKey(m))
 		}
 	}
 	for i := range p.Inventory.Clients {

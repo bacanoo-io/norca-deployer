@@ -232,7 +232,9 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 		if part.Init, err = render(f.tuner.InitSteps()); err != nil {
 			return "", err
 		}
-		svc := f.service.InstallSteps(paths, plan.Tuning.FileDescriptorLimit)
+		// The stop timeout of the unit covers drain_on_shutdown, as on an
+		// inventory client.
+		svc := f.service.InstallSteps(paths, agentUnit(plan, scaledNode(plan), false))
 		if f.family == config.FamilyRHEL {
 			svc = append(svc, selinux.RestoreStep(selinux.NodePaths(paths), true))
 			data.HasRHEL = true

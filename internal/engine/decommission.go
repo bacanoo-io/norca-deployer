@@ -418,7 +418,7 @@ const unknownRaftNode = "(unknown)"
 
 // leaveOnInterrupt is what decommission adds to the norca.hcl of a leaving
 // server.
-const leaveOnInterrupt = "\n# Added by norca-deployer for the decommission: the stop leaves Raft.\nleave_on_interrupt = true\n"
+const leaveOnInterrupt = "\n# Added by norca-deployer for the decommission: the stop leaves Raft.\n" + leaveOnInterruptLine + "\n"
 
 // leaveRaft makes the leaving server leave Raft by itself: leave_on_interrupt
 // into its norca.hcl, a restart so that the agent reads it (a reload does
@@ -430,7 +430,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	if !strings.Contains(string(hcl), "\nleave_on_interrupt = true\n") {
+	if !hasLeaveOnInterrupt(hcl) {
 		if _, err := connector.SyncFile(n.conn, path, append(hcl, leaveOnInterrupt...), 0o640); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}

@@ -1346,10 +1346,13 @@ type ClientSettings struct {
 	// RawExecAllowedDevices are the devices raw_exec tasks may use beyond
 	// the default ones where cgroups filter devices (Norca raw_exec
 	// allowed_devices): paths under /dev, e.g. /dev/fuse, or "*".
-	RawExecAllowedDevices []string           `yaml:"raw_exec_allowed_devices,omitempty" json:"raw_exec_allowed_devices,omitempty"`
-	GCDiskUsageThreshold  int                `yaml:"gc_disk_usage_threshold,omitempty" json:"gc_disk_usage_threshold,omitempty"`
-	NativeAppVolumes      *NativeAppVolumes  `yaml:"native_app_volumes,omitempty" json:"native_app_volumes,omitempty"`
-	CustomHostVolumes     []HostVolumeConfig `yaml:"custom_host_volumes,omitempty" json:"custom_host_volumes,omitempty"`
+	RawExecAllowedDevices []string `yaml:"raw_exec_allowed_devices,omitempty" json:"raw_exec_allowed_devices,omitempty"`
+	GCDiskUsageThreshold  int      `yaml:"gc_disk_usage_threshold,omitempty" json:"gc_disk_usage_threshold,omitempty"`
+	// MaxKillTimeout caps the kill_timeout of the tasks of the client (Norca
+	// client.max_kill_timeout): a Go duration.
+	MaxKillTimeout    string             `yaml:"max_kill_timeout,omitempty" json:"max_kill_timeout,omitempty"`
+	NativeAppVolumes  *NativeAppVolumes  `yaml:"native_app_volumes,omitempty" json:"native_app_volumes,omitempty"`
+	CustomHostVolumes []HostVolumeConfig `yaml:"custom_host_volumes,omitempty" json:"custom_host_volumes,omitempty"`
 
 	// NodeClass and Meta are the scheduling labels of the node: jobs select
 	// nodes with constraint, affinity, spread or separate on

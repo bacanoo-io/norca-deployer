@@ -54,7 +54,7 @@ func portableScripts(t *testing.T) map[string]string {
 		}
 	}
 	// The OpenRC services are scripts of openrc-run, which is a POSIX sh.
-	res["openrc-norca"] = service.OpenRCScript(storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, loadPlan(t, alpinePlan)), 0)
+	res["openrc-norca"] = service.OpenRCScript(storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, loadPlan(t, alpinePlan)), service.Unit{})
 	res["openrc-nftables"] = firewall.NFTInitScript("/usr/sbin/nft")
 	res["probe"] = host.ProbeCommand
 	res["nftables-remove"] = firewall.RemoveNFTablesCommand

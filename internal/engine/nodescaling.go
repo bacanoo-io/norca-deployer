@@ -41,6 +41,12 @@ func nodeScalingSettings(plan *config.DeploymentPlan) *config.ClientSettings {
 	return cs
 }
 
+// scaledNode is a scaled Linux node of plan, with the client settings its
+// template gets.
+func scaledNode(plan *config.DeploymentPlan) *config.NodeConfig {
+	return &config.NodeConfig{Platform: "linux", ClientSettings: nodeScalingSettings(plan)}
+}
+
 // GenerateNodeTemplate returns the agent configuration template of a scaled
 // Linux node. It is the configuration of a client of the plan without what
 // belongs to one node: the name, datacenter, pool, class and meta are fields
@@ -61,6 +67,14 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	sb.WriteString(fmt.Sprintf("data_dir   = %q\n", paths.DataDir))
 	sb.WriteString("log_level  = \"INFO\"\n")
 	writeLogFile(&sb, plan, paths)
+	if drainsOnShutdown(scaledNode(plan), false) {
+		// The service of a scaled machine is the one of an inventory
+		// client (GenerateInstallScript): its stop sends SIGINT, a restart
+		// of norca-deployer SIGTERM.
+		sb.WriteString("\n# drain_on_shutdown: a stop with SIGINT (a reboot, systemctl stop) drains\n")
+		sb.WriteString("# the node; a restart of norca-deployer sends SIGTERM and does not.\n")
+		sb.WriteString(leaveOnInterruptLine + "\n")
+	}
 	sb.WriteString("\n")
 
 	sb.WriteString("ports {\n")
@@ -99,6 +113,9 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	}
 	if cs.GCDiskUsageThreshold > 0 {
 		sb.WriteString(fmt.Sprintf("  gc_disk_usage_threshold = %d\n", cs.GCDiskUsageThreshold))
+	}
+	if cs.MaxKillTimeout != "" {
+		sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", cs.MaxKillTimeout))
 	}
 	if plan.Network.DynamicPorts != nil {
 		minPort, maxPort := plan.DynamicPortRange()

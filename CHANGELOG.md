@@ -7,6 +7,12 @@ GitHub release.
 
 ### Added
 
+- `client_settings.max_kill_timeout` (also in `client_defaults` and `node_scaling.client`): the longest
+  `kill_timeout` a task of the client gets (Norca `client.max_kill_timeout`), a Go duration, written into the client
+  block of `norca.hcl` when set. A value that is no duration is refused, as the agent refuses it, and so is the key
+  in `extra` as well, since the agent refuses a key that the client block has twice. The stop timeout of a client
+  with `drain_on_shutdown.force` uses it; a literal `max_kill_timeout` in `extra` still counts when the key is not
+  set.
 - `server_settings.worker_shutdown_timeout`: how long a server that shuts down waits for its scheduling workers
   (Norca `server.worker_shutdown_timeout`), a duration, `0` for no wait. A value that is no duration or is
   negative is refused, as the agent refuses it; without the key the agent default, 30s, stays.
@@ -179,6 +185,20 @@ GitHub release.
 
 ### Changed
 
+- The restarts of the deployer (`apply`, `upgrade`, `gitops`) stop the agent with SIGTERM, which does not drain the
+  node; every other stop of the service (`systemctl stop norca`, `rc-service norca stop`, a reboot) still sends
+  SIGINT. The restart sets the flag file `/run/norca/restart-without-drain`, which the stop of the service reads
+  and removes; a start removes a flag that was left. The unit of systemd (or the OpenRC script) of every Linux node
+  changes, so the first `apply` after the upgrade restarts each agent once, rolling as usual, with SIGTERM and no
+  drain. The workloads keep running (`KillMode=process`). The clients with `drain_on_shutdown` also get
+  `leave_on_interrupt` in `norca.hcl` in the same restart.
+- The stop timeout of the service of a client with `drain_on_shutdown` covers its drain: the deadline and 2
+  minutes, 2 minutes and its `max_kill_timeout` with `force`, no limit with `deadline: "0"`. Every other node has
+  an explicit 90 seconds, a master at least its `worker_shutdown_timeout` and a minute.
+- `drain_on_shutdown` in the `client_settings` of a master is an error, and a master does not take it from
+  `client_defaults`; `validate` warns, naming the masters that run a client. The drain needs
+  `leave_on_interrupt`, which would make the server leave Raft on every stop. `validate` also warns about Windows
+  clients with `drain_on_shutdown`, which get no `leave_on_interrupt`.
 - The text plan marks every take-over: a change of a resource no release owns ends with `(takes over: no
   release)`, one of another release with `(takes over: <namespace>/<release>)`, and a release another stack owns
   with `(takes over <owner>)`; the plan lines of a binding run mark them too. Before, only the JSON plan showed
@@ -277,6 +297,11 @@ GitHub release.
 
 ### Fixed
 
+- `drain_on_shutdown` drains the node when the service stops. The generated `norca.hcl` had no
+  `leave_on_interrupt`, so the agent ended on the SIGINT of the stop without leaving, and the drain never ran. A
+  client with `drain_on_shutdown` (not on Windows) now gets `leave_on_interrupt = true`, and so does the agent
+  template of the scaled nodes, whose machines get the unit with the stop timeout of the drain. A decommission
+  finds the line however it is spaced and does not write it a second time.
 - A poll does not replace a push to another branch or tag that waits in the debounce window. The poll of the last
   good branch took its place, and the push was lost: the poll watches the last good branch only. Of the same branch
   or tag, also when the binding names it as a full ref (`ref = "refs/heads/main"`), the newer commit runs.

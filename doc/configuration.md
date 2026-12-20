@@ -811,6 +811,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `raw_exec_allowed_devices` | | Devices `raw_exec` tasks may use beyond the default ones and the devices of their `device` requests (cgroups v2 filters them): paths under `/dev`, e.g. `[/dev/fuse]` for FUSE mounts, or `["*"]`; written as `allowed_devices` of the `raw_exec` plugin |
 | `network_interface` | | Interface for allocation addresses |
 | `gc_disk_usage_threshold` | | Allocation GC threshold in percent |
+| `max_kill_timeout` | `30s` (the agent default) | The longest `kill_timeout` a task of the client gets: a Go duration such as `45s`; a value that is no duration is refused. Written as `max_kill_timeout` of the client block. Setting it in `extra` as well is an error: the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses it |
 | `native_app_volumes.enable_defaults` | `false` | Native application host volumes under `apps_dir` |
 | `custom_host_volumes[]` | | `name`, `path` (absolute), `read_only`, `owner`, `mode` |
 | `node_class` | | `${node.class}` |
@@ -818,7 +819,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `meta` | | Labels `${meta.<key>}` |
 | `host_networks[]` | | `name`, `interface` or `cidr`, `reserved_ports` |
 | `reserved` | | `cpu`, `memory`, `disk`, `reserved_ports` |
-| `drain_on_shutdown` | | `deadline` (default 1h), `force`, `ignore_system_jobs` |
+| `drain_on_shutdown` | | `deadline` (default 1h, `"0"` for no limit), `force`, `ignore_system_jobs`; a stop of the service with SIGINT drains the node, a restart by the deployer does not; also sets `leave_on_interrupt` and the stop timeout of the service; not on a master, no effect on Windows; see [Draining on shutdown](node-labels-and-pools.md#draining-on-shutdown) |
 | `native_service_discovery.default_healthy_only` | `false` (Norca) | Service lookups of the workloads of the client return only healthy instances unless they ask otherwise |
 | `usage.enabled` | `true` (Norca) | The client reports the usage of its task groups and of its host on the system bus |
 | `usage.app_metrics` | `true` (Norca) | The client reads the metrics endpoints of its allocations (the `metrics` block of a job) |

@@ -585,7 +585,7 @@ func (r *Runner) prepareNode(t *target) error {
 
 	// 8. Register the service (started by the rolling restart)
 	svc := t.serviceManager()
-	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, r.plan.Tuning.FileDescriptorLimit)); err != nil {
+	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, agentUnit(r.plan, t.node, t.isMaster))); err != nil {
 		return err
 	}
 	// 9. The SELinux labels of what was written (RHEL), before the

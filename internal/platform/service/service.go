@@ -10,6 +10,7 @@ package service
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -27,23 +28,105 @@ type Manager interface {
 	// InstallSteps register and enable the service; the agent is not
 	// started (the rolling restart starts it). A change of the service
 	// definition needs the agent restarted.
-	InstallSteps(paths *storage.ResolvedPaths, fdLimit int) []step.Step
+	InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step
 	// RemoveSteps stop and remove the service (decommission).
 	RemoveSteps(paths *storage.ResolvedPaths) []step.Step
-	// Restart restarts the agent.
+	// Restart restarts the agent without a drain on shutdown: on Linux
+	// the agent is stopped with SIGTERM (see NoDrainFlag).
 	Restart(conn connector.Connector, paths *storage.ResolvedPaths) error
 	// IsRunning reports whether the agent runs.
 	IsRunning(conn connector.Connector) bool
-	// Stop stops the agent and leaves the service installed.
+	// Stop stops the agent with the stop signal of the init system
+	// (SIGINT), and leaves the service installed.
 	Stop(conn connector.Connector) error
 }
 
-// LinuxUnit renders the systemd unit. The agent runs as root: clients need
-// it for the exec driver, CNI and network policies.
-func LinuxUnit(paths *storage.ResolvedPaths, fdLimit int) string {
-	if fdLimit <= 0 {
-		fdLimit = 65536
+// Unit is what the service of the agent of one node is rendered with.
+type Unit struct {
+	// FDLimit is the limit of open files of the agent; 0 is 65536.
+	FDLimit int
+	// StopTimeout is how long a stop of the agent may take before the
+	// init system kills it; 0 is DefaultStopTimeout.
+	StopTimeout time.Duration
+	// NoStopTimeout lets a stop take any time: a drain on shutdown
+	// without a deadline.
+	NoStopTimeout bool
+}
+
+// DefaultStopTimeout is the stop timeout of an agent that does not drain its
+// node on shutdown (the default of systemd).
+const DefaultStopTimeout = 90 * time.Second
+
+// openRCNoTimeout is the stop timeout of OpenRC for a stop that may take any
+// time: OpenRC has no "infinity", so a year.
+const openRCNoTimeout = 365 * 24 * time.Hour
+
+func (u Unit) fdLimit() int {
+	if u.FDLimit <= 0 {
+		return 65536
 	}
+	return u.FDLimit
+}
+
+// stopTimeout is the stop timeout, DefaultStopTimeout for none, rounded up
+// to whole seconds.
+func (u Unit) stopTimeout() time.Duration {
+	t := u.StopTimeout
+	if t <= 0 {
+		t = DefaultStopTimeout
+	}
+	return (t + time.Second - 1).Truncate(time.Second)
+}
+
+// systemdStopTimeout is the value of TimeoutStopSec.
+func (u Unit) systemdStopTimeout() string {
+	if u.NoStopTimeout {
+		return "infinity"
+	}
+	return fmt.Sprintf("%ds", int64(u.stopTimeout()/time.Second))
+}
+
+// openRCStopSeconds is the time of SIGINT in the retry schedule of OpenRC.
+func (u Unit) openRCStopSeconds() int64 {
+	if u.NoStopTimeout {
+		return int64(openRCNoTimeout / time.Second)
+	}
+	return int64(u.stopTimeout() / time.Second)
+}
+
+// NoDrainFlag is the flag of a restart by the deployer. A client with
+// drain_on_shutdown has leave_on_interrupt only, so SIGINT drains the node
+// and SIGTERM does not. The stop of the service sends SIGTERM when it finds
+// the flag, and removes it; every other stop (a reboot, systemctl stop,
+// rc-service norca stop) sends SIGINT. The start removes a stale flag. It
+// lives in /run, which a reboot empties.
+const NoDrainFlag = "/run/norca/restart-without-drain"
+
+// withoutDrain runs restart, the restart command of the init system, with
+// the flag set first. When the command fails, the flag is removed, so that
+// it cannot make a later stop skip the drain.
+func withoutDrain(flag, restart string) string {
+	dir := flag[:strings.LastIndex(flag, "/")]
+	return "mkdir -p " + dir + " && : >" + flag + " && " + restart +
+		" || { norca_rc=$?; rm -f " + flag + "; exit $norca_rc; }"
+}
+
+// systemdStop is the ExecStop of the unit: SIGTERM with the flag (which it
+// removes), SIGINT without, then the wait until the agent ended, so that
+// systemd sends no second signal (KillSignal) while it drains: a second
+// signal ends the drain. "$$" is a "$" for the shell.
+const systemdStop = `/bin/sh -c 'norca_sig=INT; ` +
+	`if [ -e ` + NoDrainFlag + ` ]; then rm -f ` + NoDrainFlag + `; norca_sig=TERM; fi; ` +
+	`[ -n "$${MAINPID}" ] || exit 0; ` +
+	`kill -s "$$norca_sig" "$${MAINPID}"; ` +
+	`while kill -0 "$${MAINPID}" 2>/dev/null; do sleep 0.2; done'`
+
+// LinuxUnit renders the systemd unit. The agent runs as root: clients need
+// it for the exec driver, CNI and network policies. The stop sends SIGINT,
+// or SIGTERM for a restart of the deployer (NoDrainFlag), and may take the
+// stop timeout of the unit; after it systemd sends SIGINT (a second signal
+// ends a drain) and, after the timeout again, SIGKILL.
+func LinuxUnit(paths *storage.ResolvedPaths, unit Unit) string {
 	return fmt.Sprintf(`[Unit]
 Description=Norca Orchestration Agent
 Documentation=https://github.com/bacanoo-io/norca
@@ -51,10 +134,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+ExecStartPre=-/bin/rm -f %s
 ExecReload=/bin/kill -HUP $MAINPID
 ExecStart=%s/norca agent -config=%s/norca.hcl
+ExecStop=%s
 KillMode=process
 KillSignal=SIGINT
+TimeoutStopSec=%s
 LimitNOFILE=%d
 LimitNPROC=524288
 Restart=on-failure
@@ -64,7 +150,7 @@ OOMScoreAdjust=-1000
 
 [Install]
 WantedBy=multi-user.target
-`, paths.BinDir, paths.ConfigDir, fdLimit)
+`, NoDrainFlag, paths.BinDir, paths.ConfigDir, systemdStop, unit.systemdStopTimeout(), unit.fdLimit())
 }
 
 // Systemd is the driver of systemd.
@@ -83,11 +169,11 @@ const (
 // changed) and its enable. Without systemctl (a container while an image
 // is built) the unit is enabled the way systemctl does it, with the link
 // of its WantedBy target.
-func (Systemd) InstallSteps(paths *storage.ResolvedPaths, fdLimit int) []step.Step {
+func (Systemd) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step {
 	return []step.Step{
 		{
 			Name:  "systemd unit",
-			Files: []step.File{{Path: UnitPath, Mode: 0o644, Content: []byte(LinuxUnit(paths, fdLimit))}},
+			Files: []step.File{{Path: UnitPath, Mode: 0o644, Content: []byte(LinuxUnit(paths, unit))}},
 			// Nothing to do unless the unit changed.
 			Check:   "true",
 			Apply:   "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\n  systemctl daemon-reload\nfi",
@@ -121,17 +207,18 @@ func (Systemd) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 	}}
 }
 
-// Restart implements Manager.
+// Restart implements Manager: the flag makes the stop send SIGTERM, which
+// does not drain the node.
 func (Systemd) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error {
-	out, err := conn.ExecuteCommand("systemctl restart " + Name)
+	out, err := conn.ExecuteCommand(withoutDrain(NoDrainFlag, "systemctl restart "+Name))
 	if err != nil {
 		return fmt.Errorf("systemctl restart norca failed: %w (output: %s)", err, out)
 	}
 	return nil
 }
 
-// Stop implements Manager: the unit stops the agent with SIGINT
-// (KillSignal) and waits until it exited.
+// Stop implements Manager: the unit stops the agent with SIGINT (ExecStop)
+// and waits until it exited.
 func (Systemd) Stop(conn connector.Connector) error {
 	out, err := conn.ExecuteCommand("systemctl stop " + Name)
 	if err != nil {
@@ -162,7 +249,7 @@ var _ Manager = Windows{}
 
 // InstallSteps implements Manager: the service with its command line and
 // its restart on failure; a new or changed command line is a change.
-func (Windows) InstallSteps(paths *storage.ResolvedPaths, _ int) []step.Step {
+func (Windows) InstallSteps(paths *storage.ResolvedPaths, _ Unit) []step.Step {
 	image := connector.PSQuote(WindowsImagePath(paths))
 	return []step.Step{{
 		Name:       "windows service",
@@ -196,7 +283,9 @@ func (Windows) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 }
 
 // Restart implements Manager: a staged binary (norca.exe.new) is swapped in
-// while the service is stopped.
+// while the service is stopped. A Windows service has one stop, which
+// reaches the agent as an interrupt: the generator writes no
+// leave_on_interrupt for a Windows node, so the restart does not drain.
 func (Windows) Restart(conn connector.Connector, paths *storage.ResolvedPaths) error {
 	exe := paths.BinDir + `\norca.exe`
 	staged := exe + connector.PendingSuffix

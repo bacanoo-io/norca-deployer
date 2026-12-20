@@ -131,7 +131,7 @@ func TestInstallScriptOfficialRelease(t *testing.T) {
 		"ensure_dir '/var/log/norca' 0750\n", "ensure_dir '/etc/norca/tls' 0700\n",
 		"ensure_dir '/opt/cni/bin' 0755\n", "ensure_dir '/opt/cni/config' 0755\n",
 		// The unit of the native install, enabled and not started.
-		"put_file '/etc/systemd/system/norca.service' 0644 <<'NORCA_EOF'\n" + service.LinuxUnit(paths, 100000) + "NORCA_EOF\n",
+		"put_file '/etc/systemd/system/norca.service' 0644 <<'NORCA_EOF'\n" + service.LinuxUnit(paths, service.Unit{FDLimit: 100000}) + "NORCA_EOF\n",
 		"systemctl enable --quiet norca", "multi-user.target.wants",
 		// The host packages of a client and the sysctl tuning.
 		"put_file '/etc/apt/keyrings/norca-docker.asc' 0644 <<'NORCA_EOF'\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -19,7 +20,7 @@ var testPaths = &storage.ResolvedPaths{BinDir: "/opt/norca/bin", ConfigDir: "/op
 // The service runs the agent of the paths of the node under
 // supervise-daemon, with the settings of the systemd unit.
 func TestOpenRCScript(t *testing.T) {
-	got := OpenRCScript(testPaths, 0)
+	got := OpenRCScript(testPaths, Unit{})
 	for _, w := range []string{
 		"#!/sbin/openrc-run\n",
 		"supervisor=supervise-daemon\n",
@@ -37,8 +38,39 @@ func TestOpenRCScript(t *testing.T) {
 			t.Errorf("no %q in:\n%s", w, got)
 		}
 	}
-	if got := OpenRCScript(testPaths, 1048576); !strings.Contains(got, `rc_ulimit="-n 1048576 -u 524288"`) {
+	if got := OpenRCScript(testPaths, Unit{FDLimit: 1048576}); !strings.Contains(got, `rc_ulimit="-n 1048576 -u 524288"`) {
 		t.Errorf("file descriptor limit:\n%s", got)
+	}
+}
+
+// The SIGINT of the stop lasts the stop timeout of the unit, a year for a
+// stop without a limit. A restart of the deployer (the flag) sends SIGTERM
+// from stop() and waits as long; the start removes a stale flag.
+func TestOpenRCScriptStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		unit  Unit
+		retry string
+		wait  string
+	}{
+		"default":     {Unit{}, `retry="SIGINT/90/SIGKILL/5"`, `-lt 450 ]`},
+		"drain":       {Unit{StopTimeout: 4 * time.Minute}, `retry="SIGINT/240/SIGKILL/5"`, `-lt 1200 ]`},
+		"part second": {Unit{StopTimeout: 2500 * time.Millisecond}, `retry="SIGINT/3/SIGKILL/5"`, `-lt 15 ]`},
+		"no limit":    {Unit{NoStopTimeout: true}, `retry="SIGINT/31536000/SIGKILL/5"`, `-lt 157680000 ]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := OpenRCScript(testPaths, tc.unit)
+			if !strings.Contains(got, tc.retry+"\n") {
+				t.Errorf("no %s in:\n%s", tc.retry, got)
+			}
+			inOrder(t, got,
+				"start_pre() {\n\t# A stale flag", "\trm -f "+NoDrainFlag+"\n", "echo -1000 >/proc/self/oom_score_adj\n}",
+				"stop() {\n\tif [ -e "+NoDrainFlag+" ]; then\n\t\trm -f "+NoDrainFlag+"\n",
+				`norca_pid="$(service_get_value child_pid)"`,
+				`kill -TERM "$norca_pid"`,
+				`while kill -0 "$norca_pid" 2>/dev/null && [ "$norca_waited" `+tc.wait,
+				"\tdefault_stop\n}",
+			)
+		})
 	}
 }
 
@@ -64,7 +96,7 @@ func (n *openrcNode) fake() *connector.FakeConnector {
 				return "log rc-update not found: norca enabled with the link " + runlevelLink, nil, true
 			}
 			return "log norca enabled", nil, true
-		case cmd == "rc-service norca restart":
+		case strings.Contains(cmd, "rc-service norca restart"):
 			n.started = true
 			return " * Starting norca ... [ ok ]", nil, true
 		case cmd == "rc-service norca status >/dev/null 2>&1":
@@ -82,7 +114,7 @@ func (n *openrcNode) fake() *connector.FakeConnector {
 // once; a changed service needs the agent restarted. A second run changes
 // nothing.
 func TestOpenRCInstallSteps(t *testing.T) {
-	steps := OpenRC{}.InstallSteps(testPaths, 0)
+	steps := OpenRC{}.InstallSteps(testPaths, Unit{})
 	if len(steps) != 2 || steps[0].Files[0].Path != InitScriptPath || steps[0].Files[0].Mode != 0o755 || !steps[0].Restart {
 		t.Fatalf("steps %+v", steps)
 	}
@@ -91,10 +123,10 @@ func TestOpenRCInstallSteps(t *testing.T) {
 	var out bytes.Buffer
 	ex := &step.Executor{Conn: c, Host: "alpine", Out: &out}
 	changed, restart, err := ex.RunAll(t.Context(), steps)
-	if err != nil || !changed || !restart || !node.enabled || string(c.Files[InitScriptPath]) != OpenRCScript(testPaths, 0) {
+	if err != nil || !changed || !restart || !node.enabled || string(c.Files[InitScriptPath]) != OpenRCScript(testPaths, Unit{}) {
 		t.Fatalf("first run: changed %t restart %t enabled %t: %v\n%s", changed, restart, node.enabled, err, out.String())
 	}
-	changed, restart, err = ex.RunAll(t.Context(), OpenRC{}.InstallSteps(testPaths, 0))
+	changed, restart, err = ex.RunAll(t.Context(), OpenRC{}.InstallSteps(testPaths, Unit{}))
 	if err != nil || changed || restart {
 		t.Fatalf("second run: changed %t restart %t: %v\n%s", changed, restart, err, out.String())
 	}
