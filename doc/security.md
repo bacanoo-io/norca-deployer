@@ -15,8 +15,10 @@ With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
 
 | Role | Common name | DNS SANs | IP SANs |
 | --- | --- | --- | --- |
-| Server | `server.<region>.norca` | `server.<region>.norca`, `*.server.<region>.norca`, `*.<region>.norca`, `localhost`, `*.norca.internal`, `pki.server_additional_dns_sans` | `host`, `cluster_address`, `127.0.0.1`, `pki.server_additional_ip_sans` |
+| Server | `server.<region>.norca` | `server.<region>.norca` (and `client.<region>.norca` on a master that runs a client), `*.server.<region>.norca`, `*.<region>.norca`, `localhost`, `*.norca.internal`, `pki.server_additional_dns_sans` | `host`, `cluster_address`, `127.0.0.1`, `pki.server_additional_ip_sans` |
 | Client | `client.<region>.norca` | `client.<region>.norca`, `*.client.<region>.norca`, `localhost` | `127.0.0.1` |
+
+A master that also runs a client (a master with `client_settings`) has one certificate for both, so its server certificate carries the name `client.<region>.norca` as well. The listener of the direct migration of allocation data between the clients (`network.ports.alloc_migrate`) accepts only a peer certificate with that name, and the `*.<region>.norca` name does not count. A server-only master does not carry it. A certificate issued before this is issued again by the next `apply`, and the agent restarts.
 
 Node certificates are valid for 3 years, and never beyond the end of the CA that signs them. The deployer has no CA rotation: when the CA has less than 180 days left, `apply` warns.
 

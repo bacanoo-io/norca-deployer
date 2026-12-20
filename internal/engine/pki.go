@@ -353,6 +353,13 @@ func (r *Runner) nodeIdentity(t *target) (pki.Identity, error) {
 			extraDNS = p.ServerAdditionalDNSSANs
 		}
 		id = pki.ServerIdentity(r.plan.Metadata.Region, ips, extraDNS)
+		// A master that runs a client is dialled by the clients' direct
+		// migration listener, which accepts only a peer named
+		// client.<region>.norca: the one certificate of the agent carries
+		// that name too. (The *.<region>.norca wildcard is not taken for it.)
+		if t.needsClient() {
+			id.DNS = append(id.DNS, pki.ClientIdentity(r.plan.Metadata.Region).CN)
+		}
 	} else {
 		id = pki.ClientIdentity(r.plan.Metadata.Region)
 	}

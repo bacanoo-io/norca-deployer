@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -759,4 +760,66 @@ func TestLeafWithAKeyOfAnotherCertificateIsReissued(t *testing.T) {
 	if _, err := tls.X509KeyPair(conn.Files["/etc/norca.d/tls/client.pem"], conn.Files["/etc/norca.d/tls/client-key.pem"]); err != nil {
 		t.Fatalf("the pair: %v", err)
 	}
+}
+
+func TestMasterWithClientCarriesTheClientName(t *testing.T) {
+	plan := loadPlan(t, strings.Replace(allocMigratePlan, "    - host: 10.0.0.1\n",
+		"    - host: 10.0.0.1\n      client_settings: {}\n    - host: 10.0.0.2\n", 1))
+	r := NewRunner(plan, nil)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	both := &target{node: &plan.Inventory.Masters[0], isMaster: true}
+	only := &target{node: &plan.Inventory.Masters[1], isMaster: true}
+	idBoth, err := r.nodeIdentity(both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idOnly, err := r.nodeIdentity(only)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(idBoth.DNS, "server.eu.norca") || !slices.Contains(idBoth.DNS, "client.eu.norca") || idBoth.CN != "server.eu.norca" {
+		t.Fatalf("master with a client: CN %s, DNS %v", idBoth.CN, idBoth.DNS)
+	}
+	if slices.Contains(idOnly.DNS, "client.eu.norca") {
+		t.Fatalf("server-only master: %v", idOnly.DNS)
+	}
+	if id, _ := r.nodeIdentity(&target{node: &plan.Inventory.Clients[0]}); !slices.Contains(id.DNS, "client.eu.norca") || slices.Contains(id.DNS, "server.eu.norca") {
+		t.Fatalf("client: %v", id.DNS)
+	}
+
+	// A certificate from before (the server names only) is not reusable
+	// for the master with a client, and is issued again by the next apply.
+	if r.ca.Reusable(mustIssue(t, r, idOnly), idBoth, time.Hour) {
+		t.Fatal("an old server certificate is reused for a master with a client")
+	}
+	if !r.ca.Reusable(mustIssue(t, r, idBoth), idBoth, time.Hour) {
+		t.Fatal("the new certificate is not reusable")
+	}
+	conn := connector.NewFakeConnector()
+	both.conn, both.paths = conn, storage.ResolveNodePaths(both.node, plan)
+	old := mustBundle(t, r, idOnly)
+	conn.Files["/etc/norca.d/tls/server.pem"] = old.CertPEM
+	conn.Files["/etc/norca.d/tls/server-key.pem"] = old.KeyPEM
+	if changed, err := r.provisionCertificates(both); err != nil || !changed {
+		t.Fatalf("old certificate: changed=%t err=%v", changed, err)
+	}
+	if changed, err := r.provisionCertificates(both); err != nil || changed {
+		t.Fatalf("second run: changed=%t err=%v", changed, err)
+	}
+}
+
+func mustBundle(t *testing.T, r *Runner, id pki.Identity) *pki.CertificateBundle {
+	t.Helper()
+	b, err := r.issueLeaf(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustIssue(t *testing.T, r *Runner, id pki.Identity) []byte {
+	t.Helper()
+	return mustBundle(t, r, id).CertPEM
 }
