@@ -5,6 +5,7 @@ package engine
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -182,5 +183,47 @@ func TestAllocMigrateFirewallWarnsOncePerDatacenter(t *testing.T) {
 	// dc1: one "no IP address" and one "not opened"; dc2: the same.
 	if len(all) != 4 {
 		t.Fatalf("warnings %q", all)
+	}
+}
+
+func TestPickInterfaceAddress(t *testing.T) {
+	line := func(dev, cidr string) string {
+		return "3: " + dev + "    inet " + cidr + " brd 10.255.255.255 scope global " + dev + "\\       valid_lft forever preferred_lft forever\n"
+	}
+	tests := []struct {
+		name   string
+		out    string
+		re     string
+		byName bool
+		want   string
+	}{
+		// GetInterfaceIP sorts +size: the smaller netmask (the /24) first.
+		{"two addresses, the /24 first", line("wg0", "10.8.0.5/32") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.8.0.2"},
+		{"same size, ip order", line("wg0", "10.8.0.2/24") + line("wg0", "10.9.0.2/24"), "wg0", true, "10.8.0.2"},
+		{"link-local first is skipped", line("wg0", "169.254.3.4/16") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.8.0.2"},
+		{"only link-local", line("wg0", "169.254.3.4/16"), "wg0", true, ""},
+		{"unanchored name: wg0 and wg01", line("wg01", "10.9.0.2/24") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.9.0.2"},
+		{"other interface", line("eth0", "10.1.0.2/24"), "wg0", true, ""},
+		// Prefix and suffix templates: the first match, no filter or sort.
+		{"prefix, first match", line("lo", "127.0.0.1/8") + line("wg1", "10.8.0.2/24") + line("wg2", "10.8.0.3/24"), "^wg", false, "10.8.0.2"},
+		{"prefix, no sort", line("wg1", "10.8.0.2/32") + line("wg1", "10.8.1.2/24"), "^wg", false, "10.8.0.2"},
+	}
+	for _, tt := range tests {
+		got, ok := pickInterfaceAddress(tt.out, regexp.MustCompile(tt.re), tt.byName)
+		if tt.want == "" && ok || tt.want != "" && (!ok || got.String() != tt.want) {
+			t.Errorf("%s: got %v %t, want %q", tt.name, got, ok, tt.want)
+		}
+	}
+}
+
+func TestAllocMigrateSkipsReadWithMigrateCIDRs(t *testing.T) {
+	plan := loadPlan(t, allocMigrateVPNPlan)
+	plan.Tuning.Firewall = &config.FirewallConfig{MigrateCIDRs: map[string][]string{"dc1": {"10.8.0.0/24"}}}
+	r := NewRunner(plan, nil)
+	ts := migTargets(plan, nil)
+	ts[3].err = errors.New("ssh: no route to host")
+	out := captureStdout(t, func() { r.resolveAllocMigrateAddresses(ts) })
+	if out != "" || len(r.allocMigrateAddrs) != 0 || len(r.allocMigrateUnreached) != 0 {
+		t.Fatalf("dc1 has migrate_cidrs, nothing is read: %q %v %v", out, r.allocMigrateAddrs, r.allocMigrateUnreached)
 	}
 }

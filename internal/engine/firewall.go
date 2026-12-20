@@ -127,16 +127,24 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	if !ok {
 		return
 	}
-	var re *regexp.Regexp
-	if exact == "" {
-		var err error
-		if re, err = regexp.Compile(nameRe); err != nil {
-			return
-		}
+	// The prefix and suffix templates match the interface name as a regexp
+	// and take the first IPv4 address; the exact name of the VPN is the
+	// regexp of go-sockaddr's GetInterfaceIP, which also filters and sorts.
+	pattern := nameRe
+	if exact != "" {
+		pattern = exact
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return
 	}
 	var missed []string
 	for _, t := range ts {
 		if t.isWindows() || !t.needsClient() {
+			continue
+		}
+		// migrate_cidrs of its datacenter replace the addresses.
+		if fw := r.plan.Tuning.Firewall; fw != nil && len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) > 0 {
 			continue
 		}
 		key := config.NodeKey(t.node)
@@ -151,19 +159,8 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 			missed = append(missed, t.node.Host)
 			continue
 		}
-		for line := range strings.Lines(out) {
-			f := strings.Fields(line)
-			if len(f) < 4 || f[2] != "inet" {
-				continue
-			}
-			name := strings.TrimSuffix(f[1], ":")
-			if name == "lo" || (exact != "" && name != exact) || (re != nil && !re.MatchString(name)) {
-				continue
-			}
-			if p, err := netip.ParsePrefix(f[3]); err == nil {
-				r.allocMigrateAddrs[key] = p.Addr().String()
-				break
-			}
+		if addr, ok := pickInterfaceAddress(out, re, exact != ""); ok {
+			r.allocMigrateAddrs[key] = addr.String()
 		}
 	}
 	if len(missed) > 0 {
@@ -171,6 +168,56 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
 			strings.Join(missed, ", "))
 	}
+}
+
+// nonForwardableV4 are the IPv4 blocks go-sockaddr does not call
+// forwardable (its ForwardingBlacklist, taken from RFC 6890).
+var nonForwardableV4 = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
+
+// pickInterfaceAddress picks, from the output of `ip -4 -o addr show`, the
+// address the agent's template takes. With byName (network.vpn.interface_name:
+// {{ GetInterfaceIP "name" }}) it mirrors go-sockaddr's GetInterfaceIP: the
+// name is matched as an unanchored regexp (IfByName), only forwardable
+// addresses stay (IfByFlag "forwardable", the blacklist above), and they are
+// sorted +type,+size: the smaller netmask first, so a /24 comes before a /32
+// (AscNetworkSize compares the masks). The sort is stable, so the order of
+// `ip` breaks ties (go-sockaddr's is not stable). Without byName (prefix or
+// suffix templates: name regexp, IPv4, not loopback, limit 1) it is the first
+// match. Only IPv4 is read: when the agent would take an IPv6 address of the
+// interface (no forwardable IPv4 on it), none is found here and the node
+// falls into the "no address" warning.
+func pickInterfaceAddress(out string, re *regexp.Regexp, byName bool) (netip.Addr, bool) {
+	var found []netip.Prefix
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[2] != "inet" {
+			continue
+		}
+		p, err := netip.ParsePrefix(f[3])
+		if err != nil || !re.MatchString(strings.TrimSuffix(f[1], ":")) {
+			continue
+		}
+		if !byName {
+			if strings.TrimSuffix(f[1], ":") == "lo" {
+				continue
+			}
+			return p.Addr(), true
+		}
+		if !slices.ContainsFunc(nonForwardableV4, func(b netip.Prefix) bool { return b.Contains(p.Addr()) }) {
+			found = append(found, p)
+		}
+	}
+	if len(found) == 0 {
+		return netip.Addr{}, false
+	}
+	slices.SortStableFunc(found, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
+	return found[0].Addr(), true
 }
 
 // allocMigrateExtras is the rule of the direct migration port
