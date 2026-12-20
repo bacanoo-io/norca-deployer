@@ -7,6 +7,11 @@ GitHub release.
 
 ### Added
 
+- Direct migration of `ephemeral_disk { migrate = true }` data between the clients of a datacenter:
+  `network.ports.alloc_migrate` (default 4651), `client_settings.alloc_migrate.mode` (`auto`, `direct`, `relay`; also
+  in `client_defaults`), written as `client { alloc_migrate { ... } }` only when not the defaults.
+  `apply_firewall_rules` opens the port on the nodes that run a client, from the clients of the same datacenter
+  only (`/32` or `/128` each), or from `tuning.firewall.migrate_cidrs.<datacenter>`.
 - `client_settings.max_kill_timeout` (also in `client_defaults` and `node_scaling.client`): the longest
   `kill_timeout` a task of the client gets (Norca `client.max_kill_timeout`), a Go duration, written into the client
   block of `norca.hcl` when set. A value that is no duration is refused, as the agent refuses it, and so is the key

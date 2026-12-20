@@ -134,6 +134,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `firewall.leafnode_cidrs` | `api_cidrs` | Sources of the leaf nodes of the system bus (with `bus.leafnodes`) |
 | `firewall.ephemeral_cidrs` | `cluster_cidrs` | Sources for the allocation ports |
 | `firewall.default_deny` | `false` | Deny other incoming traffic (the nftables table of the deployer, or ufw turned on); SSH stays open |
+| `firewall.migrate_cidrs` | the clients of the datacenter | Per datacenter (a key must be a datacenter of the plan): sources of the direct migration port (`network.ports.alloc_migrate`) of its clients |
 | `firewall.extra_ports[]` | | Static workload ports: `port`, `proto`, `cidrs`, `roles` |
 | `setup_logrotate` | `false` | Agent log file in `log_dir` with rotation |
 | `windows_long_paths` | `false` | `LongPathsEnabled` and execution policy on Windows |
@@ -151,6 +152,7 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Agent ports |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers (NATS embedded in Norca): consumers, and the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus, written and opened with `bus.leafnodes` |
+| `ports.alloc_migrate` | `4651` | Port of the direct migration of allocation data between the clients of a datacenter (`client.alloc_migrate.port`, written when not 4651); opened between the clients of one datacenter only, see [Networking and tuning](networking-and-tuning.md#firewall) |
 | `interface_prefix` | | Advertise the address of the first interface whose name starts with this |
 | `interface_suffix` | | Same, matching the end of the name |
 | `vpn.enabled` | `false` | Use the VPN interface settings below for the advertise address |
@@ -820,6 +822,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `host_networks[]` | | `name`, `interface` or `cidr`, `reserved_ports` |
 | `reserved` | | `cpu`, `memory`, `disk`, `reserved_ports` |
 | `drain_on_shutdown` | | `deadline` (default 1h, `"0"` for no limit), `force`, `ignore_system_jobs`; a stop of the service with SIGINT drains the node, a restart by the deployer does not; also sets `leave_on_interrupt` and the stop timeout of the service; not on a master, no effect on Windows; see [Draining on shutdown](node-labels-and-pools.md#draining-on-shutdown) |
+| `alloc_migrate.mode` | `auto` (the agent default) | How the client takes the `ephemeral_disk { migrate = true }` data of a migrating allocation: `auto`, `direct` (only from the client of the previous node, same datacenter) or `relay` (through the servers); written as `client { alloc_migrate { mode } }` only when set |
 | `native_service_discovery.default_healthy_only` | `false` (Norca) | Service lookups of the workloads of the client return only healthy instances unless they ask otherwise |
 | `usage.enabled` | `true` (Norca) | The client reports the usage of its task groups and of its host on the system bus |
 | `usage.app_metrics` | `true` (Norca) | The client reads the metrics endpoints of its allocations (the `metrics` block of a job) |

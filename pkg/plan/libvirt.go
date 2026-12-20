@@ -270,6 +270,7 @@ func (p *DeploymentPlan) norcaPorts() []namedPort {
 		{"serf", p.Network.Ports.Serf},
 		{"bus", bus},
 		{"bus_cluster", busCluster},
+		{"alloc_migrate", p.Network.Ports.AllocMigratePort()},
 	}
 	if p.Bus != nil && p.Bus.LeafNodes {
 		ports = append(ports, namedPort{"bus_leafnode", p.Network.Ports.BusLeafNodePort()})

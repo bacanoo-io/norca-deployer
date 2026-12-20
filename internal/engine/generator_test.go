@@ -495,3 +495,35 @@ func TestGenerateOneVoterAndAnObserver(t *testing.T) {
 		t.Errorf("the observer:\n%s", hcl)
 	}
 }
+
+func TestGenerateAllocMigrate(t *testing.T) {
+	plan := &config.DeploymentPlan{
+		Inventory: config.InventoryConfig{
+			Masters: []config.NodeConfig{{Host: "10.0.0.1", Hostname: "m1"}},
+			Clients: []config.NodeConfig{{Host: "10.0.0.3", Hostname: "c1"}},
+		},
+	}
+	plan.SetDefaults()
+	gen := func() string {
+		n := &plan.Inventory.Clients[0]
+		return GenerateNorcaConfig(n, plan, storage.ResolveNodePaths(n, plan), false, GenOptions{})
+	}
+	if hcl := gen(); strings.Contains(hcl, "alloc_migrate") {
+		t.Fatalf("defaults write a block:\n%s", hcl)
+	}
+	plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{AllocMigrate: &config.AllocMigrateSettings{Mode: "relay"}}
+	hcl := gen()
+	if !strings.Contains(hcl, "\n  alloc_migrate {\n    mode = \"relay\"\n  }\n") || strings.Contains(hcl, "port =") {
+		t.Fatalf("mode only:\n%s", hcl)
+	}
+	plan.Network.Ports.AllocMigrate = 4700
+	plan.Inventory.Clients[0].ClientSettings = nil
+	hcl = gen()
+	if !strings.Contains(hcl, "\n  alloc_migrate {\n    port = 4700\n  }\n") || strings.Contains(hcl, "mode") {
+		t.Fatalf("port only:\n%s", hcl)
+	}
+	plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{AllocMigrate: &config.AllocMigrateSettings{Mode: "direct"}}
+	if hcl = gen(); !strings.Contains(hcl, "    mode = \"direct\"\n    port = 4700\n") {
+		t.Fatalf("both:\n%s", hcl)
+	}
+}

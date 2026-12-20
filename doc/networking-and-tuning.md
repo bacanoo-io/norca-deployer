@@ -46,10 +46,22 @@ tuning:
 | TCP 4649 (system bus clients) | Servers | `cluster_cidrs` |
 | TCP 4650 (system bus routes between the servers) | Servers | `cluster_cidrs` |
 | TCP 4652 (system bus leaf nodes, with `bus.leafnodes`) | Servers | `leafnode_cidrs`, default `api_cidrs` |
+| TCP 4651 (direct migration of allocation data, `ports.alloc_migrate`) | Nodes running a client | `migrate_cidrs` of their datacenter, default the cluster addresses of the clients of the same datacenter, see below |
 | TCP/UDP 20000-32000 (allocations) | Nodes running a client, with `open_ephemeral_ports` | `ephemeral_cidrs`, default `cluster_cidrs`; **bridge mode only with `nft` on the node**, see below |
 | SSH | All, with `default_deny` | Any source |
 | `extra_ports` | Nodes of their `roles` (default: nodes running a client) | Their `cidrs`, default `cluster_cidrs` |
 | TCP/UDP 53 (DNS stub of the host on docker0) | Linux nodes with `consul.dns_forwarding.docker` | The subnet of `docker0` (see [DNS of the hosts](#dns-of-the-hosts-the-consul-domain)) |
+
+The port 4651 is the one on which a client takes the `ephemeral_disk { migrate = true }` data of an allocation straight from the client of its previous node (`client.alloc_migrate.port`, written when it is not 4651). There is never a direct path between datacenters: there the data goes through the servers. So the deployer opens the port only between the clients of one datacenter. A node running a client (a client, or a master with `client_settings`) allows, from the sources `firewall.migrate_cidrs.<datacenter>` if set, else the cluster address of every node of its datacenter that runs a client, as a `/32` (`/128` for IPv6) each, itself included:
+
+```yaml
+tuning:
+  firewall:
+    migrate_cidrs:
+      dc1: [10.1.0.0/24]     # a key must be a datacenter of the plan
+```
+
+A node whose address is no IP address at plan time (for example with `network.interface_prefix`) is not a source: `apply` warns, and with no source at all the port is not opened (an empty list would mean any). Set `migrate_cidrs` for such a datacenter. The receiving client chooses the mode with `client_settings.alloc_migrate.mode` (`auto`, the default, `direct` or `relay`; it can also be set in `client_defaults`); `ports.alloc_migrate` must not be another port of the agent.
 
 `extra_ports` opens static ports of workloads, which are outside the allocation range, e.g. the client port 4222 of the `nats` module:
 

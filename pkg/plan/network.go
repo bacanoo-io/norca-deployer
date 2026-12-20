@@ -5,9 +5,11 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -106,6 +108,41 @@ func (p *DeploymentPlan) validatePorts() error {
 		}
 		used[port.value] = port.key
 	}
+	// The direct migration port of the clients: 1-65535 (0 is the default),
+	// and not the port of another service of the agent.
+	if set := ports.AllocMigrate; set < 0 || set > maxPort {
+		return fmt.Errorf("network.ports.alloc_migrate: %d is not a port (1-%d)", set, maxPort)
+	}
+	for _, np := range p.norcaPorts() {
+		if np.name != "alloc_migrate" && np.port == ports.AllocMigratePort() {
+			return fmt.Errorf("network.ports.alloc_migrate: port %d overlaps the Norca port %d (network.ports.%s)",
+				np.port, np.port, np.name)
+		}
+	}
+	return nil
+}
+
+// validateMigrateCIDRs checks tuning.firewall.migrate_cidrs: each key is a
+// datacenter of the plan, each source a CIDR or an IP address.
+func (p *DeploymentPlan) validateMigrateCIDRs(fw *FirewallConfig) error {
+	if len(fw.MigrateCIDRs) == 0 {
+		return nil
+	}
+	dcs := map[string]bool{p.Metadata.Datacenter: true}
+	nodes := append(append([]NodeConfig{}, p.Inventory.Masters...), p.Inventory.Clients...)
+	for i := range nodes {
+		dcs[p.NodeDatacenter(&nodes[i])] = true
+	}
+	for _, dc := range slices.Sorted(maps.Keys(fw.MigrateCIDRs)) {
+		if !dcs[dc] {
+			return fmt.Errorf("tuning.firewall.migrate_cidrs: %q is no datacenter of the plan", dc)
+		}
+		for _, c := range fw.MigrateCIDRs[dc] {
+			if _, _, err := net.ParseCIDR(c); err != nil && net.ParseIP(c) == nil {
+				return fmt.Errorf("tuning.firewall.migrate_cidrs.%s: %q is not a CIDR or an IP address", dc, c)
+			}
+		}
+	}
 	return nil
 }
 
@@ -173,6 +210,9 @@ func (p *DeploymentPlan) validateNetwork() error {
 				return fmt.Errorf("tuning.firewall.%s: %q is not a CIDR or an IP address", key, c)
 			}
 		}
+	}
+	if err := p.validateMigrateCIDRs(fw); err != nil {
+		return err
 	}
 	for i, ep := range fw.ExtraPorts {
 		what := fmt.Sprintf("tuning.firewall.extra_ports[%d]", i)

@@ -216,6 +216,9 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 	if r.DrainOnShutdown == nil {
 		r.DrainOnShutdown = d.DrainOnShutdown
 	}
+	if r.AllocMigrate == nil {
+		r.AllocMigrate = d.AllocMigrate
+	}
 	if r.NativeServiceDiscovery == nil {
 		r.NativeServiceDiscovery = d.NativeServiceDiscovery
 	}
@@ -333,6 +336,9 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 			if _, err := time.ParseDuration(d.Deadline); err != nil {
 				return fmt.Errorf("%s: drain_on_shutdown.deadline: %w", what, err)
 			}
+		}
+		if m := cs.AllocMigrate; m != nil && m.Mode != "" && !slices.Contains(AllocMigrateModes, m.Mode) {
+			return fmt.Errorf("%s: alloc_migrate.mode %q must be auto, direct or relay", what, m.Mode)
 		}
 		if strings.Contains(cs.Extra, "\x00") {
 			return fmt.Errorf("%s: extra contains a NUL byte", what)

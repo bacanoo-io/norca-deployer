@@ -240,6 +240,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		// Host volumes including native application directories
 		sb.WriteString(paths.GenerateHostVolumeBlocks(node.ClientSettings))
 		writeClientNorcaBlocks(&sb, cs)
+		writeAllocMigrate(&sb, cs, plan.Network.Ports)
 		writeExtra(&sb, cs.Extra)
 
 		sb.WriteString("}\n")
@@ -500,6 +501,28 @@ func writeClientLabels(sb *strings.Builder, cs *config.ClientSettings) {
 		sb.WriteString(fmt.Sprintf("    ignore_system_jobs = %t\n", d.IgnoreSystemJobs))
 		sb.WriteString("  }\n")
 	}
+}
+
+// writeAllocMigrate writes the alloc_migrate block of a client: the mode
+// only when the plan sets it, the port only when it is not the default of
+// the agent. No block, when both are the defaults.
+func writeAllocMigrate(sb *strings.Builder, cs *config.ClientSettings, ports config.PortsConfig) {
+	mode := ""
+	if cs.AllocMigrate != nil {
+		mode = cs.AllocMigrate.Mode
+	}
+	port := ports.AllocMigratePort()
+	if mode == "" && port == config.DefaultAllocMigratePort {
+		return
+	}
+	sb.WriteString("\n  alloc_migrate {\n")
+	if mode != "" {
+		sb.WriteString(fmt.Sprintf("    mode = %q\n", mode))
+	}
+	if port != config.DefaultAllocMigratePort {
+		sb.WriteString(fmt.Sprintf("    port = %d\n", port))
+	}
+	sb.WriteString("  }\n")
 }
 
 // writeExtra appends the operator's own settings (extra) inside a block.

@@ -450,6 +450,11 @@ type FirewallConfig struct {
 	// ExtraPorts opens static ports of workloads (e.g. NATS 4222), which
 	// are outside the allocation range.
 	ExtraPorts []FirewallPort `yaml:"extra_ports,omitempty" json:"extra_ports,omitempty"`
+	// MigrateCIDRs may reach the direct migration port of the clients of a
+	// datacenter (network.ports.alloc_migrate), by datacenter. Without an
+	// entry the sources are the addresses of the clients of that
+	// datacenter in the plan: never another datacenter.
+	MigrateCIDRs map[string][]string `yaml:"migrate_cidrs,omitempty" json:"migrate_cidrs,omitempty"`
 }
 
 // FirewallPort is a static port or range opened on some nodes.
@@ -503,14 +508,29 @@ type PortsConfig struct {
 	// BusLeafNode is the port of the leaf nodes of the system bus, used
 	// when bus.leafnodes is set; 4652 when 0.
 	BusLeafNode int `yaml:"bus_leafnode,omitempty" json:"bus_leafnode,omitempty"`
+	// AllocMigrate is the port on which a client takes the ephemeral disk
+	// data of an allocation directly from the client of its previous node
+	// (client.alloc_migrate.port); 4651 when 0.
+	AllocMigrate int `yaml:"alloc_migrate,omitempty" json:"alloc_migrate,omitempty"`
 }
 
-// Default ports of the system bus of the servers.
+// Default ports of the system bus of the servers and of the direct
+// migration of allocation data between clients.
 const (
-	DefaultBusPort         = 4649
-	DefaultBusClusterPort  = 4650
-	DefaultBusLeafNodePort = 4652
+	DefaultBusPort          = 4649
+	DefaultBusClusterPort   = 4650
+	DefaultAllocMigratePort = 4651
+	DefaultBusLeafNodePort  = 4652
 )
+
+// AllocMigratePort returns the effective port of the direct migration of
+// allocation data between the clients of a datacenter.
+func (p PortsConfig) AllocMigratePort() int {
+	if p.AllocMigrate == 0 {
+		return DefaultAllocMigratePort
+	}
+	return p.AllocMigrate
+}
 
 // BusLeafNodePort returns the effective port of the leaf nodes of the bus.
 func (p PortsConfig) BusLeafNodePort() int {
@@ -1372,6 +1392,9 @@ type ClientSettings struct {
 	Usage                  *ClientUsageConfig     `yaml:"usage,omitempty" json:"usage,omitempty"`
 	Bus                    *ClientBusConfig       `yaml:"bus,omitempty" json:"bus,omitempty"`
 	DNS                    *ClientDNSConfig       `yaml:"dns,omitempty" json:"dns,omitempty"`
+	// AllocMigrate is the client's choice of how it takes the ephemeral
+	// disk data of a migrating allocation.
+	AllocMigrate *AllocMigrateSettings `yaml:"alloc_migrate,omitempty" json:"alloc_migrate,omitempty"`
 	// Extra is HCL appended inside the client block of norca.hcl, for
 	// settings the deployer does not model.
 	Extra string `yaml:"extra,omitempty" json:"extra,omitempty" plan:"content"`
@@ -1400,6 +1423,18 @@ type DrainOnShutdownConfig struct {
 	Force            bool   `yaml:"force,omitempty" json:"force,omitempty"`
 	IgnoreSystemJobs bool   `yaml:"ignore_system_jobs,omitempty" json:"ignore_system_jobs,omitempty"`
 }
+
+// AllocMigrateSettings is the client alloc_migrate block. The port is
+// network.ports.alloc_migrate.
+type AllocMigrateSettings struct {
+	// Mode is auto (the default of the agent), direct (only from the
+	// client of the previous node, in the same datacenter) or relay (always
+	// through the servers).
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+}
+
+// AllocMigrateModes are the values of client_settings.alloc_migrate.mode.
+var AllocMigrateModes = []string{"auto", "direct", "relay"}
 
 // NodePoolConfig describes a node pool.
 type NodePoolConfig struct {
