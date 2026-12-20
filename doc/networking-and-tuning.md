@@ -61,7 +61,7 @@ tuning:
       dc1: [10.1.0.0/24]     # a key must be a datacenter of the plan
 ```
 
-A node whose address is no IP address at plan time (for example with `network.interface_prefix`) is not a source: `apply` warns, and with no source at all the port is not opened (an empty list would mean any). Set `migrate_cidrs` for such a datacenter. The receiving client chooses the mode with `client_settings.alloc_migrate.mode` (`auto`, the default, `direct` or `relay`; it can also be set in `client_defaults`); `ports.alloc_migrate` must not be another port of the agent.
+With `network.interface_prefix`, `interface_suffix` or a VPN interface, the cluster address is the first IPv4 address of the interface the agent selects, so `apply` reads it from each reachable node before it changes anything, and uses it as the source. A node that cannot be reached is left out: `apply` warns that its peers get no rule for it and that a migration from it uses the relay (mode `auto`). A node whose address is otherwise no IP address (a DNS name) is left out with a warning too, and with no source at all the port is not opened (an empty list would mean any). Set `migrate_cidrs` for machines the plan does not list (for example node-group machines), for a DNS name, or to name a range instead of single addresses. The receiving client chooses the mode with `client_settings.alloc_migrate.mode` (`auto`, the default, `direct` or `relay`; it can also be set in `client_defaults`); `ports.alloc_migrate` must not be another port of the agent.
 
 `extra_ports` opens static ports of workloads, which are outside the allocation range, e.g. the client port 4222 of the `nats` module:
 

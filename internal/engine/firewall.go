@@ -6,6 +6,7 @@ package engine
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +112,67 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 	return spec, warnings
 }
 
+// resolveAllocMigrateAddresses reads, once after the preflight and before
+// any node is prepared, the real cluster address of every reachable client
+// node whose address in the plan is an interface template
+// (network.interface_prefix, interface_suffix or the VPN): the first IPv4
+// address of the first interface (not loopback) the template selects, as
+// the agent takes it. A node that runs a client and cannot be read is
+// left out of the sources of its datacenter's direct migration rule; one
+// warning names them all.
+func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
+	r.allocMigrateAddrs = map[string]string{}
+	r.allocMigrateUnreached = map[string]bool{}
+	nameRe, exact, ok := discovery.InterfaceSelector(&r.plan.Network)
+	if !ok {
+		return
+	}
+	var re *regexp.Regexp
+	if exact == "" {
+		var err error
+		if re, err = regexp.Compile(nameRe); err != nil {
+			return
+		}
+	}
+	var missed []string
+	for _, t := range ts {
+		if t.isWindows() || !t.needsClient() {
+			continue
+		}
+		key := config.NodeKey(t.node)
+		if t.err != nil || t.conn == nil {
+			r.allocMigrateUnreached[key] = true
+			missed = append(missed, t.node.Host)
+			continue
+		}
+		out, err := t.conn.ExecuteCommand("ip -4 -o addr show 2>/dev/null || true")
+		if err != nil {
+			r.allocMigrateUnreached[key] = true
+			missed = append(missed, t.node.Host)
+			continue
+		}
+		for line := range strings.Lines(out) {
+			f := strings.Fields(line)
+			if len(f) < 4 || f[2] != "inet" {
+				continue
+			}
+			name := strings.TrimSuffix(f[1], ":")
+			if name == "lo" || (exact != "" && name != exact) || (re != nil && !re.MatchString(name)) {
+				continue
+			}
+			if p, err := netip.ParsePrefix(f[3]); err == nil {
+				r.allocMigrateAddrs[key] = p.Addr().String()
+				break
+			}
+		}
+	}
+	if len(missed) > 0 {
+		fmt.Printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
+			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
+			strings.Join(missed, ", "))
+	}
+}
+
 // allocMigrateExtras is the rule of the direct migration port
 // (network.ports.alloc_migrate) on a node that runs a client: tcp, from
 // tuning.firewall.migrate_cidrs of the node's datacenter, or else from the
@@ -118,9 +180,12 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 // client in the same datacenter, the node itself included. There is never a
 // path between datacenters: their data goes through the servers.
 //
-// A node whose address is no IP address at plan time (an interface template
-// of network.interface_prefix, a DNS name) is left out with a warning. With
-// no source at all the rule is not added: empty sources would mean any.
+// A cluster address that is an interface template is the address
+// resolveAllocMigrateAddresses read from the node. A node with no IP
+// address (not read, or a DNS name) is left out, with one warning per
+// datacenter and apply (a node that was not reached is named by the warning
+// of the pre-pass). With no source at all the rule is not added: empty
+// sources would mean any.
 func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 	if t.isWindows() || !t.needsClient() {
 		return nil, nil
@@ -134,15 +199,21 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 		sources = slices.Clone(fw.MigrateCIDRs[dc])
 	}
 	if len(sources) == 0 {
+		var unresolved []string
 		add := func(n *config.NodeConfig) {
 			if p.NodeDatacenter(n) != dc {
 				return
 			}
-			raw := ClusterAddress(n)
-			addr, err := netip.ParseAddr(discovery.ResolveNodeAddress(&p.Network, raw))
+			key := config.NodeKey(n)
+			raw := discovery.ResolveNodeAddress(&p.Network, ClusterAddress(n))
+			addr, err := netip.ParseAddr(raw)
 			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("direct migration port %d: the address of %s (%q) is no IP address at plan time, "+
-					"so it is not a source; set tuning.firewall.migrate_cidrs.%s", port, config.NodeKey(n), raw, dc))
+				addr, err = netip.ParseAddr(r.allocMigrateAddrs[key])
+			}
+			if err != nil {
+				if !r.allocMigrateUnreached[key] {
+					unresolved = append(unresolved, key)
+				}
 				return
 			}
 			if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !slices.Contains(sources, src) {
@@ -159,9 +230,31 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 				add(&p.Inventory.Clients[i])
 			}
 		}
+		if len(unresolved) > 0 && r.firstWarning(dc) {
+			warnings = append(warnings, fmt.Sprintf("direct migration port %d: the address of %s in datacenter %s is no IP address, "+
+				"so it is not a source; set tuning.firewall.migrate_cidrs.%s", port, strings.Join(unresolved, ", "), dc, dc))
+		}
 	}
 	if len(sources) == 0 {
-		return nil, append(warnings, fmt.Sprintf("direct migration port %d is not opened: no source address of datacenter %s is known", port, dc))
+		if r.firstWarning(dc + "\x00none") {
+			warnings = append(warnings, fmt.Sprintf("direct migration port %d is not opened in datacenter %s: no source address is known", port, dc))
+		}
+		return nil, warnings
 	}
 	return []firewall.Extra{{Port: strconv.Itoa(port), Proto: "tcp", Sources: sources}}, warnings
+}
+
+// firstWarning is true once per key and apply: the unresolved-address
+// warnings are printed once per datacenter, not once per node.
+func (r *Runner) firstWarning(key string) bool {
+	r.allocMigrateMu.Lock()
+	defer r.allocMigrateMu.Unlock()
+	if r.allocMigrateWarned == nil {
+		r.allocMigrateWarned = map[string]bool{}
+	}
+	if r.allocMigrateWarned[key] {
+		return false
+	}
+	r.allocMigrateWarned[key] = true
+	return true
 }

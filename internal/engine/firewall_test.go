@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -111,5 +112,75 @@ func TestAllocMigrateFirewallUnresolvedAddress(t *testing.T) {
 	spec, warnings = r.firewallSpecWarnings(ts[1])
 	if got := migrateExtra(spec, "4651"); got == nil || !slices.Equal(got.Sources, []string{"10.1.0.0/16"}) || len(warnings) != 0 {
 		t.Fatalf("with migrate_cidrs: %+v, warnings %q", got, warnings)
+	}
+}
+
+const allocMigrateVPNPlan = `
+metadata: {name: prod, region: eu, datacenter: dc1}
+release: {version: v0.2.0}
+security:
+  tls_enabled: true
+network:
+  interface_prefix: wg
+inventory:
+  masters:
+    - host: 10.0.0.1
+  clients:
+    - host: 10.1.0.11
+      hostname: c-01
+    - host: 10.1.0.12
+      hostname: c-02
+    - host: 10.1.0.13
+      hostname: c-03
+    - host: 10.2.0.21
+      hostname: c-04
+      datacenter: dc2
+`
+
+func TestAllocMigrateFirewallInterfaceAddresses(t *testing.T) {
+	plan := loadPlan(t, allocMigrateVPNPlan)
+	r := NewRunner(plan, nil)
+	addrs := map[string]map[string][]string{
+		"10.1.0.11": {"eth0": {"10.1.0.11/24"}, "wg0": {"10.8.0.2/24"}},
+		"10.1.0.12": {"eth0": {"10.1.0.12/24"}, "wg0": {"10.8.0.3/24"}},
+		"10.2.0.21": {"wg0": {"10.9.0.2/24"}},
+	}
+	ts := migTargets(plan, addrs) // master, c-01, c-02, c-03, c-04
+	// c-03 is not reached.
+	ts[3].err = errors.New("ssh: no route to host")
+	ts[3].conn = nil
+	out := captureStdout(t, func() { r.resolveAllocMigrateAddresses(ts) })
+	if n := strings.Count(out, "[WARN]"); n != 1 || !strings.Contains(out, "10.1.0.13") {
+		t.Fatalf("pre-pass output (want one warning naming 10.1.0.13):\n%s", out)
+	}
+	var warnings []string
+	for _, i := range []int{1, 2, 4} {
+		spec, w := r.firewallSpecWarnings(ts[i])
+		warnings = append(warnings, w...)
+		want := []string{"10.8.0.2/32", "10.8.0.3/32"}
+		if i == 4 {
+			want = []string{"10.9.0.2/32"}
+		}
+		if got := migrateExtra(spec, "4651"); got == nil || !slices.Equal(got.Sources, want) {
+			t.Fatalf("node %d: %+v, want %v", i, got, want)
+		}
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("the unreached node is named by the pre-pass only: %q", warnings)
+	}
+}
+
+func TestAllocMigrateFirewallWarnsOncePerDatacenter(t *testing.T) {
+	plan := loadPlan(t, allocMigrateVPNPlan)
+	r := NewRunner(plan, nil)
+	ts := migTargets(plan, nil) // no interface answers: nothing is read
+	var all []string
+	for _, i := range []int{1, 2, 3, 4} {
+		_, w := r.firewallSpecWarnings(ts[i])
+		all = append(all, w...)
+	}
+	// dc1: one "no IP address" and one "not opened"; dc2: the same.
+	if len(all) != 4 {
+		t.Fatalf("warnings %q", all)
 	}
 }

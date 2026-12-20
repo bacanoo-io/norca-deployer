@@ -24,24 +24,39 @@ func ResolveAdvertiseAddress(netCfg *config.NetworkConfig, nodeHost string, port
 // go-sockaddr's GetInterfaceIP takes an exact interface name, so prefix and
 // suffix matches are expressed with GetAllInterfaces and a name regexp.
 func ResolveNodeAddress(netCfg *config.NetworkConfig, nodeHost string) string {
+	re, exact, ok := InterfaceSelector(netCfg)
+	switch {
+	case !ok:
+		return nodeHost
+	case exact != "":
+		return fmt.Sprintf("{{ GetInterfaceIP %q }}", exact)
+	}
+	return interfaceRegexpTemplate(re)
+}
+
+// InterfaceSelector says which interface of a node holds its cluster
+// address, as ResolveNodeAddress's template selects it: a regexp of the
+// interface name (network.interface_prefix or interface_suffix, or those of
+// the VPN), or the exact name (network.vpn.interface_name). ok is false when
+// no interface is matched and the address is the one of the plan.
+func InterfaceSelector(netCfg *config.NetworkConfig) (nameRegexp, exactName string, ok bool) {
 	if netCfg.InterfacePrefix != "" {
-		return interfaceRegexpTemplate("^" + regexp.QuoteMeta(netCfg.InterfacePrefix))
+		return "^" + regexp.QuoteMeta(netCfg.InterfacePrefix), "", true
 	}
 	if netCfg.InterfaceSuffix != "" {
-		return interfaceRegexpTemplate(regexp.QuoteMeta(netCfg.InterfaceSuffix) + "$")
+		return regexp.QuoteMeta(netCfg.InterfaceSuffix) + "$", "", true
 	}
-	if netCfg.VPN != nil && netCfg.VPN.Enabled {
-		if netCfg.VPN.InterfacePrefix != "" {
-			return interfaceRegexpTemplate("^" + regexp.QuoteMeta(netCfg.VPN.InterfacePrefix))
-		}
-		if netCfg.VPN.InterfaceSuffix != "" {
-			return interfaceRegexpTemplate(regexp.QuoteMeta(netCfg.VPN.InterfaceSuffix) + "$")
-		}
-		if netCfg.VPN.InterfaceName != "" {
-			return fmt.Sprintf("{{ GetInterfaceIP %q }}", netCfg.VPN.InterfaceName)
+	if v := netCfg.VPN; v != nil && v.Enabled {
+		switch {
+		case v.InterfacePrefix != "":
+			return "^" + regexp.QuoteMeta(v.InterfacePrefix), "", true
+		case v.InterfaceSuffix != "":
+			return regexp.QuoteMeta(v.InterfaceSuffix) + "$", "", true
+		case v.InterfaceName != "":
+			return "", v.InterfaceName, true
 		}
 	}
-	return nodeHost
+	return "", "", false
 }
 
 // interfaceRegexpTemplate selects the first IPv4 address of the first
