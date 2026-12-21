@@ -261,7 +261,7 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Run the rebalancer on the leader |
+| `enabled` | `false` | Run the rebalancer on the leader; `false` stops the planning, while the drains the rebalancer already started are still supervised and restored until none is left |
 | `dry_run` | `false` | Publish the decisions without starting, canceling or restoring any drain |
 | `interval` | `5m` | How often the pools are looked at (a Go duration, greater than 0) |
 | `max_concurrent_drains` | `1` | How many rebalance drains may run at the same time (at least 1) |
@@ -270,7 +270,7 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 | `min_improvement` | `0.1` | The smallest drop of fragmentation that makes a drain worth starting, `0` to `1` |
 | `max_candidate_utilization` | `0.4` | The highest utilization of a node that may be drained, `0` to `1`; must be less than `max_target_utilization` |
 | `max_target_utilization` | `0.85` | The highest utilization a node may reach by taking over drained work, `0` to `1` |
-| `node_cooldown` | `6h` | How long a node is left alone after a rebalance drain (a Go duration, not negative) |
+| `node_cooldown` | `6h` | How long a node is left alone after a drain of the rebalancer or an operator, counted from its start; not after a node's own shutdown drain (a Go duration, not negative) |
 | `node_pools` | all | The node pools that are rebalanced |
 | `min_pool_nodes` | `3` | The smallest pool that is rebalanced (at least 2) |
 | `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain, at the next pass, after a blocked evaluation, created after the drain started, of a job other than a system or sysbatch job that has an allocation on the node |
