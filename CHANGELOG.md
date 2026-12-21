@@ -10,6 +10,8 @@ GitHub release.
 - The `rebalancer` section: the `rebalancer` block of the servers (`enabled`, `dry_run`, `interval`, `max_concurrent_drains`,
   `drain_timeout`, the fragmentation and utilization limits, `node_cooldown`, `node_pools`, `min_pool_nodes`,
   `cancel_on_blocked_evals`, `after_drain`, `scope`), checked with the messages of the Norca agent.
+  `max_score_loss` limits how much of the score for its own preferences an allocation may lose by a drain (at least 0;
+  without the key the default of the agent, `0.5`, stays).
 - Direct migration of `ephemeral_disk { migrate = true }` data between the clients of a datacenter:
   `network.ports.alloc_migrate` (default 4651), `client_settings.alloc_migrate.mode` (`auto`, `direct`, `relay`; also
   in `client_defaults`), written as `client { alloc_migrate { ... } }` only when not the defaults.

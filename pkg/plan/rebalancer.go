@@ -6,6 +6,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -37,6 +38,12 @@ type RebalancerConfig struct {
 	// MaxTargetUtilization is the highest utilization a node may reach by
 	// taking over drained work, 0 to 1.
 	MaxTargetUtilization *float64 `yaml:"max_target_utilization,omitempty" json:"max_target_utilization,omitempty"`
+	// MaxScoreLoss is the most an allocation of a drained node may lose of
+	// the score the scheduler gives it for its own preferences (affinity,
+	// spread, not sharing a node with others of its group), the bin packing
+	// part left out: a number of at least 0 (default 0.5 in Norca). A large
+	// value such as 10 turns the refusal off.
+	MaxScoreLoss *float64 `yaml:"max_score_loss,omitempty" json:"max_score_loss,omitempty"`
 	// NodeCooldown is how long a drained node is left alone (a Go duration).
 	NodeCooldown string `yaml:"node_cooldown,omitempty" json:"node_cooldown,omitempty"`
 	// NodePools are the pools that are rebalanced; all when empty.
@@ -65,7 +72,7 @@ const (
 func (r *RebalancerConfig) Empty() bool {
 	return r == nil || (r.Enabled == nil && r.DryRun == nil && r.Interval == "" && r.MaxConcurrentDrains == 0 &&
 		r.DrainTimeout == "" && r.FragmentationThreshold == nil && r.MinImprovement == nil &&
-		r.MaxCandidateUtilization == nil && r.MaxTargetUtilization == nil && r.NodeCooldown == "" &&
+		r.MaxCandidateUtilization == nil && r.MaxTargetUtilization == nil && r.MaxScoreLoss == nil && r.NodeCooldown == "" &&
 		r.NodePools == nil && r.MinPoolNodes == 0 && r.CancelOnBlockedEvals == nil && r.AfterDrain == "" &&
 		r.Scope == "")
 }
@@ -134,6 +141,10 @@ func (p *DeploymentPlan) validateRebalancer() error {
 	if candidate >= target {
 		errs = append(errs, fmt.Errorf("rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not %g >= %g",
 			candidate, target))
+	}
+	// Written so that NaN fails too.
+	if v := r.MaxScoreLoss; v != nil && !(*v >= 0 && !math.IsInf(*v, 1)) {
+		errs = append(errs, fmt.Errorf("rebalancer.max_score_loss must be a number of at least 0, not %g", *v))
 	}
 	if d := durations["node_cooldown"]; d < 0 {
 		errs = append(errs, fmt.Errorf("rebalancer.node_cooldown must not be negative, not %s", d))

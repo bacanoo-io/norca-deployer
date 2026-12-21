@@ -60,7 +60,7 @@ autoscaler:
     pools:
       - {name: workers, max_nodes: 20, max_nodes_counts: spec, balance: false}
       - {name: gpu, reserve_datacenter_loss: true}
-rebalancer: {enabled: true, dry_run: true, interval: 2m, min_improvement: 0.05, node_pools: [web], scope: region}
+rebalancer: {enabled: true, dry_run: true, interval: 2m, min_improvement: 0.05, max_score_loss: 0, node_pools: [web], scope: region}
 native_service_discovery: {default_overflow_fraction: 0.25}
 rigger:
   server: {evaluation_max_memory: 256MiB, evaluation_max_time: 20s, evaluation_max_steps: 2000000000}
@@ -103,6 +103,7 @@ type (
 			FragmentationThreshold  *float64 `hcl:"fragmentation_threshold"`
 			MaxCandidateUtilization *float64 `hcl:"max_candidate_utilization"`
 			MaxTargetUtilization    *float64 `hcl:"max_target_utilization"`
+			MaxScoreLoss            *float64 `hcl:"max_score_loss"`
 			NodeCooldown            string   `hcl:"node_cooldown"`
 			MinPoolNodes            *int     `hcl:"min_pool_nodes"`
 			CancelOnBlockedEvals    *bool    `hcl:"cancel_on_blocked_evals"`
@@ -302,7 +303,7 @@ func TestGenerateNorcaBlocksReadsBack(t *testing.T) {
 		t.Errorf("node_scaling = %+v", ns)
 	}
 	if r := s.Rebalancer; !*r.Enabled || !*r.DryRun || r.Interval != "2m" || *r.MinImprovement != 0.05 ||
-		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" || r.MaxConcurrentDrains != nil ||
+		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" || r.MaxScoreLoss == nil || *r.MaxScoreLoss != 0 || r.MaxConcurrentDrains != nil ||
 		r.DrainTimeout != "" || r.AfterDrain != "" || r.NodeCooldown != "" {
 		t.Errorf("rebalancer = %+v\n%s", r, server)
 	}
@@ -356,7 +357,7 @@ func TestGenerateNorcaServerBlocks(t *testing.T) {
 		"\n  mtls {\n    enabled             = true\n    trust_domain        = \"prod.example\"\n" +
 			"    leaf_cert_ttl       = \"12h\"\n    ca_cert_ttl         = \"8760h\"\n    ca_activation_delay = \"168h\"\n  }\n",
 		"\n  keyring {\n    seal \"shares\" {\n      shares    = 5\n      threshold = 3\n    }\n  }\n",
-		"\n  rebalancer {\n    enabled         = true\n    dry_run         = true\n    interval        = \"2m\"\n    min_improvement = 0.05\n    node_pools      = [\"web\"]\n    scope           = \"region\"\n  }\n",
+		"\n  rebalancer {\n    enabled         = true\n    dry_run         = true\n    interval        = \"2m\"\n    min_improvement = 0.05\n    max_score_loss  = 0\n    node_pools      = [\"web\"]\n    scope           = \"region\"\n  }\n",
 		"\n  native_service_discovery {\n    default_overflow_fraction = 0.25\n  }\n",
 		"    webhook \"vars\" {\n      url                    = \"https://vars.internal/review\"\n",
 		"\n    apm \"prom\" {\n      driver = \"prometheus\"\n      config {\n        \"address\"    = \"http://prom:9090\"\n" +
@@ -373,6 +374,17 @@ func TestGenerateNorcaServerBlocks(t *testing.T) {
 	server = generateFor(plan, &plan.Inventory.Masters[0], true)
 	if strings.Index(server, "heartbeat_grace") < strings.Index(server, "  secrets {") {
 		t.Errorf("extra comes before the blocks of the plan:\n%s", server)
+	}
+}
+
+// max_score_loss comes after max_target_utilization, as in Norca.
+func TestWriteRebalancerMaxScoreLoss(t *testing.T) {
+	target, loss := 0.9, 10.0
+	var sb strings.Builder
+	writeRebalancer(&sb, &config.RebalancerConfig{MaxTargetUtilization: &target, MaxScoreLoss: &loss, NodeCooldown: "1h"})
+	want := "max_target_utilization = 0.9\n    max_score_loss         = 10\n    node_cooldown          = \"1h\"\n"
+	if got := sb.String(); !strings.Contains(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
 

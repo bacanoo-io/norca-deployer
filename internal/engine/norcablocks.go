@@ -345,6 +345,7 @@ func writeRebalancer(sb *strings.Builder, r *config.RebalancerConfig) {
 	a.floatPtr("min_improvement", r.MinImprovement)
 	a.floatPtr("max_candidate_utilization", r.MaxCandidateUtilization)
 	a.floatPtr("max_target_utilization", r.MaxTargetUtilization)
+	a.floatPtr("max_score_loss", r.MaxScoreLoss)
 	a.str("node_cooldown", r.NodeCooldown)
 	a.list("node_pools", r.NodePools)
 	a.int("min_pool_nodes", r.MinPoolNodes)

@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,12 +14,14 @@ func TestValidateRebalancer(t *testing.T) {
 	yes := true
 	f := func(v float64) *float64 { return &v }
 	for name, r := range map[string]*RebalancerConfig{
-		"none":         nil,
-		"empty":        {},
-		"unset drains": {MaxConcurrentDrains: 0},
+		"none":           nil,
+		"empty":          {},
+		"unset drains":   {MaxConcurrentDrains: 0},
+		"no score loss":  {MaxScoreLoss: f(0)},
+		"score loss off": {MaxScoreLoss: f(10)},
 		"full": {Enabled: &yes, DryRun: &yes, Interval: "2m", MaxConcurrentDrains: 2, DrainTimeout: "30m",
 			FragmentationThreshold: f(0.6), MinImprovement: f(0.05), MaxCandidateUtilization: f(0.3),
-			MaxTargetUtilization: f(0.9), NodeCooldown: "0s", NodePools: []string{"web"}, MinPoolNodes: 2,
+			MaxTargetUtilization: f(0.9), MaxScoreLoss: f(0.25), NodeCooldown: "0s", NodePools: []string{"web"}, MinPoolNodes: 2,
 			CancelOnBlockedEvals: &yes, AfterDrain: "ineligible", Scope: "region"},
 	} {
 		p := validPlan()
@@ -38,6 +41,10 @@ func TestValidateRebalancer(t *testing.T) {
 		"rebalancer.max_target_utilization must be between 0 and 1, not 1.01":                                       {MaxTargetUtilization: f(1.01)},
 		"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.9 >= 0.85": {MaxCandidateUtilization: f(0.9)},
 		"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.4 >= 0.3":  {MaxTargetUtilization: f(0.3)},
+		"rebalancer.max_score_loss must be a number of at least 0, not -0.1":                                        {MaxScoreLoss: f(-0.1)},
+		"rebalancer.max_score_loss must be a number of at least 0, not NaN":                                         {MaxScoreLoss: f(math.NaN())},
+		"rebalancer.max_score_loss must be a number of at least 0, not +Inf":                                        {MaxScoreLoss: f(math.Inf(1))},
+		"rebalancer.max_score_loss must be a number of at least 0, not -Inf":                                        {MaxScoreLoss: f(math.Inf(-1))},
 		"rebalancer.node_cooldown must not be negative, not -1s":                                                    {NodeCooldown: "-1s"},
 		"rebalancer.min_pool_nodes must be at least 2, not 1":                                                       {MinPoolNodes: 1},
 		"rebalancer.min_pool_nodes must be at least 2, not -3":                                                      {MinPoolNodes: -3},
@@ -55,6 +62,15 @@ func TestValidateRebalancer(t *testing.T) {
 	}
 }
 
+// A block that sets only max_score_loss is written, 0 included.
+func TestRebalancerEmptyMaxScoreLoss(t *testing.T) {
+	for _, v := range []float64{0, 0.5} {
+		if (&RebalancerConfig{MaxScoreLoss: &v}).Empty() {
+			t.Errorf("max_score_loss %g: the block is empty", v)
+		}
+	}
+}
+
 // Several faults come in the order of the agent, one per line; a duration
 // that does not parse is reported alone, as the agent does.
 func TestValidateRebalancerOrder(t *testing.T) {
@@ -63,7 +79,7 @@ func TestValidateRebalancerOrder(t *testing.T) {
 	p.Rebalancer = &RebalancerConfig{
 		Interval: "0s", MaxConcurrentDrains: -1, DrainTimeout: "-5s",
 		FragmentationThreshold: f(1.5), MinImprovement: f(-1),
-		MaxCandidateUtilization: f(0.9), MaxTargetUtilization: f(0.85),
+		MaxCandidateUtilization: f(0.9), MaxTargetUtilization: f(0.85), MaxScoreLoss: f(-1),
 		NodeCooldown: "-1m", MinPoolNodes: 1, AfterDrain: "delete", Scope: "zone",
 	}
 	want := strings.Join([]string{
@@ -73,6 +89,7 @@ func TestValidateRebalancerOrder(t *testing.T) {
 		"rebalancer.fragmentation_threshold must be between 0 and 1, not 1.5",
 		"rebalancer.min_improvement must be between 0 and 1, not -1",
 		"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.9 >= 0.85",
+		"rebalancer.max_score_loss must be a number of at least 0, not -1",
 		"rebalancer.node_cooldown must not be negative, not -1m0s",
 		"rebalancer.min_pool_nodes must be at least 2, not 1",
 		`rebalancer.after_drain must be "eligible" or "ineligible", not "delete"`,
