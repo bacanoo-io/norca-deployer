@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package plan
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// RebalancerConfig is the rebalancer block written into the server block of
+// every server: the settings of the rebalancer that runs on the leader and
+// drains the nodes of fragmented pools. Every key left unset keeps the
+// default of Norca.
+type RebalancerConfig struct {
+	// Enabled starts the rebalancer on the leader (default false).
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// DryRun makes the rebalancer publish its decisions without draining.
+	DryRun *bool `yaml:"dry_run,omitempty" json:"dry_run,omitempty"`
+	// Interval is how often the pools are looked at (a Go duration).
+	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"`
+	// MaxConcurrentDrains is the number of rebalance drains that may run at
+	// the same time.
+	MaxConcurrentDrains int `yaml:"max_concurrent_drains,omitempty" json:"max_concurrent_drains,omitempty"`
+	// DrainTimeout is how long a rebalance drain may take (a Go duration).
+	DrainTimeout string `yaml:"drain_timeout,omitempty" json:"drain_timeout,omitempty"`
+	// FragmentationThreshold is the fragmentation above which a pool is
+	// rebalanced, 0 to 1.
+	FragmentationThreshold *float64 `yaml:"fragmentation_threshold,omitempty" json:"fragmentation_threshold,omitempty"`
+	// MinImprovement is the smallest drop of fragmentation a drain must
+	// bring, 0 to 1.
+	MinImprovement *float64 `yaml:"min_improvement,omitempty" json:"min_improvement,omitempty"`
+	// MaxCandidateUtilization is the highest utilization of a node that may
+	// be drained, 0 to 1.
+	MaxCandidateUtilization *float64 `yaml:"max_candidate_utilization,omitempty" json:"max_candidate_utilization,omitempty"`
+	// MaxTargetUtilization is the highest utilization a node may reach by
+	// taking over drained work, 0 to 1.
+	MaxTargetUtilization *float64 `yaml:"max_target_utilization,omitempty" json:"max_target_utilization,omitempty"`
+	// NodeCooldown is how long a drained node is left alone (a Go duration).
+	NodeCooldown string `yaml:"node_cooldown,omitempty" json:"node_cooldown,omitempty"`
+	// NodePools are the pools that are rebalanced; all when empty.
+	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
+	// MinPoolNodes is the smallest pool that is rebalanced.
+	MinPoolNodes int `yaml:"min_pool_nodes,omitempty" json:"min_pool_nodes,omitempty"`
+	// CancelOnBlockedEvals cancels a drain when an evaluation of the pool
+	// is blocked (default true in Norca).
+	CancelOnBlockedEvals *bool `yaml:"cancel_on_blocked_evals,omitempty" json:"cancel_on_blocked_evals,omitempty"`
+	// AfterDrain is the eligibility of a node after its drain: eligible
+	// (default) or ineligible.
+	AfterDrain string `yaml:"after_drain,omitempty" json:"after_drain,omitempty"`
+	// Scope is where work may move: datacenter (default) or region.
+	Scope string `yaml:"scope,omitempty" json:"scope,omitempty"`
+}
+
+// The defaults of the rebalancer of Norca that its checks compare.
+const (
+	defaultRebalancerCandidateUtilization = 0.4
+	defaultRebalancerTargetUtilization    = 0.85
+)
+
+// Empty reports whether the block sets nothing: no block is written then.
+func (r *RebalancerConfig) Empty() bool {
+	return r == nil || (r.Enabled == nil && r.DryRun == nil && r.Interval == "" && r.MaxConcurrentDrains == 0 &&
+		r.DrainTimeout == "" && r.FragmentationThreshold == nil && r.MinImprovement == nil &&
+		r.MaxCandidateUtilization == nil && r.MaxTargetUtilization == nil && r.NodeCooldown == "" &&
+		r.NodePools == nil && r.MinPoolNodes == 0 && r.CancelOnBlockedEvals == nil && r.AfterDrain == "" &&
+		r.Scope == "")
+}
+
+// validateRebalancer mirrors the checks of the Norca server, with the texts
+// of its agent, in its order: a duration that does not parse is reported
+// alone, then every fault of the values, one per line.
+//
+// max_concurrent_drains and min_pool_nodes are plain ints, 0 when unset, so
+// the plan cannot tell 0 from absent. It refuses a negative
+// max_concurrent_drains and a min_pool_nodes below 2 (also negative), and
+// leaves max_concurrent_drains: 0 to the validation of the agent, which
+// refuses it at start. Every other key is checked fully; a key that is not
+// set is checked at the default of Norca where another key is compared with
+// it.
+func (p *DeploymentPlan) validateRebalancer() error {
+	r := p.Rebalancer
+	if r.Empty() {
+		return nil
+	}
+	durations := map[string]time.Duration{
+		"interval": 5 * time.Minute, "drain_timeout": time.Hour, "node_cooldown": 6 * time.Hour,
+	}
+	for _, d := range []struct{ key, value string }{
+		{"interval", r.Interval}, {"drain_timeout", r.DrainTimeout}, {"node_cooldown", r.NodeCooldown},
+	} {
+		if d.value == "" {
+			continue
+		}
+		v, err := time.ParseDuration(d.value)
+		if err != nil {
+			return fmt.Errorf("rebalancer.%s can't parse time duration %s", d.key, d.value)
+		}
+		durations[d.key] = v
+	}
+
+	var errs []error
+	if d := durations["interval"]; d <= 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.interval must be greater than 0, not %s", d))
+	}
+	if r.MaxConcurrentDrains < 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.max_concurrent_drains must be at least 1, not %d", r.MaxConcurrentDrains))
+	}
+	if d := durations["drain_timeout"]; d <= 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.drain_timeout must be greater than 0, not %s", d))
+	}
+	candidate, target := defaultRebalancerCandidateUtilization, defaultRebalancerTargetUtilization
+	if r.MaxCandidateUtilization != nil {
+		candidate = *r.MaxCandidateUtilization
+	}
+	if r.MaxTargetUtilization != nil {
+		target = *r.MaxTargetUtilization
+	}
+	for _, f := range []struct {
+		key   string
+		value *float64
+	}{
+		{"fragmentation_threshold", r.FragmentationThreshold},
+		{"min_improvement", r.MinImprovement},
+		{"max_candidate_utilization", r.MaxCandidateUtilization},
+		{"max_target_utilization", r.MaxTargetUtilization},
+	} {
+		// Written so that NaN fails too.
+		if f.value != nil && !(*f.value >= 0 && *f.value <= 1) {
+			errs = append(errs, fmt.Errorf("rebalancer.%s must be between 0 and 1, not %g", f.key, *f.value))
+		}
+	}
+	if candidate >= target {
+		errs = append(errs, fmt.Errorf("rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not %g >= %g",
+			candidate, target))
+	}
+	if d := durations["node_cooldown"]; d < 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.node_cooldown must not be negative, not %s", d))
+	}
+	if r.MinPoolNodes != 0 && r.MinPoolNodes < 2 {
+		errs = append(errs, fmt.Errorf("rebalancer.min_pool_nodes must be at least 2, not %d", r.MinPoolNodes))
+	}
+	switch r.AfterDrain {
+	case "", "eligible", "ineligible":
+	default:
+		errs = append(errs, fmt.Errorf("rebalancer.after_drain must be %q or %q, not %q", "eligible", "ineligible", r.AfterDrain))
+	}
+	switch r.Scope {
+	case "", "datacenter", "region":
+	default:
+		errs = append(errs, fmt.Errorf("rebalancer.scope must be %q or %q, not %q", "datacenter", "region", r.Scope))
+	}
+	return errors.Join(errs...)
+}

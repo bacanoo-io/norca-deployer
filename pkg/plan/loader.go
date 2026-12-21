@@ -519,6 +519,9 @@ func (p *DeploymentPlan) Validate() error {
 	if err := p.validateBus(); err != nil {
 		return err
 	}
+	if err := p.validateRebalancer(); err != nil {
+		return err
+	}
 	for _, validate := range []func() error{
 		p.validateMTLS, p.validateKeyring, p.validateAdmission, p.validateAutoscaler,
 		p.validateServerDiscovery, p.validateRiggerServer, p.validateSecretsServer,

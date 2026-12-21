@@ -105,6 +105,7 @@ func writeNorcaServerBlocks(sb *strings.Builder, plan *config.DeploymentPlan, pa
 	writeKeyring(sb, plan.Keyring)
 	writeAdmission(sb, plan.Admission, paths)
 	writeAutoscaler(sb, plan.Autoscaler)
+	writeRebalancer(sb, plan.Rebalancer)
 	if d := plan.NativeServiceDiscovery; !d.Empty() {
 		var a attrs
 		a.floatPtr("default_overflow_fraction", d.DefaultOverflowFraction)
@@ -327,4 +328,28 @@ func writeClientNorcaBlocks(sb *strings.Builder, cs *config.ClientSettings) {
 		a.list("namespaces", d.Namespaces)
 		writeInnerBlock(sb, "dns", a)
 	}
+}
+
+// writeRebalancer writes the rebalancer block of a server.
+func writeRebalancer(sb *strings.Builder, r *config.RebalancerConfig) {
+	if r.Empty() {
+		return
+	}
+	var a attrs
+	a.boolPtr("enabled", r.Enabled)
+	a.boolPtr("dry_run", r.DryRun)
+	a.str("interval", r.Interval)
+	a.int("max_concurrent_drains", r.MaxConcurrentDrains)
+	a.str("drain_timeout", r.DrainTimeout)
+	a.floatPtr("fragmentation_threshold", r.FragmentationThreshold)
+	a.floatPtr("min_improvement", r.MinImprovement)
+	a.floatPtr("max_candidate_utilization", r.MaxCandidateUtilization)
+	a.floatPtr("max_target_utilization", r.MaxTargetUtilization)
+	a.str("node_cooldown", r.NodeCooldown)
+	a.list("node_pools", r.NodePools)
+	a.int("min_pool_nodes", r.MinPoolNodes)
+	a.boolPtr("cancel_on_blocked_evals", r.CancelOnBlockedEvals)
+	a.str("after_drain", r.AfterDrain)
+	a.str("scope", r.Scope)
+	writeInnerBlock(sb, "rebalancer", a)
 }

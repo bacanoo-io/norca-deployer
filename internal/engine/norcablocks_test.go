@@ -60,6 +60,7 @@ autoscaler:
     pools:
       - {name: workers, max_nodes: 20, max_nodes_counts: spec, balance: false}
       - {name: gpu, reserve_datacenter_loss: true}
+rebalancer: {enabled: true, dry_run: true, interval: 2m, min_improvement: 0.05, node_pools: [web], scope: region}
 native_service_discovery: {default_overflow_fraction: 0.25}
 rigger:
   server: {evaluation_max_memory: 256MiB, evaluation_max_time: 20s, evaluation_max_steps: 2000000000}
@@ -90,7 +91,25 @@ type (
 		Keyring    *readKeyring    `hcl:"keyring"`
 		Admission  *readAdmission  `hcl:"admission"`
 		Autoscaler *readAutoscaler `hcl:"autoscaler"`
-		Discovery  *struct {
+		Rebalancer *struct {
+			Enabled                 *bool    `hcl:"enabled"`
+			DryRun                  *bool    `hcl:"dry_run"`
+			Interval                string   `hcl:"interval"`
+			MinImprovement          *float64 `hcl:"min_improvement"`
+			NodePools               []string `hcl:"node_pools"`
+			Scope                   string   `hcl:"scope"`
+			MaxConcurrentDrains     *int     `hcl:"max_concurrent_drains"`
+			DrainTimeout            string   `hcl:"drain_timeout"`
+			FragmentationThreshold  *float64 `hcl:"fragmentation_threshold"`
+			MaxCandidateUtilization *float64 `hcl:"max_candidate_utilization"`
+			MaxTargetUtilization    *float64 `hcl:"max_target_utilization"`
+			NodeCooldown            string   `hcl:"node_cooldown"`
+			MinPoolNodes            *int     `hcl:"min_pool_nodes"`
+			CancelOnBlockedEvals    *bool    `hcl:"cancel_on_blocked_evals"`
+			AfterDrain              string   `hcl:"after_drain"`
+			Unused                  []string `hcl:",unusedKeys"`
+		} `hcl:"rebalancer"`
+		Discovery *struct {
 			DefaultOverflowFraction *float64 `hcl:"default_overflow_fraction"`
 			Unused                  []string `hcl:",unusedKeys"`
 		} `hcl:"native_service_discovery"`
@@ -246,7 +265,7 @@ func TestGenerateNorcaBlocksReadsBack(t *testing.T) {
 	noUnused(t, reflect.ValueOf(got), "server")
 	s := got.Server
 	if s == nil || s.MTLS == nil || s.Keyring == nil || s.Admission == nil || s.Autoscaler == nil ||
-		s.Discovery == nil || s.Rigger == nil || s.Secrets == nil {
+		s.Rebalancer == nil || s.Discovery == nil || s.Rigger == nil || s.Secrets == nil {
 		t.Fatalf("a block is missing:\n%s", server)
 	}
 	if m := s.MTLS; !*m.Enabled || m.TrustDomain != "prod.example" || m.LeafCertTTL != "12h" || m.CACertTTL != "8760h" ||
@@ -281,6 +300,11 @@ func TestGenerateNorcaBlocksReadsBack(t *testing.T) {
 		ns.Pools[0].Name != "workers" || ns.Pools[0].MaxNodes != 20 || ns.Pools[0].MaxNodesCounts != "spec" ||
 		*ns.Pools[0].Balance || ns.Pools[1].Balance != nil || !ns.Pools[1].ReserveDatacenterLoss {
 		t.Errorf("node_scaling = %+v", ns)
+	}
+	if r := s.Rebalancer; !*r.Enabled || !*r.DryRun || r.Interval != "2m" || *r.MinImprovement != 0.05 ||
+		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" || r.MaxConcurrentDrains != nil ||
+		r.DrainTimeout != "" || r.AfterDrain != "" || r.NodeCooldown != "" {
+		t.Errorf("rebalancer = %+v\n%s", r, server)
 	}
 	if *s.Discovery.DefaultOverflowFraction != 0.25 {
 		t.Errorf("native_service_discovery = %+v", s.Discovery)
@@ -332,6 +356,7 @@ func TestGenerateNorcaServerBlocks(t *testing.T) {
 		"\n  mtls {\n    enabled             = true\n    trust_domain        = \"prod.example\"\n" +
 			"    leaf_cert_ttl       = \"12h\"\n    ca_cert_ttl         = \"8760h\"\n    ca_activation_delay = \"168h\"\n  }\n",
 		"\n  keyring {\n    seal \"shares\" {\n      shares    = 5\n      threshold = 3\n    }\n  }\n",
+		"\n  rebalancer {\n    enabled         = true\n    dry_run         = true\n    interval        = \"2m\"\n    min_improvement = 0.05\n    node_pools      = [\"web\"]\n    scope           = \"region\"\n  }\n",
 		"\n  native_service_discovery {\n    default_overflow_fraction = 0.25\n  }\n",
 		"    webhook \"vars\" {\n      url                    = \"https://vars.internal/review\"\n",
 		"\n    apm \"prom\" {\n      driver = \"prometheus\"\n      config {\n        \"address\"    = \"http://prom:9090\"\n" +
@@ -360,6 +385,7 @@ mtls: {}
 keyring: {}
 admission: {webhooks: []}
 autoscaler: {}
+rebalancer: {}
 native_service_discovery: {}
 rigger: {server: {}, gitops: {enabled: false}}
 secrets: {server: {}}
@@ -370,6 +396,7 @@ inventory:
 `)
 	hcl := generateFor(plan, &plan.Inventory.Masters[0], true)
 	for _, unwanted := range []string{"mtls", "keyring", "admission", "autoscaler", "native_service_discovery",
+		"rebalancer",
 		"rigger", "secrets {", "usage", "dns {", "\n  bus {", "app_metrics"} {
 		if strings.Contains(hcl, unwanted) {
 			t.Errorf("an unset section wrote %q:\n%s", unwanted, hcl)

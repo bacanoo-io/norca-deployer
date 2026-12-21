@@ -59,6 +59,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `autopilot` | | The target number of voters and the failover times of standby servers |
 | `metrics_store` | | Retentions and disk caps of the metrics history of the servers |
 | `bus` | | Settings of the system bus of the servers |
+| `rebalancer` | | The rebalancer of the leader: drains the nodes of fragmented pools |
 | `mtls` | | The certificate authority of native mTLS on the servers: its trust domain and the lifetimes of its certificates |
 | `keyring` | | The seal of the keyring of the servers |
 | `admission` | | Admission webhooks the servers call before they accept a job or a Variable |
@@ -252,6 +253,39 @@ The plan checks that the value is a size. Whether it fits into the storage of th
 bus:
   consul_kv_max_bytes: 512MiB
   leafnodes: true
+```
+
+## rebalancer
+
+The rebalancer of the leader, which drains the nodes of fragmented pools so that their work packs onto fewer nodes. The deployer writes the same `rebalancer` block into the server block of `norca.hcl` on every server. Without this section, or with no key set, no block is written and the defaults of Norca apply: the rebalancer is off.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Run the rebalancer on the leader |
+| `dry_run` | `false` | Publish the decisions without starting, canceling or restoring any drain |
+| `interval` | `5m` | How often the pools are looked at (a Go duration, greater than 0) |
+| `max_concurrent_drains` | `1` | How many rebalance drains may run at the same time (at least 1) |
+| `drain_timeout` | `1h` | How long a rebalance drain may take before it is canceled (a Go duration, greater than 0) |
+| `fragmentation_threshold` | `0.5` | The fragmentation above which a pool is rebalanced, `0` to `1` |
+| `min_improvement` | `0.1` | The smallest drop of fragmentation that makes a drain worth starting, `0` to `1` |
+| `max_candidate_utilization` | `0.4` | The highest utilization of a node that may be drained, `0` to `1`; must be less than `max_target_utilization` |
+| `max_target_utilization` | `0.85` | The highest utilization a node may reach by taking over drained work, `0` to `1` |
+| `node_cooldown` | `6h` | How long a node is left alone after a rebalance drain (a Go duration, not negative) |
+| `node_pools` | all | The node pools that are rebalanced |
+| `min_pool_nodes` | `3` | The smallest pool that is rebalanced (at least 2) |
+| `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain when an evaluation is blocked for the pool |
+| `after_drain` | `eligible` | The eligibility of a node once its drain is done: `eligible` or `ineligible` |
+| `scope` | `datacenter` | Where work may move: `datacenter` or `region` |
+
+The plan checks the keys as the Norca server does, with the same messages, so that a bad value fails at plan time. A duration that is not one is reported alone; every other fault is listed, in the order of the table. `max_concurrent_drains` and `min_pool_nodes` are plain numbers that are `0` when not set, so the plan cannot tell `0` from absent: it refuses a negative `max_concurrent_drains` and a `min_pool_nodes` of 1 or less than 0, and leaves `max_concurrent_drains: 0` to the check of the Norca server at start. A key that is not set is compared at the default of Norca (`max_candidate_utilization` against `max_target_utilization`). **Do not set a `rebalancer` block in `server_settings.extra` as well**: the server block would have two. A node is kept out of the rebalancer with a `norca.rebalance.protect` meta entry ([Labels](node-labels-and-pools.md#labels-meta-and-node-class)). A changed value is a changed configuration: `apply` restarts the servers one by one ([How apply works](how-apply-works.md)).
+
+```yaml
+rebalancer:
+  enabled: true
+  dry_run: true
+  interval: 2m
+  node_pools: [web]
+  scope: region
 ```
 
 ## mtls

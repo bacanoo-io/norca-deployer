@@ -27,6 +27,9 @@ type DeploymentPlan struct {
 	MetricsStore *MetricsStoreConfig `yaml:"metrics_store,omitempty" json:"metrics_store,omitempty"`
 	// Bus is the bus block of every server: settings of the system bus.
 	Bus *BusConfig `yaml:"bus,omitempty" json:"bus,omitempty"`
+	// Rebalancer is the rebalancer block of every server: the rebalancer of
+	// the leader that drains the nodes of fragmented pools.
+	Rebalancer *RebalancerConfig `yaml:"rebalancer,omitempty" json:"rebalancer,omitempty"`
 	// MTLS is the mtls block of every server: the native mTLS certificate
 	// authority of the region.
 	MTLS *MTLSConfig `yaml:"mtls,omitempty" json:"mtls,omitempty"`
