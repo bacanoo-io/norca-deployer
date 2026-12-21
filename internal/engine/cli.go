@@ -202,19 +202,24 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 
 // api calls the HTTP API through `norca operator api -verbose` and returns
-// the status code and the body. operator api exits 0 for every HTTP status,
-// so the status is read from its verbose output.
+// the status code and the body. The status is read from the verbose output:
+// operator api exits 1 for a status of 400 or above as it does for a request
+// that failed, and the callers decide by the status (a 404 or a 409 may be an
+// expected answer). A status below 400 with an error is an answer that was
+// cut, so it stays an error.
 func (c *remoteCLI) api(method, path string, body []byte) (int, string, error) {
 	args := []string{"operator", "api", "-verbose", "-X", method, path}
 	out, err := c.run(args, body)
-	if err != nil {
+	status := 0
+	if m := httpStatusRe.FindStringSubmatch(out); m != nil {
+		status, _ = strconv.Atoi(m[1])
+	}
+	if err != nil && status < 400 {
 		return 0, out, err
 	}
-	m := httpStatusRe.FindStringSubmatch(out)
-	if m == nil {
+	if status == 0 {
 		return 0, out, fmt.Errorf("no HTTP status in the response of %s %s: %s", method, path, strings.TrimSpace(out))
 	}
-	status, _ := strconv.Atoi(m[1])
 	var bodyLines []string
 	for line := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "< ") || strings.HasPrefix(line, "* ") ||

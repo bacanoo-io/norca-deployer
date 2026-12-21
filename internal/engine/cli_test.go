@@ -122,6 +122,45 @@ func TestCLIRedactsTheToken(t *testing.T) {
 	}
 }
 
+// operator api exits 1 for an error status, as it does for a request that
+// failed. api returns such a status with its body and no error, and keeps the
+// error of a request without an answer and of an answer that was cut.
+func TestAPIErrorStatus(t *testing.T) {
+	const head = "> GET http://127.0.0.1:4646/v1/namespace/x\n* Sending request and receiving response...\n"
+	failed := errors.New("remote command failed: exit status 1")
+	tests := []struct {
+		name       string
+		out        string
+		err        error
+		wantStatus int
+		wantBody   string
+		wantErr    bool
+	}{
+		{"ok", head + "< HTTP/1.1 200 OK\n[]", nil, 200, "[]", false},
+		{"not found", head + "< HTTP/1.1 404 Not Found\nNamespace not found", failed, 404, "Namespace not found", false},
+		{"not found without a body", head + "< HTTP/1.1 404 Not Found\n", failed, 404, "", false},
+		{"conflict", head + "< HTTP/1.1 409 Conflict\ncas error", failed, 409, "cas error", false},
+		{"no answer", head + "Error performing request: connection refused", failed, 0, "", true},
+		{"answer cut", head + "< HTTP/1.1 200 OK\n[{", failed, 0, "", true},
+		{"no status", "nothing", nil, 0, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, first, _ := bootstrapRunner(t, bootstrapPlan)
+			conn := connector.NewFakeConnector()
+			conn.Handler = func(string) (string, error, bool) { return tt.out, tt.err, true }
+			first.conn = conn
+			status, body, err := first.cli(r, "").api("GET", "/v1/namespace/x", nil)
+			if status != tt.wantStatus || (err != nil) != tt.wantErr {
+				t.Fatalf("api() = %d, %v; want %d, error %t", status, err, tt.wantStatus, tt.wantErr)
+			}
+			if !tt.wantErr && body != tt.wantBody {
+				t.Fatalf("body %q, want %q", body, tt.wantBody)
+			}
+		})
+	}
+}
+
 // A body given on standard input on a Windows node keeps its non-ASCII
 // characters: Windows PowerShell 5.1 reads a file without a BOM as ANSI and
 // writes a pipe to a native program as ASCII, so "é" arrived as "?"

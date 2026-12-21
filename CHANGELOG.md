@@ -193,6 +193,9 @@ GitHub release.
 
 ### Changed
 
+- The API calls through `norca operator api` read the HTTP status also when the command fails: Norca now exits with 1
+  for a status of 400 or above. A deployer without this change takes an expected answer, such as the 404 of a
+  namespace it is about to create, for a failed command, so update the deployer before Norca.
 - The restarts of the deployer (`apply`, `upgrade`, `gitops`) stop the agent with SIGTERM, which does not drain the
   node; every other stop of the service (`systemctl stop norca`, `rc-service norca stop`, a reboot) still sends
   SIGINT. The restart sets the flag file `/run/norca/restart-without-drain`, which the stop of the service reads
