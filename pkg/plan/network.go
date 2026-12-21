@@ -113,13 +113,52 @@ func (p *DeploymentPlan) validatePorts() error {
 	if set := ports.AllocMigrate; set < 0 || set > maxPort {
 		return fmt.Errorf("network.ports.alloc_migrate: %d is not a port (1-%d)", set, maxPort)
 	}
-	for _, np := range p.norcaPorts() {
-		if np.name != "alloc_migrate" && np.port == ports.AllocMigratePort() {
-			return fmt.Errorf("network.ports.alloc_migrate: port %d overlaps the Norca port %d (network.ports.%s)",
-				np.port, np.port, np.name)
+	migrate := ports.AllocMigratePort()
+	for _, np := range p.allocMigrateReservedPorts() {
+		if np.port == migrate {
+			return fmt.Errorf("network.ports.alloc_migrate: port %d overlaps the Norca port %d (network.ports.%s)%s",
+				np.port, np.port, np.name, np.note)
 		}
 	}
 	return nil
+}
+
+// reservedPort is a port that the Norca agent refuses as
+// client.alloc_migrate.port, with a note for the error when the plan does not
+// use the port itself.
+type reservedPort struct {
+	name string
+	port int
+	note string
+}
+
+// allocMigrateReservedPorts are the ports the Norca agent compares
+// client.alloc_migrate.port against (validateAllocMigrate in the agent):
+// http, rpc, serf, bus, bus_cluster and bus_leafnode, whether or not a
+// feature uses them. The agent always has a leaf node port: without
+// bus.leafnodes the deployer writes no bus_leafnode, and the agent keeps its
+// default.
+func (p *DeploymentPlan) allocMigrateReservedPorts() []reservedPort {
+	ports := p.Network.Ports
+	bus, busCluster := ports.BusPorts()
+	res := []reservedPort{
+		{name: "http", port: ports.HTTP},
+		{name: "rpc", port: ports.RPC},
+		{name: "serf", port: ports.Serf},
+		{name: "bus", port: bus},
+		{name: "bus_cluster", port: busCluster},
+		{name: "bus_leafnode", port: ports.BusLeafNodePort()},
+	}
+	if p.Bus != nil && p.Bus.LeafNodes {
+		return res
+	}
+	if ports.BusLeafNodePort() == DefaultBusLeafNodePort {
+		res[len(res)-1].note = "; the Norca agent refuses it even without bus.leafnodes"
+		return res
+	}
+	res[len(res)-1].note = "; it is kept for bus.leafnodes"
+	return append(res, reservedPort{name: "bus_leafnode", port: DefaultBusLeafNodePort,
+		note: "; without bus.leafnodes the Norca agent keeps its default leaf node port and refuses it"})
 }
 
 // validateMigrateCIDRs checks tuning.firewall.migrate_cidrs: each key is a

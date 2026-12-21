@@ -27,6 +27,25 @@ func TestValidateAllocMigrate(t *testing.T) {
 			err: "overlaps the Norca port 4649 (network.ports.bus)"},
 		{name: "port of rpc", mutate: func(p *DeploymentPlan) { p.Network.Ports.AllocMigrate = p.Network.Ports.RPC },
 			err: "(network.ports.rpc)"},
+		// The Norca agent refuses its leaf node port as the alloc_migrate
+		// port whether or not bus.leafnodes is on ("port 4652 is also
+		// ports.bus_leafnode").
+		{name: "leaf node port without leaf nodes", mutate: func(p *DeploymentPlan) { p.Network.Ports.AllocMigrate = 4652 },
+			err: "overlaps the Norca port 4652 (network.ports.bus_leafnode); the Norca agent refuses it even without bus.leafnodes"},
+		{name: "leaf node port with leaf nodes", mutate: func(p *DeploymentPlan) {
+			p.Bus = &BusConfig{LeafNodes: true}
+			p.Network.Ports.AllocMigrate = 4652
+		}, err: "overlaps the Norca port 4652 (network.ports.bus_leafnode)"},
+		{name: "set leaf node port without leaf nodes", mutate: func(p *DeploymentPlan) {
+			p.Network.Ports.BusLeafNode = 4700
+			p.Network.Ports.AllocMigrate = 4700
+		}, err: "overlaps the Norca port 4700 (network.ports.bus_leafnode); it is kept for bus.leafnodes"},
+		{name: "default leaf node port of the agent", mutate: func(p *DeploymentPlan) {
+			// Without bus.leafnodes the deployer writes no bus_leafnode,
+			// and the agent keeps 4652.
+			p.Network.Ports.BusLeafNode = 4700
+			p.Network.Ports.AllocMigrate = 4652
+		}, err: "overlaps the Norca port 4652 (network.ports.bus_leafnode); without bus.leafnodes the Norca agent keeps"},
 		{name: "port too high", mutate: func(p *DeploymentPlan) { p.Network.Ports.AllocMigrate = 70000 },
 			err: "network.ports.alloc_migrate: 70000 is not a port"},
 		{name: "port negative", mutate: func(p *DeploymentPlan) { p.Network.Ports.AllocMigrate = -1 },
@@ -66,6 +85,18 @@ func TestValidateAllocMigrate(t *testing.T) {
 		p.Network.Ports.AllocMigrate = 4700
 		p.ClientDefaults = &ClientSettings{AllocMigrate: &AllocMigrateSettings{Mode: "relay"}}
 		p.Tuning.Firewall = &FirewallConfig{MigrateCIDRs: map[string][]string{"dc1": {"10.1.0.0/24"}, "dc2": {"10.2.0.1"}}}
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("valid 4652 beside another leaf node port", func(t *testing.T) {
+		// With bus.leafnodes the deployer writes bus_leafnode, so the agent
+		// does not keep 4652.
+		p := libvirtPlan()
+		p.Bus = &BusConfig{LeafNodes: true}
+		p.Network.Ports.BusLeafNode = 4700
+		p.Network.Ports.AllocMigrate = 4652
 		if err := p.Validate(); err != nil {
 			t.Fatal(err)
 		}
