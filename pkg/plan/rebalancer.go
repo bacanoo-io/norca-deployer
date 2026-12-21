@@ -43,8 +43,10 @@ type RebalancerConfig struct {
 	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
 	// MinPoolNodes is the smallest pool that is rebalanced.
 	MinPoolNodes int `yaml:"min_pool_nodes,omitempty" json:"min_pool_nodes,omitempty"`
-	// CancelOnBlockedEvals cancels a drain when an evaluation of the pool
-	// is blocked (default true in Norca).
+	// CancelOnBlockedEvals cancels a drain, at the next pass, after a
+	// blocked evaluation, created after the drain started, of a job other
+	// than a system or sysbatch job that has an allocation on the node
+	// (default true in Norca).
 	CancelOnBlockedEvals *bool `yaml:"cancel_on_blocked_evals,omitempty" json:"cancel_on_blocked_evals,omitempty"`
 	// AfterDrain is the eligibility of a node after its drain: eligible
 	// (default) or ineligible.
@@ -72,13 +74,11 @@ func (r *RebalancerConfig) Empty() bool {
 // of its agent, in its order: a duration that does not parse is reported
 // alone, then every fault of the values, one per line.
 //
-// max_concurrent_drains and min_pool_nodes are plain ints, 0 when unset, so
-// the plan cannot tell 0 from absent. It refuses a negative
-// max_concurrent_drains and a min_pool_nodes below 2 (also negative), and
-// leaves max_concurrent_drains: 0 to the validation of the agent, which
-// refuses it at start. Every other key is checked fully; a key that is not
-// set is checked at the default of Norca where another key is compared with
-// it.
+// max_concurrent_drains and min_pool_nodes are plain ints, and 0 means not
+// set: no key is written, and the default of Norca applies (1 and 3). It
+// refuses a negative max_concurrent_drains and a min_pool_nodes of 1 or a
+// negative one. Every other key is checked fully; a key that is not set is
+// checked at the default of Norca where another key is compared with it.
 func (p *DeploymentPlan) validateRebalancer() error {
 	r := p.Rebalancer
 	if r.Empty() {
