@@ -52,10 +52,9 @@ type RebalancerConfig struct {
 	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
 	// MinPoolNodes is the smallest pool that is rebalanced.
 	MinPoolNodes int `yaml:"min_pool_nodes,omitempty" json:"min_pool_nodes,omitempty"`
-	// CancelOnBlockedEvals cancels a drain, at the next pass, after a
-	// blocked evaluation, created after the drain started, of a job other
-	// than a system or sysbatch job that has an allocation on the node
-	// (default true in Norca).
+	// CancelOnBlockedEvals cancels a drain, at the next pass, when the
+	// replacement of an allocation it moved finds no place (default true in
+	// Norca).
 	CancelOnBlockedEvals *bool `yaml:"cancel_on_blocked_evals,omitempty" json:"cancel_on_blocked_evals,omitempty"`
 	// AfterDrain is the eligibility of a node after its drain: eligible
 	// (default) or ineligible.

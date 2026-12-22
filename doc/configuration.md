@@ -274,7 +274,7 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 | `node_cooldown` | `6h` | How long a node is left alone after a drain of the rebalancer or an operator, counted from its start; not after a node's own shutdown drain (a Go duration, not negative) |
 | `node_pools` | all | The node pools that are rebalanced |
 | `min_pool_nodes` | `3` | The smallest pool that is rebalanced (at least 2) |
-| `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain, at the next pass, after a blocked evaluation, created after the drain started, of a job other than a system or sysbatch job that has an allocation on the node |
+| `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain, at the next pass, when the replacement of an allocation it moved finds no place |
 | `after_drain` | `eligible` | The eligibility of a node once its drain is done: `eligible` or `ineligible` |
 | `scope` | `datacenter` | Where work may move: `datacenter` or `region` |
 
