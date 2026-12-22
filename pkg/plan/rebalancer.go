@@ -41,8 +41,10 @@ type RebalancerConfig struct {
 	// MaxScoreLoss is the most an allocation of a drained node may lose of
 	// the score the scheduler gives it for its own preferences (affinity,
 	// spread, not sharing a node with others of its group), the bin packing
-	// part left out: a number of at least 0 (default 0.5 in Norca). A large
-	// value such as 10 turns the refusal off.
+	// part left out: a number of at least 0, not limited to 1 (default 0.5 in
+	// Norca). It holds for the drains the rebalancer plans itself, not for a
+	// manual move. 1000000 allows every loss in practice, a small number does
+	// not, as the score of an uneven spread has no limit.
 	MaxScoreLoss *float64 `yaml:"max_score_loss,omitempty" json:"max_score_loss,omitempty"`
 	// NodeCooldown is how long a drained node is left alone (a Go duration).
 	NodeCooldown string `yaml:"node_cooldown,omitempty" json:"node_cooldown,omitempty"`

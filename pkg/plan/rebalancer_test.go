@@ -14,11 +14,11 @@ func TestValidateRebalancer(t *testing.T) {
 	yes := true
 	f := func(v float64) *float64 { return &v }
 	for name, r := range map[string]*RebalancerConfig{
-		"none":           nil,
-		"empty":          {},
-		"unset drains":   {MaxConcurrentDrains: 0},
-		"no score loss":  {MaxScoreLoss: f(0)},
-		"score loss off": {MaxScoreLoss: f(10)},
+		"none":               nil,
+		"empty":              {},
+		"unset drains":       {MaxConcurrentDrains: 0},
+		"no score loss":      {MaxScoreLoss: f(0)},
+		"score loss above 1": {MaxScoreLoss: f(10)},
 		"full": {Enabled: &yes, DryRun: &yes, Interval: "2m", MaxConcurrentDrains: 2, DrainTimeout: "30m",
 			FragmentationThreshold: f(0.6), MinImprovement: f(0.05), MaxCandidateUtilization: f(0.3),
 			MaxTargetUtilization: f(0.9), MaxScoreLoss: f(0.25), NodeCooldown: "0s", NodePools: []string{"web"}, MinPoolNodes: 2,
