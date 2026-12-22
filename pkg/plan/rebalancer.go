@@ -26,7 +26,7 @@ type RebalancerConfig struct {
 	MaxConcurrentDrains int `yaml:"max_concurrent_drains,omitempty" json:"max_concurrent_drains,omitempty"`
 	// DrainTimeout is how long a rebalance drain may take (a Go duration).
 	DrainTimeout string `yaml:"drain_timeout,omitempty" json:"drain_timeout,omitempty"`
-	// FragmentationThreshold is the fragmentation above which a pool is
+	// FragmentationThreshold is the fragmentation from which on a pool is
 	// rebalanced, 0 to 1.
 	FragmentationThreshold *float64 `yaml:"fragmentation_threshold,omitempty" json:"fragmentation_threshold,omitempty"`
 	// MinImprovement is the smallest improvement that makes a drain worth
