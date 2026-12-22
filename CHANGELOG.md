@@ -195,6 +195,8 @@ GitHub release.
 
 ### Changed
 
+- `cni_subnet` and `cni_plugins` of `client_settings`, `client_defaults` and `node_scaling.client` are refused: the
+  deployer never applied them, so a plan that set one looked as if it worked. Remove the keys from the plan.
 - The API calls through `norca operator api` read the HTTP status also when the command fails: Norca now exits with 1
   for a status of 400 or above. A deployer without this change takes an expected answer, such as the 404 of a
   namespace it is about to create, for a failed command, so update the deployer before Norca.

@@ -865,7 +865,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `bus.enabled` | `true` (Norca) | The client uses the system bus of the servers |
 | `dns` | | The built-in DNS server of the client: `enabled`, `bind` (`host:port`, default `127.0.0.1:8600`), `domain` (`norca`), `consul_compat`, `recursors`, `ttl` (`5s`), `namespaces` (`[default]`); see [Client blocks of Norca](#client-blocks-of-norca) |
 | `extra` | | HCL appended inside the client block (an `extra { ... }` block in HCL), after the blocks the plan writes; a block of the keys above belongs in its key, not in `extra` |
-| `cni_subnet`, `cni_plugins` | | Reserved; not applied yet |
+| `cni_subnet`, `cni_plugins` | | Reserved; not supported yet. The deployer does not apply them, so `validate` refuses a plan that sets one, in `client_settings`, `client_defaults` or `node_scaling.client` |
 
 `client_defaults` takes the same keys; see [Node labels, pools and resources](node-labels-and-pools.md).
 

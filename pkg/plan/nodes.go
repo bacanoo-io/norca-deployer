@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -183,7 +184,6 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 		}
 	}
 	str(&r.NetworkInterface, d.NetworkInterface)
-	str(&r.CNISubnet, d.CNISubnet)
 	str(&r.NodeClass, d.NodeClass)
 	str(&r.NodePool, d.NodePool)
 	str(&r.Extra, d.Extra)
@@ -197,9 +197,6 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 	}
 	if len(r.Drivers) == 0 {
 		r.Drivers = append([]string{}, d.Drivers...)
-	}
-	if len(r.CNIPlugins) == 0 {
-		r.CNIPlugins = append([]string{}, d.CNIPlugins...)
 	}
 	if len(r.HostNetworks) == 0 {
 		r.HostNetworks = append([]HostNetworkConfig{}, d.HostNetworks...)
@@ -277,6 +274,42 @@ func extraSetsAttribute(extra, name string) bool {
 	return ok
 }
 
+// validateCNIKeys refuses cni_subnet and cni_plugins wherever client settings
+// set them: the deployer does not apply them, and a plan that is accepted with
+// them looks as if it did. client_defaults does not merge them into the nodes,
+// so each error names a key that the plan has.
+func (p *DeploymentPlan) validateCNIKeys() error {
+	var errs []error
+	check := func(path string, cs *ClientSettings) {
+		if cs == nil {
+			return
+		}
+		refuse := func(key string) {
+			errs = append(errs, fmt.Errorf("%s.%s is not supported yet: the deployer does not apply it", path, key))
+		}
+		if cs.CNISubnet != "" {
+			refuse("cni_subnet")
+		}
+		if len(cs.CNIPlugins) > 0 {
+			refuse("cni_plugins")
+		}
+	}
+	check("client_defaults", p.ClientDefaults)
+	if ns := p.NodeScaling; ns != nil {
+		check("node_scaling.client", ns.Client)
+	}
+	for i := range p.Inventory.Masters {
+		check(fmt.Sprintf("inventory.masters[%d].client_settings", i), p.Inventory.Masters[i].ClientSettings)
+	}
+	for i := range p.Inventory.Clients {
+		check(fmt.Sprintf("inventory.clients[%d].client_settings", i), p.Inventory.Clients[i].ClientSettings)
+	}
+	for i := range p.Inventory.Decommission {
+		check(fmt.Sprintf("inventory.decommission[%d].client_settings", i), p.Inventory.Decommission[i].ClientSettings)
+	}
+	return errors.Join(errs...)
+}
+
 // validateNodeSettings checks the client settings that end up in norca.hcl
 // and the node pools.
 func (p *DeploymentPlan) validateNodeSettings() error {
@@ -290,6 +323,9 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 				return fmt.Errorf("network.dynamic_ports: %d-%d overlaps the Norca port %d (network.ports.%s)", r.Min, r.Max, np.port, np.name)
 			}
 		}
+	}
+	if err := p.validateCNIKeys(); err != nil {
+		return err
 	}
 	check := func(what string, cs *ClientSettings) error {
 		if cs == nil {
