@@ -29,8 +29,10 @@ type RebalancerConfig struct {
 	// FragmentationThreshold is the fragmentation above which a pool is
 	// rebalanced, 0 to 1.
 	FragmentationThreshold *float64 `yaml:"fragmentation_threshold,omitempty" json:"fragmentation_threshold,omitempty"`
-	// MinImprovement is the smallest drop of fragmentation a drain must
-	// bring, 0 to 1.
+	// MinImprovement is the smallest improvement that makes a drain worth
+	// starting, 0 to 1: how much larger the largest free block of CPU or of
+	// memory on one node gets, as a share of the drained node. It does not
+	// depend on the number of nodes.
 	MinImprovement *float64 `yaml:"min_improvement,omitempty" json:"min_improvement,omitempty"`
 	// MaxCandidateUtilization is the highest utilization of a node that may
 	// be drained, 0 to 1.
