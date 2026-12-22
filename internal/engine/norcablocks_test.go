@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -108,6 +109,7 @@ type (
 			MinPoolNodes            *int     `hcl:"min_pool_nodes"`
 			CancelOnBlockedEvals    *bool    `hcl:"cancel_on_blocked_evals"`
 			AfterDrain              string   `hcl:"after_drain"`
+			Trigger                 string   `hcl:"trigger"`
 			Unused                  []string `hcl:",unusedKeys"`
 		} `hcl:"rebalancer"`
 		Discovery *struct {
@@ -304,7 +306,7 @@ func TestGenerateNorcaBlocksReadsBack(t *testing.T) {
 	}
 	if r := s.Rebalancer; !*r.Enabled || !*r.DryRun || r.Interval != "2m" || *r.MinImprovement != 0.05 ||
 		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" || r.MaxScoreLoss == nil || *r.MaxScoreLoss != 0 || r.MaxConcurrentDrains != nil ||
-		r.DrainTimeout != "" || r.AfterDrain != "" || r.NodeCooldown != "" {
+		r.DrainTimeout != "" || r.AfterDrain != "" || r.Trigger != "" || r.NodeCooldown != "" {
 		t.Errorf("rebalancer = %+v\n%s", r, server)
 	}
 	if *s.Discovery.DefaultOverflowFraction != 0.25 {
@@ -385,6 +387,35 @@ func TestWriteRebalancerMaxScoreLoss(t *testing.T) {
 	want := "max_target_utilization = 0.9\n    max_score_loss         = 10\n    node_cooldown          = \"1h\"\n"
 	if got := sb.String(); !strings.Contains(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// trigger comes last, as in Norca, and only when the plan has it: without it
+// the default of the agent holds.
+func TestGenerateNorcaRebalancerTrigger(t *testing.T) {
+	const text = `
+metadata: {name: prod, region: eu, datacenter: dc1}
+release: {version: v0.2.0}
+rebalancer: {enabled: true, scope: region%s}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: m1}
+`
+	for key, want := range map[string]string{
+		"":                         "\n  rebalancer {\n    enabled = true\n    scope   = \"region\"\n  }\n",
+		", trigger: blocked":       "\n  rebalancer {\n    enabled = true\n    scope   = \"region\"\n    trigger = \"blocked\"\n  }\n",
+		", trigger: fragmentation": "\n  rebalancer {\n    enabled = true\n    scope   = \"region\"\n    trigger = \"fragmentation\"\n  }\n",
+	} {
+		plan := loadPlan(t, fmt.Sprintf(text, key))
+		server := generateFor(plan, &plan.Inventory.Masters[0], true)
+		if !strings.Contains(server, want) {
+			t.Errorf("%q: the server lacks\n%s\nin\n%s", key, want, server)
+		}
+		var got readConfig
+		if err := hcl.Decode(&got, server); err != nil {
+			t.Fatalf("%q: the configuration of the server is not HCL: %v", key, err)
+		}
+		noUnused(t, reflect.ValueOf(got), "server")
 	}
 }
 

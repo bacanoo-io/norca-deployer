@@ -257,7 +257,7 @@ bus:
 
 ## rebalancer
 
-The rebalancer of the leader, which drains the nodes of fragmented pools so that their work packs onto fewer nodes. The deployer writes the same `rebalancer` block into the server block of `norca.hcl` on every server. Without this section, or with no key set, no block is written and the defaults of Norca apply: the rebalancer is off.
+The rebalancer of the leader, which drains the nodes of fragmented pools so that their work packs onto fewer nodes, or, with `trigger: blocked`, only nodes whose drain makes room for work that waits. The deployer writes the same `rebalancer` block into the server block of `norca.hcl` on every server. Without this section, or with no key set, no block is written and the defaults of Norca apply: the rebalancer is off.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -266,8 +266,8 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 | `interval` | `5m` | How often the pools are looked at (a Go duration, greater than 0) |
 | `max_concurrent_drains` | `1` | How many rebalance drains may run at the same time (at least 1) |
 | `drain_timeout` | `1h` | How long a rebalance drain may take before it is canceled (a Go duration, greater than 0) |
-| `fragmentation_threshold` | `0.5` | The fragmentation above which a pool is rebalanced, `0` to `1` |
-| `min_improvement` | `0.1` | The smallest drop of fragmentation that makes a drain worth starting, `0` to `1` |
+| `fragmentation_threshold` | `0.5` | The fragmentation above which a pool is rebalanced, `0` to `1`. Not used with `trigger: blocked` |
+| `min_improvement` | `0.1` | The smallest drop of fragmentation that makes a drain worth starting, `0` to `1`. Not used with `trigger: blocked` |
 | `max_candidate_utilization` | `0.4` | The highest utilization of a node that may be drained, `0` to `1`; must be less than `max_target_utilization` |
 | `max_target_utilization` | `0.85` | The highest utilization a node may reach by taking over drained work, `0` to `1` |
 | `max_score_loss` | `0.5` | A drain the rebalancer plans itself is refused when one of its allocations would lose more than this of the score the scheduler gives it for its own preferences (affinity, spread, not sharing a node with others of its group), the bin packing part left out. A manual move (`norca operator rebalancer move`) only shows the loss and is never refused for it. A number of at least 0, not limited to 1: `1000000` allows every loss in practice, a small number does not, as the score of an uneven spread has no limit. Without the key the default of the agent stays |
@@ -275,8 +275,9 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 | `node_pools` | all | The node pools that are rebalanced |
 | `min_pool_nodes` | `3` | The smallest pool that is rebalanced (at least 2) |
 | `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain, at the next pass, when the replacement of an allocation it moved finds no place |
-| `after_drain` | `eligible` | The eligibility of a node once its drain is done: `eligible` or `ineligible` |
+| `after_drain` | `eligible` | The eligibility of a node once its drain is done: `eligible` or `ineligible`; must be `eligible` with `trigger: blocked` |
 | `scope` | `datacenter` | Where work may move: `datacenter` or `region` |
+| `trigger` | `fragmentation` | What a drain is started for: `fragmentation`, to gather free capacity in a fragmented pool, or `blocked`, only to make room for work of service and batch jobs that waits because the scheduler found no place for it. Every other limit of the table holds with both |
 
 The plan checks the keys as the Norca server does, with the same messages, so that a bad value fails at plan time. A duration that is not one is reported alone; every other fault is listed, in the order of the table. `max_concurrent_drains` and `min_pool_nodes` are plain numbers, and **`0` means not set**: the deployer writes no key, and the default of Norca applies (`1` and `3`). The plan refuses a negative `max_concurrent_drains` and a `min_pool_nodes` of 1 or less than 0. A key that is not set is compared at the default of Norca (`max_candidate_utilization` against `max_target_utilization`). **Do not set a `rebalancer` block in `server_settings.extra` as well**: the server block would have two. A node is kept out of the rebalancer with a `norca.rebalance.protect` meta entry ([Labels](node-labels-and-pools.md#labels-meta-and-node-class)). A changed value is a changed configuration: `apply` restarts the servers one by one ([How apply works](how-apply-works.md)).
 

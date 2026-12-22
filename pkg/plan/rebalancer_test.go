@@ -22,7 +22,10 @@ func TestValidateRebalancer(t *testing.T) {
 		"full": {Enabled: &yes, DryRun: &yes, Interval: "2m", MaxConcurrentDrains: 2, DrainTimeout: "30m",
 			FragmentationThreshold: f(0.6), MinImprovement: f(0.05), MaxCandidateUtilization: f(0.3),
 			MaxTargetUtilization: f(0.9), MaxScoreLoss: f(0.25), NodeCooldown: "0s", NodePools: []string{"web"}, MinPoolNodes: 2,
-			CancelOnBlockedEvals: &yes, AfterDrain: "ineligible", Scope: "region"},
+			CancelOnBlockedEvals: &yes, AfterDrain: "ineligible", Scope: "region", Trigger: "fragmentation"},
+		"blocked work":                        {Trigger: "blocked"},
+		"blocked work, after_drain set":       {Trigger: "blocked", AfterDrain: "eligible"},
+		"ineligible with the default trigger": {AfterDrain: "ineligible"},
 	} {
 		p := validPlan()
 		p.Rebalancer = r
@@ -50,6 +53,8 @@ func TestValidateRebalancer(t *testing.T) {
 		"rebalancer.min_pool_nodes must be at least 2, not -3":                                                      {MinPoolNodes: -3},
 		`rebalancer.after_drain must be "eligible" or "ineligible", not "delete"`:                                   {AfterDrain: "delete"},
 		`rebalancer.scope must be "datacenter" or "region", not "zone"`:                                             {Scope: "zone"},
+		`rebalancer.trigger must be "fragmentation" or "blocked", not "always"`:                                     {Trigger: "always"},
+		`rebalancer.after_drain must be "eligible" with rebalancer.trigger = "blocked"`:                             {Trigger: "blocked", AfterDrain: "ineligible"},
 		"rebalancer.interval can't parse time duration 5 minutes":                                                   {Interval: "5 minutes"},
 		"rebalancer.drain_timeout can't parse time duration 1":                                                      {DrainTimeout: "1"},
 		"rebalancer.node_cooldown can't parse time duration x":                                                      {NodeCooldown: "x"},
@@ -71,6 +76,13 @@ func TestRebalancerEmptyMaxScoreLoss(t *testing.T) {
 	}
 }
 
+// A block that sets only trigger is written.
+func TestRebalancerEmptyTrigger(t *testing.T) {
+	if (&RebalancerConfig{Trigger: "blocked"}).Empty() {
+		t.Error("the block is empty")
+	}
+}
+
 // Several faults come in the order of the agent, one per line; a duration
 // that does not parse is reported alone, as the agent does.
 func TestValidateRebalancerOrder(t *testing.T) {
@@ -80,7 +92,7 @@ func TestValidateRebalancerOrder(t *testing.T) {
 		Interval: "0s", MaxConcurrentDrains: -1, DrainTimeout: "-5s",
 		FragmentationThreshold: f(1.5), MinImprovement: f(-1),
 		MaxCandidateUtilization: f(0.9), MaxTargetUtilization: f(0.85), MaxScoreLoss: f(-1),
-		NodeCooldown: "-1m", MinPoolNodes: 1, AfterDrain: "delete", Scope: "zone",
+		NodeCooldown: "-1m", MinPoolNodes: 1, AfterDrain: "delete", Scope: "zone", Trigger: "always",
 	}
 	want := strings.Join([]string{
 		"rebalancer.interval must be greater than 0, not 0s",
@@ -94,7 +106,14 @@ func TestValidateRebalancerOrder(t *testing.T) {
 		"rebalancer.min_pool_nodes must be at least 2, not 1",
 		`rebalancer.after_drain must be "eligible" or "ineligible", not "delete"`,
 		`rebalancer.scope must be "datacenter" or "region", not "zone"`,
+		`rebalancer.trigger must be "fragmentation" or "blocked", not "always"`,
 	}, "\n")
+	if err := p.validateRebalancer(); err == nil || err.Error() != want {
+		t.Errorf("got\n%v\nwant\n%s", err, want)
+	}
+	p.Rebalancer = &RebalancerConfig{AfterDrain: "ineligible", Scope: "zone", Trigger: "blocked"}
+	want = `rebalancer.scope must be "datacenter" or "region", not "zone"` + "\n" +
+		`rebalancer.after_drain must be "eligible" with rebalancer.trigger = "blocked"`
 	if err := p.validateRebalancer(); err == nil || err.Error() != want {
 		t.Errorf("got\n%v\nwant\n%s", err, want)
 	}
@@ -114,6 +133,7 @@ rebalancer:
   min_improvement: 0.05
   node_pools: [web]
   scope: region
+  trigger: blocked
 `+rebalancerMasters, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +146,7 @@ rebalancer {
   min_improvement = 0.05
   node_pools      = ["web"]
   scope           = "region"
+  trigger         = "blocked"
 }
 `+rebalancerMastersHCL, nil)
 	if err != nil {
@@ -133,7 +154,7 @@ rebalancer {
 	}
 	r := hclPlan.Rebalancer
 	if r == nil || r.Enabled == nil || !*r.Enabled || !*r.DryRun || r.Interval != "2m" || *r.MinImprovement != 0.05 ||
-		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" {
+		!reflect.DeepEqual(r.NodePools, []string{"web"}) || r.Scope != "region" || r.Trigger != "blocked" {
 		t.Fatalf("hcl rebalancer = %+v", r)
 	}
 	if !reflect.DeepEqual(yamlPlan.Rebalancer, hclPlan.Rebalancer) {

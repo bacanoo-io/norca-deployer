@@ -52,7 +52,7 @@ client_defaults:
 
 `norca-deployer plan` prints the resulting labels of every node.
 
-A node can be kept out of the [rebalancer](configuration.md#rebalancer) with a meta entry; the rebalancer never drains a node that has it:
+A node can be kept out of the [rebalancer](configuration.md#rebalancer) with a meta entry; the rebalancer never drains a node that has it, whatever its `trigger` is:
 
 ```yaml
 client_settings:

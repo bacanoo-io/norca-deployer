@@ -12,8 +12,8 @@ import (
 
 // RebalancerConfig is the rebalancer block written into the server block of
 // every server: the settings of the rebalancer that runs on the leader and
-// drains the nodes of fragmented pools. Every key left unset keeps the
-// default of Norca.
+// drains the nodes of fragmented pools, or nodes that blocked work needs.
+// Every key left unset keeps the default of Norca.
 type RebalancerConfig struct {
 	// Enabled starts the rebalancer on the leader (default false).
 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
@@ -61,6 +61,12 @@ type RebalancerConfig struct {
 	AfterDrain string `yaml:"after_drain,omitempty" json:"after_drain,omitempty"`
 	// Scope is where work may move: datacenter (default) or region.
 	Scope string `yaml:"scope,omitempty" json:"scope,omitempty"`
+	// Trigger is what a drain is started for: fragmentation (default in
+	// Norca), to make a larger free block in a fragmented pool, or blocked,
+	// only to make room for work that the scheduler found no place for. With
+	// blocked, FragmentationThreshold and MinImprovement do not apply and
+	// AfterDrain must be eligible.
+	Trigger string `yaml:"trigger,omitempty" json:"trigger,omitempty"`
 }
 
 // The defaults of the rebalancer of Norca that its checks compare.
@@ -75,7 +81,7 @@ func (r *RebalancerConfig) Empty() bool {
 		r.DrainTimeout == "" && r.FragmentationThreshold == nil && r.MinImprovement == nil &&
 		r.MaxCandidateUtilization == nil && r.MaxTargetUtilization == nil && r.MaxScoreLoss == nil && r.NodeCooldown == "" &&
 		r.NodePools == nil && r.MinPoolNodes == 0 && r.CancelOnBlockedEvals == nil && r.AfterDrain == "" &&
-		r.Scope == "")
+		r.Scope == "" && r.Trigger == "")
 }
 
 // validateRebalancer mirrors the checks of the Norca server, with the texts
@@ -162,6 +168,15 @@ func (p *DeploymentPlan) validateRebalancer() error {
 	case "", "datacenter", "region":
 	default:
 		errs = append(errs, fmt.Errorf("rebalancer.scope must be %q or %q, not %q", "datacenter", "region", r.Scope))
+	}
+	switch r.Trigger {
+	case "", "fragmentation", "blocked":
+	default:
+		errs = append(errs, fmt.Errorf("rebalancer.trigger must be %q or %q, not %q", "fragmentation", "blocked", r.Trigger))
+	}
+	// An ineligible node would be kept from the work it was emptied for.
+	if r.Trigger == "blocked" && r.AfterDrain == "ineligible" {
+		errs = append(errs, fmt.Errorf("rebalancer.after_drain must be %q with rebalancer.trigger = %q", "eligible", "blocked"))
 	}
 	return errors.Join(errs...)
 }

@@ -352,5 +352,6 @@ func writeRebalancer(sb *strings.Builder, r *config.RebalancerConfig) {
 	a.boolPtr("cancel_on_blocked_evals", r.CancelOnBlockedEvals)
 	a.str("after_drain", r.AfterDrain)
 	a.str("scope", r.Scope)
+	a.str("trigger", r.Trigger)
 	writeInnerBlock(sb, "rebalancer", a)
 }

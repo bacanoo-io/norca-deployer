@@ -12,6 +12,8 @@ GitHub release.
   `cancel_on_blocked_evals`, `after_drain`, `scope`), checked with the messages of the Norca agent.
   `max_score_loss` limits how much of the score for its own preferences an allocation may lose by a drain (at least 0;
   without the key the default of the agent, `0.5`, stays).
+  `trigger` is what a drain is started for: `fragmentation` (the default) or `blocked`, only to make room for blocked
+  work; `blocked` with `after_drain: ineligible` is refused, as the agent refuses it.
 - Direct migration of `ephemeral_disk { migrate = true }` data between the clients of a datacenter:
   `network.ports.alloc_migrate` (default 4651), `client_settings.alloc_migrate.mode` (`auto`, `direct`, `relay`; also
   in `client_defaults`), written as `client { alloc_migrate { ... } }` only when not the defaults.
