@@ -268,7 +268,8 @@ func TestReconciler_HealHeld(t *testing.T) {
 	now = time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC) // Monday
 	mu.Unlock()
 	r.CheckDrift(t.Context(), "h")
-	waitFor(t, func() bool { return len(api.rolledBack()) == 1 })
+	// The heal saves its status after the rollback, so the run has to end.
+	waitFor(t, func() bool { return len(api.rolledBack()) == 1 && !r.active("h") })
 	if st, _ := store.Load(t.Context(), &b); st.HealPending || st.LastHeal.IsZero() {
 		t.Fatalf("after the heal: %+v", st)
 	}
