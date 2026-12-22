@@ -286,7 +286,7 @@ Access control is a critical line of defense:
   - `interface_suffix`: e.g. `"vpn"` (matches `office-vpn`, `priv-vpn`), `"cluster"`.
   - The dynamic addressing in the generated Nomad/Norca configuration follows it: `advertise { http = "{{ GetInterfaceIP \"wg*\" }}" }`.
 - **Dynamic MTU calculation:** When a WireGuard/Tailscale VPN is detected, the deployer sets an MTU matching the VPN (e.g. `1420`) in the CNI bridge configuration, which eliminates packet loss from Path MTU black holes.
-- **Non-overlapping IPAM subnets:** Every worker machine gets a dedicated `/20` or `/24` subnet for the internal container network.
+- **Non-overlapping IPAM subnets (not built yet):** Every worker machine is to get a dedicated `/20` or `/24` subnet for the internal container network. Until then every client keeps the built-in subnet of the bridge network, and a plan that sets `cni_subnet` or `cni_plugins` is refused.
 
 ### 7.3. Firewall Matrix and Dynamic Application Port Range (20000 - 32000)
 The deployer's `FwTuner` module opens the following ports on the target machines:
@@ -501,7 +501,6 @@ inventory:
         ssh_key_path: "~/.ssh/norca_deployer"
         become: true
       client_settings:
-        cni_subnet: "172.26.16.0/20"
         drivers: ["docker", "exec", "raw_exec"]
         enable_raw_exec: true
         # Native application volumes
