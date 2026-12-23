@@ -78,12 +78,25 @@ job "web" {
 }
 ```
 
-For stateful services with one instance per datacenter, Norca's `separate` block keeps the instances apart by a node attribute:
+For stateful services with one instance per datacenter, Norca's `separate` block keeps the instances apart by a node attribute. Its `selector` is required and names the allocations by their `meta`:
 
 ```hcl
-separate {
-  scope    = "${node.datacenter}"
-  required = true      # false: a preference
+job "db" {
+  meta {
+    app = "db"
+  }
+
+  group "db" {
+    count = 3
+
+    separate {
+      scope    = "${node.datacenter}"
+      required = true      # false: a preference
+      selector {
+        app = "db"         # the instances of this job
+      }
+    }
+  }
 }
 ```
 
