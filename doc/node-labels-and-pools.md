@@ -60,6 +60,17 @@ client_settings:
     norca.rebalance.protect: "true"
 ```
 
+A node of the plan can stand by for node groups, so that they buy no node for their minimum and headroom while it is ready. Name the groups in its `meta`, separated by commas:
+
+```yaml
+client_settings:
+  node_pool: workers
+  meta:
+    norca.scale_standby: "workers-dc-a, batch-dc-a"
+```
+
+The groups must be in the node pool and datacenter of the node. Set it on single nodes, not in `client_defaults`: there every client of the plan would stand by.
+
 ## Node pools
 
 `client_settings.node_pool` puts a node into a pool; a pool is created when the first node of it registers. `node_pools` adds a description and meta:
