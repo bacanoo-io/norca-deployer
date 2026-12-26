@@ -385,7 +385,7 @@ The built-in autoscaler of the servers: the leader runs the scaling policies of 
 | `default_engine` | `builtin` | `builtin` or `external`: the engine of scaling policies that do not name one |
 | `min_eval_interval`, `default_evaluation_interval` | `10s` | The least `evaluation_interval` of a policy, and the one of a policy without it; positive Go durations |
 | `min_cooldown`, `default_cooldown` | `10s`, `5m` | The least `cooldown` of a policy, and the one of a policy without it; not negative |
-| `settle_timeout`, `hold_warn`, `reported_ttl_max` | `10m`, `10m`, `5m` | Positive Go durations; see the Norca page |
+| `settle_timeout`, `hold_warn`, `reported_ttl_max` | `20m`, `10m`, `5m` | Positive Go durations; see the Norca page |
 | `client_metrics_interval` | `10s` | The window the clients aggregate their usage over; at least `1s` |
 | `metrics_window` | `5m` | How long the leader keeps the usage; not shorter than `client_metrics_interval` |
 | `eval_workers`, `rate_limit`, `rate_limit_burst` | `10`, `10`, `50` | Evaluations at once, scaling actions per second and their burst; positive |
