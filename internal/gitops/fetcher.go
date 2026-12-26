@@ -890,9 +890,9 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, filter fetchFilter)
 	// Clone strictly into RAM.
 	repo, err := git.CloneContext(ctx, memory.NewStorage(), memfs.New(), cloneOpts)
 	if err != nil {
-		// go-git says a single-branch clone of a branch the remote lacks
-		// is of an empty repository.
-		missing := errors.Is(err, plumbing.ErrReferenceNotFound) || errors.Is(err, transport.ErrEmptyRemoteRepository)
+		// A branch that the remote lacks, or a remote without any branch.
+		missing := errors.Is(err, git.ErrRemoteRefNotFound) || errors.Is(err, plumbing.ErrReferenceNotFound) ||
+			errors.Is(err, transport.ErrEmptyRemoteRepository)
 		if revision == "" && opts.Tag == "" && missing {
 			return nil, noBranch(opts.Branch)
 		}

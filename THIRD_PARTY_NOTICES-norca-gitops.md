@@ -27,15 +27,15 @@ The list covers the modules linked into the binaries on every release platform (
 | [github.com/cyphar/filepath-securejoin](#go-github-com-cyphar-filepath-securejoin-v0-6-1) | v0.6.1 | MPL-2.0 AND BSD-3-Clause |
 | [github.com/emirpasic/gods](#go-github-com-emirpasic-gods-v1-18-1) | v1.18.1 | BSD-2-Clause |
 | [github.com/go-git/gcfg](#go-github-com-go-git-gcfg-v1-5-1-0-20230307220236-3a3c6141e376) | v1.5.1-0.20230307220236-3a3c6141e376 | BSD-3-Clause |
-| [github.com/go-git/gcfg/v2](#go-github-com-go-git-gcfg-v2-v2-0-2) | v2.0.2 | BSD-3-Clause |
+| [github.com/go-git/gcfg/v2](#go-github-com-go-git-gcfg-v2-v2-0-3) | v2.0.3 | BSD-3-Clause |
 | [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-9-0) | v5.9.0 | Apache-2.0 |
 | [github.com/go-git/go-billy/v6](#go-github-com-go-git-go-billy-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
 | [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-19-2) | v5.19.2 | Apache-2.0 |
-| [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
+| [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-2) | v6.0.0-beta.2 | Apache-2.0 |
 | [github.com/golang/groupcache](#go-github-com-golang-groupcache-v0-0-0-20241129210726-2c02b8208cf8) | v0.0.0-20241129210726-2c02b8208cf8 | Apache-2.0 |
 | [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-7-0) | v0.7.0 | BSD-3-Clause |
 | [github.com/gorilla/websocket](#go-github-com-gorilla-websocket-v1-5-0) | v1.5.0 | BSD-2-Clause |
-| [github.com/hashicorp/cronexpr](#go-github-com-hashicorp-cronexpr-v1-1-2) | v1.1.2 | Apache-2.0 |
+| [github.com/hashicorp/cronexpr](#go-github-com-hashicorp-cronexpr-v1-1-3) | v1.1.3 | Apache-2.0 |
 | [github.com/hashicorp/errwrap](#go-github-com-hashicorp-errwrap-v1-0-0) | v1.0.0 | MPL-2.0 |
 | [github.com/hashicorp/go-cleanhttp](#go-github-com-hashicorp-go-cleanhttp-v0-5-2) | v0.5.2 | MPL-2.0 |
 | [github.com/hashicorp/go-multierror](#go-github-com-hashicorp-go-multierror-v1-1-1) | v1.1.1 | MPL-2.0 |
@@ -47,20 +47,20 @@ The list covers the modules linked into the binaries on every release platform (
 | [github.com/kr/fs](#go-github-com-kr-fs-v0-1-0) | v0.1.0 | BSD-3-Clause |
 | [github.com/mitchellh/go-wordwrap](#go-github-com-mitchellh-go-wordwrap-v1-0-1) | v1.0.1 | MIT |
 | [github.com/mitchellh/mapstructure](#go-github-com-mitchellh-mapstructure-v1-5-0) | v1.5.0 | MIT |
-| [github.com/pjbgf/sha1cd](#go-github-com-pjbgf-sha1cd-v0-7-0) | v0.7.0 | Apache-2.0 |
+| [github.com/pjbgf/sha1cd](#go-github-com-pjbgf-sha1cd-v0-8-0) | v0.8.0 | Apache-2.0 |
 | [github.com/pkg/sftp](#go-github-com-pkg-sftp-v1-13-13) | v1.13.13 | BSD-2-Clause |
-| [github.com/sergi/go-diff](#go-github-com-sergi-go-diff-v1-4-0) | v1.4.0 | MIT |
+| [github.com/sergi/go-diff](#go-github-com-sergi-go-diff-v1-4-5) | v1.4.5 | MIT |
 | [github.com/skeema/knownhosts](#go-github-com-skeema-knownhosts-v1-3-1) | v1.3.1 | Apache-2.0 |
 | [github.com/vmihailenco/msgpack/v5](#go-github-com-vmihailenco-msgpack-v5-v5-3-5) | v5.3.5 | BSD-2-Clause |
 | [github.com/vmihailenco/tagparser/v2](#go-github-com-vmihailenco-tagparser-v2-v2-0-0) | v2.0.0 | BSD-2-Clause |
 | [github.com/xanzy/ssh-agent](#go-github-com-xanzy-ssh-agent-v0-3-3) | v0.3.3 | Apache-2.0 |
 | [github.com/zclconf/go-cty](#go-github-com-zclconf-go-cty-v1-20-0) | v1.20.0 | MIT |
-| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-60-0) | v0.60.0 | BSD-3-Clause |
+| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-62-0) | v0.62.0 | BSD-3-Clause |
 | [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20260410095643-746e56fc9e2f) | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause |
-| [golang.org/x/net](#go-golang-org-x-net-v0-64-0) | v0.64.0 | BSD-3-Clause |
+| [golang.org/x/net](#go-golang-org-x-net-v0-65-0) | v0.65.0 | BSD-3-Clause |
 | [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause |
-| [golang.org/x/sys](#go-golang-org-x-sys-v0-50-0) | v0.50.0 | BSD-3-Clause |
-| [golang.org/x/text](#go-golang-org-x-text-v0-44-0) | v0.44.0 | BSD-3-Clause |
+| [golang.org/x/sys](#go-golang-org-x-sys-v0-51-0) | v0.51.0 | BSD-3-Clause |
+| [golang.org/x/text](#go-golang-org-x-text-v0-45-0) | v0.45.0 | BSD-3-Clause |
 | [gopkg.in/warnings.v0](#go-gopkg-in-warnings-v0-v0-1-2) | v0.1.2 | BSD-2-Clause |
 | [gopkg.in/yaml.v3](#go-gopkg-in-yaml-v3-v3-0-1) | v3.0.1 | Apache-2.0 |
 
@@ -3054,9 +3054,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-go-git-gcfg-v2-v2-0-2"></a>
+<a id="go-github-com-go-git-gcfg-v2-v2-0-3"></a>
 
-### github.com/go-git/gcfg/v2 v2.0.2
+### github.com/go-git/gcfg/v2 v2.0.3
 
 #### LICENSE
 
@@ -3721,9 +3721,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-go-git-go-git-v6-v6-0-0-beta-1"></a>
+<a id="go-github-com-go-git-go-git-v6-v6-0-0-beta-2"></a>
 
-### github.com/go-git/go-git/v6 v6.0.0-beta.1
+### github.com/go-git/go-git/v6 v6.0.0-beta.2
 
 #### LICENSE
 
@@ -4198,9 +4198,9 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-hashicorp-cronexpr-v1-1-2"></a>
+<a id="go-github-com-hashicorp-cronexpr-v1-1-3"></a>
 
-### github.com/hashicorp/cronexpr v1.1.2
+### github.com/hashicorp/cronexpr v1.1.3
 
 #### LICENSE
 
@@ -6784,9 +6784,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-<a id="go-github-com-pjbgf-sha1cd-v0-7-0"></a>
+<a id="go-github-com-pjbgf-sha1cd-v0-8-0"></a>
 
-### github.com/pjbgf/sha1cd v0.7.0
+### github.com/pjbgf/sha1cd v0.8.0
 
 #### LICENSE
 
@@ -7012,9 +7012,9 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-sergi-go-diff-v1-4-0"></a>
+<a id="go-github-com-sergi-go-diff-v1-4-5"></a>
 
-### github.com/sergi/go-diff v1.4.0
+### github.com/sergi/go-diff v1.4.5
 
 #### LICENSE
 
@@ -7576,9 +7576,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="go-golang-org-x-crypto-v0-60-0"></a>
+<a id="go-golang-org-x-crypto-v0-62-0"></a>
 
-### golang.org/x/crypto v0.60.0
+### golang.org/x/crypto v0.62.0
 
 #### LICENSE
 
@@ -7648,9 +7648,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-net-v0-64-0"></a>
+<a id="go-golang-org-x-net-v0-65-0"></a>
 
-### golang.org/x/net v0.64.0
+### golang.org/x/net v0.65.0
 
 #### LICENSE
 
@@ -7720,9 +7720,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-sys-v0-50-0"></a>
+<a id="go-golang-org-x-sys-v0-51-0"></a>
 
-### golang.org/x/sys v0.50.0
+### golang.org/x/sys v0.51.0
 
 #### LICENSE
 
@@ -7756,9 +7756,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-golang-org-x-text-v0-44-0"></a>
+<a id="go-golang-org-x-text-v0-45-0"></a>
 
-### golang.org/x/text v0.44.0
+### golang.org/x/text v0.45.0
 
 #### LICENSE
 
