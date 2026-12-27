@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -63,6 +64,9 @@ type AutoscalerPlugin struct {
 	Driver string            `yaml:"driver,omitempty" json:"driver,omitempty"`
 	Args   []string          `yaml:"args,omitempty" json:"args,omitempty"`
 	Config map[string]string `yaml:"config,omitempty" json:"config,omitempty"`
+	// Namespaces are the namespaces, or patterns of them (team-*), whose
+	// scaling policies may use the source of an apm block; not set for all.
+	Namespaces []string `yaml:"namespaces,omitempty" json:"namespaces,omitempty"`
 }
 
 // AutoscalerNodeScaling is the node_scaling block of the autoscaler.
@@ -231,9 +235,16 @@ func (a *AutoscalerConfig) validatePlugins() error {
 			return fmt.Errorf("autoscaler.apms: %q is given twice", apm.Name)
 		}
 		seen[apm.Name] = true
-		// norca is the built-in source of the cluster values.
+		if err := apm.validateNamespaces(); err != nil {
+			return fmt.Errorf("autoscaler.apms[%s]: %w", apm.Name, err)
+		}
+		// norca is the built-in source of the cluster values: its block can
+		// only say who may use it.
 		if apm.Name == "norca" {
-			return fmt.Errorf("autoscaler.apms: norca is the name of a built-in source; give the apm another name")
+			if apm.Namespaces == nil || apm.driver() != "norca" || len(apm.Args) > 0 || len(apm.Config) > 0 {
+				return fmt.Errorf("autoscaler.apms: norca is the name of a built-in source; give the apm another name, or set only namespaces in it")
+			}
+			continue
 		}
 		if !slices.Contains(builtinAutoscalerAPMs, apm.driver()) && a.PluginDir == "" {
 			return fmt.Errorf("autoscaler.apms[%s]: driver %q is not a built-in plugin and plugin_dir is not set", apm.Name, apm.driver())
@@ -251,6 +262,8 @@ func (a *AutoscalerConfig) validatePlugins() error {
 		what := "autoscaler.strategies[" + s.Name + "]"
 		builtin := slices.Contains(builtinAutoscalerStrategies, s.driver())
 		switch {
+		case s.Namespaces != nil:
+			return fmt.Errorf("%s: namespaces is a setting of the apms", what)
 		case s.Name == "backlog":
 			return fmt.Errorf("%s: backlog is the name of a built-in strategy; give the strategy another name", what)
 		case slices.Contains(builtinAutoscalerStrategies, s.Name) && s.Driver != "" && s.Driver != s.Name:
@@ -260,6 +273,21 @@ func (a *AutoscalerConfig) validatePlugins() error {
 		case builtin && len(s.Config) > 0:
 			return fmt.Errorf("%s: the built-in strategy %q takes no config; set its options in the strategy block of the check", what, s.driver())
 		}
+	}
+	return nil
+}
+
+// validateNamespaces checks the namespaces of an apm block.
+func (pl *AutoscalerPlugin) validateNamespaces() error {
+	switch {
+	case pl.Namespaces == nil:
+		return nil
+	case len(pl.Namespaces) == 0:
+		return errors.New("namespaces must not be empty; leave it out to open the source to every namespace")
+	case slices.Contains(pl.Namespaces, ""):
+		return errors.New("namespaces has an empty name")
+	case pl.driver() == "nomad-apm":
+		return errors.New("namespaces can't be set for the driver nomad-apm, the usage of task groups is open to every namespace")
 	}
 	return nil
 }

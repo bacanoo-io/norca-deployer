@@ -30,6 +30,10 @@ func TestValidateAutoscaler(t *testing.T) {
 		"external plugins": {PluginDir: "/opt/norca/plugins",
 			APMs:       []AutoscalerPlugin{{Name: "my-apm", Config: map[string]string{"x": "1"}}},
 			Strategies: []AutoscalerPlugin{{Name: "my-strategy", Args: []string{"-v"}}}},
+		"namespaces": {APMs: []AutoscalerPlugin{
+			{Name: "prom", Driver: "prometheus", Namespaces: []string{"ops", "team-*"}},
+			{Name: "norca", Namespaces: []string{"ops"}},
+		}},
 	} {
 		p := validPlan()
 		p.Autoscaler = a
@@ -58,9 +62,16 @@ func TestValidateAutoscaler(t *testing.T) {
 			Pools: []AutoscalerNodePool{{Name: "a", MaxNodesCounts: "all"}}}},
 		`pools[a]: expander "x" must be`: {NodeScaling: &AutoscalerNodeScaling{
 			Pools: []AutoscalerNodePool{{Name: "a", Expander: "x"}}}},
-		"autoscaler.apms[0]: name is required":                       {APMs: []AutoscalerPlugin{{Driver: "prometheus"}}},
-		`autoscaler.apms: "p" is given twice`:                        {APMs: []AutoscalerPlugin{{Name: "p", Driver: "prometheus"}, {Name: "p", Driver: "prometheus"}}},
-		"autoscaler.apms: norca is the name of a built-in source":    {APMs: []AutoscalerPlugin{{Name: "norca", Driver: "prometheus"}}},
+		"autoscaler.apms[0]: name is required":                     {APMs: []AutoscalerPlugin{{Driver: "prometheus"}}},
+		`autoscaler.apms: "p" is given twice`:                      {APMs: []AutoscalerPlugin{{Name: "p", Driver: "prometheus"}, {Name: "p", Driver: "prometheus"}}},
+		"autoscaler.apms: norca is the name of a built-in source":  {APMs: []AutoscalerPlugin{{Name: "norca", Driver: "prometheus"}}},
+		"autoscaler.apms: norca is the name of a built-in source;": {APMs: []AutoscalerPlugin{{Name: "norca"}}},
+		"or set only namespaces in it": {APMs: []AutoscalerPlugin{{Name: "norca", Namespaces: []string{"ops"},
+			Config: map[string]string{"a": "b"}}}},
+		"apms[p]: namespaces must not be empty":                      {APMs: []AutoscalerPlugin{{Name: "p", Driver: "prometheus", Namespaces: []string{}}}},
+		"apms[p]: namespaces has an empty name":                      {APMs: []AutoscalerPlugin{{Name: "p", Driver: "prometheus", Namespaces: []string{"ops", ""}}}},
+		"apms[u]: namespaces can't be set for the driver":            {APMs: []AutoscalerPlugin{{Name: "u", Driver: "nomad-apm", Namespaces: []string{"ops"}}}},
+		"strategies[s]: namespaces is a setting of the apms":         {Strategies: []AutoscalerPlugin{{Name: "s", Driver: "threshold", Namespaces: []string{"ops"}}}},
 		`apms[my-apm]: driver "my-apm" is not a built-in plugin`:     {APMs: []AutoscalerPlugin{{Name: "my-apm"}}},
 		"strategies[backlog]: backlog is the name of a built-in":     {Strategies: []AutoscalerPlugin{{Name: "backlog"}}},
 		`strategies[threshold]: threshold is the name of a built-in`: {PluginDir: "/p", Strategies: []AutoscalerPlugin{{Name: "threshold", Driver: "mine"}}},

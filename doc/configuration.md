@@ -390,7 +390,8 @@ The built-in autoscaler of the servers: the leader runs the scaling policies of 
 | `metrics_window` | `5m` | How long the leader keeps the usage; not shorter than `client_metrics_interval` |
 | `eval_workers`, `rate_limit`, `rate_limit_burst` | `10`, `10`, `50` | Evaluations at once, scaling actions per second and their burst; positive |
 | `plugin_dir` | | Directory of external plugins on the servers; required by a plugin that is not built in |
-| `apms[]`, `strategies[]` | | Plugins, a block `apm "<name>"` or `strategy "<name>"` each: `name`, `driver` (default the name), `args`, `config` (a map of texts). The built-in APMs are `nomad-apm` and `prometheus`, the built-in strategies `target-value`, `threshold`, `fixed-value`, `pass-through` and `backlog`; a built-in strategy takes no `config`, `norca` is no APM name and `backlog` no strategy name |
+| `apms[]`, `strategies[]` | | Plugins, a block `apm "<name>"` or `strategy "<name>"` each: `name`, `driver` (default the name), `args`, `config` (a map of texts), and for an APM `namespaces`. The built-in APMs are `nomad-apm` and `prometheus`, the built-in strategies `target-value`, `threshold`, `fixed-value`, `pass-through` and `backlog`; a built-in strategy takes no `config`, an APM with the name `norca` can have only `namespaces`, and `backlog` is no strategy name |
+| `apms[].namespaces` | | The namespaces whose scaling policies may use the source, as names or patterns such as `team-*`; without it all may. It can't be empty, and not be set for `nomad-apm`. An APM `norca` with only `namespaces` limits the values of the whole cluster |
 | `node_scaling.expander` | `spread` | `spread`, `fill`, `priority` or `weighted`: which group of a pool grows |
 | `node_scaling.interval` | `30s` | How often the blocked work is looked at; a Go duration, not negative |
 | `node_scaling.pools[]` | | Per pool, a block `pool "<name>"` each: `name`, `expander`, `max_nodes`, `max_step` (not negative), `max_nodes_counts` (`ready` or `spec`), `balance`, `reserve_datacenter_loss` |
@@ -404,6 +405,7 @@ autoscaler:
     - name: prometheus
       config:
         address: http://prometheus.service.norca:9090
+      namespaces: [operations, "team-*"]
   node_scaling:
     expander: spread
     interval: 30s

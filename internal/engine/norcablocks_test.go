@@ -52,7 +52,8 @@ autoscaler:
   eval_workers: 4
   plugin_dir: /opt/norca/plugins
   apms:
-    - {name: prom, driver: prometheus, config: {address: "http://prom:9090", "basic.user": norca}}
+    - {name: prom, driver: prometheus, namespaces: [ops, team-*], config: {address: "http://prom:9090", "basic.user": norca}}
+    - {name: norca, namespaces: [ops]}
   strategies:
     - {name: mine, args: [-v, -x]}
   node_scaling:
@@ -170,7 +171,10 @@ type (
 		Driver string         `hcl:"driver"`
 		Args   []string       `hcl:"args"`
 		Config map[string]any `hcl:"config"`
-		Unused []string       `hcl:",unusedKeys"`
+
+		Namespaces []string `hcl:"namespaces"`
+
+		Unused []string `hcl:",unusedKeys"`
 	}
 	readAutoscaler struct {
 		Enabled       *bool         `hcl:"enabled"`
@@ -292,8 +296,10 @@ func TestGenerateNorcaBlocksReadsBack(t *testing.T) {
 		a.PluginDir != "/opt/norca/plugins" {
 		t.Errorf("autoscaler = %+v", a)
 	}
-	if len(a.APMs) != 1 || a.APMs[0].Name != "prom" || a.APMs[0].Driver != "prometheus" ||
-		!reflect.DeepEqual(a.APMs[0].Config, map[string]any{"address": "http://prom:9090", "basic.user": "norca"}) {
+	if len(a.APMs) != 2 || a.APMs[0].Name != "prom" || a.APMs[0].Driver != "prometheus" ||
+		!reflect.DeepEqual(a.APMs[0].Config, map[string]any{"address": "http://prom:9090", "basic.user": "norca"}) ||
+		!reflect.DeepEqual(a.APMs[0].Namespaces, []string{"ops", "team-*"}) || a.APMs[1].Name != "norca" ||
+		!reflect.DeepEqual(a.APMs[1].Namespaces, []string{"ops"}) {
 		t.Errorf("apm = %+v", a.APMs)
 	}
 	if len(a.Strategies) != 1 || a.Strategies[0].Name != "mine" || !reflect.DeepEqual(a.Strategies[0].Args, []string{"-v", "-x"}) {
@@ -362,7 +368,7 @@ func TestGenerateNorcaServerBlocks(t *testing.T) {
 		"\n  rebalancer {\n    enabled         = true\n    dry_run         = true\n    interval        = \"2m\"\n    min_improvement = 0.05\n    max_score_loss  = 0\n    node_pools      = [\"web\"]\n    scope           = \"region\"\n  }\n",
 		"\n  native_service_discovery {\n    default_overflow_fraction = 0.25\n  }\n",
 		"    webhook \"vars\" {\n      url                    = \"https://vars.internal/review\"\n",
-		"\n    apm \"prom\" {\n      driver = \"prometheus\"\n      config {\n        \"address\"    = \"http://prom:9090\"\n" +
+		"\n    apm \"prom\" {\n      driver     = \"prometheus\"\n      namespaces = [\"ops\", \"team-*\"]\n      config {\n        \"address\"    = \"http://prom:9090\"\n" +
 			"        \"basic.user\" = \"norca\"\n      }\n    }\n",
 		"\n      pool \"gpu\" {\n        reserve_datacenter_loss = true\n      }\n",
 		"\n  rigger {\n    evaluation_max_steps  = 2000000000\n",

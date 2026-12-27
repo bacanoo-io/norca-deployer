@@ -14,6 +14,9 @@ GitHub release.
   at the plan and names the namespaces. For a workbook binding it also allows the deletes of Variables, CSI volumes
   and Consul KV keys. A saved plan records the secrets, and is stale when others would go now. The
   `rigger` stage of `apply` never deletes secrets. See [Guards and limits](doc/workbook.md#guards-and-limits).
+- `autoscaler.apms[].namespaces`: the namespaces whose scaling policies may use the source, as names or patterns. An APM
+  with the name `norca` and only `namespaces` in it limits who may use the values of the whole cluster. An empty list is
+  refused, as the agent refuses it.
 - The `rebalancer` section: the `rebalancer` block of the servers (`enabled`, `dry_run`, `interval`, `max_concurrent_drains`,
   `drain_timeout`, the fragmentation and utilization limits, `node_cooldown`, `node_pools`, `min_pool_nodes`,
   `cancel_on_blocked_evals`, `after_drain`, `scope`), checked with the messages of the Norca agent.

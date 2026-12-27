@@ -173,7 +173,7 @@ autoscaler:
   settle_timeout: 90s
   rate_limit: 2.5
   apms:
-    - {name: prom, driver: prometheus, config: {address: "http://prom:9090"}}
+    - {name: prom, driver: prometheus, namespaces: [ops, team-*], config: {address: "http://prom:9090"}}
   strategies:
     - {name: mine, args: [-v]}
   plugin_dir: /opt/norca/plugins
@@ -228,8 +228,9 @@ autoscaler {
   settle_timeout = "90s"
   rate_limit     = 2.5
   apms {
-    name   = "prom"
-    driver = "prometheus"
+    name       = "prom"
+    driver     = "prometheus"
+    namespaces = ["ops", "team-*"]
     config {
       address = "http://prom:9090"
     }
@@ -297,7 +298,7 @@ func TestDecodeNorcaBlocks(t *testing.T) {
 	}
 	p := &fromYAML
 	if p.MTLS.LeafCertTTL != "12h" || p.Keyring.Threshold != 3 || p.Admission.Webhooks[0].KeyFile != "certs/norca-key.pem" ||
-		p.Autoscaler.APMs[0].Config["address"] != "http://prom:9090" || *p.Autoscaler.NodeScaling.Pools[0].Balance ||
+		p.Autoscaler.APMs[0].Config["address"] != "http://prom:9090" || p.Autoscaler.APMs[0].Namespaces[1] != "team-*" || *p.Autoscaler.NodeScaling.Pools[0].Balance ||
 		*p.NativeServiceDiscovery.DefaultOverflowFraction != 0.25 || p.RiggerServer().EvaluationMaxTime != "20s" ||
 		p.SecretsServer().OperatorTimeout != "10s" || p.ClientDefaults.DNS.Namespaces[1] != "team-*" ||
 		!*p.ClientDefaults.NativeServiceDiscovery.DefaultHealthyOnly {
@@ -311,5 +312,24 @@ func TestDecodeNorcaBlocks(t *testing.T) {
 	// A misspelled key is refused, not dropped.
 	if err := decodeYAML([]byte("rigger:\n  server: {evaluation_max_tim: 20s}\n"), &DeploymentPlan{}); err == nil {
 		t.Error("an unknown key of rigger.server was accepted")
+	}
+}
+
+// An empty list of namespaces stays one when it is read, so that it is refused
+// and does not open the source to every namespace.
+func TestDecodeAutoscaler_EmptyNamespaces(t *testing.T) {
+	var fromYAML, fromHCL DeploymentPlan
+	if err := decodeYAML([]byte("autoscaler:\n  apms:\n    - {name: prometheus, namespaces: []}\n"), &fromYAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeHCL([]byte("autoscaler {\n  apms {\n    name = \"prometheus\"\n    namespaces = []\n  }\n}\n"), "plan.hcl", &fromHCL); err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]*DeploymentPlan{"yaml": &fromYAML, "hcl": &fromHCL} {
+		p := validPlan()
+		p.Autoscaler = read.Autoscaler
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "namespaces must not be empty") {
+			t.Errorf("%s: got %v, want an error about the empty list", name, err)
+		}
 	}
 }

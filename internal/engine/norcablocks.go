@@ -283,6 +283,7 @@ func writeAutoscalerPlugin(sb *strings.Builder, kind string, p config.Autoscaler
 	var a attrs
 	a.str("driver", p.Driver)
 	a.list("args", p.Args)
+	a.list("namespaces", p.Namespaces)
 	fmt.Fprintf(sb, "\n    %s %q {\n", kind, p.Name)
 	a.write(sb, "      ")
 	if len(p.Config) > 0 {
