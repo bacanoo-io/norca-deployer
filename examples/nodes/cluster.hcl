@@ -440,6 +440,7 @@ client_defaults {
   #     allow_runtimes   = ["runc"]            # Runtimes a job may name; the default is ["runc", "nvidia"].
   #
   #     allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]   # Files on the node that a job may name.
+  #     allow_credential_specs = ["file://web.json"]   # Windows: domain accounts that a job may use.
   #     allow_log_drivers      = ["json-file", "local"]            # Without it a job may choose every one.
   #     verify_image_access    = true          # Ask the registry at each start whether the task may have the image.
   #     auth {

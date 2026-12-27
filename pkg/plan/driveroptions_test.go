@@ -23,6 +23,7 @@ inventory:
             allow_privileged: false
             allow_devices: [/dev/ttyUSB0, /dev/snd]
             allow_seccomp_profiles: [/etc/norca/seccomp/web.json]
+            allow_credential_specs: ["file://web.json", "registry://web"]
             allow_caps: [chown, NET_RAW]
             allow_runtimes: [runc, kata]
             allow_log_drivers: [json-file, local]
@@ -58,6 +59,7 @@ inventory {
           allow_runtimes   = ["runc", "kata"]
 
           allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
+          allow_credential_specs = ["file://web.json", "registry://web"]
           allow_log_drivers      = ["json-file", "local"]
           verify_image_access    = true
           auth {
@@ -98,6 +100,7 @@ func TestDriverOptionsFormats(t *testing.T) {
 			AllowPrivileged:      &no,
 			AllowDevices:         []string{"/dev/ttyUSB0", "/dev/snd"},
 			AllowSeccompProfiles: []string{"/etc/norca/seccomp/web.json"},
+			AllowCredentialSpecs: []string{"file://web.json", "registry://web"},
 			AllowCaps:            []string{"chown", "NET_RAW"},
 			AllowRuntimes:        []string{"runc", "kata"},
 			AllowLogDrivers:      []string{"json-file", "local"},
@@ -118,8 +121,8 @@ func TestDriverOptionsFormats(t *testing.T) {
 		if got := p.Inventory.Clients[0].ClientSettings.DriverOptions; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", format, got, want)
 		}
-		if w := p.driverOptionWarnings(); len(w) != 0 {
-			t.Errorf("%s: warnings %q", format, w)
+		if w := p.driverOptionWarnings(); len(w) != 1 || !strings.Contains(w[0], "docker.allow_credential_specs has no effect on 10.0.0.2") {
+			t.Errorf("%s: warnings %q, want that of the credential specs on Linux", format, w)
 		}
 	}
 }
@@ -301,6 +304,8 @@ inventory:
 			want: []string{"docker.allow_devices has no effect on the Windows clients c2"}},
 		"profiles on Windows": {defaults: "docker: {allow_seccomp_profiles: [/etc/a.json], allow_log_drivers: [local]}", platform: "windows",
 			want: []string{"docker.allow_seccomp_profiles has no effect on the Windows clients c2"}},
+		"credential specs on Linux": {defaults: "docker: {allow_credential_specs: ['file://a.json']}", platform: "windows",
+			want: []string{"docker.allow_credential_specs has no effect on c1, node_scaling.client: only Windows"}},
 	} {
 		text := strings.Replace(head, "{%s}", "{"+tc.defaults+"}", 1)
 		text = strings.Replace(strings.Replace(text, "{%s}", "{"+tc.node+"}", 1), "%s", tc.platform, 1)
@@ -398,5 +403,49 @@ inventory: {masters: [{host: 10.0.0.1}]}
 	}
 	if w := p.driverOptionWarnings(); len(w) != 0 {
 		t.Errorf("warnings %q", w)
+	}
+}
+
+// The rules are those of the plugin, on every system: an agent does not start
+// with an entry that it refuses. A spec given as raw:// can have a password,
+// so the error does not repeat it.
+func TestDriverOptionsCredentialSpecs(t *testing.T) {
+	validate := func(entry string) error {
+		p := validPlan()
+		p.ClientDefaults = &ClientSettings{DriverOptions: &DriverOptions{Docker: &DockerDriverOptions{
+			AllowCredentialSpecs: []string{"file://first.json", entry},
+		}}}
+		return p.Validate()
+	}
+	for _, entry := range []string{
+		"file://web.json", "file://team/web.json", `file://team\web app.json`, "file://m\u00fcller.json", "file://null.json",
+		"registry://web", `registry://team/a\b:c`,
+	} {
+		if err := validate(entry); err != nil {
+			t.Errorf("%q: %v", entry, err)
+		}
+	}
+	for want, entries := range map[string][]string{
+		"an entry is a credential spec as file://web.json or registry://web": {
+			"", "web.json", "file:web.json", "File://web.json", "config://web", "credentialspec=file://web",
+			`raw://{"PluginInput":"tops3cret"}`,
+		},
+		"is not the path of one file below the CredentialSpecs directory of Docker": {
+			"file://", "file:///web.json", `file://\web.json`, `file://C:\web.json`, "file://C:web.json", `file://\\host\share\web`,
+			`file://\\?\C:\web.json`, "file://../web.json", `file://team\..\web.json`, "file://./web.json", "file://team//web.json",
+			"file://team/", "file://web.json.", "file://web.json ", "file:// web.json", "file://team /web.json", "file://web.json:stream",
+			"file://*.json", "file://web?.json", "file://a|b", "file://<a>", `file://"a"`, "file://web\n.json",
+			"file://NUL", "file://team/com1.json", "file://Aux .json", "file://lpt\u00b9",
+		},
+		"is not the name of a value in the registry": {"registry://", "registry:// web", "registry://web ", "registry://a\x00b"},
+	} {
+		for _, entry := range entries {
+			err := validate(entry)
+			if err == nil || !strings.Contains(err.Error(), "driver_options.docker.allow_credential_specs: ") || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: got %v, want %q", entry, err, want)
+			} else if strings.Contains(err.Error(), "tops3cret") {
+				t.Errorf("%q: the error has the spec: %v", entry, err)
+			}
+		}
 	}
 }

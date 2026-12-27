@@ -412,6 +412,7 @@ client_defaults:
   #     allow_privileged: false             # true: power over the whole node.
   #     allow_devices: [/dev/ttyUSB0]       # Devices, or directories with devices.
   #     allow_seccomp_profiles: [/etc/norca/seccomp/web.json]   # Files on the node that a job may name.
+  #     allow_credential_specs: ["file://web.json"]   # Windows: domain accounts that a job may use.
   #     allow_log_drivers: [json-file, local]   # Without it a job may choose every one.
   #     verify_image_access: true           # Ask the registry at each start whether the task may have the image.
   #     allow_caps: [net_raw]               # In place of the default list; [] for none.

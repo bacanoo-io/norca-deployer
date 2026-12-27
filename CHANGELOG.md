@@ -8,14 +8,13 @@ GitHub release.
 ### Added
 
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
-  drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`,
-  `allow_seccomp_profiles`, `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits `allow_log_drivers`
-  and `verify_image_access`; `exec` and `java` have `allow_caps`, `allow_host_pid_mode` and `allow_host_ipc_mode`;
-  `qemu` has `image_paths` and `args_allowlist`; `exec2` has `allow_root`. They are written as the plugin blocks of
-  the drivers.
-  A node takes the block of a driver whole in place of the one of `client_defaults`, so it can refuse what the
-  defaults allow. `validate` refuses what the agent refuses, and warns about the options of a driver that is not in
-  `drivers`. See [Driver options](doc/configuration.md#driver-options).
+  drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
+  `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits
+  `allow_log_drivers` and `verify_image_access`; `exec` and `java` have `allow_caps`, `allow_host_pid_mode` and
+  `allow_host_ipc_mode`; `qemu` has `image_paths` and `args_allowlist`; `exec2` has `allow_root`. They are written as
+  the plugin blocks of the drivers. A node takes the block of a driver whole in place of the one of `client_defaults`,
+  so it can refuse what the defaults allow. `validate` refuses what the agent refuses, and warns about the options of
+  a driver that is not in `drivers`. See [Driver options](doc/configuration.md#driver-options).
 - `client_settings.driver_options.docker.auth`: the credentials with which the Docker driver of a node pulls images.
   `config_file` is a local `config.json` of Docker that may be encrypted with the master key; `apply` checks it before
   a node is changed, uploads it to the nodes that need it, and removes it when they have none any more. New credentials

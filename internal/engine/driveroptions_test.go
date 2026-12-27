@@ -26,6 +26,7 @@ client_defaults:
       allow_privileged: true
       allow_devices: [/dev/ttyUSB0, /dev/snd]
       allow_seccomp_profiles: [/etc/norca/seccomp/web.json]
+      allow_credential_specs: ["file://web.json", "registry://web"]
       allow_caps: [chown, net_raw]
       allow_runtimes: []
       allow_log_drivers: [local]
@@ -128,10 +129,12 @@ func TestGenerateDriverOptions(t *testing.T) {
 		}, ""},
 		// Nothing for the drivers that the node does not run.
 		"docker only": {generateFor(plan, &plan.Inventory.Clients[2], false), map[string]map[string]any{"docker": all["docker"]}, ""},
-		// The agent on Windows does not start with the paths of Linux.
+		// The agent on Windows does not start with the paths of Linux, and
+		// only Windows knows credential specs.
 		"windows": {generateFor(plan, &plan.Inventory.Clients[3], false), map[string]map[string]any{"docker": {
 			"allow_privileged": true, "allow_caps": []any{"chown", "net_raw"}, "allow_runtimes": []any{},
-			"allow_log_drivers": []any{"local"}, "verify_image_access": true,
+			"allow_credential_specs": []any{"file://web.json", "registry://web"},
+			"allow_log_drivers":      []any{"local"}, "verify_image_access": true,
 			"auth":    []map[string]any{{"config": `C:\ProgramData\norca\config\tls\docker-auth.json`, "helper": "ecr-login"}},
 			"volumes": []map[string]any{{"enabled": true}},
 		}}, ""},

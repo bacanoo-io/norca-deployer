@@ -4,12 +4,14 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // DriverOptions are what the operator allows the jobs of a client to ask of
@@ -37,6 +39,9 @@ type DockerDriverOptions struct {
 	// AllowSeccompProfiles are the files of the host with the seccomp
 	// profiles that jobs may name.
 	AllowSeccompProfiles []string `yaml:"allow_seccomp_profiles,omitempty" json:"allow_seccomp_profiles,omitempty"`
+	// AllowCredentialSpecs are the credential specs of a Windows node, and
+	// with them the domain accounts, that jobs may use.
+	AllowCredentialSpecs []string `yaml:"allow_credential_specs,omitempty" json:"allow_credential_specs,omitempty"`
 	// AllowCaps are the capabilities that a container may have.
 	AllowCaps CapabilityList `yaml:"allow_caps,omitempty" json:"allow_caps,omitzero"`
 	// AllowRuntimes are the runtimes of the Docker daemon that jobs may name.
@@ -215,6 +220,9 @@ func (o *DriverOptions) validate() error {
 		if err := validateAllowSeccompProfiles(d.AllowSeccompProfiles); err != nil {
 			return fmt.Errorf("docker.%w", err)
 		}
+		if err := validateAllowCredentialSpecs(d.AllowCredentialSpecs); err != nil {
+			return fmt.Errorf("docker.%w", err)
+		}
 		if d.AllowLogDrivers != nil && len(d.AllowLogDrivers) == 0 {
 			return fmt.Errorf("docker.allow_log_drivers: an empty list allows every log driver in Norca; " +
 				"name the drivers that jobs may choose, or leave the key out to allow all")
@@ -293,6 +301,40 @@ func validateAllowSeccompProfiles(files []string) error {
 	return nil
 }
 
+// windowsDeviceRe matches the names that Windows keeps for devices, which some
+// versions of it also take with an extension.
+var windowsDeviceRe = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\x{b9}\x{b2}\x{b3}]) *(\..*)?$`)
+
+// validateAllowCredentialSpecs refuses the entries that the docker driver
+// refuses. Another form than the two is not repeated: a whole spec, as raw://
+// has it, can have a password.
+func validateAllowCredentialSpecs(specs []string) error {
+	// Of the file name, and of the name of a value.
+	plain := func(name string) bool {
+		return name != "" && strings.TrimSpace(name) == name && !strings.ContainsFunc(name, unicode.IsControl)
+	}
+	for _, spec := range specs {
+		if file, ok := strings.CutPrefix(spec, "file://"); ok {
+			for part := range strings.SplitSeq(strings.ReplaceAll(file, `\`, "/"), "/") {
+				if !plain(part) || strings.HasSuffix(part, ".") || strings.ContainsAny(part, `<>:"|?*`) || windowsDeviceRe.MatchString(part) {
+					return fmt.Errorf("allow_credential_specs: %q is not the path of one file below the CredentialSpecs directory of Docker, "+
+						"such as file://web.json; there are no patterns", spec)
+				}
+			}
+			continue
+		}
+		value, ok := strings.CutPrefix(spec, "registry://")
+		if !ok {
+			return errors.New("allow_credential_specs: an entry is a credential spec as file://web.json or registry://web; " +
+				"a spec in the job itself (raw://) needs allow_privileged")
+		}
+		if !plain(value) {
+			return fmt.Errorf("allow_credential_specs: %q is not the name of a value in the registry, such as registry://web", spec)
+		}
+	}
+	return nil
+}
+
 // validate refuses what the qemu driver takes and that would not do what it
 // says.
 func (q *QEMUDriverOptions) validate() error {
@@ -323,14 +365,22 @@ func (c *ClientSettings) RunsDriver(driver string) bool {
 	return slices.Contains(c.Drivers, driver)
 }
 
+// hasCredentialSpecs reports whether the docker driver of the client gets
+// credential specs.
+func (c *ClientSettings) hasCredentialSpecs() bool {
+	return c.RunsDriver("docker") && c.DriverOptions != nil && c.DriverOptions.Docker != nil &&
+		len(c.DriverOptions.Docker.AllowCredentialSpecs) > 0
+}
+
 // driverOptionWarnings are the options that have no effect: those of a
-// driver that the client does not run, and the paths of Linux on a Windows
-// client.
+// driver that the client does not run, the paths of Linux on a Windows
+// client, and the credential specs on any other.
 // Options that a node has from client_defaults are no mistake of the node:
 // they are named when no client runs the driver.
 func (p *DeploymentPlan) driverOptionWarnings() []string {
 	var res []string
 	windows := map[string][]string{} // the Windows clients that have a key with paths of Linux
+	var specs []string               // the other clients that have credential specs
 	inherited := map[string]bool{}   // the drivers of client_defaults that some client runs
 	defaults := &DriverOptions{}
 	if p.ClientDefaults != nil && p.ClientDefaults.DriverOptions != nil {
@@ -364,7 +414,13 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 			return
 		}
 		check(what+" "+NodeKey(n), cs, own(cs.DriverOptions))
-		if o := cs.DriverOptions; strings.EqualFold(n.Platform, "windows") && o != nil && o.Docker != nil {
+		if !strings.EqualFold(n.Platform, "windows") {
+			if cs.hasCredentialSpecs() {
+				specs = append(specs, NodeKey(n))
+			}
+			return
+		}
+		if o := cs.DriverOptions; o != nil && o.Docker != nil {
 			if len(o.Docker.AllowDevices) > 0 {
 				windows["allow_devices"] = append(windows["allow_devices"], NodeKey(n))
 			}
@@ -389,6 +445,9 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 			merged = mergeClientSettings(p.ClientDefaults, cs)
 		}
 		check("node_scaling.client", merged, cs.DriverOptions.drivers())
+		if p.NodeScaling.Enabled && merged.hasCredentialSpecs() {
+			specs = append(specs, "node_scaling.client")
+		}
 		if p.NodeScaling.Enabled && merged.DockerAuthFile() != "" {
 			res = append(res, "driver_options.docker.auth.config_file is not on the machines of the node scaling operator: "+
 				"they get no file of the plan, so their agents have no credentials from it. Give node_scaling.client a docker block "+
@@ -403,6 +462,10 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 	for _, key := range slices.Sorted(maps.Keys(windows)) {
 		res = append(res, fmt.Sprintf("driver_options.docker.%s has no effect on the Windows clients %s: "+
 			"its paths are those of Linux, and the agent on Windows refuses them, so they are not written there", key, strings.Join(windows[key], ", ")))
+	}
+	if len(specs) > 0 {
+		res = append(res, fmt.Sprintf("driver_options.docker.allow_credential_specs has no effect on %s: "+
+			"only Windows has credential specs, so they are not written there", strings.Join(specs, ", ")))
 	}
 	return res
 }

@@ -50,7 +50,9 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool, 
 	if d := o.Docker; d != nil && cs.RunsDriver("docker") {
 		var a, auth, volumes attrs
 		a.boolPtr("allow_privileged", d.AllowPrivileged)
-		if !windows {
+		if windows {
+			a.setList("allow_credential_specs", d.AllowCredentialSpecs)
+		} else {
 			// The agent on Windows refuses the paths of Linux, and does not
 			// start then; validate warns.
 			a.setList("allow_devices", d.AllowDevices)
