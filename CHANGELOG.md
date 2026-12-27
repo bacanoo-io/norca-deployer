@@ -8,12 +8,17 @@ GitHub release.
 ### Added
 
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
-  drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_caps` and
-  `volumes.enabled`; `exec` and `java` have `allow_caps`, `allow_host_pid_mode` and `allow_host_ipc_mode`; `qemu` has
+  drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_caps`,
+  `allow_runtimes` and `volumes.enabled`; `exec` and `java` have `allow_caps`, `allow_host_pid_mode` and `allow_host_ipc_mode`; `qemu` has
   `image_paths` and `args_allowlist`; `exec2` has `allow_root`. They are written as the plugin blocks of the drivers.
   A node takes the block of a driver whole in place of the one of `client_defaults`, so it can refuse what the
   defaults allow. `validate` refuses what the agent refuses, and warns about the options of a driver that is not in
   `drivers`. See [Driver options](doc/configuration.md#driver-options).
+- `client_settings.driver_options.docker.auth`: the credentials with which the Docker driver of a node pulls images.
+  `config_file` is a local `config.json` of Docker that may be encrypted with the master key; `apply` checks it before
+  a node is changed, uploads it to the nodes that need it, and removes it when they have none any more. New credentials
+  need no restart. `helper` is the name of a credential helper on the node. See
+  [Registry credentials](doc/configuration.md#registry-credentials).
 - `backup.signing`: `key_file` is the private key that signs every backup, a local file that may be encrypted with the
   master key; `apply` uploads it to every server and removes it when the plan has none any more. `trusted_keys` are
   local files with public keys: a backup that the servers have no record of is restored only when one of them signed

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -38,15 +39,16 @@ func writeClientOptions(sb *strings.Builder, cs *config.ClientSettings) {
 
 // writePlugins writes the plugin blocks of a client: raw_exec, which is
 // disabled unless it is enabled in its block, and the driver_options of the
-// drivers that the client runs.
-func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool) {
+// drivers that the client runs. dockerAuth is where the credentials file of
+// the plan is on the node, "" for a machine that has none.
+func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool, dockerAuth string) {
 	writeRawExecPlugin(sb, cs)
 	o := cs.DriverOptions
 	if o == nil {
 		return
 	}
 	if d := o.Docker; d != nil && cs.RunsDriver("docker") {
-		var a, volumes attrs
+		var a, auth, volumes attrs
 		a.boolPtr("allow_privileged", d.AllowPrivileged)
 		if !windows {
 			// The agent on Windows refuses the paths of Linux, and does not
@@ -54,10 +56,17 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool) 
 			a.setList("allow_devices", d.AllowDevices)
 		}
 		a.setList("allow_caps", d.AllowCaps)
+		a.setList("allow_runtimes", d.AllowRuntimes)
+		if d.Auth != nil {
+			if d.Auth.ConfigFile != "" {
+				auth.str("config", dockerAuth)
+			}
+			auth.str("helper", d.Auth.Helper)
+		}
 		if d.Volumes != nil {
 			volumes.boolPtr("enabled", d.Volumes.Enabled)
 		}
-		writePlugin(sb, "docker", a, volumes)
+		writePlugin(sb, "docker", a, pluginBlock{"auth", auth}, pluginBlock{"volumes", volumes})
 	}
 	exec := func(driver string, e *config.ExecDriverOptions) {
 		if e == nil || !cs.RunsDriver(driver) {
@@ -67,7 +76,7 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool) 
 		a.setList("allow_caps", e.AllowCaps)
 		a.boolPtr("allow_host_pid_mode", e.AllowHostPIDMode)
 		a.boolPtr("allow_host_ipc_mode", e.AllowHostIPCMode)
-		writePlugin(sb, driver, a, nil)
+		writePlugin(sb, driver, a)
 	}
 	exec("exec", o.Exec)
 	exec("java", o.Java)
@@ -75,24 +84,31 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool) 
 		var a attrs
 		a.setList("image_paths", q.ImagePaths)
 		a.setList("args_allowlist", q.ArgsAllowlist)
-		writePlugin(sb, "qemu", a, nil)
+		writePlugin(sb, "qemu", a)
 	}
 }
 
+// pluginBlock is a block in the config of a plugin.
+type pluginBlock struct {
+	name string
+	a    attrs
+}
+
 // writePlugin writes the plugin block of a driver with the attributes of its
-// config and of the volumes block in it; nothing without an attribute.
-func writePlugin(sb *strings.Builder, driver string, a, volumes attrs) {
-	if len(a) == 0 && len(volumes) == 0 {
+// config and the blocks in it; nothing for what has no attribute.
+func writePlugin(sb *strings.Builder, driver string, a attrs, blocks ...pluginBlock) {
+	blocks = slices.DeleteFunc(blocks, func(b pluginBlock) bool { return len(b.a) == 0 })
+	if len(a) == 0 && len(blocks) == 0 {
 		return
 	}
 	fmt.Fprintf(sb, "\nplugin %q {\n  config {\n", driver)
 	a.write(sb, "    ")
-	if len(volumes) > 0 {
-		if len(a) > 0 {
+	for i, b := range blocks {
+		if i > 0 || len(a) > 0 {
 			sb.WriteString("\n")
 		}
-		sb.WriteString("    volumes {\n")
-		volumes.write(sb, "      ")
+		fmt.Fprintf(sb, "    %s {\n", b.name)
+		b.a.write(sb, "      ")
 		sb.WriteString("    }\n")
 	}
 	sb.WriteString("  }\n}\n")

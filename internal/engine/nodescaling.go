@@ -143,7 +143,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	writeExtra(&sb, cs.Extra)
 	sb.WriteString("}\n")
 
-	writePlugins(&sb, cs, false)
+	writePlugins(&sb, cs, false, "")
 	return sb.String()
 }
 

@@ -6,6 +6,7 @@ package plan
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -23,7 +24,8 @@ type DriverOptions struct {
 	Exec2  *Exec2DriverOptions  `yaml:"exec2,omitempty" json:"exec2,omitempty"`
 }
 
-// DockerDriverOptions are the permissions of the docker driver.
+// DockerDriverOptions are the permissions of the docker driver, and its
+// credentials for registries.
 type DockerDriverOptions struct {
 	// AllowPrivileged allows privileged containers, the namespaces of the
 	// host, every device and a container without its protections.
@@ -33,8 +35,23 @@ type DockerDriverOptions struct {
 	AllowDevices []string `yaml:"allow_devices,omitempty" json:"allow_devices,omitempty"`
 	// AllowCaps are the capabilities that a container may have.
 	AllowCaps CapabilityList `yaml:"allow_caps,omitempty" json:"allow_caps,omitzero"`
+	// AllowRuntimes are the runtimes of the Docker daemon that jobs may name.
+	AllowRuntimes RuntimeList `yaml:"allow_runtimes,omitempty" json:"allow_runtimes,omitzero"`
+	// Auth is the auth block of the plugin.
+	Auth *DockerAuthOptions `yaml:"auth,omitempty" json:"auth,omitempty"`
 	// Volumes is the volumes block of the plugin.
 	Volumes *DockerVolumeOptions `yaml:"volumes,omitempty" json:"volumes,omitempty"`
+}
+
+// DockerAuthOptions are the credentials with which the docker driver pulls
+// an image whose job gives none.
+type DockerAuthOptions struct {
+	// ConfigFile is a local config.json of Docker with the credentials. It
+	// may be encrypted with the master key, and is uploaded to the node.
+	ConfigFile string `yaml:"config_file,omitempty" json:"config_file,omitempty"`
+	// Helper is the name of a credential helper of Docker on the node: ecr-login
+	// for the program docker-credential-ecr-login.
+	Helper string `yaml:"helper,omitempty" json:"helper,omitempty"`
 }
 
 // DockerVolumeOptions are the volumes of the docker driver.
@@ -79,6 +96,13 @@ type CapabilityList []string
 // omitzero of json.
 func (l CapabilityList) IsZero() bool { return l == nil }
 
+// RuntimeList is a list of runtimes. An empty one allows a job to name none,
+// where no list is the default of Norca, so an empty one is written too.
+type RuntimeList []string
+
+// IsZero reports whether there is no list, as that of CapabilityList.
+func (l RuntimeList) IsZero() bool { return l == nil }
+
 // linuxCapabilities are the capabilities that Norca knows.
 var linuxCapabilities = []string{
 	"audit_control", "audit_read", "audit_write", "block_suspend", "bpf", "checkpoint_restore", "chown",
@@ -99,6 +123,22 @@ func (l CapabilityList) validate() error {
 		}
 	}
 	return nil
+}
+
+// A runtime of the Docker daemon, and a credential helper: the end of the
+// name of its program.
+var (
+	runtimeNameRe = regexp.MustCompile(`^[^\s/]+$`)
+	helperNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+)
+
+// DockerAuthFile returns the credentials file of the plan that the docker
+// driver of the client needs, "" for none.
+func (c *ClientSettings) DockerAuthFile() string {
+	if c == nil || !c.RunsDriver("docker") || c.DriverOptions == nil || c.DriverOptions.Docker == nil || c.DriverOptions.Docker.Auth == nil {
+		return ""
+	}
+	return c.DriverOptions.Docker.Auth.ConfigFile
 }
 
 // drivers returns the names of the drivers that have a block.
@@ -162,6 +202,15 @@ func (o *DriverOptions) validate() error {
 		}
 		if err := d.AllowCaps.validate(); err != nil {
 			return fmt.Errorf("docker.%w", err)
+		}
+		for _, r := range d.AllowRuntimes {
+			if !runtimeNameRe.MatchString(r) {
+				return fmt.Errorf("docker.allow_runtimes: %q is not the name of a runtime of the Docker daemon, such as runc", r)
+			}
+		}
+		if d.Auth != nil && d.Auth.Helper != "" &&
+			(!helperNameRe.MatchString(d.Auth.Helper) || strings.HasPrefix(d.Auth.Helper, "docker-credential-")) {
+			return fmt.Errorf("docker.auth.helper: %q is not the name of a helper: for the program docker-credential-ecr-login it is ecr-login", d.Auth.Helper)
 		}
 	}
 	if o.Exec != nil {
@@ -292,6 +341,11 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 			merged = mergeClientSettings(p.ClientDefaults, cs)
 		}
 		check("node_scaling.client", merged, cs.DriverOptions.drivers())
+		if p.NodeScaling.Enabled && merged.DockerAuthFile() != "" {
+			res = append(res, "driver_options.docker.auth.config_file is not on the machines of the node scaling operator: "+
+				"they get no file of the plan, so their agents have no credentials from it. Give node_scaling.client a docker block "+
+				"of its own, with the helper of an image that has one")
+		}
 	}
 	for _, d := range defaults.drivers() {
 		if !inherited[d] {

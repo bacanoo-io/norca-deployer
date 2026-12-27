@@ -156,7 +156,12 @@ func removeBackupSigningKey(conn connector.Connector, paths *storage.ResolvedPat
 	if s.key != nil {
 		return nil
 	}
-	path := joinPath(paths, paths.TLSDir, backupSigningKeyFile)
+	return removeTLSFile(conn, paths, backupSigningKeyFile)
+}
+
+// removeTLSFile removes a file of the TLS directory of a node, if it is there.
+func removeTLSFile(conn connector.Connector, paths *storage.ResolvedPaths, name string) error {
+	path := joinPath(paths, paths.TLSDir, name)
 	cmd := "rm -f " + connector.ShellQuote(path)
 	if strings.EqualFold(paths.Platform, "windows") {
 		cmd = "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + connector.PSQuote(path)

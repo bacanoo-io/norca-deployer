@@ -933,6 +933,8 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | `docker.allow_privileged` | `false` | Power over the whole node: privileged containers, the namespaces of the node and of other allocations, every device, and containers without their protections (`seccomp`, AppArmor) |
 | `docker.allow_devices` | `[]` | The listed devices of the node. An entry is the absolute path of a device, or of a directory for all devices in it; no patterns, and no `:` with a path in the container or permissions. A disk gives a job all data on it, and `/dev` as much as `allow_privileged` |
 | `docker.allow_caps` | the default capabilities of a container | The Linux capabilities that a container may have. `sys_admin`, `sys_module`, `sys_ptrace` or `all` give power over the node |
+| `docker.allow_runtimes` | `[runc, nvidia]` | The runtimes of the Docker daemon that a job may name in `runtime`. A runtime runs as root on the node, and one that isolates less than `runc` gives a job that much more. The list takes the place of the default: a task with a GPU needs the GPU runtime (`nvidia`) in it |
+| `docker.auth.config_file`, `docker.auth.helper` | none | Every image that these credentials may pull, for the tasks that give no `auth` of their own: also images that the author of the job has no access to. See [Registry credentials](#registry-credentials) |
 | `docker.volumes.enabled` | `false` | Every file of the node: a job may mount any path into its container and write there |
 | `exec.allow_caps`, `java.allow_caps` | the default capabilities of the driver | The Linux capabilities that a task may ask for with `cap_add`; as for `docker` |
 | `exec.allow_host_pid_mode`, `java.allow_host_pid_mode` | `false` | The processes of the node: a task with `pid_mode = "host"` sees them all, with their arguments, and can signal those of its user |
@@ -941,7 +943,7 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | `qemu.args_allowlist` | every argument | A limit, not a permission: the options of QEMU that a job may give in `args`, such as `-smp`. Without it a job can give QEMU any option, and so any file or device that QEMU can open |
 | `exec2.allow_root` | `false` | Tasks with `user = "root"`. The sandbox stays, but the files that it opens to a task are open with the rights of root |
 
-- A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. `args_allowlist: []` is refused, because Norca reads an empty list as "every argument".
+- A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. So is `allow_runtimes: []`: a job may name no runtime, and gets the default one of the daemon; a task with a GPU does not start then. `args_allowlist: []` is refused, because Norca reads an empty list as "every argument".
 - A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again.
 - `validate` checks paths and the names of capabilities (`net_raw`, `NET_RAW` and `CAP_NET_RAW` are the same), because an agent does not start with a plugin configuration that is wrong. It cannot check the kernel: the agent of a node whose kernel does not know a capability in `allow_caps` of `exec` or `java` does not start.
 - Options of a driver that is not in `drivers` are not written, and `validate` warns about them. On Windows `allow_devices` is not written, with a warning.
@@ -961,6 +963,29 @@ inventory:
           exec:
             allow_caps: [net_bind_service, net_raw]
 ```
+
+##### Registry credentials
+
+`docker.auth` has the credentials with which the Docker driver of a node pulls the images of private registries. Use an account that can only pull, and only what every job of the node may have.
+
+```yaml
+client_defaults:
+  driver_options:
+    docker:
+      auth: {config_file: keys/docker.json.enc}
+```
+
+```bash
+# A config.json with the credentials in it, in a directory of its own.
+docker --config ./docker-pull login registry.example.com
+norca-deployer secret encrypt --file docker-pull/config.json > keys/docker.json.enc
+```
+
+- `config_file` is a local file (relative to the plan) in the form of the `config.json` of Docker; it may be encrypted with the master key (`!enc:`). `apply` reads it on the machine of the deployer, checks it before it changes a node, and uploads it as `docker-auth.json` into the TLS directory of the nodes whose client runs Docker, readable for root only. `norca.hcl` has only its path. When the settings of a node have none any more, `apply` removes it after the agent runs with the new configuration.
+- The driver reads the file for each image that it pulls, so an `apply` with new credentials does not restart the agent.
+- Look into the file: when Docker keeps its credentials in a store of the desktop, `config.json` has only the name of that store in `credsStore`, and the node would need its program. `credHelpers` and `credsStore` name helpers that must be on the node.
+- `helper` is the name of a credential helper on the node: `ecr-login` for the program `docker-credential-ecr-login`, which must be in the `PATH` of the agent. It runs as root. The deployer does not install it. With both keys the driver asks the helper for the registries that the file has no credentials for.
+- The machines of the node scaling operator get no file of the plan: `config_file` is not written for them, and `validate` warns. Give `node_scaling.client` a `docker` block of its own, with the `helper` of an image that has one.
 
 ### node_pools[]
 

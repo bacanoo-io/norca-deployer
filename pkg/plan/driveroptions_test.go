@@ -23,6 +23,8 @@ inventory:
             allow_privileged: false
             allow_devices: [/dev/ttyUSB0, /dev/snd]
             allow_caps: [chown, NET_RAW]
+            allow_runtimes: [runc, kata]
+            auth: {config_file: keys/docker.json.enc, helper: ecr-login}
             volumes: {enabled: true}
           exec:
             allow_caps: []
@@ -50,6 +52,11 @@ inventory {
           allow_privileged = false
           allow_devices    = ["/dev/ttyUSB0", "/dev/snd"]
           allow_caps       = ["chown", "NET_RAW"]
+          allow_runtimes   = ["runc", "kata"]
+          auth {
+            config_file = "keys/docker.json.enc"
+            helper      = "ecr-login"
+          }
           volumes {
             enabled = true
           }
@@ -84,6 +91,8 @@ func TestDriverOptionsFormats(t *testing.T) {
 			AllowPrivileged: &no,
 			AllowDevices:    []string{"/dev/ttyUSB0", "/dev/snd"},
 			AllowCaps:       []string{"chown", "NET_RAW"},
+			AllowRuntimes:   []string{"runc", "kata"},
+			Auth:            &DockerAuthOptions{ConfigFile: "keys/docker.json.enc", Helper: "ecr-login"},
 			Volumes:         &DockerVolumeOptions{Enabled: &yes},
 		},
 		Exec:  &ExecDriverOptions{AllowCaps: []string{}, AllowHostPIDMode: &yes},
@@ -105,12 +114,13 @@ func TestDriverOptionsFormats(t *testing.T) {
 	}
 }
 
-// A plan that is written to a file keeps an empty allow_caps: without it the
-// jobs would get the default capabilities back.
-func TestDriverOptionsSaveKeepsEmptyCaps(t *testing.T) {
+// A plan that is written to a file keeps an empty allow_caps and
+// allow_runtimes: without them the jobs would get the defaults back.
+func TestDriverOptionsSaveKeepsEmptyLists(t *testing.T) {
 	p := validPlan()
 	p.ClientDefaults = &ClientSettings{DriverOptions: &DriverOptions{
-		Docker: &DockerDriverOptions{AllowCaps: []string{}}, Exec: &ExecDriverOptions{},
+		Docker: &DockerDriverOptions{AllowCaps: []string{}, AllowRuntimes: []string{}}, Exec: &ExecDriverOptions{},
+		Java: &ExecDriverOptions{},
 	}}
 	path := filepath.Join(t.TempDir(), "plan.yaml")
 	if err := p.SaveToFile(path); err != nil {
@@ -123,6 +133,9 @@ func TestDriverOptionsSaveKeepsEmptyCaps(t *testing.T) {
 	o := got.ClientDefaults.DriverOptions
 	if o.Docker == nil || o.Docker.AllowCaps == nil || len(o.Docker.AllowCaps) != 0 {
 		t.Errorf("docker = %+v, want an empty allow_caps", o.Docker)
+	}
+	if o.Docker == nil || o.Docker.AllowRuntimes == nil || len(o.Docker.AllowRuntimes) != 0 {
+		t.Errorf("docker = %+v, want an empty allow_runtimes", o.Docker)
 	}
 	if o.Exec == nil || o.Exec.AllowCaps != nil {
 		t.Errorf("exec = %+v, want no allow_caps", o.Exec)
@@ -151,6 +164,10 @@ func TestDriverOptionsValidate(t *testing.T) {
 		"directory":        docker(DockerDriverOptions{AllowDevices: []string{"/dev/", "/dev/snd/", "/dev/bus/usb/001:002"}}),
 		"no devices":       docker(DockerDriverOptions{AllowDevices: []string{}}),
 		"names of caps":    docker(DockerDriverOptions{AllowCaps: []string{"CAP_NET_ADMIN", "sys_time", "Bpf", "ALL"}}),
+		"no runtimes":      docker(DockerDriverOptions{AllowRuntimes: []string{}}),
+		"runtimes":         docker(DockerDriverOptions{AllowRuntimes: []string{"runc", "io.containerd.kata.v2"}}),
+		"empty auth":       docker(DockerDriverOptions{Auth: &DockerAuthOptions{}}),
+		"helper":           docker(DockerDriverOptions{Auth: &DockerAuthOptions{Helper: "ecr-login"}}),
 		"no caps":          {Java: &ExecDriverOptions{AllowCaps: []string{}}},
 		"no image paths":   qemu(QEMUDriverOptions{ImagePaths: []string{}}),
 		"Windows image":    qemu(QEMUDriverOptions{ImagePaths: []string{`D:\images`}}),
@@ -171,6 +188,10 @@ func TestDriverOptionsValidate(t *testing.T) {
 		`docker.allow_devices: "/dev/a:/dev/b" is not the path of a device`:    docker(DockerDriverOptions{AllowDevices: []string{"/dev/a:/dev/b"}}),
 		`docker.allow_devices: "/dev/fuse:rwm" is not the path of a device`:    docker(DockerDriverOptions{AllowDevices: []string{"/dev/fuse:rwm"}}),
 		`docker.allow_caps: "NET_RWA" is not the name of a capability`:         docker(DockerDriverOptions{AllowCaps: []string{"NET_RWA"}}),
+		`docker.allow_runtimes: "" is not the name of a runtime`:               docker(DockerDriverOptions{AllowRuntimes: []string{"runc", ""}}),
+		`docker.allow_runtimes: "runc nvidia" is not the name of a runtime`:    docker(DockerDriverOptions{AllowRuntimes: []string{"runc nvidia"}}),
+		`docker.auth.helper: "/usr/bin/x" is not the name of a helper`:         docker(DockerDriverOptions{Auth: &DockerAuthOptions{Helper: "/usr/bin/x"}}),
+		`docker.auth.helper: "docker-credential-pass" is not the name of a`:    docker(DockerDriverOptions{Auth: &DockerAuthOptions{Helper: "docker-credential-pass"}}),
 		`exec.allow_caps: "" is not the name of a capability`:                  {Exec: &ExecDriverOptions{AllowCaps: []string{""}}},
 		`java.allow_caps: "*" is not the name of a capability`:                 {Java: &ExecDriverOptions{AllowCaps: []string{"*"}}},
 		`qemu.image_paths: "images" is not an absolute path`:                   qemu(QEMUDriverOptions{ImagePaths: []string{"images"}}),
@@ -253,6 +274,9 @@ inventory:
 			want: []string{"client_defaults: driver_options.java has no effect: no client has java in its drivers"}},
 		"node": {node: "driver_options: {qemu: {image_paths: [/srv]}}", platform: "linux",
 			want: []string{"client c1: driver_options.qemu has no effect: qemu is not in its drivers"}},
+		"auth file of a scaled node": {defaults: "docker: {auth: {config_file: docker.json, helper: pass}}", platform: "linux",
+			want: []string{"docker.auth.config_file is not on the machines of the node scaling operator"}},
+		"auth file of the inventory": {node: "driver_options: {docker: {auth: {config_file: docker.json}}}", platform: "linux"},
 		"devices on Windows": {defaults: "docker: {allow_devices: [/dev/snd]}", platform: "windows",
 			want: []string{"docker.allow_devices has no effect on the Windows clients c2"}},
 	} {
@@ -262,6 +286,7 @@ inventory:
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		p.NodeScaling.Enabled = true // it needs more of the plan than these checks do
 		got := p.driverOptionWarnings()
 		if len(got) != len(tc.want) {
 			t.Fatalf("%s: got %q, want %q", name, got, tc.want)

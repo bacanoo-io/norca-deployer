@@ -51,6 +51,9 @@ type Runner struct {
 	admissionFiles []admissionFile
 	// backupSigning are the keys of backup.signing, read once too.
 	backupSigning backupSigning
+	// dockerAuth are the credentials files of the docker drivers by their
+	// name in the plan, read once too.
+	dockerAuth map[string][]byte
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
@@ -228,6 +231,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return err
 	}
 	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
+		return err
+	}
+	if r.dockerAuth, err = resolveDockerAuth(r.plan, r.store); err != nil {
 		return err
 	}
 
@@ -589,6 +595,12 @@ func (r *Runner) prepareNode(t *target) error {
 		}
 		t.changed = t.changed || changed
 	}
+	// The credentials of the docker driver, on the nodes with a client.
+	wrote, err := syncDockerAuth(conn, paths, node, r.dockerAuth)
+	if err != nil {
+		return fmt.Errorf("the credentials of the docker driver: %w", err)
+	}
+	t.wrote = t.wrote || wrote
 
 	// 6. Generate and write configuration file (norca.hcl)
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
@@ -626,6 +638,9 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 	t.wasRunning = svc.IsRunning(conn)
 	if !t.changed {
+		if err := removeDockerAuth(conn, paths, node); err != nil {
+			return err
+		}
 		if err := clearRestartMarker(t); err != nil {
 			return err
 		}
@@ -716,6 +731,9 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
 	t.settled = true
+	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
+		fmt.Printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
+	}
 	if err := clearRestartMarker(t); err != nil {
 		fmt.Printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
 	}

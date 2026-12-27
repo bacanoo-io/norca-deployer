@@ -437,6 +437,10 @@ client_defaults {
   #     allow_privileged = false               # true: power over the whole node.
   #     allow_devices    = ["/dev/ttyUSB0"]    # Devices, or directories with devices.
   #     allow_caps       = ["net_raw"]         # In place of the default list; [] for none.
+  #     allow_runtimes   = ["runc"]            # Runtimes a job may name; the default is ["runc", "nvidia"].
+  #     auth {
+  #       config_file = "keys/docker.json.enc"   # Credentials for registries (config.json of Docker).
+  #     }
   #     volumes {
   #       enabled = true                       # Mounts of any path of the node.
   #     }

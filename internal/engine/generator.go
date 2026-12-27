@@ -242,7 +242,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		sb.WriteString("}\n")
 
-		writePlugins(&sb, cs, isWindowsNode(node))
+		writePlugins(&sb, cs, isWindowsNode(node), joinPath(paths, paths.TLSDir, dockerAuthFile))
 	}
 
 	return sb.String()

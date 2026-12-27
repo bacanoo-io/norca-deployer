@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -25,6 +26,8 @@ client_defaults:
       allow_privileged: true
       allow_devices: [/dev/ttyUSB0, /dev/snd]
       allow_caps: [chown, net_raw]
+      allow_runtimes: []
+      auth: {config_file: keys/docker.json, helper: ecr-login}
       volumes: {enabled: true}
     exec:
       allow_caps: []
@@ -89,23 +92,30 @@ func readPlugins(t *testing.T, cfg string) (map[string]map[string]any, map[strin
 // client, in the one options map there is.
 func TestGenerateDriverOptions(t *testing.T) {
 	plan := loadPlan(t, driverOptionsPlan)
+	docker := map[string]any{
+		"allow_privileged": true, "allow_devices": []any{"/dev/ttyUSB0", "/dev/snd"},
+		"allow_caps": []any{"chown", "net_raw"}, "allow_runtimes": []any{},
+		"auth":    []map[string]any{{"config": "/etc/norca.d/tls/docker-auth.json", "helper": "ecr-login"}},
+		"volumes": []map[string]any{{"enabled": true}},
+	}
 	all := map[string]map[string]any{
-		"docker": {
-			"allow_privileged": true, "allow_devices": []any{"/dev/ttyUSB0", "/dev/snd"},
-			"allow_caps": []any{"chown", "net_raw"}, "volumes": []map[string]any{{"enabled": true}},
-		},
-		"exec": {"allow_caps": []any{}, "allow_host_pid_mode": true, "allow_host_ipc_mode": false},
-		"java": {"allow_caps": []any{"all"}},
-		"qemu": {"image_paths": []any{"/srv/images"}, "args_allowlist": []any{"-smp", "-m"}},
+		"docker": docker,
+		"exec":   {"allow_caps": []any{}, "allow_host_pid_mode": true, "allow_host_ipc_mode": false},
+		"java":   {"allow_caps": []any{"all"}},
+		"qemu":   {"image_paths": []any{"/srv/images"}, "args_allowlist": []any{"-smp", "-m"}},
 	}
 	const root = "exec,java,qemu"
+	// The machine of a scaled node has no file of the plan.
+	scaled := maps.Clone(all)
+	scaled["docker"] = maps.Clone(docker)
+	scaled["docker"]["auth"] = []map[string]any{{"helper": "ecr-login"}}
 	for name, tc := range map[string]struct {
 		cfg     string
 		plugins map[string]map[string]any
 		checked string // user.checked_drivers, "" for the default of Norca
 	}{
 		"all":         {generateFor(plan, &plan.Inventory.Clients[0], false), all, root},
-		"scaled node": {renderTemplate(t, GenerateNodeTemplate(plan), nodeData("")), all, root},
+		"scaled node": {renderTemplate(t, GenerateNodeTemplate(plan), nodeData("")), scaled, root},
 		// What the node refuses, or leaves out of a block of its own, is not
 		// taken from the defaults.
 		"refuses": {generateFor(plan, &plan.Inventory.Clients[1], false), map[string]map[string]any{
@@ -115,7 +125,9 @@ func TestGenerateDriverOptions(t *testing.T) {
 		"docker only": {generateFor(plan, &plan.Inventory.Clients[2], false), map[string]map[string]any{"docker": all["docker"]}, ""},
 		// The agent on Windows does not start with the paths of Linux.
 		"windows": {generateFor(plan, &plan.Inventory.Clients[3], false), map[string]map[string]any{"docker": {
-			"allow_privileged": true, "allow_caps": []any{"chown", "net_raw"}, "volumes": []map[string]any{{"enabled": true}},
+			"allow_privileged": true, "allow_caps": []any{"chown", "net_raw"}, "allow_runtimes": []any{},
+			"auth":    []map[string]any{{"config": `C:\ProgramData\norca\config\tls\docker-auth.json`, "helper": "ecr-login"}},
+			"volumes": []map[string]any{{"enabled": true}},
 		}}, ""},
 	} {
 		plugins, options := readPlugins(t, tc.cfg)
@@ -154,6 +166,12 @@ plugin "docker" {
     allow_privileged = true
     allow_devices    = ["/dev/ttyUSB0", "/dev/snd"]
     allow_caps       = ["chown", "net_raw"]
+    allow_runtimes   = []
+
+    auth {
+      config = "/etc/norca.d/tls/docker-auth.json"
+      helper = "ecr-login"
+    }
 
     volumes {
       enabled = true
@@ -184,7 +202,7 @@ inventory:
     - host: 10.0.0.2
       client_settings:
         drivers: [docker, exec, exec2, java, qemu]
-        driver_options: {docker: {volumes: {}}, exec: {}, java: {}, qemu: {}, exec2: {}}
+        driver_options: {docker: {auth: {}, volumes: {}}, exec: {}, java: {}, qemu: {}, exec2: {}}
 `)
 	cfg := generateFor(plan, &plan.Inventory.Clients[0], false)
 	if strings.Contains(cfg, "plugin") || strings.Contains(cfg, "checked_drivers") {
