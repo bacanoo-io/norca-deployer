@@ -855,6 +855,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `drivers` | `[docker, exec]` | `driver.allowlist`. A name that is no built-in driver of Norca (`docker`, `exec`, `exec2`, `java`, `qemu`, `raw_exec`) is a warning of `validate`: fine for a driver plugin |
 | `enable_raw_exec` | `false` | Enable the `raw_exec` plugin |
 | `raw_exec_allowed_devices` | | Devices `raw_exec` tasks may use beyond the default ones and the devices of their `device` requests (cgroups v2 filters them): paths under `/dev`, e.g. `[/dev/fuse]` for FUSE mounts, or `["*"]`; written as `allowed_devices` of the `raw_exec` plugin |
+| `driver_options` | | What jobs may ask of the drivers `docker`, `exec`, `java`, `qemu` and `exec2`, such as privileged containers or devices of the node; see [Driver options](#driver-options) |
 | `network_interface` | | Interface for allocation addresses |
 | `gc_disk_usage_threshold` | | Allocation GC threshold in percent |
 | `max_kill_timeout` | `30s` (the agent default) | The longest `kill_timeout` a task of the client gets: a Go duration such as `45s`; a value that is no duration is refused. Written as `max_kill_timeout` of the client block. Setting it in `extra` as well is an error: the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses it |
@@ -873,7 +874,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `usage.app_scrape_timeout` | `2s` (Norca) | How long one read of a metrics endpoint may take; a positive Go duration |
 | `bus.enabled` | `true` (Norca) | The client uses the system bus of the servers |
 | `dns` | | The built-in DNS server of the client: `enabled`, `bind` (`host:port`, default `127.0.0.1:8600`), `domain` (`norca`), `consul_compat`, `recursors`, `ttl` (`5s`), `namespaces` (`[default]`); see [Client blocks of Norca](#client-blocks-of-norca) |
-| `extra` | | HCL appended inside the client block (an `extra { ... }` block in HCL), after the blocks the plan writes; a block of the keys above belongs in its key, not in `extra` |
+| `extra` | | HCL appended inside the client block (an `extra { ... }` block in HCL), after the blocks the plan writes; a block of the keys above belongs in its key, not in `extra`. `options` in it is refused: the deployer writes the `options` of the client, and the agent does not start with two |
 | `cni_subnet`, `cni_plugins` | | Reserved; not supported yet. The deployer does not apply them, so `validate` refuses a plan that sets one, in `client_settings`, `client_defaults` or `node_scaling.client` |
 
 `client_defaults` takes the same keys; see [Node labels, pools and resources](node-labels-and-pools.md).
@@ -891,6 +892,44 @@ client_defaults:
   dns:
     enabled: true
     recursors: [1.1.1.1]
+```
+
+#### Driver options
+
+Norca refuses by default what would give a job power over the node it runs on. `driver_options` says what the jobs of a client may ask for, with one block for each driver. `docker`, `exec`, `java` and `qemu` become the `plugin` block of the driver in `norca.hcl`. These permissions are for every job that can be placed on the node, so give them to the clients of a node pool of their own, whose jobs you trust, rather than in `client_defaults`.
+
+| Key | Default of Norca | What it gives a job |
+| --- | --- | --- |
+| `docker.allow_privileged` | `false` | Power over the whole node: privileged containers, the namespaces of the node and of other allocations, every device, and containers without their protections (`seccomp`, AppArmor) |
+| `docker.allow_devices` | `[]` | The listed devices of the node. An entry is the absolute path of a device, or of a directory for all devices in it; no patterns, and no `:` with a path in the container or permissions. A disk gives a job all data on it, and `/dev` as much as `allow_privileged` |
+| `docker.allow_caps` | the default capabilities of a container | The Linux capabilities that a container may have. `sys_admin`, `sys_module`, `sys_ptrace` or `all` give power over the node |
+| `docker.volumes.enabled` | `false` | Every file of the node: a job may mount any path into its container and write there |
+| `exec.allow_caps`, `java.allow_caps` | the default capabilities of the driver | The Linux capabilities that a task may ask for with `cap_add`; as for `docker` |
+| `exec.allow_host_pid_mode`, `java.allow_host_pid_mode` | `false` | The processes of the node: a task with `pid_mode = "host"` sees them all, with their arguments, and can signal those of its user |
+| `exec.allow_host_ipc_mode`, `java.allow_host_ipc_mode` | `false` | The shared memory and semaphores of the node: a task with `ipc_mode = "host"` can read and change those that its user may |
+| `qemu.image_paths` | none | The images in these directories, and in the directories below them, beside those in the allocation. Absolute paths, no patterns |
+| `qemu.args_allowlist` | every argument | A limit, not a permission: the options of QEMU that a job may give in `args`, such as `-smp`. Without it a job can give QEMU any option, and so any file or device that QEMU can open |
+| `exec2.allow_root` | `false` | Tasks with `user = "root"`. The sandbox stays, but the files that it opens to a task are open with the rights of root |
+
+- A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. `args_allowlist: []` is refused, because Norca reads an empty list as "every argument".
+- A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again.
+- `validate` checks paths and the names of capabilities (`net_raw`, `NET_RAW` and `CAP_NET_RAW` are the same), because an agent does not start with a plugin configuration that is wrong. It cannot check the kernel: the agent of a node whose kernel does not know a capability in `allow_caps` of `exec` or `java` does not start.
+- Options of a driver that is not in `drivers` are not written, and `validate` warns about them. On Windows `allow_devices` is not written, with a warning.
+- `exec2.allow_root` is written as the client option `user.checked_drivers`, without `exec2` in it.
+
+```yaml
+inventory:
+  clients:
+    - host: 10.0.1.20
+      client_settings:
+        node_pool: devices
+        drivers: [docker, exec]
+        driver_options:
+          docker:
+            allow_devices: [/dev/ttyUSB0, /dev/snd]
+            volumes: {enabled: true}
+          exec:
+            allow_caps: [net_bind_service, net_raw]
 ```
 
 ### node_pools[]

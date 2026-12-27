@@ -449,6 +449,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.driverWarning(); w != "" {
 		res = append(res, w)
 	}
+	res = append(res, p.driverOptionWarnings()...)
 	if w := p.keyringWarning(); w != "" {
 		res = append(res, w)
 	}

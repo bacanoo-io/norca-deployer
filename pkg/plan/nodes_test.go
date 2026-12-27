@@ -168,7 +168,7 @@ func TestMaxKillTimeoutValidation(t *testing.T) {
 		"twice":               {client: &ClientSettings{MaxKillTimeout: "45s", Extra: "max_kill_timeout = \"1m\"\n"}, want: "twice"},
 		"twice, merged":       {defaults: &ClientSettings{MaxKillTimeout: "45s"}, client: &ClientSettings{Extra: "max_kill_timeout = \"1m\"\n"}, want: "client 10.0.1.1: max_kill_timeout is set"},
 		"twice, scaled":       {defaults: &ClientSettings{MaxKillTimeout: "45s"}, scaling: &ClientSettings{Extra: "max_kill_timeout = \"1m\"\n"}, want: "node_scaling.client: max_kill_timeout is set"},
-		"in a block of extra": {client: &ClientSettings{MaxKillTimeout: "45s", Extra: "options {\n  max_kill_timeout = \"1m\"\n}\n"}},
+		"in a block of extra": {client: &ClientSettings{MaxKillTimeout: "45s", Extra: "host_volume \"a\" {\n  max_kill_timeout = \"1m\"\n}\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &DeploymentPlan{

@@ -1378,7 +1378,9 @@ type ClientSettings struct {
 	// the default ones where cgroups filter devices (Norca raw_exec
 	// allowed_devices): paths under /dev, e.g. /dev/fuse, or "*".
 	RawExecAllowedDevices []string `yaml:"raw_exec_allowed_devices,omitempty" json:"raw_exec_allowed_devices,omitempty"`
-	GCDiskUsageThreshold  int      `yaml:"gc_disk_usage_threshold,omitempty" json:"gc_disk_usage_threshold,omitempty"`
+	// DriverOptions are what the jobs may ask of the other drivers.
+	DriverOptions        *DriverOptions `yaml:"driver_options,omitempty" json:"driver_options,omitempty"`
+	GCDiskUsageThreshold int            `yaml:"gc_disk_usage_threshold,omitempty" json:"gc_disk_usage_threshold,omitempty"`
 	// MaxKillTimeout caps the kill_timeout of the tasks of the client (Norca
 	// client.max_kill_timeout): a Go duration.
 	MaxKillTimeout    string             `yaml:"max_kill_timeout,omitempty" json:"max_kill_timeout,omitempty"`

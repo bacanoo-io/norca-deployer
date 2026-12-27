@@ -230,12 +230,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		retryJoin(&sb, plan, plan.Network.Ports.RPC)
 		writeClientLabels(&sb, cs)
 
-		// Only the listed drivers are fingerprinted.
-		if drivers := clientDrivers(cs); len(drivers) > 0 {
-			sb.WriteString("\n  options = {\n")
-			sb.WriteString(fmt.Sprintf("    \"driver.allowlist\" = %q\n", strings.Join(drivers, ",")))
-			sb.WriteString("  }\n")
-		}
+		writeClientOptions(&sb, cs)
 
 		// Host volumes including native application directories
 		sb.WriteString(paths.GenerateHostVolumeBlocks(node.ClientSettings))
@@ -245,8 +240,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		sb.WriteString("}\n")
 
-		// raw_exec is disabled unless enabled explicitly in its plugin block.
-		writeRawExecPlugin(&sb, cs)
+		writePlugins(&sb, cs, isWindowsNode(node))
 	}
 
 	return sb.String()

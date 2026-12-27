@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/hcl/hcl/ast"
+	hclparser "github.com/hashicorp/hcl/hcl/parser"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"gopkg.in/yaml.v3"
@@ -195,6 +197,7 @@ func mergeClientSettings(d, n *ClientSettings) *ClientSettings {
 	if len(r.RawExecAllowedDevices) == 0 {
 		r.RawExecAllowedDevices = append([]string(nil), d.RawExecAllowedDevices...)
 	}
+	r.DriverOptions = mergeDriverOptions(d.DriverOptions, r.DriverOptions)
 	if len(r.Drivers) == 0 {
 		r.Drivers = append([]string{}, d.Drivers...)
 	}
@@ -272,6 +275,23 @@ func extraSetsAttribute(extra, name string) bool {
 	}
 	_, ok = body.Attributes[name]
 	return ok
+}
+
+// checkExtraOptions refuses an extra with the options map of the client: the
+// deployer writes one with the drivers, and the agent does not start with
+// two. The extra is read as the agent reads it, as HCL 1: the quoted keys of
+// an options block are no HCL 2.
+func checkExtraOptions(what string, cs *ClientSettings) error {
+	file, err := hclparser.Parse([]byte(cs.Extra))
+	if err != nil {
+		return nil //nolint:nilerr // the agent names the syntax error
+	}
+	list, ok := file.Node.(*ast.ObjectList)
+	if !ok || len(list.Filter("options").Items) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: extra sets options, and the deployer writes the options of the client itself (from drivers and "+
+		"driver_options): the client block would have them twice, which the agent refuses; remove them from extra", what)
 }
 
 // validateCNIKeys refuses cni_subnet and cni_plugins wherever client settings
@@ -382,6 +402,9 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		if err := checkMaxKillTimeout(what, cs); err != nil {
 			return err
 		}
+		if err := checkExtraOptions(what, cs); err != nil {
+			return err
+		}
 		for _, d := range cs.Drivers {
 			if !driverNameRe.MatchString(d) {
 				return fmt.Errorf("%s: drivers: %q is not the name of a driver", what, d)
@@ -399,6 +422,9 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 			if dev != "*" && !strings.HasPrefix(path.Clean(dev), "/dev/") {
 				return fmt.Errorf("%s: raw_exec_allowed_devices: %q is neither \"*\" nor a device path under /dev", what, dev)
 			}
+		}
+		if err := cs.DriverOptions.validate(); err != nil {
+			return fmt.Errorf("%s: driver_options.%w", what, err)
 		}
 		return validateClientBlocks(what, cs)
 	}

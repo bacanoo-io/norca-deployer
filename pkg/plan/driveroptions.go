@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package plan
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+)
+
+// DriverOptions are what the operator allows the jobs of a client to ask of
+// its task drivers. Most of it gives a job power over the node, so Norca
+// refuses it by default. A block becomes the plugin block of its driver in
+// norca.hcl; a key that is not set is not written, and the default of Norca
+// applies.
+type DriverOptions struct {
+	Docker *DockerDriverOptions `yaml:"docker,omitempty" json:"docker,omitempty"`
+	Exec   *ExecDriverOptions   `yaml:"exec,omitempty" json:"exec,omitempty"`
+	Java   *ExecDriverOptions   `yaml:"java,omitempty" json:"java,omitempty"`
+	QEMU   *QEMUDriverOptions   `yaml:"qemu,omitempty" json:"qemu,omitempty"`
+	Exec2  *Exec2DriverOptions  `yaml:"exec2,omitempty" json:"exec2,omitempty"`
+}
+
+// DockerDriverOptions are the permissions of the docker driver.
+type DockerDriverOptions struct {
+	// AllowPrivileged allows privileged containers, the namespaces of the
+	// host, every device and a container without its protections.
+	AllowPrivileged *bool `yaml:"allow_privileged,omitempty" json:"allow_privileged,omitempty"`
+	// AllowDevices are the devices of the host that jobs may have: the
+	// paths of devices, or of directories for all devices in them.
+	AllowDevices []string `yaml:"allow_devices,omitempty" json:"allow_devices,omitempty"`
+	// AllowCaps are the capabilities that a container may have.
+	AllowCaps CapabilityList `yaml:"allow_caps,omitempty" json:"allow_caps,omitzero"`
+	// Volumes is the volumes block of the plugin.
+	Volumes *DockerVolumeOptions `yaml:"volumes,omitempty" json:"volumes,omitempty"`
+}
+
+// DockerVolumeOptions are the volumes of the docker driver.
+type DockerVolumeOptions struct {
+	// Enabled allows jobs to mount any path of the host.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+}
+
+// ExecDriverOptions are the permissions of the exec and the java driver.
+type ExecDriverOptions struct {
+	// AllowCaps are the capabilities that a task may have.
+	AllowCaps CapabilityList `yaml:"allow_caps,omitempty" json:"allow_caps,omitzero"`
+	// AllowHostPIDMode and AllowHostIPCMode allow the modes "host" of a job:
+	// the processes of the node, or its shared memory and semaphores.
+	AllowHostPIDMode *bool `yaml:"allow_host_pid_mode,omitempty" json:"allow_host_pid_mode,omitempty"`
+	AllowHostIPCMode *bool `yaml:"allow_host_ipc_mode,omitempty" json:"allow_host_ipc_mode,omitempty"`
+}
+
+// QEMUDriverOptions are the limits of the qemu driver.
+type QEMUDriverOptions struct {
+	// ImagePaths are the directories outside of the allocation whose images
+	// jobs may start.
+	ImagePaths []string `yaml:"image_paths,omitempty" json:"image_paths,omitempty"`
+	// ArgsAllowlist are the options of QEMU that jobs may give. Without it
+	// they may give every one.
+	ArgsAllowlist []string `yaml:"args_allowlist,omitempty" json:"args_allowlist,omitempty"`
+}
+
+// Exec2DriverOptions are the permissions of the exec2 driver.
+type Exec2DriverOptions struct {
+	// AllowRoot allows tasks with the user root. It is no option of the
+	// plugin: the client looks at the users of the drivers in its option
+	// user.checked_drivers.
+	AllowRoot *bool `yaml:"allow_root,omitempty" json:"allow_root,omitempty"`
+}
+
+// CapabilityList is a list of capabilities. An empty one allows none, where
+// no list is the default of Norca, so an empty one is written too.
+type CapabilityList []string
+
+// IsZero reports whether there is no list, for omitempty of yaml and
+// omitzero of json.
+func (l CapabilityList) IsZero() bool { return l == nil }
+
+// linuxCapabilities are the capabilities that Norca knows.
+var linuxCapabilities = []string{
+	"audit_control", "audit_read", "audit_write", "block_suspend", "bpf", "checkpoint_restore", "chown",
+	"dac_override", "dac_read_search", "fowner", "fsetid", "ipc_lock", "ipc_owner", "kill", "lease",
+	"linux_immutable", "mac_admin", "mac_override", "mknod", "net_admin", "net_bind_service", "net_broadcast",
+	"net_raw", "perfmon", "setfcap", "setgid", "setpcap", "setuid", "sys_admin", "sys_boot", "sys_chroot",
+	"sys_module", "sys_nice", "sys_pacct", "sys_ptrace", "sys_rawio", "sys_resource", "sys_time",
+	"sys_tty_config", "syslog", "wake_alarm",
+}
+
+// validate checks the names as Norca reads them: in any case, with or
+// without the prefix CAP_, or all.
+func (l CapabilityList) validate() error {
+	for _, c := range l {
+		name := strings.TrimPrefix(strings.ToLower(c), "cap_")
+		if name != "all" && !slices.Contains(linuxCapabilities, name) {
+			return fmt.Errorf("allow_caps: %q is not the name of a capability, such as net_bind_service, or all", c)
+		}
+	}
+	return nil
+}
+
+// drivers returns the names of the drivers that have a block.
+func (o *DriverOptions) drivers() []string {
+	if o == nil {
+		return nil
+	}
+	var res []string
+	for _, d := range []struct {
+		name string
+		set  bool
+	}{
+		{"docker", o.Docker != nil}, {"exec", o.Exec != nil}, {"exec2", o.Exec2 != nil},
+		{"java", o.Java != nil}, {"qemu", o.QEMU != nil},
+	} {
+		if d.set {
+			res = append(res, d.name)
+		}
+	}
+	return res
+}
+
+// mergeDriverOptions returns the options n with the blocks of d for the
+// drivers that n has no block for. A block is taken whole, so that what a
+// job may do on a node is what one block of the plan says.
+func mergeDriverOptions(d, n *DriverOptions) *DriverOptions {
+	if d == nil || n == nil {
+		if n == nil {
+			return d
+		}
+		return n
+	}
+	r := *n
+	if r.Docker == nil {
+		r.Docker = d.Docker
+	}
+	if r.Exec == nil {
+		r.Exec = d.Exec
+	}
+	if r.Java == nil {
+		r.Java = d.Java
+	}
+	if r.QEMU == nil {
+		r.QEMU = d.QEMU
+	}
+	if r.Exec2 == nil {
+		r.Exec2 = d.Exec2
+	}
+	return &r
+}
+
+// validate checks the options as the plugins do: the agent does not start
+// with a plugin that refuses its configuration.
+func (o *DriverOptions) validate() error {
+	if o == nil {
+		return nil
+	}
+	if d := o.Docker; d != nil {
+		if err := validateAllowDevices(d.AllowDevices); err != nil {
+			return fmt.Errorf("docker.%w", err)
+		}
+		if err := d.AllowCaps.validate(); err != nil {
+			return fmt.Errorf("docker.%w", err)
+		}
+	}
+	if o.Exec != nil {
+		if err := o.Exec.AllowCaps.validate(); err != nil {
+			return fmt.Errorf("exec.%w", err)
+		}
+	}
+	if o.Java != nil {
+		if err := o.Java.AllowCaps.validate(); err != nil {
+			return fmt.Errorf("java.%w", err)
+		}
+	}
+	if o.QEMU != nil {
+		if err := o.QEMU.validate(); err != nil {
+			return fmt.Errorf("qemu.%w", err)
+		}
+	}
+	return nil
+}
+
+// validateAllowDevices refuses the forms that the docker driver refuses: it
+// knows no patterns, and not the form of docker run with a path in the
+// container and permissions.
+func validateAllowDevices(devices []string) error {
+	for _, dev := range devices {
+		if !strings.HasPrefix(dev, "/") {
+			return fmt.Errorf("allow_devices: %q is not an absolute path", dev)
+		}
+		if clean := path.Clean(dev); clean != dev && clean != strings.TrimSuffix(dev, "/") {
+			return fmt.Errorf("allow_devices: %q is not a plain path, write %q", dev, clean)
+		}
+		colon := strings.LastIndex(dev, ":")
+		permissions := colon >= 0 && strings.Trim(dev[colon+1:], "rwm") == ""
+		if strings.ContainsAny(dev, "*?[]") || strings.Contains(dev, ":/") || permissions {
+			return fmt.Errorf("allow_devices: %q is not the path of a device or of a directory: "+
+				"there are no patterns, and no path in the container or permissions", dev)
+		}
+	}
+	return nil
+}
+
+// validate refuses what the qemu driver takes and that would not do what it
+// says.
+func (q *QEMUDriverOptions) validate() error {
+	for _, p := range q.ImagePaths {
+		if !strings.HasPrefix(p, "/") && !windowsAbsRe.MatchString(p) {
+			return fmt.Errorf("image_paths: %q is not an absolute path", p)
+		}
+		if strings.ContainsAny(p, "*?") {
+			return fmt.Errorf("image_paths: %q has a pattern; name the directory, everything below it is allowed", p)
+		}
+	}
+	if q.ArgsAllowlist != nil && len(q.ArgsAllowlist) == 0 {
+		return fmt.Errorf("args_allowlist: an empty list allows every argument in Norca; " +
+			"name the options that jobs may give, or leave the key out to allow all")
+	}
+	for _, a := range q.ArgsAllowlist {
+		if !strings.HasPrefix(a, "-") || strings.ContainsAny(a, " \t") {
+			return fmt.Errorf("args_allowlist: %q is not an option of QEMU, such as \"-smp\": "+
+				"the list has the options without their values", a)
+		}
+	}
+	return nil
+}
+
+// RunsDriver reports whether driver is one of the drivers of the client.
+// raw_exec has its own key.
+func (c *ClientSettings) RunsDriver(driver string) bool {
+	return slices.Contains(c.Drivers, driver)
+}
+
+// driverOptionWarnings are the options that have no effect: those of a
+// driver that the client does not run, and the devices of a Windows client.
+// Options that a node has from client_defaults are no mistake of the node:
+// they are named when no client runs the driver.
+func (p *DeploymentPlan) driverOptionWarnings() []string {
+	var res, windows []string
+	inherited := map[string]bool{} // the drivers of client_defaults that some client runs
+	defaults := &DriverOptions{}
+	if p.ClientDefaults != nil && p.ClientDefaults.DriverOptions != nil {
+		defaults = p.ClientDefaults.DriverOptions
+	}
+	check := func(what string, cs *ClientSettings, own []string) {
+		for _, d := range defaults.drivers() {
+			inherited[d] = inherited[d] || cs.RunsDriver(d)
+		}
+		for _, d := range own {
+			if !cs.RunsDriver(d) {
+				res = append(res, fmt.Sprintf("%s: driver_options.%s has no effect: %s is not in its drivers (%s)",
+					what, d, d, strings.Join(cs.Drivers, ", ")))
+			}
+		}
+	}
+	// The settings of a node have the defaults merged into them already: its
+	// own blocks are those that are not the ones of the defaults.
+	own := func(o *DriverOptions) []string {
+		if o == nil {
+			return nil
+		}
+		return (&DriverOptions{
+			Docker: unless(o.Docker, defaults.Docker), Exec: unless(o.Exec, defaults.Exec), Java: unless(o.Java, defaults.Java),
+			QEMU: unless(o.QEMU, defaults.QEMU), Exec2: unless(o.Exec2, defaults.Exec2),
+		}).drivers()
+	}
+	node := func(what string, n *NodeConfig) {
+		cs := n.ClientSettings
+		if cs == nil {
+			return
+		}
+		check(what+" "+NodeKey(n), cs, own(cs.DriverOptions))
+		if o := cs.DriverOptions; strings.EqualFold(n.Platform, "windows") && o != nil && o.Docker != nil && len(o.Docker.AllowDevices) > 0 {
+			windows = append(windows, NodeKey(n))
+		}
+	}
+	for i := range p.Inventory.Masters {
+		node("master", &p.Inventory.Masters[i])
+	}
+	for i := range p.Inventory.Clients {
+		node("client", &p.Inventory.Clients[i])
+	}
+	if p.NodeScaling != nil {
+		cs := p.NodeScaling.Client
+		if cs == nil {
+			cs = &ClientSettings{}
+		}
+		merged := cs
+		if p.ClientDefaults != nil {
+			merged = mergeClientSettings(p.ClientDefaults, cs)
+		}
+		check("node_scaling.client", merged, cs.DriverOptions.drivers())
+	}
+	for _, d := range defaults.drivers() {
+		if !inherited[d] {
+			res = append(res, fmt.Sprintf("client_defaults: driver_options.%s has no effect: no client has %s in its drivers", d, d))
+		}
+	}
+	if len(windows) > 0 {
+		res = append(res, fmt.Sprintf("driver_options.docker.allow_devices has no effect on the Windows clients %s: "+
+			"its paths are those of Linux, and the agent on Windows refuses them, so they are not written there", strings.Join(windows, ", ")))
+	}
+	return res
+}
+
+// unless returns v, or nil when it is the block that not points to.
+func unless[T any](v, not *T) *T {
+	if v == not {
+		return nil
+	}
+	return v
+}

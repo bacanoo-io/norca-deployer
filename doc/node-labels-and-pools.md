@@ -38,6 +38,7 @@ Meta keys may contain letters, digits, `_`, `.` and `-`. The datacenter (`datace
 - a value of the node wins when it is set;
 - `meta` entries are merged by key, the node's entries win;
 - lists (`drivers`, `host_networks`, `custom_host_volumes`) and blocks (`reserved`, `drain_on_shutdown`, `native_app_volumes`) come from the defaults only when the node has none;
+- `driver_options` is merged by driver: the block of a driver that the node sets replaces the one of the defaults, so a node can refuse what the defaults allow;
 - booleans (`enable_raw_exec`) are on when either turns them on.
 
 ```yaml

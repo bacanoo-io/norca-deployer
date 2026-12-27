@@ -63,6 +63,14 @@ func (a *attrs) list(key string, values []string) {
 	}
 }
 
+// setList writes a list that is set, an empty one too: for Norca it is
+// another value than none.
+func (a *attrs) setList(key string, values []string) {
+	if values != nil {
+		*a = append(*a, hclAttr{key, hclList(values)})
+	}
+}
+
 // hclList writes a list of strings.
 func hclList(values []string) string {
 	quoted := make([]string, len(values))

@@ -135,11 +135,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	labels.Meta = nil
 	writeClientLabels(&sb, &labels)
 
-	if drivers := clientDrivers(cs); len(drivers) > 0 {
-		sb.WriteString("\n  options = {\n")
-		sb.WriteString(fmt.Sprintf("    \"driver.allowlist\" = %q\n", strings.Join(drivers, ",")))
-		sb.WriteString("  }\n")
-	}
+	writeClientOptions(&sb, cs)
 	// The host volumes, as on an inventory client; the install script of
 	// the machine creates their directories.
 	sb.WriteString(paths.GenerateHostVolumeBlocks(cs))
@@ -147,7 +143,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	writeExtra(&sb, cs.Extra)
 	sb.WriteString("}\n")
 
-	writeRawExecPlugin(&sb, cs)
+	writePlugins(&sb, cs, false)
 	return sb.String()
 }
 
