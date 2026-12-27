@@ -14,6 +14,11 @@ GitHub release.
   A node takes the block of a driver whole in place of the one of `client_defaults`, so it can refuse what the
   defaults allow. `validate` refuses what the agent refuses, and warns about the options of a driver that is not in
   `drivers`. See [Driver options](doc/configuration.md#driver-options).
+- `backup.signing`: `key_file` is the private key that signs every backup, a local file that may be encrypted with the
+  master key; `apply` uploads it to every server and removes it when the plan has none any more. `trusted_keys` are
+  local files with public keys: a backup that the servers have no record of is restored only when one of them signed
+  it. The keys are checked before a node is changed, and a key with a password is refused. See
+  [Signed backups](doc/configuration.md#signed-backups).
 - `options` in `extra` of the client settings is refused: the deployer writes the `options` of the client itself, and
   the agent does not start with two.
 - A namespace is not deleted from under its secrets. When a plan would delete a namespace that has secrets or secret

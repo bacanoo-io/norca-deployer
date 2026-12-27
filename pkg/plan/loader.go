@@ -605,6 +605,26 @@ func (p *DeploymentPlan) validateBackup() error {
 	if len(b.Encryption.Recipients) == 0 {
 		return fmt.Errorf("backup.encryption.recipients: at least one age recipient is required (Norca encrypts every backup)")
 	}
+	return b.Signing.validate()
+}
+
+// validate refuses keys in the place of their files: a private key must not
+// be in the plan, nor a part of it in an error.
+func (s *BackupSigningConfig) validate() error {
+	if s == nil {
+		return nil
+	}
+	if strings.Contains(s.KeyFile, "-----BEGIN") {
+		return fmt.Errorf("backup.signing.key_file must be the path of a file, not the key")
+	}
+	for _, f := range s.TrustedKeys {
+		if f == "" {
+			return fmt.Errorf("backup.signing.trusted_keys: an entry is empty")
+		}
+		if strings.Contains(f, "-----BEGIN") {
+			return fmt.Errorf("backup.signing.trusted_keys must be the paths of files, not the keys")
+		}
+	}
 	return nil
 }
 

@@ -22,6 +22,8 @@ type GenOptions struct {
 	GossipKey string
 	// ConsulToken is the Consul ACL token of the agents (plan.consul).
 	ConsulToken string
+	// BackupTrustedKeys are the public keys (PEM) of backup.signing.
+	BackupTrustedKeys []string
 }
 
 // ClusterAddress is the address other nodes use to reach a node.
@@ -179,7 +181,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		// Embedded Backup configuration
 		if plan.Backup != nil && plan.Backup.Enabled {
-			writeBackup(&sb, plan.Backup)
+			writeBackup(&sb, plan.Backup, paths, opts.BackupTrustedKeys)
 		}
 		writeMetricsStore(&sb, plan.MetricsStore)
 		writeBus(&sb, plan.Bus)
@@ -382,7 +384,7 @@ func writeAutopilot(sb *strings.Builder, a *config.AutopilotConfig) {
 	sb.WriteString("}\n\n")
 }
 
-func writeBackup(sb *strings.Builder, b *config.BackupConfig) {
+func writeBackup(sb *strings.Builder, b *config.BackupConfig, paths *storage.ResolvedPaths, trustedKeys []string) {
 	sb.WriteString("\n  backup {\n")
 	sb.WriteString("    enabled  = true\n")
 	sb.WriteString(fmt.Sprintf("    schedule = %q\n", b.Schedule))
@@ -418,6 +420,7 @@ func writeBackup(sb *strings.Builder, b *config.BackupConfig) {
 	}
 	sb.WriteString("      ]\n")
 	sb.WriteString("    }\n")
+	writeBackupSigning(sb, b.Signing, paths, trustedKeys)
 
 	if rt := b.Retention; rt != nil {
 		sb.WriteString("\n    retention {\n")

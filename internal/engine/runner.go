@@ -49,6 +49,8 @@ type Runner struct {
 	// admissionFiles are the files of the admission webhooks, read once
 	// for every server.
 	admissionFiles []admissionFile
+	// backupSigning are the keys of backup.signing, read once too.
+	backupSigning backupSigning
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
@@ -223,6 +225,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return err
 	}
 	if r.admissionFiles, err = resolveAdmissionFiles(r.plan, r.store); err != nil {
+		return err
+	}
+	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
 		return err
 	}
 
@@ -571,23 +576,35 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 5b. The files of the admission webhooks, on the servers; the files of
-	// webhooks the plan no longer has are removed.
+	// webhooks the plan no longer has are removed. The key that signs the
+	// backups too.
 	if t.isMaster {
 		changed, err := syncAdmissionFiles(conn, paths, r.admissionFiles)
 		if err != nil {
 			return fmt.Errorf("admission webhook files: %w", err)
 		}
 		t.changed = t.changed || changed
+		if changed, err = syncBackupSigningKey(conn, paths, r.backupSigning); err != nil {
+			return fmt.Errorf("backup signing key: %w", err)
+		}
+		t.changed = t.changed || changed
 	}
 
 	// 6. Generate and write configuration file (norca.hcl)
-	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{GossipKey: r.gossipKey, ConsulToken: r.consulToken})
+	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
+		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
+	})
 	configPath := joinPath(paths, paths.ConfigDir, "norca.hcl")
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err
 	}
 	t.changed = t.changed || changed
+	if t.isMaster {
+		if err := removeBackupSigningKey(conn, paths, r.backupSigning); err != nil {
+			return err
+		}
+	}
 
 	// 7. Apply firewall rules (Linux only; Windows firewalls are left to
 	// the administrator)

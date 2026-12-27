@@ -215,7 +215,37 @@ Built-in snapshots of the server state, written to the server block of `norca.hc
 | `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | S3 settings; `bucket` is required for `s3` |
 | `destination.path` | Absolute directory on the servers for `directory`; refused for `s3` |
 | `encryption.recipients` | age recipients; at least one (Norca encrypts every backup) |
+| `signing.key_file` | Local PEM file (relative to the plan) of the private key that signs every backup; the file may be encrypted with the master key (`!enc:`). See [Signed backups](#signed-backups) |
+| `signing.trusted_keys` | Local PEM files (relative to the plan) with public keys. A backup that the servers have no record of is restored only when one of these keys signed it |
 | `retention.keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly` | Snapshots to keep |
+
+### Signed backups
+
+A backup is encrypted for its recipients, but their keys are public: who can write to the destination can put a backup of their own there. With `signing.key_file` the servers sign each backup, and with `signing.trusted_keys` they refuse a backup without a record in the region, as in a cluster that is set up again, unless one of the keys signed it. Give the public key of `key_file` in `trusted_keys` too: the servers trust only the keys of the list.
+
+```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
+  destination: {name: s3, bucket: norca-backups}
+  encryption: {recipients: [age1...]}
+  signing:
+    key_file: keys/backup-signing.pem.enc
+    trusted_keys: [keys/backup-signing.pub]
+```
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out backup-signing.pem
+openssl pkey -in backup-signing.pem -pubout -out keys/backup-signing.pub
+# The key as a file that can be kept with the plan; remove the plain one afterwards.
+norca-deployer secret encrypt -- "$(cat backup-signing.pem)" | sed -n 's/^"\(.*\)"$/\1/p' > keys/backup-signing.pem.enc
+```
+
+- `apply` reads the files on the machine of the deployer and checks them before it changes a node. The private key is uploaded to every server as `backup-signing-key.pem` in the TLS directory, readable for root only, and removed when the plan has none any more. The public keys go into `norca.hcl`. A change restarts the servers one by one, as every change of their configuration.
+- The key is one in PEM, ECDSA, Ed25519 or RSA with at least 2048 bits (PKCS#8 or SEC 1), or one of `norca rigger key generate`. A key with a password is refused: every server would need the password next to the key, where it protects nothing. The master key protects the file on your side.
+- Who has the private key can write backups that the servers trust. Keep it away from the credentials of the destination.
+- To replace a key, add the public key of the new one to `trusted_keys` and keep the old one there as long as backups that it signed may be restored.
+- The deployer does not restore backups. `norca operator backup restore-bootstrap`, which builds a new cluster from one, takes a file with the public keys as `-trusted-keys`.
 
 ## metrics_store
 

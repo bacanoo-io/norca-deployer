@@ -148,6 +148,11 @@ backup {
     recipients = ["age1examplerecipientreplacewithyourownpublickeyxxxxxxxxxxxxxxxxxxxxxxxxxx"]
   }
 
+  # signing {                          # Local files, relative to the plan.
+  #   key_file     = "keys/backup-signing.pem.enc" # Signs every backup; uploaded to the servers.
+  #   trusted_keys = ["keys/backup-signing.pub"]   # Backups of unknown origin need one of these keys.
+  # }
+
   retention {
     keep_hourly  = 24
     keep_daily   = 7

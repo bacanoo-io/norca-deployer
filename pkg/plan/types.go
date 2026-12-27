@@ -816,6 +816,20 @@ type BackupConfig struct {
 	// PreferObserver makes the leader ask an observer server (server_settings
 	// role observer) to take the scheduled and manual backups.
 	PreferObserver bool `yaml:"prefer_observer,omitempty" json:"prefer_observer,omitempty"`
+
+	Signing *BackupSigningConfig `yaml:"signing,omitempty" json:"signing,omitempty"`
+}
+
+// BackupSigningConfig signs the backups, so that a server can tell one of its
+// region from one that somebody else wrote to the destination. The files are
+// on the machine of the deployer, relative to the plan.
+type BackupSigningConfig struct {
+	// KeyFile is the private key, encrypted with the master key or not. It is
+	// uploaded to every server.
+	KeyFile string `yaml:"key_file,omitempty" json:"key_file,omitempty"`
+	// TrustedKeys are files with the public keys of which one must have
+	// signed a backup that the servers have no record of.
+	TrustedKeys []string `yaml:"trusted_keys,omitempty" json:"trusted_keys,omitempty"`
 }
 
 type BackupDestinationConfig struct {
