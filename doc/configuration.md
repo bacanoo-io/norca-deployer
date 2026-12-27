@@ -675,6 +675,11 @@ An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.boots
 (or `norca-system`), a node pool of `node_pools`, or the stack of the `rigger` section that the workbook has too stops
 the stage before anything is sent: two tools never own one object.
 
+With `prune: true`, `apply` also deletes the namespaces that the workbook no longer has. It deletes one that still has
+secrets or secret engines only when both `prune` and `prune_data` are `true` in the plan, and then deletes these with it:
+they can't be restored. With `prune` alone the stage is blocked at the plan, before anything of the workbook is
+applied, and names each such namespace.
+
 ## node_scaling
 
 Nodes that a node scaling operator (`norca-nodescaler` of `norca-platform`) creates by itself are

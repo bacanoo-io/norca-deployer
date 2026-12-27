@@ -850,7 +850,10 @@ workbook {
 }
 ```
 
-The same checks run there, before anything is sent ([configuration](configuration.md#workbook)).
+The same checks run there, before anything is sent ([configuration](configuration.md#workbook)). `prune`, `prune_jobs`
+and `prune_data` of the block are the flags `--prune`, `--prune-jobs` and `--prune-data`: `norca-deployer apply` deletes a
+namespace that still has secrets, and these with it, only when the plan has both `prune = true` and
+`prune_data = true`.
 
 **The node plan raises the cluster, the workbook keeps it.** `secrets.bootstrap` of the node plan and the workbook
 are both supported. The plan's `security.acl.policies`, `namespaces` and `node_pools` still work, but `norca-deployer
