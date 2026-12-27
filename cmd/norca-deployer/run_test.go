@@ -22,6 +22,9 @@ func execute(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code = run(args, &out, &errOut)
+	// The flags are variables of the package. A new command sets them back to their defaults, so that a
+	// test that runs later does not read the ones of this command line.
+	newRootCmd()
 	return code, out.String(), errOut.String()
 }
 
