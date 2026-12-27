@@ -54,7 +54,7 @@ func resolveBackupSigning(plan *config.DeploymentPlan, store *state.Store) (back
 		if err := checkBackupSigningKey([]byte(key)); err != nil {
 			return res, fmt.Errorf("backup.signing.key_file: %s: %w", path, err)
 		}
-		res.key = []byte(strings.TrimSpace(key) + "\n")
+		res.key = []byte(key + "\n")
 	}
 	for _, f := range s.TrustedKeys {
 		keys, err := readPublicKeys(plan.ResolveLocalPath(f))
@@ -89,7 +89,7 @@ func checkBackupSigningKey(text []byte) error {
 	}
 	if errors.Is(err, sign.ErrPassword) {
 		return errors.New("the key is protected with a password, which the servers would need next to it; " +
-			"give a key without a password, and encrypt its file with the master key (norca-deployer secret encrypt)")
+			"give a key without a password, and encrypt its file with the master key (norca-deployer secret encrypt --file)")
 	}
 	signer, ok := key.(crypto.Signer)
 	if err != nil || !ok {

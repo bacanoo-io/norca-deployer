@@ -62,7 +62,7 @@ norca-deployer apply -c cluster-deploy.yaml
 | `plan [-o json]` | Show what `apply` would do, without changing anything (dry run) |
 | `apply [--force-restart]` | Provision the nodes and roll the changes out; `--force-restart` restarts every agent (rolling) even when nothing changed |
 | `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`); never overwrites an existing key |
-| `secret encrypt <text>` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`) |
+| `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file for a file that the plan names |
 | `pki issue-intermediate --name <name>` | Issue an intermediate CA signed by the cluster CA, for a system with a PKI of its own |
 | `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
 | `pki rotate-link-root [--immediately]` | Prepare the next link root of region links now, or with `--immediately` replace a compromised one at once |

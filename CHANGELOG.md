@@ -19,6 +19,10 @@ GitHub release.
   local files with public keys: a backup that the servers have no record of is restored only when one of them signed
   it. The keys are checked before a node is changed, and a key with a password is refused. See
   [Signed backups](doc/configuration.md#signed-backups).
+- `secret encrypt --file <path>` encrypts the whole content of a file and prints only the encrypted value, so that it
+  can be written to a file that the plan names, such as `backup.signing.key_file`. The errors of `secret encrypt` no
+  longer repeat what was given to it, such as a PEM without `--` before it. A line break at the end of the encrypted
+  content is ignored, as it is in a plain file: a `consul.token_file` with one gave the agents a wrong token.
 - `options` in `extra` of the client settings is refused: the deployer writes the `options` of the client itself, and
   the agent does not start with two.
 - A namespace is not deleted from under its secrets. When a plan would delete a namespace that has secrets or secret

@@ -35,12 +35,46 @@ func newSecretCmd() *cobra.Command {
 		},
 	})
 
-	secretCmd.AddCommand(&cobra.Command{
-		Use:   "encrypt <plaintext>",
-		Short: "Encrypt text into inline secret format (!enc:v1:aes-gcm:...)",
-		Args:  usageArgs(cobra.ExactArgs(1)),
+	secretCmd.AddCommand(newSecretEncryptCmd())
+	return secretCmd
+}
+
+// newSecretEncryptCmd builds `secret encrypt`. No error of it has a part of
+// the value: an error ends in the logs of a CI run or in a chat.
+func newSecretEncryptCmd() *cobra.Command {
+	var file string
+	encryptCmd := &cobra.Command{
+		Use:   "encrypt {<plaintext> | --file <path>}",
+		Short: "Encrypt a text for the plan, or a whole file (!enc:v1:aes-gcm:...)",
+		Long: "Encrypt a text or a file with the master key.\n\n" +
+			"A text is printed in double quotes, to be pasted into the plan. With --file the output is\n" +
+			"the encrypted content of the whole file and nothing else; write it to the file that the\n" +
+			"plan names:\n\n" +
+			"  norca-deployer secret encrypt --file signing.pem > keys/signing.pem.enc",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("file") {
+				return usageArgs(cobra.ExactArgs(1))(cmd, args)
+			}
+			if len(args) > 0 {
+				return usageError{errors.New("give a value or --file, not both")}
+			}
+			if file == "" {
+				return usageError{errors.New("--file needs the path of a file")}
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			var plaintext string
+			if len(args) > 0 {
+				plaintext = args[0]
+			} else {
+				content, err := readFileToEncrypt(file)
+				if err != nil {
+					return err
+				}
+				plaintext = content
+			}
 			key, err := crypto.ResolveMasterKey(secretKey, secretKeyFile)
 			if err != nil {
 				return err
@@ -49,9 +83,13 @@ func newSecretCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			encrypted, err := v.Encrypt(args[0])
+			encrypted, err := v.Encrypt(plaintext)
 			if err != nil {
 				return fmt.Errorf("encryption failed: %w", err)
+			}
+			if file != "" {
+				fmt.Fprintln(out, encrypted)
+				return nil
 			}
 			// In double quotes, as the plan needs it: unquoted, YAML reads
 			// !enc:... as a tag with an empty value (the base64 text needs
@@ -59,9 +97,31 @@ func newSecretCmd() *cobra.Command {
 			fmt.Fprintf(out, "Encrypted value:\n\"%s\"\n", encrypted)
 			return nil
 		},
+	}
+	encryptCmd.Flags().StringVar(&file, "file", "", "Encrypt the whole content of this file")
+	// The error of the flag parser quotes what it could not read, such as a
+	// value that begins with a dash.
+	encryptCmd.SetFlagErrorFunc(func(*cobra.Command, error) error {
+		return usageError{errors.New("the command line has an unknown or incomplete flag; " +
+			"give a value that begins with a dash after --, and the content of a file with --file <path>")}
 	})
+	return encryptCmd
+}
 
-	return secretCmd
+// readFileToEncrypt reads the file of --file. Its errors do not have the
+// path: it is the value itself when someone gives that in place of the path.
+func readFileToEncrypt(path string) (string, error) {
+	content, err := os.ReadFile(path) //nolint:gosec // G703: the file is named by the user (--file)
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathErr.Err
+	}
+	if err != nil {
+		return "", fmt.Errorf("the file of --file cannot be read: %w", err)
+	}
+	if len(content) == 0 {
+		return "", errors.New("the file of --file is empty")
+	}
+	return string(content), nil
 }
 
 // createKeyFile writes a new master key to path, which must not exist: the

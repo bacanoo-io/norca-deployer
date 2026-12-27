@@ -71,10 +71,11 @@ func (s *Store) ReadSecret(path string) (string, bool, error) {
 
 // ReadUserSecret reads a secret file that belongs to the user, such as one
 // named in the plan; encrypted content is decrypted, and the file is never
-// rewritten.
+// rewritten. The line breaks at the ends go, those inside the encrypted
+// content too: a token with one is not the token.
 func (s *Store) ReadUserSecret(path string) (string, bool, error) {
 	val, _, ok, err := s.readSecret(path)
-	return val, ok, err
+	return strings.TrimSpace(val), ok, err
 }
 
 // readSecret reads a secret file and decrypts encrypted content; encrypted

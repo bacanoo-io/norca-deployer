@@ -238,7 +238,7 @@ backup:
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out backup-signing.pem
 openssl pkey -in backup-signing.pem -pubout -out keys/backup-signing.pub
 # The key as a file that can be kept with the plan; remove the plain one afterwards.
-norca-deployer secret encrypt -- "$(cat backup-signing.pem)" | sed -n 's/^"\(.*\)"$/\1/p' > keys/backup-signing.pem.enc
+norca-deployer secret encrypt --file backup-signing.pem > keys/backup-signing.pem.enc
 ```
 
 - `apply` reads the files on the machine of the deployer and checks them before it changes a node. The private key is uploaded to every server as `backup-signing-key.pem` in the TLS directory, readable for root only, and removed when the plan has none any more. The public keys go into `norca.hcl`. A change restarts the servers one by one, as every change of their configuration.

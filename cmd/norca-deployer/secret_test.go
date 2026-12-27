@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // A master key that was named but cannot be used stops the command; without
@@ -127,5 +129,87 @@ func TestNoMasterKeyIsNotAnError(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if code, _, stderr := execute(t, "plan", "-c", plan); code != exitOK {
 		t.Fatalf("exit code = %d (stderr: %q)", code, stderr)
+	}
+}
+
+// With --file the output is the encrypted content of the whole file and
+// nothing else, so that it can be written to the file a plan names.
+func TestSecretEncryptFile(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", strings.Repeat("ab", 32))
+	t.Chdir(t.TempDir())
+	const content = "-----BEGIN FAKE-----\n\"quoted\" $HOME \\\n-----END FAKE-----\n\n"
+	if err := os.WriteFile("plain.pem", []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := execute(t, "secret", "encrypt", "--file", "plain.pem")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, crypto.EncryptedPrefix) || strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
+		t.Fatalf("stdout = %q, want one line with the encrypted value alone", stdout)
+	}
+	if err := os.WriteFile("plain.pem.enc", []byte(stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := vaultIfAvailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vault.Decrypt(strings.TrimSpace(stdout)); err != nil || got != content {
+		t.Fatalf("decrypted %q, %v; want %q", got, err, content)
+	}
+	// The file of a plan is read without the line breaks around it, encrypted
+	// or not.
+	for _, name := range []string{"plain.pem", "plain.pem.enc"} {
+		got, ok, err := state.OpenReadOnly(&config.DeploymentPlan{}, vault).ReadUserSecret(name)
+		if err != nil || !ok || got != strings.TrimSpace(content) {
+			t.Fatalf("%s: read %q, %t, %v; want %q", name, got, ok, err, strings.TrimSpace(content))
+		}
+	}
+}
+
+// What the command was given is a secret, also when the command line is
+// wrong: no error has it.
+func TestSecretEncryptErrorsDoNotShowTheValue(t *testing.T) {
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", strings.Repeat("ab", 32))
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("empty", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("some", []byte("tops3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		code     int
+		inStderr string
+	}{
+		{"a PEM without --", []string{"-----BEGIN tops3cret\n-----END"}, exitUsage, "--file"},
+		{"a value that looks like a flag", []string{"--tops3cret"}, exitUsage, "after --"},
+		{"a value that looks like short flags", []string{"-tops3cret"}, exitUsage, "after --"},
+		{"more than one value", []string{"tops3cret", "tops3cret"}, exitUsage, "accepts 1 arg(s), received 2"},
+		{"a value and a file", []string{"--file", "some", "tops3cret"}, exitUsage, "not both"},
+		{"a value as the file", []string{"--file", "tops3cret"}, exitError, "file of --file"},
+		{"an empty file", []string{"--file", "empty"}, exitError, "is empty"},
+		{"a directory", []string{"--file", "."}, exitError, "file of --file"},
+		{"no name of a file", []string{"--file", ""}, exitUsage, "--file needs"},
+		{"nothing", nil, exitUsage, "accepts 1 arg(s), received 0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := execute(t, append([]string{"secret", "encrypt"}, tt.args...)...)
+			if code != tt.code || !strings.Contains(stderr, tt.inStderr) {
+				t.Errorf("code = %d, want %d; stderr = %q, want %q in it", code, tt.code, stderr, tt.inStderr)
+			}
+			if stdout != "" || strings.Contains(stderr, "ps3cret") {
+				t.Errorf("stdout = %q, stderr = %q; want no output and no part of the value", stdout, stderr)
+			}
+		})
+	}
+
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
+	if code, stdout, stderr := execute(t, "secret", "encrypt", "--file", "some"); code != exitError || stdout != "" ||
+		!strings.Contains(stderr, "master encryption key not found") || strings.Contains(stderr, "ps3cret") {
+		t.Errorf("without a master key: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }
