@@ -108,7 +108,7 @@ func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
 	f.registerNarrow(cmd)
 	fl.BoolVar(&f.guards.Prune, "prune", false, "Allow deletes: a resource a release no longer has, a release the stack no longer has")
 	fl.BoolVar(&f.guards.PruneJobs, "prune-jobs", false, "Allow the delete of a job (it is purged), with --prune")
-	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume or a Consul KV key, with --prune")
+	fl.BoolVar(&f.guards.PruneData, "prune-data", false, "Allow the delete of a Variable, a CSI volume, a Consul KV key or the secrets of a deleted namespace, with --prune")
 	f.registerFormat(cmd)
 	fl.StringVar(&f.onFailure, "on-failure", "", "rollback (default: generated stacks applied atomic) or stop (limits.on_failure)")
 }

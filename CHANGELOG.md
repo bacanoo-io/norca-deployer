@@ -7,6 +7,13 @@ GitHub release.
 
 ### Added
 
+- A namespace is not deleted from under its secrets. When a plan would delete a namespace that has secrets or secret
+  engines, it says how many of each go with it, and `workbook apply --prune` without `--prune-data` is blocked before
+  anything is applied; with `--prune --prune-data` they are deleted with the namespace. The policy option
+  `prune_data` of a GitOps binding, of the daemon and of the operator, is the same consent: without it the run fails
+  at the plan and names the namespaces. For a workbook binding it also allows the deletes of Variables, CSI volumes
+  and Consul KV keys. A saved plan records the secrets, and is stale when others would go now. The
+  `rigger` stage of `apply` never deletes secrets. See [Guards and limits](doc/workbook.md#guards-and-limits).
 - The `rebalancer` section: the `rebalancer` block of the servers (`enabled`, `dry_run`, `interval`, `max_concurrent_drains`,
   `drain_timeout`, the fragmentation and utilization limits, `node_cooldown`, `node_pools`, `min_pool_nodes`,
   `cancel_on_blocked_evals`, `after_drain`, `scope`), checked with the messages of the Norca agent.

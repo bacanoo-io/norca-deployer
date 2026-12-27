@@ -940,6 +940,10 @@ type GitOpsPolicy struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool `yaml:"prune,omitempty" json:"prune,omitempty"`
+	// PruneData allows, with Prune, the deletes of data: of the secrets of a
+	// namespace that is deleted and, of a workbook binding, of Variables, CSI
+	// volumes and Consul KV keys (--prune-data of the workbook commands).
+	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`
 	// Full sends every stack of a run without asking the servers first
 	// which of them changed since their last apply; without it a run sends
 	// only those.
@@ -1116,6 +1120,10 @@ func (b *GitOpsBinding) PlanOnly() bool { return b.Mode() == GitOpsModePlanOnly 
 // Prune reports whether an apply uninstalls the releases the stack owns and
 // no longer has.
 func (b *GitOpsBinding) Prune() bool { return b.Policy != nil && b.Policy.Prune }
+
+// PruneData reports whether an apply may delete data, as the secrets of a
+// namespace that goes: only one that prunes does.
+func (b *GitOpsBinding) PruneData() bool { return b.Prune() && b.Policy.PruneData }
 
 // Full reports whether a run sends every stack without asking the servers
 // which of them changed.
@@ -1602,7 +1610,8 @@ type TreeStage struct {
 	// Mode is apply (default) or plan-only.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Prune allows deletes; PruneJobs and PruneData those of jobs and of
-	// Variables, CSI volumes and Consul KV keys too.
+	// Variables, CSI volumes, Consul KV keys and the secrets of a deleted
+	// namespace too.
 	Prune     bool `yaml:"prune,omitempty" json:"prune,omitempty"`
 	PruneJobs bool `yaml:"prune_jobs,omitempty" json:"prune_jobs,omitempty"`
 	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`

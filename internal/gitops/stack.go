@@ -285,6 +285,9 @@ type StackRun struct {
 	Values map[string]any
 	// Prune uninstalls the releases the stack owns and no longer has.
 	Prune bool
+	// PurgeSecrets lets an apply delete the secrets of a namespace that it
+	// deletes; without it the run stops at a plan that would.
+	PurgeSecrets bool
 	// PlanOnly stops after the plan.
 	PlanOnly bool
 	// Commit is the commit that was fetched, for the events and the errors.
@@ -341,8 +344,11 @@ type stackRequest struct {
 	Files      []byte          `json:",omitempty"`
 	ValuesJSON json.RawMessage `json:",omitempty"`
 	Prune      bool
-	Adopt      bool    `json:",omitempty"`
-	Origin     *Origin `json:",omitempty"`
+	Adopt      bool `json:",omitempty"`
+	// PurgeSecrets lets the servers delete the secrets of a namespace that
+	// goes; without it they refuse an apply that would.
+	PurgeSecrets bool    `json:",omitempty"`
+	Origin       *Origin `json:",omitempty"`
 }
 
 // The answers of the servers, as far as a run reads them.
@@ -427,6 +433,10 @@ type (
 		// exists and no release owns: an apply takes it over only with
 		// adopt.
 		Owner string `json:"owner,omitempty"`
+		// Purge says which secrets and secret engines an apply deletes with
+		// a namespace, as counts ("2 secret(s), 1 secret engine(s)"): it
+		// does so only with PurgeSecrets.
+		Purge string `json:"purge,omitempty"`
 	}
 
 	// SecretPlan is what an apply would do to a secret of the stack:
@@ -542,6 +552,16 @@ func TakeOverMark(c ResourceChange) string {
 	default:
 		return "(takes over: " + c.Owner + ")"
 	}
+}
+
+// PurgeMark is how a text plan marks the delete of a namespace whose secrets
+// go with it, "" for any other change.
+func PurgeMark(c ResourceChange) string {
+	if c.Purge == "" {
+		return ""
+	}
+
+	return "(deletes its secrets too: " + c.Purge + ")"
 }
 
 // IsAdoptRefusal reports the servers' refusal of an apply that would take
@@ -746,6 +766,8 @@ func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOp
 		Origin:    OriginOf(opts.URL, res),
 		Isolation: isolation,
 		Full:      b.Full(),
+
+		PurgeSecrets: b.PruneData(),
 	}
 
 	out, err := r.syncAndTest(ctx, b, run)
@@ -1327,7 +1349,7 @@ func (r *Runner) newSync(ctx context.Context, run *StackRun) (*stackSync, error)
 		}
 	}
 
-	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, Origin: run.Origin}
+	req := stackRequest{Source: run.Source, Version: run.Version, Prune: run.Prune, Adopt: run.Adopt, PurgeSecrets: run.PurgeSecrets, Origin: run.Origin}
 	switch {
 	case run.Source != "":
 	case run.Package != nil:
@@ -1462,6 +1484,9 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 				return nil, s.errorf("%w", err)
 			}
 		}
+		if err := s.checkPurge(plan.Plan); err != nil {
+			return nil, s.errorf("%w", err)
+		}
 
 		op, err := s.apply(ctx)
 		if isConflict(err) {
@@ -1516,6 +1541,34 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			return nil, s.errorf("%w", endedError(end))
 		}
 	}
+}
+
+// checkPurge refuses a plan whose apply would delete the secrets of a
+// namespace without the word of the run (PurgeSecrets), and names each. The
+// servers refuse such an apply too.
+func (s *stackSync) checkPurge(p *StackPlan) error {
+	if s.run.PurgeSecrets {
+		return nil
+	}
+
+	var namespaces []string
+	for _, rp := range p.Releases {
+		if rp.Action == actionRemove && !s.run.Prune {
+			// It stays, and its namespaces with it.
+			continue
+		}
+		for _, c := range rp.Changes {
+			if c.Purge != "" {
+				namespaces = append(namespaces, fmt.Sprintf("%s %s (%s) of the release %s/%s", c.Kind, c.Name, c.Purge, rp.Release.Namespace, rp.Release.Name))
+			}
+		}
+	}
+	if len(namespaces) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("the secrets of these namespaces would be deleted with them: %s; nothing is applied: a GitOps binding deletes them "+
+		"with prune and prune_data in its policy, norca rigger stack apply with --purge-secrets", strings.Join(namespaces, ", "))
 }
 
 // changedReleases are the releases an operation changed: neither failed,
@@ -1819,15 +1872,23 @@ func (s *stackSync) reportPlan(resp *stackPlanResponse) bool {
 			line += fmt.Sprintf(": module %s %s", rp.Module.Name, rp.Module.Version)
 		}
 		const shown = 10
+		hidden := 0
 		for i, c := range rp.Changes {
-			if i == shown {
-				line += fmt.Sprintf("; and %d more", len(rp.Changes)-shown)
-				break
+			// Secrets that go are never left out.
+			if i >= shown && c.Purge == "" {
+				hidden++
+				continue
 			}
 			line += fmt.Sprintf("; %s %s: %s", c.Kind, c.Name, c.Action)
 			if mark := TakeOverMark(c); mark != "" {
 				line += " " + mark
 			}
+			if mark := PurgeMark(c); mark != "" {
+				line += " " + mark
+			}
+		}
+		if hidden > 0 {
+			line += fmt.Sprintf("; and %d more", hidden)
 		}
 		lines = append(lines, line)
 		changes = true

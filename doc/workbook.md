@@ -458,6 +458,12 @@ the last probe reached the region; a changed placement makes the record stale. A
   apply with `--prune` (`--prune-jobs` and `--prune-data` for its jobs, Variables and CSI volumes): the stack of the
   directory is uninstalled first, before `workbook-shared`, which then deletes the namespace. The ended
   operations of the stack go with the namespace (Norca deletes them with it); a running one keeps it.
+  **Its secrets need `--prune-data`**: when the namespace still has secrets or secret engines, with whatever tool
+  they were written, the plan shows how many (`deletes its secrets too: 2 secret(s), 1 secret engine(s)`), and
+  without the flag the stack is blocked before anything is applied. With it they go together with the namespace,
+  every version of them, and nothing brings them back: a rollback restores the namespace without them. An engine
+  with leases that still run keeps the namespace also then, until the leases end or are revoked, and so do external
+  services that no release owns.
 - **A written stack directory removed** leaves its releases installed: the servers do not know that the
   stack is gone, and the deployer cannot tell its releases from those of other stacks yet. Retire it with
   `workbook destroy --stack S` (or remove its module blocks and apply with `--prune`), then delete the directory.
@@ -538,7 +544,9 @@ of the description is made in place.
 Every stack is planned before any is applied. Nothing is applied when the run is **blocked**:
 
 - the delete of a resource needs `--prune`; the delete of a job (which purges it) also `--prune-jobs`, and of
-  a Variable, a CSI volume or a Consul KV key also `--prune-data`. This holds for the resources of a release that is removed as a whole,
+  a Variable, a CSI volume or a Consul KV key also `--prune-data`, as does the delete of a namespace that has
+  secrets or secret engines (the block names each such namespace and how many). This holds for the resources of a
+  release that is removed as a whole,
 - the namespace `default` and the ACL policy `anonymous` are never deleted,
 - a stack whose plan changes a kind outside `limits.kinds` or `--kind` (kind identifiers, or the groups
   `acl`, `network`, `data`, `foundation`, `all`; an unknown word is an error),

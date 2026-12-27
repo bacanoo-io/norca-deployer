@@ -233,7 +233,9 @@ A stack that changes a kind outside `auto_apply` is held for `workbook apply`, a
 
 Only after the plans are trusted: `--prune` (or `policy.prune`), then `--prune-jobs` and `--prune-data` last and
 by hand. A namespace directory that is removed entirely leaves its release behind: a plan or an apply with
-`--prune` removes it, also with `--namespace <ns>` alone.
+`--prune` removes it, also with `--namespace <ns>` alone. `--prune-data` also deletes the secrets of a namespace that
+goes: read in the plan which namespaces have some (`deletes its secrets too: ...`), and save what is still needed
+first, as they can't be restored.
 
 **Check:** the plan lists exactly the deletes the team expects.
 
@@ -254,6 +256,7 @@ commit, with the secrets of the workbook ([Workbook](workbook.md), "Secrets in t
 | `the scoped token apps gives no token` | The variable or file of that token is empty or unreadable in the environment of the run |
 | `blocked: the run changes 80 resources, more than limits.max_changes (50)` | Check the plan; `--yes-really` when it is meant, or raise the limit |
 | `blocked: the delete of the job ... needs --prune-jobs` | A file was removed: give the flag when the delete is meant, or restore the file |
+| `blocked: the delete of the namespace ... deletes its secrets too (2 secret(s)): it needs --prune-data` | The namespace still has secrets: move or save those still needed, then give the flag, or restore the file of the namespace |
 | `the stack workbook-ns-<ns> has 257 objects, and its release workbook-<ns> can hold at most 256` | A namespace directory is one release of at most 256 objects: move a group of them into a written stack below `stacks/` ([size of a namespace](workbook.md#guards-and-limits)) |
 | The binding is `Degraded` | `gitops status` shows the last error; fix it in a new commit, or `gitops resume` after the cause is gone |
 

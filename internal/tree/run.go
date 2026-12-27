@@ -58,7 +58,7 @@ type Guards struct {
 	// PruneJobs allows the delete of a job, which purges it.
 	PruneJobs bool
 	// PruneData allows the delete of a Variable, a CSI volume and a Consul KV
-	// entry.
+	// entry, and of the secrets of a namespace with it.
 	PruneData bool
 	// Kinds are the kinds a stack may change (limits.kinds and --kind);
 	// nil allows all.
@@ -98,6 +98,8 @@ func (g Guards) Check(p *gitops.StackPlan) error {
 				reasons = append(reasons, "the delete of the "+what+" purges the job: it needs --prune-jobs")
 			case (c.Kind == resourceVariable || c.Kind == resourceVolume || c.Kind == resourceKVEntry) && !g.PruneData:
 				reasons = append(reasons, "the delete of the "+what+" needs --prune-data")
+			case c.Purge != "" && !g.PruneData:
+				reasons = append(reasons, "the delete of the "+what+" deletes its secrets too ("+c.Purge+"): it needs --prune-data")
 			}
 		}
 	}
@@ -360,12 +362,14 @@ func (r *Runner) run(ctx context.Context, client gitops.APIClient, s *Stack, pla
 		Packer:    r.Packer,
 		Values:    s.Values,
 		Prune:     r.Guards.Prune,
-		Adopt:     r.Adopt,
-		AdoptFlag: r.AdoptFlag,
-		PlanOnly:  planOnly,
-		Commit:    r.Commit,
-		Origin:    r.Origin,
-		Isolation: r.Isolation,
+		// The guards stop a plan that deletes secrets without --prune-data.
+		PurgeSecrets: r.Guards.Prune && r.Guards.PruneData,
+		Adopt:        r.Adopt,
+		AdoptFlag:    r.AdoptFlag,
+		PlanOnly:     planOnly,
+		Commit:       r.Commit,
+		Origin:       r.Origin,
+		Isolation:    r.Isolation,
 		// Plan asked the servers for all the stacks at once: an apply
 		// sends a stack it planned.
 		Full: true,
@@ -398,7 +402,7 @@ type releaseResources struct {
 }
 
 // removedResources adds the resources of each release a plan removes as
-// deletes: the servers' plan of a remove names none, and without them the
+// deletes, where the servers' plan of the remove names none: without them the
 // guards would let a release go whose job or Variable needs --prune-jobs
 // or --prune-data. The jobs of hooks are left out.
 func removedResources(ctx context.Context, client gitops.APIClient, p *gitops.StackPlan) error {

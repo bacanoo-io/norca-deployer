@@ -78,6 +78,8 @@ type SavedChange struct {
 	Name   string   `json:"name"`
 	Action string   `json:"action"`
 	Diff   []string `json:"diff,omitempty"`
+	// Purge are the secrets that go with a namespace, as counts.
+	Purge string `json:"purge,omitempty"`
 }
 
 // stackDigest is the digest of the files and the values of a built stack:
@@ -178,7 +180,7 @@ func savedStack(s *Stack, p *gitops.StackPlan) SavedStack {
 		sr := SavedRelease{Release: rp.Release, Action: rp.Action, Module: rp.Module}
 
 		for _, c := range rp.Changes {
-			sc := SavedChange{Kind: c.Kind, Name: c.Name, Action: c.Action}
+			sc := SavedChange{Kind: c.Kind, Name: c.Name, Action: c.Action, Purge: c.Purge}
 			for _, d := range c.Diff {
 				sc.Diff = append(sc.Diff, values.Redact(d, s.Sensitive))
 			}
@@ -422,6 +424,10 @@ func releaseLines(s SavedStack) []string {
 			line := fmt.Sprintf("%s of %s %s in %s", c.Action, c.Kind, c.Name, rel)
 			if len(c.Diff) > 0 {
 				line += " [" + strings.Join(c.Diff, "; ") + "]"
+			}
+
+			if c.Purge != "" {
+				line += " with its secrets (" + c.Purge + ")"
 			}
 
 			lines = append(lines, line)

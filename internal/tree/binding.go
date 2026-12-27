@@ -87,10 +87,9 @@ type BindingApplier struct {
 	// (--workbook-config): the values block for the value forms and the
 	// limits. Nil allows plain values only and the default limits.
 	Config *Config
-	// PruneJobs and PruneData allow the deletes of jobs and Variables with
-	// the policy's prune: the tree line of a node plan sets them.
+	// PruneJobs allows the deletes of jobs with the policy's prune: the tree
+	// line of a node plan sets it.
 	PruneJobs bool
-	PruneData bool
 	// Plan, when set, is the node plan whose objects the tree must not
 	// claim (PlanConflicts).
 	Plan *config.DeploymentPlan
@@ -341,7 +340,7 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 
 	runner := &Runner{
 		Client: client, ClientFor: clientFor, Report: report, Tree: t.Manifest.Tree.Name,
-		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: kinds}, Commit: commit, Origin: origin,
+		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: b.PruneData(), Kinds: kinds}, Commit: commit, Origin: origin,
 		TestAfterApply: cfg.Limits.Test == TestAfterApply,
 		RollbackRun:    cfg.Limits.RollbackScope == RollbackScopeRun,
 		Isolation:      isolation,
@@ -552,7 +551,7 @@ func (a *BindingApplier) HealTree(ctx context.Context, b *config.GitOpsBinding, 
 
 	runner := &Runner{
 		Client: client, Report: report, Tree: bt.tree.Manifest.Tree.Name,
-		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: a.PruneData, Kinds: bt.kinds}, Commit: commit, Origin: origin,
+		Guards: Guards{Prune: b.Prune(), PruneJobs: a.PruneJobs, PruneData: b.PruneData(), Kinds: bt.kinds}, Commit: commit, Origin: origin,
 		Isolation: isolation,
 		Only:      healOnly(drifted, b.Prune(), bt.self),
 		Packer:    gitops.PackerOf(ctx),

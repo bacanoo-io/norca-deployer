@@ -27,6 +27,8 @@ rigger:
   sync_registries: [global]
 ```
 
+`apply` never deletes the secrets of a namespace: when a release of the stack no longer has a namespace that still has secrets or secret engines, or `prune` would uninstall such a release, the stage stops at the plan and names the namespaces, and nothing of the stack is applied. Move the secrets first, or apply that change once with `norca rigger stack apply --purge-secrets`, which deletes them with the namespace.
+
 A short stack can be written in the plan with `stack` instead of `stack_dir`. In an HCL plan it is a `stack` block, whose body is the `stack.hcl`:
 
 ```hcl

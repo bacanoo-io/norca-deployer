@@ -641,6 +641,7 @@ Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindi
 | `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding; without it no tag does |
 | `bindings[].policy.mode` | `apply` | `apply`: the servers apply the stack; `plan-only`: they plan it, and the plan is logged. `apply`, and a `plan-only` binding that a webhook or the poll runs, need `verify` unless the servers evaluate stacks in a process of their own, which the run asks them ([unsigned stacks](gitops.md#unsigned-stacks)); `validate` warns of it |
 | `bindings[].policy.prune` | `false` | Uninstall the releases the stack owns and no longer has |
+| `bindings[].policy.prune_data` | `false` | With `prune`: also delete the secrets and the secret engines of a namespace the run deletes and, of a workbook binding, Variables, CSI volumes and Consul KV keys, as `--prune-data` does ([GitOps](gitops.md#policy)) |
 | `bindings[].policy.full` | `false` | Send every stack of a run, without asking the servers which of them changed since their last apply ([only the stacks that changed](gitops.md#only-the-stacks-that-changed)) |
 | `bindings[].policy.poll_interval` | `60s` | How often the head of the branch or tag is looked at; at least `10s`, `off` never |
 | `bindings[].policy.max_failures` | `3` | Failed runs of a commit in a row before the binding is `Degraded`; `0` never |
@@ -668,7 +669,7 @@ section and the GitOps bindings, through the first server with the management to
 | `region` | `metadata.region` | The region of the stacks |
 | `mode` | `apply` | `plan-only` plans the stacks and applies nothing |
 | `prune` | `false` | Allow deletes |
-| `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, CSI volumes and Consul KV keys, with `prune` |
+| `prune_jobs`, `prune_data` | `false` | Also allow the deletes of jobs (purged) and of Variables, CSI volumes, Consul KV keys and the secrets of a deleted namespace, with `prune` |
 
 An ACL policy of `security.acl.policies`, a secret or Variable of `secrets.bootstrap`, a namespace of `namespaces`
 (or `norca-system`), a node pool of `node_pools`, or the stack of the `rigger` section that the workbook has too stops

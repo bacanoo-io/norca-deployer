@@ -232,6 +232,7 @@ them for `values` only.
 policy {
   mode          = "plan-only"   # apply (default) | plan-only
   prune         = true          # default false
+  prune_data    = false         # true: also delete the secrets of a namespace that is deleted
   full          = false         # true: send every stack, without asking the servers which changed
   poll_interval = "60s"         # default 60s, at least 10s; "off" polls never
   max_failures  = 3             # failed runs in a row before the binding is Degraded; 0 never
@@ -245,6 +246,11 @@ policy {
   releases to install, upgrade and remove, the secrets and the generated values.
 - `prune = true` uninstalls the releases the stack owns and no longer has. Without it they stay, and the plan
   says so; a stack that differs from the cluster only by such releases is in sync.
+- `prune_data = true`, with `prune`, lets a run delete data. When an apply would delete a namespace that has secrets
+  or secret engines, the plan says how many of each go, and without `prune_data` the run fails at the plan, before
+  anything is applied, and names the namespaces. With it they are deleted with the namespace and can't be restored.
+  For a workbook binding it is `--prune-data` of `workbook apply`: it also allows the deletes of Variables, CSI
+  volumes and Consul KV keys.
 - `full = true` sends every stack of a run to the servers, which plan it, instead of only those that changed
   since their last apply ([only the stacks that changed](#only-the-stacks-that-changed)).
 

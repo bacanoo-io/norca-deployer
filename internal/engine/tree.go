@@ -33,7 +33,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 		root = filepath.Join(r.plan.BaseDir(), root)
 	}
 
-	applier := &tree.BindingApplier{PruneJobs: ts.PruneJobs, PruneData: ts.PruneData, Plan: r.plan}
+	applier := &tree.BindingApplier{PruneJobs: ts.PruneJobs, Plan: r.plan}
 	if ts.Config != "" {
 		path := ts.Config
 		if !filepath.IsAbs(path) {
@@ -60,7 +60,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 		region = r.plan.Metadata.Region
 	}
 	b := &config.GitOpsBinding{Name: "workbook", Region: region, Tree: &config.GitOpsTree{},
-		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune}}
+		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune, PruneData: ts.PruneData}}
 
 	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
 	// The layers of the workbook stay in the directory of the plan, opened

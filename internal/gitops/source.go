@@ -114,6 +114,8 @@ func (r *Runner) runSource(ctx context.Context, b *config.GitOpsBinding, opts *F
 		Prune:     b.Prune(),
 		PlanOnly:  b.PlanOnly(),
 		Commit:    v.Version,
+
+		PurgeSecrets: b.PruneData(),
 	})
 }
 

@@ -185,7 +185,7 @@ spec {
 | `tokens.plan` | A workbook Binding: the token of the plans and reads (a read-only token) |
 | `verify` | `public_keys`: the armored PGP keys; a commit or tag must be signed by one of them |
 | `webhook` | `secret` (the secret with the key of the forge's signatures), `events`, `filter_branches`, `filter_tags` |
-| `policy` | The `policy` block of a binding of the daemon (`mode`, `poll_interval`, `drift`, `max_failures`, `window`, and so on); a key it does not have is refused |
+| `policy` | The `policy` block of a binding of the daemon (`mode`, `prune`, `prune_data`, `poll_interval`, `drift`, `max_failures`, `window`, and so on); a key it does not have is refused. Without `prune_data` a run never deletes the secrets of a namespace: it fails at the plan and names them ([GitOps](gitops.md#policy)) |
 | `limits` | A workbook Binding: the `limits` block of the workbook's startup configuration (`max_changes`, `prune`, `kinds`, `on_failure`, `rollback_scope`, `test`) |
 | `sync_registries` | The registries the servers sync before the plan, in this order |
 | `notifications[]` | `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events`: outgoing webhooks of the Binding's events |

@@ -518,6 +518,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"region":         b.Region,
 			"mode":           b.Mode(),
 			"prune":          b.Prune(),
+			"prune_data":     b.PruneData(),
 			"provider":       b.EffectiveProvider(),
 			"url":            SanitizeURL(repo.URL),
 			"branch":         repo.Branch,

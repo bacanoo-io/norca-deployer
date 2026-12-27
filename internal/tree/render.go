@@ -74,6 +74,10 @@ func RenderPlan(w io.Writer, t *Tree, region string, plans []*Planned) bool {
 					change += " " + mark
 				}
 
+				if mark := gitops.PurgeMark(c); mark != "" {
+					change += " " + mark
+				}
+
 				fmt.Fprintln(w, change)
 
 				if c.Error != "" {
