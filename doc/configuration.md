@@ -941,9 +941,9 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | `docker.auth.config_file`, `docker.auth.helper` | none | Every image that these credentials may pull, for the tasks that give no `auth` of their own: also images that the author of the job has no access to. See [Registry credentials](#registry-credentials) |
 | `docker.volumes.enabled` | `false` | Every file of the node: a job may mount any path into its container and write there |
 | `exec.allow_caps`, `java.allow_caps` | the default capabilities of the driver | The Linux capabilities that a task may ask for with `cap_add`; as for `docker` |
-| `exec.allow_host_pid_mode`, `java.allow_host_pid_mode` | `false` | The processes of the node: a task with `pid_mode = "host"` sees them all, with their arguments, and can signal those of its user |
+| `exec.allow_host_pid_mode`, `java.allow_host_pid_mode` | `false` | The processes of the node: a task with `pid_mode = "host"` sees them all, with their arguments, and can signal those of its user. A task of `root` with it still reaches much of the node: allow both only to jobs that you trust as the node itself |
 | `exec.allow_host_ipc_mode`, `java.allow_host_ipc_mode` | `false` | The shared memory and semaphores of the node: a task with `ipc_mode = "host"` can read and change those that its user may |
-| `qemu.image_paths` | none | The images in these directories, and in the directories below them, beside those in the allocation. Absolute paths, no patterns |
+| `qemu.image_paths` | none | The images in these directories, and in the directories below them, beside those in the allocation. Absolute paths, no patterns. With it, each task has to name the `format` of its image (`raw`, `vdi`, `vhdx` or `vpc`), is refused with `args` unless `args_allowlist` is set too, and QEMU gets no environment variables of the job |
 | `qemu.args_allowlist` | every argument | A limit, not a permission: the options of QEMU that a job may give in `args`, such as `-smp`. Without it a job can give QEMU any option, and so any file or device that QEMU can open |
 | `exec2.allow_root` | `false` | Tasks with `user = "root"`. The sandbox stays, but the files that it opens to a task are open with the rights of root |
 
