@@ -25,8 +25,11 @@ client_defaults:
     docker:
       allow_privileged: true
       allow_devices: [/dev/ttyUSB0, /dev/snd]
+      allow_seccomp_profiles: [/etc/norca/seccomp/web.json]
       allow_caps: [chown, net_raw]
       allow_runtimes: []
+      allow_log_drivers: [local]
+      verify_image_access: true
       auth: {config_file: keys/docker.json, helper: ecr-login}
       volumes: {enabled: true}
     exec:
@@ -95,6 +98,8 @@ func TestGenerateDriverOptions(t *testing.T) {
 	docker := map[string]any{
 		"allow_privileged": true, "allow_devices": []any{"/dev/ttyUSB0", "/dev/snd"},
 		"allow_caps": []any{"chown", "net_raw"}, "allow_runtimes": []any{},
+		"allow_seccomp_profiles": []any{"/etc/norca/seccomp/web.json"},
+		"allow_log_drivers":      []any{"local"}, "verify_image_access": true,
 		"auth":    []map[string]any{{"config": "/etc/norca.d/tls/docker-auth.json", "helper": "ecr-login"}},
 		"volumes": []map[string]any{{"enabled": true}},
 	}
@@ -126,6 +131,7 @@ func TestGenerateDriverOptions(t *testing.T) {
 		// The agent on Windows does not start with the paths of Linux.
 		"windows": {generateFor(plan, &plan.Inventory.Clients[3], false), map[string]map[string]any{"docker": {
 			"allow_privileged": true, "allow_caps": []any{"chown", "net_raw"}, "allow_runtimes": []any{},
+			"allow_log_drivers": []any{"local"}, "verify_image_access": true,
 			"auth":    []map[string]any{{"config": `C:\ProgramData\norca\config\tls\docker-auth.json`, "helper": "ecr-login"}},
 			"volumes": []map[string]any{{"enabled": true}},
 		}}, ""},
@@ -163,10 +169,13 @@ plugin "raw_exec" {
 
 plugin "docker" {
   config {
-    allow_privileged = true
-    allow_devices    = ["/dev/ttyUSB0", "/dev/snd"]
-    allow_caps       = ["chown", "net_raw"]
-    allow_runtimes   = []
+    allow_privileged       = true
+    allow_devices          = ["/dev/ttyUSB0", "/dev/snd"]
+    allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
+    allow_caps             = ["chown", "net_raw"]
+    allow_runtimes         = []
+    allow_log_drivers      = ["local"]
+    verify_image_access    = true
 
     auth {
       config = "/etc/norca.d/tls/docker-auth.json"

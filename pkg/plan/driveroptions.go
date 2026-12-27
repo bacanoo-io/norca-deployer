@@ -5,6 +5,7 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -24,8 +25,8 @@ type DriverOptions struct {
 	Exec2  *Exec2DriverOptions  `yaml:"exec2,omitempty" json:"exec2,omitempty"`
 }
 
-// DockerDriverOptions are the permissions of the docker driver, and its
-// credentials for registries.
+// DockerDriverOptions are the permissions and the limits of the docker
+// driver, and its credentials for registries.
 type DockerDriverOptions struct {
 	// AllowPrivileged allows privileged containers, the namespaces of the
 	// host, every device and a container without its protections.
@@ -33,10 +34,19 @@ type DockerDriverOptions struct {
 	// AllowDevices are the devices of the host that jobs may have: the
 	// paths of devices, or of directories for all devices in them.
 	AllowDevices []string `yaml:"allow_devices,omitempty" json:"allow_devices,omitempty"`
+	// AllowSeccompProfiles are the files of the host with the seccomp
+	// profiles that jobs may name.
+	AllowSeccompProfiles []string `yaml:"allow_seccomp_profiles,omitempty" json:"allow_seccomp_profiles,omitempty"`
 	// AllowCaps are the capabilities that a container may have.
 	AllowCaps CapabilityList `yaml:"allow_caps,omitempty" json:"allow_caps,omitzero"`
 	// AllowRuntimes are the runtimes of the Docker daemon that jobs may name.
 	AllowRuntimes RuntimeList `yaml:"allow_runtimes,omitempty" json:"allow_runtimes,omitzero"`
+	// AllowLogDrivers are the log drivers of Docker that jobs may choose.
+	// Without it they may choose every one.
+	AllowLogDrivers []string `yaml:"allow_log_drivers,omitempty" json:"allow_log_drivers,omitempty"`
+	// VerifyImageAccess has each start of a task ask the registry whether the
+	// task may have its image, also when the image is on the node already.
+	VerifyImageAccess *bool `yaml:"verify_image_access,omitempty" json:"verify_image_access,omitempty"`
 	// Auth is the auth block of the plugin.
 	Auth *DockerAuthOptions `yaml:"auth,omitempty" json:"auth,omitempty"`
 	// Volumes is the volumes block of the plugin.
@@ -125,11 +135,13 @@ func (l CapabilityList) validate() error {
 	return nil
 }
 
-// A runtime of the Docker daemon, and a credential helper: the end of the
-// name of its program.
+// A runtime of the Docker daemon, a log driver (one of Docker, or a plugin,
+// which has the name of an image), and a credential helper: the end of the name
+// of its program.
 var (
-	runtimeNameRe = regexp.MustCompile(`^[^\s/]+$`)
-	helperNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	runtimeNameRe   = regexp.MustCompile(`^[^\s/]+$`)
+	logDriverNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]*$`)
+	helperNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 // DockerAuthFile returns the credentials file of the plan that the docker
@@ -200,6 +212,18 @@ func (o *DriverOptions) validate() error {
 		if err := validateAllowDevices(d.AllowDevices); err != nil {
 			return fmt.Errorf("docker.%w", err)
 		}
+		if err := validateAllowSeccompProfiles(d.AllowSeccompProfiles); err != nil {
+			return fmt.Errorf("docker.%w", err)
+		}
+		if d.AllowLogDrivers != nil && len(d.AllowLogDrivers) == 0 {
+			return fmt.Errorf("docker.allow_log_drivers: an empty list allows every log driver in Norca; " +
+				"name the drivers that jobs may choose, or leave the key out to allow all")
+		}
+		for _, l := range d.AllowLogDrivers {
+			if !logDriverNameRe.MatchString(l) {
+				return fmt.Errorf("docker.allow_log_drivers: %q is not the name of a log driver, such as json-file; there are no patterns", l)
+			}
+		}
 		if err := d.AllowCaps.validate(); err != nil {
 			return fmt.Errorf("docker.%w", err)
 		}
@@ -252,6 +276,23 @@ func validateAllowDevices(devices []string) error {
 	return nil
 }
 
+// validateAllowSeccompProfiles refuses the paths that the docker driver
+// refuses.
+func validateAllowSeccompProfiles(files []string) error {
+	for _, f := range files {
+		if !strings.HasPrefix(f, "/") {
+			return fmt.Errorf("allow_seccomp_profiles: %q is not an absolute path", f)
+		}
+		if strings.ContainsAny(f, "*?[]") {
+			return fmt.Errorf("allow_seccomp_profiles: %q is not the path of one file; there are no patterns", f)
+		}
+		if clean := path.Clean(f); clean != f {
+			return fmt.Errorf("allow_seccomp_profiles: %q is not a plain path, write %q", f, clean)
+		}
+	}
+	return nil
+}
+
 // validate refuses what the qemu driver takes and that would not do what it
 // says.
 func (q *QEMUDriverOptions) validate() error {
@@ -283,12 +324,14 @@ func (c *ClientSettings) RunsDriver(driver string) bool {
 }
 
 // driverOptionWarnings are the options that have no effect: those of a
-// driver that the client does not run, and the devices of a Windows client.
+// driver that the client does not run, and the paths of Linux on a Windows
+// client.
 // Options that a node has from client_defaults are no mistake of the node:
 // they are named when no client runs the driver.
 func (p *DeploymentPlan) driverOptionWarnings() []string {
-	var res, windows []string
-	inherited := map[string]bool{} // the drivers of client_defaults that some client runs
+	var res []string
+	windows := map[string][]string{} // the Windows clients that have a key with paths of Linux
+	inherited := map[string]bool{}   // the drivers of client_defaults that some client runs
 	defaults := &DriverOptions{}
 	if p.ClientDefaults != nil && p.ClientDefaults.DriverOptions != nil {
 		defaults = p.ClientDefaults.DriverOptions
@@ -321,8 +364,13 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 			return
 		}
 		check(what+" "+NodeKey(n), cs, own(cs.DriverOptions))
-		if o := cs.DriverOptions; strings.EqualFold(n.Platform, "windows") && o != nil && o.Docker != nil && len(o.Docker.AllowDevices) > 0 {
-			windows = append(windows, NodeKey(n))
+		if o := cs.DriverOptions; strings.EqualFold(n.Platform, "windows") && o != nil && o.Docker != nil {
+			if len(o.Docker.AllowDevices) > 0 {
+				windows["allow_devices"] = append(windows["allow_devices"], NodeKey(n))
+			}
+			if len(o.Docker.AllowSeccompProfiles) > 0 {
+				windows["allow_seccomp_profiles"] = append(windows["allow_seccomp_profiles"], NodeKey(n))
+			}
 		}
 	}
 	for i := range p.Inventory.Masters {
@@ -352,9 +400,9 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 			res = append(res, fmt.Sprintf("client_defaults: driver_options.%s has no effect: no client has %s in its drivers", d, d))
 		}
 	}
-	if len(windows) > 0 {
-		res = append(res, fmt.Sprintf("driver_options.docker.allow_devices has no effect on the Windows clients %s: "+
-			"its paths are those of Linux, and the agent on Windows refuses them, so they are not written there", strings.Join(windows, ", ")))
+	for _, key := range slices.Sorted(maps.Keys(windows)) {
+		res = append(res, fmt.Sprintf("driver_options.docker.%s has no effect on the Windows clients %s: "+
+			"its paths are those of Linux, and the agent on Windows refuses them, so they are not written there", key, strings.Join(windows[key], ", ")))
 	}
 	return res
 }

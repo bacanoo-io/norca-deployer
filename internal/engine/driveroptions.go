@@ -54,9 +54,12 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool, 
 			// The agent on Windows refuses the paths of Linux, and does not
 			// start then; validate warns.
 			a.setList("allow_devices", d.AllowDevices)
+			a.setList("allow_seccomp_profiles", d.AllowSeccompProfiles)
 		}
 		a.setList("allow_caps", d.AllowCaps)
 		a.setList("allow_runtimes", d.AllowRuntimes)
+		a.setList("allow_log_drivers", d.AllowLogDrivers)
+		a.boolPtr("verify_image_access", d.VerifyImageAccess)
 		if d.Auth != nil {
 			if d.Auth.ConfigFile != "" {
 				auth.str("config", dockerAuth)

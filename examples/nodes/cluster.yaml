@@ -411,6 +411,9 @@ client_defaults:
   #   docker:
   #     allow_privileged: false             # true: power over the whole node.
   #     allow_devices: [/dev/ttyUSB0]       # Devices, or directories with devices.
+  #     allow_seccomp_profiles: [/etc/norca/seccomp/web.json]   # Files on the node that a job may name.
+  #     allow_log_drivers: [json-file, local]   # Without it a job may choose every one.
+  #     verify_image_access: true           # Ask the registry at each start whether the task may have the image.
   #     allow_caps: [net_raw]               # In place of the default list; [] for none.
   #     allow_runtimes: [runc]              # Runtimes a job may name; the default is [runc, nvidia].
   #     auth: {config_file: keys/docker.json.enc}   # Credentials for registries (config.json of Docker).

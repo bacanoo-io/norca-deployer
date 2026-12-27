@@ -932,8 +932,11 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | --- | --- | --- |
 | `docker.allow_privileged` | `false` | Power over the whole node: privileged containers, the namespaces of the node and of other allocations, every device, and containers without their protections (`seccomp`, AppArmor) |
 | `docker.allow_devices` | `[]` | The listed devices of the node. An entry is the absolute path of a device, or of a directory for all devices in it; no patterns, and no `:` with a path in the container or permissions. A disk gives a job all data on it, and `/dev` as much as `allow_privileged` |
+| `docker.allow_seccomp_profiles` | `[]` | Containers with the listed seccomp profiles, which can allow system calls that the profile of Docker refuses, up to all of them: what a profile allows is not checked. An entry is the absolute path of one file on the node, without patterns, and a job names the same path (`seccomp=/etc/norca/seccomp/web.json`). The file and the directories above it must belong to root, with no link among them, and nobody else may write to them. The deployer does not put it there: use a [script](host-packages-and-scripts.md) or the image of the machine |
 | `docker.allow_caps` | the default capabilities of a container | The Linux capabilities that a container may have. `sys_admin`, `sys_module`, `sys_ptrace` or `all` give power over the node |
 | `docker.allow_runtimes` | `[runc, nvidia]` | The runtimes of the Docker daemon that a job may name in `runtime`. A runtime runs as root on the node, and one that isolates less than `runc` gives a job that much more. The list takes the place of the default: a task with a GPU needs the GPU runtime (`nvidia`) in it |
+| `docker.allow_log_drivers` | every log driver | A limit, not a permission: the log drivers of Docker that a job may choose in `logging`, such as `json-file`. The Docker daemon itself, as root, connects to where the options of a driver say. Without the list a job may choose every driver. With it, `logging` with options needs the `type` too |
+| `docker.verify_image_access` | `false` | A limit, not a permission: with `true` each start of a task asks the registry whether the credentials of the task, or without them those of the node (`docker.auth`), may have the image. Without it a job runs every image that another job has pulled to the node, also a private one. A task does not start while the registry cannot be reached, and not with an image that is given by its ID |
 | `docker.auth.config_file`, `docker.auth.helper` | none | Every image that these credentials may pull, for the tasks that give no `auth` of their own: also images that the author of the job has no access to. See [Registry credentials](#registry-credentials) |
 | `docker.volumes.enabled` | `false` | Every file of the node: a job may mount any path into its container and write there |
 | `exec.allow_caps`, `java.allow_caps` | the default capabilities of the driver | The Linux capabilities that a task may ask for with `cap_add`; as for `docker` |
@@ -943,10 +946,10 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | `qemu.args_allowlist` | every argument | A limit, not a permission: the options of QEMU that a job may give in `args`, such as `-smp`. Without it a job can give QEMU any option, and so any file or device that QEMU can open |
 | `exec2.allow_root` | `false` | Tasks with `user = "root"`. The sandbox stays, but the files that it opens to a task are open with the rights of root |
 
-- A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. So is `allow_runtimes: []`: a job may name no runtime, and gets the default one of the daemon; a task with a GPU does not start then. `args_allowlist: []` is refused, because Norca reads an empty list as "every argument".
-- A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again.
+- A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. So is `allow_runtimes: []`: a job may name no runtime, and gets the default one of the daemon; a task with a GPU does not start then. `args_allowlist: []` and `allow_log_drivers: []` are refused, because Norca reads an empty list as "every one".
+- A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again, and a `docker` block without `allow_log_drivers` every log driver.
 - `validate` checks paths and the names of capabilities (`net_raw`, `NET_RAW` and `CAP_NET_RAW` are the same), because an agent does not start with a plugin configuration that is wrong. It cannot check the kernel: the agent of a node whose kernel does not know a capability in `allow_caps` of `exec` or `java` does not start.
-- Options of a driver that is not in `drivers` are not written, and `validate` warns about them. On Windows `allow_devices` is not written, with a warning.
+- Options of a driver that is not in `drivers` are not written, and `validate` warns about them. On Windows `allow_devices` and `allow_seccomp_profiles` are not written, with a warning.
 - `exec2.allow_root` is written as the client option `user.checked_drivers`, without `exec2` in it.
 
 ```yaml
@@ -966,7 +969,7 @@ inventory:
 
 ##### Registry credentials
 
-`docker.auth` has the credentials with which the Docker driver of a node pulls the images of private registries. Use an account that can only pull, and only what every job of the node may have.
+`docker.auth` has the credentials with which the Docker driver of a node pulls the images of private registries. Use an account that can only pull, and only what every job of the node may have: `verify_image_access` does not keep a job from the images that these credentials may pull.
 
 ```yaml
 client_defaults:
