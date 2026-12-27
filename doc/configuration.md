@@ -293,7 +293,7 @@ The rebalancer of the leader, which drains the nodes of fragmented pools so that
 | --- | --- | --- |
 | `enabled` | `false` | Run the rebalancer on the leader; `false` stops the planning, while the drains the rebalancer already started are still supervised and restored until none is left |
 | `dry_run` | `false` | Publish the decisions without starting, canceling or restoring any drain |
-| `interval` | `5m` | How often the pools are looked at (a Go duration, greater than 0) |
+| `interval` | `5m` | How often the pools are looked at (a Go duration, at least `30s`) |
 | `max_concurrent_drains` | `1` | How many rebalance drains may run at the same time (at least 1) |
 | `drain_timeout` | `1h` | How long a rebalance drain may take before it is canceled (a Go duration, greater than 0) |
 | `fragmentation_threshold` | `0.5` | The fragmentation from which on a pool is rebalanced, `0` to `1`. It holds back small pools only: `n` equally used nodes of one size have `1 - 1/n`. Not used with `trigger: blocked` |

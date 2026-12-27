@@ -38,6 +38,7 @@ GitHub release.
   without the key the default of the agent, `0.5`, stays).
   `trigger` is what a drain is started for: `fragmentation` (the default) or `blocked`, only to make room for blocked
   work; `blocked` with `after_drain: ineligible` is refused, as the agent refuses it.
+  `interval` must be at least `30s`, as in the agent.
 - Direct migration of `ephemeral_disk { migrate = true }` data between the clients of a datacenter:
   `network.ports.alloc_migrate` (default 4651), `client_settings.alloc_migrate.mode` (`auto`, `direct`, `relay`; also
   in `client_defaults`), written as `client { alloc_migrate { ... } }` only when not the defaults.

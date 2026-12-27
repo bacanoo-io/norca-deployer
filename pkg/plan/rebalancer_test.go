@@ -17,6 +17,7 @@ func TestValidateRebalancer(t *testing.T) {
 		"none":               nil,
 		"empty":              {},
 		"unset drains":       {MaxConcurrentDrains: 0},
+		"shortest interval":  {Interval: "30s"},
 		"no score loss":      {MaxScoreLoss: f(0)},
 		"score loss above 1": {MaxScoreLoss: f(10)},
 		"full": {Enabled: &yes, DryRun: &yes, Interval: "2m", MaxConcurrentDrains: 2, DrainTimeout: "30m",
@@ -34,8 +35,9 @@ func TestValidateRebalancer(t *testing.T) {
 		}
 	}
 	for want, r := range map[string]*RebalancerConfig{
-		"rebalancer.interval must be greater than 0, not 0s":                                                        {Interval: "0s"},
-		"rebalancer.interval must be greater than 0, not -1m0s":                                                     {Interval: "-1m"},
+		"rebalancer.interval must be at least 30s, not 0s":                                                          {Interval: "0s"},
+		"rebalancer.interval must be at least 30s, not -1m0s":                                                       {Interval: "-1m"},
+		"rebalancer.interval must be at least 30s, not 29.999s":                                                     {Interval: "29999ms"},
 		"rebalancer.drain_timeout must be greater than 0, not 0s":                                                   {DrainTimeout: "0s"},
 		"rebalancer.max_concurrent_drains must be at least 1, not -1":                                               {MaxConcurrentDrains: -1},
 		"rebalancer.fragmentation_threshold must be between 0 and 1, not 1.5":                                       {FragmentationThreshold: f(1.5)},
@@ -95,7 +97,7 @@ func TestValidateRebalancerOrder(t *testing.T) {
 		NodeCooldown: "-1m", MinPoolNodes: 1, AfterDrain: "delete", Scope: "zone", Trigger: "always",
 	}
 	want := strings.Join([]string{
-		"rebalancer.interval must be greater than 0, not 0s",
+		"rebalancer.interval must be at least 30s, not 0s",
 		"rebalancer.max_concurrent_drains must be at least 1, not -1",
 		"rebalancer.drain_timeout must be greater than 0, not -5s",
 		"rebalancer.fragmentation_threshold must be between 0 and 1, not 1.5",

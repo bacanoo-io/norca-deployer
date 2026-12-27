@@ -19,7 +19,8 @@ type RebalancerConfig struct {
 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// DryRun makes the rebalancer publish its decisions without draining.
 	DryRun *bool `yaml:"dry_run,omitempty" json:"dry_run,omitempty"`
-	// Interval is how often the pools are looked at (a Go duration).
+	// Interval is how often the pools are looked at (a Go duration, at least
+	// 30s).
 	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"`
 	// MaxConcurrentDrains is the number of rebalance drains that may run at
 	// the same time.
@@ -77,6 +78,9 @@ const (
 	defaultRebalancerTargetUtilization    = 0.85
 )
 
+// minRebalancerInterval is the shortest interval that Norca takes.
+const minRebalancerInterval = 30 * time.Second
+
 // Empty reports whether the block sets nothing: no block is written then.
 func (r *RebalancerConfig) Empty() bool {
 	return r == nil || (r.Enabled == nil && r.DryRun == nil && r.Interval == "" && r.MaxConcurrentDrains == 0 &&
@@ -117,8 +121,8 @@ func (p *DeploymentPlan) validateRebalancer() error {
 	}
 
 	var errs []error
-	if d := durations["interval"]; d <= 0 {
-		errs = append(errs, fmt.Errorf("rebalancer.interval must be greater than 0, not %s", d))
+	if d := durations["interval"]; d < minRebalancerInterval {
+		errs = append(errs, fmt.Errorf("rebalancer.interval must be at least %s, not %s", minRebalancerInterval, d))
 	}
 	if r.MaxConcurrentDrains < 0 {
 		errs = append(errs, fmt.Errorf("rebalancer.max_concurrent_drains must be at least 1, not %d", r.MaxConcurrentDrains))
