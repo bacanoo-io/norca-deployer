@@ -55,6 +55,19 @@ inventory:
 
 An entry needs the hostname or host of a node in the installed list. It may give its own connection settings (another user or key); the rest of the node (hostname, platform, architecture, paths) still comes from the list, and so do the SSH port and the host key checking (with its `known_hosts_file`) when the entry does not set them. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
 
+### A node behind a bastion
+
+The list of installed nodes keeps the name of the [bastion](configuration.md#bastions) of a node and its `forward_port`. An entry takes them from there, and it can set them itself:
+
+| `connection` of the entry | How the deployer reaches the node |
+| --- | --- |
+| without `bastion` and `forward_port` | As it was installed |
+| only `bastion` or `forward_port` | The new way, with the stored user and key |
+| another `bastion` without `forward_port` | Through a tunnel. The stored port belongs to the old bastion and is not used |
+| `bastion: ""` | Directly |
+
+`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, or when the stored port leads to a node of the plan now. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
+
 The removal runs in the post-cluster stage, after the remaining nodes were rolled out and after the ACL bootstrap; with ACLs the management token is required. Clients go first, then servers one at a time.
 
 **Client:**

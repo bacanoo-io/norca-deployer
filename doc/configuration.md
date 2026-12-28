@@ -808,7 +808,7 @@ A Variable is written again only when its items changed since the last `apply`.
 
 ## inventory
 
-`inventory.masters` lists the servers (at least one), `inventory.clients` the dedicated clients, and `inventory.decommission` the nodes to remove (see below).
+`inventory.masters` lists the servers (at least one), `inventory.clients` the dedicated clients, `inventory.decommission` the nodes to remove, and `inventory.bastions` the machines through which the deployer reaches the others (see below).
 
 `inventory.dir` names a directory with the machines in place of these lists. The path is relative to the plan. The plans of all regions can share the directory: each plan reads the files of its own region, and the defaults that they have in common. See [Inventory directory](inventory.md).
 
@@ -849,7 +849,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `hostname` / `host` | | The node; for a node in the installed list one of them is enough |
 | `role` | from the installed list | `master` or `client`; required for a node not in the list |
-| `connection` and other node keys | from the installed list | Required for a node not in the list. An entry with its own `connection` keeps the `ssh_port` and `host_key_checking` of the installed node when it does not set them; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node |
+| `connection` and other node keys | from the installed list | Required for a node not in the list. An entry with its own `connection` keeps the `ssh_port` and `host_key_checking` of the installed node when it does not set them; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
 | `drain_deadline` | `600` | Seconds a client's allocations have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir` |
 | `unreachable` | `false` | The machine is gone for good: it is taken out of the cluster without a connection to it, nothing is uninstalled, and it is forgotten. Without it a node that cannot be reached fails the `apply`. Cannot be combined with `purge_data` |
@@ -860,7 +860,9 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `mode` | `ssh` | `ssh` or `local` (the operator machine itself) |
 | `ssh_user` | | SSH user |
-| `ssh_port` | `22` | SSH port |
+| `ssh_port` | `22` | SSH port on the node, also with a `bastion` or a `forward_port`. The firewall rules of the node keep it open |
+| `bastion` | | Name of the [bastion](#bastions) through which the deployer reaches the node. `""` is a direct connection, also when the defaults of an [inventory directory](inventory.md) have a bastion |
+| `forward_port` | | Port of the bastion that leads to the SSH server of the node. The deployer connects to this port and does not log in to the bastion |
 | `ssh_key_path` | | Private key file, relative to the plan, or to the file of the [inventory directory](inventory.md#paths-and-secrets) that it is written in (`~` is expanded) |
 | `ssh_private_key` | | Private key inline (may be `!enc:`) |
 | `ssh_key_passphrase` | | Key passphrase (may be `!enc:`) |
@@ -870,6 +872,55 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
 | `known_hosts_file` | | Known hosts file for `strict`, relative as `ssh_key_path` is (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
+
+### bastions
+
+A bastion is a machine with SSH that is open to the deployer, while the nodes behind it are not. Each entry of `inventory.bastions` describes one. In HCL the name is the label of the block, in YAML the key `name` of a list item.
+
+```hcl
+inventory {
+  bastions "us-east" {
+    host              = "bastion.us-east.example.com"
+    ssh_user          = "jump"
+    ssh_key_path      = "~/.ssh/jump"
+    host_key_checking = "strict"
+    known_hosts_file  = "known_hosts"
+  }
+
+  masters {
+    hostname = "us-east-server-1"
+    host     = "10.1.0.11"
+    connection {
+      ssh_user = "deploy"
+      become   = true
+      bastion  = "us-east"
+    }
+  }
+}
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `name` | | Name that `connection.bastion` of a node uses (required, unique) |
+| `host` | | Address of the bastion (required) |
+| `ssh_port` | `22` | SSH port of the bastion |
+| `ssh_user`, `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_password` | | The login to the bastion, as in [`connection`](#connection) |
+| `host_key_checking`, `known_hosts_file` | `tofu` | The check of the key of the bastion, as in [`connection`](#connection) |
+
+A node uses a bastion in one of two ways:
+
+| `connection` of the node | What the deployer does |
+| --- | --- |
+| `bastion = "us-east"` | It logs in to the bastion and opens the connection to `host` and `ssh_port` of the node from there, as `ssh -J` does. The bastion needs a user, and a key or a password. Its SSH server must allow TCP forwarding (`AllowTcpForwarding`) |
+| `bastion = "us-east"` and `forward_port = 2201` | It connects to port 2201 of the bastion, which leads to the node. It does not log in to the bastion, which then needs only `host`. Each node has a port of its own |
+
+- `host` stays the address of the node itself. It names the node in the output, and the other nodes use it.
+- The connection to the node is encrypted from end to end. The bastion never sees the credentials of a node, and a node never sees those of the bastion.
+- All nodes of a run share one session with the bastion. The deployer opens it before it changes any node. If the login fails, it is tried once and reported once, and all nodes behind the bastion count as unreachable.
+- If the session breaks during a run, the commands on these nodes fail, and the error names the bastion. The next `apply` continues.
+- Only the SSH connections of the deployer to the nodes go through the bastion. For the API of the cluster, [`workbook`](workbook.md) and [`gitops`](gitops.md) have `proxy` blocks.
+
+`validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways.
 
 ### server_settings
 

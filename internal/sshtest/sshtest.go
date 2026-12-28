@@ -119,6 +119,14 @@ func (s *Server) Addr() string { return net.JoinHostPort(s.Host, strconv.Itoa(s.
 // HostKey is the first key that the server shows.
 func (s *Server) HostKey() ssh.PublicKey { return s.opts.HostKeys[0].PublicKey() }
 
+// Open is the number of connections that are open now.
+func (s *Server) Open() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.conns)
+}
+
 // Break closes the connections that are open. New ones are accepted.
 func (s *Server) Break() {
 	s.mu.Lock()

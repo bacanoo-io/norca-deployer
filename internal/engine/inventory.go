@@ -54,7 +54,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
+				entry := d.Connection
 				d.NodeConfig = e.Node
+				setBastion(&d.Connection, e.Node.Connection, entry)
 			}
 			d.Source = source // the place of the entry; the list has none
 			if d.Role == "" {
@@ -85,9 +87,39 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			return nil, nil, fmt.Errorf("%s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
 				"a rename is not a removal. %s", entryName(&d, name), d.Host, config.NodeKey(n), renameHint)
 		}
+		if err := checkDecommissionWay(plan, &d); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", entryName(&d, name), err)
+		}
 		res = append(res, &d)
 	}
 	return res, done, nil
+}
+
+// checkDecommissionWay checks the bastion of a completed decommission entry:
+// the stored one may be gone from the inventory, and its port may lead to a
+// node of the plan now, from which the decommission would uninstall Norca. A
+// machine that is gone is not connected to, so its way does not matter.
+func checkDecommissionWay(plan *config.DeploymentPlan, d *config.DecommissionNode) error {
+	if d.Unreachable {
+		return nil
+	}
+	if err := plan.ValidateBastionOf(&d.Connection); err != nil {
+		return fmt.Errorf("%w. What the entry leaves out comes from the list of installed nodes; "+
+			"connection.bastion of the entry sets another way, \"\" a direct one", err)
+	}
+	addr := plan.ForwardedAddr(&d.Connection)
+	if addr == "" {
+		return nil
+	}
+	for _, nodes := range [][]config.NodeConfig{plan.Inventory.Masters, plan.Inventory.Clients} {
+		for i := range nodes {
+			if plan.ForwardedAddr(&nodes[i].Connection) == addr {
+				return fmt.Errorf("the bastion forwards %s to %s in the plan, and the decommission would uninstall Norca from it; "+
+					"set connection.bastion or connection.forward_port of the entry", addr, config.NodeKey(&nodes[i]))
+			}
+		}
+	}
+	return nil
 }
 
 // entryName is how an error names a decommission entry: an entry of the
@@ -128,7 +160,7 @@ func planNodeAt(plan *config.DeploymentPlan, addrs ...string) *config.NodeConfig
 // checking (with its known_hosts file) it leaves empty belong to the machine
 // and stay the installed node's. The plan gives the entry no defaults for
 // them (DecommissionNode.SetNodeDefaults runs after this), so an empty field
-// is one the plan file left empty.
+// is one the plan file left empty. The bastion is that of setBastion.
 func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	n := installed
 	n.Connection = entry.Connection
@@ -139,6 +171,7 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 		n.Connection.HostKeyChecking = installed.Connection.HostKeyChecking
 		n.Connection.KnownHostsFile = installed.Connection.KnownHostsFile
 	}
+	setBastion(&n.Connection, installed.Connection, entry.Connection)
 	if entry.Host != "" {
 		n.Host = entry.Host
 	}
@@ -155,6 +188,25 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 		n.PathOverrides = entry.PathOverrides
 	}
 	return n
+}
+
+// setBastion sets the way to a node that leaves: that of the entry, and what
+// it does not say as the node was installed. A written "" is a direct
+// connection. A stored port belongs to the stored bastion, so it does not go
+// with another one.
+func setBastion(c *config.ConnectionConfig, installed, entry config.ConnectionConfig) {
+	c.Bastion, c.ForwardPort = entry.Bastion, entry.ForwardPort
+	switch {
+	case strings.EqualFold(entry.Mode, "local"):
+		return // no connection at all
+	case entry.Bastion == nil:
+		c.Bastion = installed.Bastion
+	case installed.Bastion == nil || *entry.Bastion != *installed.Bastion:
+		return
+	}
+	if c.ForwardPort == 0 {
+		c.ForwardPort = installed.ForwardPort
+	}
 }
 
 func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []*config.DecommissionNode) error {

@@ -159,6 +159,7 @@ The first of these that is set is the key. When it cannot be read or is not a ke
 `norca-deployer secret encrypt '<value>'` prints an `"!enc:v1:aes-gcm:..."` value (AES-256-GCM) in double quotes. In YAML the value must stay quoted: unquoted, `!enc:...` (like `!generate:...`, `!nkey-seed:...` and `!file:...`) is a YAML tag, which YAML reads as an empty value, so the deployer refuses such a value with the path of its key. These fields accept encrypted values:
 
 - `connection.ssh_password`, `ssh_key_passphrase`, `ssh_private_key`, `become_password`
+- `inventory.bastions[].ssh_password`, `ssh_key_passphrase`, `ssh_private_key`
 - `host_packages.apt.repositories[].auth.password`
 - `scripts[].env` values
 - `security.gossip_encryption_key`
@@ -184,6 +185,14 @@ An encrypted value that cannot be decrypted is an error; it is never sent as is.
 | `off` | No check (lab use only) |
 
 When the known hosts files have keys of the node, the deployer asks the node only for those key types, so a file with only the node's `ssh-ed25519` line (from `ssh-keyscan -t ed25519` or a first OpenSSH login) works although the node also has an ECDSA key. A key marked `@revoked` is refused as revoked.
+
+### Host keys behind a bastion
+
+The deployer can reach a node through a [bastion](configuration.md#bastions). It then checks two keys: that of the bastion under the address of the bastion, and that of the node under `host` and `ssh_port` of the node, whichever way the connection takes. Credentials are sent only after the check. The bastion forwards the encrypted connection, so it cannot read what goes to a node. The private keys stay on the operator machine.
+
+**Use `strict` for nodes with a `forward_port`.** A mistyped port leads to another machine, and on the first contact `tofu` trusts the key it sees. The deployer finds a part of these mistakes: a key that a known hosts file already has for another machine is an error for such a node, also with `tofu`. It cannot find two ports that are swapped from the beginning, because it knows neither machine yet. With `strict` and a `known_hosts_file` that has the keys of the nodes, it can.
+
+If two addresses do lead to one machine, add its key for the second address to the `known_hosts_file`.
 
 ## Files
 

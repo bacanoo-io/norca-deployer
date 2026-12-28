@@ -95,6 +95,9 @@ type Runner struct {
 	decom       []*config.DecommissionNode
 	decomDone   []string // decommission entries removed by an earlier apply
 
+	// bastions are the sessions with the bastions of the plan.
+	bastions bastions
+
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
 
@@ -239,6 +242,8 @@ func (r *Runner) Apply(ctx context.Context) error {
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
 	clients := r.targets(r.plan.Inventory.Clients, false)
+	// After the connections of the nodes, which go through the bastions.
+	defer r.bastions.close()
 	defer closeAll(masters)
 	defer closeAll(clients)
 
@@ -246,6 +251,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	// checks of the plan that need the facts of the nodes run here.
 	fmt.Printf("    Connecting to the nodes and detecting their hosts (%d nodes)...\n", len(masters)+len(clients))
 	all := append(append([]*target{}, masters...), clients...)
+	r.openBastions(ctx)
 	r.probeAll(ctx, all)
 	if err := collect(masters); err != nil {
 		return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
@@ -400,14 +406,32 @@ type nodeErrors struct {
 func (e *nodeErrors) Error() string   { return e.msg }
 func (e *nodeErrors) Unwrap() []error { return e.errs }
 
+// collect returns the errors of the nodes, nil without one. A login to a
+// bastion that failed is one error with the nodes behind it.
 func collect(ts []*target) error {
 	var lines []string
 	var errs []error
+	behind := map[*bastionError][]string{}
 	for _, t := range ts {
-		if t.err != nil {
-			lines = append(lines, fmt.Sprintf("node [%s]: %v", t.node.Host, t.err))
-			errs = append(errs, t.err)
+		if b, ok := errors.AsType[*bastionError](t.err); ok {
+			behind[b] = append(behind[b], t.node.Host)
 		}
+	}
+	for _, t := range ts {
+		if t.err == nil {
+			continue
+		}
+		line := fmt.Sprintf("node [%s]: %v", t.node.Host, t.err)
+		if b, ok := errors.AsType[*bastionError](t.err); ok {
+			nodes := behind[b]
+			if len(nodes) == 0 {
+				continue // reported with the first node
+			}
+			delete(behind, b)
+			line = fmt.Sprintf("%v (not reached: node [%s])", b, strings.Join(nodes, "], ["))
+		}
+		lines = append(lines, line)
+		errs = append(errs, t.err)
 	}
 	if len(lines) > 0 {
 		return &nodeErrors{msg: fmt.Sprintf("\n - %s", strings.Join(lines, "\n - ")), errs: errs}
@@ -1037,22 +1061,17 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 
 	// Decrypt credentials stored as inline encrypted secrets
 	c := node.Connection
-	for _, sp := range []*string{&c.SSHPassword, &c.SSHKeyPassphrase, &c.SSHPrivateKey, &c.BecomePassword} {
-		v, err := r.resolveSecret(*sp)
-		if err != nil {
-			return nil, err
-		}
-		*sp = v
+	if err := r.resolveSecrets(&c.SSHPassword, &c.SSHKeyPassphrase, &c.SSHPrivateKey, &c.BecomePassword); err != nil {
+		return nil, err
 	}
 
-	tofuFile := ""
-	if r.store != nil {
-		tofuFile = r.store.KnownHostsPath()
+	// A port that a bastion forwards may lead to another machine than the
+	// one that is meant.
+	checkOf := connector.HostKeyCallback
+	if c.ForwardPort != 0 {
+		checkOf = connector.ForwardedHostKeyCallback
 	}
-	// The files of the plan are relative to it, as its other paths.
-	c.KnownHostsFile = r.plan.ResolveLocalPath(connector.ExpandHome(c.KnownHostsFile))
-	c.SSHKeyPath = r.plan.ResolveLocalPath(connector.ExpandHome(c.SSHKeyPath))
-	hostKeyCallback, err := connector.HostKeyCallback(c.HostKeyChecking, c.KnownHostsFile, tofuFile)
+	hostKeyCallback, err := checkOf(c.HostKeyChecking, r.localFile(c.KnownHostsFile), r.tofuFile())
 	if err != nil {
 		return nil, err
 	}
@@ -1064,18 +1083,47 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		Port:            c.SSHPort,
 		User:            c.SSHUser,
 		Password:        c.SSHPassword,
-		KeyPath:         c.SSHKeyPath,
+		KeyPath:         r.localFile(c.SSHKeyPath),
 		KeyPassphrase:   c.SSHKeyPassphrase,
 		PrivateKeyData:  []byte(c.SSHPrivateKey),
-		Timeout:         15 * time.Second,
+		Timeout:         sshTimeout,
 		Become:          c.Become && !isWin,
 		BecomeMethod:    connector.Escalation(c.BecomeMethod),
 		BecomePassword:  c.BecomePassword,
 		HostKeyCallback: hostKeyCallback,
 		Windows:         isWin,
 	}
+	if err := r.throughBastion(&c, &opts); err != nil {
+		return nil, err
+	}
 
 	return connector.NewSSHConnector(opts)
+}
+
+// localFile is a file of the operator machine that a connection names: it is
+// relative to the plan, as the other paths of the plan.
+func (r *Runner) localFile(path string) string {
+	return r.plan.ResolveLocalPath(connector.ExpandHome(path))
+}
+
+// tofuFile is where the host keys of first contacts are recorded.
+func (r *Runner) tofuFile() string {
+	if r.store == nil {
+		return ""
+	}
+	return r.store.KnownHostsPath()
+}
+
+// resolveSecrets decrypts the inline secrets among the values in place.
+func (r *Runner) resolveSecrets(values ...*string) error {
+	for _, v := range values {
+		plain, err := r.resolveSecret(*v)
+		if err != nil {
+			return err
+		}
+		*v = plain
+	}
+	return nil
 }
 
 // resolveSecret decrypts an inline !enc:v1 secret. A secret that cannot be

@@ -13,6 +13,13 @@ GitHub release.
   written value counts, also `false`. A region without a directory and a file at a place that no plan reads are
   errors, and every error about a node names its file and entry. `norca-deployer plan` shows them for each node (the
   key `source` in JSON). See [Inventory directory](doc/inventory.md).
+- `inventory.bastions`: machines with SSH through which the deployer reaches nodes that are not open to it. A node names
+  one in `connection.bastion`. The deployer logs in to the bastion and opens the connections to its nodes from there,
+  or, with `connection.forward_port`, connects to a port that the bastion forwards to the node and does not log in. One
+  session serves all nodes of a run, and a login that fails is tried once. The keys of the bastion and of the node are
+  both checked. Behind a forwarded port, a key that is known for another machine is refused, also with `tofu`. A
+  bastion that is gone from the inventory stops the decommission of its nodes before anything is changed. See
+  [bastions](doc/configuration.md#bastions).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits
@@ -563,6 +570,9 @@ GitHub release.
   spec: setting the pause wrote the status first, and its Degraded no longer named InvalidSpec, so it stayed.
 - The GitOps operator runs a Binding whose spec changed while it was paused when the pause ends. The change was
   recorded as served though its run was skipped, so after the unpause nothing ran and the status said InSync.
+- An SSH bastion of a `proxy` block that is gone without a word no longer holds the connections through it for ever: a
+  session without an answer to a keepalive for 90 seconds is closed, and the next connection opens a new one.
+- An abort ends a connection to a node also while the node does the SSH handshake or starts SFTP.
 - A connection the bastion refuses no longer closes the SSH session of the tunnel: every other connection through
   it ended with EOF. Only a dial that fails without an answer of the bastion opens the session again.
 - A GitOps run whose binding status cannot be read does not start, as the poll does not. It went on with an empty

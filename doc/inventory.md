@@ -44,7 +44,7 @@ inventory {
 
 Use a relative `dir`: the deployer stores relative key paths of the nodes relative to the plan, and with an absolute `dir` outside the checkout it finds the keys only from a checkout at the same place.
 
-- The machines are in the plan or in the directory, not in both: `dir` together with `masters`, `clients` or `decommission` in the plan is an error.
+- The machines are in the plan or in the directory, not in both: `dir` together with `masters`, `clients`, `decommission` or `bastions` in the plan is an error.
 - The files of a region are all its files with the extension `.hcl`, `.yaml`, `.yml` or `.json`, in the order of their names. You can mix the formats. Only the name `defaults` has a meaning.
 - Files with another extension and names that begin with a dot are ignored.
 - The files of other regions are not read, so a fault in one region does not stop another one.
@@ -58,7 +58,7 @@ No machine is left out without a word. These are errors:
 
 ## A file of a region
 
-A file has the keys of the `inventory` block of a plan: `masters`, `clients` and `decommission`. So you can move a list from a plan into a file as it is. The lists of all files are joined.
+A file has the keys of the `inventory` block of a plan: `masters`, `clients`, `decommission` and `bastions`. So you can move a list from a plan into a file as it is. The lists of all files are joined.
 
 ```hcl
 # inventory/us-east/clients-web.hcl
@@ -78,7 +78,7 @@ The [configuration reference](configuration.md#inventory) describes the keys of 
 
 ## Defaults
 
-A file with the name `defaults` has what several nodes share. It has three blocks, each with the keys of a node:
+A file with the name `defaults` has what several nodes share. It has three blocks, each with the keys of a node, and it can have [`bastions`](#bastions):
 
 | Block | For |
 | --- | --- |
@@ -129,13 +129,39 @@ The deployer then fills what is still empty with its built-in defaults.
 ### What defaults cannot have
 
 - `client_settings` and `server_settings` in `node`. A server with `client_settings` runs jobs, and `node` is for every server too. Write them in `masters` or `clients`.
-- What belongs to one machine: `host`, `hostname`, `cluster_address` and `libvirt.migration_address`.
+- What belongs to one machine: `host`, `hostname`, `cluster_address`, `connection.forward_port` and `libvirt.migration_address`.
 
 Defaults do not reach the entries of `decommission`. Such an entry takes what it leaves out from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes).
 
+## Bastions
+
+A [bastion](configuration.md#bastions) is a machine through which the deployer reaches the nodes. Its block can be in any file of the region, or in the `defaults` of the region or of the directory. The nodes of a region mostly share one, so write its name into the defaults of the nodes:
+
+```hcl
+# inventory/us-east/defaults.hcl
+bastions "us-east" {
+  host     = "bastion.us-east.example.com"
+  ssh_user = "jump"
+}
+
+node {
+  connection {
+    ssh_user     = "deploy"
+    ssh_key_path = "~/.ssh/norca-deploy"
+    become       = true
+    bastion      = "us-east"
+  }
+}
+```
+
+- A name can be given only once for a region, and the bastions in `<dir>/defaults` count for every region. Two bastions with the same name are an error, not an override.
+- `bastion = ""` on a node takes the bastion of the defaults away: the deployer connects to that node directly. A node with `mode = "local"` needs it too.
+- **One login key can serve all machines.** A bastion without a key or a password takes `ssh_key_path`, `ssh_private_key` and `ssh_key_passphrase` from `connection` in the `node` defaults, as in the example. It never takes the password or the user of the nodes.
+- `forward_port` belongs to one node, so it cannot be in the defaults.
+
 ## Paths and secrets
 
-A relative path of a node is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.known_hosts_file` and `client_settings.driver_options.docker.auth.config_file`. A path that begins with `~/` and an absolute path stay as they are.
+A relative path of a node or of a bastion is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.known_hosts_file`, `client_settings.driver_options.docker.auth.config_file`, and `ssh_key_path` and `known_hosts_file` of a bastion. A path that begins with `~/` and an absolute path stay as they are.
 
 When the defaults set `ssh_private_key`, a node that sets `ssh_key_path` must also set `ssh_private_key = ""`, because the private key wins over the path.
 
@@ -161,8 +187,8 @@ With `-o json` the key is `source`. The errors of `validate` name a node in the 
 ## Move from the plan into a directory
 
 1. Make the directory `<dir>/<region>/`.
-2. Move the blocks `masters`, `clients` and `decommission` from the plan into a file there.
-3. Make the relative paths of the nodes relative to that file.
+2. Move the blocks `masters`, `clients`, `decommission` and `bastions` from the plan into a file there.
+3. Make the relative paths of the nodes and bastions relative to that file.
 4. Set `inventory.dir` in the plan.
 5. Run `norca-deployer plan`. Every node must still be `installed`, and none `new` or `MISSING`.
 
