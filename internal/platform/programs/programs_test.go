@@ -456,12 +456,17 @@ func TestSync_LongPathOnWindows(t *testing.T) {
 			}
 		})
 	}
-	// Every character of the path can need two in the command.
+	// Every character of the path can need two in the command, and the longest
+	// path has room even then.
 	h := newHost(t, true)
-	h.spec.Dir = `C:\` + strings.Repeat("'", 210)
+	h.spec.Dir = `C:\` + strings.Repeat("'", 211)
 	h.want(t, "one", "1")
-	h.spec.Begin = func() error { t.Error("the change began"); return nil }
-	h.refused(t, "programs_dir "+h.spec.Dir)
+	h.sync(t)
+	for _, c := range h.Commands {
+		if l := len(connector.PowerShellCommand(c)); l > maxWindowsCommand {
+			t.Errorf("a command has %d characters", l)
+		}
+	}
 	// Linux has no such limit.
 	h = newHost(t, false)
 	h.spec.Dir = "/opt/" + strings.Repeat("d/", 200) + "programs"

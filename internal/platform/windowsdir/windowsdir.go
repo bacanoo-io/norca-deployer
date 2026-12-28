@@ -64,12 +64,12 @@ var Functions = []Function{
 	// The current user is the administrator that the deployer logs in as.
 	{Name: "trust_login", Text: `function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }`},
 	{Name: "unsafe", Text: `function unsafe($i, $mask) {
-  $a = $i.GetAccessControl(6)
+  try { $a = $i.GetAccessControl(6) } catch { return 'cannot be read' }
   $o = $a.GetOwner($sid).Value
-  if (-not (trusted $o)) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
+  if (-not (trusted $o)) { return "belongs to $(who $o)" }
   foreach ($r in $a.GetAccessRules(1, 1, $sid)) {
     $s = $r.IdentityReference.Value
-    if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)) { return "can be changed by $(who $s)" }
+    if ($r.AccessControlType -eq 'Allow' -and [int]$r.PropagationFlags -lt 2 -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)) { return "can be changed by $(who $s)" }
   }
 }`},
 	// An administrator can change everything on the node anyway, so another one
@@ -106,10 +106,9 @@ var Functions = []Function{
   }
 }`},
 	// The rights of a directory of the deployer. $more are entries of others.
-	{Name: "rights", Text: `function rights($users, $more) {
+	{Name: "rights", Text: `function rights($more) {
   $a = New-Object Security.AccessControl.DirectorySecurity
-  $u = if ($users) { '(A;OICI;0x1200a9;;;BU)' }
-  $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more", 6)
+  $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$more", 6)
   $a
 }`},
 	// Every user can make directories in the root of a drive. So a new one is
@@ -126,7 +125,7 @@ var Functions = []Function{
 	// tests one that is there, with what is in it, before it changes the
 	// rights. It says when it made the directory.
 	{Name: "make_dir", Text: `function make_dir($d) {
-  $a = rights $true; $cur = ''
+  $a = rights '(A;OICI;0x1200a9;;;BU)'; $cur = ''
   foreach ($n in $d.Split('\')) {
     $cur = if ($cur) { $cur.TrimEnd('\') + '\' + $n } else { $n + '\' }
     $made = new_dir $cur $a
@@ -144,22 +143,28 @@ var Functions = []Function{
   trust_login
   $i = item $d
   if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
-  $bad = unsafe $i $mask
-  if ($bad) { die "$d $bad" }
+  check_item $i $mask
+}`},
+	// check_item tests a file, or a directory with the rights in $mask. One that
+	// is gone meanwhile is no error: the agent works on.
+	{Name: "check_item", Text: `function check_item($i, $mask) {
+  $p = $i.FullName
+  $bad = unsafe $i $(if ($i.PSIsContainer) { $mask } else { 0xD0156 })
+  if ($bad -and (item $p)) { die "$p $bad" }
 }`},
 	// base_dir is for a parent of such a directory. Users can have the right
 	// to make files in it, but none to rename or delete what is there. When it
 	// is made, $users says whether they can read it. The right to delete the
 	// root of a drive means nothing: Windows does not do it.
 	{Name: "base_dir", Text: `function base_dir($d, $users) {
-  if (new_dir $d (rights $users)) { "changed $d" }
+  if (new_dir $d (rights $(if ($users) { '(A;OICI;0x1200a9;;;BU)' }))) { "changed $d" }
   check_owner $d $(if ($d.Length -gt 3) { 0xD0040 } else { 0xC0040 })
 }`},
 	// secure_dir makes a directory that only the Administrators and SYSTEM can
 	// open. The owner decides whether one that is there is used. When it has
 	// its rights nobody else can add a file, so the files are tested last.
 	{Name: "secure_dir", Text: `function secure_dir($d) {
-  $a = rights $false
+  $a = rights
   [void](new_dir $d $a)
   check_owner $d 0
   (item $d).SetAccessControl($a)
@@ -182,9 +187,10 @@ var Functions = []Function{
 var (
 	wordRe = regexp.MustCompile(`[A-Za-z_]+`)
 	// spaceRe is a text of PowerShell in quotes, or what a function needs only
-	// for the reader: the indent, and spaces beside the characters that end a
-	// word anyway.
-	spaceRe = regexp.MustCompile(`'[^']*'|"[^"]*"|\n +| *([=;,{}|]) *`)
+	// for the reader: the indent, the line ends inside a brace, and spaces beside
+	// the characters that end a word anyway. Before a bracket a space can mean another argument, so only
+	// those after a keyword or an operator go.
+	spaceRe = regexp.MustCompile(`'[^']*'|"[^"]*"|\n *} *| *{ *\n *|\n +| *([=;,{}|+]) *|\b(if|in|foreach|while|not|and|band|bor|eq) \(`)
 )
 
 // shorten takes the spaces out of a function that PowerShell does not need,
@@ -195,9 +201,11 @@ func shorten(text string) string {
 		case '\'', '"':
 			return m
 		case '\n':
-			return "\n"
+			if !strings.Contains(m, "}") {
+				return "\n"
+			}
 		}
-		return strings.TrimSpace(m)
+		return strings.NewReplacer(" ", "", "\n", "").Replace(m)
 	})
 }
 
@@ -228,8 +236,8 @@ func Script(calls []string, more ...Function) string {
 	}
 	var b strings.Builder
 	// The connector sets this too, but not on the machine of the deployer.
-	b.WriteString("$ErrorActionPreference='Stop'; $ok=@(" + strings.Join(trusted, ",") + "); $me=" + connector.PSQuote(Owner) +
-		"; $adm=" + connector.PSQuote(Administrators) + "; $sid=[Security.Principal.SecurityIdentifier]\n")
+	b.WriteString("$ErrorActionPreference='Stop';$ok=@(" + strings.Join(trusted, ",") + ");$me=" + connector.PSQuote(Owner) +
+		";$adm=" + connector.PSQuote(Administrators) + ";$sid=[Security.Principal.SecurityIdentifier]\n")
 	for _, f := range functions {
 		if used[f.Name] {
 			b.WriteString(shorten(f.Text) + "\n")
@@ -296,12 +304,22 @@ func run(conn connector.Connector, cmd string) error {
 // Advise adds to the error of a test what helps. The path is not in the
 // command: somebody else may have chosen the name, and the text may be pasted
 // into a shell.
-func Advise(err error) error {
+func Advise(err error) error { return advise(err, rightsAdvice) }
+
+// AdviseNorca is Advise for the directories of Norca, where the agent could run
+// what somebody else changed.
+func AdviseNorca(err error) error {
+	return advise(err, "Others could change the files of Norca on this node. First compare them with their source, or replace them: "+
+		"data_dir\\plugins, bin_dir and the configuration. Then take the right away: "+takeRight)
+}
+
+func advise(err error, rights string) error {
 	if err == nil {
 		return nil
 	}
 	for _, a := range []struct{ text, advice string }{
-		{" belongs to ", OwnerAdvice}, {" can be changed by ", rightsAdvice}, {" is no directory", linkAdvice},
+		{" belongs to ", OwnerAdvice}, {" can be changed by ", rights}, {" is no directory", linkAdvice},
+		{" cannot be read", readAdvice}, {" cannot get its rights", readAdvice}, {" came meanwhile", cameAdvice},
 	} {
 		if strings.Contains(err.Error(), a.text) {
 			return fmt.Errorf("%w. %s", err, a.advice)
@@ -311,13 +329,22 @@ func Advise(err error) error {
 }
 
 // OwnerAdvice is what helps when a file or a directory has the wrong owner.
-const OwnerAdvice = "Look at it. If the deployer put it there with another login, give it to the Administrators: takeown /a /f <path>"
+const OwnerAdvice = "It must belong to the Administrators or SYSTEM. Look at it. If the deployer put it there with another login, give it to the Administrators: takeown /a /f <path>"
 
 const (
 	// rightsAdvice is what helps when others can change a file or a directory.
-	rightsAdvice = "Look at it and at who changed it. If it is as it should be, take the right away: icacls <path> /inheritance:d, " +
-		"then icacls <path> /remove:g <account>"
+	rightsAdvice = "Look at it and at who changed it. If it is as it should be, take the right away: " + takeRight
+	takeRight    = "icacls <path> /inheritance:d, then icacls <path> /remove:g <account>"
+	// readAdvice is what helps when the login of the deployer cannot see or
+	// change the rights. The SID is the group of the Administrators, which has
+	// another name in other languages.
+	readAdvice = "Take it over and give the Administrators all rights: takeown /a /f <path>, then icacls <path> /grant *S-1-5-32-544:F"
+	// cameAdvice is for a file that came between the test of a directory and its
+	// new rights.
+	cameAdvice = "It came while the directory got its rights. It has a name that ends with .refused now, and the agent does not use it. Look at it, and delete it when you do not know it. " +
+		"If you put it there, give it its name back and apply again"
 	// linkAdvice is what helps when a file or a link is where a directory
 	// should be.
-	linkAdvice = "A file or a link is there. The deployer follows no link: set the path of the directory itself in the plan"
+	linkAdvice = "A file or a link is there. The deployer follows no link: set the path of the directory itself in the plan, " +
+		"and give a volume that is mounted there a drive letter"
 )

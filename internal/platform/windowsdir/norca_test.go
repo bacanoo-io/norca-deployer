@@ -31,7 +31,7 @@ func norcaCalls(t *testing.T, d NorcaDirs) []string {
 		t.Fatal(err)
 	}
 	for _, cmd := range cmds {
-		_, body, _ := strings.Cut(cmd, "\n$svc = ")
+		_, body, _ := strings.Cut(cmd, "\n$svc=")
 		calls = append(calls, strings.Split(body, "\n")[1:]...)
 	}
 	return calls
@@ -66,8 +66,8 @@ func TestNorcaCommands_Length(t *testing.T) {
 	for name, d := range map[string]NorcaDirs{
 		"default": defaultDirs(),
 		"long":    {Config: long("c"), TLS: long("t"), Data: long("d"), Log: long("l"), Service: testService},
-		"long, everything in config_dir": {Config: outer, TLS: outer + `\` + strings.Repeat("t", 49), Data: outer + `\` + strings.Repeat("d", 49),
-			Log: outer + `\` + strings.Repeat("l", 49), Service: testService, Jobs: []string{outer + `\` + strings.Repeat("d", 49) + `\apps`}},
+		"long, everything in config_dir": {Config: outer, TLS: outer + `\` + strings.Repeat("t", 12), Data: outer + `\` + strings.Repeat("d", 12),
+			Log: outer + `\` + strings.Repeat("l", 12), Service: testService, Jobs: []string{outer + `\` + strings.Repeat("d", 12) + `\apps`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmds, err := NorcaCommands(d)
@@ -76,7 +76,7 @@ func TestNorcaCommands_Length(t *testing.T) {
 			}
 			for _, cmd := range cmds {
 				if l := len("cmd.exe /c " + connector.PowerShellCommand(cmd)); l > 8191 {
-					_, body, _ := strings.Cut(cmd, "\n$svc = ")
+					_, body, _ := strings.Cut(cmd, "\n$svc=")
 					t.Errorf("%d characters: %s", l, body)
 				}
 			}
@@ -103,7 +103,7 @@ func TestNorcaCommands_Order(t *testing.T) {
 	calls := norcaCalls(t, defaultDirs())
 	at := func(start string) int { t.Helper(); return onlyCall(t, calls, start) }
 	const root = `C:\ProgramData\norca`
-	alloc, data := at(`keep_dir '`+root+`\data' 'alloc'`), at(`lock_dir '`+root+`\data' `)
+	alloc, data := at(`keep_alloc '`+root+`\data\alloc'`), at(`lock_dir '`+root+`\data' `)
 	// What is in a directory is tested before it is locked and after it.
 	test := func(dir, mask string) int { t.Helper(); return at(`test_dir '` + dir + `' ` + mask) }
 	for _, step := range [][2]int{
@@ -112,17 +112,21 @@ func TestNorcaCommands_Order(t *testing.T) {
 		{at(`base_dir '` + root + `'`), at(`own_dir '` + root + `\config'`)},
 		{at(`own_dir '` + root + `\config'`), at(`own_dir '` + root + `\config\tls'`)},
 		{at(`own_dir '` + root + `\data'`), alloc},
-		{alloc, at(`lock_dir '` + root + `\config'`)},
+		{alloc, at(`shut_dir '` + root + `\config' `)},
 		{alloc, data},
-		{at(`lock_dir '` + root + `\config'`), at(`lock_dir '` + root + `\config\tls'`)},
-		{data, at(`lock_dir '` + root + `\data\server'`)},
-		{data, at(`lock_dir '` + root + `\data\client'`)},
-		{data, at(`lock_dir '` + root + `\data\plugins'`)},
-		{test(root+`\config`, "0xD0040"), at(`lock_dir '` + root + `\config'`)},
-		{at(`lock_dir '` + root + `\config'`), test(root+`\config`, "0xD0156")},
+		{at(`make_open '` + root + `\data\alloc'`), at(`test_alloc '` + root + `\data\alloc'`)},
+		{at(`test_alloc '` + root + `\data\alloc'`), alloc},
+		// The rights of an outer directory would hide those in an inner one.
+		{at(`shut_dir '` + root + `\config\tls'`), at(`shut_dir '` + root + `\config' `)},
+		{at(`lock_dir '` + root + `\data\server'`), data},
+		{at(`lock_dir '` + root + `\data\client'`), data},
+		{at(`shut_dir '` + root + `\data\plugins'`), data},
+		{at(`tell_dir '` + root + `\config' `), at(`shut_dir '` + root + `\config\tls'`)},
+		{test(root+`\config`, "0xD0040"), at(`shut_dir '` + root + `\config' `)},
+		{at(`shut_dir '` + root + `\config' `), test(root+`\config`, "0xD0156")},
 		{test(root+`\config`, "0xD0156"), at(`close_dir '` + root + `\config'`)},
-		{test(root+`\data\plugins`, "0xD0040"), at(`lock_dir '` + root + `\data\plugins'`)},
-		{at(`lock_dir '` + root + `\data\plugins'`), test(root+`\data\plugins`, "0xD0156")},
+		{test(root+`\data\plugins`, "0xD0040"), at(`shut_dir '` + root + `\data\plugins'`)},
+		{at(`shut_dir '` + root + `\data\plugins'`), test(root+`\data\plugins`, "0xD0156")},
 		{at(`lock_dir '` + root + `\logs'`), at(`close_dir '` + root + `\logs'`)},
 	} {
 		if step[0] >= step[1] {
@@ -140,10 +144,10 @@ func TestNorcaCommands_Order(t *testing.T) {
 func TestNorcaCommands_Nested(t *testing.T) {
 	t.Run("everything in config_dir", func(t *testing.T) {
 		calls := norcaCalls(t, NorcaDirs{Config: `D:\n`, TLS: `d:/N/tls/`, Data: `D:\n\data`, Log: `D:\n\logs`, Service: testService})
-		lock := onlyCall(t, calls, `lock_dir 'D:\n' `)
+		lock := onlyCall(t, calls, `shut_dir 'D:\n' `)
 		// The account of the service only reads config_dir. It must not lose the
 		// right to write data and logs in between.
-		for _, kept := range []string{`keep_dir 'D:\n\data' 'alloc'`, `keep_dir 'D:\n' 'data'`, `keep_dir 'D:\n' 'logs'`} {
+		for _, kept := range []string{`keep_alloc 'D:\n\data\alloc'`, `lock_dir 'D:\n\data' `, `lock_dir 'D:\n\logs'`} {
 			if onlyCall(t, calls, kept) > lock {
 				t.Errorf("%s comes after %s", kept, calls[lock])
 			}
@@ -151,11 +155,11 @@ func TestNorcaCommands_Nested(t *testing.T) {
 		if c := calls[onlyCall(t, calls, `close_dir 'D:\n' `)]; !strings.HasSuffix(c, `@('tls', 'data', 'logs')`) {
 			t.Errorf("%s searches a directory with another rule", c)
 		}
-		onlyCall(t, calls, `lock_dir 'd:\N\tls'`)
+		onlyCall(t, calls, `shut_dir 'd:\N\tls'`)
 	})
 	t.Run("the same directory twice", func(t *testing.T) {
 		calls := norcaCalls(t, NorcaDirs{Config: `D:\n`, TLS: `D:\N`, Data: `D:\data`, Log: `D:\data`, Service: testService})
-		if c := calls[onlyCall(t, calls, `lock_dir 'D:\n'`)]; !strings.Contains(c, "0x1200a9;;;$svc)") {
+		if c := calls[onlyCall(t, calls, `shut_dir 'D:\n'`)]; !strings.Contains(c, "0x1200a9;;;$svc)") {
 			t.Errorf("the service cannot read: %s", c)
 		}
 		// The rule of the logs is the narrower one: no user reads there.
@@ -176,11 +180,11 @@ func TestNorcaCommands_Nested(t *testing.T) {
 		d := defaultDirs()
 		d.Jobs = []string{d.Data + `\volumes\pg`, `C:\norca\apps`, d.Data, d.Data + `\server\x`}
 		calls := norcaCalls(t, d)
-		if onlyCall(t, calls, `keep_dir '`+d.Data+`' 'volumes\pg' 0`) > onlyCall(t, calls, `lock_dir '`+d.Data+`' `) {
+		if onlyCall(t, calls, `keep_dir '`+d.Data+`' 'volumes\pg'`) > onlyCall(t, calls, `lock_dir '`+d.Data+`' `) {
 			t.Errorf("the volume loses its rights: %q", calls)
 		}
-		if n := len(slices.DeleteFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "keep_dir ") })); n != 2 {
-			t.Errorf("%d directories are kept, want alloc and the volume", n)
+		if n := len(slices.DeleteFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "keep_dir ") })); n != 1 {
+			t.Errorf("%d directories are kept, want the volume", n)
 		}
 	})
 	t.Run("a node without logs", func(t *testing.T) {

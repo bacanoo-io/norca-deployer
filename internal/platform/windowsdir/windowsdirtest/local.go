@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -75,16 +76,41 @@ func ProgramData(t *testing.T) (me, dir string) {
 		}
 	})
 	me, dir = u.Uid, filepath.Join(temp, "ProgramData")
-	trusted, owner, admins := windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators
-	if !slices.Contains(trusted, me) {
-		windowsdir.Trusted = append([]string{me}, trusted...)
-	}
-	windowsdir.Owner, windowsdir.Administrators = me, me
-	t.Cleanup(func() { windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = trusted, owner, admins })
+	standIn(t, me)
 	MakeDir(t, dir)
 	Icacls(t, dir, "/inheritance:r", "/grant", "*"+me+":(OI)(CI)(F)", "/grant", "*S-1-5-18:(OI)(CI)(F)",
 		"/grant", "*S-1-3-0:(OI)(CI)(IO)(F)", "/grant", "*S-1-5-32-545:(OI)(CI)(RX)", "/grant", "*S-1-5-32-545:(CI)(WD,AD,WEA,WA)")
 	return me, dir
+}
+
+// before is what the tests that run now share: the accounts of windowsdir that
+// were set before the first of them, which the last one sets again.
+var before struct {
+	sync.Mutex
+	tests         int
+	trusted       []string
+	owner, admins string
+}
+
+// standIn puts me in the place of the Administrators until the test ends.
+func standIn(t *testing.T, me string) {
+	t.Helper()
+	before.Lock()
+	defer before.Unlock()
+	if before.tests++; before.tests == 1 {
+		before.trusted, before.owner, before.admins = windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators
+		if !slices.Contains(windowsdir.Trusted, me) {
+			windowsdir.Trusted = append([]string{me}, windowsdir.Trusted...)
+		}
+		windowsdir.Owner, windowsdir.Administrators = me, me
+	}
+	t.Cleanup(func() {
+		before.Lock()
+		defer before.Unlock()
+		if before.tests--; before.tests == 0 {
+			windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = before.trusted, before.owner, before.admins
+		}
+	})
 }
 
 // MakeDir makes a directory with its parents.
