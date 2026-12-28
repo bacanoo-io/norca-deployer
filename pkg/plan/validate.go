@@ -65,7 +65,7 @@ func (p *DeploymentPlan) validateCluster() error {
 		return err
 	}
 	seen := map[string]string{}
-	forwarded := map[string]string{} // the nodes by the port of their bastion
+	reachedAt := reached{}
 	check := func(role string, idx int, n *NodeConfig) error {
 		what := nodeName(role, idx, n)
 		if n.Datacenter != "" && !locationNameRe.MatchString(n.Datacenter) {
@@ -100,12 +100,8 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		if addr := p.ForwardedAddr(&n.Connection); addr != "" {
-			if prev, ok := forwarded[addr]; ok {
-				return fmt.Errorf("%s: the bastion %s forwards the port %d (%s) to one node, and %s has it too",
-					what, *n.Connection.Bastion, n.Connection.ForwardPort, addr, prev)
-			}
-			forwarded[addr] = what
+		if err := reachedAt.add(p, what, n, role == "decommission"); err != nil {
+			return err
 		}
 		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)

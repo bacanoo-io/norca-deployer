@@ -140,6 +140,10 @@ func TestBastions_Validate(t *testing.T) {
 		}
 		return res
 	}
+	// direct has a master as it is written and one client.
+	direct := func(master, bastions, connection string) string {
+		return "inventory:\n  bastions: [" + bastions + "]\n  masters: [{" + master + "}]\n" + clients(connection)
+	}
 	leaving := func(entry string) string { return "  decommission:\n    - {hostname: w9, " + entry + "}\n" }
 
 	tests := []struct {
@@ -168,6 +172,26 @@ func TestBastions_Validate(t *testing.T) {
 			[]string{"client[0] (10.1.0.21): ", "2201", "jump", "master[0] (10.1.0.11)"}},
 		{"the same port under two names", plan("{name: a, host: b.example.com}, {name: b, host: B.example.com}", "bastion: a, forward_port: 2201", clients("bastion: b, forward_port: 2201")),
 			[]string{"client[0] (10.1.0.21): ", "2201", "master[0] (10.1.0.11)"}},
+		// A port that is the SSH port of a machine leads to that machine.
+		{"the port of a direct node", direct("host: 192.0.2.1, connection: {ssh_port: 2201}", "{name: nat, host: 192.0.2.1}", "bastion: nat, forward_port: 2201"),
+			[]string{"client[0] (10.1.0.21): ", "192.0.2.1:2201", "master[0] (192.0.2.1)", "connection.forward_port"}},
+		{"a direct node at the port of another", plan("{name: nat, host: 2001:DB8::1}", "bastion: nat, forward_port: 22", "  clients: [{host: 2001:db8::1}]\n"),
+			[]string{"client[0] (2001:db8::1): ", "[2001:db8::1]:22", "master[0] (10.1.0.11)", "connection.forward_port"}},
+		{"the port of the bastion itself", plan(jump, "bastion: jump, forward_port: 22", ""),
+			[]string{"master[0] (10.1.0.11): ", "192.0.2.1:22", "SSH port of the bastion jump", "connection.forward_port"}},
+		{"the port of the bastion under another name", plan("{name: door, host: 192.0.2.1}, "+jump, "bastion: door, forward_port: 22", ""),
+			[]string{"master[0] (10.1.0.11): ", "SSH port of the bastion jump"}},
+		{"another port of the bastion, given without a user", plan("{name: door, host: 192.0.2.1, ssh_port: 2222}", "bastion: door, forward_port: 2222", ""),
+			[]string{"SSH port of the bastion door"}},
+		{"a leaving node, the port of a direct node", direct("host: 192.0.2.1", "{name: nat, host: 192.0.2.1}", "bastion: \"\"") + leaving("connection: {bastion: nat, forward_port: 22}"),
+			[]string{"decommission[0] (w9): ", "192.0.2.1:22", "master[0] (192.0.2.1)"}},
+		{"a bastion that is a node of the plan", direct("host: 192.0.2.1", jump, "bastion: jump"), nil},
+		{"a bastion that is a node of the plan, with ports", direct("host: 192.0.2.1", jump, "bastion: jump, forward_port: 2201"), nil},
+		{"a door with port 22 for a node", plan("{name: door, host: 192.0.2.1}", "bastion: door, forward_port: 22", ""), nil},
+		{"a local node at the host of a bastion", direct("host: 192.0.2.1, connection: {mode: local}", "{name: door, host: 192.0.2.1}", "bastion: door, forward_port: 22"), nil},
+		{"a node in a tunnel has its port in another network", direct("host: 192.0.2.1, connection: {bastion: jump}", "{name: jump, host: 192.0.2.9, ssh_user: u, ssh_password: s3cret}, {name: door, host: 192.0.2.1}", "bastion: door, forward_port: 22"), nil},
+		{"a leaving node, its port is not known yet", plan("{name: door, host: 192.0.2.1}", "bastion: door, forward_port: 22", leaving("host: 192.0.2.1")), nil},
+
 		{"a local node", plan(jump, "mode: local, bastion: jump", ""), []string{"master[0] (10.1.0.11): ", "connection.bastion", "mode local"}},
 		{"a login without a user", plan("{name: jump, host: 192.0.2.1, ssh_password: s3cret}", "bastion: jump", ""), []string{"master[0] (10.1.0.11): ", "bastion jump", "ssh_user"}},
 		{"a login without credentials", plan("{name: jump, host: 192.0.2.1, ssh_user: u}", "bastion: jump", ""), []string{"bastion jump", "ssh_key_path", "ssh_password"}},

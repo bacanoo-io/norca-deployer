@@ -920,7 +920,7 @@ A node uses a bastion in one of two ways:
 - If the session breaks during a run, the commands on these nodes fail, and the error names the bastion. The next `apply` continues.
 - Only the SSH connections of the deployer to the nodes go through the bastion. For the API of the cluster, [`workbook`](workbook.md) and [`gitops`](gitops.md) have `proxy` blocks.
 
-`validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways.
+`validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `forward_port` that is the SSH port of a node without a `bastion` or of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. A bastion with only a `host` may be a router, so its port 22 can lead to a node. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways.
 
 ### server_settings
 

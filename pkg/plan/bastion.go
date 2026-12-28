@@ -94,6 +94,84 @@ func (p *DeploymentPlan) ForwardedAddr(c *ConnectionConfig) string {
 	return net.JoinHostPort(hostSpelling(b.Host), strconv.Itoa(c.ForwardPort))
 }
 
+// ReachedAt is the address that the deployer connects to for a node: the port
+// that a bastion forwards, or the host and SSH port of a direct node. Two
+// nodes with the same one are one machine. It is "" for a local node, and for
+// one in a tunnel, whose address counts in the network of its bastion.
+func (p *DeploymentPlan) ReachedAt(n *NodeConfig) string {
+	c := &n.Connection
+	if addr := p.ForwardedAddr(c); addr != "" {
+		return addr
+	}
+
+	if strings.EqualFold(c.Mode, "local") || c.Bastion != nil && *c.Bastion != "" || n.Host == "" {
+		return ""
+	}
+
+	return net.JoinHostPort(hostSpelling(n.Host), strconv.Itoa(c.SSHPort))
+}
+
+// CheckForwardedAddr refuses a forwarded address that is the SSH port of a
+// bastion: it leads to the bastion, not to a node. A bastion with a host alone
+// says nothing about its SSH port. It may be a router, and port 22 of it may
+// lead to a node.
+func (p *DeploymentPlan) CheckForwardedAddr(addr string) error {
+	for i := range p.Inventory.Bastions {
+		b := &p.Inventory.Bastions[i]
+		if b.SSHUser == "" && b.SSHPort == 22 {
+			continue
+		}
+
+		if net.JoinHostPort(hostSpelling(b.Host), strconv.Itoa(b.SSHPort)) == addr {
+			return fmt.Errorf("%s is the SSH port of the bastion %s itself: correct connection.forward_port", addr, b.Name)
+		}
+	}
+
+	return nil
+}
+
+// reached are the addresses that the nodes of a plan are reached at.
+type reached map[string]reachedNode
+
+type reachedNode struct {
+	what      string
+	forwarded bool
+}
+
+// add notes the address of a node, or says which node has it already. Two
+// direct nodes with one host are found by their names (nodeKeys).
+func (r reached) add(p *DeploymentPlan, what string, n *NodeConfig, leaving bool) error {
+	addr, forwarded := p.ReachedAt(n), p.ForwardedAddr(&n.Connection) != ""
+	// The SSH port of a direct node that leaves may still come from the list
+	// of installed nodes. The engine checks the whole.
+	if addr == "" || leaving && !forwarded {
+		return nil
+	}
+
+	if forwarded {
+		if err := p.CheckForwardedAddr(addr); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+	}
+
+	prev, ok := r[addr]
+
+	switch {
+	case !ok:
+		r[addr] = reachedNode{what, forwarded}
+	case forwarded && prev.forwarded:
+		return fmt.Errorf("%s: the bastion %s forwards the port %d (%s) to one node, and %s has it too",
+			what, *n.Connection.Bastion, n.Connection.ForwardPort, addr, prev.what)
+	case forwarded:
+		return fmt.Errorf("%s: %s is the SSH address of %s: correct connection.forward_port", what, addr, prev.what)
+	case prev.forwarded:
+		return fmt.Errorf("%s: its SSH address %s is the port that a bastion forwards to %s: correct connection.forward_port there",
+			what, addr, prev.what)
+	}
+
+	return nil
+}
+
 // ValidateBastionOf checks the way of a connection to its node: the bastion
 // is there, the keys fit together, and the bastion has what a login needs
 // when the way needs one.
