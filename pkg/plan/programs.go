@@ -413,7 +413,7 @@ func (p *DeploymentPlan) validateProgramFiles(c *ProgramConfig, nodes []programN
 		for _, musl := range builds {
 			var errBuild error
 			if _, errBuild = c.Digest(c.Platform(n.Platform, n.Arch, musl)); errBuild == nil && c.File != "" {
-				_, errBuild = os.Stat(p.ResolveLocalPath(c.Location(n.Platform, n.Arch, musl)))
+				errBuild = p.checkProgramFile(c.Location(n.Platform, n.Arch, musl))
 			}
 			if errBuild == nil {
 				err = nil
@@ -429,6 +429,21 @@ func (p *DeploymentPlan) validateProgramFiles(c *ProgramConfig, nodes []programN
 	}
 	if c.ChecksumSHA256 != "" && len(files) > 1 {
 		return fmt.Errorf("%s.checksum_sha256 is the digest of one file, but the nodes need %d: give checksums_sha256 with the digest of each", c.what(), len(files))
+	}
+	return nil
+}
+
+// checkProgramFile tests the file of a program on the deployer machine. A
+// directory is mostly an unpacked archive.
+func (p *DeploymentPlan) checkProgramFile(file string) error {
+	info, err := os.Stat(p.ResolveLocalPath(file))
+	switch {
+	case err != nil:
+		return err
+	case info.IsDir():
+		return fmt.Errorf("%s is a directory: name the file in it", file)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is no regular file", file)
 	}
 	return nil
 }

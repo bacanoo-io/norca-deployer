@@ -260,6 +260,9 @@ inventory:
 		{"a short digest", "url: 'https://example.com/tool', checksum_sha256: abc", "", "64 hex"},
 		{"a file that is not there", "file: other", "", "other"},
 		{"a file of a platform that is not there", "file: 'part_{arch}'", "", "part_arm64"},
+		{"a directory as the file", "file: unpacked", "", "unpacked is a directory"},
+		{"a directory for a platform", "file: 'dir_{os}_{arch}'", "", "dir_linux_arm64 is a directory"},
+		{"a directory as an archive", "file: unpacked.zip, extract: tool", "", "unpacked.zip is a directory"},
 		{"extract of no archive", url + ", extract: tool", "", ".tar.gz"},
 		{"extract out of the archive", "url: 'https://example.com/t.zip', extract: '../tool', checksum_sha256: " + digestA, "", "extract"},
 		{"extract with a root", "url: 'https://example.com/t.zip', extract: '/bin/tool', checksum_sha256: " + digestA, "", "extract"},
@@ -287,7 +290,12 @@ inventory:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := programDir(t, "tool", "tool_linux_amd64", "tool_linux_arm64", "tool_windows_amd64", "part_amd64")
+			dir := programDir(t, "tool", "tool_linux_amd64", "tool_linux_arm64", "tool_windows_amd64", "part_amd64", "dir_linux_amd64", "dir_windows_amd64")
+			for _, d := range []string{"unpacked", "unpacked.zip", "dir_linux_arm64"} {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			_, err := Parse([]byte(yaml(tt.program, tt.more)), FormatYAML, dir)
 			switch {
 			case tt.want == "" && err != nil:
