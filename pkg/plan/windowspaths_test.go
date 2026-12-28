@@ -104,6 +104,12 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"config_dir is data\\alloc", `data_dir: 'D:\data', config_dir: 'D:/data/Alloc'`, "", []string{"config_dir", "data_dir", `D:\data\alloc`}},
 		{"tls_dir in data\\alloc", `data_dir: 'D:\data', tls_dir: 'D:\data\alloc\tls'`, "", []string{"tls_dir", "data_dir", `D:\data\alloc`}},
 
+		{"apps_dir is data_dir", `data_dir: 'D:\data', apps_dir: 'd:/Data'`, "", []string{"apps_dir", "data_dir", `D:\data`}},
+		{"apps_dir is data\\server", `data_dir: 'D:\data', apps_dir: 'D:\data\server'`, "", []string{"apps_dir", "data_dir", `D:\data\server`}},
+		{"apps_dir is data\\client", `data_dir: 'D:\data', apps_dir: 'D:\data\Client'`, "", []string{"apps_dir", "data_dir", `D:\data\client`}},
+		{"apps_dir is data\\plugins", `data_dir: 'D:\data', apps_dir: 'D:\data\plugins'`, "", []string{"apps_dir", "data_dir", `D:\data\plugins`}},
+		{"apps_dir in data_dir", `data_dir: 'D:\data', apps_dir: 'D:\data\apps'`, "", nil},
+
 		{"path_overrides", "", `config_dir: 'E:\'`, []string{"config_dir", "root of a drive"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

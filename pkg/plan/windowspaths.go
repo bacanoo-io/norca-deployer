@@ -76,7 +76,18 @@ func (p *DeploymentPlan) checkWindowsDirs(n *NodeConfig) error {
 			}
 		}
 	}
+	for _, d := range agentDataDirs(c.DataDir) {
+		if isWindowsDir(c.AppsDir, d) {
+			return fmt.Errorf("apps_dir: %s is a directory of Norca itself (data_dir), which only the administrators and the agent can open. %s", d, help)
+		}
+	}
 	return nil
+}
+
+// agentDataDirs are data_dir and the directories in it that are closed for the
+// jobs.
+func agentDataDirs(data string) []string {
+	return []string{data, data + `\server`, data + `\client`, data + `\plugins`}
 }
 
 // isWindowsDir reports whether a path that the plan has for a volume is the
@@ -102,11 +113,11 @@ func (p *DeploymentPlan) checkWindowsVolumes(n *NodeConfig) error {
 	}
 	c := p.PathsOf(n)
 	for _, v := range n.ClientSettings.CustomHostVolumes {
-		for _, d := range []struct{ key, path string }{
-			{"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir}, {"data_dir", c.DataDir},
-			{"data_dir", c.DataDir + `\server`}, {"data_dir", c.DataDir + `\client`}, {"data_dir", c.DataDir + `\plugins`},
-		} {
-			if isWindowsDir(v.Path, d.path) {
+		for _, d := range []struct {
+			key   string
+			paths []string
+		}{{"config_dir", []string{c.ConfigDir}}, {"tls_dir", []string{c.TLSDir}}, {"data_dir", agentDataDirs(c.DataDir)}} {
+			if slices.ContainsFunc(d.paths, func(d string) bool { return isWindowsDir(v.Path, d) }) {
 				return fmt.Errorf("the path of the host volume %s: %s is a directory of Norca itself (%s), which only the administrators and the agent can open. "+
 					"Give the volume a directory of its own", v.Name, v.Path, d.key)
 			}

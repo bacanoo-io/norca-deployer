@@ -267,8 +267,9 @@ GitHub release.
   certificates and the tokens. See [The rights of the directories](doc/windows.md#the-rights-of-the-directories).
 - `validate` refuses the paths of a Windows node that cannot get such rights: a directory of the system or the root of
   a drive as `config_dir`, `tls_dir`, `data_dir` or `log_dir`, and `apps_dir`, `programs_dir` or a CNI directory in
-  `config_dir`, `tls_dir` or `log_dir`. It also refuses a host volume that is `config_dir`, `tls_dir`, `data_dir` or
-  the directory `server`, `client` or `plugins` in `data_dir`, and warns about one that is `log_dir`.
+  `config_dir`, `tls_dir` or `log_dir`. It also refuses a host volume or an `apps_dir` that is `config_dir`, `tls_dir`,
+  `data_dir` or the directory `server`, `client` or `plugins` in `data_dir`, and warns about a host volume that is
+  `log_dir`.
 - A download of the deployer can have 1 GiB at most: the archive of the Norca release, the CNI archive and the programs
   of `programs`, also from a `custom-url`. A larger one ends with an error that names the limit.
 - `cni_subnet` and `cni_plugins` of `client_settings`, `client_defaults` and `node_scaling.client` are refused: the
