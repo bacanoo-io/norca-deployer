@@ -377,6 +377,11 @@ func (s *SSHConnector) run(cmd string) (string, string, error) {
 // exec executes a command in the dialect of the node: PowerShell on
 // Windows, sh elsewhere (with the escalation when escalate is set).
 func (s *SSHConnector) exec(cmd string, escalate bool) (string, string, error) {
+	return s.execContext(s.ctx, cmd, escalate)
+}
+
+// execContext is exec with another context than the one of the connection.
+func (s *SSHConnector) execContext(ctx context.Context, cmd string, escalate bool) (string, string, error) {
 	session, err := s.client.NewSession()
 	if err != nil {
 		return "", "", fmt.Errorf("failed to create SSH session: %w", err)
@@ -401,11 +406,11 @@ func (s *SSHConnector) exec(cmd string, escalate bool) (string, string, error) {
 	session.Stderr = &stderr
 
 	// An abort closes the session, which ends the wait for the command.
-	stop := context.AfterFunc(s.ctx, func() { _ = session.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
 	err = session.Run(cmd)
-	if err != nil && s.ctx.Err() != nil {
-		err = fmt.Errorf("command aborted: %w", s.ctx.Err())
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("command aborted: %w", ctx.Err())
 	}
 	return stdout.String(), stderr.String(), err
 }

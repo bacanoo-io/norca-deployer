@@ -31,13 +31,13 @@ func NewLocalConnector(ctx context.Context) *LocalConnector {
 }
 
 func (l *LocalConnector) ExecuteCommand(cmd string) (string, error) {
-	stdout, stderr, err := l.run(cmd)
+	stdout, stderr, err := l.run(l.ctx, cmd)
 	return localOutput(stdout, stderr, err)
 }
 
 // ExecuteStdout implements StdoutRunner.
 func (l *LocalConnector) ExecuteStdout(cmd string) (string, error) {
-	stdout, stderr, err := l.run(cmd)
+	stdout, stderr, err := l.run(l.ctx, cmd)
 	if err != nil {
 		_, err = localOutput(stdout, stderr, err)
 	}
@@ -62,14 +62,14 @@ func localOutput(stdout, stderr string, err error) (string, error) {
 }
 
 // run runs a command and returns its standard output and error apart.
-func (l *LocalConnector) run(cmd string) (string, string, error) {
+func (l *LocalConnector) run(ctx context.Context, cmd string) (string, string, error) {
 	var execCmd *exec.Cmd
 
 	if runtime.GOOS == "windows" {
-		execCmd = exec.CommandContext(l.ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd)
+		execCmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd)
 	} else {
 		// The POSIX dialect: sh, as on a node over SSH.
-		execCmd = exec.CommandContext(l.ctx, "sh", "-c", cmd)
+		execCmd = exec.CommandContext(ctx, "sh", "-c", cmd)
 		killGroup(execCmd)
 	}
 	// After an abort the wait for the output ends even when a process

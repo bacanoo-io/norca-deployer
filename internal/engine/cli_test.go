@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"io"
 	"maps"
@@ -266,6 +267,9 @@ type cliNode struct {
 	onCall func(cmd string) error
 	// failCopy is the extension of the file whose copy breaks off.
 	failCopy string
+	// aborted: the context of the connection is done, so that it runs no
+	// command but a Cleanup.
+	aborted bool
 }
 
 func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
@@ -275,6 +279,20 @@ func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
 			return "", err
 		}
 	}
+	if n.aborted {
+		return "", context.Canceled
+	}
+	n.remove(cmd)
+	return "", nil
+}
+
+func (n *cliNode) Cleanup(cmd string) error {
+	n.remove(cmd)
+	return nil
+}
+
+// remove removes the files that the command removes by name.
+func (n *cliNode) remove(cmd string) {
 	for _, remove := range []string{"rm -f ", "Remove-Item -Force -ErrorAction SilentlyContinue "} {
 		if _, files, ok := strings.Cut(cmd, remove); ok {
 			for _, m := range callFileRe.FindAllStringSubmatch(files, -1) {
@@ -282,7 +300,6 @@ func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
 			}
 		}
 	}
-	return "", nil
 }
 
 func (n *cliNode) ExecuteStdout(cmd string) (string, error) { return n.ExecuteCommand(cmd) }
@@ -365,6 +382,23 @@ func TestRemoteCLI_RemovesFilesAfterFailedCopy(t *testing.T) {
 	})
 }
 
+// The second interrupt ends the context of the connection while the command
+// runs. The files with the token go nevertheless.
+func TestRemoteCLI_RemovesFilesAfterAbort(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, _ string) {
+		node.onCall = func(string) error {
+			node.aborted = true
+			return context.Canceled
+		}
+		if _, err := cli("t0ken").run([]string{"var", "put", "-"}, []byte("x")); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want the abort", err)
+		}
+		if len(node.Files) != 0 {
+			t.Errorf("files stay on the node: %q", slices.Collect(maps.Keys(node.Files)))
+		}
+	})
+}
+
 // A call removes the files that a run left that was cut off, those of older
 // versions too, once they are an hour old. A younger one can be of a call that
 // runs. The command runs with the sh of this machine.
@@ -376,15 +410,17 @@ func TestRemoteCLI_RemovesOldFiles(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir())
 	conn := &shConn{FakeConnector: connector.NewFakeConnector(), dir: dir}
 	first.conn = conn
-	old := []string{"cli.env", "cli.body", "cli-0123456789abcdef.env", "cli-0123456789abcdef.body", "cli-0123456789abcdef.env.norca-tmp-01"}
-	kept := []string{"cli-fedcba9876543210.env", "restart-pending", "client-pool.pem"}
+	old := []string{"cli.env", "cli.body", "cli-0123456789abcdef.env", "cli-0123456789abcdef.body", "cli-0123456789abcdef.env.norca-tmp-01",
+		// What a cut copy leaves on a node that is this machine.
+		".cli-0123456789abcdef.env.norca-tmp-01", ".cli.env.norca-tmp-01"}
+	kept := []string{"cli-fedcba9876543210.env", ".cli-fedcba9876543210.env.norca-tmp-01", "restart-pending", "client-pool.pem", ".client"}
 	for _, name := range append(slices.Clone(old), kept...) {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		age := 61 * time.Minute
-		if name == kept[0] {
+		if strings.Contains(name, "fedcba") {
 			age = 50 * time.Minute
 		}
 		if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
@@ -447,7 +483,7 @@ func TestRemoteCLI_RemovesOldFilesOnWindows(t *testing.T) {
 	}
 	cmd := conn.Commands[len(conn.Commands)-1]
 	_, finally, _ := strings.Cut(cmd, "} finally { ")
-	for _, want := range []string{"-LiteralPath '" + first.paths.DataDir + `\deployer'`, "LastWriteTime -lt (Get-Date).AddHours(-1)", "'^cli[.-]'"} {
+	for _, want := range []string{"-LiteralPath '" + first.paths.DataDir + `\deployer'`, "LastWriteTime -lt (Get-Date).AddHours(-1)", `'^\.?cli[.-]'`} {
 		if !strings.Contains(finally, want) {
 			t.Errorf("the end of the command lacks %q:\n%s", want, finally)
 		}

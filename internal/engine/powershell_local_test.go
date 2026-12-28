@@ -68,7 +68,8 @@ func TestLocalCLI(t *testing.T) {
 		}
 		for name, age := range map[string]time.Duration{
 			"cli.token": 61 * time.Minute, "cli-0123456789abcdef.body": 61 * time.Minute,
-			"cli-fedcba9876543210.token": 50 * time.Minute, "client.txt": 61 * time.Minute,
+			".cli-0123456789abcdef.body.norca-tmp-01": 61 * time.Minute,
+			"cli-fedcba9876543210.token":              50 * time.Minute, "client.txt": 61 * time.Minute,
 		} {
 			p := filepath.Join(dir, name)
 			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {

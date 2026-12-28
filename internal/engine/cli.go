@@ -125,7 +125,10 @@ func (e *redactedError) Unwrap() error { return e.err }
 
 // removeOldCLIFiles removes the private files of calls that were cut off, with
 // the fixed names of older versions too. Those of a call that runs are younger.
-const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -name 'cli.*' -o -name 'cli-*' \) -mmin +60 -exec rm -f {} \; 2>/dev/null`
+// The temporary name of a copy begins with the name of the file, for a
+// LocalConnector with a dot in front of it.
+const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -name 'cli.*' -o -name 'cli-*' -o -name '.cli.*' -o -name '.cli-*' \)` +
+	` -mmin +60 -exec rm -f {} \; 2>/dev/null`
 
 func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	name := cliStateDir + "/cli-" + callName()
@@ -173,11 +176,12 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 
 // removeAfter runs the command that removes the private files of a call that
 // ended with err. The command of the call removes them itself, but after an
-// error nobody knows whether it ran. A failure is no news beside err, and a
+// error nobody knows whether it ran. This goes on for a short time after an
+// abort too. A failure, as of a closed connection, is no news beside err, and a
 // later call removes what is left.
 func (c *remoteCLI) removeAfter(err error, cleanup string) {
 	if err != nil {
-		_, _ = c.conn.ExecuteCommand(cleanup)
+		_ = connector.Cleanup(c.conn, cleanup)
 	}
 }
 
@@ -253,7 +257,7 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	// As removeOldCLIFiles. A command line of Windows has little room: -ea 0 is
 	// -ErrorAction SilentlyContinue, and ? is Where-Object.
 	sb.WriteString("Get-ChildItem -File -Force -ea 0 -LiteralPath " + connector.PSQuote(stateDir) +
-		" | ? { $_.Name -match '^cli[.-]' -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ea 0 }")
+		" | ? { $_.Name -match '^\\.?cli[.-]' -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ea 0 }")
 	return c.conn.ExecuteCommand(sb.String())
 }
 
