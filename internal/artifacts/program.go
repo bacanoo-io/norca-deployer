@@ -62,7 +62,8 @@ func (r *Resolver) program(ctx context.Context, p *config.ProgramConfig, goos, a
 		return file, err
 	}
 	// The digest of the archive and what is taken out of it name the result.
-	key := sha256.Sum256([]byte(p.Extract))
+	// Windows can take another file of the same archive.
+	key := sha256.Sum256([]byte(p.Extract + map[bool]string{true: "\x00windows"}[goos == "windows"]))
 	dest := filepath.Join(r.programDir(file.SHA256), "extract-"+hex.EncodeToString(key[:8]))
 	return r.memo("extract/"+dest, func() (*File, error) {
 		if err := extractProgram(file.Path, p.Extract, goos, dest, r.maxBytes); err != nil {
@@ -131,11 +132,12 @@ func hostPort(u *url.URL) string {
 
 // extractProgram takes one file out of an archive: the one with the name
 // extract, or whose path there ends with it. For Windows extract can leave
-// out the .exe. Nothing of the archive names a file on this machine.
+// out the .exe, and the file with .exe goes first: the other one is for
+// another system when the archive has both. Nothing of the archive names a file on this machine.
 func extractProgram(archive, extract, goos, dest string, limit int64) error {
 	wanted := []string{extract}
 	if goos == "windows" {
-		wanted = append(wanted, extract+".exe")
+		wanted = []string{extract + ".exe", extract}
 	}
 	found := make([][]string, len(wanted))
 	err := walkArchive(archive, limit, func(name string, _ func() (io.ReadCloser, error)) (bool, error) {
@@ -149,7 +151,7 @@ func extractProgram(archive, extract, goos, dest string, limit int64) error {
 	if err != nil {
 		return err
 	}
-	for _, names := range found {
+	for i, names := range found {
 		switch len(names) {
 		case 0:
 			continue
@@ -161,7 +163,7 @@ func extractProgram(archive, extract, goos, dest string, limit int64) error {
 				return true, writeEntry(archive, name, open, dest, limit)
 			})
 		}
-		return fmt.Errorf("the archive has %d files %s (%q, %q): give more of the path in extract", len(names), extract, names[0], names[1])
+		return fmt.Errorf("the archive has %d files %s (%q, %q): give more of the path in extract", len(names), wanted[i], names[0], names[1])
 	}
 	return fmt.Errorf("the archive has no file %s", extract)
 }

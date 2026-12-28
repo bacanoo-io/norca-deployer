@@ -519,7 +519,7 @@ Programs that are one file, such as an exporter or a tool of your own. See [Prog
 | `name` | | Unique, also without regard to capitals: letters, digits, `_`, `.` and `-`, not `.` or `-` first. The name of the file on the node, with `.exe` added on Windows |
 | `url` | | Where the deployer downloads the file: `https` only, without credentials in it |
 | `file` | | A file on the operator machine, relative to the plan. Exactly one of `url` and `file` |
-| `extract` | | The one file to take out of a `.tar.gz`, `.tgz` or `.zip`: its name, or the end of its path in the archive (`bin/tool`) when the name is there more than once. On Windows it can leave out the `.exe`. Without it the file is copied as it is |
+| `extract` | | The one file to take out of a `.tar.gz`, `.tgz` or `.zip`: its name, or the end of its path in the archive (`bin/tool`) when the name is there more than once. For Windows it can leave out the `.exe`: `tool` takes `tool.exe`, and `tool` only when there is no `tool.exe`. Without it the file is copied as it is |
 | `checksum_sha256` | | The SHA-256 of the file of `url` or `file` (the archive, not the program in it), when all nodes need the same file. Checked for `file` too |
 | `checksums_sha256` | | The digest per platform (`linux_amd64`, `linux_arm64`, `linux_amd64_musl`, `windows_amd64`). A `url` needs this key or `checksum_sha256` |
 | `auth.username`, `auth.password` | | HTTP basic authentication for the host of `url`; the password can be an `!enc:` secret |

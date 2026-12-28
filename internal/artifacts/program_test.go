@@ -333,8 +333,15 @@ func TestProgram_Extract(t *testing.T) {
 		{name: "a path out of the archive", extract: "tool", entries: []entry{{name: "../../../tool", content: "program"}}, content: "program"},
 		{name: "too large", extract: "tool", entries: []entry{{name: "tool", content: strings.Repeat("x", 5000)}}, want: "is larger than 4000 bytes"},
 		{name: "exe on Windows", extract: "tool", goos: "windows", entries: []entry{{name: "bin/tool.exe", content: "program"}}, content: "program"},
-		{name: "the exact name first on Windows", extract: "tool", goos: "windows",
-			entries: []entry{{name: "bin/tool.exe", content: "x"}, {name: "bin/tool", content: "program"}}, content: "program"},
+		// An archive for several systems.
+		{name: "exe first on Windows", extract: "tool", goos: "windows",
+			entries: []entry{{name: "bin/tool", content: "x"}, {name: "bin/tool.exe", content: "program"}}, content: "program"},
+		{name: "without exe on Windows", extract: "tool", goos: "windows",
+			entries: []entry{{name: "bin/tool", content: "program"}}, content: "program"},
+		{name: "exe given on Windows", extract: "tool.exe", goos: "windows",
+			entries: []entry{{name: "bin/tool", content: "x"}, {name: "bin/tool.exe", content: "program"}}, content: "program"},
+		{name: "two exe on Windows", extract: "tool", goos: "windows",
+			entries: []entry{{name: "a/tool.exe", content: "x"}, {name: "b/tool.exe", content: "y"}, {name: "tool", content: "z"}}, want: "give more of the path"},
 		{name: "exe on Linux", extract: "tool", entries: []entry{{name: "bin/tool.exe", content: "x"}}, want: "the archive has no file tool"},
 	} {
 		for ext, pack := range map[string]func(*testing.T, ...entry) []byte{".tar.gz": tarEntries, ".tgz": tarEntries, ".zip": zipEntries} {
@@ -365,6 +372,24 @@ func TestProgram_Extract(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// One archive with the program of both systems gives each its own file, in
+// both orders of the nodes.
+func TestProgram_ExtractForBothSystems(t *testing.T) {
+	archive := tarEntries(t, entry{name: "tool", content: "linux"}, entry{name: "tool.exe", content: "windows"})
+	srv := tlsServer(t, serve(archive))
+	for _, order := range [][]string{{"linux", "windows"}, {"windows", "linux"}} {
+		r, _ := programResolver(t, srv)
+		p := &config.ProgramConfig{Name: "tool", URL: srv.URL + "/tool.tar.gz", Extract: "tool", ChecksumSHA256: hexSum(archive)}
+		for _, goos := range order {
+			f, err := r.Program(t.Context(), p, goos, "amd64", LibcGlibc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantContent(t, f, goos)
 		}
 	}
 }
