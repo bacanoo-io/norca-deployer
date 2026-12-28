@@ -258,8 +258,8 @@ GitHub release.
 
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
-  stops before it changes a node and names what needs it. A missing key always stopped it before. A key file that is
-  there and cannot be read or decrypted still does.
+  stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file
+  that is there and cannot be read or decrypted still does.
 - On a Windows node, `config_dir`, `tls_dir`, `data_dir` and `log_dir` get access lists of their own before the first
   file is written: only the Administrators, SYSTEM and the account of the service can open the configuration, the
   keys, the state, the plugins and the logs of Norca. The next `apply` sets them on the nodes that are there, without
@@ -395,8 +395,8 @@ GitHub release.
 
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with
   which the deployer calls the `norca` program on a node have a name of their own for each call. They are also removed
-  when a copy breaks off or the node refuses the command, and a call removes those that a cut run left more than an hour
-  ago.
+  when a copy breaks off, the node refuses the command or a second Ctrl-C aborts the run, and a call removes those that
+  a cut run left more than an hour ago.
 - A first `apply` that is cut while it saves the new cluster CA no longer leaves the certificate of the CA without its
   key. The key is written first, and the next `apply` makes a new CA.
 - GitOps: a poll that finds the head of a binding while a run of the same commit is under way no longer starts a second

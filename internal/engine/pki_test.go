@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -827,7 +828,18 @@ func mustIssue(t *testing.T, r *Runner, id pki.Identity) []byte {
 }
 
 // certHost is a node whose agent answers that it is healthy.
-type certHost struct{ *equivHost }
+type certHost struct {
+	*equivHost
+	// readErr is the error of a read of the certificate of the agent.
+	readErr error
+}
+
+func (h certHost) ReadFile(p string) ([]byte, error) {
+	if h.readErr != nil && (strings.HasSuffix(p, "/client.pem") || strings.HasSuffix(p, "/server.pem")) {
+		return nil, h.readErr
+	}
+	return h.equivHost.ReadFile(p)
+}
 
 func (h certHost) ExecuteCommand(cmd string) (string, error) {
 	out, err := h.equivHost.ExecuteCommand(cmd)
@@ -890,7 +902,7 @@ func newCertCluster(t *testing.T) *certCluster {
 }
 
 func (c *certCluster) addHost(host string) {
-	c.hosts[host] = certHost{&equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe, fresh: true}}
+	c.hosts[host] = certHost{equivHost: &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe, fresh: true}}
 }
 
 func (c *certCluster) apply(t *testing.T) (out string, err error) {
@@ -953,10 +965,10 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 			c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, config.NodeConfig{Host: "10.0.0.3", Hostname: "w2"})
 			c.plan.SetDefaults()
 			c.addHost("10.0.0.3")
-		}, []string{"node [10.0.0.3]", client + ".pem"}, []string{"10.0.0.1", "10.0.0.2"}},
+		}, []string{"node [10.0.0.3]: " + client + ".pem does not exist"}, []string{"10.0.0.1", "10.0.0.2"}},
 		{"a certificate of a node with other names", func(_ *testing.T, c *certCluster) {
 			c.plan.Security.PKI.ServerAdditionalDNSSANs = []string{"norca.example"}
-		}, []string{"node [10.0.0.1]", server}, []string{"10.0.0.2"}},
+		}, []string{"node [10.0.0.1]: " + server + " has other names"}, []string{"10.0.0.2"}},
 		{"a certificate that ends soon", func(t *testing.T, c *certCluster) {
 			td, _ := pki.TrustDomain("prod.example")
 			sid, err := pki.SPIFFEID(td, "norca", "eu", "client", "w1")
@@ -969,13 +981,13 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 			}
 			h := c.hosts["10.0.0.2"]
 			h.files[client+".pem"], h.files[client+"-key.pem"] = b.CertPEM, b.KeyPEM
-		}, []string{"node [10.0.0.2]", client + ".pem ends soon"}, []string{"10.0.0.1"}},
+		}, []string{"node [10.0.0.2]: " + client + ".pem ends in 29 days"}, []string{"10.0.0.1"}},
 		{"a key that is not of the certificate", func(_ *testing.T, c *certCluster) {
 			c.hosts["10.0.0.2"].files[client+"-key.pem"] = c.hosts["10.0.0.1"].files["/etc/norca.d/tls/server-key.pem"]
 		}, []string{"node [10.0.0.2]", client + "-key.pem"}, []string{"10.0.0.1"}},
 		{"a client certificate next to the plan", func(_ *testing.T, c *certCluster) {
 			c.plan.Security.PKI.GenerateWorkerPoolCert = true
-		}, []string{"client-pool.pem"}, []string{"10.0.0.1", "10.0.0.2"}},
+		}, []string{"client-pool.pem does not exist"}, []string{"10.0.0.1", "10.0.0.2"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newCertCluster(t)
@@ -999,6 +1011,98 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 					t.Errorf("%s: writes %q, commands after the probe %q", host, w, h.cmds[1:])
 				}
 			}
+		})
+	}
+}
+
+// Without the key of the CA, a certificate that cannot be read stops the apply
+// before the first change too. Nobody knows then whether a new one is needed, so
+// the error gives the reason of the node and does not ask for the key.
+func TestApply_WithoutCAKeyUnreadableCertificate(t *testing.T) {
+	c := newCertCluster(t)
+	c.hosts["10.0.0.2"] = certHost{equivHost: c.hosts["10.0.0.2"].equivHost, readErr: errors.New("the connection broke")}
+	out, err := c.apply(t)
+	if err == nil || errors.Is(err, errNoCAKey) {
+		t.Fatalf("err = %v, want another error than errNoCAKey\n%s", err, out)
+	}
+	for _, w := range []string{"cannot tell", "node [10.0.0.2]", "/etc/norca.d/tls/client.pem", "the connection broke", "nothing was changed"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("the error does not say %q:\n%v", w, err)
+		}
+	}
+	for _, n := range []string{"10.0.0.1", "backup"} {
+		if strings.Contains(err.Error(), n) {
+			t.Errorf("the error says %q:\n%v", n, err)
+		}
+	}
+	for host, h := range c.hosts {
+		if w := h.writes(); len(w) != 0 {
+			t.Errorf("%s: writes %q", host, w)
+		}
+	}
+}
+
+// Without the key of the CA the time of the check before the first change
+// decides also when a node is prepared, which can be hours later: a certificate
+// that passes the limit in between stops no apply in the middle. With the key it
+// is issued again then.
+func TestCheckCAKey_TimeOfTheCheck(t *testing.T) {
+	for _, withKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("key %t", withKey), func(t *testing.T) {
+			plan := loadPlan(t, spiffePlan)
+			synctest.Test(t, func(t *testing.T) {
+				first := NewRunner(plan, nil)
+				if err := first.initPKI(); err != nil {
+					t.Fatal(err)
+				}
+				node := &plan.Inventory.Clients[0]
+				conn := connector.NewFakeConnector()
+				tg := &target{node: node, paths: storage.ResolveNodePaths(node, plan), conn: conn}
+				id, err := first.nodeIdentity(tg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := first.ca.IssueFor(id, certMinValidity+time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn.Files["/etc/norca.d/tls/client.pem"], conn.Files["/etc/norca.d/tls/client-key.pem"] = b.CertPEM, b.KeyPEM
+				if !withKey {
+					if err := os.Remove(caKeyFile(plan)); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				r := NewRunner(plan, nil)
+				if err := r.loadPKI(); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.checkCAKey([]*target{tg}); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(3 * time.Hour)
+				if _, err := r.provisionCertificates(tg); err != nil {
+					t.Fatal(err)
+				}
+				if reissued := !bytes.Equal(conn.Files["/etc/norca.d/tls/client.pem"], b.CertPEM); reissued != withKey {
+					t.Errorf("issued again: %t, want %t", reissued, withKey)
+				}
+				// The next apply decides anew.
+				if !withKey {
+					if err := r.checkCAKey([]*target{tg}); !errors.Is(err, errNoCAKey) {
+						t.Errorf("the next check: err = %v, want errNoCAKey", err)
+					}
+					// The key is back: the time of an old check counts no more.
+					time.Sleep(time.Hour)
+					r.ca = first.ca
+					if err := r.checkCAKey([]*target{tg}); err != nil {
+						t.Fatal(err)
+					}
+					if got := r.leafMinValidity(); got != certMinValidity {
+						t.Errorf("with the key the least validity is %s, want %s", got, certMinValidity)
+					}
+				}
+			})
 		})
 	}
 }
@@ -1079,8 +1183,65 @@ func TestApply_CAKeyWithoutCertificate(t *testing.T) {
 	}
 }
 
+// The reason why a certificate is due is the one that holds for it.
+func TestCertDue_Reason(t *testing.T) {
+	newCA := func() *pki.CertificateAuthority {
+		ca, err := pki.NewCA("x", 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	id := pki.Identity{CN: "node", DNS: []string{"node"}}
+	synctest.Test(t, func(t *testing.T) {
+		issue := func(ca *pki.CertificateAuthority, id pki.Identity, d time.Duration) []byte {
+			b, err := ca.IssueFor(id, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b.CertPEM
+		}
+		ca := newCA()
+		r := &Runner{ca: ca}
+		ended := issue(ca, id, time.Hour)
+		time.Sleep(48 * time.Hour)
+		for _, tt := range []struct {
+			cert []byte
+			want string
+		}{
+			{[]byte("x"), "holds no certificate"},
+			{issue(newCA(), id, 2*certMinValidity), "is not signed by the CA of the plan"},
+			{ended, "ended on "},
+			{issue(ca, id, certMinValidity-time.Hour), "ends in 29 days"},
+			{issue(ca, pki.Identity{CN: "other", DNS: []string{"other"}}, 2*certMinValidity), "has other names than the plan gives it"},
+		} {
+			why, err := r.certDue(func(string) ([]byte, error) { return tt.cert, nil }, "c.pem", "k.pem", id)
+			if err != nil || !strings.HasPrefix(why, "c.pem "+tt.want) {
+				t.Errorf("why = %q, %v, want %q", why, err, tt.want)
+			}
+		}
+		// A clock that was set back.
+		cert, err := x509.ParseCertificate(ca.Certificate.Raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert.NotBefore = time.Now().Add(time.Hour)
+		if why := notValidNow(cert); why != "is not valid yet" {
+			t.Errorf("why = %q", why)
+		}
+	})
+
+	// With the key a file that cannot be read is replaced.
+	r := &Runner{ca: newCA()}
+	b, err := r.renewLeaf(func(string) ([]byte, error) { return nil, errors.New("broken") }, "c.pem", "k.pem", id, "node [x]")
+	if err != nil || b == nil {
+		t.Errorf("with the key: %v, %v", b, err)
+	}
+}
+
 // A CA without its key keeps a certificate that fits and issues none. The
-// error of an issue names the node.
+// error of an issue names the node and why it needs a certificate, and a read
+// that fails is no such reason.
 func TestLoadPKI_CertificateOnly(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprintf("configured %t", configured), func(t *testing.T) {
@@ -1119,10 +1280,16 @@ func TestLoadPKI_CertificateOnly(t *testing.T) {
 				t.Fatalf("err = %v, want errNoCAKey", err)
 			}
 			caCert, _, _ := caPaths(plan)
-			for _, w := range []string{"node [10.0.0.2]", caCert} {
+			for _, w := range []string{"node [10.0.0.2]", caCert, "/etc/norca.d/tls/client.pem does not exist"} {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("the error does not say %q: %v", w, err)
 				}
+			}
+			broken := errors.New("the connection broke")
+			tg.conn = certHost{equivHost: &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}}, readErr: broken}
+			_, err = r.provisionCertificates(tg)
+			if !errors.Is(err, broken) || errors.Is(err, errNoCAKey) || !strings.Contains(err.Error(), "node [10.0.0.2]") {
+				t.Errorf("a read that fails: err = %v", err)
 			}
 		})
 	}

@@ -60,6 +60,10 @@ type Runner struct {
 	trustDomain *url.URL
 	// newCA: this apply made the CA, the local state had none (loadPKI).
 	newCA bool
+	// certsCheckedAt is when checkCAKey looked at the certificates because
+	// the CA has no key. Zero with the key. Read-only while the nodes are
+	// prepared in parallel.
+	certsCheckedAt time.Time
 	// libvirtCA is the CA of the VM hosts' certificates of the region, set
 	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
 	// saveLibvirtCA writes it.

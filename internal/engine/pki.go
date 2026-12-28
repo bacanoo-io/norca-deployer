@@ -130,13 +130,17 @@ func (r *Runner) savePKI() error {
 }
 
 // checkCAKey refuses an apply that has to issue a certificate without the key
-// of the CA, and names what needs one. It runs after the probe of the nodes and
-// before the first change on any of them.
+// of the CA, and says why each one is needed. It runs after the probe of the
+// nodes and before the first change on any of them. A node that it lets pass
+// needs none later in this apply either (certsCheckedAt).
 func (r *Runner) checkCAKey(ts []*target) error {
+	r.certsCheckedAt = time.Time{}
 	if r.ca == nil || r.ca.PrivateKey != nil {
 		return nil
 	}
-	var due []string
+	// Without the monotonic clock, as the end of a certificate has none.
+	r.certsCheckedAt = time.Now().Round(0)
+	var due, unknown []string
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil {
 			continue // not reached: this apply does not change it either
@@ -145,8 +149,13 @@ func (r *Runner) checkCAKey(ts []*target) error {
 		if err != nil {
 			return err
 		}
-		if err := r.nodeCertDue(t, id); err != nil {
-			due = append(due, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
+		certPath, keyPath := t.nodeCertPaths()
+		why, err := r.certDue(t.conn.ReadFile, certPath, keyPath, id)
+		switch {
+		case err != nil:
+			unknown = append(unknown, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
+		case why != "":
+			due = append(due, fmt.Sprintf("node [%s]: %s", t.node.Host, why))
 		}
 	}
 	for _, c := range r.localClientCerts() {
@@ -154,9 +163,17 @@ func (r *Runner) checkCAKey(ts []*target) error {
 		if err != nil {
 			return err
 		}
-		if !r.localClientCertReusable(c.certPath, c.keyPath, id) {
-			due = append(due, "the client certificate "+c.certPath)
+		why, err := r.certDue(os.ReadFile, c.certPath, c.keyPath, id)
+		switch {
+		case err != nil:
+			unknown = append(unknown, err.Error())
+		case why != "":
+			due = append(due, why)
 		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf("the key of the CA is missing, and the deployer cannot tell whether a certificate must be issued "+
+			"with it (nothing was changed):\n - %s", strings.Join(unknown, "\n - "))
 	}
 	if len(due) == 0 {
 		return nil
@@ -337,18 +354,15 @@ func (r *Runner) issueLocalClientCert(c localClientCert) error {
 	if err != nil {
 		return err
 	}
-	if r.localClientCertReusable(c.certPath, c.keyPath, id) {
-		return nil
+	bundle, err := r.renewLeaf(os.ReadFile, c.certPath, c.keyPath, id, c.certPath)
+	if err != nil || bundle == nil {
+		return err
 	}
 	// certs/ exists already only when this run made the CA: a configured
 	// CA may be anywhere.
 	dir := filepath.Dir(c.certPath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
-	}
-	bundle, err := r.issueLeaf(id, c.certPath)
-	if err != nil {
-		return err
 	}
 	if err := os.WriteFile(c.keyPath, bundle.KeyPEM, 0600); err != nil {
 		return err
@@ -358,21 +372,6 @@ func (r *Runner) issueLocalClientCert(c localClientCert) error {
 	}
 	fmt.Printf("    Client certificate generated (%s)\n", c.certPath)
 	return nil
-}
-
-// localClientCertReusable reports whether the local client certificate fits
-// the identity and the CA and its key file holds the key of the certificate.
-func (r *Runner) localClientCertReusable(certPath, keyPath string, id pki.Identity) bool {
-	certPEM, err := os.ReadFile(certPath)
-	if err != nil || !r.ca.Reusable(certPEM, id, r.leafMinValidity()) {
-		return false
-	}
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		return false
-	}
-	_, err = tls.X509KeyPair(certPEM, keyPEM)
-	return err == nil
 }
 
 // leafYears is the validity of the node and local client certificates; a
@@ -398,8 +397,99 @@ func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBund
 // again: certMinValidity, but less near the end of the CA. A new leaf
 // cannot live longer than the CA, so issuing it would only restart the agent
 // on every apply.
+//
+// After a checkCAKey without the key it is counted from the time of that check:
+// a certificate that passes the limit while the apply runs is good for weeks, so
+// it is no reason to stop in the middle.
 func (r *Runner) leafMinValidity() time.Duration {
+	if at := r.certsCheckedAt; !at.IsZero() {
+		return min(certMinValidity, r.ca.Certificate.NotAfter.Sub(at)-time.Hour) - time.Since(at)
+	}
 	return min(certMinValidity, time.Until(r.ca.Certificate.NotAfter)-time.Hour)
+}
+
+// certDue says why the certificate at certPath must be issued, which is "" when
+// it and its key can be kept for the identity. An error means that one of the
+// files is there and cannot be read, so that nobody can tell.
+func (r *Runner) certDue(read func(string) ([]byte, error), certPath, keyPath string, id pki.Identity) (why string, err error) {
+	cert, err := read(certPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return certPath + " does not exist", nil
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", certPath, err)
+	case !r.ca.Reusable(cert, id, r.leafMinValidity()):
+		return certPath + " " + r.whyNotReusable(cert), nil
+	}
+	// The key must be the certificate's: an issue cut off after the key was
+	// written, before the certificate, leaves another one.
+	key, err := read(keyPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return keyPath + " does not exist", nil
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", keyPath, err)
+	}
+	if !isKeyOf(cert, key) {
+		return keyPath + " is not the key of " + certPath, nil
+	}
+	return "", nil
+}
+
+func isKeyOf(certPEM, keyPEM []byte) bool {
+	_, err := tls.X509KeyPair(certPEM, keyPEM)
+	return err == nil
+}
+
+// whyNotReusable says what is wrong with a certificate that Reusable refused.
+func (r *Runner) whyNotReusable(certPEM []byte) string {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return "holds no certificate"
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "holds no certificate"
+	}
+	if cert.CheckSignatureFrom(r.ca.Certificate) != nil {
+		return "is not signed by the CA of the plan"
+	}
+	if why := notValidNow(cert); why != "" {
+		return why
+	}
+	if left := time.Until(cert.NotAfter); left < r.leafMinValidity() {
+		return fmt.Sprintf("ends in %d days", int(left.Hours()/24))
+	}
+	return "has other names than the plan gives it"
+}
+
+// notValidNow says why a certificate is not valid at this time, "" when it is.
+func notValidNow(cert *x509.Certificate) string {
+	switch now := time.Now(); {
+	case now.Before(cert.NotBefore):
+		return "is not valid yet"
+	case now.After(cert.NotAfter):
+		return "ended on " + cert.NotAfter.Format(time.DateOnly)
+	}
+	return ""
+}
+
+// renewLeaf issues the certificate at certPath when it is due (certDue), and
+// returns nil when the one that is there is kept. With the key of the CA a file
+// that cannot be read is replaced. holder is that of issueLeaf.
+func (r *Runner) renewLeaf(read func(string) ([]byte, error), certPath, keyPath string, id pki.Identity, holder string) (*pki.CertificateBundle, error) {
+	why, readErr := r.certDue(read, certPath, keyPath, id)
+	if readErr == nil && why == "" {
+		return nil, nil
+	}
+	if readErr != nil && r.ca.PrivateKey == nil {
+		return nil, fmt.Errorf("the key of the CA is missing, and the deployer cannot tell whether %s needs a new certificate: %w", holder, readErr)
+	}
+	bundle, err := r.issueLeaf(id, holder)
+	if errors.Is(err, errNoCAKey) {
+		return nil, fmt.Errorf("%w; it is needed because %s", err, why)
+	}
+	return bundle, err
 }
 
 // warnCAExpiry warns when the cluster CA ends within caExpiryWarning.
@@ -463,38 +553,11 @@ func (t *target) nodeCertNames() (cert, key string) {
 	return "client.pem", "client-key.pem"
 }
 
-// nodeCertDue says why a node needs a new certificate. It is nil when the node
-// keeps the one it has, which then fits its identity.
-func (r *Runner) nodeCertDue(t *target, id pki.Identity) error {
+// nodeCertPaths returns where the certificate of the agent and its key are on a
+// node.
+func (t *target) nodeCertPaths() (cert, key string) {
 	certName, keyName := t.nodeCertNames()
-	certPath, keyPath := joinPath(t.paths, t.paths.TLSDir, certName), joinPath(t.paths, t.paths.TLSDir, keyName)
-	read := func(path string) ([]byte, error) {
-		data, err := t.conn.ReadFile(path)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			return nil, fmt.Errorf("it has no %s", path)
-		case err != nil:
-			return nil, fmt.Errorf("%s cannot be read: %w", path, err)
-		}
-		return data, nil
-	}
-	cert, err := read(certPath)
-	if err != nil {
-		return err
-	}
-	if !r.ca.Reusable(cert, id, r.leafMinValidity()) {
-		return fmt.Errorf("%s ends soon, or its names or its CA are not those of the plan", certPath)
-	}
-	// The key must be the certificate's: an issue cut off after the key was
-	// written, before the certificate, leaves another one.
-	key, err := read(keyPath)
-	if err != nil {
-		return err
-	}
-	if _, err := tls.X509KeyPair(cert, key); err != nil {
-		return fmt.Errorf("%s is not the key of %s: %w", keyPath, certPath, err)
-	}
-	return nil
+	return joinPath(t.paths, t.paths.TLSDir, certName), joinPath(t.paths, t.paths.TLSDir, keyName)
 }
 
 // provisionCertificates copies the CA and the node certificate. An existing
@@ -521,21 +584,22 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 		}
 		changed = changed || c
 	}
-	if r.nodeCertDue(t, id) == nil {
-		return changed, nil
-	}
-	bundle, err := r.issueLeaf(id, "node ["+t.node.Host+"]")
+	certPath, keyPath := t.nodeCertPaths()
+	bundle, err := r.renewLeaf(conn.ReadFile, certPath, keyPath, id, "node ["+t.node.Host+"]")
 	if err != nil {
 		return false, err
 	}
-	certName, keyName := t.nodeCertNames()
+	if bundle == nil {
+		return changed, nil
+	}
 	// Key first: the agent must never see a certificate without its key.
-	if err := conn.CopyFile(bytes.NewReader(bundle.KeyPEM), joinPath(paths, paths.TLSDir, keyName), 0600); err != nil {
+	if err := conn.CopyFile(bytes.NewReader(bundle.KeyPEM), keyPath, 0600); err != nil {
 		return false, err
 	}
-	if err := conn.CopyFile(bytes.NewReader(bundle.CertPEM), joinPath(paths, paths.TLSDir, certName), 0644); err != nil {
+	if err := conn.CopyFile(bytes.NewReader(bundle.CertPEM), certPath, 0644); err != nil {
 		return false, err
 	}
+	certName, _ := t.nodeCertNames()
 	fmt.Printf("    -> [%s] Certificate %s issued\n", t.node.Host, certName)
 	return true, nil
 }
