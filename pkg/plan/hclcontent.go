@@ -52,6 +52,17 @@ type cutPlan struct {
 // A plan that is no HCL2 syntax (a few things HCL v1 has, or a ${X:-y} of a
 // shell in a script) is left as it is, with the reason in notHCL2.
 func cutContentBlocks(data []byte, filename string) (cutPlan, error) {
+	return cutContentBlocksOf(data, filename, reflect.TypeFor[DeploymentPlan]())
+}
+
+// cutContentBlocksOf is cutContentBlocks for a file whose keys are those of
+// t. A file whose type has no content key is not parsed as HCL2: it needs
+// none, and a syntax error of it would name the blocks of text.
+func cutContentBlocksOf(data []byte, filename string, t reflect.Type) (cutPlan, error) {
+	if !holdsContent(t, map[reflect.Type]bool{}) {
+		return cutPlan{src: data}, nil
+	}
+
 	file, diags := hclsyntax.ParseConfig(data, filename, hcl.InitialPos)
 	if diags.HasErrors() {
 		return cutPlan{src: data, notHCL2: diags}, nil
@@ -63,7 +74,7 @@ func cutContentBlocks(data []byte, filename string) (cutPlan, error) {
 	}
 
 	c := &contentCutter{src: data, filename: filename}
-	if err := c.walk(body, reflect.TypeFor[DeploymentPlan](), ""); err != nil {
+	if err := c.walk(body, t, ""); err != nil {
 		return cutPlan{}, err
 	}
 
@@ -72,6 +83,28 @@ func cutContentBlocks(data []byte, filename string) (cutPlan, error) {
 	}
 
 	return c.result(), nil
+}
+
+// holdsContent reports whether t has a content key, at any depth that walk
+// reaches. seen are the types that were looked at.
+func holdsContent(t reflect.Type, seen map[reflect.Type]bool) bool {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+
+	if t.Kind() != reflect.Struct || seen[t] {
+		return false
+	}
+
+	seen[t] = true
+
+	for f := range t.Fields() {
+		if isContent(f) || holdsContent(f.Type, seen) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // contentCutter collects the content blocks of a plan.

@@ -36,20 +36,10 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		return err
 	}
 
-	if err := repeatedAttribute(data, cut.src); err != nil {
+	raw, err := cut.decode(data)
+	if err != nil {
 		return err
 	}
-
-	var raw map[string]any
-	if err := hcl.Decode(&raw, string(cut.src)); err != nil {
-		if cut.notHCL2 != nil {
-			return fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)
-		}
-
-		return err
-	}
-
-	restoreTexts(raw, cut.texts)
 
 	// The packs and federation keys are no keys of the plan. They are noted
 	// and left out here, so that Validate refuses the plan with its reason
@@ -62,20 +52,50 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		delete(raw, federationKey)
 		plan.hasFederationKey = true
 	}
-	shaped, err := shape(raw, reflect.TypeOf(plan).Elem(), "")
+
+	out, err := cut.toYAML(raw, reflect.TypeOf(plan).Elem())
+	if err != nil {
+		return err
+	}
+
+	return yaml.Unmarshal(out, plan)
+}
+
+// decode reads the HCL whose blocks of text are cut out, and puts the texts
+// back. data is the file as written.
+func (cut *cutPlan) decode(data []byte) (map[string]any, error) {
+	if err := repeatedAttribute(data, cut.src); err != nil {
+		return nil, err
+	}
+
+	var raw map[string]any
+	if err := hcl.Decode(&raw, string(cut.src)); err != nil {
+		if cut.notHCL2 != nil {
+			return nil, fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)
+		}
+
+		return nil, err
+	}
+
+	restoreTexts(raw, cut.texts)
+
+	return raw, nil
+}
+
+// toYAML shapes what decode has read after the type t, and writes it as
+// YAML.
+func (cut *cutPlan) toYAML(raw map[string]any, t reflect.Type) ([]byte, error) {
+	shaped, err := shape(raw, t, "")
 	if err != nil {
 		var form *contentFormError
 		if cut.notHCL2 != nil && errors.As(err, &form) {
-			return fmt.Errorf("%w; a block of text needs a plan of HCL2 syntax, and this one is not: %w", err, cut.notHCL2)
+			return nil, fmt.Errorf("%w; a block of text needs a plan of HCL2 syntax, and this one is not: %w", err, cut.notHCL2)
 		}
 
-		return err
+		return nil, err
 	}
-	out, err := yaml.Marshal(quoteTexts(shaped))
-	if err != nil {
-		return err
-	}
-	return yaml.Unmarshal(out, plan)
+
+	return yaml.Marshal(quoteTexts(shaped))
 }
 
 // yamlText is a text that the YAML between the shaped HCL and its decoder
@@ -182,7 +202,7 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 				return nil, removedRiggerKey(key)
 			}
 			if !ok {
-				return nil, fmt.Errorf("%s: unknown key %q", where(path), key)
+				return nil, &unknownKeyError{path: path, key: key}
 			}
 			if _, isText := val.(string); isContent(f) && !isText {
 				return nil, &contentFormError{path: join(path, key)}
@@ -280,6 +300,22 @@ func scalar(v any, t reflect.Type, path string) (any, error) {
 	return v, nil
 }
 
+// unknownKeyError is a key that the type of its place does not have. line is
+// 0 where the format does not tell it.
+type unknownKeyError struct {
+	path string
+	line int
+	key  string
+}
+
+func (e *unknownKeyError) Error() string {
+	if e.line == 0 {
+		return fmt.Sprintf("%s: unknown key %q", where(e.path), e.key)
+	}
+
+	return fmt.Sprintf("%s (line %d): unknown key %q", where(e.path), e.line, e.key)
+}
+
 // single returns the one object of a block. A block decodes as a list of
 // objects; more than one means the block was repeated where only one is allowed.
 func single(v any, path string) (map[string]any, error) {
@@ -334,7 +370,7 @@ func fieldByTag(t reflect.Type, key string) (reflect.StructField, bool) {
 			}
 			continue
 		}
-		if name == key {
+		if name == key && name != "-" { // "-" is a field without a key
 			return f, true
 		}
 	}

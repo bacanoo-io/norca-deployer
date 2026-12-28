@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/hashicorp/hcl"
 	"gopkg.in/yaml.v3"
 )
 
@@ -36,29 +35,38 @@ func DecodeInto(data []byte, format Format, target any) error {
 		return fmt.Errorf("decoding into %T: the target is no pointer to a struct", target)
 	}
 
-	switch format {
-	case FormatHCL:
-		var raw map[string]any
-		if err := hcl.Decode(&raw, string(data)); err != nil {
-			return fmt.Errorf("invalid HCL syntax: %w", err)
-		}
-
-		shaped, err := shape(raw, reflect.TypeOf(target).Elem(), "")
-		if err != nil {
-			return err
-		}
-
-		if data, err = yaml.Marshal(quoteTexts(shaped)); err != nil {
-			return err
-		}
-	case FormatJSON:
-		data = jsonEscapesForYAML(data)
-	case FormatYAML, "":
-	default:
-		return fmt.Errorf("unknown format %q (yaml, hcl or json)", format)
+	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem())
+	if err != nil {
+		return err
 	}
 
 	return decodeYAML(data, target)
+}
+
+// toYAML makes a file of any format one that the YAML decoder reads: HCL is
+// shaped after the struct type t, whose keys the file has. filename names
+// the file in the errors about a block of text.
+func toYAML(data []byte, format Format, filename string, t reflect.Type) ([]byte, error) {
+	switch format {
+	case FormatHCL:
+		cut, err := cutContentBlocksOf(data, filename, t)
+		if err != nil {
+			return nil, err
+		}
+
+		raw, err := cut.decode(data)
+		if err != nil {
+			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
+		}
+
+		return cut.toYAML(raw, t)
+	case FormatJSON:
+		return jsonEscapesForYAML(data), nil
+	case FormatYAML, "":
+		return data, nil
+	default:
+		return nil, fmt.Errorf("unknown format %q (yaml, hcl or json)", format)
+	}
 }
 
 // checkTags refuses a scalar with a tag of its own. The value forms of the
@@ -105,33 +113,49 @@ func checkTags(n *yaml.Node, path string) error {
 
 // decodeYAML decodes a YAML (or JSON) document into target, a pointer, and
 // refuses a key that the type of target does not have at any depth
-// (checkKnownKeys). An empty document leaves target as it is. The data is
-// one document: a second one would be dropped without a word.
+// (checkKnownKeys). An empty document leaves target as it is.
 func decodeYAML(data []byte, target any) error {
+	doc, err := parseYAML(data)
+	if err != nil || doc == nil {
+		return err
+	}
+
+	return decodeDocument(doc, target)
+}
+
+// parseYAML parses a YAML (or JSON) document, nil when the data has none.
+// The data is one document: a second one would be dropped without a word.
+func parseYAML(data []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil
+			return nil, nil
 		}
 
-		return err
+		return nil, err
 	}
 
 	var next yaml.Node
 	switch err := dec.Decode(&next); {
 	case err == nil:
-		return fmt.Errorf("line %d: a second YAML document: the file must be one YAML document", next.Line)
+		return nil, fmt.Errorf("line %d: a second YAML document: the file must be one YAML document", next.Line)
 	case !errors.Is(err, io.EOF):
+		return nil, err
+	}
+
+	return &doc, nil
+}
+
+// decodeDocument tests the tags and the keys of a parsed document, and
+// decodes it into target.
+func decodeDocument(doc *yaml.Node, target any) error {
+	if err := checkTags(doc, ""); err != nil {
 		return err
 	}
 
-	if err := checkTags(&doc, ""); err != nil {
-		return err
-	}
-
-	if err := checkKnownKeys(&doc, reflect.TypeOf(target)); err != nil {
+	if err := checkKnownKeys(doc, reflect.TypeOf(target)); err != nil {
 		return err
 	}
 
