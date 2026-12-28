@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package plan
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// windowsPathsPlan is a plan with a server and a client of a platform. paths
+// are the paths of the platform, overrides those of the client.
+func windowsPathsPlan(platform, paths, overrides string) string {
+	return fmt.Sprintf(`
+metadata: {name: prod, region: eu}
+release: {source: local-path, local_binary_path: ./norca}
+paths:
+  %[1]s: {%[2]s}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+  clients:
+    - {host: 10.0.0.9, hostname: w1, platform: %[1]s, path_overrides: {%[3]s}}
+`, platform, paths, overrides)
+}
+
+// The directories of a Windows node get rights of their own. A plan whose
+// paths do not allow that is refused.
+func TestValidate_WindowsDirs(t *testing.T) {
+	for _, tt := range []struct {
+		name, paths, overrides string
+		// want are parts of the error, none for a plan that is accepted.
+		want []string
+	}{
+		{"the defaults", "", "", nil},
+		{"another drive", `config_dir: 'D:\norca\config', tls_dir: 'D:\norca\tls', data_dir: 'D:\norca\data', log_dir: 'D:\norca\logs'`, "", nil},
+		{"slashes", `config_dir: 'D:/norca/config'`, "", nil},
+		{"tls_dir in config_dir", `config_dir: 'D:\norca', tls_dir: 'D:\norca\tls'`, "", nil},
+		{"tls_dir is config_dir", `config_dir: 'D:\norca', tls_dir: 'D:\norca'`, "", nil},
+		{"in C:\\ProgramData", `config_dir: 'C:\ProgramData\cfg'`, "", nil},
+		{"in C:\\Program Files", `config_dir: 'C:\Program Files\norca\config'`, "", nil},
+		{"data_dir and log_dir in config_dir", `config_dir: 'D:\n', data_dir: 'D:\n\data', log_dir: 'D:\n\logs'`, "", nil},
+		{"apps_dir in data_dir", `data_dir: 'D:\n', apps_dir: 'D:\n\apps'`, "", nil},
+		{"a name that only starts the same", `config_dir: 'D:\n', apps_dir: 'D:\norca\apps'`, "", nil},
+
+		{"the root of a drive", `config_dir: 'D:\'`, "", []string{"config_dir", `D:\`, "root of a drive"}},
+		{"the root of a drive, tls_dir", `tls_dir: 'D:\'`, "", []string{"tls_dir", "root of a drive"}},
+		{"the root of a drive, data_dir", `data_dir: 'D:/'`, "", []string{"data_dir", "root of a drive"}},
+		{"the root of a drive, log_dir", `log_dir: 'E:\.\'`, "", []string{"log_dir", "root of a drive"}},
+		{"C:\\ProgramData", `data_dir: 'c:\programdata'`, "", []string{"data_dir", `C:\ProgramData`, "directory of the system"}},
+		{"C:\\Users", `log_dir: 'C:\Users'`, "", []string{"log_dir", `C:\Users`, "directory of the system"}},
+		{"in C:\\Windows", `config_dir: 'C:\Windows\norca'`, "", []string{"config_dir", `C:\Windows`, "directory of the system"}},
+		{"no absolute path", `config_dir: 'norca\config'`, "", []string{"config_dir", "no absolute path"}},
+		{"a path with ..", `tls_dir: 'D:\norca\..\tls'`, "", []string{"tls_dir", "has a .."}},
+		{"a short name", `log_dir: 'C:\PROGRA~3\logs'`, "", []string{"log_dir", "PROGRA~3"}},
+
+		{"apps_dir in config_dir", `config_dir: 'D:\norca', apps_dir: 'd:\NORCA\apps'`, "", []string{"apps_dir", `d:\NORCA\apps`, "config_dir", `D:\norca`}},
+		{"apps_dir is log_dir", `log_dir: 'D:\norca', apps_dir: 'D:\norca'`, "", []string{"apps_dir", "log_dir"}},
+		{"programs_dir in tls_dir", `tls_dir: 'D:\tls', programs_dir: 'D:\tls\bin'`, "", []string{"programs_dir", "tls_dir"}},
+		{"cni_bin_dir in log_dir", `log_dir: 'D:\logs', cni_bin_dir: 'D:\logs\cni'`, "", []string{"cni_bin_dir", "log_dir"}},
+		{"cni_config_dir in config_dir", `config_dir: 'C:\ProgramData\norca'`, "", []string{"cni_config_dir", "config_dir"}},
+		{"log_dir in data\\alloc", `data_dir: 'D:\data', log_dir: 'D:\data\alloc\logs'`, "", []string{"log_dir", "data_dir", `D:\data\alloc`}},
+		{"config_dir is data\\alloc", `data_dir: 'D:\data', config_dir: 'D:/data/Alloc'`, "", []string{"config_dir", "data_dir", `D:\data\alloc`}},
+		{"tls_dir in data\\alloc", `data_dir: 'D:\data', tls_dir: 'D:\data\alloc\tls'`, "", []string{"tls_dir", "data_dir", `D:\data\alloc`}},
+
+		{"path_overrides", "", `config_dir: 'E:\'`, []string{"config_dir", "root of a drive"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(windowsPathsPlan("windows", tt.paths, tt.overrides)), FormatYAML, t.TempDir())
+			if len(tt.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("the plan is accepted")
+			}
+			for _, w := range append(tt.want, "10.0.0.9") {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("%v: no %q", err, w)
+				}
+			}
+		})
+	}
+	// The rights are for Windows: the same layouts on Linux are as before.
+	for _, paths := range []string{
+		`config_dir: /srv/norca, apps_dir: /srv/norca/apps, cni_config_dir: /srv/norca/cni`,
+		`data_dir: /srv/data, log_dir: /srv/data/alloc/logs`,
+		`config_dir: /usr/norca, tls_dir: /home`,
+	} {
+		if _, err := Parse([]byte(windowsPathsPlan("linux", paths, "")), FormatYAML, t.TempDir()); err != nil {
+			t.Errorf("%s: %v", paths, err)
+		}
+	}
+	// A plan without Windows nodes can have such paths for them too.
+	if _, err := Parse([]byte(`
+metadata: {name: prod, region: eu}
+paths: {windows: {config_dir: 'D:\'}}
+inventory: {masters: [{host: 10.0.0.1}]}
+`), FormatYAML, t.TempDir()); err != nil {
+		t.Error(err)
+	}
+}

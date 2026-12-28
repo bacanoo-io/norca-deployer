@@ -200,21 +200,36 @@ func RefusedProgramsDir(dir string, windows bool, others []string) error {
 			if err != nil {
 				continue // it is no place on the node that a path leads to
 			}
-			n := min(len(parts), len(other))
-			if !slices.Equal(parts[:n], other[:n]) {
+			rel := relation(parts, other)
+			if rel == "" {
 				continue
 			}
-			relation := "is"
-			switch {
-			case len(parts) > len(other):
-				relation = "is inside"
-			case len(parts) < len(other):
-				relation = "contains"
-			}
-			return fmt.Errorf("%q %s %s, %s", dir, relation, d, list.what)
+			return fmt.Errorf("%q %s %s, %s", dir, rel, d, list.what)
 		}
 	}
 	return nil
+}
+
+// How a directory is related to another one.
+const (
+	relIs       = "is"
+	relInside   = "is inside"
+	relContains = "contains"
+)
+
+// relation is how a directory is related to another one, by the names of
+// their paths, or empty when neither is in the other.
+func relation(parts, other []string) string {
+	n := min(len(parts), len(other))
+	switch {
+	case !slices.Equal(parts[:n], other[:n]):
+		return ""
+	case len(parts) > len(other):
+		return relInside
+	case len(parts) < len(other):
+		return relContains
+	}
+	return relIs
 }
 
 // AbsoluteDir reports whether a path of the plan names a directory of the node

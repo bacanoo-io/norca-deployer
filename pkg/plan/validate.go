@@ -103,6 +103,12 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := reachedAt.add(p, what, n, role == "decommission"); err != nil {
 			return err
 		}
+		// A node that leaves gets no rights any more.
+		if role != "decommission" {
+			if err := p.checkWindowsDirs(n); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+		}
 		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
