@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,9 +48,7 @@ inventory {
 func loadDir(t *testing.T, files map[string]string) (*DeploymentPlan, error) {
 	t.Helper()
 	all := map[string]string{"us-east/cluster.hcl": dirPlan}
-	for name, text := range files {
-		all[name] = text
-	}
+	maps.Copy(all, files)
 	return LoadFromFile(filepath.Join(writeFiles(t, all), "us-east", "cluster.hcl"))
 }
 
@@ -215,7 +214,7 @@ func TestInventoryDir_Order(t *testing.T) {
 
 	// node takes no client_settings, so its two places have a key of theirs.
 	want := []string{"dc-item", "dc-region-clients", "dc-region-node", "dc-common-clients", "dc-common-node", "dc1"}
-	for removed := range len(want) {
+	for removed := range want {
 		pick := func(i int) string {
 			if i < removed {
 				return "{}"

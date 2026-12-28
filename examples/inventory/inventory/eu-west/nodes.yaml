@@ -1,0 +1,11 @@
+# A small region: all its nodes in one file, here in YAML.
+masters:
+  - hostname: eu-west-server-1
+    host: 10.2.0.11
+
+clients:
+  - hostname: eu-west-web-1
+    host: 10.2.0.21
+    connection:
+      ssh_user: root
+      become: false        # A written false counts, also over a true of the defaults.

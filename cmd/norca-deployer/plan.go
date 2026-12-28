@@ -197,7 +197,11 @@ func newPlanCmd() *cobra.Command {
 			}
 			fmt.Fprintf(out, "Node Status (%d):\n", len(report))
 			for _, n := range report {
-				fmt.Fprintf(out, "  - %-20s %-15s %-6s %s\n", n.Key, n.Host, n.Role, n.Status)
+				source := ""
+				if n.Source != "" {
+					source = " (" + n.Source + ")"
+				}
+				fmt.Fprintf(out, "  - %-20s %-15s %-6s %s%s\n", n.Key, n.Host, n.Role, n.Status, source)
 			}
 			return nil
 		},

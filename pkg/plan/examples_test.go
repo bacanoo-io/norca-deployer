@@ -6,6 +6,7 @@ package plan
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -38,6 +39,38 @@ func TestExamplesSingleFormat(t *testing.T) {
 		if _, err := LoadFromFile(filepath.Join("..", "..", "examples", "nodes", name)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// The example of an inventory directory: two regions with one directory.
+func TestExamplesInventory(t *testing.T) {
+	load := func(region string) []NodeConfig {
+		t.Helper()
+		p, err := LoadFromFile(filepath.Join("..", "..", "examples", "inventory", region, "cluster.hcl"))
+		if err != nil {
+			t.Fatalf("%s: %v", region, err)
+		}
+		return slices.Concat(p.Inventory.Masters, p.Inventory.Clients)
+	}
+
+	// What the comments of the files say.
+	nodes := load("us-east")
+	if len(nodes) != 6 {
+		t.Fatalf("us-east has %d nodes, want 6", len(nodes))
+	}
+	db := nodes[3]
+	if db.Hostname != "us-east-db-1" || db.Connection.SSHUser != "deploy" || !db.Connection.Become || db.ClientSettings.NodePool != "storage" ||
+		!slices.Equal(db.ClientSettings.Drivers, []string{"exec"}) || db.ClientSettings.Reserved.CPU != 500 ||
+		!reflect.DeepEqual(db.ClientSettings.Meta, map[string]string{"region": "us-east", "disk": "nvme"}) {
+		t.Errorf("us-east-db-1: %+v %+v", db, db.ClientSettings)
+	}
+
+	nodes = load("eu-west")
+	if len(nodes) != 2 {
+		t.Fatalf("eu-west has %d nodes, want 2", len(nodes))
+	}
+	if web := nodes[1]; web.Connection.Become || web.Connection.SSHUser != "root" || web.ClientSettings.NodePool != "" {
+		t.Errorf("eu-west-web-1: %+v %+v", web, web.ClientSettings)
 	}
 }
 

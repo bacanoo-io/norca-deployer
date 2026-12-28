@@ -7,6 +7,12 @@ GitHub release.
 
 ### Added
 
+- `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
+  files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
+  the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
+  written value counts, also `false`. A region without a directory and a file at a place that no plan reads are
+  errors, and every error about a node names its file and entry. `norca-deployer plan` shows them for each node (the
+  key `source` in JSON). See [Inventory directory](doc/inventory.md).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

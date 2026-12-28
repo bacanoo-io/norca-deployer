@@ -15,6 +15,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [libvirt on the hosts](libvirt.md) | The `libvirt` block: libvirt, QEMU and KVM on the VM hosts, RBD drivers, live migration over TLS with a libvirt CA per region, the migration address, deferred restarts, removal |
 | [Networking and tuning](networking-and-tuning.md) | Advertise addresses, ports, firewall, names in `/etc/hosts`, sysctl, CNI, volumes |
 | [Node labels, pools and resources](node-labels-and-pools.md) | Meta and node class, client defaults, node pools, host networks, reserved resources, drain on shutdown, dynamic ports |
+| [Inventory directory](inventory.md) | The machines of all regions in one directory that the plans share: files per region, defaults, which value counts |
 | [Adding and removing nodes](adding-and-removing-nodes.md) | New nodes, decommissioning, the list of installed nodes |
 | [Server roles](server-roles.md) | Voters, standbys and observers; the `autopilot` section that lets a standby take the vote of a failed voter |
 | [Machines of the node scaling operator](node-scaling-machines.md) | What a scaled machine needs, the install script for an image or the first boot, where the keys are |
@@ -29,7 +30,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [Multi-region](multi-region.md) | Every region its own cluster with its own plan, CA and gossip key; the CLI and the UI per region; one GitOps repository for every region |
 | [Windows nodes](windows.md) | What differs on Windows clients and servers |
 
-Complete, commented plans are in [../examples](../examples): a single node and a production-style cluster (YAML and HCL), a local development node, one region over three datacenters with NATS, and adding and decommissioning nodes.
+Complete, commented plans are in [../examples](../examples): a single node and a production-style cluster (YAML and HCL), a local development node, one region over three datacenters with NATS, adding and decommissioning nodes, and two regions with one inventory directory.
 
 ## Writing these documents
 
@@ -55,7 +56,7 @@ flowchart LR
     Engine -- "norca CLI on the first server" --> API["Norca HTTP API<br/>ACL bootstrap, secrets, Rigger stack"]
 ```
 
-- **Plan:** one file per region. YAML and HCL use the same keys.
+- **Plan:** one file per region, whose machines may be in an [inventory directory](inventory.md). YAML and HCL use the same keys.
 - **Engine:** validates the plan, prepares every node in parallel, restarts what changed in a safe order and finishes with the post-cluster tasks: ACL bootstrap, secrets, the Rigger stack and GitOps.
 - **Transport:** native Go SSH and SFTP. On Linux, `become` runs commands through `sudo`; on Windows, commands run as PowerShell.
 - **Local state:** the CA, the gossip key, the ACL management token, trusted host keys and downloaded artifacts live next to the plan file.

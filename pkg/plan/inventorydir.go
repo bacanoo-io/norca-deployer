@@ -156,7 +156,7 @@ func (r *inventoryReader) addNodes(file string, doc, masters, clients *yaml.Node
 	for i, item := range itemsOf(doc, "decommission") {
 		r.rewritePaths(file, item)
 
-		d := DecommissionNode{NodeConfig: NodeConfig{Source: r.entry(file, "decommission", i)}}
+		d := DecommissionNode{Source: r.entry(file, "decommission", i)}
 		if err := decodeMerged(item, &d); err != nil {
 			return fmt.Errorf("%s: %w", d.Source, err)
 		}

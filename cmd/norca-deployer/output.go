@@ -80,6 +80,8 @@ type nodeInfo struct {
 	Host     string `json:"host"`
 	Platform string `json:"platform"`
 	Mode     string `json:"mode"`
+	// Source is the file and entry of a node from inventory.dir.
+	Source string `json:"source,omitempty"`
 }
 
 // nodeStatus is a node of the plan compared with the nodes installed by
@@ -89,12 +91,14 @@ type nodeStatus struct {
 	Host   string `json:"host"`
 	Role   string `json:"role"`
 	Status string `json:"status"`
+	// Source is the file and entry of a node from inventory.dir.
+	Source string `json:"source,omitempty"`
 }
 
 func nodeInfos(nodes []config.NodeConfig) []nodeInfo {
 	res := make([]nodeInfo, 0, len(nodes))
 	for _, n := range nodes {
-		res = append(res, nodeInfo{Hostname: n.Hostname, Host: n.Host, Platform: n.Platform, Mode: n.Connection.Mode})
+		res = append(res, nodeInfo{Hostname: n.Hostname, Host: n.Host, Platform: n.Platform, Mode: n.Connection.Mode, Source: n.Source})
 	}
 	return res
 }
@@ -110,7 +114,7 @@ func buildPlanResult(plan *config.DeploymentPlan, report []engine.NodeStatus) pl
 		Nodes:      make([]nodeStatus, 0, len(report)),
 	}
 	for _, n := range report {
-		res.Nodes = append(res.Nodes, nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status})
+		res.Nodes = append(res.Nodes, nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status, Source: n.Source})
 	}
 	return res
 }

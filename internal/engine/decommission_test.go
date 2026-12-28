@@ -7,6 +7,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -68,6 +70,113 @@ func TestDecommissionByNameUsesTheInstalledNode(t *testing.T) {
 	}
 	if err := checkInventory(plan, inst, decom); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeInventoryFiles writes the files of a checkout and loads its plan
+// us-east/cluster.hcl.
+func writeInventoryFiles(t *testing.T, files map[string]string) *config.DeploymentPlan {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return loadPlanFile(t, filepath.Join(root, "us-east", "cluster.hcl"))
+}
+
+const (
+	inventoryDirPlan = "metadata {\n  region = \"us-east\"\n}\ninventory {\n  dir = \"../inventory\"\n}\n"
+	inventoryServer  = "masters {\n  host = \"10.9.0.1\"\n  hostname = \"s1\"\n}\n"
+	inventoryClient  = "clients {\n  host = \"10.9.0.2\"\n  hostname = \"w2\"\n  connection {\n    ssh_user = \"deploy\"\n    ssh_key_path = \"keys/w2\"\n  }\n}\n"
+)
+
+// The list of installed nodes is keyed by node: a node that moves from the
+// plan into the directory is the same node, not a new and a missing one.
+func TestNodeMovedIntoTheInventoryDirectoryStaysInstalled(t *testing.T) {
+	inPlan := writeInventoryFiles(t, map[string]string{
+		"us-east/cluster.hcl": "metadata {\n  region = \"us-east\"\n}\ninventory {\n" + inventoryServer + inventoryClient + "}\n",
+	})
+	inst := &state.Installed{Nodes: map[string]*state.InstalledNode{}}
+	inst.Record(&inPlan.Inventory.Masters[0], config.RoleMaster, "v0.2.0", nil)
+	inst.Record(&inPlan.Inventory.Clients[0], config.RoleClient, "v0.2.0", nil)
+
+	inDir := writeInventoryFiles(t, map[string]string{
+		"us-east/cluster.hcl":           inventoryDirPlan,
+		"inventory/us-east/servers.hcl": inventoryServer,
+		"inventory/us-east/clients.hcl": inventoryClient,
+	})
+	if err := checkInventory(inDir, inst, nil); err != nil {
+		t.Error(err)
+	}
+	for _, n := range []*config.NodeConfig{&inDir.Inventory.Masters[0], &inDir.Inventory.Clients[0]} {
+		if inst.Nodes[config.NodeKey(n)] == nil {
+			t.Errorf("%s is a new node", config.NodeKey(n))
+		}
+	}
+}
+
+// A node that was installed from an inventory directory is decommissioned by
+// its name in another checkout. Its key was relative to the inventory file,
+// and is found there.
+func TestDecommissionFromAnotherCheckoutFindsTheKey(t *testing.T) {
+	first := writeInventoryFiles(t, map[string]string{
+		"us-east/cluster.hcl":         inventoryDirPlan,
+		"inventory/us-east/nodes.hcl": inventoryServer + inventoryClient,
+	})
+	store, err := state.Open(first, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.LoadInstalled("us-east")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Record(&first.Inventory.Masters[0], config.RoleMaster, "v0.2.0", nil)
+	inst.Record(&first.Inventory.Clients[0], config.RoleClient, "v0.2.0", nil)
+	if err := store.SaveInstalled(inst); err != nil {
+		t.Fatal(err)
+	}
+	list, err := os.ReadFile(store.Path("nodes-us-east.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(list), "nodes.hcl") {
+		t.Errorf("the list has the place of the node:\n%s", list)
+	}
+
+	second := writeInventoryFiles(t, map[string]string{
+		"us-east/cluster.hcl":                        inventoryDirPlan,
+		"us-east/.norca-deployer/nodes-us-east.json": string(list),
+		"inventory/us-east/nodes.hcl":                inventoryServer + "decommission {\n  hostname = \"w2\"\n}\n",
+		"inventory/us-east/keys/w2":                  "the key of w2",
+	})
+	inst, err = state.OpenReadOnly(second, nil).LoadInstalled("us-east")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decom, _, err := resolveDecommission(second, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decom) != 1 || decom[0].Host != "10.9.0.2" || decom[0].Connection.SSHUser != "deploy" {
+		t.Fatalf("entry not completed from the installed list: %+v", decom)
+	}
+	if got, want := decom[0].Source, "../inventory/us-east/nodes.hcl: decommission[0]"; got != want {
+		t.Errorf("source of the entry %q, want %q", got, want)
+	}
+	if err := checkInventory(second, inst, decom); err != nil {
+		t.Error(err)
+	}
+	// As createConnector finds it.
+	key, err := os.ReadFile(second.ResolveLocalPath(decom[0].Connection.SSHKeyPath))
+	if err != nil || string(key) != "the key of w2" {
+		t.Errorf("the key %s: %q, %v", decom[0].Connection.SSHKeyPath, key, err)
 	}
 }
 

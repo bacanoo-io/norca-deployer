@@ -28,11 +28,13 @@ Node Status (6):
 
 A node recorded during a failed apply shows `installing v0.2.0 (its agent was never healthy)`.
 
+The list knows a node by its name, not by the file it is written in. A node that moves from the plan into an [inventory directory](inventory.md), or from one file there to another, stays the same node.
+
 Clusters installed before the list existed get it on their next `apply`; nodes removed from those plans earlier are not known to it.
 
 ## Adding a node
 
-Add the node to `inventory.masters` or `inventory.clients` and run `apply`.
+Add the node to `inventory.masters` or `inventory.clients` and run `apply`. With an [inventory directory](inventory.md), add it to a file of the region.
 
 - **Client:** only the new node is installed. Other nodes do not change and are not restarted.
 - **Server:** the new server is started first; it joins the running servers through its join list and becomes a Raft peer. Every server's configuration changes (join list, `bootstrap_expect`), so the existing servers then restart one at a time with health, leader and peer checks. The clients' configuration lists the servers too, so every client restarts as well (in batches; allocations keep running). One `apply` is enough. **Keep an odd number of servers and add them one plan change at a time.**
@@ -41,7 +43,7 @@ The new node gets a certificate from the existing CA, the existing gossip key an
 
 ## Removing a node
 
-Move the node from `masters`/`clients` to `inventory.decommission`:
+Move the node from `masters`/`clients` to `inventory.decommission` (with an [inventory directory](inventory.md), to `decommission` in a file of the region):
 
 ```yaml
 inventory:

@@ -41,6 +41,8 @@ Meta keys may contain letters, digits, `_`, `.` and `-`. The datacenter (`datace
 - `driver_options` is merged by driver: the block of a driver that the node sets replaces the one of the defaults, so a node can refuse what the defaults allow;
 - booleans (`enable_raw_exec`) are on when either turns them on.
 
+For nodes of an [inventory directory](inventory.md#which-value-counts) the last three rules differ: a written `false` or an empty list of the node wins, and blocks are joined key by key.
+
 ```yaml
 client_defaults:
   node_pool: apps

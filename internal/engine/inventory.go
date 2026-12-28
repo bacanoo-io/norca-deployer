@@ -50,11 +50,13 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			key, e = inst.Lookup(d.Host)
 		}
 		if e != nil {
+			source := d.Source
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
 				d.NodeConfig = e.Node
 			}
+			d.Source = source // the place of the entry; the list has none
 			if d.Role == "" {
 				d.Role = e.Role
 			} else if d.Role != e.Role {
@@ -256,6 +258,9 @@ func (r *Runner) forgetInstalled(d *config.DecommissionNode) error {
 // NodeStatus is one line of the inventory report of `plan`.
 type NodeStatus struct {
 	Key, Host, Role, Status string
+	// Source is the file and entry of a node from inventory.dir
+	// (NodeConfig.Source).
+	Source string
 }
 
 // InventoryReport compares the plan with the installed nodes for `plan`:
@@ -287,7 +292,7 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 				status = "role change from " + e.Role + " (not allowed)"
 			}
 		}
-		res = append(res, NodeStatus{key, n.Host, role, status})
+		res = append(res, NodeStatus{Key: key, Host: n.Host, Role: role, Status: status, Source: n.Source})
 	}
 	for i := range plan.Inventory.Masters {
 		add(&plan.Inventory.Masters[i], config.RoleMaster)
@@ -305,11 +310,16 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 		if e == nil {
 			status = "decommission (not in the installed nodes)"
 		}
-		res = append(res, NodeStatus{key, d.Host, d.Role, status})
+		res = append(res, NodeStatus{Key: key, Host: d.Host, Role: d.Role, Status: status, Source: d.Source})
+	}
+	entries := map[string]string{} // where the entry of a node that is gone can be removed
+	for i := range plan.Inventory.Decommission {
+		d := &plan.Inventory.Decommission[i].NodeConfig
+		entries[config.NodeKey(d)] = d.Source
 	}
 	for _, key := range done {
 		seen[key] = true
-		res = append(res, NodeStatus{key, "", "", "decommissioned earlier (entry can be removed)"})
+		res = append(res, NodeStatus{Key: key, Status: "decommissioned earlier (entry can be removed)", Source: entries[key]})
 	}
 	var missing []string
 	for _, key := range inst.Keys() {
@@ -320,7 +330,8 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 	sort.Strings(missing)
 	for _, key := range missing {
 		e := inst.Nodes[key]
-		res = append(res, NodeStatus{key, e.Node.Host, e.Role, "MISSING from the plan (apply refuses; decommission it or add it back)"})
+		res = append(res, NodeStatus{Key: key, Host: e.Node.Host, Role: e.Role,
+			Status: "MISSING from the plan (apply refuses; decommission it or add it back)"})
 	}
 	return res, nil
 }

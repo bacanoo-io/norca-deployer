@@ -808,7 +808,11 @@ A Variable is written again only when its items changed since the last `apply`.
 
 ## inventory
 
-`inventory.masters` lists the servers (at least one), `inventory.clients` the dedicated clients, and `inventory.decommission` the nodes to remove (see below). Each server or client entry:
+`inventory.masters` lists the servers (at least one), `inventory.clients` the dedicated clients, and `inventory.decommission` the nodes to remove (see below).
+
+`inventory.dir` names a directory with the machines in place of these lists. The path is relative to the plan. The plans of all regions can share the directory: each plan reads the files of its own region, and the defaults that they have in common. See [Inventory directory](inventory.md).
+
+Each server or client entry:
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -857,7 +861,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `mode` | `ssh` | `ssh` or `local` (the operator machine itself) |
 | `ssh_user` | | SSH user |
 | `ssh_port` | `22` | SSH port |
-| `ssh_key_path` | | Private key file, relative to the plan (`~` is expanded) |
+| `ssh_key_path` | | Private key file, relative to the plan, or to the file of the [inventory directory](inventory.md#paths-and-secrets) that it is written in (`~` is expanded) |
 | `ssh_private_key` | | Private key inline (may be `!enc:`) |
 | `ssh_key_passphrase` | | Key passphrase (may be `!enc:`) |
 | `ssh_password` | | Password (may be `!enc:`) |
@@ -865,7 +869,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `become_method` | detected | `sudo` or `doas`; without it `sudo` when the node has it, else `doas` |
 | `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
-| `known_hosts_file` | | Known hosts file for `strict`, relative to the plan (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
+| `known_hosts_file` | | Known hosts file for `strict`, relative as `ssh_key_path` is (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
 
 ### server_settings
 
@@ -948,7 +952,7 @@ Norca refuses by default what would give a job power over the node it runs on. `
 | `exec2.allow_root` | `false` | Tasks with `user = "root"`. The sandbox stays, but the files that it opens to a task are open with the rights of root |
 
 - A key that is not set is not written, and the default of Norca applies. `allow_caps: []` is another value than no key: no capabilities at all. So is `allow_runtimes: []`: a job may name no runtime, and gets the default one of the daemon; a task with a GPU does not start then. `args_allowlist: []` and `allow_log_drivers: []` are refused, because Norca reads an empty list as "every one".
-- A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again, and a `docker` block without `allow_log_drivers` every log driver.
+- A node that sets the block of a driver takes that block whole in place of the one of `client_defaults`; the other drivers keep theirs. So a node refuses what the defaults allow with `allow_privileged: false`, or with an empty block (`docker: {}`), and gets no permission that its own block does not name. The limit goes the same way: a `qemu` block of the node without `args_allowlist` allows every argument again, and a `docker` block without `allow_log_drivers` every log driver. In an [inventory directory](inventory.md#which-value-counts) the blocks are joined key by key instead, so a node refuses there with the key itself (`allow_privileged: false`).
 - `validate` checks paths and the names of capabilities (`net_raw`, `NET_RAW` and `CAP_NET_RAW` are the same), because an agent does not start with a plugin configuration that is wrong. It cannot check the kernel: the agent of a node whose kernel does not know a capability in `allow_caps` of `exec` or `java` does not start.
 - Options of a driver that is not in `drivers` are not written, and `validate` warns about them. On Windows `allow_devices` and `allow_seccomp_profiles` are not written, and on Linux `allow_credential_specs` is not, with a warning.
 - `exec2.allow_root` is written as the client option `user.checked_drivers`, without `exec2` in it.
