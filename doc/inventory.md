@@ -42,7 +42,7 @@ inventory {
 
 `dir` is relative to the plan. The plan reads `<dir>/defaults.*` and the directory `<dir>/<region>/`, where the region is `metadata.region` (`global` when the plan does not set it).
 
-Use a relative `dir`: the deployer stores relative key paths of the nodes relative to the plan, and with an absolute `dir` outside the checkout it finds the keys only from a checkout at the same place.
+Use a relative `dir`: the deployer stores relative key paths of the nodes relative to the plan, and with an absolute `dir` outside the checkout it finds the keys only from a checkout at the same place. A `~` at the beginning of `dir` is not expanded, unlike in the paths of keys.
 
 - The machines are in the plan or in the directory, not in both: `dir` together with `masters`, `clients`, `decommission` or `bastions` in the plan is an error.
 - The files of a region are all its files with the extension `.hcl`, `.yaml`, `.yml` or `.json`, in the order of their names. You can mix the formats. Only the name `defaults` has a meaning.

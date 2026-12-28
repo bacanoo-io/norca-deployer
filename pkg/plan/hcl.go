@@ -202,7 +202,7 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 				return nil, removedRiggerKey(key)
 			}
 			if !ok {
-				return nil, &unknownKeyError{path: path, key: key}
+				return nil, &unknownKeyError{path: path, key: key, in: t}
 			}
 			if _, isText := val.(string); isContent(f) && !isText {
 				return nil, &contentFormError{path: join(path, key)}
@@ -306,14 +306,22 @@ type unknownKeyError struct {
 	path string
 	line int
 	key  string
+	in   reflect.Type // the struct type of the place
 }
 
 func (e *unknownKeyError) Error() string {
-	if e.line == 0 {
-		return fmt.Sprintf("%s: unknown key %q", where(e.path), e.key)
+	msg := where(e.path)
+	if e.line > 0 {
+		msg += fmt.Sprintf(" (line %d)", e.line)
 	}
 
-	return fmt.Sprintf("%s (line %d): unknown key %q", where(e.path), e.line, e.key)
+	msg += fmt.Sprintf(": unknown key %q", e.key)
+	// Other blocks have too many keys for a message.
+	if e.in == reflect.TypeFor[InventoryConfig]() {
+		msg += fmt.Sprintf(" (the keys of %s are %s)", e.path, strings.Join(keysInOrder(e.in), ", "))
+	}
+
+	return msg
 }
 
 // single returns the one object of a block. A block decodes as a list of

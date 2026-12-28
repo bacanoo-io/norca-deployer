@@ -337,6 +337,8 @@ func TestInventoryDir_Errors(t *testing.T) {
 		{"dir and decommission", inPlan("decommission {\n hostname = \"w9\"\n}"), []string{"dir (../inventory) and decommission"}},
 		{"dir and bastions", inPlan("bastions \"jump\" {\n host = \"192.0.2.1\"\n}"), []string{"dir (../inventory) and bastions", "not in both"}},
 		{"no directory", map[string]string{}, []string{"inventory: ", filepath.Join("inventory")}},
+		{"a directory in the home directory", map[string]string{"us-east/cluster.hcl": strings.Replace(dirPlan, `"../inventory"`, `"~/inventory"`, 1), region + "a.hcl": serverFile},
+			[]string{"inventory: ~/inventory: ", "~ is not expanded in inventory.dir", "relative to the plan"}},
 		{"no directory of the region", map[string]string{"inventory/us-west/a.hcl": serverFile, "inventory/eu-west/a.hcl": serverFile},
 			[]string{`inventory: ../inventory has no directory for the region "us-east" (it has eu-west, us-west)`}},
 		{"another case", map[string]string{"inventory/US-East/a.hcl": serverFile},
@@ -416,6 +418,32 @@ func TestInventoryDir_Errors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The keys of the inventory block are few, and dir is easy to miss.
+func TestInventory_UnknownKey(t *testing.T) {
+	const keys = "(the keys of inventory are dir, masters, clients, decommission, bastions)"
+	for _, tt := range []struct {
+		name   string
+		format Format
+		text   string
+		want   string
+	}{
+		{"hcl", FormatHCL, "inventory {\n  directory = \"../inventory\"\n}\n", `inventory: unknown key "directory" ` + keys},
+		{"yaml", FormatYAML, "inventory:\n  directory: ../inventory\n", `inventory (line 2): unknown key "directory" ` + keys},
+		{"json", FormatJSON, `{"inventory": {"directory": "../inventory"}}`, `inventory (line 1): unknown key "directory" ` + keys},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tt.text), tt.format, t.TempDir()); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+	// Below it, and in other blocks, the error stays short.
+	_, err := Parse([]byte("inventory:\n  masters:\n    - hots: x\n"), FormatYAML, t.TempDir())
+	if err == nil || strings.Contains(err.Error(), "the keys of") {
+		t.Errorf("got %v", err)
 	}
 }
 

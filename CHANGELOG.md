@@ -12,7 +12,8 @@ GitHub release.
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
   written value counts, also `false`. A region without a directory and a file at a place that no plan reads are
   errors, and every error about a node names its file and entry. `norca-deployer plan` shows them for each node (the
-  key `source` in JSON). See [Inventory directory](doc/inventory.md).
+  key `source` in JSON). An unknown key in the `inventory` block of a plan is answered with the keys that it has. See
+  [Inventory directory](doc/inventory.md).
 - `inventory.bastions`: machines with SSH through which the deployer reaches nodes that are not open to it. A node names
   one in `connection.bastion`. The deployer logs in to the bastion and opens the connections to its nodes from there,
   or, with `connection.forward_port`, connects to a port that the bastion forwards to the node and does not log in. One

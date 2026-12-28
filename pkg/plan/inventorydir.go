@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -237,6 +238,12 @@ func (r *inventoryReader) noteDriverOptions(masters, clients *yaml.Node) error {
 func (r *inventoryReader) commonDefaults(region string) (file string, defaults *yaml.Node, err error) {
 	files, dirs, err := r.list("")
 	if err != nil {
+		// ~ is another directory for each user, and the list of installed
+		// nodes, which they share, keeps paths that begin with dir.
+		if strings.HasPrefix(r.dir, "~") && errors.Is(err, fs.ErrNotExist) {
+			return "", nil, fmt.Errorf("inventory: %w. ~ is not expanded in inventory.dir: write a path relative to the plan, such as ../inventory", err)
+		}
+
 		return "", nil, fmt.Errorf("inventory: %w", err)
 	}
 
