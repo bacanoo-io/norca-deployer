@@ -5,7 +5,9 @@ package engine
 
 import (
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
@@ -42,6 +44,7 @@ func (r *Runner) loadInventory() error {
 // a name that is not in the list was decommissioned by an earlier apply; it
 // is skipped, so the entry can stay in the plan.
 func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res []*config.DecommissionNode, done []string, err error) {
+	leaving := map[string]string{} // the nodes by the way to them
 	for i := range plan.Inventory.Decommission {
 		d := plan.Inventory.Decommission[i]
 		name := config.NodeKey(&d.NodeConfig)
@@ -54,9 +57,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
-				entry := d.Connection
+				c := withConnection(e.Node.Connection, d.Connection)
 				d.NodeConfig = e.Node
-				setBastion(&d.Connection, e.Node.Connection, entry)
+				d.Connection = c
 			}
 			d.Source = source // the place of the entry; the list has none
 			if d.Role == "" {
@@ -90,9 +93,30 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		if err := checkDecommissionWay(plan, &d); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", entryName(&d, name), err)
 		}
+		if way := wayTo(plan, &d); way != "" {
+			if other, ok := leaving[way]; ok {
+				return nil, nil, fmt.Errorf("%s: the deployer reaches it at %s, as it does %s. One of them would be uninstalled twice and "+
+					"the other one not at all: correct the connection of one entry, or set unreachable: true on it if its machine is gone",
+					entryName(&d, name), way, other)
+			}
+			leaving[way] = entryName(&d, name)
+		}
 		res = append(res, &d)
 	}
 	return res, done, nil
+}
+
+// wayTo says how the deployer reaches a node that leaves: two entries with
+// the same way lead to one machine. "" for one that it does not connect to.
+func wayTo(plan *config.DeploymentPlan, d *config.DecommissionNode) string {
+	c := &d.Connection
+	if d.Unreachable || d.Host == "" || strings.EqualFold(c.Mode, "local") {
+		return ""
+	}
+	if addr := plan.ReachedAt(&d.NodeConfig); addr != "" {
+		return addr
+	}
+	return net.JoinHostPort(d.Host, strconv.Itoa(c.SSHPort)) + " through the bastion " + *c.Bastion
 }
 
 // checkDecommissionWay checks the bastion of a completed decommission entry:
@@ -107,15 +131,34 @@ func checkDecommissionWay(plan *config.DeploymentPlan, d *config.DecommissionNod
 		return fmt.Errorf("%w. What the entry leaves out comes from the list of installed nodes; "+
 			"connection.bastion of the entry sets another way, \"\" a direct one", err)
 	}
-	addr := plan.ForwardedAddr(&d.Connection)
+	const wouldUninstall = "in the plan, and the decommission would uninstall Norca from it"
+	forwarded := plan.ForwardedAddr(&d.Connection) != ""
+	addr := plan.ReachedAt(&d.NodeConfig)
 	if addr == "" {
 		return nil
 	}
+	if forwarded {
+		if err := plan.CheckForwardedAddr(addr); err != nil {
+			return err
+		}
+	}
 	for _, nodes := range [][]config.NodeConfig{plan.Inventory.Masters, plan.Inventory.Clients} {
 		for i := range nodes {
-			if plan.ForwardedAddr(&nodes[i].Connection) == addr {
-				return fmt.Errorf("the bastion forwards %s to %s in the plan, and the decommission would uninstall Norca from it; "+
-					"set connection.bastion or connection.forward_port of the entry", addr, config.NodeKey(&nodes[i]))
+			n := &nodes[i]
+			if plan.ReachedAt(n) != addr {
+				continue
+			}
+			switch {
+			case !forwarded:
+				// The hosts of two direct nodes were compared before.
+				return fmt.Errorf("its SSH address %s is the port that a bastion forwards to %s %s; "+
+					"set connection.ssh_port or connection.bastion of the entry", addr, config.NodeKey(n), wouldUninstall)
+			case plan.ForwardedAddr(&n.Connection) != "":
+				return fmt.Errorf("the bastion forwards %s to %s %s; "+
+					"set connection.bastion or connection.forward_port of the entry", addr, config.NodeKey(n), wouldUninstall)
+			default:
+				return fmt.Errorf("%s is the SSH address of %s %s; "+
+					"set connection.bastion or connection.forward_port of the entry", addr, config.NodeKey(n), wouldUninstall)
 			}
 		}
 	}
@@ -155,23 +198,11 @@ func planNodeAt(plan *config.DeploymentPlan, addrs ...string) *config.NodeConfig
 // withEntry is the installed node with the connection settings of a
 // decommission entry and the fields of the node that the entry sets; the
 // fields the entry leaves empty (the hostname, the platform, the
-// architecture, the paths) are those the node was installed with. Of the
-// connection, the entry's settings are used; the SSH port and the host key
-// checking (with its known_hosts file) it leaves empty belong to the machine
-// and stay the installed node's. The plan gives the entry no defaults for
-// them (DecommissionNode.SetNodeDefaults runs after this), so an empty field
-// is one the plan file left empty. The bastion is that of setBastion.
+// architecture, the paths) are those the node was installed with. The
+// connection is that of withConnection.
 func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	n := installed
-	n.Connection = entry.Connection
-	if n.Connection.SSHPort == 0 {
-		n.Connection.SSHPort = installed.Connection.SSHPort
-	}
-	if n.Connection.HostKeyChecking == "" && n.Connection.KnownHostsFile == "" {
-		n.Connection.HostKeyChecking = installed.Connection.HostKeyChecking
-		n.Connection.KnownHostsFile = installed.Connection.KnownHostsFile
-	}
-	setBastion(&n.Connection, installed.Connection, entry.Connection)
+	n.Connection = withConnection(installed.Connection, entry.Connection)
 	if entry.Host != "" {
 		n.Host = entry.Host
 	}
@@ -190,6 +221,54 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	return n
 }
 
+// withConnection is the connection of an installed node with every key that a
+// decommission entry writes. The plan gives the entry no defaults
+// (DecommissionNode.SetNodeDefaults runs after this), so an empty field is
+// one that the plan file left empty, and a stored strict does not become tofu
+// because the entry says nothing. Only become: false cannot be told from a
+// become that is not there.
+//
+// The keys of one thing go together: a credential of the entry replaces all
+// stored ones, and another user does not take the escalation of the stored
+// one.
+func withConnection(installed, entry config.ConnectionConfig) config.ConnectionConfig {
+	if strings.EqualFold(entry.Mode, "local") {
+		return entry // no connection at all
+	}
+	c := installed
+	if entry.Mode != "" || strings.EqualFold(c.Mode, "local") && entry.HasConnection() {
+		c.Mode = entry.Mode
+	}
+
+	if entry.SSHUser != "" && entry.SSHUser != c.SSHUser {
+		c.SSHUser = entry.SSHUser
+		c.Become, c.BecomeMethod, c.BecomePassword = false, "", ""
+	}
+	c.Become = c.Become || entry.Become
+	set(&c.BecomeMethod, entry.BecomeMethod)
+	set(&c.BecomePassword, entry.BecomePassword)
+
+	if entry.SSHPassword != "" || entry.SSHKeyPath != "" || entry.SSHPrivateKey != "" {
+		c.SSHPassword, c.SSHKeyPath, c.SSHPrivateKey = entry.SSHPassword, entry.SSHKeyPath, entry.SSHPrivateKey
+		c.SSHKeyPassphrase = ""
+	}
+	set(&c.SSHKeyPassphrase, entry.SSHKeyPassphrase)
+
+	set(&c.SSHPort, entry.SSHPort)
+	set(&c.HostKeyChecking, entry.HostKeyChecking)
+	set(&c.KnownHostsFile, entry.KnownHostsFile)
+	setBastion(&c, installed, entry)
+	return c
+}
+
+// set writes a value that is there.
+func set[T comparable](field *T, written T) {
+	var none T
+	if written != none {
+		*field = written
+	}
+}
+
 // setBastion sets the way to a node that leaves: that of the entry, and what
 // it does not say as the node was installed. A written "" is a direct
 // connection. A stored port belongs to the stored bastion, so it does not go
@@ -197,8 +276,6 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 func setBastion(c *config.ConnectionConfig, installed, entry config.ConnectionConfig) {
 	c.Bastion, c.ForwardPort = entry.Bastion, entry.ForwardPort
 	switch {
-	case strings.EqualFold(entry.Mode, "local"):
-		return // no connection at all
 	case entry.Bastion == nil:
 		c.Bastion = installed.Bastion
 	case installed.Bastion == nil || *entry.Bastion != *installed.Bastion:

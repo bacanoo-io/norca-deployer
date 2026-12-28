@@ -28,7 +28,7 @@ type bastions struct {
 
 // bastionLogin is the first login to a bastion. It is tried once: a hundred
 // nodes that try a wrong password each would lock its user out. A session
-// that breaks later is opened again by the tunnel.
+// that breaks later is opened again by the tunnel, which keeps a refusal too.
 type bastionLogin struct {
 	once   sync.Once
 	tunnel *connector.SSHTunnel
@@ -125,6 +125,7 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 		Password:        password,
 		HostKeyCallback: check,
 		Timeout:         sshTimeout,
+		KeepRefusal:     true,
 	})
 	if err != nil {
 		return nil, err
@@ -141,40 +142,67 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 
 // openBastions logs in to the bastions that the nodes of the run need,
 // before anything is changed on a node. The nodes get the errors when they
-// are connected.
+// are connected. A server stops the apply then, but a client and a node that
+// leaves are reported at its end, after the servers were changed: for them a
+// warning says it now.
 func (r *Runner) openBastions(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
 
-	var nodes []*config.NodeConfig
+	type need struct {
+		bastion *config.BastionConfig
+		server  bool // a server is behind it
+		nodes   int
+		err     error
+	}
 
-	for _, list := range [][]config.NodeConfig{r.plan.Inventory.Masters, r.plan.Inventory.Clients} {
-		for i := range list {
-			nodes = append(nodes, &list[i])
+	needed := map[string]*need{}
+	add := func(n *config.NodeConfig, server bool) {
+		b, err := r.plan.BastionOf(&n.Connection)
+		if err != nil || b == nil || n.Connection.ForwardPort != 0 {
+			return
 		}
+
+		if needed[b.Name] == nil {
+			needed[b.Name] = &need{bastion: b}
+		}
+
+		needed[b.Name].nodes++
+		needed[b.Name].server = needed[b.Name].server || server
+	}
+
+	for i := range r.plan.Inventory.Masters {
+		add(&r.plan.Inventory.Masters[i], true)
+	}
+
+	for i := range r.plan.Inventory.Clients {
+		add(&r.plan.Inventory.Clients[i], false)
 	}
 
 	for _, d := range r.decom {
 		if !d.Unreachable {
-			nodes = append(nodes, &d.NodeConfig)
-		}
-	}
-
-	needed := map[string]*config.BastionConfig{}
-
-	for _, n := range nodes {
-		if b, err := r.plan.BastionOf(&n.Connection); err == nil && b != nil && n.Connection.ForwardPort == 0 {
-			needed[b.Name] = b
+			add(&d.NodeConfig, false)
 		}
 	}
 
 	var wg sync.WaitGroup
-	for _, b := range needed {
-		wg.Go(func() { _, _ = r.bastionTunnel(b) })
+	for _, n := range needed {
+		wg.Go(func() { _, n.err = r.bastionTunnel(n.bastion) })
 	}
 
 	wg.Wait()
+
+	if r.abortCtx().Err() != nil {
+		return
+	}
+
+	for _, n := range needed {
+		if n.err != nil && !n.server {
+			fmt.Printf("    [WARN] %v. No server needs this bastion, so the apply goes on. "+
+				"It cannot reach the nodes behind it (%d) and fails at the end\n", n.err, n.nodes)
+		}
+	}
 }
 
 // throughBastion sets how a connection reaches its node when that is behind

@@ -17,10 +17,10 @@ GitHub release.
   one in `connection.bastion`. The deployer logs in to the bastion and opens the connections to its nodes from there,
   or, with `connection.forward_port`, connects to a port that the bastion forwards to the node and does not log in. One
   session serves all nodes of a run, and a login that fails is tried once. The keys of the bastion and of the node are
-  both checked. Behind a forwarded port, a key that is known for another machine is refused, also with `tofu`. When
-  a node behind a bastion stops answering, keepalives find it, and what waits for it ends with an error. A
-  bastion that is gone from the inventory stops the decommission of its nodes before anything is changed. See
-  [bastions](doc/configuration.md#bastions).
+  both checked. Behind a forwarded port, a key that is known for another machine is refused, also with `tofu`. When a
+  node behind a bastion stops answering, keepalives find it, and what waits for it ends with an error. A bastion that is
+  gone from the inventory stops the decommission of its nodes before anything is changed, and so do two leaving nodes
+  that are reached in the same way. See [bastions](doc/configuration.md#bastions).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits
@@ -573,6 +573,9 @@ GitHub release.
   recorded as served though its run was skipped, so after the unpause nothing ran and the status said InSync.
 - An SSH bastion of a `proxy` block that is gone without a word no longer holds the connections through it for ever: a
   session without an answer to a keepalive for 90 seconds is closed, and the next connection opens a new one.
+- A decommission entry keeps every key of its `connection`. Without a user, a key or a password in it, the others
+  (`ssh_port`, `host_key_checking`, `known_hosts_file`, `become`) were dropped without a word, so a written `strict` did
+  not count. An entry with only a `known_hosts_file` and a user turned a stored `strict` into `tofu`.
 - An abort ends a connection to a node also while the node does the SSH handshake or starts SFTP.
 - A connection the bastion refuses no longer closes the SSH session of the tunnel: every other connection through
   it ended with EOF. Only a dial that fails without an answer of the bastion opens the session again.

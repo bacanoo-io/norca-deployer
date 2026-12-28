@@ -82,7 +82,25 @@ func (r *Runner) openTarget(t *target) error {
 // parallel, before the first change on any node. A node that cannot be
 // reached or driven gets its error; the plan checks that need the facts of
 // every node follow (checkFacts).
+//
+// The nodes behind a forwarded port come after the others. Such a port may
+// lead to another node of the plan by mistake, and it has to be this node
+// that is refused then (ForwardedHostKeyCallback), not the one that is right.
 func (r *Runner) probeAll(ctx context.Context, ts []*target) {
+	var others, forwarded []*target
+	for _, t := range ts {
+		if t.node.Connection.ForwardPort != 0 {
+			forwarded = append(forwarded, t)
+		} else {
+			others = append(others, t)
+		}
+	}
+	r.probe(ctx, others)
+	r.probe(ctx, forwarded)
+}
+
+// probe is probeAll for nodes that are connected at the same time.
+func (r *Runner) probe(ctx context.Context, ts []*target) {
 	var wg sync.WaitGroup
 	for _, t := range ts {
 		wg.Go(func() {

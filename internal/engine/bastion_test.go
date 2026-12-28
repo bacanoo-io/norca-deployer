@@ -212,6 +212,73 @@ func TestBastion_ForwardPortOfAnotherNode(t *testing.T) {
 	}
 }
 
+// All nodes are connected at the same time. Whichever is first, the node with
+// the wrong port is the one that is refused, and the other one is not.
+func TestBastion_ForwardPortOfAnotherNodeInEveryOrder(t *testing.T) {
+	node := startNode(t, "s1", "x")
+	bastion := sshtest.Start(t, sshtest.Options{Password: "b", Forward: func(string) (string, error) {
+		time.Sleep(20 * time.Millisecond) // the tunnel is slower than the port
+		return node.Addr(), nil
+	}})
+	nodes := []string{
+		"{host: 10.1.0.11, connection: {bastion: us-east, ssh_user: root, ssh_password: x}}",
+		fmt.Sprintf("{host: 10.1.0.12, connection: {bastion: us-east, forward_port: %d, ssh_user: root, ssh_password: x}}", node.Port),
+	}
+	for i := range 10 {
+		if i == 5 {
+			nodes[0], nodes[1] = nodes[1], nodes[0]
+		}
+		r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_password: b", nodes...))
+		ts := r.targets(r.plan.Inventory.Masters, true)
+		r.probeAll(t.Context(), ts)
+		closeAll(ts)
+		for _, target := range ts {
+			refused := target.err != nil && strings.Contains(target.err.Error(), "host key")
+			if wrong := target.node.Host == "10.1.0.12"; refused != wrong {
+				t.Fatalf("round %d, %s: %v", i, target.node.Host, target.err)
+			}
+			if refused && !strings.Contains(target.err.Error(), "known for 10.1.0.11") {
+				t.Fatalf("round %d: %v", i, target.err)
+			}
+		}
+	}
+}
+
+// A bastion that only a client or a leaving node needs does not stop the
+// servers. Its login is tried first, so the fault is said before they are
+// changed. For a server the error comes at once, and says it alone.
+func TestBastion_WarningOfAFailedLogin(t *testing.T) {
+	master := startNode(t, "s1", "x")
+	bastion := sshtest.Start(t, sshtest.Options{Password: "right"})
+	const behind = "connection: {bastion: us-east, ssh_user: root, ssh_password: x}}"
+	direct := fmt.Sprintf("{host: 127.0.0.1, hostname: s1, connection: {ssh_port: %d, ssh_user: root, ssh_password: x}}", master.Port)
+	for _, tt := range []struct {
+		name, master, rest string
+		warnings           int
+	}{
+		{"clients", direct, "  clients:\n    - {host: 10.1.0.21, " + behind + "\n    - {host: 10.1.0.22, " + behind + "\n", 1},
+		{"a leaving node", direct, "  decommission:\n    - {hostname: w1, host: 10.1.0.21, role: client, " + behind + "\n", 1},
+		{"a server", "{host: 10.1.0.11, " + behind, "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_password: wrong-secret", tt.master)+tt.rest)
+			if err := r.loadInventory(); err != nil {
+				t.Fatal(err)
+			}
+			out := captureStdout(t, func() { r.openBastions(t.Context()) })
+			if n := strings.Count(out, "[WARN]"); n != tt.warnings {
+				t.Errorf("%d warnings, want %d:\n%s", n, tt.warnings, out)
+			}
+			if tt.warnings > 0 && (!strings.Contains(out, "[WARN] bastion us-east (") || !strings.Contains(out, "unable to authenticate")) {
+				t.Errorf("the warning says too little:\n%s", out)
+			}
+			if strings.Contains(out, "wrong-secret") {
+				t.Errorf("the password is in the output:\n%s", out)
+			}
+		})
+	}
+}
+
 // Ten nodes behind a bastion that refuses the login: it is tried once, and
 // one message says it, with the nodes. Too many tries lock the user out.
 func TestBastion_LoginFailsOnce(t *testing.T) {
@@ -318,6 +385,51 @@ func TestBastion_BrokenSession(t *testing.T) {
 	}
 }
 
+// The password of the bastion changed during the run, and its session breaks:
+// one more login says so, not one for each node.
+func TestBastion_LoginRefusedAfterABreak(t *testing.T) {
+	node := startNode(t, "s1", "x")
+	bastion := sshtest.Start(t, sshtest.Options{Password: "b", Forward: func(string) (string, error) { return node.Addr(), nil }})
+	r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_password: b",
+		"{host: 10.1.0.11, connection: {bastion: us-east, ssh_user: root, ssh_password: x}}"))
+	r.openBastions(t.Context())
+	bastion.SetPassword("another")
+	bastion.Break()
+	for range 5 {
+		if _, err := r.createConnector(&r.plan.Inventory.Masters[0]); err == nil || !strings.Contains(err.Error(), "bastion us-east (") {
+			t.Errorf("got %v", err)
+		}
+	}
+	if n := bastion.Logins.Load(); n != 2 {
+		t.Errorf("%d logins, want 2", n)
+	}
+}
+
+// An abort while the bastion is gone without a word: the run ends after some
+// seconds.
+func TestBastion_AbortWithADeadBastion(t *testing.T) {
+	started, wait := make(chan struct{}), make(chan struct{})
+	first := sync.OnceFunc(func() { close(started) })
+	node := sshtest.Start(t, sshtest.Options{Password: "x", Exec: func(string, []byte) (string, string, uint32) {
+		first()
+		<-wait
+		return "", "", 0
+	}})
+	t.Cleanup(func() { close(wait) })
+	bastion := sshtest.Start(t, sshtest.Options{Password: "b", Forward: func(string) (string, error) { return node.Addr(), nil }})
+	r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_password: b",
+		"{host: 10.1.0.11, connection: {bastion: us-east, ssh_user: root, ssh_password: x}}",
+		"{host: 10.1.0.12, connection: {bastion: us-east, ssh_user: root, ssh_password: x, host_key_checking: off}}"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.Abort = ctx
+	go func() { <-started; t.Cleanup(bastion.Freeze()); cancel() }()
+	start := time.Now()
+	if err := r.Apply(ctx); !errors.Is(err, context.Canceled) || time.Since(start) > 15*time.Second {
+		t.Errorf("after %s: %v", time.Since(start), err)
+	}
+}
+
 // An abort ends a login that waits for a silent bastion.
 func TestBastion_AbortDuringTheLogin(t *testing.T) {
 	bastion := sshtest.Start(t, sshtest.Options{Silent: true})
@@ -405,7 +517,9 @@ inventory:
     - {name: us-east, host: 192.0.2.1, ssh_user: jump, ssh_password: b}
     - {name: new, host: 192.0.2.2, ssh_user: jump, ssh_password: b}
     - {name: door, host: 192.0.2.3}
+    - {name: nat, host: 10.9.0.7}
   masters: [{host: 10.9.0.1, hostname: s1, connection: {bastion: door, forward_port: 2200}}]
+  clients: [{host: 10.9.0.7, hostname: s2}]
   decommission: [{hostname: w2` + entry + "}]\n"
 	}
 	name := func(s string) *string { return &s }
@@ -433,6 +547,10 @@ inventory:
 		{"only a port, nothing stored", ", connection: {forward_port: 2203}", "", 0, "error: decommission w2: connection.forward_port"},
 		{"a stored bastion without a login", "", "door", 0, "error: decommission w2: "},
 		{"the port of a node of the plan", "", "door", 2200, "error: decommission w2: "},
+		{"the stored port is the SSH port of a node of the plan", "", "nat", 22, "error: decommission w2: 10.9.0.7:22 is the SSH address of s2 in the plan"},
+		{"the stored port is that of the bastion itself", "", "us-east", 22, "error: decommission w2: 192.0.2.1:22 is the SSH port of the bastion us-east"},
+		{"the SSH port of a direct node is a port of a node of the plan", `, connection: {bastion: "", ssh_port: 2200}`, "us-east", 0,
+			"error: decommission w2: its SSH address 192.0.2.3:2200 "},
 		{"a machine that is gone, the port of a node of the plan", ", unreachable: true", "door", 2200, "door:2200 root"},
 	}
 	for _, tt := range tests {
@@ -440,6 +558,9 @@ inventory:
 			inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
 			c := &inst.Nodes["w2"].Node.Connection
 			c.SSHKeyPath, c.ForwardPort = "keys/w2", tt.port
+			if strings.Contains(tt.want, "192.0.2.3:2200") {
+				inst.Nodes["w2"].Node.Host = "192.0.2.3"
+			}
 			if tt.bastion != "" {
 				c.Bastion = name(tt.bastion)
 			}
@@ -494,6 +615,154 @@ inventory:
 	}
 	if _, err := InventoryReport(r.plan, nil); err == nil || !strings.Contains(err.Error(), `connection.bastion "old"`) {
 		t.Errorf("plan: %v", err)
+	}
+}
+
+// What the entry writes about the connection counts, key by key. The rest is
+// that of the installed node, also when the entry has no login of its own.
+func TestDecommission_WrittenConnectionKeys(t *testing.T) {
+	name := "us-east"
+	stored := config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHKeyPath: "keys/w2", SSHKeyPassphrase: "phrase", SSHPort: 2222,
+		Become: true, BecomeMethod: "sudo", BecomePassword: "root-secret", HostKeyChecking: config.HostKeyStrict, KnownHostsFile: "kh", Bastion: &name}
+	other := "new"
+	tests := []struct {
+		name, entry string
+		stored      func(c *config.ConnectionConfig) // how the stored one differs
+		want        func(c *config.ConnectionConfig) // what differs from the stored one
+	}{
+		{"nothing", "{}", nil, func(*config.ConnectionConfig) {}},
+		{"only the bastion keeps strict", "{bastion: new}", nil, func(c *config.ConnectionConfig) { c.Bastion = &other }},
+		{"strict and its file over off", "{bastion: new, forward_port: 2203, host_key_checking: strict, known_hosts_file: mine}",
+			func(c *config.ConnectionConfig) { c.HostKeyChecking, c.KnownHostsFile = config.HostKeyOff, "" },
+			func(c *config.ConnectionConfig) {
+				c.Bastion, c.ForwardPort, c.HostKeyChecking, c.KnownHostsFile = &other, 2203, config.HostKeyStrict, "mine"
+			}},
+		{"only strict over tofu", "{host_key_checking: strict}", func(c *config.ConnectionConfig) { c.HostKeyChecking = config.HostKeyTOFU },
+			func(c *config.ConnectionConfig) { c.HostKeyChecking = config.HostKeyStrict }},
+		{"only the file keeps strict", "{known_hosts_file: mine}", nil, func(c *config.ConnectionConfig) { c.KnownHostsFile = "mine" }},
+		{"the file with a user keeps strict", "{known_hosts_file: mine, ssh_user: deploy}", nil, func(c *config.ConnectionConfig) { c.KnownHostsFile = "mine" }},
+		{"only the port", "{ssh_port: 2200}", nil, func(c *config.ConnectionConfig) { c.SSHPort = 2200 }},
+		{"only become", "{become: true, become_method: doas}", func(c *config.ConnectionConfig) { c.Become, c.BecomePassword = false, "" },
+			func(c *config.ConnectionConfig) { c.Become, c.BecomeMethod, c.BecomePassword = true, "doas", "" }},
+		{"only the password of become", "{become_password: new-secret}", nil, func(c *config.ConnectionConfig) { c.BecomePassword = "new-secret" }},
+		{"only the passphrase", "{ssh_key_passphrase: p2}", nil, func(c *config.ConnectionConfig) { c.SSHKeyPassphrase = "p2" }},
+		{"another key, the stored user", "{ssh_key_path: keys/new}", nil, func(c *config.ConnectionConfig) { c.SSHKeyPath, c.SSHKeyPassphrase = "keys/new", "" }},
+		{"a key file over a stored key", "{ssh_key_path: keys/new}", func(c *config.ConnectionConfig) { c.SSHKeyPath, c.SSHPrivateKey = "", "PEM" },
+			func(c *config.ConnectionConfig) {
+				c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHPrivateKey = "keys/new", "", ""
+			}},
+		// The escalation belongs to the user, and so does its password.
+		{"another user, the stored key", "{ssh_user: ops}", nil, func(c *config.ConnectionConfig) {
+			c.SSHUser, c.Become, c.BecomeMethod, c.BecomePassword = "ops", false, "", ""
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+			had := stored
+			if tt.stored != nil {
+				tt.stored(&had)
+			}
+			inst.Nodes["w2"].Node.Connection = had
+			want := had
+			tt.want(&want)
+			decom, _, err := resolveDecommission(loadPlan(t, `metadata: {region: eu}
+inventory:
+  bastions:
+    - {name: us-east, host: 192.0.2.1, ssh_user: jump, ssh_password: b}
+    - {name: new, host: 192.0.2.2, ssh_user: jump, ssh_password: b}
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  decommission: [{hostname: w2, connection: `+tt.entry+"}]\n"), inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := decom[0].Connection
+			if got.Bastion == nil || *got.Bastion != *want.Bastion {
+				t.Errorf("bastion %v, want %s", got.Bastion, *want.Bastion)
+			}
+			got.Bastion, want.Bastion = nil, nil
+			if got != want {
+				t.Errorf("got  %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
+// A node was installed without a check of its key. The entry names another
+// way and asks for the check: the wrong machine at the end of that way is
+// refused before the login.
+func TestDecommission_StrictOfTheEntry(t *testing.T) {
+	right, wrong := startNode(t, "w2", "x"), startNode(t, "w5", "x")
+	master := startNode(t, "s1", "x")
+	bastion := sshtest.Start(t, sshtest.Options{Password: "b"})
+	known := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(known, []byte(sshtest.KnownHostsLine("10.9.0.2", right.HostKey())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := bastionRunner(t, nil, bastionPlan(bastion, "", fmt.Sprintf("{host: 10.1.0.11, hostname: s1, connection: {bastion: us-east, forward_port: %d}}", master.Port))+
+		fmt.Sprintf("  decommission: [{hostname: w2, connection: {bastion: us-east, forward_port: %d, host_key_checking: strict, known_hosts_file: %q}}]\n",
+			wrong.Port, filepath.ToSlash(known)))
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	c := &inst.Nodes["w2"].Node.Connection
+	c.SSHUser, c.SSHPassword, c.HostKeyChecking = "root", "x", config.HostKeyOff
+	decom, _, err := resolveDecommission(r.plan, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.createConnector(&decom[0].NodeConfig); err == nil || !strings.Contains(err.Error(), "host key") {
+		t.Errorf("the wrong machine: %v", err)
+	}
+	if n := wrong.Logins.Load(); n != 0 {
+		t.Errorf("%d logins at the wrong machine", n)
+	}
+}
+
+// Two entries that lead to one machine would uninstall it twice, and leave
+// the other one as it is.
+func TestDecommission_TwoNodesAtOneAddress(t *testing.T) {
+	name := func(s string) *string { return &s }
+	tests := []struct {
+		name, w2, w3 string
+		w3Host       string
+		wantErr      bool
+	}{
+		{"the port of the other one", "", ", connection: {bastion: us-east, forward_port: 2202}", "", true},
+		{"a port of its own", "", ", connection: {bastion: us-east, forward_port: 2203}", "", false},
+		{"the SSH port of the other one", `, connection: {bastion: "", ssh_port: 2203}`, ", connection: {bastion: router, forward_port: 2203}", "", true},
+		{"the same host through the bastion", ", connection: {bastion: new}", ", connection: {bastion: new}", "10.9.0.2", true},
+		{"the other one is gone", ", unreachable: true", ", connection: {bastion: us-east, forward_port: 2202}", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := installedWith(map[string]string{"s1": "master", "w2": "client", "w3": "client"})
+			c := &inst.Nodes["w2"].Node.Connection
+			c.Bastion, c.ForwardPort = name("us-east"), 2202
+			if tt.w3Host != "" {
+				inst.Nodes["w3"].Node.Host = tt.w3Host
+			}
+			for _, order := range []string{
+				"{hostname: w2" + tt.w2 + "}, {hostname: w3" + tt.w3 + "}",
+				"{hostname: w3" + tt.w3 + "}, {hostname: w2" + tt.w2 + "}",
+			} {
+				_, _, err := resolveDecommission(loadPlan(t, `metadata: {region: eu}
+inventory:
+  bastions:
+    - {name: us-east, host: 192.0.2.1}
+    - {name: new, host: 192.0.2.2, ssh_user: jump, ssh_password: b}
+    - {name: router, host: 10.9.0.2}
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  decommission: [`+order+"]\n"), inst)
+				if !tt.wantErr {
+					if err != nil {
+						t.Error(err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), "w2") || !strings.Contains(err.Error(), "w3") {
+					t.Errorf("got %v", err)
+				}
+			}
+		})
 	}
 }
 

@@ -53,7 +53,7 @@ inventory:
       purge_data: true            # also delete data, log and application directories
 ```
 
-An entry needs the hostname or host of a node in the installed list. It may give its own connection settings (another user or key); the rest of the node (hostname, platform, architecture, paths) still comes from the list, and so do the SSH port and the host key checking (with its `known_hosts_file`) when the entry does not set them. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
+An entry needs the hostname or host of a node in the installed list. Each key that the entry sets under `connection` counts, and the others stay as the node was installed. Two groups belong together: a key or a password of the entry replaces all stored credentials, and with another `ssh_user` the stored `become` keys do not count. `become: false` alone does not switch off a stored `become`. The rest of the node (hostname, platform, architecture, paths) still comes from the list. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
 
 ### A node behind a bastion
 
@@ -62,11 +62,14 @@ The list of installed nodes keeps the name of the [bastion](configuration.md#bas
 | `connection` of the entry | How the deployer reaches the node |
 | --- | --- |
 | without `bastion` and `forward_port` | As it was installed |
-| only `bastion` or `forward_port` | The new way, with the stored user and key |
-| another `bastion` without `forward_port` | Through a tunnel. The stored port belongs to the old bastion and is not used |
+| only `forward_port` | Through this port of the stored bastion |
+| another `bastion` | Through a tunnel, or through the `forward_port` of the entry. The stored port belongs to the old bastion and is not used |
+| the stored `bastion` without `forward_port` | As it was installed. A stored port stays |
 | `bastion: ""` | Directly |
 
-`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, or when the stored port leads to a node of the plan now. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
+The user and the key are the stored ones when the entry has none. To change from a stored port to a tunnel through the same bastion, add the machine to `bastions` once more under another name, with a login, and use this name in the entry.
+
+`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, or when two entries have the same way. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
 
 The removal runs in the post-cluster stage, after the remaining nodes were rolled out and after the ACL bootstrap; with ACLs the management token is required. Clients go first, then servers one at a time.
 

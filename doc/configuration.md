@@ -849,7 +849,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | --- | --- | --- |
 | `hostname` / `host` | | The node; for a node in the installed list one of them is enough |
 | `role` | from the installed list | `master` or `client`; required for a node not in the list |
-| `connection` and other node keys | from the installed list | Required for a node not in the list. An entry with its own `connection` keeps the `ssh_port` and `host_key_checking` of the installed node when it does not set them; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
+| `connection` and other node keys | from the installed list | Required for a node not in the list. Each key that the entry sets under `connection` counts, and the others are the installed node's; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
 | `drain_deadline` | `600` | Seconds a client's allocations have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir` |
 | `unreachable` | `false` | The machine is gone for good: it is taken out of the cluster without a connection to it, nothing is uninstalled, and it is forgotten. Without it a node that cannot be reached fails the `apply`. Cannot be combined with `purge_data` |
@@ -916,8 +916,9 @@ A node uses a bastion in one of two ways:
 
 - `host` stays the address of the node itself. It names the node in the output, and the other nodes use it.
 - The connection to the node is encrypted from end to end. The bastion never sees the credentials of a node, and a node never sees those of the bastion.
-- All nodes of a run share one session with the bastion. The deployer opens it before it changes any node. If the login fails, it is tried once and reported once, and all nodes behind the bastion count as unreachable.
+- All nodes of a run share one session with the bastion. The deployer opens it before it changes any node. If the login fails, it is tried once and reported once, and all nodes behind the bastion count as unreachable. When only clients or leaving nodes need the bastion, a warning says so at the start, and the servers are still set up.
 - If the session breaks during a run, the commands on these nodes fail, and the error names the bastion. The next `apply` continues.
+- If a node behind the bastion stops answering, its commands end after two to three minutes, and the error names the node. A command that runs for long without output is not cut.
 - Only the SSH connections of the deployer to the nodes go through the bastion. For the API of the cluster, [`workbook`](workbook.md) and [`gitops`](gitops.md) have `proxy` blocks.
 
 `validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `forward_port` that is the SSH port of a node without a `bastion` or of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. A bastion with only a `host` may be a router, so its port 22 can lead to a node. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways.
