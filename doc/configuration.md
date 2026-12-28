@@ -95,7 +95,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | --- | --- | --- |
 | `version` | `v0.1.0` | Release tag with its `v` (`v1.2.3`) for `official` and `custom-url` |
 | `source` | `official` | `official`: GitHub release archive verified with `SHA256SUMS` (Alpine nodes get the `_musl` archive). `custom-url`: same layout under `download_base_url`. `local-path`: binary or archive from the operator machine. `host-package`: the binary comes from a package installed by `host_packages` (apt, dnf or apk) |
-| `download_base_url` | GitHub releases of Norca (`official`) | Base URL for `official` / `custom-url`; required for `custom-url` |
+| `download_base_url` | GitHub releases of Norca (`official`) | Base URL for `official` / `custom-url`; required for `custom-url`. A download, and the binary in it, can have 1 GiB at most |
 | `local_binary_path` | | File for `local-path`: a binary or a `.tar.gz` / `.zip` archive; `{os}` and `{arch}` are replaced, and `{musl}` is `_musl` for an Alpine node and empty for the others (`norca_{os}_{arch}{musl}`) |
 | `checksum_sha256` | | Optional digest the artifact must match. It is the digest of one file, so it is valid only while the plan needs one file: the archive of one platform, or with `local-path` one local file that several platforms share (a static build for glibc and Alpine nodes). A second file (nodes of another architecture, Alpine nodes next to others, an install script with a glibc and an Alpine family) is an error that names `checksums_sha256`. Not together with `checksums_sha256` |
 | `checksums_sha256` | | Optional digest per platform, keyed by the platform part of the archive names: `linux_amd64`, `linux_arm64`, `linux_amd64_musl` (the Alpine build), `windows_amd64`, ... A platform without an entry is checked as without any digest: with the `SHA256SUMS` of the release (with `local-path`, not at all) |
@@ -108,7 +108,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `install` | `true` | Install the CNI reference plugins on Linux nodes that run a client |
 | `version` | `v1.9.1` | Plugins release, with its `v` |
 | `source` | `official` | `official`, `custom-url` or `local-path` |
-| `download_base_url` | GitHub releases of containernetworking/plugins (`official`) | For `official` / `custom-url`; required for `custom-url` |
+| `download_base_url` | GitHub releases of containernetworking/plugins (`official`) | For `official` / `custom-url`; required for `custom-url`. A download can have 1 GiB at most |
 | `local_archive_path` | | Archive for `local-path`; `{arch}` is replaced |
 | `checksum_sha256` | | Optional digest of the archive; valid only while the plan needs the archive of one architecture, as `release.checksum_sha256` |
 | `checksums_sha256` | | Optional digest per architecture: `linux_amd64`, `linux_arm64`, ... (no `_musl`: the plugins serve every C library). A missing one is checked with the `.sha256` file next to the archive. Not together with `checksum_sha256` |
@@ -517,7 +517,7 @@ Programs that are one file, such as an exporter or a tool of your own. See [Prog
 | Key | Default | Description |
 | --- | --- | --- |
 | `name` | | Unique, also without regard to capitals: letters, digits, `_`, `.` and `-`, not `.` or `-` first. The name of the file on the node, with `.exe` added on Windows |
-| `url` | | Where the deployer downloads the file: `https` only, without credentials in it |
+| `url` | | Where the deployer downloads the file: `https` only, without credentials in it. The file can have 1 GiB at most, and so can the program that `extract` takes out of it |
 | `file` | | A file on the operator machine, relative to the plan. Exactly one of `url` and `file` |
 | `extract` | | The one file to take out of a `.tar.gz`, `.tgz` or `.zip`: its name, or the end of its path in the archive (`bin/tool`) when the name is there more than once. For Windows it can leave out the `.exe`: `tool` takes `tool.exe`, and `tool` only when there is no `tool.exe`. Without it the file is copied as it is |
 | `checksum_sha256` | | The SHA-256 of the file of `url` or `file` (the archive, not the program in it), when all nodes need the same file. Checked for `file` too |

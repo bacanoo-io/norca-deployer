@@ -437,6 +437,40 @@ func TestCNIChecksums(t *testing.T) {
 	}
 }
 
+// The size of a download is limited, for the release and the CNI archive too.
+func TestDownloadLimit(t *testing.T) {
+	archive := bytes.Repeat([]byte("x"), 1000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name, ok := strings.CutSuffix(filepath.Base(r.URL.Path), ".sha256"); ok {
+			fmt.Fprintf(w, "%s  %s\n", hexSum(archive), name)
+			return
+		}
+		w.Write(archive)
+	}))
+	defer srv.Close()
+	sum := hexSum(archive)
+	plan := cniPlan(srv.URL)
+	plan.Release.Source, plan.Release.DownloadBaseURL, plan.Release.ChecksumSHA256 = "custom-url", srv.URL, sum
+	for limit, want := range map[int64]bool{int64(len(archive)): true, int64(len(archive)) - 1: false} {
+		res := quickResolver(plan, t.TempDir())
+		res.maxBytes = limit
+		_, cniErr := res.CNIArchive(t.Context(), "amd64")
+		_, releaseErr := res.NorcaBinary(t.Context(), "linux", "amd64", LibcGlibc)
+		if want {
+			// The release has no real archive here: only its size is meant.
+			if cniErr != nil || releaseErr != nil && strings.Contains(releaseErr.Error(), "larger than") {
+				t.Errorf("limit %d: %v, %v", limit, cniErr, releaseErr)
+			}
+			continue
+		}
+		for _, err := range []error{cniErr, releaseErr} {
+			if err == nil || !strings.Contains(err.Error(), "the file is larger than") {
+				t.Errorf("limit %d: got %v", limit, err)
+			}
+		}
+	}
+}
+
 func TestChecksumMismatchRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".sha256") {

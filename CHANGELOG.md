@@ -255,6 +255,8 @@ GitHub release.
 
 ### Changed
 
+- A download of the deployer can have 1 GiB at most: the archive of the Norca release, the CNI archive and the programs
+  of `programs`, also from a `custom-url`. A larger one ends with an error that names the limit.
 - `cni_subnet` and `cni_plugins` of `client_settings`, `client_defaults` and `node_scaling.client` are refused: the
   deployer never applied them, so a plan that set one looked as if it worked. Remove the keys from the plan.
 - The API calls through `norca operator api` read the HTTP status also when the command fails: Norca now exits with 1
