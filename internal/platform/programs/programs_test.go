@@ -6,6 +6,7 @@ package programs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -26,6 +27,8 @@ type host struct {
 	dir  string // of the program files on the deployer machine
 	// copies are the uploads that were made.
 	copies []string
+	// fail is a program whose upload is cut.
+	fail string
 }
 
 func newHost(t *testing.T, windows bool) *host {
@@ -42,7 +45,13 @@ func newHost(t *testing.T, windows bool) *host {
 
 func (h *host) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
 	h.copies = append(h.copies, dest)
-	return h.FakeConnector.CopyFile(src, dest, mode)
+	if err := h.FakeConnector.CopyFile(src, dest, mode); err != nil {
+		return err
+	}
+	if h.fail != "" && strings.Contains(dest, h.fail) {
+		return errors.New("the connection is lost")
+	}
+	return nil
 }
 
 // want sets the programs of the plan: pairs of a name and a content.
@@ -238,13 +247,144 @@ func TestSync_BrokenRun(t *testing.T) {
 	})
 }
 
+// An upload that was cut leaves a file under its hidden name. It goes when
+// the plan does not have the program any more, though it was never placed.
+func TestSync_CutUploadOfARemovedProgram(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		h := newHost(t, windows)
+		h.want(t, "one", "1")
+		h.sync(t)
+		h.want(t, "one", "1", "two", "2")
+		h.fail = "two"
+		if _, err := Sync(t.Context(), h, h.spec); err == nil {
+			t.Fatal("the upload was not cut")
+		}
+		h.fail = ""
+		cut := (&node{windows: windows}).join(entry{Name: "two", Dir: h.spec.Dir}, uploadSuffix)
+		if h.Files[cut] == nil {
+			t.Fatalf("the files are %v", h.Files)
+		}
+		h.want(t, "one", "1")
+		if changed, _ := h.sync(t); len(changed) != 0 || h.Files[cut] != nil {
+			t.Fatalf("changed %v, files %v", changed, h.Files)
+		}
+	})
+}
+
+// The deployer deletes a directory only when it made it, and the record says
+// so. A record without the key is one of a directory that it did not make.
+func TestSync_DirectoryOfSomebodyElse(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		remove := map[string]func(t *testing.T, h *host){
+			"without programs": func(t *testing.T, h *host) { h.want(t); h.sync(t) },
+			"decommission": func(t *testing.T, h *host) {
+				if err := Remove(t.Context(), h, windows); err != nil {
+					t.Fatal(err)
+				}
+			},
+		}
+		for name, fn := range remove {
+			for _, tt := range []struct {
+				name string
+				set  func(h *host) // before the first program
+				then func(h *host) // after it
+				kept bool
+			}{
+				{"made by the deployer", func(*host) {}, func(*host) {}, false},
+				{"there before", func(h *host) { h.node.Dirs[h.spec.Dir] = true }, func(*host) {}, true},
+				{"a record without the key", func(*host) {}, func(h *host) {
+					var rec map[string]any
+					if err := json.Unmarshal(h.Files[h.record()], &rec); err != nil {
+						t.Fatal(err)
+					}
+					data, err := json.Marshal(map[string]any{"programs": rec["programs"]})
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.Files[h.record()] = data
+				}, true},
+			} {
+				t.Run(name+"/"+tt.name, func(t *testing.T) {
+					h := newHost(t, windows)
+					tt.set(h)
+					h.want(t, "one", "1")
+					h.sync(t)
+					tt.then(h)
+					// A second version keeps what the record says.
+					h.want(t, "one", "2")
+					h.sync(t)
+					fn(t, h)
+					if h.node.Dirs[h.spec.Dir] != tt.kept || len(h.Files) != 0 {
+						t.Errorf("directories %v, files %v", h.node.Dirs, h.Files)
+					}
+				})
+			}
+		}
+	})
+	// The directory that the deployer made is a link to another one now.
+	h := newHost(t, false)
+	h.want(t, "one", "1")
+	h.sync(t)
+	h.node.Links["/opt/norca/programs"] = "/srv/mine"
+	h.node.Dirs["/srv/mine"] = true
+	h.want(t)
+	h.sync(t)
+	if !h.node.Dirs["/srv/mine"] {
+		t.Error("the directory behind the link was deleted")
+	}
+}
+
+// The error says which directory is meant, and what helps: the programs of an
+// earlier apply can be in another one than those of the plan.
+func TestSync_UnsafeDirectoryIsNamed(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		next, parent, nextParent := "/srv/programs", "/opt", "/srv"
+		if windows {
+			next, parent, nextParent = `D:\new\programs`, `C:\norca-programs`, `D:\new`
+		}
+		h := newHost(t, windows)
+		first := h.spec.Dir
+		check := func(what string, err error, parts ...string) {
+			t.Helper()
+			for _, p := range parts {
+				if err == nil || !strings.Contains(err.Error(), p) {
+					t.Errorf("%s: no %q in: %v", what, p, err)
+				}
+			}
+		}
+		h.want(t, "one", "1")
+		h.node.Unsafe[parent] = "has the mode 775"
+		_, err := Sync(t.Context(), h, h.spec)
+		check("a new directory", err, "programs_dir "+first, parent+" has the mode 775", "or set another programs_dir")
+		delete(h.node.Unsafe, parent)
+		h.sync(t)
+
+		h.node.Unsafe[parent] = "has the mode 775"
+		_, err = Sync(t.Context(), h, h.spec)
+		check("the same directory", err, first+", which has the programs of an earlier apply", parent+" has the mode 775", "Another programs_dir does not help")
+		h.spec.Dir = next
+		_, err = Sync(t.Context(), h, h.spec)
+		check("the old directory", err, first+", which has the programs of an earlier apply", parent+" has the mode 775", "Another programs_dir does not help")
+		err = Remove(t.Context(), h, windows)
+		check("a decommission", err, first+", which has the programs of an earlier apply", parent+" has the mode 775")
+		if h.Files[h.path("one")] != nil || len(h.Files) != 2 {
+			t.Errorf("the files are %v", h.Files)
+		}
+		delete(h.node.Unsafe, parent)
+		h.node.Unsafe[nextParent] = "has the mode 775"
+		_, err = Sync(t.Context(), h, h.spec)
+		check("the new directory", err, "programs_dir "+next, nextParent+" has the mode 775", "or set another programs_dir")
+	})
+}
+
 func TestSync_RecordNotReadable(t *testing.T) {
 	both(t, func(t *testing.T, windows bool) {
 		for name, content := range map[string]string{
 			"empty": "", "cut": `{"programs": [{"na`, "null": "null", "another file": "{}",
-			"a path as name":        `{"programs": [{"name": "../../etc/passwd", "dir": "DIR"}]}`,
-			"a system directory":    `{"programs": [{"name": "sh", "dir": "SYSTEM"}]}`,
-			"no absolute directory": `{"programs": [{"name": "sh", "dir": "programs"}]}`,
+			"a path as name":                  `{"programs": [{"name": "../../etc/passwd", "dir": "DIR"}]}`,
+			"a system directory":              `{"programs": [{"name": "sh", "dir": "SYSTEM"}]}`,
+			"no absolute directory":           `{"programs": [{"name": "sh", "dir": "programs"}]}`,
+			"a system directory that it made": `{"programs": [{"name": "one", "dir": "DIR"}], "made_dirs": ["SYSTEM"]}`,
 		} {
 			t.Run(name, func(t *testing.T) {
 				h := newHost(t, windows)
@@ -384,7 +524,7 @@ func TestWindowsCommandLength(t *testing.T) {
 	dir := `C:\` + strings.Repeat("d", 100)
 	name := strings.Repeat("n", 63)
 	for _, call := range []string{
-		n.call("real_dir", "checked", dir), "system_dirs", n.call("dir_state", dir), n.call("file_state", dir, name), n.call("make_dir", dir),
+		n.call("real_dir", "checked", dir), "system_dirs", n.call("dir_state", dir), n.call("file_state", dir, name), n.call("make_dir", dir), n.call("own", dir, name),
 		n.call("clean", dir, name), n.call("place", dir, name, strings.Repeat("a", 64)), n.call("remove", dir, name), n.call("remove_dir", dir),
 		n.call("check_record", WindowsDir), n.call("secure_dir", WindowsDir), n.call("move_record", WindowsRecordPath),
 		n.call("remove_record", WindowsRecordPath),

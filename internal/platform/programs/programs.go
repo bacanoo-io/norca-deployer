@@ -59,17 +59,18 @@ type Spec struct {
 // It returns the names of the programs that it placed or deleted.
 func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []string, err error) {
 	n := &node{ctx: ctx, conn: conn, host: spec.Host, windows: spec.Windows, out: spec.Out}
-	old, found, err := n.readRecord()
+	rec, found, err := n.readRecord()
 	if err != nil {
 		return nil, err
 	}
 	if !found && len(spec.Programs) == 0 {
 		return nil, nil
 	}
-	dir, err := n.resolve(spec, old)
+	dir, err := n.resolve(spec, &rec)
 	if err != nil {
 		return nil, err
 	}
+	old := rec.Programs
 
 	want := map[entry]Program{}
 	for _, p := range spec.Programs {
@@ -80,6 +81,7 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		return nil, err
 	}
 	var place, clean, remove []entry
+	var own []string
 	for _, e := range sorted(want) {
 		s := states[n.key(e)]
 		// An old name that is written in another way is the same program.
@@ -90,16 +92,21 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		}
 		if s.kind != "program" || !s.ok || s.sha != want[e].SHA256 {
 			place = append(place, e)
+			// make_dir of Windows tests the rights of all files in it.
+			if n.windows && s.kind == "program" && !s.ok {
+				own = append(own, n.call("own", e.Dir, e.Name))
+			}
 		} else if s.old {
 			clean = append(clean, e)
 		}
 	}
 	for _, e := range old {
-		if s := states[n.key(e)]; !n.has(want, e) && (s.kind != "none" || s.old) {
+		// Also one that is not there: an upload that was cut can be.
+		if !n.has(want, e) {
 			remove = append(remove, e)
 		}
 	}
-	final := record{Programs: sorted(want)}
+	final := record{Programs: sorted(want), MadeDirs: rec.MadeDirs}
 	if len(place)+len(clean)+len(remove) == 0 && (dirOK || len(want) == 0) && slices.Equal(old, final.Programs) {
 		return nil, nil
 	}
@@ -110,17 +117,26 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		}
 	}
 	if len(want) > 0 {
-		// The record has the names to come before the first of the files, so
-		// a run that breaks leaves no file that nobody knows.
-		if err := n.writeRecord(record{Programs: n.union(old, final.Programs)}); err != nil {
+		out, err := n.run("programs directory", append(own, n.call("make_dir", dir), n.call("real_dir", "checked", dir))...)
+		if err != nil {
 			return nil, err
 		}
-		cmds := []string{n.call("make_dir", dir), n.call("real_dir", "checked", dir)}
+		if slices.Contains(answers(out, "dir"), "made") && !n.madeDir(final, dir) {
+			final.MadeDirs = append(final.MadeDirs, dir)
+		}
+		// The record has the names to come before the first of the files, so
+		// a run that breaks leaves no file that nobody knows.
+		if err := n.writeRecord(record{Programs: n.union(old, final.Programs), MadeDirs: final.MadeDirs}); err != nil {
+			return nil, err
+		}
+		var cmds []string
 		for _, e := range slices.Concat(place, clean) {
 			cmds = append(cmds, n.call("clean", e.Dir, e.Name))
 		}
-		if _, err := n.run("programs directory", cmds...); err != nil {
-			return nil, err
+		if len(cmds) > 0 {
+			if _, err := n.run("programs directory", cmds...); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, e := range place {
@@ -134,18 +150,20 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		return changed, err
 	}
 	for _, e := range remove {
-		if !slices.Contains(kept, e) {
+		if s := states[n.key(e)]; !slices.Contains(kept, e) && (s.kind != "none" || s.old) {
 			changed = append(changed, e.Name)
 		}
 	}
 	final.Programs = n.union(final.Programs, kept)
-	// A directory that has no program any more goes too, when it is empty.
-	unused := slices.DeleteFunc(slices.Clone(old), func(o entry) bool {
-		return slices.ContainsFunc(final.Programs, func(e entry) bool { return n.key(e).Dir == n.key(o).Dir })
-	})
-	if err := n.removeDirs(unused); err != nil {
+	// A directory that has no program any more goes too, when it is empty and
+	// the deployer made it.
+	unused := func(d string) bool {
+		return !slices.ContainsFunc(final.Programs, func(e entry) bool { return n.sameDir(e.Dir, d) })
+	}
+	if err := n.removeDirs(slices.DeleteFunc(slices.Clone(final.MadeDirs), func(d string) bool { return !unused(d) })); err != nil {
 		return changed, err
 	}
+	final.MadeDirs = slices.DeleteFunc(final.MadeDirs, unused)
 	return changed, n.writeRecord(final)
 }
 
@@ -153,13 +171,14 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 // that is decommissioned.
 func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
 	n := &node{ctx: ctx, conn: conn, windows: windows, out: io.Discard}
-	old, found, err := n.readRecord()
+	rec, found, err := n.readRecord()
 	if err != nil || !found {
 		return err
 	}
-	if _, err := n.resolve(Spec{Windows: windows}, old); err != nil {
+	if _, err := n.resolve(Spec{Windows: windows}, &rec); err != nil {
 		return err
 	}
+	old := rec.Programs
 	kept, err := n.remove(old)
 	if err != nil {
 		return err
@@ -168,7 +187,7 @@ func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
 		// The record stays, so the next apply finds the files.
 		return fmt.Errorf("the program %s still runs, so it cannot be deleted: stop it and apply again", n.join(kept[0], ""))
 	}
-	if err := n.removeDirs(old); err != nil {
+	if err := n.removeDirs(rec.MadeDirs); err != nil {
 		return err
 	}
 	return n.writeRecord(record{})
@@ -177,6 +196,9 @@ func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
 // record is the content of the record.
 type record struct {
 	Programs []entry `json:"programs"`
+	// MadeDirs are the directories that the deployer made. It deletes no
+	// other one.
+	MadeDirs []string `json:"made_dirs,omitempty"`
 }
 
 // entry is a program that the deployer put on the node: its name in the plan
@@ -236,6 +258,12 @@ func (n *node) key(e entry) entry {
 	return e
 }
 
+func (n *node) sameDir(a, b string) bool { return n.key(entry{Dir: a}) == n.key(entry{Dir: b}) }
+
+func (n *node) madeDir(rec record, dir string) bool {
+	return slices.ContainsFunc(rec.MadeDirs, func(d string) bool { return n.sameDir(d, dir) })
+}
+
 func (n *node) has(want map[entry]Program, e entry) bool {
 	for w := range want {
 		if n.key(w) == n.key(e) {
@@ -284,7 +312,8 @@ func (n *node) call(name string, args ...string) string {
 	return name
 }
 
-// run runs commands, each a call, in one step and returns the output.
+// run runs commands, each a call, in one step and returns the output, also
+// that of a command that failed.
 func (n *node) run(name string, calls ...string) (string, error) {
 	s := step.Step{Name: name, Apply: strings.Join(calls, "\n"), Functions: posixFunctions}
 	if n.windows {
@@ -302,10 +331,10 @@ func (n *node) run(name string, calls ...string) (string, error) {
 		}
 	}
 	res, err := (&step.Executor{Conn: n.conn, Host: n.host, Windows: n.windows, Out: n.out}).Run(n.ctx, &s)
-	if err != nil {
+	if res == nil {
 		return "", err
 	}
-	return res.Output, nil
+	return res.Output, err
 }
 
 // answers are the lines of an output that start with a word, without it.
@@ -321,43 +350,46 @@ func answers(out, word string) []string {
 
 // readRecord reads the record. One that cannot be read is an error: without
 // it nobody knows which files are the deployer's.
-func (n *node) readRecord() (programs []entry, found bool, err error) {
+func (n *node) readRecord() (rec record, found bool, err error) {
 	p := n.recordPath()
-	unreadable := func(err error) error {
-		return fmt.Errorf("the record of the programs, %s, cannot be read, so no program was changed or deleted: %w", p, err)
+	unreadable := func(err error) (record, bool, error) {
+		return record{}, false, fmt.Errorf("the record of the programs, %s, cannot be read, so no program was changed or deleted: %w", p, err)
 	}
 	ok, err := n.conn.FileExists(p)
 	if err != nil {
-		return nil, false, unreadable(err)
+		return unreadable(err)
 	}
 	if !ok {
-		return nil, false, nil
+		return record{}, false, nil
 	}
 	if n.windows {
 		if _, err := n.run("programs record", n.call("check_record", WindowsDir)); err != nil {
-			return nil, false, unreadable(err)
+			return unreadable(err)
 		}
 	}
 	data, err := n.conn.ReadFile(p)
 	if err != nil {
-		return nil, false, unreadable(err)
+		return unreadable(err)
 	}
-	var rec *record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, false, unreadable(err)
+		return unreadable(err)
 	}
-	if rec == nil || rec.Programs == nil {
-		return nil, false, unreadable(errors.New("it has no programs"))
+	if rec.Programs == nil {
+		return unreadable(errors.New("it has no programs"))
 	}
+	dirs := slices.Clone(rec.MadeDirs)
 	for _, e := range rec.Programs {
 		if !config.ValidProgramName(e.Name) {
-			return nil, false, unreadable(fmt.Errorf("the name %q is not one of a program", e.Name))
+			return unreadable(fmt.Errorf("the name %q is not one of a program", e.Name))
 		}
-		if err := config.RefusedProgramsDir(e.Dir, n.windows, nil); err != nil {
-			return nil, false, unreadable(err)
+		dirs = append(dirs, e.Dir)
+	}
+	for _, d := range dirs {
+		if err := config.RefusedProgramsDir(d, n.windows, nil); err != nil {
+			return unreadable(err)
 		}
 	}
-	return rec.Programs, true, nil
+	return rec, true, nil
 }
 
 // writeRecord writes the record, or deletes one without programs.
@@ -401,8 +433,10 @@ func (n *node) writeRecord(rec record) error {
 
 // resolve tests the directory of the spec, when it has programs, and those of
 // the record on the node. It returns the first without links, and changes
-// those of the record to it.
-func (n *node) resolve(spec Spec, old []entry) (string, error) {
+// those of the record to it. A directory that the deployer made and that is a
+// link now is not its own any more.
+func (n *node) resolve(spec Spec, rec *record) (string, error) {
+	old := rec.Programs
 	var checked, calls []string
 	if len(spec.Programs) > 0 {
 		checked = append(checked, spec.Dir)
@@ -429,8 +463,16 @@ func (n *node) resolve(spec Spec, old []entry) (string, error) {
 		}
 		calls = append(calls, n.call("real_dir", "other", d))
 	}
+	refused := func(i int, err error, link bool) error {
+		return n.refusedDir(checked[i], i == 0 && len(spec.Programs) > 0,
+			slices.ContainsFunc(old, func(e entry) bool { return e.Dir == checked[i] }), link, err)
+	}
 	out, err := n.run("programs directory", calls...)
 	if err != nil {
+		// The directories before the refused one have their answers.
+		if i := len(answers(out, "checked")); i < len(checked) && len(answers(out, "error")) > 0 {
+			err = refused(i, err, false)
+		}
 		return "", err
 	}
 	real := map[string][]string{}
@@ -460,14 +502,40 @@ func (n *node) resolve(spec Spec, old []entry) (string, error) {
 			if to != d {
 				err = fmt.Errorf("%s leads to another place: %w", d, err)
 			}
-			return "", fmt.Errorf("programs directory: %w", err)
+			return "", refused(i, fmt.Errorf("programs directory: %w", err), true)
 		}
 		resolved[d] = to
 	}
+	rec.MadeDirs = slices.DeleteFunc(rec.MadeDirs, func(d string) bool { return !n.sameDir(resolved[d], d) })
 	for i := range old {
 		old[i].Dir = resolved[old[i].Dir]
 	}
 	return resolved[spec.Dir], nil
+}
+
+// refusedDir adds to the error of a directory which one it is, that of the
+// plan or that of the programs that are on the node, and what helps. Nothing
+// is deleted in a directory that others can change: they could lead the
+// deletion to another file.
+func (n *node) refusedDir(dir string, planned, old, link bool, err error) error {
+	which, help := "programs_dir "+dir, "Give the directory that is named to root alone (chown root, chmod go-w)"
+	if n.windows {
+		help = "Give the directory that is named to the Administrators, and take the rights to change it from all others (icacls)"
+	}
+	if link {
+		help = "Take away the link"
+	}
+	switch {
+	case old:
+		if !planned {
+			which = dir
+		}
+		which += ", which has the programs of an earlier apply"
+		help += ", and apply again. Another programs_dir does not help, because the deployer deletes nothing on such a way"
+	default:
+		help += ", or set another programs_dir"
+	}
+	return fmt.Errorf("%s, cannot be used: %w. %s", which, err, help)
 }
 
 // states reads what the node has under the names of the programs. dirOK is
@@ -544,14 +612,11 @@ func (n *node) remove(entries []entry) (kept []entry, err error) {
 	return kept, nil
 }
 
-// removeDirs deletes the directories of entries that are empty.
-func (n *node) removeDirs(entries []entry) error {
-	var dirs, calls []string
-	for _, e := range entries {
-		if !slices.Contains(dirs, e.Dir) {
-			dirs = append(dirs, e.Dir)
-			calls = append(calls, n.call("remove_dir", e.Dir))
-		}
+// removeDirs deletes those of the directories that are empty.
+func (n *node) removeDirs(dirs []string) error {
+	calls := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		calls = append(calls, n.call("remove_dir", d))
 	}
 	if len(calls) == 0 {
 		return nil

@@ -245,6 +245,105 @@ func TestSyncOnThisSystem(t *testing.T) {
 	})
 }
 
+// The directory of the programs on this machine, as TestSyncOnThisSystem:
+// whose it is, and what a cut upload leaves in it.
+func TestDirectoryOnThisSystem(t *testing.T) {
+	if os.Getenv("NORCA_TEST_PROGRAMS") != "1" {
+		t.Skip("NORCA_TEST_PROGRAMS is not set (a container as root)")
+	}
+	const base = "/srv/norca-programs-dir"
+	const dir = base + "/programs"
+	eachShell(t, func(t *testing.T, c *shellConn) {
+		start := func(t *testing.T, set string) (spec Spec, begun *int) {
+			clean := func() { _ = os.RemoveAll(base); _ = os.RemoveAll(filepath.Dir(RecordPath)) }
+			clean()
+			t.Cleanup(clean)
+			if out, err := exec.Command("sh", "-c", "umask 022 && mkdir "+base+" && cd "+base+" && "+set).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			begun = new(int)
+			return Spec{Host: "here", Dir: dir, Out: io.Discard, Programs: []Program{programFile(t, t.TempDir(), "one", "1")},
+				Begin: func() error { *begun++; return nil }}, begun
+		}
+		sync := func(t *testing.T, spec Spec) {
+			t.Helper()
+			if _, err := Sync(t.Context(), c, spec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tt := range []struct {
+			name, set string
+			kept      bool
+		}{
+			{"made by the deployer", ":", false},
+			{"there before", "mkdir -m 700 programs", true},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				for _, end := range []string{"without programs", "decommission"} {
+					spec, _ := start(t, tt.set)
+					sync(t, spec)
+					fi, err := os.Stat(dir)
+					if err != nil || fi.Mode().Perm() != 0o755 {
+						t.Fatalf("%v, %v", fi, err)
+					}
+					if spec.Programs = nil; end == "decommission" {
+						err = Remove(t.Context(), c, false)
+					} else {
+						_, err = Sync(t.Context(), c, spec)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					left, err := os.ReadDir(dir)
+					if (err == nil) != tt.kept || len(left) != 0 {
+						t.Errorf("%s: %v, %v", end, left, err)
+					}
+				}
+			})
+		}
+		t.Run("a parent with setgid", func(t *testing.T) {
+			spec, begun := start(t, "chmod 2755 .")
+			for range 3 {
+				sync(t, spec)
+			}
+			if *begun != 1 {
+				t.Errorf("%d runs changed the node", *begun)
+			}
+		})
+		t.Run("a cut upload", func(t *testing.T) {
+			spec, _ := start(t, ":")
+			sync(t, spec)
+			// The run that brought two broke: the record has the name, and
+			// the directory a part of the file.
+			rec := `{"programs": [{"name": "one", "dir": "` + dir + `"}, {"name": "two", "dir": "` + dir + `"}], "made_dirs": ["` + dir + `"]}`
+			if err := os.WriteFile(RecordPath, []byte(rec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir+"/.two.norca-new.norca-tmp-12", []byte("cut"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sync(t, spec)
+			if left, _ := os.ReadDir(dir); len(left) != 1 || left[0].Name() != "one" {
+				t.Errorf("the directory has %v", left)
+			}
+		})
+		t.Run("a directory that came meanwhile", func(t *testing.T) {
+			// make_dir takes one that is there only when it is root's own.
+			for _, set := range []string{"mkdir -m 777 programs", "mkdir programs && chown 1000 programs", "mkdir other && ln -s other programs"} {
+				start(t, set)
+				before := listing(t, base)
+				n := &node{ctx: t.Context(), conn: c, out: io.Discard}
+				if _, err := n.run("test", n.call("make_dir", dir)); err == nil {
+					t.Errorf("%s: accepted", set)
+				}
+				if after := listing(t, base); after != before {
+					t.Errorf("%s: changed\n%s\n%s", set, before, after)
+				}
+			}
+		})
+	})
+}
+
 // The test of the directory on this machine, as TestSyncOnThisSystem.
 func TestRefusedOnThisSystem(t *testing.T) {
 	if os.Getenv("NORCA_TEST_PROGRAMS") != "1" {

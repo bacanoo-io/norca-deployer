@@ -151,24 +151,178 @@ func TestLocalDirectories(t *testing.T) {
 	}
 }
 
+// make_dir takes a directory that is there only when nobody else could change
+// it or put something into it. Otherwise it changes nothing, also when the
+// directory came after the first test.
+func TestLocalDirectoryOfSomebodyElse(t *testing.T) {
+	const users = "*S-1-5-32-545:(OI)(CI)(M)"
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, n *node, dir string)
+		want string // in the error; "" when it is accepted
+	}{
+		{"rights of others", func(t *testing.T, _ *node, dir string) {
+			mkdir(t, dir)
+			icacls(t, dir, "/grant", users)
+			write(t, dir+`\version.dll`)
+		}, `programs can be changed by`},
+		{"a file of somebody else", func(t *testing.T, n *node, dir string) {
+			n.must(t, n.call("make_dir", dir))
+			write(t, dir+`\version.dll`)
+			icacls(t, dir+`\version.dll`, "/grant", "*S-1-5-32-545:(M)")
+		}, `version.dll can be changed by`},
+		{"a file of somebody else further down", func(t *testing.T, n *node, dir string) {
+			n.must(t, n.call("make_dir", dir))
+			mkdir(t, dir+`\a\b`)
+			write(t, dir+`\a\b\version.dll`)
+			icacls(t, dir+`\a\b\version.dll`, "/grant", "*S-1-5-32-545:(M)")
+		}, `a\b\version.dll can be changed by`},
+		{"a parent of somebody else", func(t *testing.T, _ *node, dir string) {
+			mkdir(t, filepath.Dir(dir))
+			icacls(t, filepath.Dir(dir), "/grant", users)
+		}, `deep can be changed by`},
+		{"a link", func(t *testing.T, n *node, dir string) {
+			n.must(t, n.call("make_dir", filepath.Dir(dir)+`\other`))
+			junction(t, dir, filepath.Dir(dir)+`\other`)
+		}, `is a link`},
+		{"a safe directory", func(t *testing.T, n *node, dir string) {
+			n.must(t, n.call("make_dir", dir))
+			write(t, dir+`\mine.txt`)
+		}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n, base := localNode(t)
+			dir := base + `\deep\programs`
+			tt.set(t, n, dir)
+			before := tree(t, base)
+			out, err := n.run("test", n.call("make_dir", dir))
+			if tt.want == "" {
+				if err != nil || len(answers(out, "dir")) != 0 {
+					t.Errorf("got %q, %v", out, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want an error with %q", err, tt.want)
+			}
+			if after := tree(t, base); after != before {
+				t.Errorf("changed from\n%s\nto\n%s", before, after)
+			}
+		})
+	}
+
+	// The look at the directory finds nothing, and then somebody makes it: a
+	// user, or an administrator, whose directory is not the deployer's.
+	for _, user := range []bool{true, false} {
+		t.Run(fmt.Sprintf("made at the same moment, by a user %t", user), func(t *testing.T) {
+			n, base := localNode(t)
+			dir := base + `\deep\programs`
+			n.must(t, n.call("make_dir", base+`\deep`))
+			grant := ""
+			if user {
+				grant = "[void](icacls $p /grant '" + users + "'); [IO.File]::WriteAllText(\"$p\\version.dll\", 'x')"
+			}
+			race := "$dir = " + connector.PSQuote(dir) + `
+function item($p) {
+  $i = Get-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p
+  if (-not $i -and $p -eq $dir) { [void][IO.Directory]::CreateDirectory($p); ` + grant + ` }
+  $i
+}
+`
+			// From a file: the command line has no room for it.
+			file := filepath.Join(t.TempDir(), "race")
+			if err := os.WriteFile(file, []byte(race), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := n.run("test", "iex ([IO.File]::ReadAllText("+connector.PSQuote(file)+"))\nmake_dir $dir")
+			if len(answers(out, "dir")) != 0 {
+				t.Errorf("the deployer takes it for its own: %q", out)
+			}
+			if left, _ := os.ReadDir(filepath.Dir(dir)); len(left) != 1 {
+				t.Errorf("left: %v", left)
+			}
+			if !user {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "can be changed by") {
+				t.Errorf("got %v", err)
+			}
+			if s := sddl(t, dir); !strings.Contains(s, ";BU)") || strings.Contains(s, "D:P") {
+				t.Errorf("the rights were changed: %s", s)
+			}
+		})
+	}
+
+	t.Run("answers", func(t *testing.T) {
+		n, base := localNode(t)
+		dir := base + `\deep\programs`
+		if got := answers(n.must(t, n.call("make_dir", dir)), "dir"); len(got) != 1 || got[0] != "made" {
+			t.Errorf("a new directory: %q", got)
+		}
+		if got := answers(n.must(t, n.call("make_dir", dir)), "dir"); len(got) != 0 {
+			t.Errorf("one that is there: %q", got)
+		}
+	})
+}
+
+// own gives a file of the deployer its rights back.
+func TestLocalOwn(t *testing.T) {
+	n, base := localNode(t)
+	n.must(t, n.call("make_dir", base))
+	write(t, base+`\tool.exe`)
+	icacls(t, base+`\tool.exe`, "/grant", "*S-1-5-32-545:(M)")
+	n.must(t, n.call("own", base, "tool"), n.call("make_dir", base))
+	if got := n.must(t, n.call("file_state", base, "tool")); !strings.Contains(got, " ok -") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func mkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, p string) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func junction(t *testing.T, link, to string) {
+	t.Helper()
+	if out, err := (localWindows{}).ExecuteCommand("[void](New-Item -ItemType Junction -Path " + connector.PSQuote(link) + " -Value " + connector.PSQuote(to) + ")"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// tree is a directory with everything in it, and the rights.
+func tree(t *testing.T, p string) string {
+	t.Helper()
+	out, err := localWindows{}.ExecuteCommand("Get-Item -LiteralPath " + connector.PSQuote(p) + " | ForEach-Object { $_; Get-ChildItem -Recurse -Force -LiteralPath $_.FullName } | ForEach-Object { $_.FullName + ' ' + $_.GetAccessControl('Owner, Access').Sddl }")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestLocalLinks(t *testing.T) {
 	n, base := localNode(t)
 	real := base + `\real`
 	n.must(t, n.call("make_dir", real+`\x`))
-	junction := func(link, to string) {
-		t.Helper()
-		if out, err := (localWindows{}).ExecuteCommand("[void](New-Item -ItemType Junction -Path " + connector.PSQuote(link) + " -Value " + connector.PSQuote(to) + ")"); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-	}
-	junction(base+`\one`, real)
-	junction(base+`\two`, base+`\one`)
+	junction(t, base+`\one`, real)
+	junction(t, base+`\two`, base+`\one`)
 	for _, how := range []string{"checked", "other"} {
 		if got := realDir(t, n.must(t, n.call("real_dir", how, base+`\two\x\new`)), how); got != real+`\x\new` {
 			t.Errorf("%s: %q", how, got)
 		}
 	}
-	junction(base+`\win`, `C:\Windows\System32`)
+	junction(t, base+`\win`, `C:\Windows\System32`)
 	if got := realDir(t, n.must(t, n.call("real_dir", "checked", base+`\win`)), "checked"); !strings.EqualFold(got, `C:\Windows\System32`) {
 		t.Errorf("a link to Windows: %q", got)
 	}
@@ -282,7 +436,7 @@ func TestLocalRecord(t *testing.T) {
 	n, base := localNode(t)
 	dir := base + `\norca-deployer`
 	record := dir + `\programs.json`
-	write := func(content string) {
+	put := func(content string) {
 		t.Helper()
 		if err := os.WriteFile(record+uploadSuffix, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -292,12 +446,27 @@ func TestLocalRecord(t *testing.T) {
 			t.Fatalf("the record is %q", got)
 		}
 	}
+	n.must(t, n.call("make_dir", base))
+	// A record that others can write is found before the rights are changed.
+	mkdir(t, dir)
+	write(t, record)
+	icacls(t, record, "/grant", "*S-1-5-32-545:(M)")
+	before := tree(t, dir)
+	if _, err := n.run("test", n.call("secure_dir", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {
+		t.Errorf("a record of somebody else: %v", err)
+	}
+	if after := tree(t, dir); after != before {
+		t.Errorf("changed from\n%s\nto\n%s", before, after)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
 	n.must(t, n.call("check_record", dir), n.call("secure_dir", dir))
 	if s := sddl(t, dir); strings.Count(s, "(") != 2 || !strings.Contains(s, "D:P") || strings.Contains(s, "BU") {
 		t.Errorf("the directory has the rights %s", s)
 	}
-	write("one")
-	write("two")
+	put("one")
+	put("two")
 	n.must(t, n.call("check_record", dir))
 	icacls(t, record, "/grant", "*S-1-5-32-545:(W)")
 	if _, err := n.run("test", n.call("check_record", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {

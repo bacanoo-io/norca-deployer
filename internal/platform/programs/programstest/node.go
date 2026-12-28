@@ -28,7 +28,8 @@ type Node struct {
 	Running map[string]bool
 	// Rights are the files that the deployer gave their rights.
 	Rights map[string]bool
-	// Dirs are the directories that the commands made.
+	// Dirs are the directories for programs that the node has: those that
+	// the commands made, and those that a test sets before.
 	Dirs map[string]bool
 	// Calls are the calls of the commands, in their order.
 	Calls []string
@@ -113,7 +114,11 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 		}
 		return "file program " + digest(n.Files[file]) + " " + rights + " " + old, true, true
 	case "make_dir":
-		n.Dirs[args[0]] = true
+		if !n.Dirs[args[0]] {
+			n.Dirs[args[0]] = true
+			return "dir made", true, true
+		}
+	case "own":
 	case "clean":
 		delete(n.Files, upload)
 		n.erase(file + ".old")
@@ -133,6 +138,7 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 			return "warn " + file + " still runs\nremove kept", true, true
 		}
 		delete(n.Files, file)
+		delete(n.Files, upload)
 		n.erase(file + ".old")
 		return "log program " + file + " deleted\nremove done", true, true
 	case "remove_dir":

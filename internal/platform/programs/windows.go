@@ -68,6 +68,22 @@ var windowsFunctions = []windowsFunction{
   }
 }`},
 	{"who", `function who($s) { try { (sid $s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }`},
+	// The test of one directory of a path, which must be there.
+	{"check_dir", `function check_dir($p) {
+  $i = item $p
+  if (-not $i.PSIsContainer) { die "$p is no directory" }
+  $bad = unsafe $i $(if ($p.Length -gt 3) { 0xD0156 } else { 0xD0040 })
+  if ($bad) { die "$p $bad" }
+}`},
+	// The test of everything in a directory. An upload belongs to the login
+	// user until it is placed. $ok is a new variable here, which += would not fill.
+	{"check_files", `function check_files($d, $mask) {
+  $ok = $ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d) {
+    $bad = unsafe $i $mask
+    if ($bad) { die "$($i.FullName) $bad" }
+  }
+}`},
 	{"real_dir", `function real_dir($how, $p) {
   $rest = $p.Replace('/', '\'); $cur = ''; $links = 0
   while ($rest) {
@@ -76,10 +92,8 @@ var windowsFunctions = []windowsFunction{
     $next = if ($cur) { $cur.TrimEnd('\') + '\' + $n } else { $n + '\' }
     $i = item $next
     if ($i -and $how -eq 'checked') {
-      if (-not $i.PSIsContainer) { die "$next is no directory" }
       if (-not $cur -and ([IO.DriveInfo]$next).DriveType -ne 'Fixed') { die "$next is no fixed drive" }
-      $bad = unsafe $i $(if ($cur) { 0xD0156 } else { 0xD0040 })
-      if ($bad) { die "$next $bad" }
+      check_dir $next
     }
     if ($i -and 'Junction', 'SymbolicLink' -contains $i.LinkType) {
       $to = [string]@($i.Target)[0] -replace '^\\\\\?\\', ''
@@ -114,7 +128,8 @@ var windowsFunctions = []windowsFunction{
   }
   "file $k $h $r $o"
 }`},
-	{"set_dir", `function set_dir($d, $users) {
+	// The rights of a directory of the deployer.
+	{"rights", `function rights($users) {
   $a = New-Object Security.AccessControl.DirectorySecurity
   $a.SetAccessRuleProtection($true, $false)
   $a.SetOwner((sid $me))
@@ -123,14 +138,32 @@ var windowsFunctions = []windowsFunction{
   foreach ($r in $all) {
     $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (sid $r[0]), $r[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
   }
-  $cur = ''
+  $a
+}`},
+	// Every user can make directories in the root of a drive. So a new one is
+	// made under a name that nobody can know, with its rights, and then gets
+	// its own name, which fails when that is taken.
+	{"new_dir", `function new_dir($p, $a) {
+  if (item $p) { return }
+  $t = "$p." + [guid]::NewGuid().ToString('N')
+  [void][IO.Directory]::CreateDirectory($t, $a)
+  try { [IO.Directory]::Move($t, $p); 'dir made' }
+  catch { discard $t; if (-not (item $p)) { throw } }
+}`},
+	// make_dir tests a directory that is there, with what is in it, before it
+	// changes the rights. It says when it made the directory.
+	{"make_dir", `function make_dir($d) {
+  $a = rights $true; $cur = ''
   foreach ($n in $d.Split('\')) {
     $cur = if ($cur) { $cur.TrimEnd('\') + '\' + $n } else { $n + '\' }
-    if (-not (Test-Path -LiteralPath $cur)) { [void][IO.Directory]::CreateDirectory($cur, $a) }
+    $made = new_dir $cur $a
+    if ((item $cur).LinkType) { die "$cur is a link" }
+    check_dir $cur
   }
-  (Get-Item -Force -LiteralPath $d).SetAccessControl($a)
+  check_files $d 0xD0156
+  (item $d).SetAccessControl($a)
+  $made
 }`},
-	{"make_dir", `function make_dir($d) { set_dir $d $true }`},
 	// A user can make directories in C:\ProgramData. So the record counts only
 	// when the directory and the file belong to an administrator.
 	{"check_record", `function check_record($d) {
@@ -146,17 +179,32 @@ var windowsFunctions = []windowsFunction{
   $bad = unsafe $i 0xD0156
   if ($bad) { die "$d\programs.json $bad" }
 }`},
-	{"secure_dir", `function secure_dir($d) { set_dir $d $false; discard "$d\programs.json.norca-new"; check_record $d }`},
+	// The parent of this directory is C:\ProgramData, where every user can make
+	// files and directories. Only the owners of what is there count.
+	{"secure_dir", `function secure_dir($d) {
+  $a = rights $false
+  [void](new_dir $d $a)
+  check_record $d
+  check_files $d 0
+  (item $d).SetAccessControl($a)
+  discard "$d\programs.json.norca-new"
+}`},
 	{"move_record", `function move_record($f) {
   if (Test-Path -LiteralPath $f) { [IO.File]::Replace("$f.norca-new", $f, [NullString]::Value) } else { [IO.File]::Move("$f.norca-new", $f) }
 }`},
 	{"remove_record", `function remove_record($f) { if (Test-Path -LiteralPath $f) { Remove-Item -Force -LiteralPath $f } }`},
 	{"clean", `function clean($d, $n) { discard "$d\.$n.exe.norca-new"; discard "$d\$n.exe.old" }`},
+	// own gives a file of the deployer its rights, those of its directory.
+	{"own", `function own($d, $n) { own_file "$d\$n.exe" }`},
+	{"own_file", `function own_file($p) {
+  $a = New-Object Security.AccessControl.FileSecurity
+  $a.SetOwner((sid $me)); $a.SetAccessRuleProtection($false, $false)
+  (Get-Item -Force -LiteralPath $p).SetAccessControl($a)
+}`},
 	// Windows cannot overwrite a program that runs, but it can rename it.
 	{"place", `function place($d, $n, $s) {
   $t = "$d\$n.exe"; $new = "$d\.$n.exe.norca-new"
-  $i = Get-Item -Force -LiteralPath $new
-  $a = $i.GetAccessControl('Owner'); $a.SetOwner((sid $me)); $i.SetAccessControl($a)
+  own_file $new
   $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $new).Hash.ToLower()
   if ($h -ne $s) { discard $new; die "$n did not arrive whole: its digest is $h and not $s" }
   if (Test-Path -LiteralPath $t) {
@@ -170,17 +218,21 @@ var windowsFunctions = []windowsFunction{
 }`},
 	{"remove", `function remove($d, $n) {
   $t = "$d\$n.exe"
-  $i = item $t
+  $i = item $t; $had = $i -or (item "$t.old")
   if ($i.PSIsContainer) { die "$t is a directory, which the deployer did not make" }
   discard "$d\.$n.exe.norca-new"; discard "$t.old"; discard $t
   if ((Test-Path -LiteralPath $t) -and -not (Test-Path -LiteralPath "$t.old")) { [IO.File]::Move($t, "$t.old") }
   if ((Test-Path -LiteralPath $t) -or (Test-Path -LiteralPath "$t.old")) { "warn $t still runs: the next apply deletes it"; 'remove kept' }
-  else { "log program $t deleted"; 'remove done' }
+  else { if ($had) { "log program $t deleted" }; 'remove done' }
 }`},
 	{"remove_dir", `function remove_dir($d) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -Force -LiteralPath $d)) { Remove-Item -Force -LiteralPath $d } }`},
 }
 
-var wordRe = regexp.MustCompile(`[A-Za-z_]+`)
+var (
+	wordRe = regexp.MustCompile(`[A-Za-z_]+`)
+	// indentRe is what a function needs only for the reader.
+	indentRe = regexp.MustCompile(`\n +`)
+)
 
 // windowsScript is the PowerShell of calls with the functions that they use.
 func windowsScript(calls []string) string {
@@ -210,7 +262,7 @@ func windowsScript(calls []string) string {
 	b.WriteString("$ErrorActionPreference = 'Stop'; $ok = @(" + strings.Join(trusted, ", ") + "); $me = " + connector.PSQuote(windowsOwner) + "\n")
 	for _, f := range windowsFunctions {
 		if used[f.name] {
-			b.WriteString(f.text + "\n")
+			b.WriteString(indentRe.ReplaceAllString(f.text, "\n") + "\n")
 		}
 	}
 	return b.String() + body

@@ -28,8 +28,8 @@ GitHub release.
   there: a directory of the system, one that jobs can write, and one that other users can change are refused, also
   behind a link. A program that runs is replaced too. A record on the node names the files of the deployer: those that
   the plan no longer gives the node are deleted, a decommission deletes all, and a file of somebody else is never
-  overwritten. A script that names a program in its new key `programs` runs again when the program changes. See
-  [Programs](doc/host-packages-and-scripts.md#programs).
+  overwritten. The directory goes too when the deployer made it. A script that names a program in its new key
+  `programs` runs again when the program changes. See [Programs](doc/host-packages-and-scripts.md#programs).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

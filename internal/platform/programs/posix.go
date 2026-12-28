@@ -50,8 +50,15 @@ real_dir() {
   done
   printf '%s %s\n' "$1" "${real:-/}"
 }
+# dir_state knows a directory with its rights. Below a parent with setgid it
+# has that bit too, which chmod of GNU keeps.
 dir_state() {
-  if [ -d "$1" ] && [ "$(stat -c '%u %g %a' "$1")" = '0 0 755' ]; then echo 'dir ok'; else echo 'dir other'; fi
+  rights=
+  if [ -d "$1" ]; then rights=$(stat -c '%u %g %a' "$1"); fi
+  case $rights in
+    '0 0 755' | '0 0 2755') echo 'dir ok' ;;
+    *) echo 'dir other' ;;
+  esac
 }
 file_state() {
   if [ -L "$1/$2" ]; then
@@ -67,9 +74,18 @@ file_state() {
     echo 'file none - - -'
   fi
 }
+# make_dir says when it made the directory. One that is there must be safe:
+# mkdir without -p fails when it came in this moment.
 make_dir() {
   umask 022
-  mkdir -p "$1"
+  mkdir -p "${1%/*}/"
+  if [ -L "$1" ]; then die "$1 is a link"; fi
+  if [ -e "$1" ]; then
+    safe_dir "$1"
+  else
+    mkdir "$1"
+    echo 'dir made'
+  fi
   chown 0:0 "$1"
   chmod 0755 "$1"
 }
@@ -92,8 +108,8 @@ place() {
 }
 remove() {
   if [ -d "$1/$2" ] && [ ! -L "$1/$2" ]; then die "$1/$2 is a directory, which the deployer did not make"; fi
+  if [ -e "$1/$2" ] || [ -L "$1/$2" ]; then log "program $1/$2 deleted"; fi
   rm -f "$1/$2" "$1/.$2.norca-new"*
-  log "program $1/$2 deleted"
   echo 'remove done'
 }
 remove_dir() {
