@@ -4,6 +4,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -334,6 +335,55 @@ func TestForwardedHostKeyCallback(t *testing.T) {
 	})
 }
 
+// The wrong port is contacted first, and its machine is trusted as the node.
+// The machine itself comes later, in this run or in another one: it is refused
+// then, or two nodes would be one machine from there on.
+func TestHostKeyCallback_KeyOfAForwardedNode(t *testing.T) {
+	key, other := hostKey(t, "ed25519").PublicKey(), hostKey(t, "ed25519").PublicKey()
+	tofu := filepath.Join(t.TempDir(), "tofu")
+	check := func(forwarded bool, mode, known, host string, key ssh.PublicKey) error {
+		callback := HostKeyCallback
+		if forwarded {
+			callback = ForwardedHostKeyCallback
+		}
+		c, err := callback(mode, known, tofu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return checkKey(c, host, key)
+	}
+	if err := check(true, "tofu", "", "10.1.0.22:22", key); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(tofu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"tofu", "strict"} {
+		err := check(false, mode, "", "10.1.0.21:22", key)
+		if err == nil || !strings.Contains(err.Error(), "10.1.0.21:22") || !strings.Contains(err.Error(), "known for 10.1.0.22") || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+	if after, _ := os.ReadFile(tofu); !bytes.Equal(before, after) {
+		t.Errorf("the refused key was recorded:\n%s", after)
+	}
+	// The node itself, also when it is reached directly now or on another
+	// port, a machine of its own, and one that the user has vouched for.
+	if err := check(false, "strict", "", "10.1.0.22:22", key); err != nil {
+		t.Errorf("the node itself: %v", err)
+	}
+	if err := check(false, "tofu", "", "10.1.0.22:2222", key); err != nil {
+		t.Errorf("the node on another port: %v", err)
+	}
+	if err := check(false, "tofu", "", "10.1.0.23:22", other); err != nil {
+		t.Errorf("another machine: %v", err)
+	}
+	if err := check(false, "tofu", writeKnownHosts(t, sshtest.KnownHostsLine("10.1.0.21", key)), "10.1.0.21:22", key); err != nil {
+		t.Errorf("one machine with two addresses: %v", err)
+	}
+}
+
 // Ten forwarded ports that lead to one machine, contacted at the same time
 // for the first time: one of them is trusted.
 func TestForwardedHostKeyCallback_FirstContactOfMany(t *testing.T) {
@@ -358,10 +408,10 @@ func TestForwardedHostKeyCallback_FirstContactOfMany(t *testing.T) {
 	}
 }
 
-// A machine has keys of several types. For a node that is not known the
-// connection asks first for the types that the files have: with the
-// preferred type of the client the machine would show a key that no file has,
-// and would be trusted as a new one.
+// A machine has keys of several types, and shows one of them. A node that is
+// not known is asked for each type that the files have: with the preferred
+// type of the client alone the machine would show a key that no file has, and
+// would be trusted as a new one.
 func TestForwardedHostKeyCallback_KeyTypes(t *testing.T) {
 	ed, ec := hostKey(t, "ed25519"), hostKey(t, "ecdsa")
 	wrong := sshtest.Start(t, sshtest.Options{HostKeys: []ssh.Signer{ec, ed}})
@@ -382,6 +432,33 @@ func TestForwardedHostKeyCallback_KeyTypes(t *testing.T) {
 	if err := connect(writeKnownHosts(t, sshtest.KnownHostsLine("10.1.0.22", ed.PublicKey()))); err == nil || !strings.Contains(err.Error(), "10.1.0.22") {
 		t.Errorf("the machine of 10.1.0.22: %v", err)
 	}
+	// A machine that has only one type of key, before the ordinary one that
+	// is recorded with its other type: the order of the lines does not matter.
+	hardened := sshtest.KnownHostsLine("10.1.0.23", hostKey(t, "ed25519").PublicKey())
+	ordinary := sshtest.KnownHostsLine("10.1.0.22", ec.PublicKey())
+	for _, lines := range [][]string{{hardened, ordinary}, {ordinary, hardened}} {
+		if err := connect(writeKnownHosts(t, lines...)); err == nil || !strings.Contains(err.Error(), "10.1.0.22") {
+			t.Errorf("the machine of 10.1.0.22, with %q: %v", lines, err)
+		}
+	}
+	if n := wrong.Logins.Load(); n != 0 {
+		t.Errorf("%d logins at the wrong machine", n)
+	}
+	// A type that this program cannot ask for stands in no way.
+	token, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Name        string
+		Key         []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, make([]byte, 32), "ssh:"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	right := wrong
+	wrong = sshtest.Start(t, sshtest.Options{})
+	if err := connect(writeKnownHosts(t, sshtest.KnownHostsLine("10.1.0.24", token))); err != nil {
+		t.Errorf("a new node beside a security key: %v", err)
+	}
+	wrong = right
 	// A new node without a key of the known type is still reached.
 	onlyEC := sshtest.Start(t, sshtest.Options{HostKeys: []ssh.Signer{ec}})
 	wrong = onlyEC

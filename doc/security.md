@@ -190,7 +190,15 @@ When the known hosts files have keys of the node, the deployer asks the node onl
 
 The deployer can reach a node through a [bastion](configuration.md#bastions). It then checks two keys: that of the bastion under the address of the bastion, and that of the node under `host` and `ssh_port` of the node, whichever way the connection takes. Credentials are sent only after the check. The bastion forwards the encrypted connection, so it cannot read what goes to a node. The private keys stay on the operator machine.
 
-**Use `strict` for nodes with a `forward_port`.** A mistyped port leads to another machine, and on the first contact `tofu` trusts the key it sees. The deployer finds a part of these mistakes: a key that a known hosts file already has for another machine is an error for such a node, also with `tofu`. It cannot find two ports that are swapped from the beginning, because it knows neither machine yet. With `strict` and a `known_hosts_file` that has the keys of the nodes, it can.
+**Use `strict` for nodes with a `forward_port`.** A mistyped port leads to another machine, and on the first contact `tofu` trusts the key it sees. The deployer finds a part of these mistakes: a key that a known hosts file already has for another machine is an error for such a node, also with `tofu`. A machine has keys of several types, so on the first contact the deployer connects once for each type that the files have, before it logs in. The other order is found too: if a wrong port was contacted first, the machine that it leads to is refused when the deployer connects to it for the first time under its own address.
+
+The deployer cannot find these mistakes:
+
+- Two ports are swapped from the beginning. The deployer knows neither machine yet.
+- The port leads to a machine that no known hosts file has, or whose keys in the files are out of date.
+- The files know the other machine only through a `@cert-authority` line.
+
+With `strict` and a `known_hosts_file` that has the keys of the nodes, each of them is an error.
 
 If two addresses do lead to one machine, add its key for the second address to the `known_hosts_file`.
 

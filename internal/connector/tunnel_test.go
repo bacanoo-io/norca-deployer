@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,4 +233,95 @@ func TestSSHTunnel_ForwardingNotAllowed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bastion us-east") || !strings.Contains(err.Error(), "does not allow TCP forwarding") {
 		t.Errorf("got %v", err)
 	}
+}
+
+// The password of the bastion changes during a run, and then its session
+// breaks. The new login is tried once, however many nodes ask for it: each
+// try counts towards a lock-out of the user.
+func TestSSHTunnel_RefusedLogin(t *testing.T) {
+	start := func(t *testing.T, change ...func(*TunnelOptions)) (*sshtest.Server, *SSHTunnel) {
+		noGoroutinesLeft(t)
+		node := sshtest.Start(t, sshtest.Options{})
+		bastion := sshtest.Start(t, sshtest.Options{Password: "bastion-secret", Forward: nodeAt("10.1.0.21:22", node)})
+		tun := openTunnel(t, bastion, change...)
+		if err := tun.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return bastion, tun
+	}
+	keep := func(o *TunnelOptions) { o.KeepRefusal = true }
+	dial := func(tun *SSHTunnel) error {
+		conn, err := tun.DialContext(t.Context(), "tcp", "10.1.0.21:22")
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
+
+	t.Run("a wrong password", func(t *testing.T) {
+		bastion, tun := start(t, keep)
+		bastion.SetPassword("another-secret")
+		bastion.Break()
+		var wg sync.WaitGroup
+		errs := make([]error, 50)
+		for i := range errs {
+			wg.Go(func() { errs[i] = dial(tun) })
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err == nil || !strings.HasPrefix(err.Error(), "bastion us-east (") || !strings.Contains(err.Error(), "unable to authenticate") {
+				t.Fatalf("got %v", err)
+			}
+		}
+		if n := bastion.Logins.Load(); n != 2 {
+			t.Errorf("%d logins, want the first and one after the break", n)
+		}
+	})
+	t.Run("another host key", func(t *testing.T) {
+		known := atomic.Bool{}
+		known.Store(true)
+		bastion, tun := start(t, keep, func(o *TunnelOptions) {
+			o.HostKeyCallback = func(string, net.Addr, ssh.PublicKey) error {
+				if known.Load() {
+					return nil
+				}
+				return errors.New("host key of the bastion changed")
+			}
+		})
+		known.Store(false)
+		bastion.Break()
+		before := bastion.Accepted.Load()
+		for range 3 {
+			if err := dial(tun); err == nil || !strings.Contains(err.Error(), "changed") {
+				t.Fatalf("got %v", err)
+			}
+		}
+		if n := bastion.Accepted.Load() - before; n != 1 {
+			t.Errorf("%d connections, want 1", n)
+		}
+	})
+	t.Run("no answer is no refusal", func(t *testing.T) {
+		bastion, tun := start(t, keep, func(o *TunnelOptions) { o.Timeout = 300 * time.Millisecond })
+		thaw := bastion.Freeze()
+		bastion.Break()
+		if err := dial(tun); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a silent bastion: %v", err)
+		}
+		thaw()
+		if err := dial(tun); err != nil {
+			t.Errorf("the bastion is back: %v", err)
+		}
+	})
+	t.Run("a program that runs for long", func(t *testing.T) {
+		bastion, tun := start(t)
+		bastion.SetPassword("another-secret")
+		bastion.Break()
+		if err := dial(tun); err == nil {
+			t.Fatal("the wrong password was accepted")
+		}
+		bastion.SetPassword("bastion-secret")
+		if err := dial(tun); err != nil {
+			t.Errorf("the login was repaired: %v", err)
+		}
+	})
 }

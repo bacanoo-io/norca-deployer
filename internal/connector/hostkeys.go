@@ -41,6 +41,10 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 // for another address is refused, also with tofu, and the error names that
 // address. The same host on another port counts as the same machine. off
 // accepts any key here too.
+//
+// The port may also be contacted before the machine that it leads to by
+// mistake. So tofu marks the key, and HostKeyCallback refuses a new host with
+// a marked key of another one.
 func ForwardedHostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback, error) {
 	return hostKeyCheck(mode, knownHostsFile, tofuFile, true)
 }
@@ -72,6 +76,9 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 			if _, err := os.Stat(tofuFile); err == nil && !contains(existing, tofuFile) {
 				existing = append(existing, tofuFile)
 			}
+		}
+		if seen, ok := key.(otherKeyProbe); ok {
+			return keyOfAnother(existing, hostname, seen.PublicKey)
 		}
 		if len(existing) > 0 {
 			cb, err := knownhosts.New(existing...)
@@ -112,6 +119,11 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 				// A different key is recorded for this host.
 				return fmt.Errorf("host key of %s changed (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
 			}
+			if !forwarded {
+				if err := keyOfForwarded(existing, hostname, key); err != nil {
+					return err
+				}
+			}
 		}
 		if isProbe {
 			// An unknown host: any key type (tofu records the one shown).
@@ -132,6 +144,9 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 		}
 		defer f.Close()
 		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
+		if forwarded {
+			line += " " + forwardedMark
+		}
 		if _, err := fmt.Fprintln(f, line); err != nil {
 			return err
 		}
@@ -141,32 +156,63 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 	}, nil
 }
 
+// forwardedMark is the comment of a key that tofu recorded for a node behind
+// a forwarded port. If the port was wrong, the key is that of another
+// machine, and the check of that machine has to find it (keyOfForwarded).
+const forwardedMark = "norca-deployer:forwarded-port"
+
 // keyOfAnother is the error for a key that a file has for another machine
-// than the one of hostname, nil when none has it.
+// than the one of hostname, nil when none has it: hostname is behind a
+// forwarded port.
 func keyOfAnother(files []string, hostname string, key ssh.PublicKey) error {
-	entries, err := hostKeyEntries(files)
-	if err != nil {
+	e, err := entryOfAnother(files, hostname, key)
+	if err != nil || e == nil {
 		return err
 	}
 
+	return fmt.Errorf("the host key that %s shows (%s) is already known for %s (line %d of %s): "+
+		"the forwarded port leads to another machine. If both are one machine, add the key for %s to known_hosts",
+		hostname, ssh.FingerprintSHA256(key), e.name(), e.Line, e.Filename, knownhosts.Normalize(hostname))
+}
+
+// keyOfForwarded is the other direction, for a node without a forwarded port
+// that nobody knows: the key was recorded for a node behind such a port, so
+// that port leads here.
+func keyOfForwarded(files []string, hostname string, key ssh.PublicKey) error {
+	e, err := entryOfAnother(files, hostname, key)
+	if err != nil || e == nil || !e.forwarded {
+		return err
+	}
+
+	return fmt.Errorf("the host key that %s shows (%s) is already known for %s (line %d of %s), "+
+		"which was reached through a forwarded port: that port leads to %s. Correct connection.forward_port of the other node "+
+		"and remove the line. If both are one machine, add the key for %s to known_hosts",
+		hostname, ssh.FingerprintSHA256(key), e.name(), e.Line, e.Filename, hostname, knownhosts.Normalize(hostname))
+}
+
+// entryOfAnother is the line that has a key for another host than that of
+// hostname, one of a forwarded node first; nil when there is none.
+func entryOfAnother(files []string, hostname string, key ssh.PublicKey) (*hostKeyEntry, error) {
+	entries, err := hostKeyEntries(files)
+	if err != nil {
+		return nil, err
+	}
+
+	var found *hostKeyEntry
+
 	host := hostOf(knownhosts.Normalize(hostname))
-	for _, e := range entries {
+	for i, e := range entries {
 		if !bytes.Equal(e.Key.Marshal(), key.Marshal()) ||
 			slices.ContainsFunc(e.hosts, func(h string) bool { return strings.EqualFold(hostOf(h), host) }) {
 			continue
 		}
 
-		of := strings.Join(e.hosts, ",")
-		if strings.HasPrefix(of, "|") {
-			of = "a hashed address"
+		if found == nil || e.forwarded && !found.forwarded {
+			found = &entries[i]
 		}
-
-		return fmt.Errorf("the host key that %s shows (%s) is already known for %s (line %d of %s): "+
-			"the forwarded port leads to another machine. If both are one machine, add the key for %s to known_hosts",
-			hostname, ssh.FingerprintSHA256(key), of, e.Line, e.Filename, knownhosts.Normalize(hostname))
 	}
 
-	return nil
+	return found, nil
 }
 
 // hostOf is the host of an address as known_hosts writes it: "10.0.0.1" and
@@ -182,7 +228,17 @@ func hostOf(address string) string {
 // hostKeyEntry is a line of a known_hosts file with a host key.
 type hostKeyEntry struct {
 	knownhosts.KnownKey
-	hosts []string
+	hosts     []string
+	forwarded bool // it has the forwardedMark
+}
+
+// name is the machine of the line in an error.
+func (e *hostKeyEntry) name() string {
+	if strings.HasPrefix(e.hosts[0], "|") {
+		return "a hashed address"
+	}
+
+	return strings.Join(e.hosts, ",")
 }
 
 // hostKeyEntries are the host keys of the files. The lines of authorities and
@@ -200,13 +256,13 @@ func hostKeyEntries(files []string) ([]hostKeyEntry, error) {
 		for line := range bytes.Lines(data) {
 			n++
 
-			marker, hosts, key, _, _, err := ssh.ParseKnownHosts(line)
+			marker, hosts, key, comment, _, err := ssh.ParseKnownHosts(line)
 			switch {
 			case errors.Is(err, io.EOF): // a comment or an empty line
 			case err != nil:
 				return nil, fmt.Errorf("failed to read known_hosts: %s line %d: %w", file, n, err)
 			case marker == "":
-				res = append(res, hostKeyEntry{knownhosts.KnownKey{Key: key, Filename: file, Line: n}, hosts})
+				res = append(res, hostKeyEntry{knownhosts.KnownKey{Key: key, Filename: file, Line: n}, hosts, comment == forwardedMark})
 			}
 		}
 	}
@@ -232,6 +288,52 @@ func keysOfOthers(files []string) error {
 	return others
 }
 
+// otherKeyProbe is a key that checkOtherKeys saw: the check only says
+// whether another machine has it, and records nothing.
+type otherKeyProbe struct{ ssh.PublicKey }
+
+// errKeySeen ends a handshake of checkOtherKeys that found no fault.
+var errKeySeen = errors.New("the host key was seen")
+
+// checkOtherKeys looks at the keys of a node behind a forwarded port that
+// nobody knows, one connection for each type of key that known machines
+// have. A connection shows one key only: without this, a machine that is
+// known by its ECDSA key is taken for a new one as soon as it shows its
+// Ed25519 key. Nothing is recorded and no login is tried.
+func checkOtherKeys(opts SSHOptions, addr string, types [][]string) error {
+	offered := slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
+
+	for _, algos := range types {
+		if !slices.Contains(offered, algos[0]) {
+			continue // no server shows such a key to this client
+		}
+
+		conn, err := dialSSH(opts, addr)
+		if err != nil {
+			return err
+		}
+
+		_, err = handshake(opts.Context, conn, addr, &ssh.ClientConfig{
+			User:              opts.User,
+			HostKeyAlgorithms: algos,
+			HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+				if err := opts.HostKeyCallback(hostname, remote, otherKeyProbe{key}); err != nil {
+					return err
+				}
+
+				return errKeySeen
+			},
+		}, opts.Timeout)
+
+		_, noSuchKey := errors.AsType[*ssh.AlgorithmNegotiationError](err)
+		if !noSuchKey && !errors.Is(err, errKeySeen) {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // algorithmProbe is the key hostKeyAlgorithms passes to a check of
 // HostKeyCallback: instead of checking it (and, with tofu, recording it),
 // the check answers with the keys known_hosts has for the host.
@@ -244,8 +346,7 @@ func isRevoked(err error) bool {
 }
 
 // knownKeysError is the answer to an algorithmProbe. others says that the
-// keys are those of other machines: they tell which types to ask for first,
-// but the node may have a key of any type.
+// keys are those of other machines: the node may have a key of any type.
 type knownKeysError struct {
 	keys   []knownhosts.KnownKey
 	others bool
@@ -295,52 +396,52 @@ func isAuthority(k knownhosts.KnownKey) bool {
 // known_hosts line has another type of key is refused as "changed". nil
 // (any algorithm) for an unknown host, or a check not made by
 // HostKeyCallback.
-func hostKeyAlgorithms(check ssh.HostKeyCallback, hostname string, remote net.Addr) []string {
+//
+// others are the algorithms of the keys of other machines, one list for each
+// type, for checkOtherKeys: only for an unknown node behind a forwarded port.
+func hostKeyAlgorithms(check ssh.HostKeyCallback, hostname string, remote net.Addr) (algos []string, others [][]string) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	key, err := ssh.NewPublicKey(pub)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var known *knownKeysError
 	if !errors.As(check(hostname, remote, algorithmProbe{key}), &known) {
-		return nil
+		return nil, nil
 	}
-	var algos []string
 	authority := false
-	for _, known := range known.keys {
-		if isAuthority(known) {
+	var types []string
+	for _, k := range known.keys {
+		if isAuthority(k) {
 			authority = true
 			continue
 		}
-		k := known.Key
-		types := []string{k.Type()}
-		if k.Type() == ssh.KeyAlgoRSA {
-			// An RSA key signs with SHA-2 too.
-			types = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
-		}
-		for _, a := range types {
-			if !slices.Contains(algos, a) {
-				algos = append(algos, a)
-			}
+		if !slices.Contains(types, k.Key.Type()) {
+			types = append(types, k.Key.Type())
+			others = append(others, signatures(k.Key.Type()))
 		}
 	}
+	if known.others {
+		return nil, others
+	}
+	algos = slices.Concat(others...)
 	if authority {
 		// A host certificate first: the authority checks it.
 		algos = append(slices.Clone(certAlgorithms), algos...)
 	}
-	if known.others {
-		// The rest are the ones that the client takes without a list: an old
-		// node may have only an RSA key that signs with SHA-1.
-		for _, a := range slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys) {
-			if !slices.Contains(algos, a) {
-				algos = append(algos, a)
-			}
-		}
+	return algos, nil
+}
+
+// signatures are the algorithms that a type of key signs with.
+func signatures(keyType string) []string {
+	if keyType == ssh.KeyAlgoRSA {
+		// An RSA key signs with SHA-2 too.
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
 	}
-	return algos
+	return []string{keyType}
 }
 
 func contains(list []string, s string) bool {

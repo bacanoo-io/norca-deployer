@@ -55,10 +55,11 @@ type Server struct {
 	opts  Options
 	files sftp.Handlers
 
-	mu     sync.Mutex
-	conns  map[*gate]struct{}
-	frozen chan struct{} // closed when the server goes on; nil: it runs
-	closed bool
+	mu       sync.Mutex
+	password string
+	conns    map[*gate]struct{}
+	frozen   chan struct{} // closed when the server goes on; nil: it runs
+	closed   bool
 }
 
 // Start starts a server on this machine, which ends with the test.
@@ -79,7 +80,8 @@ func Start(t testing.TB, opts Options) *Server {
 		t.Fatalf("address %v", ln.Addr())
 	}
 
-	s := &Server{Host: "127.0.0.1", Port: addr.Port, opts: opts, files: sftp.InMemHandler(), conns: map[*gate]struct{}{}}
+	s := &Server{Host: "127.0.0.1", Port: addr.Port, opts: opts, password: opts.Password,
+		files: sftp.InMemHandler(), conns: map[*gate]struct{}{}}
 
 	t.Cleanup(func() {
 		_ = ln.Close()
@@ -118,6 +120,15 @@ func (s *Server) Addr() string { return net.JoinHostPort(s.Host, strconv.Itoa(s.
 
 // HostKey is the first key that the server shows.
 func (s *Server) HostKey() ssh.PublicKey { return s.opts.HostKeys[0].PublicKey() }
+
+// SetPassword changes the password for the logins that follow, as an
+// administrator does while a client works.
+func (s *Server) SetPassword(password string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.password = password
+}
 
 // Open is the number of connections that are open now.
 func (s *Server) Open() int {
@@ -224,7 +235,11 @@ func (s *Server) config() *ssh.ServerConfig {
 		cfg.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			s.Logins.Add(1)
 
-			if s.opts.Password != "" && string(password) != s.opts.Password {
+			s.mu.Lock()
+			want := s.password
+			s.mu.Unlock()
+
+			if want != "" && string(password) != want {
 				return nil, errors.New("wrong password")
 			}
 

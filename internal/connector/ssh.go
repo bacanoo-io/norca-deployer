@@ -34,9 +34,12 @@ type SSHConnector struct {
 	becomePassword string
 	windows        bool
 	ctx            context.Context
-	// way names a connection that goes through another machine, for the
-	// errors; "" for a direct one.
-	way string
+	// addr is the address of the node, way a connection to it that goes
+	// through another machine, for the errors; "" for a direct one.
+	addr, way string
+	// watch finds that a node behind another machine is gone; nil for a
+	// direct connection.
+	watch *nodeWatch
 }
 
 // SSHOptions provides connection parameters for SSH.
@@ -80,6 +83,12 @@ type SSHOptions struct {
 
 	// Via says in an error what Dial goes through ("the bastion us-east").
 	Via string
+
+	// Keepalive is the interval of the keepalive requests to a node that is
+	// reached with Dial (default DefaultTunnelKeepalive). A node without a
+	// sign of life for nodeKeepaliveWait intervals is gone: its connection
+	// is closed, and with it what waits for an answer.
+	Keepalive time.Duration
 }
 
 // NewSSHConnector establishes an SSH and SFTP session to the remote target.
@@ -95,7 +104,7 @@ func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 
 	sc, err := newSSHConnector(opts)
 	if err != nil {
-		if way != "" {
+		if way != "" && !errors.Is(err, errNodeGone) {
 			err = fmt.Errorf("%s: %w", way, err)
 		}
 		return nil, err
@@ -107,6 +116,9 @@ func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = 15 * time.Second
+	}
+	if opts.Keepalive == 0 {
+		opts.Keepalive = DefaultTunnelKeepalive
 	}
 
 	var authMethods []ssh.AuthMethod
@@ -160,17 +172,36 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
-	config.HostKeyAlgorithms = hostKeyAlgorithms(hostKeyCallback, addr, conn.RemoteAddr())
+	algos, others := hostKeyAlgorithms(hostKeyCallback, addr, conn.RemoteAddr())
+	if err := checkOtherKeys(opts, addr, others); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
+	}
+	config.HostKeyAlgorithms = algos
+
+	var way *wayConn
+	if opts.Dial != nil {
+		way = newWayConn(conn)
+		conn = way
+	}
 	client, err := handshake(opts.Context, conn, addr, config, opts.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
+	}
+	var watch *nodeWatch
+	if way != nil {
+		watch = watchNode(opts.Context, way, client, opts.Keepalive)
 	}
 
 	// The start of SFTP has no time limit, as a node may be slow, but an
 	// abort ends it.
 	sftpClient, err := openOn(opts.Context, client, func() (*sftp.Client, error) { return sftp.NewClient(client) })
 	if err != nil {
+		watch.end()
 		_ = client.Close()
+		if watch.gone() {
+			err = noAnswer(addr, err)
+		}
 		return nil, fmt.Errorf("failed to initialize SFTP subsystem (%s): %w", addr, err)
 	}
 
@@ -184,6 +215,8 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		becomePassword: opts.BecomePassword,
 		windows:        opts.Windows,
 		ctx:            opts.Context,
+		addr:           addr,
+		watch:          watch,
 	}
 	if opts.BecomeMethod != "" {
 		if err := sc.SetEscalation(opts.BecomeMethod); err != nil {
@@ -264,10 +297,11 @@ func openOn[T any](ctx context.Context, conn io.Closer, open func() (T, error)) 
 }
 
 // named adds the way of the connection to an error about it, so that a
-// broken session of a bastion is not looked for on the node. What the node
-// answered (a failed command, a missing file) is no fault of the way.
+// broken session of a bastion is not looked for on the node, and the other
+// way round: of a node that is gone it says that. What the node answered (a
+// failed command, a missing file) is no fault of the way.
 func (s *SSHConnector) named(err *error) {
-	if *err == nil || s.way == "" || s.ctx.Err() != nil {
+	if *err == nil || (s.way == "" && !s.watch.gone()) || s.ctx.Err() != nil {
 		return
 	}
 	if _, ok := errors.AsType[*ssh.ExitError](*err); ok {
@@ -281,7 +315,19 @@ func (s *SSHConnector) named(err *error) {
 			return
 		}
 	}
+	if s.watch.gone() {
+		*err = noAnswer(s.addr, *err)
+		return
+	}
 	*err = fmt.Errorf("%s: %w", s.way, *err)
+}
+
+var errNodeGone = errors.New("does not answer any more")
+
+// noAnswer is the error of a node that its watch gave up. The bastion works
+// then, so it is not named.
+func noAnswer(addr string, err error) error {
+	return fmt.Errorf("the node %s %w: %w", addr, errNodeGone, err)
 }
 
 // SetEscalation sets the escalation of the commands that follow. It is
@@ -639,7 +685,10 @@ func (s *SSHConnector) sftpPath(p string) string {
 	return p
 }
 
+// Close closes the connection. The watch goes on until then, as the end of
+// SFTP waits for an answer too.
 func (s *SSHConnector) Close() error {
+	defer s.watch.end()
 	var errs []string
 	if s.sftpClient != nil {
 		if err := s.sftpClient.Close(); err != nil {

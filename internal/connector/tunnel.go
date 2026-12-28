@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -45,6 +47,13 @@ type TunnelOptions struct {
 	// DefaultTunnelKeepalive); one that fails, or has no answer within three
 	// intervals, closes the session, and the next dial opens a new one.
 	Keepalive time.Duration
+	// KeepRefusal keeps the answer of a bastion that refused the login, or
+	// whose host key was refused: every later dial gets the same error
+	// without a new login, for a run in which a hundred nodes share the
+	// tunnel and each new try counts towards a lock-out. A program that runs
+	// for long leaves it off, as the login may be repaired meanwhile. A
+	// fault of the network is never kept.
+	KeepRefusal bool
 }
 
 // SSHTunnel opens TCP connections from the network of a bastion: each one
@@ -64,6 +73,10 @@ type SSHTunnel struct {
 	mu     sync.Mutex
 	client *ssh.Client
 	stop   chan struct{}
+
+	// refusal is the answer of a bastion that did not take the login, with
+	// KeepRefusal. Who has the item of opening may use it.
+	refusal error
 }
 
 // errTunnelClosed is the answer of a tunnel after Close: a session that is
@@ -202,11 +215,16 @@ func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
 	if client := t.current(); client != nil {
 		return client, nil
 	}
+	if t.refusal != nil && t.life.Err() == nil {
+		return nil, fmt.Errorf("%s: %w", t.name(), t.refusal)
+	}
 
-	client, err := t.login(ctx)
+	client, refused, err := t.login(ctx)
 	if err != nil {
 		if t.life.Err() != nil {
 			err = errTunnelClosed
+		} else if refused && t.opts.KeepRefusal {
+			t.refusal = err
 		}
 		return nil, fmt.Errorf("%s: %w", t.name(), err)
 	}
@@ -228,8 +246,10 @@ func (t *SSHTunnel) current() *ssh.Client {
 	return t.client
 }
 
-// login connects to the bastion. It ends with ctx and with Close.
-func (t *SSHTunnel) login(ctx context.Context) (*ssh.Client, error) {
+// login connects to the bastion. It ends with ctx and with Close. refused
+// says that a new try has the same answer: the bastion refused the login, or
+// its host key was refused. A connection that failed or broke is neither.
+func (t *SSHTunnel) login(ctx context.Context) (client *ssh.Client, refused bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(t.life, cancel)()
@@ -238,11 +258,34 @@ func (t *SSHTunnel) login(ctx context.Context) (*ssh.Client, error) {
 	dialer := net.Dialer{Timeout: t.opts.Timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	config := *t.config
-	config.HostKeyAlgorithms = hostKeyAlgorithms(config.HostKeyCallback, addr, conn.RemoteAddr())
-	return handshake(ctx, conn, addr, &config, t.opts.Timeout)
+	config.HostKeyAlgorithms, _ = hostKeyAlgorithms(config.HostKeyCallback, addr, conn.RemoteAddr())
+
+	// The login follows the check of the host key.
+	var checked atomic.Bool
+	config.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := t.config.HostKeyCallback(hostname, remote, key)
+		checked.Store(true)
+		return err
+	}
+	client, err = handshake(ctx, conn, addr, &config, t.opts.Timeout)
+	return client, err != nil && checked.Load() && !isNetworkFault(err), err
+}
+
+// isNetworkFault tells a connection that failed or broke, or took too long,
+// from an answer of the other side.
+func isNetworkFault(err error) bool {
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return true
+	}
+	for _, fault := range []error{io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, fault) {
+			return true
+		}
+	}
+	return false
 }
 
 // keepalive sends a keepalive request at each interval; one that fails or
