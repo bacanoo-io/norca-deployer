@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -812,7 +814,7 @@ func TestMasterWithClientCarriesTheClientName(t *testing.T) {
 
 func mustBundle(t *testing.T, r *Runner, id pki.Identity) *pki.CertificateBundle {
 	t.Helper()
-	b, err := r.issueLeaf(id)
+	b, err := r.issueLeaf(id, "a test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -822,4 +824,301 @@ func mustBundle(t *testing.T, r *Runner, id pki.Identity) *pki.CertificateBundle
 func mustIssue(t *testing.T, r *Runner, id pki.Identity) []byte {
 	t.Helper()
 	return mustBundle(t, r, id).CertPEM
+}
+
+// certHost is a node whose agent answers that it is healthy.
+type certHost struct{ *equivHost }
+
+func (h certHost) ExecuteCommand(cmd string) (string, error) {
+	out, err := h.equivHost.ExecuteCommand(cmd)
+	switch {
+	case strings.Contains(cmd, "/v1/agent/health"):
+		return "< HTTP/1.1 200 OK\n{\"server\":{\"ok\":true},\"client\":{\"ok\":true}}", nil
+	case strings.Contains(cmd, "/v1/status/leader"):
+		return "< HTTP/1.1 200 OK\n\"10.0.0.1:4647\"", nil
+	case strings.Contains(cmd, "/v1/status/peers"):
+		return "< HTTP/1.1 200 OK\n[\"10.0.0.1:4647\"]", nil
+	case strings.Contains(cmd, "'operator' 'api'"):
+		return "< HTTP/1.1 200 OK\n{}", nil
+	}
+	return out, err
+}
+
+// writes are the files that the runs wrote to the node.
+func (h certHost) writes() []string {
+	var res []string
+	for _, e := range h.events {
+		if strings.HasPrefix(e, "> ") {
+			res = append(res, e)
+		}
+	}
+	return res
+}
+
+// certCluster is a cluster of spiffePlan that an apply set up and whose CA key
+// is gone since then. apply runs an apply of its plan and returns what it
+// printed.
+type certCluster struct {
+	plan  *config.DeploymentPlan
+	ca    *pki.CertificateAuthority // with its key
+	hosts map[string]certHost
+}
+
+func newCertCluster(t *testing.T) *certCluster {
+	t.Helper()
+	c := &certCluster{plan: loadPlan(t, spiffePlan), hosts: map[string]certHost{}}
+	equivArtifacts(t, c.plan)
+	c.plan.Upgrade.HealthTimeout = 1
+	for _, n := range slices.Concat(c.plan.Inventory.Masters, c.plan.Inventory.Clients) {
+		c.addHost(n.Host)
+	}
+	if out, err := c.apply(t); err != nil {
+		t.Fatalf("the first apply: %v\n%s", err, out)
+	}
+	caCert, caKey, _ := caPaths(c.plan)
+	var err error
+	if c.ca, err = pki.LoadCA(caCert, caKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(caKey); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range c.hosts {
+		h.fresh, h.events, h.cmds = false, nil, nil
+	}
+	return c
+}
+
+func (c *certCluster) addHost(host string) {
+	c.hosts[host] = certHost{&equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, probe: debianProbe, fresh: true}}
+}
+
+func (c *certCluster) apply(t *testing.T) (out string, err error) {
+	t.Helper()
+	r := NewRunner(c.plan, nil)
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return c.hosts[n.Host], nil }
+	out = captureStdout(t, func() { err = r.Apply(t.Context()) })
+	return out, err
+}
+
+// The key of the CA is gone and no certificate is due: apply works, keeps the
+// certificates and restarts nothing. It says so once.
+func TestApply_WithoutCAKeyKeepsCertificates(t *testing.T) {
+	c := newCertCluster(t)
+	certs := map[string]string{"10.0.0.1": "/etc/norca.d/tls/server", "10.0.0.2": "/etc/norca.d/tls/client"}
+	before := map[string]string{}
+	for host, p := range certs {
+		before[host] = string(c.hosts[host].files[p+".pem"]) + string(c.hosts[host].files[p+"-key.pem"])
+	}
+
+	out, err := c.apply(t)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for host, p := range certs {
+		h := c.hosts[host]
+		if got := string(h.files[p+".pem"]) + string(h.files[p+"-key.pem"]); got != before[host] || got == "" {
+			t.Errorf("%s: the certificate changed", host)
+		}
+		if !strings.Contains(out, "["+host+"] unchanged, not restarted") {
+			t.Errorf("%s was restarted:\n%s", host, out)
+		}
+	}
+	var warnings []string
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "[WARN]") && strings.Contains(line, "key of the CA") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], caKeyFile(c.plan)) {
+		t.Errorf("warnings %q, want one that names %s", warnings, caKeyFile(c.plan))
+	}
+	if _, err := os.Stat(caKeyFile(c.plan)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a key of the CA was written (%v)", err)
+	}
+}
+
+// Without the key of the CA a certificate that must be issued stops the apply
+// before the first change on any node. The error names the key and what needs
+// the certificate, and nothing else.
+func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
+	const server, client = "/etc/norca.d/tls/server.pem", "/etc/norca.d/tls/client"
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, c *certCluster)
+		want []string
+		not  []string
+	}{
+		{"a new node", func(_ *testing.T, c *certCluster) {
+			c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, config.NodeConfig{Host: "10.0.0.3", Hostname: "w2"})
+			c.plan.SetDefaults()
+			c.addHost("10.0.0.3")
+		}, []string{"node [10.0.0.3]", client + ".pem"}, []string{"10.0.0.1", "10.0.0.2"}},
+		{"a certificate of a node with other names", func(_ *testing.T, c *certCluster) {
+			c.plan.Security.PKI.ServerAdditionalDNSSANs = []string{"norca.example"}
+		}, []string{"node [10.0.0.1]", server}, []string{"10.0.0.2"}},
+		{"a certificate that ends soon", func(t *testing.T, c *certCluster) {
+			td, _ := pki.TrustDomain("prod.example")
+			sid, err := pki.SPIFFEID(td, "norca", "eu", "client", "w1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := c.ca.IssueFor(pki.ClientIdentity("eu").WithSPIFFE(sid), certMinValidity-time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := c.hosts["10.0.0.2"]
+			h.files[client+".pem"], h.files[client+"-key.pem"] = b.CertPEM, b.KeyPEM
+		}, []string{"node [10.0.0.2]", client + ".pem ends soon"}, []string{"10.0.0.1"}},
+		{"a key that is not of the certificate", func(_ *testing.T, c *certCluster) {
+			c.hosts["10.0.0.2"].files[client+"-key.pem"] = c.hosts["10.0.0.1"].files["/etc/norca.d/tls/server-key.pem"]
+		}, []string{"node [10.0.0.2]", client + "-key.pem"}, []string{"10.0.0.1"}},
+		{"a client certificate next to the plan", func(_ *testing.T, c *certCluster) {
+			c.plan.Security.PKI.GenerateWorkerPoolCert = true
+		}, []string{"client-pool.pem"}, []string{"10.0.0.1", "10.0.0.2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCertCluster(t)
+			tt.set(t, c)
+			out, err := c.apply(t)
+			if !errors.Is(err, errNoCAKey) {
+				t.Fatalf("err = %v, want errNoCAKey\n%s", err, out)
+			}
+			for _, w := range append(tt.want, "nothing was changed", caKeyFile(c.plan)) {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("the error does not say %q:\n%v", w, err)
+				}
+			}
+			for _, n := range tt.not {
+				if strings.Contains(err.Error(), n) {
+					t.Errorf("the error names %q:\n%v", n, err)
+				}
+			}
+			for host, h := range c.hosts {
+				if w := h.writes(); len(w) != 0 || len(h.cmds) != 1 {
+					t.Errorf("%s: writes %q, commands after the probe %q", host, w, h.cmds[1:])
+				}
+			}
+		})
+	}
+}
+
+// A CA without its key keeps a certificate that fits and issues none. The
+// error of an issue names the node.
+func TestLoadPKI_CertificateOnly(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured %t", configured), func(t *testing.T) {
+			plan := loadPlan(t, spiffePlan)
+			if configured {
+				plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = writeCAFiles(t, t.TempDir(), 5)
+			}
+			withKey := NewRunner(plan, nil)
+			if err := withKey.initPKI(); err != nil {
+				t.Fatal(err)
+			}
+			node := &plan.Inventory.Clients[0]
+			conn := connector.NewFakeConnector()
+			tg := &target{node: node, paths: storage.ResolveNodePaths(node, plan), conn: conn}
+			if _, err := withKey.provisionCertificates(tg); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(caKeyFile(plan)); err != nil {
+				t.Fatal(err)
+			}
+
+			r := NewRunner(plan, nil)
+			if err := r.loadPKI(); err != nil {
+				t.Fatal(err)
+			}
+			if r.newCA || r.ca.PrivateKey != nil || r.ca.KeyPEM != nil ||
+				!r.ca.Certificate.Equal(withKey.ca.Certificate) || !bytes.Equal(r.ca.CertPEM, withKey.ca.CertPEM) {
+				t.Fatalf("not the certificate of the CA alone: new %t, %+v", r.newCA, r.ca)
+			}
+			if changed, err := r.provisionCertificates(tg); err != nil || changed {
+				t.Fatalf("a certificate that fits: changed=%t err=%v", changed, err)
+			}
+			delete(conn.Files, "/etc/norca.d/tls/client.pem")
+			_, err := r.provisionCertificates(tg)
+			if !errors.Is(err, errNoCAKey) {
+				t.Fatalf("err = %v, want errNoCAKey", err)
+			}
+			caCert, _, _ := caPaths(plan)
+			for _, w := range []string{"node [10.0.0.2]", caCert} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("the error does not say %q: %v", w, err)
+				}
+			}
+		})
+	}
+}
+
+// Only a key that is not there is a missing key. One that cannot be used is an
+// error: it is most likely a wrong master key or a wrong path.
+func TestLoadPKI_BrokenKeyIsAnError(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, key string){
+		"not a key": func(t *testing.T, key string) {
+			if err := os.WriteFile(key, []byte("not a key"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an empty file": func(t *testing.T, key string) {
+			if err := os.WriteFile(key, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the key of another CA": func(t *testing.T, key string) {
+			_, other := writeCAFiles(t, t.TempDir(), 1)
+			if err := os.WriteFile(key, []byte(readFile(t, other)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"encrypted without the master key": func(t *testing.T, key string) {
+			enc, err := testVault(t).Encrypt(readFile(t, key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(key, []byte(enc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file that cannot be read": func(t *testing.T, key string) {
+			if err := os.Remove(key); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(key, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := loadPlan(t, spiffePlan)
+			if err := NewRunner(plan, nil).initPKI(); err != nil {
+				t.Fatal(err)
+			}
+			set(t, caKeyFile(plan))
+			r := NewRunner(plan, nil)
+			if err := r.loadPKI(); err == nil || errors.Is(err, errNoCAKey) || r.ca != nil {
+				t.Fatalf("err = %v, CA %v: want an error that is not errNoCAKey, and no CA", err, r.ca)
+			}
+		})
+	}
+}
+
+// The commands that issue a CA below the cluster CA need its key. Without it
+// they do not advise an apply, which makes no new key.
+func TestIssueWithoutTheCAKey(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	if err := NewRunner(plan, nil).initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(caKeyFile(plan)); err != nil {
+		t.Fatal(err)
+	}
+	_, nodeErr := IssueNodeCA(plan, NodeCAOptions{})
+	_, interErr := IssueIntermediate(plan, IntermediateOptions{Name: "mesh", Years: 1, MaxPathLen: 1})
+	for name, err := range map[string]error{"node CA": nodeErr, "intermediate": interErr} {
+		if !errors.Is(err, errNoCAKey) || !strings.Contains(err.Error(), caKeyFile(plan)) || strings.Contains(err.Error(), "run apply") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
 }

@@ -45,7 +45,9 @@ func (r *Runner) initPKI() error {
 }
 
 // loadPKI loads the CA, or makes a new one when there is none (newCA). A new
-// CA is kept by savePKI, after checkClusterCA found no node of another CA.
+// CA is kept by savePKI, after checkClusterCA found no node of another CA. A CA
+// whose key is missing is loaded without it: checkCAKey then refuses an apply
+// that has to issue a certificate.
 func (r *Runner) loadPKI() error {
 	if !r.plan.Security.TLSEnabled {
 		return nil
@@ -63,12 +65,19 @@ func (r *Runner) loadPKI() error {
 	if _, statErr := os.Stat(caCert); configured || statErr == nil {
 		store := r.secretStore()
 		ca, err := loadCA(store, caCert, caKey)
+		noKey := errors.Is(err, errNoCAKey)
+		if noKey {
+			ca, err = loadCACert(caCert)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to load the CA (%s): %w", caCert, err)
 		}
 		r.ca = ca
 		fmt.Printf("    Existing CA reused (%s)\n", caCert)
-		if !configured {
+		switch {
+		case noKey:
+			fmt.Printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
+		case !configured:
 			if err := protectCAKey(store, caKey, ca); err != nil {
 				return err
 			}
@@ -109,19 +118,50 @@ func (r *Runner) savePKI() error {
 		fmt.Printf("    New internal mTLS CA generated (valid for 10 years)\n")
 	}
 
-	// Reusable client pool certificate for dynamic nodes, and an operator
-	// certificate when the HTTP API requires client certificates.
-	if p := r.plan.Security.PKI; p != nil && p.GenerateWorkerPoolCert {
-		if err := r.issueLocalClientCert(certsDir, "client-pool", "client-pool"); err != nil {
-			return err
-		}
-	}
-	if r.plan.Security.VerifyHTTPSClient {
-		if err := r.issueLocalClientCert(certsDir, "cli", "operator"); err != nil {
+	for _, c := range r.localClientCerts() {
+		if err := r.issueLocalClientCert(c); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkCAKey refuses an apply that has to issue a certificate without the key
+// of the CA, and names what needs one. It runs after the probe of the nodes and
+// before the first change on any of them.
+func (r *Runner) checkCAKey(ts []*target) error {
+	if r.ca == nil || r.ca.PrivateKey != nil {
+		return nil
+	}
+	var due []string
+	for _, t := range ts {
+		if t.conn == nil || t.err != nil {
+			continue // not reached: this apply does not change it either
+		}
+		id, err := r.nodeIdentity(t)
+		if err != nil {
+			return err
+		}
+		if err := r.nodeCertDue(t, id); err != nil {
+			due = append(due, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
+		}
+	}
+	for _, c := range r.localClientCerts() {
+		id, err := r.localClientIdentity(c)
+		if err != nil {
+			return err
+		}
+		if !r.localClientCertReusable(c.certPath, c.keyPath, id) {
+			due = append(due, "the client certificate "+c.certPath)
+		}
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	caCert, caKey, _ := caPaths(r.plan)
+	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
+		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again",
+		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey)
 }
 
 // checkClusterCA refuses an apply whose CA is not the CA the nodes were set
@@ -252,36 +292,68 @@ func (r *Runner) spiffeID(parts ...string) (*url.URL, error) {
 	return pki.SPIFFEID(r.trustDomain, append([]string{"norca", r.plan.Metadata.Region}, parts...)...)
 }
 
+// localClientCert is a client certificate in certs/ next to the plan.
+type localClientCert struct {
+	certPath, keyPath string
+	spiffeName        string // the end of its SPIFFE ID
+}
+
+// localClientCerts are the client certificates that the plan wants: the
+// reusable one of the client pool for dynamic nodes, and one of the operator
+// when the HTTP API requires client certificates.
+func (r *Runner) localClientCerts() []localClientCert {
+	dir := filepath.Join(r.plan.BaseDir(), "certs")
+	cert := func(name, spiffeName string) localClientCert {
+		return localClientCert{filepath.Join(dir, name+".pem"), filepath.Join(dir, name+"-key.pem"), spiffeName}
+	}
+	var res []localClientCert
+	if p := r.plan.Security.PKI; p != nil && p.GenerateWorkerPoolCert {
+		res = append(res, cert("client-pool", "client-pool"))
+	}
+	if r.plan.Security.VerifyHTTPSClient {
+		res = append(res, cert("cli", "operator"))
+	}
+	return res
+}
+
+// localClientIdentity is the certificate identity of a local client
+// certificate.
+func (r *Runner) localClientIdentity(c localClientCert) (pki.Identity, error) {
+	sid, err := r.spiffeID(c.spiffeName)
+	if err != nil {
+		return pki.Identity{}, err
+	}
+	return pki.ClientIdentity(r.plan.Metadata.Region).WithSPIFFE(sid), nil
+}
+
 // issueLocalClientCert issues a client certificate into certs/ once (again
 // when it no longer fits, e.g. after enabling SPIFFE, or when its key file
 // is missing or is not the key of the certificate).
-func (r *Runner) issueLocalClientCert(dir, name, spiffeName string) error {
-	sid, err := r.spiffeID(spiffeName)
+func (r *Runner) issueLocalClientCert(c localClientCert) error {
+	id, err := r.localClientIdentity(c)
 	if err != nil {
 		return err
 	}
-	id := pki.ClientIdentity(r.plan.Metadata.Region).WithSPIFFE(sid)
-	certPath := filepath.Join(dir, name+".pem")
-	keyPath := filepath.Join(dir, name+"-key.pem")
-	if r.localClientCertReusable(certPath, keyPath, id) {
+	if r.localClientCertReusable(c.certPath, c.keyPath, id) {
 		return nil
 	}
 	// certs/ exists already only when this run made the CA: a configured
 	// CA may be anywhere.
+	dir := filepath.Dir(c.certPath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
-	bundle, err := r.issueLeaf(id)
+	bundle, err := r.issueLeaf(id, c.certPath)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyPath, bundle.KeyPEM, 0600); err != nil {
+	if err := os.WriteFile(c.keyPath, bundle.KeyPEM, 0600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(certPath, bundle.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
+	if err := os.WriteFile(c.certPath, bundle.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
 		return err
 	}
-	fmt.Printf("    Client certificate generated (%s)\n", certPath)
+	fmt.Printf("    Client certificate generated (%s)\n", c.certPath)
 	return nil
 }
 
@@ -309,8 +381,13 @@ const leafYears = 3
 const caExpiryWarning = 180 * 24 * time.Hour
 
 // issueLeaf signs a node or local client certificate for leafYears, but
-// never beyond the end of the CA (pki IssueFor clamps it).
-func (r *Runner) issueLeaf(id pki.Identity) (*pki.CertificateBundle, error) {
+// never beyond the end of the CA (pki IssueFor clamps it). holder names the node
+// or the file in the error of a CA without its key.
+func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBundle, error) {
+	if r.ca.PrivateKey == nil {
+		caCert, _, _ := caPaths(r.plan)
+		return nil, fmt.Errorf("no new certificate for %s: %w (CA %s)", holder, errNoCAKey, caCert)
+	}
 	return r.ca.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
 }
 
@@ -374,6 +451,49 @@ func (r *Runner) nodeIdentity(t *target) (pki.Identity, error) {
 	return id.WithSPIFFE(sid), nil
 }
 
+// nodeCertNames returns the names of the certificate of the agent and of its
+// key in the TLS directory of a node.
+func (t *target) nodeCertNames() (cert, key string) {
+	if t.isMaster {
+		return "server.pem", "server-key.pem"
+	}
+	return "client.pem", "client-key.pem"
+}
+
+// nodeCertDue says why a node needs a new certificate. It is nil when the node
+// keeps the one it has, which then fits its identity.
+func (r *Runner) nodeCertDue(t *target, id pki.Identity) error {
+	certName, keyName := t.nodeCertNames()
+	certPath, keyPath := joinPath(t.paths, t.paths.TLSDir, certName), joinPath(t.paths, t.paths.TLSDir, keyName)
+	read := func(path string) ([]byte, error) {
+		data, err := t.conn.ReadFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("it has no %s", path)
+		case err != nil:
+			return nil, fmt.Errorf("%s cannot be read: %w", path, err)
+		}
+		return data, nil
+	}
+	cert, err := read(certPath)
+	if err != nil {
+		return err
+	}
+	if !r.ca.Reusable(cert, id, r.leafMinValidity()) {
+		return fmt.Errorf("%s ends soon, or its names or its CA are not those of the plan", certPath)
+	}
+	// The key must be the certificate's: an issue cut off after the key was
+	// written, before the certificate, leaves another one.
+	key, err := read(keyPath)
+	if err != nil {
+		return err
+	}
+	if _, err := tls.X509KeyPair(cert, key); err != nil {
+		return fmt.Errorf("%s is not the key of %s: %w", keyPath, certPath, err)
+	}
+	return nil
+}
+
 // provisionCertificates copies the CA and the node certificate. An existing
 // certificate is kept while it fits the node's identity (names, SPIFFE ID,
 // validity), so that an unchanged node is not restarted.
@@ -398,35 +518,37 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 		}
 		changed = changed || c
 	}
-	certName, keyName := "client.pem", "client-key.pem"
-	if t.isMaster {
-		certName, keyName = "server.pem", "server-key.pem"
+	if r.nodeCertDue(t, id) == nil {
+		return changed, nil
 	}
-	certPath := joinPath(paths, paths.TLSDir, certName)
-	keyPath := joinPath(paths, paths.TLSDir, keyName)
-
-	if current, err := conn.ReadFile(certPath); err == nil && r.ca.Reusable(current, id, r.leafMinValidity()) {
-		// The key must be the certificate's: an issue cut off after the
-		// key was written, before the certificate, leaves another one.
-		if key, err := conn.ReadFile(keyPath); err == nil {
-			if _, err := tls.X509KeyPair(current, key); err == nil {
-				return changed, nil
-			}
-		}
-	}
-	bundle, err := r.issueLeaf(id)
+	bundle, err := r.issueLeaf(id, "node ["+t.node.Host+"]")
 	if err != nil {
 		return false, err
 	}
+	certName, keyName := t.nodeCertNames()
 	// Key first: the agent must never see a certificate without its key.
-	if err := conn.CopyFile(bytes.NewReader(bundle.KeyPEM), keyPath, 0600); err != nil {
+	if err := conn.CopyFile(bytes.NewReader(bundle.KeyPEM), joinPath(paths, paths.TLSDir, keyName), 0600); err != nil {
 		return false, err
 	}
-	if err := conn.CopyFile(bytes.NewReader(bundle.CertPEM), certPath, 0644); err != nil {
+	if err := conn.CopyFile(bytes.NewReader(bundle.CertPEM), joinPath(paths, paths.TLSDir, certName), 0644); err != nil {
 		return false, err
 	}
 	fmt.Printf("    -> [%s] Certificate %s issued\n", t.node.Host, certName)
 	return true, nil
+}
+
+// clusterCA loads the cluster CA with its key, for a command that issues with
+// it.
+func clusterCA(plan *config.DeploymentPlan, vault *crypto.Vault) (*pki.CertificateAuthority, error) {
+	caCert, caKey, _ := caPaths(plan)
+	ca, err := loadCA(state.OpenReadOnly(plan, vault), caCert, caKey)
+	switch {
+	case errors.Is(err, errNoCAKey):
+		return nil, fmt.Errorf("cluster CA (%s): %w", caCert, err)
+	case err != nil:
+		return nil, fmt.Errorf("cluster CA (%s): %w (run apply first)", caCert, err)
+	}
+	return ca, nil
 }
 
 // NodeCAOptions are the settings of `pki issue-node-ca`.
@@ -469,10 +591,9 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 	case o.Years > 0:
 		validity = time.Until(time.Now().AddDate(o.Years, 0, 0))
 	}
-	caCert, caKey, _ := caPaths(plan)
-	ca, err := loadCA(state.OpenReadOnly(plan, o.Vault), caCert, caKey)
+	ca, err := clusterCA(plan, o.Vault)
 	if err != nil {
-		return nil, fmt.Errorf("cluster CA (%s): %w (run apply first)", caCert, err)
+		return nil, err
 	}
 	td, err := plan.SPIFFETrustDomain()
 	if err != nil {
@@ -531,10 +652,9 @@ func IssueIntermediate(plan *config.DeploymentPlan, o IntermediateOptions) ([]st
 	if o.Years <= 0 || o.MaxPathLen < 0 {
 		return nil, fmt.Errorf("years must be positive and the path length not negative")
 	}
-	caCert, caKey, _ := caPaths(plan)
-	ca, err := loadCA(state.OpenReadOnly(plan, o.Vault), caCert, caKey)
+	ca, err := clusterCA(plan, o.Vault)
 	if err != nil {
-		return nil, fmt.Errorf("cluster CA (%s): %w (run apply first)", caCert, err)
+		return nil, err
 	}
 	td, err := plan.SPIFFETrustDomain()
 	if err != nil {
@@ -589,7 +709,12 @@ func (r *Runner) secretStore() *state.Store {
 	return state.OpenReadOnly(r.plan, r.vault)
 }
 
-// loadCA loads the CA; the key file may be encrypted with the master key.
+// errNoCAKey is the error of what needs the key of a CA whose key file does not
+// exist. A key file that is there and cannot be used is another error.
+var errNoCAKey = errors.New("the key of the CA is missing")
+
+// loadCA loads the CA; the key file may be encrypted with the master key. When
+// the certificate is there and the key file is not, the error is errNoCAKey.
 // It never rewrites the key file: a configured one is the user's, and the
 // generated one is encrypted by protectCAKey.
 func loadCA(store *state.Store, certPath, keyPath string) (*pki.CertificateAuthority, error) {
@@ -602,9 +727,27 @@ func loadCA(store *state.Store, certPath, keyPath string) (*pki.CertificateAutho
 		return nil, fmt.Errorf("failed to read CA key file: %w", err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("failed to read CA key file: %s does not exist", keyPath)
+		return nil, fmt.Errorf("%w: %s does not exist", errNoCAKey, keyPath)
 	}
 	return pki.ParseCA(certPEM, []byte(key))
+}
+
+// loadCACert loads a CA by its certificate alone. It tells whether a certificate
+// can be kept (Reusable), and has no PrivateKey to issue one.
+func loadCACert(certPath string) (*pki.CertificateAuthority, error) {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read CA certificate file: %w", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, errors.New("invalid CA certificate PEM format")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	return &pki.CertificateAuthority{Certificate: cert, CertPEM: certPEM}, nil
 }
 
 // protectCAKey encrypts the key of a CA that the deployer generated and that

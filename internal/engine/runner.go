@@ -283,6 +283,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.checkClusterCA(all); err != nil {
 		return err
 	}
+	if err := r.checkCAKey(all); err != nil {
+		return err
+	}
 	if err := r.checkLibvirtCA(all); err != nil {
 		return err
 	}

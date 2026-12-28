@@ -303,6 +303,27 @@ func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
 	}
 }
 
+// The node scaling Variables hold the certificate of the CA and the node CA with
+// its key, not the key of the CA: they are written without it.
+func TestPublishNodeScalingWithoutTheCAKey(t *testing.T) {
+	r, first, api := bootstrapRunner(t, nodeScalingPlan)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueNodeCA(r.plan, NodeCAOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(caKeyFile(r.plan)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.publishNodeScaling(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Join(api.calls, " | "); !strings.Contains(calls, "PUT /v1/var/"+nodeScalingBootstrapPath("eu")) {
+		t.Errorf("the bootstrap Variable was not written: %s", calls)
+	}
+}
+
 // A node scaling Variable over Norca's limit (64 KiB of keys and values)
 // stops the apply before it is sent, and says what to do: the install
 // script of install = boot is the large item (doc/errors.md 1.11).

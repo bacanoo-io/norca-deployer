@@ -9,7 +9,7 @@ With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
 2. `certs/norca-ca.pem` from an earlier `apply`.
 3. A new CA, valid for 10 years, written to `certs/` (key mode 0600).
 
-**The CA key at rest.** The key of a CA the deployer generated is stored **encrypted with the master key** (see [Secrets in the plan](#secrets-in-the-plan)) when one exists, as the gossip key and the management token are. Without a master key it is stored in plain text and `apply` warns; a master key that appears later encrypts the existing key in place on the next `apply`, and the CA stays the same. A key file you name in `security.pki.ca_key_path` is yours and is never rewritten (an encrypted one is decrypted with the master key). An encrypted key without the master key is an error; no second CA is generated.
+**The CA key at rest.** The key of a CA the deployer generated is stored **encrypted with the master key** (see [Secrets in the plan](#secrets-in-the-plan)) when one exists, as the gossip key and the management token are. Without a master key it is stored in plain text and `apply` warns; a master key that appears later encrypts the existing key in place on the next `apply`, and the CA stays the same. A key file you name in `security.pki.ca_key_path` is yours and is never rewritten (an encrypted one is decrypted with the master key). An encrypted key without the master key is an error; no second CA is generated. When the key file is missing, `apply` works with the certificate of the CA while no certificate is due, and warns. When one must be issued (for a new node, for other names, or because one ends soon), it stops before the first change on a node and names what needs it.
 
 **Node certificates:**
 

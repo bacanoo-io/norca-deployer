@@ -256,6 +256,10 @@ GitHub release.
 
 ### Changed
 
+- `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
+  certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
+  stops before it changes a node and names what needs it. A missing key always stopped it before. A key file that is
+  there and cannot be read or decrypted still does.
 - On a Windows node, `config_dir`, `tls_dir`, `data_dir` and `log_dir` get access lists of their own before the first
   file is written: only the Administrators, SYSTEM and the account of the service can open the configuration, the
   keys, the state, the plugins and the logs of Norca. The next `apply` sets them on the nodes that are there, without
