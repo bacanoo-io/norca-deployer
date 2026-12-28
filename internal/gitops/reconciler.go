@@ -79,6 +79,7 @@ type debouncer struct {
 	waiting bool   // the timer is set
 	running bool
 	healing bool                    // the run under way is a heal, which carries no request
+	recheck bool                    // the pending event is of a poll that looked during a run (stillNeeded)
 	cancel  context.CancelCauseFunc // cancels the run under way
 	done    chan struct{}           // closed when the last run ended
 }
@@ -531,6 +532,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 		}
 	}
 	d.pending, d.trigger = event, trigger
+	d.recheck = trigger == triggerPoll && d.running
 	if d.timer != nil {
 		d.timer.Stop()
 	}
@@ -545,7 +547,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		r.mu.Unlock()
 		return
 	}
-	event, trigger := d.pending, d.trigger
+	event, trigger, recheck := d.pending, d.trigger, d.recheck
 	d.pending, d.running, d.healing = nil, true, trigger == triggerHeal
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
@@ -559,7 +561,9 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer close(done)
 		defer cancel(nil)
 		// The outcome is in the log and the status.
-		_ = r.ReconcileBinding(runCtx, name, trigger, event)
+		if !recheck || r.stillNeeded(runCtx, name, event) {
+			_ = r.ReconcileBinding(runCtx, name, trigger, event)
+		}
 
 		r.mu.Lock()
 		d.running, d.healing, d.cancel = false, false, nil
@@ -569,6 +573,23 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 			r.fire(name, d)
 		}
 	}()
+}
+
+// stillNeeded says whether the head that a poll saw during a run needs a run
+// of its own now that the run has ended. The status the poll read did not
+// have the outcome of that run, which may have been of the same commit.
+func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *WebhookEvent) bool {
+	b, ok := r.binding(name)
+	if !ok {
+		return false
+	}
+	st, err := r.updateStatus(ctx, &b, nil)
+	if err != nil {
+		// The run reads the status itself, and says so when it cannot.
+		return true
+	}
+	// Applying after its end: the run was stopped and wrote no outcome.
+	return st.Phase == PhaseApplying || st.NeedsRun(getEventCommit(event), b.MaxFailures(), r.now())
 }
 
 // ReconcileBinding runs a binding: it fetches its stack directory and has

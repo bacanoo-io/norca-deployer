@@ -349,6 +349,9 @@ GitHub release.
 
 ### Fixed
 
+- GitOps: a poll that finds the head of a binding while a run of the same commit is under way no longer starts a second
+  run after it. The second run changed nothing, but it planned the stack again and moved `lastRun` of the status, also
+  while the deployments of the commit waited for approval. A new head that a poll finds during a run is run as before.
 - `drain_on_shutdown` drains the node when the service stops. The generated `norca.hcl` had no
   `leave_on_interrupt`, so the agent ended on the SIGINT of the stop without leaving, and the drain never ran. A
   client with `drain_on_shutdown` (not on Windows) now gets `leave_on_interrupt = true`, and so does the agent

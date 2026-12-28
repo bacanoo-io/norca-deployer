@@ -505,6 +505,68 @@ func TestReconciler_APendingGatedStackIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// A poll that finds the head while the first run of it is under way knows
+// nothing of its end, so it asks for a run. The run that is under way answers
+// it: no second run of the commit follows, while the deployment waits.
+func TestReconciler_APollDuringTheRunStartsNoSecondOne(t *testing.T) {
+	g := newGateFixture(t)
+	g.r.debounce = time.Millisecond // the scheduled runs start
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	g.r.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+		return &RunSetup{Binding: b}, nil
+	})
+
+	g.r.ScheduleTrigger(g.b.Name, TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: sha})
+	<-started
+	g.r.PollOnce(t.Context(), g.b.Name)
+	if !g.r.active(g.b.Name) {
+		t.Fatal("the run ended before the poll")
+	}
+	close(release)
+	eventually(t, "the end of the runs", func() bool { return !g.r.active(g.b.Name) })
+
+	if n := runsOf(g.r, g.b.Name); n != 1 {
+		t.Fatalf("%d runs, want 1", n)
+	}
+	if st := g.status(t); st.Phase != PhaseAwaitingApproval || len(st.AwaitingApproval) != 1 {
+		t.Fatalf("after the run: %+v", st)
+	}
+}
+
+// A poll that finds a new head during a run still gets a run of it when the
+// run ends: the first run was of the commit before.
+func TestReconciler_APollOfANewHeadDuringTheRunIsRun(t *testing.T) {
+	g := newGateFixture(t)
+	g.r.debounce = time.Millisecond // the scheduled runs start
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	g.r.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+		return &RunSetup{Binding: b}, nil
+	})
+	newer := strings.Repeat("d", 40)
+	g.r.head = func(context.Context, *FetchOptions) (string, error) { return newer, nil }
+
+	g.r.ScheduleTrigger(g.b.Name, TriggerManual, &WebhookEvent{Branch: "main", CommitSHA: sha})
+	<-started
+	g.r.PollOnce(t.Context(), g.b.Name)
+	close(release)
+
+	eventually(t, "the run of the new head", func() bool { return runsOf(g.r, g.b.Name) == 2 && !g.r.active(g.b.Name) })
+}
+
 // A rejected deployment leaves the binding OutOfSync, and its commit is not
 // run again: not by a poll, not by a webhook, not by a heal. gitops sync
 // submits it again.
