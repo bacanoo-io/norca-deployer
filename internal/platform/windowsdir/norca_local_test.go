@@ -62,6 +62,34 @@ func (n *node) existing(t *testing.T) *node {
 	return n
 }
 
+// swap changes a text in the commands that have it. The text must be in the
+// commands with the function, or the test would show nothing.
+func swap(function, old, text string) func(string) string {
+	return func(cmd string) string {
+		if strings.Contains(cmd, "\nfunction "+function+"(") && !strings.Contains(cmd, old) {
+			panic(function + " has no " + old)
+		}
+		return strings.Replace(cmd, old, text, 1)
+	}
+}
+
+// ownerOf gives what the condition names another owner. The real one cannot be
+// set without administrator rights.
+func ownerOf(condition, owner string) func(string) string {
+	const read = "$o=$a.GetOwner($sid).Value"
+	return swap("unsafe", read, read+"; if ("+condition+") { $o = '"+owner+"' }")
+}
+
+// commands are the commands for the directories of the node.
+func (n *node) commands(t *testing.T) []string {
+	t.Helper()
+	cmds, err := windowsdir.NorcaCommands(n.NorcaDirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmds
+}
+
 // run runs the commands until one fails.
 func (n *node) run(cmds []string) (string, error) {
 	var out strings.Builder
@@ -82,7 +110,7 @@ func (n *node) run(cmds []string) (string, error) {
 
 func (n *node) apply(t *testing.T) string {
 	t.Helper()
-	out, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs))
+	out, err := n.run(n.commands(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,10 +305,10 @@ func TestLocalNorca_Interrupted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var want map[string]string
-			count := len(windowsdir.NorcaCommands(start(t).NorcaDirs))
+			count := len(start(t).commands(t))
 			for stop := range count {
 				n := start(t)
-				cmds := windowsdir.NorcaCommands(n.NorcaDirs)
+				cmds := n.commands(t)
 				var alloc map[string][]string
 				if name == "existing" {
 					alloc = rights(tree(t, n.Data+`\alloc`)[`\a1`])
@@ -312,11 +340,7 @@ func TestLocalNorca_Interrupted(t *testing.T) {
 // A file that somebody else owns or can change stops the node, and the error
 // names it. The files of the tasks are not searched.
 func TestLocalNorca_ForeignFile(t *testing.T) {
-	// The owner cannot be set without administrator rights. So the function
-	// that reads it gives another one for files with this name.
-	owned := func(cmd string) string {
-		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -like '*stranger*') { $o = '"+users+"' }", 1)
-	}
+	owned := ownerOf("$i.Name -like '*stranger*'", users)
 	for _, tt := range []struct {
 		name, path, want string
 		change           func(string) string
@@ -340,7 +364,7 @@ func TestLocalNorca_ForeignFile(t *testing.T) {
 			before := windowsdirtest.SDDL(t, n.Config)[n.Config]
 			// Twice: the first run must not hide it from the second.
 			for range 2 {
-				_, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs))
+				_, err := n.run(n.commands(t))
 				if tt.want == "" {
 					if err != nil {
 						t.Errorf("err %v", err)
@@ -365,7 +389,7 @@ func TestLocalNorca_ForeignFile(t *testing.T) {
 			}
 			return owned(cmd)
 		}
-		if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), "stranger.pem belongs to ") {
+		if _, err := n.run(n.commands(t)); err == nil || !strings.Contains(err.Error(), "stranger.pem belongs to ") {
 			t.Errorf("err %v", err)
 		}
 	})
@@ -389,9 +413,7 @@ func TestLocalNorca_UnsafeDirectory(t *testing.T) {
 		{"plugins of somebody else", `plugins belongs to `, func(t *testing.T, n *node) {
 			t.Helper()
 			windowsdirtest.MakeDir(t, n.Data+`\plugins`)
-			n.change = func(cmd string) string {
-				return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -eq 'plugins') { $o = '"+users+"' }", 1)
-			}
+			n.change = ownerOf("$i.Name -eq 'plugins'", users)
 		}},
 		{"a file", `client is no directory`, func(t *testing.T, n *node) {
 			t.Helper()
@@ -404,7 +426,7 @@ func TestLocalNorca_UnsafeDirectory(t *testing.T) {
 			windowsdirtest.MakeDir(t, n.Config)
 			tt.set(t, n)
 			before := windowsdirtest.SDDL(t, n.Config)[n.Config]
-			if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := n.run(n.commands(t)); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err %v, want %q", err, tt.want)
 			}
 			if after := windowsdirtest.SDDL(t, n.Config)[n.Config]; after != before {
@@ -421,7 +443,7 @@ func TestLocalNorca_Advice(t *testing.T) {
 	n := newNode(t)
 	windowsdirtest.Icacls(t, n.conn.ProgramData, "/grant", "*S-1-5-11:(OI)(CI)(IO)(M)")
 	n.existing(t)
-	cmds := windowsdir.NorcaCommands(n.NorcaDirs)
+	cmds := n.commands(t)
 	_, err := n.run(cmds)
 	if err == nil || !strings.Contains(err.Error(), "$x can be changed by ") {
 		t.Fatalf("err %v", err)
@@ -444,10 +466,7 @@ func TestLocalNorca_ServiceAccount(t *testing.T) {
 	windowsdirtest.Icacls(t, n.root, "/grant", "*"+other+":(OI)(CI)(M)")
 	windowsdirtest.Icacls(t, n.Config+`\norca.hcl`, "/grant", "*"+other+":(M)")
 	n.Service = other
-	n.change = func(cmd string) string {
-		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value",
-			"$o = $a.GetOwner($sid).Value; if ('raft.db', 'state.db', 'norca.log', 'client', 'alloc' -contains $i.Name) { $o = '"+other+"' }", 1)
-	}
+	n.change = ownerOf("'raft.db', 'state.db', 'norca.log', 'client', 'alloc' -contains $i.Name", other)
 	out := n.apply(t)
 	n.check(t, other)
 	for p, s := range tree(t, n.Config) {
@@ -470,10 +489,8 @@ func TestLocalNorca_ServiceAccount(t *testing.T) {
 
 	// What the service owns in config_dir is an error: the owner of a file can
 	// always change it.
-	n.change = func(cmd string) string {
-		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -eq 'norca.hcl') { $o = '"+other+"' }", 1)
-	}
-	if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), "norca.hcl belongs to ") {
+	n.change = ownerOf("$i.Name -eq 'norca.hcl'", other)
+	if _, err := n.run(n.commands(t)); err == nil || !strings.Contains(err.Error(), "norca.hcl belongs to ") {
 		t.Errorf("err %v", err)
 	}
 }
@@ -530,7 +547,7 @@ func TestLocalNorca_ServiceNested(t *testing.T) {
 	// Each call in a command of its own: which ones share a command depends on
 	// the length of the paths.
 	var calls []string
-	for _, cmd := range windowsdir.NorcaCommands(n.NorcaDirs) {
+	for _, cmd := range n.commands(t) {
 		i := strings.Index(cmd, "\n$svc = ")
 		lines := strings.Split(cmd[i+1:], "\n")
 		for _, call := range lines[1:] {
@@ -586,17 +603,15 @@ func TestLocalNorca_HandGrant(t *testing.T) {
 // The agent works on in its directories: a file or a directory that is deleted
 // in the middle of a test is no error.
 func TestLocalNorca_FileGone(t *testing.T) {
-	for _, tt := range []struct{ gone, before, remove string }{
-		{`data\server\raft`, "$l = try { Get-ChildItem", "if ($d -eq %s) { Remove-Item -Recurse -Force -LiteralPath $d }; "},
-		{`data\client\state.db`, "$bad = unsafe $i", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
-		{`logs\norca.log`, "$a = $i.GetAccessControl(2); $f = ", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
+	for _, tt := range []struct{ gone, function, before, remove string }{
+		{`data\server\raft`, "items", "$l=try{Get-ChildItem", "if ($d -eq %s) { Remove-Item -Recurse -Force -LiteralPath $d }; "},
+		{`data\client\state.db`, "test_dir", "$bad=unsafe $i", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
+		{`logs\norca.log`, "close_dir", "$a=$i.GetAccessControl(2);$f=", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
 	} {
 		t.Run(tt.gone, func(t *testing.T) {
 			n := newNode(t).existing(t)
 			p := n.root + `\` + tt.gone
-			n.change = func(cmd string) string {
-				return strings.Replace(cmd, tt.before, fmt.Sprintf(tt.remove, connector.PSQuote(p))+tt.before, 1)
-			}
+			n.change = swap(tt.function, tt.before, fmt.Sprintf(tt.remove, connector.PSQuote(p))+tt.before)
 			n.apply(t)
 			if _, err := os.Stat(p); err == nil {
 				t.Error("the test shows nothing: the file is there")
@@ -609,7 +624,8 @@ func TestLocalNorca_FileGone(t *testing.T) {
 // name of one.
 func TestLocalNorca_NoAlias(t *testing.T) {
 	names := map[string]bool{}
-	for _, cmd := range windowsdir.NorcaCommands(windowsdir.NorcaDirs{Config: `C:\n\c`, Data: `C:\n\d`, Service: other}) {
+	n := &node{NorcaDirs: windowsdir.NorcaDirs{Config: `C:\n\c`, Data: `C:\n\d`, Service: other}}
+	for _, cmd := range n.commands(t) {
 		for _, m := range regexp.MustCompile(`(?m)^function (\w+)`).FindAllStringSubmatch(cmd, -1) {
 			names[m[1]] = true
 		}

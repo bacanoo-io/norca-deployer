@@ -181,9 +181,25 @@ var Functions = []Function{
 
 var (
 	wordRe = regexp.MustCompile(`[A-Za-z_]+`)
-	// indentRe is what a function needs only for the reader.
-	indentRe = regexp.MustCompile(`\n +`)
+	// spaceRe is a text of PowerShell in quotes, or what a function needs only
+	// for the reader: the indent, and spaces beside the characters that end a
+	// word anyway.
+	spaceRe = regexp.MustCompile(`'[^']*'|"[^"]*"|\n +| *([=;,{}|]) *`)
 )
+
+// shorten takes the spaces out of a function that PowerShell does not need,
+// because a command line has little room.
+func shorten(text string) string {
+	return spaceRe.ReplaceAllStringFunc(text, func(m string) string {
+		switch m[0] {
+		case '\'', '"':
+			return m
+		case '\n':
+			return "\n"
+		}
+		return strings.TrimSpace(m)
+	})
+}
 
 // Script is the PowerShell of calls with the functions that they use, those
 // of this package and more.
@@ -216,7 +232,7 @@ func Script(calls []string, more ...Function) string {
 		"; $adm=" + connector.PSQuote(Administrators) + "; $sid=[Security.Principal.SecurityIdentifier]\n")
 	for _, f := range functions {
 		if used[f.Name] {
-			b.WriteString(indentRe.ReplaceAllString(f.Text, "\n") + "\n")
+			b.WriteString(shorten(f.Text) + "\n")
 		}
 	}
 	return b.String() + body

@@ -122,7 +122,10 @@ func parentsOf(p string) []string {
 // "changed <path>" for a directory that it made or that got other rights, and
 // "warn <account> loses its access to <path>" for an entry that somebody gave
 // by hand.
-func NorcaCommands(d NorcaDirs) []string {
+//
+// A path can be so long that a command with it has no room on the command line
+// of Windows. Then there are no commands but an error.
+func NorcaCommands(d NorcaDirs) ([]string, error) {
 	return packCommands("$svc = "+connector.PSQuote(d.Service), norcaSteps(d))
 }
 
@@ -241,11 +244,15 @@ func innermost(rules []norcaRule, p string) *norcaRule {
 
 // packCommands puts as many calls into a command as it has room for: each
 // command is a program that starts on the node.
-func packCommands(first string, calls []string) []string {
+func packCommands(first string, calls []string) ([]string, error) {
 	var cmds []string
 	var cur string
 	var body []string
 	for _, c := range calls {
+		if l := len(connector.PowerShellCommand(Script([]string{first, c}, norcaFunctions...))); l > MaxCommand {
+			return nil, fmt.Errorf("the paths are too long for the command line of Windows, which takes %d characters: %s has %d. "+
+				"Set shorter paths in the plan", MaxCommand, c, l)
+		}
 		next := append(slices.Clone(body), c)
 		cmd := Script(slices.Concat([]string{first}, next), norcaFunctions...)
 		if len(body) > 0 && len(connector.PowerShellCommand(cmd)) > MaxCommand {
@@ -258,7 +265,7 @@ func packCommands(first string, calls []string) []string {
 	if len(body) > 0 {
 		cmds = append(cmds, cur)
 	}
-	return cmds
+	return cmds, nil
 }
 
 var serviceRe = regexp.MustCompile(`(?m)^service (SYSTEM|S-1-[0-9-]+)\r?$`)

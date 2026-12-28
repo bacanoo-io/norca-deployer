@@ -83,7 +83,10 @@ func (r *Runner) prepareWindowsDirs(t *target) error {
 			dirs.Jobs = append(dirs.Jobs, v.Path)
 		}
 	}
-	cmds := windowsdir.NorcaCommands(dirs)
+	cmds, err := windowsdir.NorcaCommands(dirs)
+	if err != nil {
+		return fmt.Errorf("directories: %w", err)
+	}
 	steps := make([]step.Step, 0, len(cmds))
 	for _, cmd := range cmds {
 		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd})

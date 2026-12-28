@@ -47,10 +47,18 @@ func windowsClient(t *testing.T, text string) (*Runner, *target, *equivHost) {
 	return r, r.targets(plan.Inventory.Clients, false)[0], h
 }
 
-// norcaDirsOf are the directories of a node with the default paths.
-func norcaDirsOf(service string, jobs ...string) windowsdir.NorcaDirs {
+// norcaCommands are the commands for the directories of windowsClientPlan.
+func norcaCommands(t *testing.T, service string) []string {
+	t.Helper()
 	const root = `C:\ProgramData\norca`
-	return windowsdir.NorcaDirs{Config: root + `\config`, TLS: root + `\config\tls`, Data: root + `\data`, Log: root + `\logs`, Service: service, Jobs: jobs}
+	cmds, err := windowsdir.NorcaCommands(windowsdir.NorcaDirs{
+		Config: root + `\config`, TLS: root + `\config\tls`, Data: root + `\data`, Log: root + `\logs`, Service: service,
+		Jobs: []string{`C:\norca\apps`, `C:\ProgramData\norca\data\volumes\pg`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmds
 }
 
 // The rights come before the first file in config_dir or tls_dir, and the
@@ -61,7 +69,7 @@ func TestPrepareWindowsDirs_BeforeSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := -1
-	for _, cmd := range windowsdir.NorcaCommands(norcaDirsOf("", `C:\norca\apps`, `C:\ProgramData\norca\data\volumes\pg`)) {
+	for _, cmd := range norcaCommands(t, "") {
 		i := slices.Index(h.events, "$ "+strings.ReplaceAll(cmd, "\n", "\n  "))
 		if i <= last {
 			t.Fatalf("the command is at %d after %d: %s", i, last, cmd)
@@ -129,7 +137,7 @@ func TestPrepareWindowsDirs_Service(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := windowsdir.NorcaCommands(norcaDirsOf(tt.service, `C:\norca\apps`, `C:\ProgramData\norca\data\volumes\pg`)); !slices.Equal(conn.Commands[1:], want) {
+			if want := norcaCommands(t, tt.service); !slices.Equal(conn.Commands[1:], want) {
 				t.Errorf("commands %q", conn.Commands[1:])
 			}
 		})

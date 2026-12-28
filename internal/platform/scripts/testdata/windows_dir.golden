@@ -1,106 +1,106 @@
 $ErrorActionPreference='Stop'; $ok=@('S-1-5-32-544','S-1-5-18','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $me='S-1-5-32-544'; $adm='S-1-5-32-544'; $sid=[Security.Principal.SecurityIdentifier]
-function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }
-function item($p) { Get-Item -Force -ea 0 -LiteralPath $p }
-function discard($p) { Remove-Item -Force -ea 0 -LiteralPath $p }
-function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
-function unsafe($i, $mask) {
-$a = $i.GetAccessControl(6)
-$o = $a.GetOwner($sid).Value
-if (-not (trusted $o)) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
-foreach ($r in $a.GetAccessRules(1, 1, $sid)) {
-$s = $r.IdentityReference.Value
-if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)) { return "can be changed by $(who $s)" }
+function die($m){[Console]::Out.WriteLine("error $m");exit 1}
+function item($p){Get-Item -Force -ea 0 -LiteralPath $p}
+function discard($p){Remove-Item -Force -ea 0 -LiteralPath $p}
+function trust_login{$script:ok +=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+function unsafe($i,$mask){
+$a=$i.GetAccessControl(6)
+$o=$a.GetOwner($sid).Value
+if (-not (trusted $o)){return "belongs to $(who $o) and not to the Administrators or SYSTEM"}
+foreach ($r in $a.GetAccessRules(1,1,$sid)){
+$s=$r.IdentityReference.Value
+if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)){return "can be changed by $(who $s)"}
 }
 }
-function trusted($s) {
-if ($ok -contains $s) { return 1 }
-if (-not $adms) { $script:adms = @('-'); try { $script:adms += @(members) } catch { } }
+function trusted($s){
+if ($ok -contains $s){return 1}
+if (-not $adms){$script:adms=@('-');try{$script:adms +=@(members)}catch{}}
 $adms -contains $s
 }
-function members {
-$n = (who $adm).Split('\')[-1]
-foreach ($m in ([ADSI]"WinNT://./$n,group").Invoke('Members')) { try { $sid::new(([ADSI]$m).objectSid.Value, 0).Value } catch { } }
+function members{
+$n=(who $adm).Split('\')[-1]
+foreach ($m in ([ADSI]"WinNT://./$n,group").Invoke('Members')){try{$sid::new(([ADSI]$m).objectSid.Value,0).Value}catch{}}
 }
-function who($s) { try { $sid::new($s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }
-function rights($users, $more) {
-$a = New-Object Security.AccessControl.DirectorySecurity
-$u = if ($users) { '(A;OICI;0x1200a9;;;BU)' }
-$a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more", 6)
+function who($s){try{$sid::new($s).Translate([Security.Principal.NTAccount]).Value}catch{$s}}
+function rights($users,$more){
+$a=New-Object Security.AccessControl.DirectorySecurity
+$u=if ($users){'(A;OICI;0x1200a9;;;BU)'}
+$a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more",6)
 $a
 }
-function new_dir($p, $a) {
-if (item $p) { return }
-$t = "$p." + [guid]::NewGuid().ToString('N')
-[void][IO.Directory]::CreateDirectory($t, $a)
-try { [IO.Directory]::Move($t, $p); 'dir made' }
-catch { discard $t; if (-not (item $p)) { throw } }
+function new_dir($p,$a){
+if (item $p){return}
+$t="$p." + [guid]::NewGuid().ToString('N')
+[void][IO.Directory]::CreateDirectory($t,$a)
+try{[IO.Directory]::Move($t,$p);'dir made'}
+catch{discard $t;if (-not (item $p)){throw}}
 }
-function check_owner($d, $mask) {
+function check_owner($d,$mask){
 trust_login
-$i = item $d
-if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
-$bad = unsafe $i $mask
-if ($bad) { die "$d $bad" }
+$i=item $d
+if ($i.LinkType -or -not $i.PSIsContainer){die "$d is no directory"}
+$bad=unsafe $i $mask
+if ($bad){die "$d $bad"}
 }
-function base_dir($d, $users) {
-if (new_dir $d (rights $users)) { "changed $d" }
-check_owner $d $(if ($d.Length -gt 3) { 0xD0040 } else { 0xC0040 })
+function base_dir($d,$users){
+if (new_dir $d (rights $users)){"changed $d"}
+check_owner $d $(if ($d.Length -gt 3){0xD0040}else{0xC0040})
 }
 base_dir 'C:\ProgramData\norca-deployer'
 
 $ErrorActionPreference='Stop'; $ok=@('S-1-5-32-544','S-1-5-18','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $me='S-1-5-32-544'; $adm='S-1-5-32-544'; $sid=[Security.Principal.SecurityIdentifier]
-function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }
-function item($p) { Get-Item -Force -ea 0 -LiteralPath $p }
-function discard($p) { Remove-Item -Force -ea 0 -LiteralPath $p }
-function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
-function unsafe($i, $mask) {
-$a = $i.GetAccessControl(6)
-$o = $a.GetOwner($sid).Value
-if (-not (trusted $o)) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
-foreach ($r in $a.GetAccessRules(1, 1, $sid)) {
-$s = $r.IdentityReference.Value
-if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)) { return "can be changed by $(who $s)" }
+function die($m){[Console]::Out.WriteLine("error $m");exit 1}
+function item($p){Get-Item -Force -ea 0 -LiteralPath $p}
+function discard($p){Remove-Item -Force -ea 0 -LiteralPath $p}
+function trust_login{$script:ok +=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+function unsafe($i,$mask){
+$a=$i.GetAccessControl(6)
+$o=$a.GetOwner($sid).Value
+if (-not (trusted $o)){return "belongs to $(who $o) and not to the Administrators or SYSTEM"}
+foreach ($r in $a.GetAccessRules(1,1,$sid)){
+$s=$r.IdentityReference.Value
+if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)){return "can be changed by $(who $s)"}
 }
 }
-function trusted($s) {
-if ($ok -contains $s) { return 1 }
-if (-not $adms) { $script:adms = @('-'); try { $script:adms += @(members) } catch { } }
+function trusted($s){
+if ($ok -contains $s){return 1}
+if (-not $adms){$script:adms=@('-');try{$script:adms +=@(members)}catch{}}
 $adms -contains $s
 }
-function members {
-$n = (who $adm).Split('\')[-1]
-foreach ($m in ([ADSI]"WinNT://./$n,group").Invoke('Members')) { try { $sid::new(([ADSI]$m).objectSid.Value, 0).Value } catch { } }
+function members{
+$n=(who $adm).Split('\')[-1]
+foreach ($m in ([ADSI]"WinNT://./$n,group").Invoke('Members')){try{$sid::new(([ADSI]$m).objectSid.Value,0).Value}catch{}}
 }
-function who($s) { try { $sid::new($s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }
-function check_files($d, $mask) {
-$ok = $ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d) {
-$bad = unsafe $i $mask
-if ($bad) { die "$($i.FullName) $bad" }
+function who($s){try{$sid::new($s).Translate([Security.Principal.NTAccount]).Value}catch{$s}}
+function check_files($d,$mask){
+$ok=$ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d){
+$bad=unsafe $i $mask
+if ($bad){die "$($i.FullName) $bad"}
 }
 }
-function rights($users, $more) {
-$a = New-Object Security.AccessControl.DirectorySecurity
-$u = if ($users) { '(A;OICI;0x1200a9;;;BU)' }
-$a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more", 6)
+function rights($users,$more){
+$a=New-Object Security.AccessControl.DirectorySecurity
+$u=if ($users){'(A;OICI;0x1200a9;;;BU)'}
+$a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more",6)
 $a
 }
-function new_dir($p, $a) {
-if (item $p) { return }
-$t = "$p." + [guid]::NewGuid().ToString('N')
-[void][IO.Directory]::CreateDirectory($t, $a)
-try { [IO.Directory]::Move($t, $p); 'dir made' }
-catch { discard $t; if (-not (item $p)) { throw } }
+function new_dir($p,$a){
+if (item $p){return}
+$t="$p." + [guid]::NewGuid().ToString('N')
+[void][IO.Directory]::CreateDirectory($t,$a)
+try{[IO.Directory]::Move($t,$p);'dir made'}
+catch{discard $t;if (-not (item $p)){throw}}
 }
-function check_owner($d, $mask) {
+function check_owner($d,$mask){
 trust_login
-$i = item $d
-if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
-$bad = unsafe $i $mask
-if ($bad) { die "$d $bad" }
+$i=item $d
+if ($i.LinkType -or -not $i.PSIsContainer){die "$d is no directory"}
+$bad=unsafe $i $mask
+if ($bad){die "$d $bad"}
 }
-function secure_dir($d) {
-$a = rights $false
+function secure_dir($d){
+$a=rights $false
 [void](new_dir $d $a)
 check_owner $d 0
 (item $d).SetAccessControl($a)

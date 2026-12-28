@@ -23,9 +23,14 @@ func defaultDirs() NorcaDirs {
 
 // norcaCalls are the calls of the commands in their order, without the
 // functions and without what every command sets first.
-func norcaCalls(d NorcaDirs) []string {
+func norcaCalls(t *testing.T, d NorcaDirs) []string {
+	t.Helper()
 	var calls []string
-	for _, cmd := range NorcaCommands(d) {
+	cmds, err := NorcaCommands(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range cmds {
 		_, body, _ := strings.Cut(cmd, "\n$svc = ")
 		calls = append(calls, strings.Split(body, "\n")[1:]...)
 	}
@@ -65,7 +70,11 @@ func TestNorcaCommands_Length(t *testing.T) {
 			Log: outer + `\` + strings.Repeat("l", 49), Service: testService, Jobs: []string{outer + `\` + strings.Repeat("d", 49) + `\apps`}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, cmd := range NorcaCommands(d) {
+			cmds, err := NorcaCommands(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cmd := range cmds {
 				if l := len("cmd.exe /c " + connector.PowerShellCommand(cmd)); l > 8191 {
 					_, body, _ := strings.Cut(cmd, "\n$svc = ")
 					t.Errorf("%d characters: %s", l, body)
@@ -75,11 +84,23 @@ func TestNorcaCommands_Length(t *testing.T) {
 	}
 }
 
+// A call that has no room in a command is an error, not a command that the node
+// cuts.
+func TestNorcaCommands_TooLong(t *testing.T) {
+	long := `D:\` + strings.Repeat("x", 900)
+	d := defaultDirs()
+	d.Log = long
+	cmds, err := NorcaCommands(d)
+	if err == nil || !strings.Contains(err.Error(), long) || !strings.Contains(err.Error(), "too long") || cmds != nil {
+		t.Errorf("%d commands, err %v", len(cmds), err)
+	}
+}
+
 // The parents are tested before what is in them, and data\alloc has rights of
 // its own before those of the data directory change. Each directory is locked
 // once.
 func TestNorcaCommands_Order(t *testing.T) {
-	calls := norcaCalls(defaultDirs())
+	calls := norcaCalls(t, defaultDirs())
 	at := func(start string) int { t.Helper(); return onlyCall(t, calls, start) }
 	const root = `C:\ProgramData\norca`
 	alloc, data := at(`keep_dir '`+root+`\data' 'alloc'`), at(`lock_dir '`+root+`\data' `)
@@ -118,7 +139,7 @@ func TestNorcaCommands_Order(t *testing.T) {
 // The directories can be in each other in every way that a plan allows.
 func TestNorcaCommands_Nested(t *testing.T) {
 	t.Run("everything in config_dir", func(t *testing.T) {
-		calls := norcaCalls(NorcaDirs{Config: `D:\n`, TLS: `d:/N/tls/`, Data: `D:\n\data`, Log: `D:\n\logs`, Service: testService})
+		calls := norcaCalls(t, NorcaDirs{Config: `D:\n`, TLS: `d:/N/tls/`, Data: `D:\n\data`, Log: `D:\n\logs`, Service: testService})
 		lock := onlyCall(t, calls, `lock_dir 'D:\n' `)
 		// The account of the service only reads config_dir. It must not lose the
 		// right to write data and logs in between.
@@ -133,7 +154,7 @@ func TestNorcaCommands_Nested(t *testing.T) {
 		onlyCall(t, calls, `lock_dir 'd:\N\tls'`)
 	})
 	t.Run("the same directory twice", func(t *testing.T) {
-		calls := norcaCalls(NorcaDirs{Config: `D:\n`, TLS: `D:\N`, Data: `D:\data`, Log: `D:\data`, Service: testService})
+		calls := norcaCalls(t, NorcaDirs{Config: `D:\n`, TLS: `D:\N`, Data: `D:\data`, Log: `D:\data`, Service: testService})
 		if c := calls[onlyCall(t, calls, `lock_dir 'D:\n'`)]; !strings.Contains(c, "0x1200a9;;;$svc)") {
 			t.Errorf("the service cannot read: %s", c)
 		}
@@ -145,7 +166,7 @@ func TestNorcaCommands_Nested(t *testing.T) {
 	t.Run("logs in data_dir", func(t *testing.T) {
 		d := defaultDirs()
 		d.Log = d.Data + `\deep\logs`
-		calls := norcaCalls(d)
+		calls := norcaCalls(t, d)
 		// The directory between the two has no rule, so it is tested.
 		if onlyCall(t, calls, `base_dir '`+d.Data+`\deep'`) > onlyCall(t, calls, `own_dir '`+d.Log+`'`) {
 			t.Errorf("the parent comes last: %q", calls)
@@ -154,7 +175,7 @@ func TestNorcaCommands_Nested(t *testing.T) {
 	t.Run("a volume of jobs in data_dir", func(t *testing.T) {
 		d := defaultDirs()
 		d.Jobs = []string{d.Data + `\volumes\pg`, `C:\norca\apps`, d.Data, d.Data + `\server\x`}
-		calls := norcaCalls(d)
+		calls := norcaCalls(t, d)
 		if onlyCall(t, calls, `keep_dir '`+d.Data+`' 'volumes\pg' 0`) > onlyCall(t, calls, `lock_dir '`+d.Data+`' `) {
 			t.Errorf("the volume loses its rights: %q", calls)
 		}
@@ -165,7 +186,7 @@ func TestNorcaCommands_Nested(t *testing.T) {
 	t.Run("a node without logs", func(t *testing.T) {
 		d := defaultDirs()
 		d.Log = ""
-		for _, c := range norcaCalls(d) {
+		for _, c := range norcaCalls(t, d) {
 			if strings.Contains(c, "_dir ''") {
 				t.Errorf("a call without a directory: %s", c)
 			}
@@ -177,10 +198,10 @@ func TestNorcaCommands_Nested(t *testing.T) {
 func TestNorcaCommands_Quoting(t *testing.T) {
 	const base = `D:\it's $env:TEMP`
 	d := NorcaDirs{Config: base + `\config`, TLS: base + `\tls`, Data: base + `\data`, Log: base + `\logs`}
-	for _, c := range norcaCalls(d) {
+	for _, c := range norcaCalls(t, d) {
 		if strings.Contains(strings.ReplaceAll(c, `it''s`, ""), "it's") {
 			t.Errorf("the path is not quoted: %s", c)
 		}
 	}
-	onlyCall(t, norcaCalls(d), `own_dir 'D:\it''s $env:TEMP\config'`)
+	onlyCall(t, norcaCalls(t, d), `own_dir 'D:\it''s $env:TEMP\config'`)
 }
