@@ -10,6 +10,7 @@ package windowsdir
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,7 +40,8 @@ var (
 type Function struct{ Name, Text string }
 
 // Functions are those of this package, the ones that others use first. They
-// are short: a command line has little room.
+// are short: a command line has little room. -ea 0 is -ErrorAction
+// SilentlyContinue, and 6 stands for the owner and the access list.
 //
 // The rights in the numbers: 0xD0156 is every right to change a file or a
 // directory, or what is in it (write and append data and attributes, delete,
@@ -49,22 +51,35 @@ type Function struct{ Name, Text string }
 // and to do all.
 var Functions = []Function{
 	{Name: "die", Text: `function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }`},
-	{Name: "item", Text: `function item($p) { Get-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }`},
-	{Name: "discard", Text: `function discard($p) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }`},
-	{Name: "sid", Text: `function sid($s) { New-Object Security.Principal.SecurityIdentifier $s }`},
+	{Name: "item", Text: `function item($p) { Get-Item -Force -ea 0 -LiteralPath $p }`},
+	{Name: "discard", Text: `function discard($p) { Remove-Item -Force -ea 0 -LiteralPath $p }`},
 	// The current user is the administrator that the deployer logs in as.
 	{Name: "trust_login", Text: `function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }`},
 	{Name: "unsafe", Text: `function unsafe($i, $mask) {
-  $t = [Security.Principal.SecurityIdentifier]
-  $a = $i.GetAccessControl('Owner, Access')
-  $o = $a.GetOwner($t).Value
-  if ($ok -notcontains $o) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
-  foreach ($r in $a.GetAccessRules($true, $true, $t)) {
+  $a = $i.GetAccessControl(6)
+  $o = $a.GetOwner($sid).Value
+  if (-not (trusted $o)) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
+  foreach ($r in $a.GetAccessRules(1, 1, $sid)) {
     $s = $r.IdentityReference.Value
-    if ($r.AccessControlType -eq 'Allow' -and $ok -notcontains $s -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000))) { return "can be changed by $(who $s)" }
+    if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and -not (trusted $s)) { return "can be changed by $(who $s)" }
   }
 }`},
-	{Name: "who", Text: `function who($s) { try { (sid $s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }`},
+	// An administrator can change everything on the node anyway, so another one
+	// than the present login is trusted too, as an owner and with rights. $adms
+	// has a first entry of its own, so that the members are read once. A list
+	// that breaks off counts as empty.
+	{Name: "trusted", Text: `function trusted($s) {
+  if ($ok -contains $s) { return 1 }
+  if (-not $adms) { $script:adms = @('-'); try { $script:adms += @(members) } catch { } }
+  $adms -contains $s
+}`},
+	// The direct members of the group, without one that cannot be read, such as
+	// an account that was deleted. Get-LocalGroupMember gives none at all then.
+	{Name: "members", Text: `function members {
+  $n = (who $adm).Split('\')[-1]
+  foreach ($m in ([ADSI]"WinNT://./$n,group").Invoke('Members')) { try { $sid::new(([ADSI]$m).objectSid.Value, 0).Value } catch { } }
+}`},
+	{Name: "who", Text: `function who($s) { try { $sid::new($s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }`},
 	// The test of one directory of a path, which must be there.
 	{Name: "check_dir", Text: `function check_dir($p) {
   $i = item $p
@@ -85,13 +100,8 @@ var Functions = []Function{
 	// The rights of a directory of the deployer.
 	{Name: "rights", Text: `function rights($users) {
   $a = New-Object Security.AccessControl.DirectorySecurity
-  $a.SetAccessRuleProtection($true, $false)
-  $a.SetOwner((sid $me))
-  $all = @(@($adm, 'FullControl'), @('S-1-5-18', 'FullControl'))
-  if ($users) { $all += , @('S-1-5-32-545', 'ReadAndExecute') }
-  foreach ($r in $all) {
-    $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (sid $r[0]), $r[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-  }
+  $u = if ($users) { '(A;OICI;0x1200a9;;;BU)' }
+  $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u", 6)
   $a
 }`},
 	// Every user can make directories in the root of a drive. So a new one is
@@ -145,6 +155,18 @@ var Functions = []Function{
   (item $d).SetAccessControl($a)
   check_files $d 0
 }`},
+	// An upload belongs to the login. own_file gives it to the Administrators,
+	// with the rights of its directory, which must have passed the test.
+	{Name: "own_file", Text: `function own_file($p) {
+  $a = New-Object Security.AccessControl.FileSecurity
+  $a.SetOwner($sid::new($me)); $a.SetAccessRuleProtection($false, $false)
+  (Get-Item -Force -LiteralPath $p).SetAccessControl($a)
+}`},
+	{Name: "set_owner", Text: `function set_owner($p) {
+  $a = New-Object Security.AccessControl.FileSecurity
+  $a.SetOwner($sid::new($me))
+  (Get-Item -Force -LiteralPath $p).SetAccessControl($a)
+}`},
 }
 
 var (
@@ -181,7 +203,7 @@ func Script(calls []string, more ...Function) string {
 	var b strings.Builder
 	// The connector sets this too, but not on the machine of the deployer.
 	b.WriteString("$ErrorActionPreference = 'Stop'; $ok = @(" + strings.Join(trusted, ", ") + "); $me = " + connector.PSQuote(Owner) +
-		"; $adm = " + connector.PSQuote(Administrators) + "\n")
+		"; $adm = " + connector.PSQuote(Administrators) + "; $sid = [Security.Principal.SecurityIdentifier]\n")
 	for _, f := range functions {
 		if used[f.Name] {
 			b.WriteString(indentRe.ReplaceAllString(f.Text, "\n") + "\n")
@@ -208,8 +230,52 @@ func Secure(conn connector.Connector, base, dir string) error {
 	for _, cmd := range SecureCommands(base, dir) {
 		s := step.Step{Name: "directory " + dir, PowerShell: true, Apply: cmd}
 		if _, err := ex.Run(context.Background(), &s); err != nil {
-			return err
+			return Advise(err)
 		}
 	}
 	return nil
 }
+
+// OwnCommand is the command that gives files in a directory that is secured to
+// the Administrators, with the rights of the directory. The deployer may log in
+// as another administrator the next time.
+func OwnCommand(paths ...string) string { return fileCommand("own_file", paths) }
+
+// OwnFiles runs OwnCommand on a node.
+func OwnFiles(conn connector.Connector, paths ...string) error {
+	return run(conn, OwnCommand(paths...))
+}
+
+// SetOwner gives a file to the Administrators and changes no rights, for a file
+// in a directory that was not tested: its rights can be those of anybody.
+func SetOwner(conn connector.Connector, path string) error {
+	return run(conn, fileCommand("set_owner", []string{path}))
+}
+
+func fileCommand(function string, paths []string) string {
+	calls := make([]string, 0, len(paths))
+	for _, p := range paths {
+		calls = append(calls, function+" "+connector.PSQuote(p))
+	}
+	return Script(calls)
+}
+
+func run(conn connector.Connector, cmd string) error {
+	if out, err := conn.ExecuteCommand(cmd); err != nil {
+		return fmt.Errorf("the owner of an upload cannot be set: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// Advise adds to the error of a test what helps. The path is not in the
+// command: somebody else may have chosen the name, and the text may be pasted
+// into a shell.
+func Advise(err error) error {
+	if err == nil || !strings.Contains(err.Error(), " belongs to ") {
+		return err
+	}
+	return fmt.Errorf("%w. %s", err, OwnerAdvice)
+}
+
+// OwnerAdvice is what helps when a file or a directory has the wrong owner.
+const OwnerAdvice = "Look at it. If the deployer put it there with another login, give it to the Administrators: takeown /a /f <path>"

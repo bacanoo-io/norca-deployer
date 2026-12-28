@@ -292,6 +292,12 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 		if err := conn.CopyFile(bytes.NewReader([]byte(envBody)), f.env, 0600); err != nil {
 			return fmt.Errorf("script %q: env upload failed: %w", s.Name, err)
 		}
+		if windows {
+			if err := windowsdir.OwnFiles(conn, f.script, f.env); err != nil {
+				_, _ = conn.ExecuteCommand(cleanup)
+				return fmt.Errorf("script %q: %w", s.Name, err)
+			}
+		}
 
 		fmt.Printf("    -> [%s] Running script %s (%s)...\n", node.Host, s.Name, phase)
 		out, runErr := conn.ExecuteCommand(command)
@@ -307,6 +313,11 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 
 		if err := conn.CopyFile(bytes.NewReader([]byte(p.Digest+"\n")), f.marker, 0600); err != nil {
 			return fmt.Errorf("script %q: failed to record run: %w", s.Name, err)
+		}
+		if windows {
+			if err := windowsdir.OwnFiles(conn, f.marker); err != nil {
+				return fmt.Errorf("script %q: failed to record run: %w", s.Name, err)
+			}
 		}
 	}
 	return nil

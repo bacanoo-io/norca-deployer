@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
@@ -744,6 +745,13 @@ func (r *Runner) markRestartPending(t *target) error {
 	}
 	if err := t.conn.CopyFile(strings.NewReader("written by norca-deployer: the agent restarts at the next apply\n"), restartMarker(t), 0o600); err != nil {
 		return fmt.Errorf("restart marker: %w", err)
+	}
+	if t.isWindows() {
+		// The scripts and the programs test the files of this directory, and
+		// the next login may be another one.
+		if err := windowsdir.SetOwner(t.conn, restartMarker(t)); err != nil {
+			return fmt.Errorf("restart marker: %w", err)
+		}
 	}
 	t.markerWritten = true
 	return nil

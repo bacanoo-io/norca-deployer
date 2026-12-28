@@ -380,6 +380,9 @@ GitHub release.
 - The directory of the scripts on Windows is checked before it is used: it and the files in it must belong to an
   administrator or SYSTEM. A directory that an earlier version made is taken as it is. The same holds for the
   working directory of the CLI on a Windows server. See [Scripts](doc/windows.md#scripts).
+- The files that the deployer uploads into its directories on Windows belong to the group of the Administrators, and no
+  longer to the login that uploaded them. So the login of a node can change to another administrator. See
+  [The owner of the files](doc/windows.md#the-owner-of-the-files).
 - `drain_on_shutdown` drains the node when the service stops. The generated `norca.hcl` had no
   `leave_on_interrupt`, so the agent ended on the SIGINT of the stop without leaving, and the drain never ran. A
   client with `drain_on_shutdown` (not on Windows) now gets `leave_on_interrupt = true`, and so does the agent

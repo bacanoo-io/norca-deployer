@@ -156,6 +156,9 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 	case "move_record":
 		n.Files[args[0]] = n.Files[args[0]+".norca-new"]
 		delete(n.Files, args[0]+".norca-new")
+		delete(n.Rights, args[0])
+	case "own_file":
+		n.Rights[args[0]] = true
 	case "check_record", "secure_dir", "discard":
 		if bad := n.Unsafe[args[0]]; bad != "" {
 			return "error " + args[0] + " " + bad, false, true

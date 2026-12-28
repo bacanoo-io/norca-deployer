@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,21 +191,112 @@ func TestLocalStateDirRefused(t *testing.T) {
 	}
 }
 
-// A directory of an account that is not trusted is refused, and its rights
-// stay. The current user is that account here: trust_login does nothing.
+// The owner of a directory of an earlier login. The current user is that
+// account here: it is taken out of the trusted ones, and trust_login does
+// nothing. An administrator is taken. One that is no administrator any more is
+// refused, and so is everybody when the members cannot be read. Then the rights
+// stay.
 func TestLocalStateDirOfAnotherOwner(t *testing.T) {
-	_, data := programData(t)
-	dir := data + `\norca-deployer`
-	makeDir(t, dir)
-	before := sddl(t, dir)
-	windowsdir.Trusted = windowsdir.Trusted[1:]
-	for _, call := range []string{"base_dir ", "secure_dir "} {
-		res := runLikeSSH(t, windowsdir.Script([]string{"function trust_login { }", call + connector.PSQuote(dir)}))
-		if res.code == 0 || !strings.Contains(res.stdout, "norca-deployer belongs to") {
-			t.Errorf("%s: exit %d, %q", call, res.code, res.stdout)
+	for _, tt := range []struct {
+		name, members string
+		ok            bool
+	}{
+		{"a member", "function members { 'S-1-5-21-1-2-3-500'; '%s' }", true},
+		{"no member", "function members { 'S-1-5-21-1-2-3-500' }", false},
+		{"no members at all", "function members { }", false},
+		{"members that cannot be read", "function members { throw 'no' }", false},
+		{"a list that breaks off", "function members { '%s'; throw 'no' }", false},
+		// $adm is a user here and no group, so the real function fails.
+		{"the real function fails", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			me, data := programData(t)
+			dir := data + `\norca-deployer`
+			makeDir(t, dir)
+			before := sddl(t, dir)
+			windowsdir.Trusted = windowsdir.Trusted[1:]
+			for _, call := range []string{"base_dir ", "secure_dir "} {
+				calls := []string{"function trust_login { }", strings.ReplaceAll(tt.members, "%s", me), call + connector.PSQuote(dir)}
+				res := runLikeSSH(t, windowsdir.Script(calls))
+				if tt.ok {
+					if res.code != 0 {
+						t.Errorf("%s: exit %d, %q, %q", call, res.code, res.stdout, res.stderr)
+					}
+					continue
+				}
+				if res.code == 0 || !strings.Contains(res.stdout, "norca-deployer belongs to") {
+					t.Errorf("%s: exit %d, %q", call, res.code, res.stdout)
+				}
+			}
+			if after := sddl(t, dir); !tt.ok && after != before {
+				t.Errorf("the rights changed from %s to %s", before, after)
+			}
+		})
+	}
+}
+
+// The members of the real group of the Administrators of this machine.
+func TestLocalMembers(t *testing.T) {
+	res := runLikeSSH(t, windowsdir.Script([]string{"members"}))
+	if res.code != 0 {
+		t.Fatal(res.stderr)
+	}
+	got := strings.Fields(res.stdout)
+	res = runLikeSSH(t, "(Get-LocalGroupMember -SID 'S-1-5-32-544').SID.Value")
+	if res.code != 0 {
+		t.Skipf("nothing to compare with: %s", res.stderr)
+	}
+	want := strings.Fields(res.stdout)
+	slices.Sort(got)
+	slices.Sort(want)
+	if len(got) == 0 || !slices.Equal(got, want) {
+		t.Errorf("%d members, want the %d of Get-LocalGroupMember", len(got), len(want))
+	}
+	// Here nothing stands in for the Administrators.
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for account, member := range map[string]bool{u.Uid: slices.Contains(want, u.Uid), "S-1-5-32-545": slices.Contains(want, "S-1-5-32-545")} {
+		res = runLikeSSH(t, windowsdir.Script([]string{"[bool](trusted '" + account + "')"}))
+		if got := strings.TrimSpace(res.stdout); got != map[bool]string{true: "True", false: "False"}[member] {
+			t.Errorf("trusted is %q for a member %t: %s", got, member, res.stderr)
 		}
 	}
-	if after := sddl(t, dir); after != before {
+}
+
+// What the deployer uploads gets the owner and the rights of the directory.
+func TestLocalOwnFiles(t *testing.T) {
+	_, data := programData(t)
+	dir := data + `\norca-deployer`
+	if err := windowsdir.Secure(localConn{t: t}, "", dir); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{dir + `\it's.ps1`, dir + `\prep.env.ps1`}
+	for _, f := range files {
+		writeFile(t, f, "x")
+		grant(t, f, "/grant", "*S-1-5-32-545:(M)")
+	}
+	if err := windowsdir.OwnFiles(localConn{t: t}, files...); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if s := sddl(t, f); strings.Count(s, "(") != 2 || strings.Contains(s, ";BU)") {
+			t.Errorf("%s has the rights %s", f, s)
+		}
+	}
+	if err := windowsdir.OwnFiles(localConn{t: t}, dir+`\none`); err == nil {
+		t.Error("a file that is not there is no error")
+	}
+
+	// In a directory that was not tested only the owner changes: the rights of
+	// the directory can be those of somebody else.
+	grant(t, files[0], "/grant", "*S-1-5-32-545:(R)")
+	before := sddl(t, files[0])
+	if err := windowsdir.SetOwner(localConn{t: t}, files[0]); err != nil {
+		t.Fatal(err)
+	}
+	if after := sddl(t, files[0]); after != before {
 		t.Errorf("the rights changed from %s to %s", before, after)
 	}
 }

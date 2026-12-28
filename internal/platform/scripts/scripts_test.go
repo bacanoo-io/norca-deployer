@@ -174,13 +174,13 @@ func TestWindowsRun(t *testing.T) {
 		return v, nil
 	}
 	node := &config.NodeConfig{Host: "10.0.0.9", Platform: "windows"}
-	conn := connector.NewFakeConnector()
+	conn := newOrderedConn()
 	if err := Run(conn, plan, config.PhasePreInstall, Target{Node: node, Family: config.FamilyWindows}, resolve); err != nil {
 		t.Fatal(err)
 	}
 	const dir = `C:\ProgramData\norca-deployer\scripts`
 	secure := windowsdir.SecureCommands(`C:\ProgramData\norca-deployer`, dir)
-	if len(conn.Commands) != len(secure)+2 {
+	if len(conn.Commands) != len(secure)+4 {
 		t.Fatalf("commands: %q", conn.Commands)
 	}
 	if !slices.Equal(conn.Commands[:len(secure)], secure) {
@@ -191,6 +191,18 @@ func TestWindowsRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The next login of the deployer can be another one, so the files belong to
+	// the Administrators: the two of the run before it, the marker at the end.
+	if want := windowsdir.OwnCommand(dir+`\prep.ps1`, dir+`\prep.env.ps1`); commands[0] != want {
+		t.Errorf("the owner of the uploads: %q, want %q", commands[0], want)
+	}
+	if want := windowsdir.OwnCommand(dir + `\prep.sha256`); commands[3] != want {
+		t.Errorf("the owner of the marker: %q, want %q", commands[3], want)
+	}
+	if want := []string{"command", "command", `prep.ps1`, `prep.env.ps1`, "command", "command", "command", `prep.sha256`, "command"}; !slices.Equal(conn.order, want) {
+		t.Errorf("the order is %q, want %q", conn.order, want)
+	}
+	commands = commands[1:]
 	if want := WindowsCommand(p, dir+`\prep.ps1`, dir+`\prep.env.ps1`); commands[0] != want {
 		t.Errorf("run command %q, want %q", commands[0], want)
 	}
@@ -220,6 +232,50 @@ func TestWindowsRun(t *testing.T) {
 	}
 }
 
+// orderedConn notes the uploads and the commands in their order.
+type orderedConn struct {
+	*connector.FakeConnector
+	order []string
+}
+
+func newOrderedConn() *orderedConn { return &orderedConn{FakeConnector: connector.NewFakeConnector()} }
+
+func (c *orderedConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	c.order = append(c.order, dest[strings.LastIndex(dest, `\`)+1:])
+	return c.FakeConnector.CopyFile(src, dest, mode)
+}
+
+func (c *orderedConn) ExecuteCommand(cmd string) (string, error) {
+	c.order = append(c.order, "command")
+	return c.FakeConnector.ExecuteCommand(cmd)
+}
+
+// A script whose files stay those of the login does not run, and its
+// environment file is removed.
+func TestWindowsOwnerNotSet(t *testing.T) {
+	plan := &config.DeploymentPlan{Scripts: []config.ScriptConfig{{Name: "prep", Phase: config.PhasePreInstall, Inline: "exit 0"}}}
+	node := &config.NodeConfig{Host: "10.0.0.9", Platform: "windows"}
+	for file, runs := range map[string]int{"prep.ps1": 0, "prep.sha256": 1} {
+		conn := connector.NewFakeConnector()
+		conn.Handler = func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "own_file '") && strings.Contains(cmd, file) {
+				return "", errBoom{}, true
+			}
+			return "", nil, false
+		}
+		err := Run(conn, plan, config.PhasePreInstall, Target{Node: node, Family: config.FamilyWindows}, nil)
+		if err == nil || !strings.Contains(err.Error(), `script "prep"`) {
+			t.Errorf("%s: err %v", file, err)
+		}
+		if got := conn.CommandsWithPrefix(". 'C:"); len(got) != runs {
+			t.Errorf("%s: the script ran %d times, want %d", file, len(got), runs)
+		}
+		if got := conn.CommandsWithPrefix("Remove-Item"); len(got) != 1 {
+			t.Errorf("%s: environment file not removed: %q", file, conn.Commands)
+		}
+	}
+}
+
 // Nothing is uploaded into a directory that is not safe.
 func TestWindowsUnsafeDirectory(t *testing.T) {
 	plan := &config.DeploymentPlan{Scripts: []config.ScriptConfig{{Name: "prep", Phase: config.PhasePreInstall, Inline: "exit 0"}}}
@@ -233,7 +289,7 @@ func TestWindowsUnsafeDirectory(t *testing.T) {
 		return "", nil, false
 	}
 	err := Run(conn, plan, config.PhasePreInstall, Target{Node: node, Family: config.FamilyWindows}, nil)
-	if err == nil || !strings.Contains(err.Error(), why) {
+	if err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "takeown /a") {
 		t.Errorf("err %v", err)
 	}
 	if len(conn.Files) != 0 || len(conn.Commands) != 2 {

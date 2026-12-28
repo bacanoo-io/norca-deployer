@@ -23,6 +23,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -127,6 +128,9 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 	if len(want) > 0 {
 		out, err := n.run("programs directory", append(own, n.call("make_dir", dir), n.call("real_dir", "checked", dir))...)
 		if err != nil {
+			if n.windows {
+				err = windowsdir.Advise(err)
+			}
 			return nil, err
 		}
 		if slices.Contains(answers(out, "dir"), "made") && !n.madeDir(final, dir) {
@@ -372,7 +376,7 @@ func (n *node) readRecord() (rec record, found bool, err error) {
 	}
 	if n.windows {
 		if _, err := n.run("programs record", n.call("check_record", WindowsDir)); err != nil {
-			return unreadable(err)
+			return unreadable(fmt.Errorf("%w. Do not delete the record: the deployer would not know its programs on this node any more", windowsdir.Advise(err)))
 		}
 	}
 	data, err := n.conn.ReadFile(p)
@@ -427,14 +431,15 @@ func (n *node) writeRecord(rec record) error {
 	}
 	if _, err := n.run("programs record", n.call("check_record", WindowsDir), n.call("secure_dir", WindowsDir),
 		n.call("discard", WindowsRecordPath+uploadSuffix)); err != nil {
-		return fail(err)
+		return fail(windowsdir.Advise(err))
 	}
 	// Windows has no rename over a file in the connector: the record goes to
 	// a second name first, so that it is never cut.
 	if err := n.conn.CopyFile(bytes.NewReader(data), WindowsRecordPath+uploadSuffix, 0o600); err != nil {
 		return fail(err)
 	}
-	if _, err := n.run("programs record", n.call("move_record", WindowsRecordPath)); err != nil {
+	// It takes the rights of the file that it replaces, so its own come last.
+	if _, err := n.run("programs record", n.call("move_record", WindowsRecordPath), n.call("own_file", WindowsRecordPath)); err != nil {
 		return fail(err)
 	}
 	return nil
@@ -537,7 +542,7 @@ func (n *node) refusedDir(dir string, planned, old, link bool, err error) error 
 		// A file, or a drive or a link that does not fit.
 		help = "Put a directory there that the deployer can use"
 	case n.windows:
-		help = "Give the directory that is named to the Administrators, and take the rights to change it from all others (icacls)"
+		help = "Give the directory that is named to the Administrators (takeown /a /f <path>), and take the rights to change it from all others (icacls)"
 	default:
 		help = "Give the directory that is named to root alone (chown root, chmod go-w)"
 	}

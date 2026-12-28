@@ -480,6 +480,9 @@ func TestSync_AdviceFitsTheError(t *testing.T) {
 			h.want(t, "one", "1")
 			h.node.Unsafe[h.spec.Dir] = why
 			_, err := Sync(t.Context(), h, h.spec)
+			if err != nil && strings.Contains(err.Error(), "takeown /a /f") != (windows && rights) {
+				t.Errorf("the owner: %v", err)
+			}
 			if err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "et another programs_dir") || strings.Contains(err.Error(), "Give the directory") != rights {
 				t.Errorf("a new directory: %v", err)
 			}
@@ -527,6 +530,36 @@ func TestSync_RecordNotReadable(t *testing.T) {
 	h.sync(t)
 	h.node.Unsafe[WindowsDir] = "belongs to a user"
 	h.refused(t, "belongs to a user")
+	// Without the record nobody knows the programs any more.
+	h.refused(t, "takeown /a /f")
+	h.refused(t, "Do not delete the record")
+}
+
+// The next login can be another one: the record and the programs belong to
+// the Administrators.
+func TestSync_OwnerOnWindows(t *testing.T) {
+	h := newHost(t, true)
+	for _, content := range []string{"1", "2"} {
+		h.want(t, "one", content)
+		h.node.Calls = nil
+		h.sync(t)
+		if !h.node.Rights[WindowsRecordPath] {
+			t.Errorf("the record belongs to the login: %q", h.node.Calls)
+		}
+	}
+}
+
+// A file of a user in programs_dir: the error says how to change the owner.
+func TestSync_AdviceForAFile(t *testing.T) {
+	h := newHost(t, true)
+	h.want(t, "one", "1")
+	h.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "make_dir '") {
+			return `error C:\norca-programs\x.dll belongs to HOST\bob and not to the Administrators or SYSTEM`, errors.New("exit status 1"), true
+		}
+		return h.node.Execute(cmd)
+	}
+	h.refused(t, "takeown /a /f")
 }
 
 // The directory is tested on the node before anything is written.

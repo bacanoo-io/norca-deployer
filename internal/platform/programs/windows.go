@@ -90,11 +90,6 @@ var windowsFunctions = []windowsdir.Function{
 	{Name: "clean", Text: `function clean($d, $n) { discard "$d\.$n.exe.norca-new"; discard "$d\$n.exe.old" }`},
 	// own gives a file of the deployer its rights, those of its directory.
 	{Name: "own", Text: `function own($d, $n) { own_file "$d\$n.exe" }`},
-	{Name: "own_file", Text: `function own_file($p) {
-  $a = New-Object Security.AccessControl.FileSecurity
-  $a.SetOwner((sid $me)); $a.SetAccessRuleProtection($false, $false)
-  (Get-Item -Force -LiteralPath $p).SetAccessControl($a)
-}`},
 	// Windows cannot overwrite a program that runs, but it can rename it.
 	{Name: "place", Text: `function place($d, $n, $s) {
   $t = "$d\$n.exe"; $new = "$d\.$n.exe.norca-new"

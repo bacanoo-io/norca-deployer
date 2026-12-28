@@ -209,6 +209,28 @@ func TestRestartPendingSurvivesAFailedRestart(t *testing.T) {
 	}
 }
 
+// The restart marker of a Windows node is in a directory whose files are
+// tested, so it belongs to no single login. The rights stay: the directory was
+// not tested here.
+func TestRestartMarkerOwnerOnWindows(t *testing.T) {
+	r, masters, _, _ := testRunner(t, 1, 0)
+	for _, platform := range []string{"linux", "windows"} {
+		conn := connector.NewFakeConnector()
+		tg := masters[0]
+		tg.node.Platform, tg.conn, tg.markerWritten = platform, conn, false
+		if err := r.markRestartPending(tg); err != nil {
+			t.Fatal(err)
+		}
+		if conn.Files[restartMarker(tg)] == nil {
+			t.Errorf("%s: no marker", platform)
+		}
+		windows := platform == "windows"
+		if got := len(conn.Commands) == 1 && strings.HasSuffix(conn.Commands[0], "\nset_owner "+connector.PSQuote(restartMarker(tg))); got != windows {
+			t.Errorf("%s: commands %q", platform, conn.Commands)
+		}
+	}
+}
+
 // The rolling restart clears the marker of a server only after it is healthy.
 func TestHealthyRestartClearsTheMarker(t *testing.T) {
 	r, masters, _, cluster := testRunner(t, 2, 0)

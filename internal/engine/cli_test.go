@@ -213,6 +213,17 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 		t.Errorf("commands %q", conn.Commands)
 	}
 
+	// The files of a call that is cut belong to the Administrators. They are
+	// deleted also when that fails.
+	if _, err := cli.run([]string{"var", "put", "-"}, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	dir := cli.paths.DataDir + `\deployer`
+	_, after, ok := strings.Cut(conn.Commands[len(conn.Commands)-1], "try { "+windowsdir.OwnCommand(dir+`\cli.token`, dir+`\cli.body`)+"\n")
+	if !ok || !strings.HasPrefix(after, "Get-Content -Raw -Encoding UTF8 '"+dir+`\cli.body' | & '`) || !strings.Contains(after, "} finally { Remove-Item") {
+		t.Errorf("command %q", conn.Commands[len(conn.Commands)-1])
+	}
+
 	cli, conn, _ = setup(t)
 	conn.Handler = func(string) (string, error, bool) {
 		return "error the directory belongs to a user\r\n", errors.New("exit status 1"), true

@@ -313,6 +313,40 @@ func tree(t *testing.T, p string) string {
 	return out
 }
 
+// The record of an earlier login, and a file that such a login can change. The
+// account counts when it is an administrator, and only then. The current user
+// is the owner here, without the trust that it has as the login.
+func TestLocalOtherAdministrator(t *testing.T) {
+	const other = "S-1-5-32-545" // the Users, in place of an account
+	for _, tt := range []struct {
+		name, members string
+		ok            bool
+	}{
+		{"a member", "function members { '%s'; '" + other + "' }", true},
+		{"no member", "function members { 'S-1-5-21-1-2-3-500' }", false},
+		{"members that cannot be read", "function members { throw 'no' }", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n, base := localNode(t)
+			me := windowsdir.Owner
+			n.must(t, n.call("secure_dir", base))
+			write(t, base+`\programs.json`)
+			write(t, base+`\tool.exe`)
+			icacls(t, base+`\tool.exe`, "/grant", "*"+other+":(M)")
+			members := strings.ReplaceAll(tt.members, "%s", me)
+
+			if got := n.must(t, members, n.call("file_state", base, "tool")); strings.Contains(got, " ok -") != tt.ok {
+				t.Errorf("a file that the account can change: %q", got)
+			}
+			windowsdir.Trusted = windowsdir.Trusted[1:]
+			_, err := n.run("test", "function trust_login { }", members, n.call("check_record", base))
+			if tt.ok && err != nil || !tt.ok && (err == nil || !strings.Contains(err.Error(), " belongs to ")) {
+				t.Errorf("the record: %v", err)
+			}
+		})
+	}
+}
+
 func TestLocalLinks(t *testing.T) {
 	n, base := localNode(t)
 	real := base + `\real`
@@ -473,6 +507,12 @@ func TestLocalRecord(t *testing.T) {
 	icacls(t, record, "/grant", "*S-1-5-32-545:(W)")
 	if _, err := n.run("test", n.call("check_record", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {
 		t.Errorf("a record that users can write: %v", err)
+	}
+	// A new record has the rights of the directory, not those of the old one.
+	put("three")
+	n.must(t, n.call("own_file", record), n.call("check_record", dir))
+	if s := sddl(t, record); strings.Contains(s, ";BU)") {
+		t.Errorf("the record has the rights %s", s)
 	}
 	n.must(t, n.call("remove_record", record), n.call("remove_record", record))
 	if _, err := os.Stat(record); !os.IsNotExist(err) {

@@ -170,13 +170,13 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	for _, k := range sortedKeys(env) {
 		sb.WriteString("$env:" + k + " = " + connector.PSQuote(env[k]) + "; ")
 	}
-	cleanup := []string{}
+	var files []string // with the token or the body, deleted at the end
 	if c.token != "" {
 		if err := c.conn.CopyFile(strings.NewReader(c.token), tokenFile, 0600); err != nil {
 			return "", err
 		}
 		sb.WriteString("$env:NORCA_TOKEN = (Get-Content -Raw " + connector.PSQuote(tokenFile) + ").Trim(); ")
-		cleanup = append(cleanup, connector.PSQuote(tokenFile))
+		files = append(files, tokenFile)
 	}
 	call := "& " + connector.PSQuote(c.paths.BinDir+`\norca.exe`)
 	for _, a := range args {
@@ -196,11 +196,21 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 			sb.WriteString("$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ")
 			call = "Get-Content -Raw -Encoding UTF8 " + connector.PSQuote(bodyFile) + " | " + call
 		}
-		cleanup = append(cleanup, connector.PSQuote(bodyFile))
+		files = append(files, bodyFile)
 	}
-	sb.WriteString("try { " + call + " } finally { ")
-	if len(cleanup) > 0 {
-		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue " + strings.Join(cleanup, ", "))
+	sb.WriteString("try { ")
+	if len(files) > 0 {
+		// Files that a cut run leaves here are tested by the next one, which
+		// may have another login.
+		sb.WriteString(windowsdir.OwnCommand(files...) + "\n")
+	}
+	sb.WriteString(call + " } finally { ")
+	if len(files) > 0 {
+		quoted := make([]string, 0, len(files))
+		for _, f := range files {
+			quoted = append(quoted, connector.PSQuote(f))
+		}
+		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue " + strings.Join(quoted, ", "))
 	}
 	sb.WriteString(" }")
 	return c.conn.ExecuteCommand(sb.String())
