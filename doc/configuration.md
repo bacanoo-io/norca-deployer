@@ -505,7 +505,7 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 | `apk.repositories[]` | | `name`, `url`, `key_file`, or `key` with `key_name` (an RSA public key, installed under that name; none for a repository signed by a key apk has), `tagged`, `roles`; no credentials (`auth` is refused) |
 | `apk.install[]` | | `name`, `version` (`version-rN`), `hold` (the version in `/etc/apk/world`), `repository` (a tagged repository), `file` (`.apk`), `sha256`, `roles`, `hosts` |
 
-A node takes only the block of its package manager (`apt` on Debian and Ubuntu, `dnf` on RHEL, Rocky Linux and AlmaLinux, `apk` on Alpine). A key of another block's repositories (`suite` in `dnf`, `baseurl` in `apt`, `tagged` in `apt`) is an error, and so is `repository` in a package of `apt` or `dnf`. The lists `repositories` and `install` directly under `host_packages` are refused: they belong into `apt`.
+A node takes only the block of its package manager (`apt` on Debian and Ubuntu, `dnf` on RHEL, Rocky Linux and AlmaLinux, `apk` on Alpine). A key of another block's repositories (`suite` in `dnf`, `baseurl` in `apt`, `tagged` in `apt`) is an error, and so is `repository` in a package of `apt` or `dnf`. The lists `repositories` and `install` directly under `host_packages` are refused: they belong in `apt`.
 
 See [Host packages and scripts](host-packages-and-scripts.md).
 

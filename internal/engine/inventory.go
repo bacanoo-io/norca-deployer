@@ -60,7 +60,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			if d.Role == "" {
 				d.Role = e.Role
 			} else if d.Role != e.Role {
-				return nil, nil, fmt.Errorf("decommission %s: role %s, but it was installed as %s", key, d.Role, e.Role)
+				return nil, nil, fmt.Errorf("%s: role %s, but it was installed as %s", entryName(&d, key), d.Role, e.Role)
 			}
 		}
 		if e == nil && !d.Connection.HasConnection() {
@@ -69,9 +69,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		}
 		switch {
 		case d.Role == "":
-			return nil, nil, fmt.Errorf("decommission %s: not in the installed nodes; set role (master or client)", name)
+			return nil, nil, fmt.Errorf("%s: not in the installed nodes; set role (master or client)", entryName(&d, name))
 		case d.Hostname == "":
-			return nil, nil, fmt.Errorf("decommission %s: hostname is required (the cluster knows nodes by name)", name)
+			return nil, nil, fmt.Errorf("%s: hostname is required (the cluster knows nodes by name)", entryName(&d, name))
 		}
 		// What neither the entry nor the installed node sets.
 		d.SetNodeDefaults()
@@ -82,12 +82,22 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		// out of the cluster by its name): a machine that is gone for good
 		// may have left its address to a node of the plan.
 		if n := planNodeAt(plan, d.Host, d.ClusterAddress); n != nil && !d.Unreachable {
-			return nil, nil, fmt.Errorf("decommission %s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
-				"a rename is not a removal. %s", name, d.Host, config.NodeKey(n), renameHint)
+			return nil, nil, fmt.Errorf("%s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
+				"a rename is not a removal. %s", entryName(&d, name), d.Host, config.NodeKey(n), renameHint)
 		}
 		res = append(res, &d)
 	}
 	return res, done, nil
+}
+
+// entryName is how an error names a decommission entry: an entry of the
+// inventory directory by its file and its place there, for there may be many
+// files.
+func entryName(d *config.DecommissionNode, name string) string {
+	if d.Source == "" {
+		return "decommission " + name
+	}
+	return fmt.Sprintf("%s (%s)", d.Source, name)
 }
 
 // renameHint says how a node is renamed on the same host.

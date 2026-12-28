@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -226,7 +225,7 @@ func (r *inventoryReader) commonDefaults(region string) (*yaml.Node, error) {
 	}
 
 	if len(others) > 0 {
-		return nil, fmt.Errorf("%s: no plan reads a file here: the nodes belong into the directory of their region, such as %s",
+		return nil, fmt.Errorf("%s: no plan reads a file here: the nodes belong in the directory of their region, such as %s",
 			r.shown(others[0]), r.shown(region, others[0]))
 	}
 
@@ -250,8 +249,17 @@ func (r *inventoryReader) regionFiles(region string) (files []string, defaults *
 		return nil, nil, fmt.Errorf("inventory: %w", err)
 	}
 
+	// The files of the region itself are read, so a link back to it hides
+	// nothing.
+	self, err := os.Stat(r.path(region))
+	if err != nil {
+		return nil, nil, fmt.Errorf("inventory: %w", err)
+	}
+
+	seen := []os.FileInfo{self}
+
 	for _, dir := range dirs {
-		found, err := r.findInventoryFile(filepath.Join(region, dir))
+		found, err := r.findInventoryFile(filepath.Join(region, dir), &seen)
 		if err != nil {
 			return nil, nil, fmt.Errorf("inventory: %w", err)
 		}
@@ -316,7 +324,7 @@ func (r *inventoryReader) readDefaults(file string) (*yaml.Node, error) {
 
 	for _, key := range []string{"client_settings", "server_settings"} {
 		if !isNull(childOf(doc, "node", key)) {
-			return nil, fmt.Errorf("%s: node.%s: the settings of a role belong into masters or clients: "+
+			return nil, fmt.Errorf("%s: node.%s: the settings of a role belong in masters or clients: "+
 				"a server with client_settings runs jobs, and node is for every server too", r.shown(file), key)
 		}
 	}
@@ -387,38 +395,39 @@ func (r *inventoryReader) list(at string) (files, dirs []string, err error) {
 }
 
 // findInventoryFile returns the first inventory file in the directory at or
-// below it, "" when there is none.
-func (r *inventoryReader) findInventoryFile(at string) (string, error) {
-	// WalkDir does not follow a link, not even as its root.
-	root, err := filepath.EvalSymlinks(r.path(at))
+// below it, "" when there is none. It goes down as list reads a directory:
+// filepath.WalkDir follows no link, and the machines behind one would be left
+// out without a word. seen are the directories that were looked at, which
+// ends a cycle of links.
+func (r *inventoryReader) findInventoryFile(at string, seen *[]os.FileInfo) (string, error) {
+	info, err := os.Stat(r.path(at))
 	if err != nil {
 		return "", err
 	}
 
-	found := ""
-	err = filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case path != root && strings.HasPrefix(e.Name(), "."):
-			if e.IsDir() {
-				return fs.SkipDir
-			}
-		case !e.IsDir() && isInventoryFile(e.Name()):
-			below, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
+	if slices.ContainsFunc(*seen, func(s os.FileInfo) bool { return os.SameFile(s, info) }) {
+		return "", nil
+	}
 
-			found = r.shown(at, below)
+	*seen = append(*seen, info)
 
-			return fs.SkipAll
+	files, dirs, err := r.list(at)
+	if err != nil {
+		return "", err
+	}
+
+	if len(files) > 0 {
+		return r.shown(at, files[0]), nil
+	}
+
+	for _, dir := range dirs {
+		found, err := r.findInventoryFile(filepath.Join(at, dir), seen)
+		if err != nil || found != "" {
+			return found, err
 		}
+	}
 
-		return nil
-	})
-
-	return found, err
+	return "", nil
 }
 
 // isInventoryFile reports whether a file has the extension of a format.

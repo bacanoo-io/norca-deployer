@@ -145,7 +145,8 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 
 // SaveToFile serializes the plan to YAML and writes it to disk. The file is
 // private to the user because it can hold SSH and become credentials. The
-// nodes that come from inventory.dir stay in their files.
+// nodes that come from inventory.dir stay in their files: with a dir, nodes
+// that were removed or changed in memory are not saved.
 func (p *DeploymentPlan) SaveToFile(path string) error {
 	written, err := p.withoutDirNodes()
 	if err != nil {

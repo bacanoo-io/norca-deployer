@@ -42,6 +42,8 @@ inventory {
 
 `dir` is relative to the plan. The plan reads `<dir>/defaults.*` and the directory `<dir>/<region>/`, where the region is `metadata.region` (`global` when the plan does not set it).
 
+Use a relative `dir`: the deployer stores relative key paths of the nodes relative to the plan, and with an absolute `dir` outside the checkout it finds the keys only from a checkout at the same place.
+
 - The machines are in the plan or in the directory, not in both: `dir` together with `masters`, `clients` or `decommission` in the plan is an error.
 - The files of a region are all its files with the extension `.hcl`, `.yaml`, `.yml` or `.json`, in the order of their names. You can mix the formats. Only the name `defaults` has a meaning.
 - Files with another extension and names that begin with a dot are ignored.
@@ -133,6 +135,8 @@ Defaults do not reach the entries of `decommission`. Such an entry takes what it
 ## Paths and secrets
 
 A relative path of a node is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.known_hosts_file` and `client_settings.driver_options.docker.auth.config_file`. A path that begins with `~/` and an absolute path stay as they are.
+
+When the defaults set `ssh_private_key`, a node that sets `ssh_key_path` must also set `ssh_private_key = ""`, because the private key wins over the path.
 
 An `!enc:` value works in every file. The deployer decrypts it with the master key of the plan, so the plans that share a file need the same master key.
 

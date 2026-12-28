@@ -180,6 +180,41 @@ func TestDecommissionFromAnotherCheckoutFindsTheKey(t *testing.T) {
 	}
 }
 
+// An error about an entry of the inventory directory names its file and its
+// place there; one about an entry of the plan does not change.
+func TestDecommissionErrorsNameTheEntry(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+	const source = "../inventory/us-east/nodes.hcl: decommission[0]"
+	ssh := config.ConnectionConfig{SSHUser: "root"}
+	tests := []struct {
+		name   string
+		node   config.NodeConfig
+		role   string
+		inPlan string
+		inDir  string
+	}{
+		{"another role", config.NodeConfig{Hostname: "w2"}, config.RoleMaster,
+			"decommission w2: role master, but", source + " (w2): role master, but"},
+		{"no role", config.NodeConfig{Hostname: "old", Host: "10.0.0.9", Connection: ssh}, "",
+			"decommission old: not in the installed nodes", source + " (old): not in the installed nodes"},
+		{"no hostname", config.NodeConfig{Host: "10.0.0.9", Connection: ssh}, config.RoleClient,
+			"decommission 10.0.0.9: hostname is required", source + " (10.0.0.9): hostname is required"},
+		{"a node of the plan at its host", config.NodeConfig{Hostname: "w2"}, "",
+			"decommission w2: its host 10.9.0.2 is", source + " (w2): its host 10.9.0.2 is"},
+	}
+	for _, tt := range tests {
+		for _, from := range []struct{ source, want string }{{"", tt.inPlan}, {source, tt.inDir}} {
+			d := config.DecommissionNode{NodeConfig: tt.node, Role: tt.role}
+			d.Source = from.source
+			plan := planWith([]string{"s1"}, nil, d)
+			plan.Inventory.Clients = []config.NodeConfig{{Host: "10.9.0.2", Hostname: "w2-new"}}
+			if _, _, err := resolveDecommission(plan, inst); err == nil || !strings.HasPrefix(err.Error(), from.want) {
+				t.Errorf("%s: got %v, want %q", tt.name, err, from.want)
+			}
+		}
+	}
+}
+
 // An entry may name the host of an installed node with its own connection
 // settings (another user, a key): the hostname and the rest of the node come
 // from the installed list, the connection from the entry.

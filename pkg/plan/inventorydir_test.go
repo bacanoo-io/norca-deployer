@@ -6,6 +6,7 @@ package plan
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -595,6 +596,96 @@ func TestInventoryDir_Links(t *testing.T) {
 	link("shared/gone.hcl", "inventory/us-east/gone.hcl")
 	if _, err := LoadFromFile(plan); err == nil || !strings.Contains(err.Error(), "gone.hcl") {
 		t.Errorf("a broken link to an inventory file: %v", err)
+	}
+}
+
+// linkDir makes at a link to the directory to: a junction on Windows, which
+// needs no rights there.
+func linkDir(t *testing.T, to, at string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(to, at); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", at, to).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v: %s", err, out)
+	}
+}
+
+// The machines in a directory below the one of a region are not read, and
+// that is said for every way that leads to them.
+func TestInventoryDir_LinkedSubdirectory(t *testing.T) {
+	type link struct{ to, at string }
+	tests := []struct {
+		name  string
+		links []link
+		file  string // the file the error names, "" for a plan that loads
+	}{
+		{"in the region", []link{{"other", "inventory/us-east/old"}}, "old/x.hcl"},
+		{"in a subdirectory", []link{{"other", "inventory/us-east/notes/old"}}, "notes/old/x.hcl"},
+		{"behind another link", []link{{"empty", "inventory/us-east/old"}, {"other", "empty/more"}}, "old/more/x.hcl"},
+		{"to a directory without files", []link{{"empty", "inventory/us-east/old"}}, ""},
+		{"to itself", []link{{"inventory/us-east/notes", "inventory/us-east/notes/again"}}, ""},
+		{"to each other", []link{{"empty", "inventory/us-east/notes/a"}, {"inventory/us-east/notes", "empty/b"}}, ""},
+		{"a cycle before the machines", []link{
+			{"inventory/us-east/notes", "inventory/us-east/notes/again"},
+			{"other", "inventory/us-east/notes/old"},
+		}, "notes/old/x.hcl"},
+		// Its files are the ones that are read.
+		{"back to the region", []link{{"inventory/us-east", "inventory/us-east/notes/up"}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := writeFiles(t, map[string]string{
+				"us-east/cluster.hcl":               dirPlan,
+				"inventory/us-east/a.hcl":           serverFile,
+				"inventory/us-east/notes/README.md": "",
+				"other/x.hcl":                       "clients {\n  host = \"10.0.0.2\"\n}\n",
+				"empty/README.md":                   "",
+			})
+			for _, l := range tt.links {
+				linkDir(t, filepath.Join(root, filepath.FromSlash(l.to)), filepath.Join(root, filepath.FromSlash(l.at)))
+			}
+			p, err := LoadFromFile(filepath.Join(root, "us-east", "cluster.hcl"))
+			if tt.file == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(p.Inventory.Masters) != 1 || len(p.Inventory.Clients) != 0 {
+					t.Fatalf("inventory %+v", p.Inventory)
+				}
+				return
+			}
+			want := "../inventory/us-east/" + tt.file + ": a directory below the one of the region is not read"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("got %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// An encrypted value of a file reaches the node as it is written: the
+// deployer decrypts it where it is used.
+func TestInventoryDir_EncryptedValues(t *testing.T) {
+	const own, shared = "!enc:v1:aes-gcm:b3du", "!enc:v1:aes-gcm:c2hhcmVk"
+	p := mustLoadDir(t, map[string]string{
+		"inventory/defaults.yaml":            "node: {connection: {ssh_password: \"" + shared + "\"}}\n",
+		"inventory/us-east/defaults.hcl":     "clients {\n  connection {\n    become_password = \"" + shared + "\"\n  }\n}\n",
+		"inventory/us-east/a-servers.hcl":    "masters {\n  host = \"10.0.0.1\"\n  connection {\n    ssh_password = \"" + own + "\"\n  }\n}\n",
+		"inventory/us-east/b-clients.yaml":   "clients: [{host: 10.0.0.2, connection: {ssh_private_key: \"" + own + "\"}}]\n",
+		"inventory/us-east/c-more.json":      `{"clients": [{"host": "10.0.0.3", "connection": {"become_password": "` + own + `"}}]}`,
+		"inventory/us-east/d-old-nodes.yaml": "decommission: [{hostname: w9, connection: {ssh_password: \"" + own + "\"}}]\n",
+	})
+	type secrets struct{ password, privateKey, become string }
+	of := func(n NodeConfig) secrets {
+		return secrets{n.Connection.SSHPassword, n.Connection.SSHPrivateKey, n.Connection.BecomePassword}
+	}
+	got := []secrets{of(p.Inventory.Masters[0]), of(p.Inventory.Clients[0]), of(p.Inventory.Clients[1]), of(p.Inventory.Decommission[0].NodeConfig)}
+	want := []secrets{{password: own}, {shared, own, shared}, {password: shared, become: own}, {password: own}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
 
