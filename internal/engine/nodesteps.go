@@ -67,6 +67,8 @@ func dirsStep(dirs []step.Dir) step.Step {
 // official) would keep running whatever the package updates.
 func hostPackageBinaryStep(bin, pkg string) step.Step {
 	q := connector.ShellQuote
+	const sameFile = "# dash, bash and busybox all have -ef, which POSIX does not name.\n" +
+		"# shellcheck disable=SC3013"
 	return step.Step{
 		Name: "norca binary",
 		// package_norca prints the norca binary of the package, as its
@@ -79,10 +81,12 @@ func hostPackageBinaryStep(bin, pkg string) step.Step {
 		// the executor and of the install script, which an exit would end.
 		Check: "[ -x " + q(bin) + " ] && {\n" +
 			"  p=$(package_norca)\n" +
+			"  " + sameFile + "\n" +
 			"  [ -z \"$p\" ] || [ " + q(bin) + " -ef \"$p\" ]\n" +
 			"}",
 		Apply: "found=$(package_norca)\n" +
 			"[ -n \"$found\" ] || found=$(command -v norca || true)\n" +
+			sameFile + "\n" +
 			"if [ -n \"$found\" ] && ! [ \"$found\" -ef " + q(bin) + " ]; then\n" +
 			"  ln -sf \"$found\" " + q(bin) + "\n" +
 			"  log " + q(bin+" linked to ") + "\"$found\"\n" +
