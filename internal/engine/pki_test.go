@@ -1003,6 +1003,82 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 	}
 }
 
+// A CA is kept with its key or not at all: a certificate alone would look like a
+// CA whose key was lost. An apply that was cut between the two files leaves the
+// key alone, and the next one makes a new CA.
+func TestSavePKI_KeyFirst(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	caCert, caKey, _ := caPaths(plan)
+	exists := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && info.Mode().IsRegular()
+	}
+	// blocked runs an apply that cannot write one of the files.
+	blocked := func(p string) {
+		t.Helper()
+		r := NewRunner(plan, nil)
+		if err := r.loadPKI(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.savePKI(); err == nil {
+			t.Fatalf("no error although %s cannot be written", p)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked(caKey)
+	if exists(caCert) {
+		t.Fatal("the certificate was kept without its key")
+	}
+	blocked(caCert)
+	if !exists(caKey) {
+		t.Fatal("the key was not written first")
+	}
+
+	r := NewRunner(plan, nil)
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.newCA {
+		t.Error("the key alone was taken for a CA")
+	}
+	if ca, err := pki.LoadCA(caCert, caKey); err != nil || !ca.Certificate.Equal(r.ca.Certificate) {
+		t.Errorf("the files are not those of the new CA: %v", err)
+	}
+}
+
+// Only the key of the CA is there, and the nodes have the certificate of a CA:
+// the new CA is refused before anything is written, so the key stays.
+func TestApply_CAKeyWithoutCertificate(t *testing.T) {
+	c := newCertCluster(t)
+	caCert, caKey, _ := caPaths(c.plan)
+	if err := os.WriteFile(caKey, c.ca.KeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(caCert); err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.apply(t)
+	if err == nil {
+		t.Fatalf("no error\n%s", out)
+	}
+	if got, err := os.ReadFile(caKey); err != nil || !bytes.Equal(got, c.ca.KeyPEM) {
+		t.Errorf("the key of the CA changed (%v)", err)
+	}
+	if _, err := os.Stat(caCert); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a new CA was written (%v)", err)
+	}
+	for host, h := range c.hosts {
+		if w := h.writes(); len(w) != 0 {
+			t.Errorf("%s: writes %q", host, w)
+		}
+	}
+}
+
 // A CA without its key keeps a certificate that fits and issues none. The
 // error of an issue names the node.
 func TestLoadPKI_CertificateOnly(t *testing.T) {

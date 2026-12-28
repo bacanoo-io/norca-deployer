@@ -397,6 +397,8 @@ GitHub release.
   which the deployer calls the `norca` program on a node have a name of their own for each call. They are also removed
   when a copy breaks off or the node refuses the command, and a call removes those that a cut run left more than an hour
   ago.
+- A first `apply` that is cut while it saves the new cluster CA no longer leaves the certificate of the CA without its
+  key. The key is written first, and the next `apply` makes a new CA.
 - GitOps: a poll that finds the head of a binding while a run of the same commit is under way no longer starts a second
   run after it. The second run changed nothing, but it planned the stack again and moved `lastRun` of the status, also
   while the deployments of the commit waited for approval. A new head that a poll finds during a run is run as before.

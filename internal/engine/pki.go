@@ -107,12 +107,15 @@ func (r *Runner) savePKI() error {
 		if err := os.MkdirAll(certsDir, 0700); err != nil {
 			return fmt.Errorf("failed to create %s: %w", certsDir, err)
 		}
-		if err := os.WriteFile(caCert, r.ca.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
-			return fmt.Errorf("failed to save CA certificate: %w", err)
-		}
+		// Key first: a run cut off in between must not leave a certificate
+		// without its key, which looks like a CA whose key was lost. A key
+		// alone is no CA to loadPKI, so the next apply makes a new one.
 		plain, err := r.secretStore().WriteSecret(caKey, string(r.ca.KeyPEM))
 		if err != nil {
 			return fmt.Errorf("failed to save CA key: %w", err)
+		}
+		if err := os.WriteFile(caCert, r.ca.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
+			return fmt.Errorf("failed to save CA certificate: %w", err)
 		}
 		warnPlainCAKey(plain, caKey)
 		fmt.Printf("    New internal mTLS CA generated (valid for 10 years)\n")
