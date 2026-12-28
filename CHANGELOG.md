@@ -17,10 +17,11 @@ GitHub release.
   one in `connection.bastion`. The deployer logs in to the bastion and opens the connections to its nodes from there,
   or, with `connection.forward_port`, connects to a port that the bastion forwards to the node and does not log in. One
   session serves all nodes of a run, and a login that fails is tried once. The keys of the bastion and of the node are
-  both checked. Behind a forwarded port, a key that is known for another machine is refused, also with `tofu`. When a
-  node behind a bastion stops answering, keepalives find it, and what waits for it ends with an error. A bastion that is
-  gone from the inventory stops the decommission of its nodes before anything is changed, and so do two leaving nodes
-  that are reached in the same way. See [bastions](doc/configuration.md#bastions).
+  both checked. Behind a forwarded port, a key that is known for another machine is refused, also with `tofu`, and so
+  is a machine that has a revoked key of any type. When a node behind a bastion stops answering, keepalives find it, and
+  what waits for it ends with an error. A bastion that is gone from the inventory stops the decommission of its nodes
+  before anything is changed, and so do two leaving nodes that are reached in the same way. See
+  [bastions](doc/configuration.md#bastions).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

@@ -45,6 +45,7 @@ func (r *Runner) loadInventory() error {
 // is skipped, so the entry can stay in the plan.
 func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res []*config.DecommissionNode, done []string, err error) {
 	leaving := map[string]string{} // the nodes by the way to them
+	listed := map[string]string{}  // the entries by the installed node
 	for i := range plan.Inventory.Decommission {
 		d := plan.Inventory.Decommission[i]
 		name := config.NodeKey(&d.NodeConfig)
@@ -53,6 +54,11 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			key, e = inst.Lookup(d.Host)
 		}
 		if e != nil {
+			if other, ok := listed[key]; ok {
+				return nil, nil, fmt.Errorf("%s: it is the same installed node as %s (%s, %s). Remove one of the two entries",
+					entryName(&d, name), other, key, e.Node.Host)
+			}
+			listed[key] = entryName(&d, name)
 			source := d.Source
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)

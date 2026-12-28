@@ -766,6 +766,36 @@ inventory:
 	}
 }
 
+// One installed node with two entries, one by its name and one by its host:
+// the error says that, and speaks of no other node.
+func TestDecommission_OneNodeTwice(t *testing.T) {
+	for _, tt := range []struct{ name, entries string }{
+		{"by name and by host", "{hostname: w2}, {host: 10.9.0.2}"},
+		{"by host and by name", "{host: 10.9.0.2}, {hostname: w2}"},
+		{"one of them unreachable", "{hostname: w2, unreachable: true}, {host: 10.9.0.2}"},
+		{"with a connection of its own", "{hostname: w2}, {host: 10.9.0.2, connection: {ssh_user: root, ssh_password: x, ssh_port: 2222}}"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := installedWith(map[string]string{"s1": "master", "w2": "client", "w3": "client"})
+			_, _, err := resolveDecommission(loadPlan(t, `metadata: {region: eu}
+inventory:
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  decommission: [`+tt.entries+"]\n"), inst)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, want := range []string{"w2", "10.9.0.2", "the same installed node"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q: %v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), "the other one") {
+				t.Errorf("the error speaks of another node: %v", err)
+			}
+		})
+	}
+}
+
 // The list of installed nodes keeps the name of the bastion and the port,
 // and nothing else of the bastion.
 func TestBastion_InTheInstalledNodes(t *testing.T) {

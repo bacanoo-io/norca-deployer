@@ -69,7 +69,7 @@ The list of installed nodes keeps the name of the [bastion](configuration.md#bas
 
 The user and the key are the stored ones when the entry has none. To change from a stored port to a tunnel through the same bastion, add the machine to `bastions` once more under another name, with a login, and use this name in the entry.
 
-`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, or when two entries have the same way. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
+`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, when two entries have the same way, or when two entries (one by name, one by host) are the same installed node. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
 
 The removal runs in the post-cluster stage, after the remaining nodes were rolled out and after the ACL bootstrap; with ACLs the management token is required. Clients go first, then servers one at a time.
 

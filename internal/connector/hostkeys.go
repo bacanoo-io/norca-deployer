@@ -78,7 +78,7 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 			}
 		}
 		if seen, ok := key.(otherKeyProbe); ok {
-			return keyOfAnother(existing, hostname, seen.PublicKey)
+			return checkOtherKey(existing, hostname, seen.PublicKey)
 		}
 		if len(existing) > 0 {
 			cb, err := knownhosts.New(existing...)
@@ -104,7 +104,7 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 				return nil
 			}
 			if isRevoked(err) {
-				return fmt.Errorf("host key of %s is revoked (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
+				return revokedKeyError(hostname, key, err)
 			}
 			var keyErr *knownhosts.KeyError
 			if !errors.As(err, &keyErr) {
@@ -161,6 +161,27 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 // machine, and the check of that machine has to find it (keyOfForwarded).
 const forwardedMark = "norca-deployer:forwarded-port"
 
+func revokedKeyError(hostname string, key ssh.PublicKey, err error) error {
+	return fmt.Errorf("host key of %s is revoked (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
+}
+
+// checkOtherKey is the check of a key that checkOtherKeys saw: no other
+// machine may have it, and no line may revoke it.
+func checkOtherKey(files []string, hostname string, key ssh.PublicKey) error {
+	entries, err := hostKeyEntries(files)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
+		if e.revoked && bytes.Equal(e.Key.Marshal(), key.Marshal()) {
+			return revokedKeyError(hostname, key, &knownhosts.RevokedError{Revoked: e.KnownKey})
+		}
+	}
+
+	return keyOfAnother(files, hostname, key)
+}
+
 // keyOfAnother is the error for a key that a file has for another machine
 // than the one of hostname, nil when none has it: hostname is behind a
 // forwarded port.
@@ -202,7 +223,7 @@ func entryOfAnother(files []string, hostname string, key ssh.PublicKey) (*hostKe
 
 	host := hostOf(knownhosts.Normalize(hostname))
 	for i, e := range entries {
-		if !bytes.Equal(e.Key.Marshal(), key.Marshal()) ||
+		if e.revoked || !bytes.Equal(e.Key.Marshal(), key.Marshal()) ||
 			slices.ContainsFunc(e.hosts, func(h string) bool { return strings.EqualFold(hostOf(h), host) }) {
 			continue
 		}
@@ -230,6 +251,7 @@ type hostKeyEntry struct {
 	knownhosts.KnownKey
 	hosts     []string
 	forwarded bool // it has the forwardedMark
+	revoked   bool // a @revoked line: the key counts for no machine
 }
 
 // name is the machine of the line in an error.
@@ -241,8 +263,8 @@ func (e *hostKeyEntry) name() string {
 	return strings.Join(e.hosts, ",")
 }
 
-// hostKeyEntries are the host keys of the files. The lines of authorities and
-// of revoked keys are none.
+// hostKeyEntries are the host keys of the files, also the revoked ones. The
+// lines of authorities are none.
 func hostKeyEntries(files []string) ([]hostKeyEntry, error) {
 	var res []hostKeyEntry
 
@@ -261,8 +283,9 @@ func hostKeyEntries(files []string) ([]hostKeyEntry, error) {
 			case errors.Is(err, io.EOF): // a comment or an empty line
 			case err != nil:
 				return nil, fmt.Errorf("failed to read known_hosts: %s line %d: %w", file, n, err)
-			case marker == "":
-				res = append(res, hostKeyEntry{knownhosts.KnownKey{Key: key, Filename: file, Line: n}, hosts, comment == forwardedMark})
+			case marker == "", marker == "revoked":
+				res = append(res, hostKeyEntry{knownhosts.KnownKey{Key: key, Filename: file, Line: n}, hosts,
+					comment == forwardedMark, marker == "revoked"})
 			}
 		}
 	}
@@ -271,9 +294,9 @@ func hostKeyEntries(files []string) ([]hostKeyEntry, error) {
 }
 
 // keysOfOthers is the answer to an algorithmProbe for a node behind a
-// forwarded port that nobody knows: the keys of the other machines. A
-// machine has keys of several types, and keyOfAnother finds the wrong one
-// only when it shows a key of a type that the files have.
+// forwarded port that nobody knows: the keys of the other machines and the
+// revoked keys. A machine has keys of several types, and checkOtherKey finds
+// the wrong one only when it shows a key of a type that the files have.
 func keysOfOthers(files []string) error {
 	entries, err := hostKeyEntries(files)
 	if err != nil || len(entries) == 0 {
@@ -289,7 +312,7 @@ func keysOfOthers(files []string) error {
 }
 
 // otherKeyProbe is a key that checkOtherKeys saw: the check only says
-// whether another machine has it, and records nothing.
+// whether another machine has it or a line revokes it, and records nothing.
 type otherKeyProbe struct{ ssh.PublicKey }
 
 // errKeySeen ends a handshake of checkOtherKeys that found no fault.
@@ -299,7 +322,8 @@ var errKeySeen = errors.New("the host key was seen")
 // nobody knows, one connection for each type of key that known machines
 // have. A connection shows one key only: without this, a machine that is
 // known by its ECDSA key is taken for a new one as soon as it shows its
-// Ed25519 key. Nothing is recorded and no login is tried.
+// Ed25519 key, and a machine with a revoked key is trusted by another one.
+// Nothing is recorded and no login is tried.
 func checkOtherKeys(opts SSHOptions, addr string, types [][]string) error {
 	offered := slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys)
 

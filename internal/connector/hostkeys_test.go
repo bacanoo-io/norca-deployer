@@ -466,3 +466,60 @@ func TestForwardedHostKeyCallback_KeyTypes(t *testing.T) {
 		t.Errorf("a new node with another type of key: %v", err)
 	}
 }
+
+// The connections that look at the other keys of an unknown node behind a
+// forwarded port find a revoked one, whatever type it has and whether a known
+// machine has a key of that type: the node is refused, not trusted by the key
+// that the login shows.
+func TestForwardedHostKeyCallback_RevokedKeyOfAnyType(t *testing.T) {
+	ed, ec := hostKey(t, "ed25519"), hostKey(t, "ecdsa")
+	node := sshtest.Start(t, sshtest.Options{HostKeys: []ssh.Signer{ec, ed}})
+	other := func(keyType string) string {
+		return sshtest.KnownHostsLine("10.1.0.22", hostKey(t, keyType).PublicKey())
+	}
+	revoked := func(key ssh.Signer) string { return "@revoked " + sshtest.KnownHostsLine("*", key.PublicKey()) }
+	tests := []struct {
+		name  string
+		lines []string
+		ok    bool
+	}{
+		{"Ed25519, a machine with that type", []string{other("ed25519"), revoked(ed)}, false},
+		{"Ed25519, a machine with another type", []string{other("ecdsa"), revoked(ed)}, false},
+		{"Ed25519, no other line", []string{revoked(ed)}, false},
+		{"ECDSA, no other line", []string{revoked(ec)}, false},
+		{"the key of another machine", []string{revoked(hostKey(t, "ed25519"))}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := node.Logins.Load()
+			tofu := filepath.Join(t.TempDir(), "tofu")
+			check, err := ForwardedHostKeyCallback("tofu", writeKnownHosts(t, tt.lines...), tofu)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := NewSSHConnector(SSHOptions{Host: "10.1.0.21", User: "root", Password: "x", HostKeyCallback: check, Timeout: 10 * time.Second,
+				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, node.Addr())
+				}})
+			if tt.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = conn.Close()
+				return
+			}
+			if err == nil {
+				_ = conn.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "revoked") {
+				t.Errorf("got %v", err)
+			}
+			if n := node.Logins.Load() - before; n != 0 {
+				t.Errorf("%d logins at the node", n)
+			}
+			if data, err := os.ReadFile(tofu); err == nil {
+				t.Errorf("a key was recorded: %s", data)
+			}
+		})
+	}
+}
