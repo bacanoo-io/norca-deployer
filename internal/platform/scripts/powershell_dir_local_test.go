@@ -10,82 +10,22 @@ package scripts
 // temporary one, and the current user stands for the Administrators.
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir/windowsdirtest"
 )
 
-// localConn sends the commands as startLikeSSH does.
-type localConn struct {
-	connector.Connector
-	t *testing.T
-}
-
-func (c localConn) ExecuteCommand(cmd string) (string, error) {
-	if l := len("cmd.exe /c " + connector.PowerShellCommand(cmd)); l > 8191 {
-		return "", fmt.Errorf("the command has %d characters", l)
-	}
-	res := runLikeSSH(c.t, cmd)
-	if res.code != 0 {
-		return res.stdout + res.stderr, fmt.Errorf("exit status %d", res.code)
-	}
-	return res.stdout, nil
-}
-
-// programData is a temporary directory with the rights of C:\ProgramData,
-// where the users can make files and directories.
-func programData(t *testing.T) (me, dir string) {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	me, dir = u.Uid, filepath.Join(t.TempDir(), "ProgramData")
-	trusted, owner, admins := windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators
-	windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = append([]string{me}, trusted...), me, me
-	t.Cleanup(func() { windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = trusted, owner, admins })
-	makeDir(t, dir)
-	grant(t, dir, "/inheritance:r", "/grant", "*"+me+":(OI)(CI)(F)", "/grant", "*S-1-5-18:(OI)(CI)(F)",
-		"/grant", "*S-1-3-0:(OI)(CI)(IO)(F)", "/grant", "*S-1-5-32-545:(OI)(CI)(RX)", "/grant", "*S-1-5-32-545:(CI)(WD,AD,WEA,WA)")
-	return me, dir
-}
-
-func makeDir(t *testing.T, p string) {
-	t.Helper()
-	if err := os.MkdirAll(p, 0o700); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func writeFile(t *testing.T, p, content string) {
-	t.Helper()
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func grant(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	if out, err := exec.Command("icacls.exe", append([]string{dir}, args...)...).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-}
-
+// sddl is the owner and the access list of a file or a directory.
 func sddl(t *testing.T, p string) string {
 	t.Helper()
-	res := runLikeSSH(t, "(Get-Item -Force -LiteralPath "+connector.PSQuote(p)+").GetAccessControl('Owner, Access').Sddl")
-	if res.code != 0 {
-		t.Fatal(res.stderr)
-	}
-	return strings.TrimSpace(res.stdout)
+	return windowsdirtest.SDDL(t, p)[p]
 }
 
 // olderDirCommand is what the deployer sent before it tested the directory,
@@ -110,8 +50,8 @@ func TestLocalStateDirOfAnOlderDeployer(t *testing.T) {
 		if res := runLikeSSH(t, olderDirCommand(dir, me)); res.code != 0 {
 			t.Fatal(res.stderr)
 		}
-		writeFile(t, dir+`\prep.ps1`, "exit 0")
-		writeFile(t, dir+`\prep.sha256`, "digest")
+		windowsdirtest.WriteFile(t, dir+`\prep.ps1`, "exit 0")
+		windowsdirtest.WriteFile(t, dir+`\prep.sha256`, "digest")
 	}
 	for _, tt := range []struct {
 		name string
@@ -120,17 +60,17 @@ func TestLocalStateDirOfAnOlderDeployer(t *testing.T) {
 		{"scripts ran", func(t *testing.T, me, _, dir string) { older(t, me, dir) }},
 		{"scripts ran, with the restart marker", func(t *testing.T, me, base, dir string) {
 			older(t, me, dir)
-			writeFile(t, base+`\restart-pending`, "x")
+			windowsdirtest.WriteFile(t, base+`\restart-pending`, "x")
 		}},
 		{"only the restart marker", func(t *testing.T, _, base, _ string) {
-			makeDir(t, base)
-			writeFile(t, base+`\restart-pending`, "x")
+			windowsdirtest.MakeDir(t, base)
+			windowsdirtest.WriteFile(t, base+`\restart-pending`, "x")
 		}},
-		{"cut before the access list", func(t *testing.T, _, _, dir string) { makeDir(t, dir) }},
+		{"cut before the access list", func(t *testing.T, _, _, dir string) { windowsdirtest.MakeDir(t, dir) }},
 		{"nothing", func(*testing.T, string, string, string) {}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			me, data := programData(t)
+			me, data := windowsdirtest.ProgramData(t)
 			base := data + `\norca-deployer`
 			dir := base + `\scripts`
 			tt.set(t, me, base, dir)
@@ -141,7 +81,7 @@ func TestLocalStateDirOfAnOlderDeployer(t *testing.T) {
 				}
 			}
 			for range 2 {
-				if err := windowsdir.Secure(localConn{t: t}, base, dir); err != nil {
+				if err := windowsdir.Secure(windowsdirtest.Conn{}, base, dir); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -165,25 +105,25 @@ func TestLocalStateDirRefused(t *testing.T) {
 		set        func(t *testing.T, base, dir string)
 	}{
 		{"a parent that others can rename", `norca-deployer can be changed by`, func(t *testing.T, base, _ string) {
-			grant(t, base, "/grant", "*S-1-5-32-545:(D)")
+			windowsdirtest.Icacls(t, base, "/grant", "*S-1-5-32-545:(D)")
 		}},
 		{"a parent whose content others can delete", `norca-deployer can be changed by`, func(t *testing.T, base, _ string) {
-			grant(t, base, "/grant", "*S-1-5-32-545:(DC)")
+			windowsdirtest.Icacls(t, base, "/grant", "*S-1-5-32-545:(DC)")
 		}},
 		{"a link", `is no directory`, func(t *testing.T, base, dir string) {
-			makeDir(t, base+`\other`)
+			windowsdirtest.MakeDir(t, base+`\other`)
 			if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", dir, base+`\other`).CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
 		}},
-		{"a file", `is no directory`, func(t *testing.T, _, dir string) { writeFile(t, dir, "x") }},
+		{"a file", `is no directory`, func(t *testing.T, _, dir string) { windowsdirtest.WriteFile(t, dir, "x") }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, data := programData(t)
+			_, data := windowsdirtest.ProgramData(t)
 			base := data + `\norca-deployer`
-			makeDir(t, base)
+			windowsdirtest.MakeDir(t, base)
 			tt.set(t, base, base+`\scripts`)
-			err := windowsdir.Secure(localConn{t: t}, base, base+`\scripts`)
+			err := windowsdir.Secure(windowsdirtest.Conn{}, base, base+`\scripts`)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("got %v, want an error with %q", err, tt.want)
 			}
@@ -210,9 +150,9 @@ func TestLocalStateDirOfAnotherOwner(t *testing.T) {
 		{"the real function fails", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			me, data := programData(t)
+			me, data := windowsdirtest.ProgramData(t)
 			dir := data + `\norca-deployer`
-			makeDir(t, dir)
+			windowsdirtest.MakeDir(t, dir)
 			before := sddl(t, dir)
 			windowsdir.Trusted = windowsdir.Trusted[1:]
 			for _, call := range []string{"base_dir ", "secure_dir "} {
@@ -267,17 +207,17 @@ func TestLocalMembers(t *testing.T) {
 
 // What the deployer uploads gets the owner and the rights of the directory.
 func TestLocalOwnFiles(t *testing.T) {
-	_, data := programData(t)
+	_, data := windowsdirtest.ProgramData(t)
 	dir := data + `\norca-deployer`
-	if err := windowsdir.Secure(localConn{t: t}, "", dir); err != nil {
+	if err := windowsdir.Secure(windowsdirtest.Conn{}, "", dir); err != nil {
 		t.Fatal(err)
 	}
 	files := []string{dir + `\it's.ps1`, dir + `\prep.env.ps1`}
 	for _, f := range files {
-		writeFile(t, f, "x")
-		grant(t, f, "/grant", "*S-1-5-32-545:(M)")
+		windowsdirtest.WriteFile(t, f, "x")
+		windowsdirtest.Icacls(t, f, "/grant", "*S-1-5-32-545:(M)")
 	}
-	if err := windowsdir.OwnFiles(localConn{t: t}, files...); err != nil {
+	if err := windowsdir.OwnFiles(windowsdirtest.Conn{}, files...); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range files {
@@ -285,15 +225,15 @@ func TestLocalOwnFiles(t *testing.T) {
 			t.Errorf("%s has the rights %s", f, s)
 		}
 	}
-	if err := windowsdir.OwnFiles(localConn{t: t}, dir+`\none`); err == nil {
+	if err := windowsdir.OwnFiles(windowsdirtest.Conn{}, dir+`\none`); err == nil {
 		t.Error("a file that is not there is no error")
 	}
 
 	// In a directory that was not tested only the owner changes: the rights of
 	// the directory can be those of somebody else.
-	grant(t, files[0], "/grant", "*S-1-5-32-545:(R)")
+	windowsdirtest.Icacls(t, files[0], "/grant", "*S-1-5-32-545:(R)")
 	before := sddl(t, files[0])
-	if err := windowsdir.SetOwner(localConn{t: t}, files[0]); err != nil {
+	if err := windowsdir.SetOwner(windowsdirtest.Conn{}, files[0]); err != nil {
 		t.Fatal(err)
 	}
 	if after := sddl(t, files[0]); after != before {
@@ -305,13 +245,13 @@ func TestLocalOwnFiles(t *testing.T) {
 // gives the users rights: an older deployer made it with those rights. It is
 // taken, and closed.
 func TestLocalSecureWithoutTheParent(t *testing.T) {
-	me, data := programData(t)
-	grant(t, data, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+	me, data := windowsdirtest.ProgramData(t)
+	windowsdirtest.Icacls(t, data, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
 	dir := data + `\deployer`
-	makeDir(t, dir)
-	writeFile(t, dir+`\cli.body`, "x")
+	windowsdirtest.MakeDir(t, dir)
+	windowsdirtest.WriteFile(t, dir+`\cli.body`, "x")
 	for range 2 {
-		if err := windowsdir.Secure(localConn{t: t}, "", dir); err != nil {
+		if err := windowsdir.Secure(windowsdirtest.Conn{}, "", dir); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,0 +1,629 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build windows && pwshlocal
+
+package windowsdir_test
+
+// The rights of the directories of Norca, with the PowerShell of this machine
+// and below a directory that has the rights of C:\ProgramData:
+//
+//	go test -tags pwshlocal -run TestLocalNorca -v ./internal/platform/windowsdir/
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir/windowsdirtest"
+)
+
+const (
+	users = "S-1-5-32-545"
+	// other is an account that every Windows has: LOCAL SERVICE.
+	other = "S-1-5-19"
+)
+
+// node is a node with the default paths below a temporary directory.
+type node struct {
+	windowsdir.NorcaDirs
+	me, root string
+	conn     windowsdirtest.Conn
+	// change, when set, changes each command before it runs.
+	change func(cmd string) string
+}
+
+func newNode(t *testing.T) *node {
+	t.Helper()
+	me, data := windowsdirtest.ProgramData(t)
+	root := data + `\it's $x`
+	n := &node{me: me, root: root, conn: windowsdirtest.Conn{Connector: connector.NewLocalConnector(t.Context()), ProgramData: data}}
+	n.Config, n.TLS, n.Data, n.Log = root+`\config`, root+`\config\tls`, root+`\data`, root+`\logs`
+	return n
+}
+
+// existing puts the files of a node of an earlier version there.
+func (n *node) existing(t *testing.T) *node {
+	t.Helper()
+	for _, f := range []string{
+		`config\norca.hcl`, `config\tls\server-key.pem`, `data\server\raft\raft.db`, `data\client\state.db`, `data\deployer\cli.body`,
+		`data\alloc\a1\task\local\out.txt`, `data\alloc\a1\alloc\logs\x.stdout.0`, `logs\norca.log`,
+	} {
+		windowsdirtest.MakeDir(t, filepath.Dir(n.root+`\`+f))
+		windowsdirtest.WriteFile(t, n.root+`\`+f, "x")
+	}
+	return n
+}
+
+// run runs the commands until one fails.
+func (n *node) run(cmds []string) (string, error) {
+	var out strings.Builder
+	conn := n.conn
+	conn.Longer = n.change != nil
+	for _, cmd := range cmds {
+		if n.change != nil {
+			cmd = n.change(cmd)
+		}
+		o, err := conn.ExecuteCommand(cmd)
+		out.WriteString(o)
+		if err != nil {
+			return out.String(), err
+		}
+	}
+	return out.String(), nil
+}
+
+func (n *node) apply(t *testing.T) string {
+	t.Helper()
+	out, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// tree are the rights of dir and of all in it, by their paths from there.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	var paths []string
+	if err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		paths = append(paths, p)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := map[string]string{}
+	for p, s := range windowsdirtest.SDDL(t, paths...) {
+		res[strings.TrimPrefix(p, dir)] = s
+	}
+	return res
+}
+
+var entryRe = regexp.MustCompile(`\(A;([A-Z]*);([^;]*);;;([^)]*)\)`)
+
+// rights are the entries of an access list by their accounts, in the form
+// "flags rights", without the flag of an entry from above.
+func rights(sddl string) map[string][]string {
+	res := map[string][]string{}
+	for _, m := range entryRe.FindAllStringSubmatch(sddl, -1) {
+		account := m[3]
+		switch account {
+		case "BU":
+			account = users
+		case "LS":
+			account = other
+		}
+		res[account] = append(res[account], strings.ReplaceAll(m[1], "ID", "")+" "+m[2])
+	}
+	return res
+}
+
+// check compares the rights of the directories with the table of
+// doc/windows.md. service is the account of the service, or empty.
+func (n *node) check(t *testing.T, service string) {
+	t.Helper()
+	const full, read, readHere = "OICI FA", "OICI 0x1200a9", " 0x1200a9"
+	want := func(svc, usr string) map[string][]string {
+		res := map[string][]string{n.me: {full}, "SY": {full}}
+		if service != "" && svc != "" {
+			res[service] = []string{svc}
+		}
+		if usr != "" {
+			res[users] = []string{usr}
+		}
+		return res
+	}
+	for dir, w := range map[string]map[string][]string{
+		n.Config: want(read, ""), n.TLS: want(read, ""), n.Data: want(full, readHere), n.Log: want(full, ""),
+		n.Data + `\server`: want(full, ""), n.Data + `\client`: want(full, ""), n.Data + `\plugins`: want(full, ""),
+	} {
+		s := windowsdirtest.SDDL(t, dir)[dir]
+		got := rights(s)
+		same := len(got) == len(w) && strings.Contains(s, "D:P")
+		for account, r := range w {
+			same = same && slices.Equal(got[account], r)
+		}
+		if !same {
+			t.Errorf("%s has the rights %s, want %v", dir, s, w)
+		}
+		if dir == n.Data {
+			continue
+		}
+		for p, s := range tree(t, dir) {
+			for account := range rights(s) {
+				if account != n.me && account != "SY" && account != service {
+					t.Errorf("%s in %s has the rights %s", p, dir, s)
+				}
+			}
+			if service != "" && len(rights(s)[service]) == 0 {
+				t.Errorf("the service cannot read %s in %s: %s", p, dir, s)
+			}
+		}
+	}
+}
+
+func TestLocalNorca_NewNode(t *testing.T) {
+	n := newNode(t)
+	n.Jobs = []string{n.Data + `\volumes\pg`}
+	out := n.apply(t)
+	n.check(t, "")
+	for _, d := range []string{n.root, n.Config, n.TLS, n.Data, n.Data + `\alloc`, n.Data + `\plugins`, n.Log} {
+		if strings.Count(out, "changed "+d+"\r\n") != 1 {
+			t.Errorf("%q does not say once that %s changed", out, d)
+		}
+	}
+	// The users read the parent and make nothing there.
+	if s := windowsdirtest.SDDL(t, n.root)[n.root]; !slices.Equal(rights(s)[users], []string{"OICI 0x1200a9"}) {
+		t.Errorf("%s has the rights %s", n.root, s)
+	}
+	// data\alloc and the volume have the entries of C:\ProgramData.
+	pd := rights(windowsdirtest.SDDL(t, n.conn.ProgramData)[n.conn.ProgramData])
+	for _, d := range []string{n.Data + `\alloc`, n.Data + `\volumes\pg`} {
+		s := windowsdirtest.SDDL(t, d)[d]
+		got := rights(s)
+		for account, r := range pd {
+			if len(got) != len(pd) || !slices.Equal(got[account], r) {
+				t.Errorf("%s has the rights %s, want %v", d, s, pd)
+			}
+		}
+	}
+
+	// What the deployer writes later has the rights of its directory.
+	for _, p := range []string{n.Config + `\norca.hcl`, n.TLS + `\server-key.pem`} {
+		for _, content := range []string{"first", "second"} {
+			if _, err := connector.SyncFile(n.conn, p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	n.check(t, "")
+}
+
+func TestLocalNorca_ExistingNode(t *testing.T) {
+	n := newNode(t).existing(t)
+	// Files of the agent and of tasks that came another way.
+	windowsdirtest.Icacls(t, n.Data+`\alloc\a1\task\local\out.txt`, "/grant", "*"+other+":(M)")
+	windowsdirtest.Icacls(t, n.Data+`\alloc\a1\alloc`, "/inheritance:d")
+	windowsdirtest.Icacls(t, n.TLS+`\server-key.pem`, "/inheritance:d")
+	before := tree(t, n.Data+`\alloc`)
+	if s := tree(t, n.TLS)[`\server-key.pem`]; len(rights(s)[users]) == 0 {
+		t.Fatalf("the test shows nothing: %s", s)
+	}
+	out := n.apply(t)
+	n.check(t, "")
+	// The entries of data\alloc itself are its own now, and Windows writes two
+	// of one account as one. Those in it are the same to the letter.
+	after := tree(t, n.Data+`\alloc`)
+	if len(before) != len(after) || len(before) < 8 {
+		t.Fatalf("%d paths before and %d after", len(before), len(after))
+	}
+	for p, s := range before {
+		got, want := rights(after[p]), rights(s)
+		if p == "" {
+			want[n.me] = []string{"OICI FA"}
+		}
+		for account, r := range want {
+			slices.Sort(r)
+			slices.Sort(got[account])
+			if len(got) != len(want) || !slices.Equal(got[account], r) {
+				t.Errorf("alloc%s had the rights %s and has %s", p, s, after[p])
+			}
+		}
+	}
+	// A new task gets what it got before.
+	windowsdirtest.MakeDir(t, n.Data+`\alloc\a2`)
+	was, is := rights(before[`\a1`]), rights(tree(t, n.Data+`\alloc`)[`\a2`])
+	for account, r := range was {
+		slices.Sort(r)
+		slices.Sort(is[account])
+		if len(was) != len(is) || !slices.Equal(is[account], r) {
+			t.Errorf("a new directory has the rights %v, want %v", is, was)
+		}
+	}
+	// The directory of the CLI is no open one either.
+	if s := tree(t, n.Data+`\deployer`)[`\cli.body`]; len(rights(s)[users]) != 0 {
+		t.Errorf("cli.body has the rights %s", s)
+	}
+	if strings.Contains(out, "warn SYSTEM") || strings.Contains(out, "CREATOR") {
+		t.Errorf("output %q", out)
+	}
+}
+
+func TestLocalNorca_SecondRun(t *testing.T) {
+	for name, n := range map[string]*node{"new": newNode(t), "existing": newNode(t).existing(t)} {
+		for _, service := range []string{"", other} {
+			n.Service = service
+			n.apply(t)
+			if out := n.apply(t); out != "" {
+				t.Errorf("%s, service %q: the second run says %q", name, service, out)
+			}
+			n.check(t, service)
+		}
+	}
+}
+
+// A run that stops after each of the commands, and then one that does not.
+func TestLocalNorca_Interrupted(t *testing.T) {
+	for name, start := range map[string]func(*testing.T) *node{
+		"new":      newNode,
+		"existing": func(t *testing.T) *node { t.Helper(); return newNode(t).existing(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var want map[string]string
+			count := len(windowsdir.NorcaCommands(start(t).NorcaDirs))
+			for stop := range count {
+				n := start(t)
+				cmds := windowsdir.NorcaCommands(n.NorcaDirs)
+				var alloc map[string][]string
+				if name == "existing" {
+					alloc = rights(tree(t, n.Data+`\alloc`)[`\a1`])
+				}
+				if _, err := n.run(cmds[:stop]); err != nil {
+					t.Fatal(err)
+				}
+				if name == "existing" {
+					if got := rights(tree(t, n.Data+`\alloc`)[`\a1`]); len(got) != len(alloc) {
+						t.Errorf("after %d commands an allocation has the rights %v, and had %v", stop, got, alloc)
+					}
+				}
+				n.apply(t)
+				n.check(t, "")
+				got := tree(t, n.root)
+				if want == nil {
+					want = got // that of a whole run
+				}
+				for p, s := range got {
+					if len(got) != len(want) || want[p] != s {
+						t.Errorf("after a stop at %d %s has the rights %s, want %s", stop, p, s, want[p])
+					}
+				}
+			}
+		})
+	}
+}
+
+// A file that somebody else owns or can change stops the node, and the error
+// names it. The files of the tasks are not searched.
+func TestLocalNorca_ForeignFile(t *testing.T) {
+	// The owner cannot be set without administrator rights. So the function
+	// that reads it gives another one for files with this name.
+	owned := func(cmd string) string {
+		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -like '*stranger*') { $o = '"+users+"' }", 1)
+	}
+	for _, tt := range []struct {
+		name, path, want string
+		change           func(string) string
+	}{
+		{"owner in plugins", `data\plugins\stranger.exe`, "stranger.exe belongs to ", owned},
+		{"owner in tls", `config\tls\stranger.pem`, "stranger.pem belongs to ", owned},
+		{"owner in logs", `logs\deep\stranger.log`, "stranger.log belongs to ", owned},
+		{"rights in plugins", `data\plugins\own.exe`, "own.exe can be changed by ", nil},
+		{"rights in tls", `config\tls\own.pem`, "own.pem can be changed by ", nil},
+		{"a file of a task", `data\alloc\a1\stranger.exe`, "", owned},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t).existing(t)
+			n.change = tt.change
+			p := n.root + `\` + tt.path
+			windowsdirtest.MakeDir(t, filepath.Dir(p))
+			windowsdirtest.WriteFile(t, p, "x")
+			if tt.change == nil || tt.want == "" {
+				windowsdirtest.Icacls(t, p, "/grant", "*"+users+":(M)")
+			}
+			before := windowsdirtest.SDDL(t, n.Config)[n.Config]
+			// Twice: the first run must not hide it from the second.
+			for range 2 {
+				_, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs))
+				if tt.want == "" {
+					if err != nil {
+						t.Errorf("err %v", err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("err %v, want %q", err, tt.want)
+				}
+				if after := windowsdirtest.SDDL(t, n.Config)[n.Config]; after != before {
+					t.Errorf("the rights changed from %s to %s", before, after)
+				}
+			}
+		})
+	}
+	// A file that comes while the directories are locked.
+	t.Run("between the test and the lock", func(t *testing.T) {
+		n := newNode(t).existing(t)
+		n.change = func(cmd string) string {
+			if strings.Contains(cmd, "\nlock_dir ") {
+				windowsdirtest.WriteFile(t, n.TLS+`\stranger.pem`, "x")
+			}
+			return owned(cmd)
+		}
+		if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), "stranger.pem belongs to ") {
+			t.Errorf("err %v", err)
+		}
+	})
+}
+
+// A parent in which others can swap a directory, or a directory of somebody
+// else, stops the node before anything is changed.
+func TestLocalNorca_UnsafeDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+		set        func(t *testing.T, n *node)
+	}{
+		{"a parent whose content others can delete", `$x can be changed by `, func(t *testing.T, n *node) {
+			t.Helper()
+			windowsdirtest.Icacls(t, n.root, "/grant", "*"+users+":(DC)")
+		}},
+		{"a parent above it", `ProgramData can be changed by `, func(t *testing.T, n *node) {
+			t.Helper()
+			windowsdirtest.Icacls(t, n.conn.ProgramData, "/grant", "*"+users+":(DC)")
+		}},
+		{"plugins of somebody else", `plugins belongs to `, func(t *testing.T, n *node) {
+			t.Helper()
+			windowsdirtest.MakeDir(t, n.Data+`\plugins`)
+			n.change = func(cmd string) string {
+				return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -eq 'plugins') { $o = '"+users+"' }", 1)
+			}
+		}},
+		{"a file", `client is no directory`, func(t *testing.T, n *node) {
+			t.Helper()
+			windowsdirtest.MakeDir(t, n.Data)
+			windowsdirtest.WriteFile(t, n.Data+`\client`, "x")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t)
+			windowsdirtest.MakeDir(t, n.Config)
+			tt.set(t, n)
+			before := windowsdirtest.SDDL(t, n.Config)[n.Config]
+			if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err %v, want %q", err, tt.want)
+			}
+			if after := windowsdirtest.SDDL(t, n.Config)[n.Config]; after != before {
+				t.Errorf("the rights changed from %s to %s", before, after)
+			}
+		})
+	}
+}
+
+// On another drive than C:, a directory that was made without rights of its own
+// can be changed by every user. The commands of the error help, and what is in
+// the directory needs no commands of its own.
+func TestLocalNorca_Advice(t *testing.T) {
+	n := newNode(t)
+	windowsdirtest.Icacls(t, n.conn.ProgramData, "/grant", "*S-1-5-11:(OI)(CI)(IO)(M)")
+	n.existing(t)
+	cmds := windowsdir.NorcaCommands(n.NorcaDirs)
+	_, err := n.run(cmds)
+	if err == nil || !strings.Contains(err.Error(), "$x can be changed by ") {
+		t.Fatalf("err %v", err)
+	}
+	advice := windowsdir.Advise(err).Error()
+	for _, args := range [][]string{{"/inheritance:d"}, {"/remove:g", "*S-1-5-11"}} {
+		if !strings.Contains(advice, "icacls <path> "+args[0]) {
+			t.Errorf("%q does not name %s", advice, args[0])
+		}
+		windowsdirtest.Icacls(t, n.root, args...)
+	}
+	n.apply(t)
+	n.check(t, "")
+}
+
+// The service can have an account of its own, which owns what the agent wrote.
+// Somebody gave it rights by hand, on the parent as the shortest way.
+func TestLocalNorca_ServiceAccount(t *testing.T) {
+	n := newNode(t).existing(t)
+	windowsdirtest.Icacls(t, n.root, "/grant", "*"+other+":(OI)(CI)(M)")
+	windowsdirtest.Icacls(t, n.Config+`\norca.hcl`, "/grant", "*"+other+":(M)")
+	n.Service = other
+	n.change = func(cmd string) string {
+		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value",
+			"$o = $a.GetOwner($sid).Value; if ('raft.db', 'state.db', 'norca.log', 'client', 'alloc' -contains $i.Name) { $o = '"+other+"' }", 1)
+	}
+	out := n.apply(t)
+	n.check(t, other)
+	for p, s := range tree(t, n.Config) {
+		for _, r := range rights(s)[other] {
+			if !strings.HasSuffix(r, " 0x1200a9") {
+				t.Errorf("the service can change %s: %s", p, s)
+			}
+		}
+	}
+	for _, dir := range []string{`\server`, `\client`} {
+		for p, s := range tree(t, n.Data+dir) {
+			if !strings.HasSuffix(rights(s)[other][0], " FA") {
+				t.Errorf("the service cannot change %s in %s: %s", p, dir, s)
+			}
+		}
+	}
+	if strings.Contains(out, "warn ") {
+		t.Errorf("output %q", out)
+	}
+
+	// What the service owns in config_dir is an error: the owner of a file can
+	// always change it.
+	n.change = func(cmd string) string {
+		return strings.Replace(cmd, "$o = $a.GetOwner($sid).Value", "$o = $a.GetOwner($sid).Value; if ($i.Name -eq 'norca.hcl') { $o = '"+other+"' }", 1)
+	}
+	if _, err := n.run(windowsdir.NorcaCommands(n.NorcaDirs)); err == nil || !strings.Contains(err.Error(), "norca.hcl belongs to ") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// The account of the service, with a function in the place of the cmdlet that
+// reads it: the test makes no service.
+func TestLocalNorca_ServiceAccount_Lookup(t *testing.T) {
+	n := newNode(t)
+	n.conn.Longer = true
+	for _, tt := range []struct{ service, want, err string }{
+		{"", "", ""},
+		{"[pscustomobject]@{StartName = ''}", "", ""},
+		{"[pscustomobject]@{StartName = 'LocalSystem'}", "", ""},
+		{`[pscustomobject]@{StartName = 'NT AUTHORITY\SYSTEM'}`, "", ""},
+		{`[pscustomobject]@{StartName = 'NT AUTHORITY\LocalService'}`, other, ""},
+		{`[pscustomobject]@{StartName = ".\$env:USERNAME"}`, n.me, ""},
+		{`[pscustomobject]@{StartName = '.\no-such-account-9f3'}`, "", `.\no-such-account-9f3`},
+		{"throw 'no answer from the node'", "", "no answer from the node"},
+	} {
+		conn := replacing{n.conn, "function Get-CimInstance($c, $Filter) { if ($Filter -eq \"Name='norca'\") { " + tt.service + " } else { throw $Filter } }\n"}
+		got, err := windowsdir.ServiceAccount(conn, "norca")
+		if got != tt.want || (err != nil) != (tt.err != "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+			t.Errorf("%s: got %q, %v", tt.service, got, err)
+		}
+	}
+	// The cmdlet of this machine, which has no service with this name.
+	if got, err := windowsdir.ServiceAccount(n.conn, "no-such-service-9f3"); got != "" || err != nil {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// replacing puts a function before each command.
+type replacing struct {
+	windowsdirtest.Conn
+	function string
+}
+
+func (r replacing) ExecuteCommand(cmd string) (string, error) {
+	return r.Conn.ExecuteCommand(r.function + cmd)
+}
+
+// Everything can be in config_dir, where the service only reads. It keeps its
+// rights in the other directories at every moment.
+func TestLocalNorca_ServiceNested(t *testing.T) {
+	n := newNode(t)
+	n.Config, n.TLS = n.root, n.root+`\tls`
+	for _, f := range []string{`\norca.hcl`, `\tls\server-key.pem`, `\data\server\raft.db`, `\data\alloc\a1\out.txt`, `\logs\norca.log`} {
+		windowsdirtest.MakeDir(t, filepath.Dir(n.root+f))
+		windowsdirtest.WriteFile(t, n.root+f, "x")
+	}
+	windowsdirtest.Icacls(t, n.root, "/grant", "*"+other+":(OI)(CI)(F)")
+	n.Service = other
+	alloc := rights(tree(t, n.Data+`\alloc`)[`\a1\out.txt`])
+	// Each call in a command of its own: which ones share a command depends on
+	// the length of the paths.
+	var calls []string
+	for _, cmd := range windowsdir.NorcaCommands(n.NorcaDirs) {
+		i := strings.Index(cmd, "\n$svc = ")
+		lines := strings.Split(cmd[i+1:], "\n")
+		for _, call := range lines[1:] {
+			calls = append(calls, cmd[:i+1]+lines[0]+"\n"+call)
+		}
+	}
+	for _, cmd := range calls {
+		if _, err := n.conn.ExecuteCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		for p, s := range windowsdirtest.SDDL(t, n.Data+`\server\raft.db`, n.Log+`\norca.log`) {
+			if r := rights(s)[other]; len(r) != 1 || r[0] != " FA" {
+				t.Errorf("the service lost its right to write %s: %s", p, s)
+			}
+		}
+	}
+	if got := rights(tree(t, n.Data+`\alloc`)[`\a1\out.txt`]); len(got) != len(alloc) || len(got[users]) != 1 {
+		t.Errorf("a file of a task has the rights %v, and had %v", got, alloc)
+	}
+	if out := n.apply(t); out != "" {
+		t.Errorf("the second run says %q", out)
+	}
+	for _, p := range []string{n.Config + `\norca.hcl`, n.TLS + `\server-key.pem`} {
+		if r := rights(windowsdirtest.SDDL(t, p)[p]); len(r[users]) != 0 || !slices.Equal(r[other], []string{" 0x1200a9"}) {
+			t.Errorf("%s has the rights %v", p, r)
+		}
+	}
+}
+
+// A right that somebody gave by hand is taken away, and the output names the
+// account.
+func TestLocalNorca_HandGrant(t *testing.T) {
+	n := newNode(t).existing(t)
+	n.apply(t)
+	windowsdirtest.Icacls(t, n.Log, "/grant", "*"+other+":(OI)(CI)(RX)")
+	windowsdirtest.Icacls(t, n.TLS+`\server-key.pem`, "/grant", "*"+other+":(R)", "/grant", "*"+users+":(R)")
+	windowsdirtest.Icacls(t, n.Config+`\norca.hcl`, "/inheritance:d")
+	out := n.apply(t)
+	n.check(t, "")
+	for _, want := range []string{" loses its access to " + n.Log + "\r\n", " loses its access to " + n.TLS + `\server-key.pem` + "\r\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q has no %q", out, want)
+		}
+	}
+	if got := strings.Count(out, "warn "); got != 3 {
+		t.Errorf("%d warnings in %q, want 3", got, out)
+	}
+	if out := n.apply(t); out != "" {
+		t.Errorf("the second run says %q", out)
+	}
+}
+
+// The agent works on in its directories: a file or a directory that is deleted
+// in the middle of a test is no error.
+func TestLocalNorca_FileGone(t *testing.T) {
+	for _, tt := range []struct{ gone, before, remove string }{
+		{`data\server\raft`, "$l = try { Get-ChildItem", "if ($d -eq %s) { Remove-Item -Recurse -Force -LiteralPath $d }; "},
+		{`data\client\state.db`, "$bad = unsafe $i", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
+		{`logs\norca.log`, "$a = $i.GetAccessControl(2); $f = ", "if ($i.FullName -eq %s) { Remove-Item -LiteralPath $i.FullName }; "},
+	} {
+		t.Run(tt.gone, func(t *testing.T) {
+			n := newNode(t).existing(t)
+			p := n.root + `\` + tt.gone
+			n.change = func(cmd string) string {
+				return strings.Replace(cmd, tt.before, fmt.Sprintf(tt.remove, connector.PSQuote(p))+tt.before, 1)
+			}
+			n.apply(t)
+			if _, err := os.Stat(p); err == nil {
+				t.Error("the test shows nothing: the file is there")
+			}
+		})
+	}
+}
+
+// An alias of PowerShell comes before a function, so no function can have the
+// name of one.
+func TestLocalNorca_NoAlias(t *testing.T) {
+	names := map[string]bool{}
+	for _, cmd := range windowsdir.NorcaCommands(windowsdir.NorcaDirs{Config: `C:\n\c`, Data: `C:\n\d`, Service: other}) {
+		for _, m := range regexp.MustCompile(`(?m)^function (\w+)`).FindAllStringSubmatch(cmd, -1) {
+			names[m[1]] = true
+		}
+	}
+	if len(names) < 15 {
+		t.Fatalf("only %d functions", len(names))
+	}
+	out, err := windowsdirtest.Conn{}.ExecuteCommand("(Get-Alias).Name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for alias := range strings.FieldsSeq(out) {
+		if names[strings.ToLower(alias)] {
+			t.Errorf("the function %s has the name of an alias", alias)
+		}
+	}
+}

@@ -26,6 +26,11 @@ const (
 	sidTrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 )
 
+// MaxCommand is the longest command that cmd.exe takes, the shell of the
+// OpenSSH server of Windows, less some room for its own part. It holds for the
+// command as connector.PowerShellCommand writes it.
+const MaxCommand = 8000
+
 // The accounts of the functions. Only tests on a machine without administrator
 // rights change them.
 var (
@@ -49,6 +54,9 @@ type Function struct{ Name, Text string }
 // Windows lets the users make directories, which changes none of the present
 // ones: 0xD0040 leaves that out. 0x50000000 are the generic rights to write
 // and to do all.
+//
+// $svc is the account of the service, which only the rules of the directories
+// of Norca set (norca.go).
 var Functions = []Function{
 	{Name: "die", Text: `function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }`},
 	{Name: "item", Text: `function item($p) { Get-Item -Force -ea 0 -LiteralPath $p }`},
@@ -61,7 +69,7 @@ var Functions = []Function{
   if (-not (trusted $o)) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
   foreach ($r in $a.GetAccessRules(1, 1, $sid)) {
     $s = $r.IdentityReference.Value
-    if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and -not (trusted $s)) { return "can be changed by $(who $s)" }
+    if ($r.AccessControlType -eq 'Allow' -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000)) -and $s -ne $svc -and -not (trusted $s)) { return "can be changed by $(who $s)" }
   }
 }`},
 	// An administrator can change everything on the node anyway, so another one
@@ -97,11 +105,11 @@ var Functions = []Function{
     if ($bad) { die "$($i.FullName) $bad" }
   }
 }`},
-	// The rights of a directory of the deployer.
-	{Name: "rights", Text: `function rights($users) {
+	// The rights of a directory of the deployer. $more are entries of others.
+	{Name: "rights", Text: `function rights($users, $more) {
   $a = New-Object Security.AccessControl.DirectorySecurity
   $u = if ($users) { '(A;OICI;0x1200a9;;;BU)' }
-  $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u", 6)
+  $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$u$more", 6)
   $a
 }`},
 	// Every user can make directories in the root of a drive. So a new one is
@@ -139,11 +147,13 @@ var Functions = []Function{
   $bad = unsafe $i $mask
   if ($bad) { die "$d $bad" }
 }`},
-	// base_dir is for the parent of such a directory. Users can have the right
-	// to make files in it, but none to rename or delete what is there.
-	{Name: "base_dir", Text: `function base_dir($d) {
-  [void](new_dir $d (rights $false))
-  check_owner $d 0xD0040
+	// base_dir is for a parent of such a directory. Users can have the right
+	// to make files in it, but none to rename or delete what is there. When it
+	// is made, $users says whether they can read it. The right to delete the
+	// root of a drive means nothing: Windows does not do it.
+	{Name: "base_dir", Text: `function base_dir($d, $users) {
+  if (new_dir $d (rights $users)) { "changed $d" }
+  check_owner $d $(if ($d.Length -gt 3) { 0xD0040 } else { 0xC0040 })
 }`},
 	// secure_dir makes a directory that only the Administrators and SYSTEM can
 	// open. The owner decides whether one that is there is used. When it has
@@ -202,8 +212,8 @@ func Script(calls []string, more ...Function) string {
 	}
 	var b strings.Builder
 	// The connector sets this too, but not on the machine of the deployer.
-	b.WriteString("$ErrorActionPreference = 'Stop'; $ok = @(" + strings.Join(trusted, ", ") + "); $me = " + connector.PSQuote(Owner) +
-		"; $adm = " + connector.PSQuote(Administrators) + "; $sid = [Security.Principal.SecurityIdentifier]\n")
+	b.WriteString("$ErrorActionPreference='Stop'; $ok=@(" + strings.Join(trusted, ",") + "); $me=" + connector.PSQuote(Owner) +
+		"; $adm=" + connector.PSQuote(Administrators) + "; $sid=[Security.Principal.SecurityIdentifier]\n")
 	for _, f := range functions {
 		if used[f.Name] {
 			b.WriteString(indentRe.ReplaceAllString(f.Text, "\n") + "\n")
@@ -271,11 +281,27 @@ func run(conn connector.Connector, cmd string) error {
 // command: somebody else may have chosen the name, and the text may be pasted
 // into a shell.
 func Advise(err error) error {
-	if err == nil || !strings.Contains(err.Error(), " belongs to ") {
-		return err
+	if err == nil {
+		return nil
 	}
-	return fmt.Errorf("%w. %s", err, OwnerAdvice)
+	for _, a := range []struct{ text, advice string }{
+		{" belongs to ", OwnerAdvice}, {" can be changed by ", rightsAdvice}, {" is no directory", linkAdvice},
+	} {
+		if strings.Contains(err.Error(), a.text) {
+			return fmt.Errorf("%w. %s", err, a.advice)
+		}
+	}
+	return err
 }
 
 // OwnerAdvice is what helps when a file or a directory has the wrong owner.
 const OwnerAdvice = "Look at it. If the deployer put it there with another login, give it to the Administrators: takeown /a /f <path>"
+
+const (
+	// rightsAdvice is what helps when others can change a file or a directory.
+	rightsAdvice = "Look at it and at who changed it. If it is as it should be, take the right away: icacls <path> /inheritance:d, " +
+		"then icacls <path> /remove:g <account>"
+	// linkAdvice is what helps when a file or a link is where a directory
+	// should be.
+	linkAdvice = "A file or a link is there. The deployer follows no link: set the path of the directory itself in the plan"
+)

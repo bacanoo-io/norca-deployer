@@ -14,9 +14,7 @@ const (
 	// WindowsRecordPath is the record on a Windows node.
 	WindowsRecordPath = WindowsDir + `\programs.json`
 
-	// maxWindowsCommand is the longest command that cmd.exe takes, the shell
-	// of the OpenSSH server of Windows, less some room for its own part.
-	maxWindowsCommand = 8000
+	maxWindowsCommand = windowsdir.MaxCommand
 
 	// The longest path of a file and of a new directory, and what new_dir
 	// adds to a name: a dot and 32 characters.
