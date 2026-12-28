@@ -101,6 +101,31 @@ func TestPrepareWindowsDirs_BeforeSecrets(t *testing.T) {
 	}
 }
 
+// The files that the deployer uploads belong to its login. After the last one
+// they go to the Administrators.
+func TestPrepareNode_WindowsUploads(t *testing.T) {
+	r, tg, h := windowsClient(t, windowsClientPlan)
+	if err := r.prepareNode(tg); err != nil {
+		t.Fatal(err)
+	}
+	last, owned := -1, -1
+	for i, e := range h.events {
+		if strings.Contains(e, `C:\ProgramData\norca\config`) && strings.HasPrefix(e, "> write ") {
+			last = i
+		}
+		if strings.Contains(e, "\n  own_uploads 'C:\\ProgramData\\norca\\config' ") && strings.Contains(e, "\n  own_uploads 'C:\\ProgramData\\norca\\config\\tls' ") {
+			owned = i
+		}
+	}
+	if last < 0 || owned < last {
+		t.Errorf("the last upload is event %d, the new owner %d: %q", last, owned, h.events)
+	}
+	h.fail = "\nown_uploads "
+	if err := r.prepareNode(tg); err == nil || !strings.Contains(err.Error(), "directories") {
+		t.Errorf("err %v", err)
+	}
+}
+
 // The node says which account the service runs with.
 func TestPrepareWindowsDirs_Service(t *testing.T) {
 	const sid = "S-1-5-21-1-2-3-1001"
@@ -164,9 +189,9 @@ func TestPrepareWindowsDirs_NoRestart(t *testing.T) {
 // The error says what helps, and nothing is written after it.
 func TestPrepareWindowsDirs_Refused(t *testing.T) {
 	for answer, help := range map[string]string{
-		`C:\ProgramData\norca\data\plugins\x.exe belongs to W1\bob and not to the Administrators or SYSTEM`: "takeown /a /f <path>",
-		`C:\ProgramData\norca\config\norca.hcl can be changed by W1\bob`:                                    "icacls",
-		`C:\ProgramData\norca\data is no directory`:                                                         "no link",
+		`C:\ProgramData\norca\data\plugins\x.exe belongs to W1\bob`:      "takeown /a /f <path>",
+		`C:\ProgramData\norca\config\norca.hcl can be changed by W1\bob`: "compare them with their source, or replace them: data_dir\\plugins, bin_dir and the configuration. Then take the right away: icacls",
+		`C:\ProgramData\norca\data is no directory`:                      "no link",
 	} {
 		r, tg, h := windowsClient(t, windowsClientPlan)
 		h.norcaDirs, h.norcaDirsErr = "error "+answer+"\r\n", errors.New("exit status 1")

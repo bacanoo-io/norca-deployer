@@ -670,6 +670,10 @@ func (r *Runner) prepareNode(t *target) error {
 		}
 	}
 
+	if err := r.ownWindowsUploads(t); err != nil {
+		return err
+	}
+
 	// 7. Apply firewall rules (Linux only; Windows firewalls are left to
 	// the administrator)
 	if r.plan.Tuning.ApplyFirewallRules && !isWin {

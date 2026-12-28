@@ -132,6 +132,27 @@ func NorcaCommands(d NorcaDirs) ([]string, error) {
 	return packCommands("$svc="+connector.PSQuote(d.Service), norcaSteps(d))
 }
 
+// OwnUploads are the commands that give what the login of the deployer wrote
+// into config_dir and tls_dir to the Administrators, with the rights of the
+// directory: the next run can log in as somebody else, and this login can lose
+// its rights. The directories must have their rights.
+func OwnUploads(d NorcaDirs) ([]string, error) {
+	var own, calls []string
+	rules := d.norcaRules()
+	for _, r := range rules {
+		own = append(own, r.path)
+	}
+	for _, j := range d.Jobs {
+		own = append(own, cleanDir(j))
+	}
+	for _, r := range rules {
+		if strings.EqualFold(r.path, cleanDir(d.Config)) || strings.EqualFold(r.path, cleanDir(d.TLS)) {
+			calls = append(calls, "own_uploads "+connector.PSQuote(r.path)+" "+namesIn(r.path, own))
+		}
+	}
+	return packCommands("$svc=''", calls)
+}
+
 // norcaSteps are the calls in their order:
 //
 //  1. The parents are tested, so that nobody can put another directory in the
@@ -453,6 +474,14 @@ var norcaFunctions = []Function{
         $i.SetAccessControl($a)
       }
     } catch { if (item $i.FullName) { die "$($i.FullName) cannot get its rights" } }
+  }
+}`},
+	// 4 is the owner alone.
+	{Name: "own_uploads", Text: `function own_uploads($d, $skip) {
+  $login = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  items $d ($skip | % { "$d\$_" }) | ? { -not $_.PSIsContainer } | % {
+    $o = $_.GetAccessControl(4).GetOwner($sid).Value
+    if ($o -eq $login) { own_file $_.FullName }
   }
 }`},
 	// What is in a directory, without what is in $skip and behind links.

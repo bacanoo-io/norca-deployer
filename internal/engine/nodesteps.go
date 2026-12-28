@@ -74,7 +74,32 @@ func (r *Runner) prepareWindowsDirs(t *target) error {
 	if err != nil {
 		return fmt.Errorf("directories: %w", err)
 	}
-	dirs := windowsdir.NorcaDirs{Config: t.paths.ConfigDir, TLS: t.paths.TLSDir, Data: t.paths.DataDir, Log: t.paths.LogDir, Service: service}
+	dirs := windowsDirs(t)
+	dirs.Service = service
+	cmds, err := windowsdir.NorcaCommands(dirs)
+	if err != nil {
+		return fmt.Errorf("directories: %w", err)
+	}
+	return r.runWindowsDirs(t, cmds)
+}
+
+// ownWindowsUploads gives the files that this run uploaded into config_dir and
+// tls_dir to the Administrators. It comes after the last of them.
+func (r *Runner) ownWindowsUploads(t *target) error {
+	if !t.isWindows() {
+		return nil
+	}
+	cmds, err := windowsdir.OwnUploads(windowsDirs(t))
+	if err != nil {
+		return fmt.Errorf("directories: %w", err)
+	}
+	return r.runWindowsDirs(t, cmds)
+}
+
+// windowsDirs are the directories of a Windows node that get rights of their
+// own, and those of jobs that can be in them.
+func windowsDirs(t *target) windowsdir.NorcaDirs {
+	dirs := windowsdir.NorcaDirs{Config: t.paths.ConfigDir, TLS: t.paths.TLSDir, Data: t.paths.DataDir, Log: t.paths.LogDir}
 	if cs := t.node.ClientSettings; cs != nil && t.needsClient() {
 		if t.paths.AppsDir != "" && cs.NativeAppVolumes != nil && cs.NativeAppVolumes.EnableDefaults {
 			dirs.Jobs = append(dirs.Jobs, t.paths.AppsDir)
@@ -83,15 +108,15 @@ func (r *Runner) prepareWindowsDirs(t *target) error {
 			dirs.Jobs = append(dirs.Jobs, v.Path)
 		}
 	}
-	cmds, err := windowsdir.NorcaCommands(dirs)
-	if err != nil {
-		return fmt.Errorf("directories: %w", err)
-	}
+	return dirs
+}
+
+func (r *Runner) runWindowsDirs(t *target, cmds []string) error {
 	steps := make([]step.Step, 0, len(cmds))
 	for _, cmd := range cmds {
 		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd})
 	}
-	return windowsdir.Advise(r.runSteps(t, "directories", steps))
+	return windowsdir.AdviseNorca(r.runSteps(t, "directories", steps))
 }
 
 // dirsStep creates the directories of a node.

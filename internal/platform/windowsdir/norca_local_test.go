@@ -917,3 +917,32 @@ func TestLocalNorca_JobsBeside(t *testing.T) {
 		t.Error("the volume is made below an existing parent")
 	}
 }
+
+// What the login of the deployer uploaded belongs to the Administrators and
+// has only the rights of its directory. The login and the Administrators are
+// one account in this test, so the rights show which files were changed.
+func TestLocalNorca_OwnUploads(t *testing.T) {
+	t.Parallel()
+	n := newNode(t).existing(t)
+	n.apply(t)
+	mine, sub, foreign := n.Config+`\norca.hcl`, n.TLS+`\server-key.pem`, n.Config+`\stranger.hcl`
+	windowsdirtest.WriteFile(t, foreign, "x")
+	job := n.Data + `\alloc\a1\task\local\out.txt`
+	for _, p := range []string{mine, sub, foreign, job} {
+		windowsdirtest.Icacls(t, p, "/grant", "*"+other+":(R)")
+	}
+	cmds, err := windowsdir.OwnUploads(n.NorcaDirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const read = "$o=$_.GetAccessControl(4).GetOwner($sid).Value"
+	n.change = swap("own_uploads", read, read+"; if ($_.Name -like 'stranger*') { $o = '"+users+"' }")
+	if out, err := n.run(cmds); err != nil || out != "" {
+		t.Fatalf("output %q, err %v", out, err)
+	}
+	for p, left := range map[string]bool{mine: false, sub: false, foreign: true, job: true} {
+		if _, has := rights(windowsdirtest.SDDL(t, p)[p])[other]; has != left {
+			t.Errorf("%s: its own entry is left: %v, want %v", p, has, left)
+		}
+	}
+}
