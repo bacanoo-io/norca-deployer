@@ -11,6 +11,7 @@ package windowsdir
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -157,7 +158,7 @@ var (
 func Script(calls []string, more ...Function) string {
 	body := strings.Join(calls, "\n")
 	used := map[string]bool{}
-	functions := append(Functions[:len(Functions):len(Functions)], more...)
+	functions := slices.Concat(Functions, more)
 	var visit func(text string)
 	visit = func(text string) {
 		for _, w := range wordRe.FindAllString(text, -1) {

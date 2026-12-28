@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -27,6 +28,8 @@ type remoteCLI struct {
 	paths    *storage.ResolvedPaths
 	isMaster bool
 	token    string
+	// secured: the directory of the token on a Windows node has its rights.
+	secured bool
 }
 
 const cliStateDir = "/var/lib/norca-deployer"
@@ -155,8 +158,12 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	stateDir := c.paths.DataDir + `\deployer`
 	tokenFile := stateDir + `\cli.token`
 	bodyFile := stateDir + `\cli.body`
-	if err := c.conn.MkdirAll(stateDir, 0700); err != nil {
-		return "", err
+	if !c.secured {
+		// SFTP cannot give a directory of Windows its rights.
+		if err := windowsdir.Secure(c.conn, "", stateDir); err != nil {
+			return "", err
+		}
+		c.secured = true
 	}
 
 	var sb strings.Builder

@@ -378,8 +378,8 @@ GitHub release.
   run after it. The second run changed nothing, but it planned the stack again and moved `lastRun` of the status, also
   while the deployments of the commit waited for approval. A new head that a poll finds during a run is run as before.
 - The directory of the scripts on Windows is checked before it is used: it and the files in it must belong to an
-  administrator or SYSTEM. A directory that an earlier version made is taken as it is. See
-  [Scripts](doc/windows.md#scripts).
+  administrator or SYSTEM. A directory that an earlier version made is taken as it is. The same holds for the
+  working directory of the CLI on a Windows server. See [Scripts](doc/windows.md#scripts).
 - `drain_on_shutdown` drains the node when the service stops. The generated `norca.hcl` had no
   `leave_on_interrupt`, so the agent ended on the SIGINT of the stop without leaving, and the drain never ran. A
   client with `drain_on_shutdown` (not on Windows) now gets `leave_on_interrupt = true`, and so does the agent

@@ -5,11 +5,13 @@ package engine
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 )
 
 // runFileArg passes the file as the last argument instead of stdin, on both
@@ -187,5 +189,38 @@ func TestRunWindowsBodyIsUTF8(t *testing.T) {
 	}
 	if strings.Index(cmd, "$OutputEncoding") > strings.Index(cmd, "Get-Content") {
 		t.Fatalf("the encoding is set after the pipe:\n%s", cmd)
+	}
+}
+
+// The token and the body go into a directory of a Windows node that only the
+// administrators can open. It is checked before the first file, once.
+func TestRunWindowsSecuresTheDirectory(t *testing.T) {
+	setup := func(t *testing.T) (*remoteCLI, *connector.FakeConnector, []string) {
+		r, first, _ := bootstrapRunner(t, bootstrapPlan)
+		first.node.Platform = "windows"
+		first.paths = storage.ResolveNodePaths(first.node, r.plan)
+		conn := connector.NewFakeConnector()
+		first.conn = conn
+		return first.cli(r, "s3cret"), conn, windowsdir.SecureCommands("", first.paths.DataDir+`\deployer`)
+	}
+	cli, conn, secure := setup(t)
+	for range 2 {
+		if _, err := cli.run([]string{"node", "status"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(conn.Commands) != len(secure)+2 || !slices.Equal(conn.Commands[:len(secure)], secure) {
+		t.Errorf("commands %q", conn.Commands)
+	}
+
+	cli, conn, _ = setup(t)
+	conn.Handler = func(string) (string, error, bool) {
+		return "error the directory belongs to a user\r\n", errors.New("exit status 1"), true
+	}
+	if _, err := cli.run([]string{"node", "status"}, nil); err == nil || !strings.Contains(err.Error(), "belongs to a user") {
+		t.Errorf("err %v", err)
+	}
+	if len(conn.Files) != 0 || len(conn.Commands) != 1 {
+		t.Errorf("files %v, commands %q", conn.Files, conn.Commands)
 	}
 }

@@ -208,3 +208,24 @@ func TestLocalStateDirOfAnotherOwner(t *testing.T) {
 		t.Errorf("the rights changed from %s to %s", before, after)
 	}
 }
+
+// The directory of the token of the CLI, below a data directory whose drive
+// gives the users rights: an older deployer made it with those rights. It is
+// taken, and closed.
+func TestLocalSecureWithoutTheParent(t *testing.T) {
+	me, data := programData(t)
+	grant(t, data, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+	dir := data + `\deployer`
+	makeDir(t, dir)
+	writeFile(t, dir+`\cli.body`, "x")
+	for range 2 {
+		if err := windowsdir.Secure(localConn{t: t}, "", dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{dir, dir + `\cli.body`} {
+		if s := sddl(t, p); strings.Count(s, "(") != 2 || strings.Contains(s, ";BU)") || !strings.Contains(s, me+")") {
+			t.Errorf("%s has the rights %s", p, s)
+		}
+	}
+}
