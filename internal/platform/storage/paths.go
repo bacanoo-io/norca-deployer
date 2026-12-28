@@ -21,6 +21,7 @@ type ResolvedPaths struct {
 	CNIBinDir    string
 	CNIConfigDir string
 	AppsDir      string
+	ProgramsDir  string
 
 	// Native application volume paths
 	AppsBinDir    string
@@ -33,55 +34,18 @@ type ResolvedPaths struct {
 func ResolveNodePaths(node *config.NodeConfig, plan *config.DeploymentPlan) *ResolvedPaths {
 	isWin := strings.ToLower(node.Platform) == "windows"
 
-	var base *config.PathConfig
-	if isWin {
-		base = plan.Paths.Windows
-	} else {
-		base = plan.Paths.Linux
-	}
-
+	c := plan.PathsOf(node)
 	rp := &ResolvedPaths{
-		Platform: node.Platform,
-	}
-
-	// Inherit defaults
-	if base != nil {
-		rp.BinDir = base.BinDir
-		rp.ConfigDir = base.ConfigDir
-		rp.DataDir = base.DataDir
-		rp.LogDir = base.LogDir
-		rp.TLSDir = base.TLSDir
-		rp.CNIBinDir = base.CNIBinDir
-		rp.CNIConfigDir = base.CNIConfigDir
-		rp.AppsDir = base.AppsDir
-	}
-
-	// Apply node-specific overrides
-	if node.PathOverrides != nil {
-		if node.PathOverrides.BinDir != "" {
-			rp.BinDir = node.PathOverrides.BinDir
-		}
-		if node.PathOverrides.ConfigDir != "" {
-			rp.ConfigDir = node.PathOverrides.ConfigDir
-		}
-		if node.PathOverrides.DataDir != "" {
-			rp.DataDir = node.PathOverrides.DataDir
-		}
-		if node.PathOverrides.LogDir != "" {
-			rp.LogDir = node.PathOverrides.LogDir
-		}
-		if node.PathOverrides.TLSDir != "" {
-			rp.TLSDir = node.PathOverrides.TLSDir
-		}
-		if node.PathOverrides.CNIBinDir != "" {
-			rp.CNIBinDir = node.PathOverrides.CNIBinDir
-		}
-		if node.PathOverrides.CNIConfigDir != "" {
-			rp.CNIConfigDir = node.PathOverrides.CNIConfigDir
-		}
-		if node.PathOverrides.AppsDir != "" {
-			rp.AppsDir = node.PathOverrides.AppsDir
-		}
+		Platform:     node.Platform,
+		BinDir:       c.BinDir,
+		ConfigDir:    c.ConfigDir,
+		DataDir:      c.DataDir,
+		LogDir:       c.LogDir,
+		TLSDir:       c.TLSDir,
+		CNIBinDir:    c.CNIBinDir,
+		CNIConfigDir: c.CNIConfigDir,
+		AppsDir:      c.AppsDir,
+		ProgramsDir:  c.ProgramsDir,
 	}
 
 	// Build native application subdirectories

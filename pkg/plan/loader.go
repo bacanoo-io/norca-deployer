@@ -422,6 +422,9 @@ func (p *DeploymentPlan) fillLinuxPathDefaults(pc *PathConfig) {
 	if pc.AppsDir == "" {
 		pc.AppsDir = "/opt/norca/apps"
 	}
+	if pc.ProgramsDir == "" {
+		pc.ProgramsDir = "/opt/norca/programs"
+	}
 }
 
 func (p *DeploymentPlan) fillWindowsPathDefaults(pc *PathConfig) {
@@ -449,6 +452,11 @@ func (p *DeploymentPlan) fillWindowsPathDefaults(pc *PathConfig) {
 	if pc.AppsDir == "" {
 		pc.AppsDir = `C:\norca\apps`
 	}
+	if pc.ProgramsDir == "" {
+		// Not below C:\norca: every user may change what is created in the
+		// root of the drive without rights of its own.
+		pc.ProgramsDir = `C:\norca-programs`
+	}
 }
 
 // Warnings are what validate reports about a valid plan without refusing
@@ -471,6 +479,9 @@ func (p *DeploymentPlan) Warnings() []string {
 		res = append(res, w)
 	}
 	if w := p.windowsDrainWarning(); w != "" {
+		res = append(res, w)
+	}
+	if w := p.programsWarning(); w != "" {
 		res = append(res, w)
 	}
 	res = append(res, p.libvirtWarnings()...)
@@ -560,6 +571,9 @@ func (p *DeploymentPlan) Validate() error {
 		return err
 	}
 	if err := p.validateCluster(); err != nil {
+		return err
+	}
+	if err := p.validatePrograms(); err != nil {
 		return err
 	}
 	if err := p.validateNetwork(); err != nil {

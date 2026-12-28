@@ -61,7 +61,9 @@ type DeploymentPlan struct {
 	// Hosts are names written into /etc/hosts of the Linux nodes.
 	Hosts   *HostsConfig   `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Scripts []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
-	Secrets *SecretsConfig `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	// Programs are standalone programs placed on the nodes.
+	Programs []ProgramConfig `yaml:"programs,omitempty" json:"programs,omitempty"`
+	Secrets  *SecretsConfig  `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	// ClientDefaults are merged into the client_settings of every node
 	// that runs a client; the node's own settings win.
 	ClientDefaults *ClientSettings `yaml:"client_defaults,omitempty" json:"client_defaults,omitempty"`
@@ -299,6 +301,9 @@ type ScriptConfig struct {
 	Env      map[string]string `yaml:"env,omitempty" json:"env,omitempty"`         // values may be !enc:v1 secrets
 	Always   bool              `yaml:"always,omitempty" json:"always,omitempty"`   // run on every apply, not only when the script or env changed
 	Timeout  int               `yaml:"timeout,omitempty" json:"timeout,omitempty"` // seconds (default 600)
+	// Programs are programs of the plan that the script uses: it runs again
+	// when one of them has a new version.
+	Programs []string `yaml:"programs,omitempty" json:"programs,omitempty"`
 }
 
 type MetadataConfig struct {
@@ -421,6 +426,8 @@ type PathConfig struct {
 	CNIBinDir    string `yaml:"cni_bin_dir,omitempty" json:"cni_bin_dir,omitempty"`
 	CNIConfigDir string `yaml:"cni_config_dir,omitempty" json:"cni_config_dir,omitempty"`
 	AppsDir      string `yaml:"apps_dir,omitempty" json:"apps_dir,omitempty"`
+	// ProgramsDir is where the programs go, a directory of its own.
+	ProgramsDir string `yaml:"programs_dir,omitempty" json:"programs_dir,omitempty"`
 }
 
 type TuningConfig struct {
