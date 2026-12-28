@@ -183,6 +183,22 @@ func TestRefusedProgramsDir(t *testing.T) {
 			"/opt/norca/apps-of-mine", "/opt/..tools", "/opt/a b", "/mnt/tools"},
 		true: {`C:\norca-programs`, `C:/norca-programs/`, `D:\tools`, `C:\Windows-tools`, `C:\norca\apps2`, `D:\Windows`, `D:\data2`},
 	}
+	// The root of a drive, also of one where the node has nothing else: its
+	// rights reach all files of the drive.
+	for _, d := range []string{`D:\`, `D:/`, `D:`, `d:\\`, `E:\.`, `E:/./`} {
+		if err := RefusedProgramsDir(d, true, nil); err == nil {
+			t.Errorf("%q is accepted", d)
+		}
+	}
+	for _, d := range []string{"/", "//", "/."} {
+		if err := RefusedProgramsDir(d, false, nil); err == nil {
+			t.Errorf("%q is accepted", d)
+		}
+	}
+	// Systems made with ostree have /opt, /srv and /usr/local as links into
+	// /var. Only a directory of its own below the root is left there.
+	refused[false] = append(refused[false], "/var/opt/norca/programs", "/var/srv/programs", "/var/usrlocal/programs", "/usr/local/programs", "/var/mnt/programs")
+	accepted[false] = append(accepted[false], "/programs")
 	for windows, dirs := range refused {
 		others := linuxOthers
 		if windows {

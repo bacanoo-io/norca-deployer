@@ -183,6 +183,11 @@ func RefusedProgramsDir(dir string, windows bool, others []string) error {
 	if err != nil {
 		return fmt.Errorf("%q %w", dir, err)
 	}
+	// The directory gets rights of its own, which reach everything in it. So
+	// it can be no root, also not that of a drive without a system.
+	if windows && len(parts) == 1 {
+		return fmt.Errorf("%q is the root of a drive: give a directory on it", dir)
+	}
 	for _, list := range []struct {
 		dirs []string
 		what string
