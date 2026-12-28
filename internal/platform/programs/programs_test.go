@@ -377,6 +377,123 @@ func TestSync_UnsafeDirectoryIsNamed(t *testing.T) {
 	})
 }
 
+// A program that goes is deleted whatever its rights are, also when another
+// one comes.
+func TestSync_RemovedProgramWithOtherRights(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		h := newHost(t, windows)
+		h.want(t, "gone", "1")
+		h.sync(t)
+		h.node.Rights[h.path("gone")] = false
+		h.want(t, "fresh", "2")
+		if changed, _ := h.sync(t); !slices.Equal(changed, []string{"fresh", "gone"}) || h.Files[h.path("gone")] != nil {
+			t.Fatalf("changed %v, files %v", changed, h.Files)
+		}
+	})
+}
+
+// For Windows C:\Norca-Programs is C:\norca-programs: the directory is still
+// the one that the deployer made.
+func TestSync_DirectoryInOtherLettersOnWindows(t *testing.T) {
+	h := newHost(t, true)
+	h.want(t, "one", "1")
+	h.sync(t)
+	first := h.spec.Dir
+	h.spec.Dir = `C:\Norca-Programs`
+	// The node finds everything under both spellings.
+	h.node.Dirs[h.spec.Dir] = true
+	h.Files[h.path("one")], h.node.Rights[h.path("one")] = h.Files[first+`\one.exe`], true
+	for range 3 {
+		h.sync(t)
+	}
+	if rec := string(h.Files[h.record()]); !strings.Contains(rec, "made_dirs") {
+		t.Fatalf("the record is %s", rec)
+	}
+	h.want(t)
+	h.sync(t)
+	if len(h.node.Dirs) == 2 {
+		t.Errorf("the directory is left: %v", h.node.Dirs)
+	}
+}
+
+// Windows takes no path of more than 259 characters, and none of more than
+// 247 for a new directory. The error comes before anything is changed.
+func TestSync_LongPathOnWindows(t *testing.T) {
+	long := func(n int) string { return `C:\` + strings.Repeat("d", n-3) }
+	for _, tt := range []struct {
+		name   string
+		dir    string
+		there  bool // the directory is on the node
+		prog   string
+		errors []string // nil when it fits
+	}{
+		{"a new directory", long(214), false, "one", nil},
+		{"a new directory, too long", long(215), false, "one", []string{"programs_dir " + long(215), "247"}},
+		{"one that is there", long(238), true, "one", nil},
+		{"one that is there, too long", long(243), true, "one", []string{"program one", "programs_dir " + long(243), "259"}},
+		{"a long name", long(200), false, strings.Repeat("n", 63), []string{"program nnn", "programs_dir", "259"}},
+		{"far too long", long(5000), false, "one", []string{"programs_dir", "259"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHost(t, true)
+			h.spec.Dir = tt.dir
+			if tt.there {
+				h.node.Dirs[tt.dir] = true
+			}
+			h.want(t, tt.prog, "1")
+			if tt.errors == nil {
+				h.sync(t)
+				for _, c := range h.Commands {
+					if l := len(connector.PowerShellCommand(c)); l > maxWindowsCommand {
+						t.Errorf("a command has %d characters", l)
+					}
+				}
+				return
+			}
+			h.spec.Begin = func() error { t.Error("the change began"); return nil }
+			for _, want := range tt.errors {
+				h.refused(t, want)
+			}
+		})
+	}
+	// Every character of the path can need two in the command.
+	h := newHost(t, true)
+	h.spec.Dir = `C:\` + strings.Repeat("'", 210)
+	h.want(t, "one", "1")
+	h.spec.Begin = func() error { t.Error("the change began"); return nil }
+	h.refused(t, "programs_dir "+h.spec.Dir)
+	// Linux has no such limit.
+	h = newHost(t, false)
+	h.spec.Dir = "/opt/" + strings.Repeat("d/", 200) + "programs"
+	h.want(t, "one", "1")
+	h.sync(t)
+}
+
+// The advice fits the error: rights help only when the rights are wrong.
+func TestSync_AdviceFitsTheError(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		for why, rights := range map[string]bool{
+			"is no directory": false, "is no fixed drive": false, "is the mount point of a volume: use its drive letter": false,
+			"has the mode 777: others than root could change the programs": true, "belongs to the user 1000 and not to root": true, "can be changed by Users": true,
+		} {
+			h := newHost(t, windows)
+			h.want(t, "one", "1")
+			h.node.Unsafe[h.spec.Dir] = why
+			_, err := Sync(t.Context(), h, h.spec)
+			if err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "et another programs_dir") || strings.Contains(err.Error(), "Give the directory") != rights {
+				t.Errorf("a new directory: %v", err)
+			}
+			delete(h.node.Unsafe, h.spec.Dir)
+			h.sync(t)
+			h.node.Unsafe[h.spec.Dir] = why
+			_, err = Sync(t.Context(), h, h.spec)
+			if err == nil || !strings.Contains(err.Error(), "Another programs_dir does not help") || strings.Contains(err.Error(), "Give the directory") != rights {
+				t.Errorf("with programs: %v", err)
+			}
+		}
+	})
+}
+
 func TestSync_RecordNotReadable(t *testing.T) {
 	both(t, func(t *testing.T, windows bool) {
 		for name, content := range map[string]string{

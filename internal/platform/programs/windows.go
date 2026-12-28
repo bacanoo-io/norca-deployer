@@ -20,6 +20,12 @@ const (
 	// maxWindowsCommand is the longest command that cmd.exe takes, the shell
 	// of the OpenSSH server of Windows, less some room for its own part.
 	maxWindowsCommand = 8000
+
+	// The longest path of a file and of a new directory, and what new_dir
+	// adds to a name: a dot and 32 characters.
+	maxWindowsPath = 259
+	maxWindowsDir  = 247
+	newDirSuffix   = 33
 )
 
 // The accounts by their SIDs, which do not depend on the language of Windows.

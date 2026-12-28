@@ -114,11 +114,18 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 		}
 		return "file program " + digest(n.Files[file]) + " " + rights + " " + old, true, true
 	case "make_dir":
+		// On Windows it tests the files in the directory.
+		for f := range n.Files {
+			if n.Windows && strings.HasPrefix(f, args[0]+sep) && !n.Rights[f] && !strings.Contains(f, ".norca-new") {
+				return "error " + f + " can be changed by Users", false, true
+			}
+		}
 		if !n.Dirs[args[0]] {
 			n.Dirs[args[0]] = true
 			return "dir made", true, true
 		}
 	case "own":
+		n.Rights[file] = true
 	case "clean":
 		delete(n.Files, upload)
 		n.erase(file + ".old")
@@ -129,6 +136,7 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 		}
 		if n.Running[file] {
 			n.Files[file+".old"], n.Running[file+".old"], n.Running[file] = n.Files[file], true, false
+			n.Rights[file+".old"] = n.Rights[file]
 		}
 		n.Files[file], n.Rights[file] = n.Files[upload], true
 		delete(n.Files, upload)

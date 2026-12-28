@@ -19,6 +19,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -66,6 +67,9 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 	if !found && len(spec.Programs) == 0 {
 		return nil, nil
 	}
+	if err := n.checkLength(spec.Dir, true, spec.Programs); err != nil {
+		return nil, err
+	}
 	dir, err := n.resolve(spec, &rec)
 	if err != nil {
 		return nil, err
@@ -80,6 +84,9 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 	if err != nil {
 		return nil, err
 	}
+	if err := n.checkLength(dir, dirOK, spec.Programs); err != nil {
+		return nil, err
+	}
 	var place, clean, remove []entry
 	var own []string
 	for _, e := range sorted(want) {
@@ -92,10 +99,6 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		}
 		if s.kind != "program" || !s.ok || s.sha != want[e].SHA256 {
 			place = append(place, e)
-			// make_dir of Windows tests the rights of all files in it.
-			if n.windows && s.kind == "program" && !s.ok {
-				own = append(own, n.call("own", e.Dir, e.Name))
-			}
 		} else if s.old {
 			clean = append(clean, e)
 		}
@@ -104,6 +107,11 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		// Also one that is not there: an upload that was cut can be.
 		if !n.has(want, e) {
 			remove = append(remove, e)
+		}
+		// make_dir of Windows tests the rights of all files in the directory,
+		// and those of the deployer are replaced or deleted after it.
+		if s := states[n.key(e)]; n.windows && n.sameDir(e.Dir, dir) && s.kind == "program" && !s.ok {
+			own = append(own, n.call("own", e.Dir, e.Name))
 		}
 	}
 	final := record{Programs: sorted(want), MadeDirs: rec.MadeDirs}
@@ -442,7 +450,7 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 		checked = append(checked, spec.Dir)
 	}
 	for _, e := range old {
-		if !slices.Contains(checked, e.Dir) {
+		if !slices.ContainsFunc(checked, func(d string) bool { return n.sameDir(d, e.Dir) }) {
 			checked = append(checked, e.Dir)
 		}
 	}
@@ -465,7 +473,7 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 	}
 	refused := func(i int, err error, link bool) error {
 		return n.refusedDir(checked[i], i == 0 && len(spec.Programs) > 0,
-			slices.ContainsFunc(old, func(e entry) bool { return e.Dir == checked[i] }), link, err)
+			slices.ContainsFunc(old, func(e entry) bool { return n.sameDir(e.Dir, checked[i]) }), link, err)
 	}
 	out, err := n.run("programs directory", calls...)
 	if err != nil {
@@ -491,7 +499,7 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 	if len(real["checked"]) != len(checked) {
 		return "", fmt.Errorf("programs directory: the node did not answer (output: %q)", out)
 	}
-	resolved := map[string]string{}
+	resolved := map[entry]string{} // by the key of the directory
 	for i, d := range checked {
 		to := real["checked"][i]
 		avoid := real["system"]
@@ -504,13 +512,13 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 			}
 			return "", refused(i, fmt.Errorf("programs directory: %w", err), true)
 		}
-		resolved[d] = to
+		resolved[n.key(entry{Dir: d})] = to
 	}
-	rec.MadeDirs = slices.DeleteFunc(rec.MadeDirs, func(d string) bool { return !n.sameDir(resolved[d], d) })
+	rec.MadeDirs = slices.DeleteFunc(rec.MadeDirs, func(d string) bool { return !n.sameDir(resolved[n.key(entry{Dir: d})], d) })
 	for i := range old {
-		old[i].Dir = resolved[old[i].Dir]
+		old[i].Dir = resolved[n.key(entry{Dir: old[i].Dir})]
 	}
-	return resolved[spec.Dir], nil
+	return resolved[n.key(entry{Dir: spec.Dir})], nil
 }
 
 // refusedDir adds to the error of a directory which one it is, that of the
@@ -518,24 +526,58 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 // is deleted in a directory that others can change: they could lead the
 // deletion to another file.
 func (n *node) refusedDir(dir string, planned, old, link bool, err error) error {
-	which, help := "programs_dir "+dir, "Give the directory that is named to root alone (chown root, chmod go-w)"
-	if n.windows {
-		help = "Give the directory that is named to the Administrators, and take the rights to change it from all others (icacls)"
-	}
-	if link {
-		help = "Take away the link"
-	}
+	wrongRights := slices.ContainsFunc([]string{" belongs to ", " has the mode ", " can be changed by "},
+		func(s string) bool { return strings.Contains(err.Error(), s) })
+	var help string
 	switch {
-	case old:
-		if !planned {
-			which = dir
-		}
-		which += ", which has the programs of an earlier apply"
-		help += ", and apply again. Another programs_dir does not help, because the deployer deletes nothing on such a way"
+	case link:
+		help = "Take away the link"
+	case !wrongRights:
+		// A file, or a drive or a link that does not fit.
+		help = "Put a directory there that the deployer can use"
+	case n.windows:
+		help = "Give the directory that is named to the Administrators, and take the rights to change it from all others (icacls)"
 	default:
-		help += ", or set another programs_dir"
+		help = "Give the directory that is named to root alone (chown root, chmod go-w)"
 	}
-	return fmt.Errorf("%s, cannot be used: %w. %s", which, err, help)
+	if !old {
+		return fmt.Errorf("programs_dir %s cannot be used: %w. %s, or set another programs_dir", dir, err, help)
+	}
+	which := dir
+	if planned {
+		which = "programs_dir " + dir
+	}
+	return fmt.Errorf("%s, which has the programs of an earlier apply, cannot be used: %w. %s, and apply again. "+
+		"Another programs_dir does not help, because the deployer deletes nothing on such a way", which, err, help)
+}
+
+// checkLength stops before the first change when a path or a command is too
+// long for Windows, with the longest that the deployer needs there. A new
+// directory gets a longer name first (new_dir). there: the directory is on
+// the node, or nobody knows yet.
+func (n *node) checkLength(dir string, there bool, programs []Program) error {
+	if !n.windows {
+		return nil
+	}
+	units := func(s string) int { return len(utf16.Encode([]rune(s))) }
+	for _, p := range programs {
+		e := entry{Name: p.Name, Dir: dir}
+		if l := units(n.join(e, uploadSuffix)); l > maxWindowsPath {
+			return fmt.Errorf("program %s: its path has up to %d characters during the upload, and Windows takes %d: "+
+				"the programs_dir %s or the name of the program is too long", p.Name, l, maxWindowsPath, dir)
+		}
+	}
+	if l := units(dir) + newDirSuffix; !there && l > maxWindowsDir {
+		return fmt.Errorf("programs_dir %s is too long: a new directory needs %d characters, and Windows takes %d", dir, l, maxWindowsDir)
+	}
+	for _, p := range programs {
+		for _, c := range []string{n.call("make_dir", dir), n.call("place", dir, p.Name, p.SHA256)} {
+			if l := len(connector.PowerShellCommand(windowsScript([]string{c}))); l > maxWindowsCommand {
+				return fmt.Errorf("programs_dir %s is too long: a command with it has %d characters, and Windows takes %d", dir, l, maxWindowsCommand)
+			}
+		}
+	}
+	return nil
 }
 
 // states reads what the node has under the names of the programs. dirOK is
