@@ -4,6 +4,8 @@
 package plan
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -585,18 +587,6 @@ func TestInventoryDir_Links(t *testing.T) {
 	if _, err := LoadFromFile(plan); err == nil || !strings.Contains(err.Error(), "../inventory/us-east/more/late.hcl: ") {
 		t.Errorf("a file in a linked subdirectory: %v", err)
 	}
-	if err := os.Remove(filepath.Join(root, "inventory", "us-east", "more")); err != nil {
-		t.Fatal(err)
-	}
-
-	link("shared/gone.txt", "inventory/us-east/notes.txt")
-	if _, err := LoadFromFile(plan); err != nil {
-		t.Errorf("a broken link that is no inventory file: %v", err)
-	}
-	link("shared/gone.hcl", "inventory/us-east/gone.hcl")
-	if _, err := LoadFromFile(plan); err == nil || !strings.Contains(err.Error(), "gone.hcl") {
-		t.Errorf("a broken link to an inventory file: %v", err)
-	}
 }
 
 // linkDir makes at a link to the directory to: a junction on Windows, which
@@ -663,6 +653,85 @@ func TestInventoryDir_LinkedSubdirectory(t *testing.T) {
 				t.Errorf("got %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+// Nobody knows what is behind a link whose target cannot be reached, so its
+// name does not matter: there may be machines.
+func TestInventoryDir_BrokenLinks(t *testing.T) {
+	tests := []struct {
+		name, at string
+		wantErr  bool
+	}{
+		{"in the region", "inventory/us-east/old", true},
+		{"with the name of another file", "inventory/us-east/notes.txt", true},
+		{"with the name of an inventory file", "inventory/us-east/gone.hcl", true},
+		{"in a subdirectory", "inventory/us-east/notes/old", true},
+		{"a name with a dot", "inventory/us-east/.old", false},
+		// A fault of another region does not stop this one.
+		{"another region", "inventory/eu-west", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := writeFiles(t, map[string]string{
+				"us-east/cluster.hcl":               dirPlan,
+				"inventory/us-east/a.hcl":           serverFile,
+				"inventory/us-east/notes/README.md": "",
+			})
+			gone := filepath.Join(root, "gone")
+			if err := os.Mkdir(gone, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			linkDir(t, gone, filepath.Join(root, filepath.FromSlash(tt.at)))
+			if err := os.Remove(gone); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadFromFile(filepath.Join(root, "us-east", "cluster.hcl"))
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want := "../" + tt.at + ": the target of the link cannot be reached: "
+			if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("got %v, want %q and the reason", err, want)
+			}
+		})
+	}
+}
+
+// What a missing permission hides is an error too, behind a link and in a
+// subdirectory.
+func TestInventoryDir_NoPermission(t *testing.T) {
+	root := writeFiles(t, map[string]string{
+		"us-east/cluster.hcl":           dirPlan,
+		"inventory/us-east/a.hcl":       serverFile,
+		"closed/machines/x.hcl":         "",
+		"inventory/us-east/notes/x.txt": "",
+	})
+	closed, notes := filepath.Join(root, "closed"), filepath.Join(root, "inventory", "us-east", "notes")
+	for _, dir := range []string{closed, notes} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	if _, err := os.ReadDir(notes); err == nil {
+		t.Skip("this user reads every directory")
+	}
+	plan := filepath.Join(root, "us-east", "cluster.hcl")
+	_, err := LoadFromFile(plan)
+	if err == nil || !strings.Contains(err.Error(), "../inventory/us-east/notes: ") || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a subdirectory: %v", err)
+	}
+	if err := os.Chmod(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir(t, filepath.Join(closed, "machines"), filepath.Join(root, "inventory", "us-east", "old"))
+	_, err = LoadFromFile(plan)
+	if err == nil || !strings.Contains(err.Error(), "../inventory/us-east/old: ") || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("behind a link: %v", err)
 	}
 }
 

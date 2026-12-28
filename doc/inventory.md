@@ -53,6 +53,7 @@ No machine is left out without a word. These are errors:
 
 - a region without a directory. The name must match exactly, also on Windows. The error lists the directories that are there;
 - a file for machines directly in `<dir>`, or in a directory below the one of a region;
+- a link in the directory of a region, or below it, whose target cannot be reached, and a subdirectory there that cannot be read. This holds for every name that does not begin with a dot;
 - two files of defaults in one directory, such as `defaults.hcl` and `defaults.yaml`.
 
 ## A file of a region

@@ -355,11 +355,14 @@ func (r *inventoryReader) read(file string, t reflect.Type) (*yaml.Node, error) 
 
 // list returns the names of the inventory files and of the directories in
 // the directory at, in order. Names that begin with a dot and other files
-// are left out. A link counts as what it leads to.
+// are left out. A link counts as what it leads to. One whose target cannot be
+// reached is an error, as there may be machines behind it; directly in the
+// inventory directory it may be the directory of another region, which is no
+// matter of this plan.
 func (r *inventoryReader) list(at string) (files, dirs []string, err error) {
 	entries, err := os.ReadDir(r.path(at))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%s: %w", r.shown(at), err)
 	}
 
 	for _, e := range entries {
@@ -373,8 +376,8 @@ func (r *inventoryReader) list(at string) (files, dirs []string, err error) {
 		if !isDir && !e.Type().IsRegular() {
 			info, err := os.Stat(r.path(filepath.Join(at, name)))
 			if err != nil {
-				if isInventoryFile(name) {
-					return nil, nil, err
+				if at != "" || isInventoryFile(name) {
+					return nil, nil, fmt.Errorf("%s: the target of the link cannot be reached: %w", r.shown(at, name), err)
 				}
 
 				continue
