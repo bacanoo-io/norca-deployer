@@ -89,6 +89,10 @@ type DeploymentPlan struct {
 	// hasFederationKey notes that the loaded plan has the federation key.
 	// Validate refuses such a plan: every region is its own cluster.
 	hasFederationKey bool
+
+	// dirDriverOptions are the driver options that the nodes of a role have
+	// from the defaults of inventory.dir and from client_defaults.
+	dirDriverOptions map[string]*DriverOptions
 }
 
 // AllGitOpsBindings returns the GitOps bindings of rigger.gitops and of the
@@ -1250,7 +1254,11 @@ type WebhookConfig struct {
 }
 
 type InventoryConfig struct {
-	Masters []NodeConfig `yaml:"masters" json:"masters"`
+	// Dir is a directory with the nodes of every region, in place of the
+	// lists below. The loader fills them from the files of the region of
+	// the plan (loadInventoryDir).
+	Dir     string       `yaml:"dir,omitempty" json:"dir,omitempty"`
+	Masters []NodeConfig `yaml:"masters,omitempty" json:"masters,omitempty"`
 	Clients []NodeConfig `yaml:"clients,omitempty" json:"clients,omitempty"`
 	// Decommission lists nodes that apply takes out of the cluster and
 	// uninstalls. A node that is only deleted from masters/clients is not
@@ -1321,6 +1329,12 @@ type NodeConfig struct {
 	// Libvirt overrides the migration address of this node when the top-level
 	// libvirt block selects it.
 	Libvirt *NodeLibvirt `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+
+	// Source is the file and entry of a node that comes from inventory.dir
+	// ("../inventory/us-east/clients-web.hcl: clients[1]"), empty for a
+	// node of the plan. It is not part of the node: no file and no list of
+	// installed nodes has it.
+	Source string `yaml:"-" json:"-"`
 }
 
 // HostFacts are the facts of a node that the plan may set instead of the

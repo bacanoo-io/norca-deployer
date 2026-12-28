@@ -301,7 +301,7 @@ func (p *DeploymentPlan) validateLibvirtNodes() []error {
 		if l == nil {
 			continue
 		}
-		name := NodeKey(n.Node)
+		name := placeOf(n.Node, NodeKey(n.Node))
 		if !p.LibvirtSelects(n.Node, n.IsMaster) {
 			errs = append(errs, fmt.Errorf("node %s has libvirt settings but libvirt does not select it", name))
 			continue

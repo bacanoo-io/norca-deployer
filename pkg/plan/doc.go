@@ -21,4 +21,8 @@
 // Parse and LoadFromFile apply the defaults (SetDefaults) and validate
 // (Validate); a plan built in code is checked the same way by calling the
 // two. SaveToFile writes a plan as YAML.
+//
+// The nodes of a plan with inventory.dir are read from that directory, by
+// Parse too, which finds it from baseDir. NodeConfig.Source says where a
+// node is written.
 package plan

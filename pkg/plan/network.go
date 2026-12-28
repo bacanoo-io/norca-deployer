@@ -72,7 +72,7 @@ func (p *DeploymentPlan) validateSPIFFE() error {
 	nodes := append(append([]NodeConfig{}, p.Inventory.Masters...), p.Inventory.Clients...)
 	for i := range nodes {
 		if _, err := pki.SPIFFEID(td, "norca", p.Metadata.Region, RoleClient, NodeKey(&nodes[i])); err != nil {
-			return fmt.Errorf("node %s: %w", NodeKey(&nodes[i]), err)
+			return fmt.Errorf("%s: %w", placeOf(&nodes[i], "node "+NodeKey(&nodes[i])), err)
 		}
 	}
 	return nil
@@ -224,8 +224,8 @@ func (p *DeploymentPlan) validateNetwork() error {
 				addr = n.Host
 			}
 			if net.ParseIP(addr) == nil {
-				return fmt.Errorf("node %s: the agent listens on its cluster address, which must be an IP address (%q); "+
-					"set cluster_address, network.interface_prefix, or network.bind_address", NodeKey(n), addr)
+				return fmt.Errorf("%s: the agent listens on its cluster address, which must be an IP address (%q); "+
+					"set cluster_address, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
 			}
 		}
 	}

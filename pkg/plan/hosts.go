@@ -76,14 +76,14 @@ func (p *DeploymentPlan) validateHostsSection() error {
 	if h.Servers {
 		for _, m := range p.Inventory.Masters {
 			if m.Hostname == "" {
-				return fmt.Errorf("hosts.servers: master %s has no hostname", m.Host)
+				return fmt.Errorf("hosts.servers: %s has no hostname", placeOf(&m, "master "+m.Host))
 			}
 			addr := serverAddress(&m)
 			if _, err := netip.ParseAddr(addr); err != nil {
-				return fmt.Errorf("hosts.servers: master %s is reached by a name, not an IP address: give it cluster_address", addr)
+				return fmt.Errorf("hosts.servers: %s is reached by a name, not an IP address: give it cluster_address", placeOf(&m, "master "+addr))
 			}
 			if !hostNameRe.MatchString(m.Hostname) || len(m.Hostname) > 253 {
-				return fmt.Errorf("hosts.servers: the hostname %q of master %s is not a host name", m.Hostname, m.Host)
+				return fmt.Errorf("hosts.servers: the hostname %q of %s is not a host name", m.Hostname, placeOf(&m, "master "+m.Host))
 			}
 			if seen[strings.ToLower(m.Hostname)] {
 				return fmt.Errorf("hosts.servers: the hostname %q is given twice", m.Hostname)

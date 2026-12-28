@@ -80,6 +80,9 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 	}
 
 	plan.baseDir = baseDir
+	if err := plan.loadInventoryDir(); err != nil {
+		return nil, err
+	}
 	plan.SetDefaults()
 
 	if err := plan.Validate(); err != nil {
@@ -141,9 +144,15 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // SaveToFile serializes the plan to YAML and writes it to disk. The file is
-// private to the user because it can hold SSH and become credentials.
+// private to the user because it can hold SSH and become credentials. The
+// nodes that come from inventory.dir stay in their files.
 func (p *DeploymentPlan) SaveToFile(path string) error {
-	data, err := yaml.Marshal(p)
+	written, err := p.withoutDirNodes()
+	if err != nil {
+		return fmt.Errorf("failed to write configuration file (%s): %w", path, err)
+	}
+
+	data, err := yaml.Marshal(written)
 	if err != nil {
 		return fmt.Errorf("failed to serialize YAML: %w", err)
 	}
@@ -169,7 +178,7 @@ func (p *DeploymentPlan) SetDefaults() {
 		p.Metadata.Datacenter = "dc1"
 	}
 	if p.Metadata.Region == "" {
-		p.Metadata.Region = "global"
+		p.Metadata.Region = defaultRegion
 	}
 
 	// Release defaults
@@ -476,6 +485,11 @@ func (p *DeploymentPlan) Validate() error {
 	}
 
 	if len(p.Inventory.Masters) == 0 {
+		if dir := p.Inventory.Dir; dir != "" {
+			return fmt.Errorf("at least one master (server) node must be specified in the inventory: "+
+				"no file of the region %q in %s has masters", p.Metadata.Region, dir)
+		}
+
 		return fmt.Errorf("at least one master (server) node must be specified in the inventory")
 	}
 
@@ -485,7 +499,7 @@ func (p *DeploymentPlan) Validate() error {
 	}
 	for idx, m := range p.Inventory.Masters {
 		if m.Host == "" {
-			return fmt.Errorf("master[%d]: 'host' field is required", idx)
+			return fmt.Errorf("%s: 'host' field is required", nodeName(RoleMaster, idx, &m))
 		}
 		if m.ServerSettings == nil {
 			continue
@@ -493,18 +507,18 @@ func (p *DeploymentPlan) Validate() error {
 		switch m.ServerSettings.Role {
 		case "", ServerRoleVoter, ServerRoleStandby, ServerRoleObserver:
 		default:
-			return fmt.Errorf("master[%s]: role %q must be %s, %s or %s", m.Host, m.ServerSettings.Role,
+			return fmt.Errorf("%s: role %q must be %s, %s or %s", placeOf(&m, "master["+m.Host+"]"), m.ServerSettings.Role,
 				ServerRoleVoter, ServerRoleStandby, ServerRoleObserver)
 		}
 		if m.ServerSettings.BootstrapExpect != voterCount {
-			return fmt.Errorf("master[%s]: bootstrap_expect (%d) does not match the number of masters with the role voter (%d)",
-				m.Host, m.ServerSettings.BootstrapExpect, voterCount)
+			return fmt.Errorf("%s: bootstrap_expect (%d) does not match the number of masters with the role voter (%d)",
+				placeOf(&m, "master["+m.Host+"]"), m.ServerSettings.BootstrapExpect, voterCount)
 		}
 	}
 
 	for idx, c := range p.Inventory.Clients {
 		if c.Host == "" {
-			return fmt.Errorf("client[%d]: 'host' field is required", idx)
+			return fmt.Errorf("%s: 'host' field is required", nodeName(RoleClient, idx, &c))
 		}
 	}
 

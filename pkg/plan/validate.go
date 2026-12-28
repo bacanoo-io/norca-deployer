@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -62,7 +63,7 @@ func (p *DeploymentPlan) validateCluster() error {
 	}
 	seen := map[string]string{}
 	check := func(role string, idx int, n *NodeConfig) error {
-		what := fmt.Sprintf("%s[%d] (%s)", role, idx, n.Host)
+		what := nodeName(role, idx, n)
 		if n.Datacenter != "" && !locationNameRe.MatchString(n.Datacenter) {
 			return fmt.Errorf("%s: datacenter %q must be letters, digits, '_', '.' or '-' (not first)", what, n.Datacenter)
 		}
@@ -121,9 +122,9 @@ func (p *DeploymentPlan) validateCluster() error {
 	// nodes by name.
 	for i := range p.Inventory.Decommission {
 		d := &p.Inventory.Decommission[i]
-		what := fmt.Sprintf("decommission[%d] (%s)", i, NodeKey(&d.NodeConfig))
+		what := placeOf(&d.NodeConfig, fmt.Sprintf("decommission[%d] (%s)", i, NodeKey(&d.NodeConfig)))
 		if d.Host == "" && d.Hostname == "" {
-			return fmt.Errorf("decommission[%d]: host or hostname is required", i)
+			return fmt.Errorf("%s: host or hostname is required", nodeName("decommission", i, &d.NodeConfig))
 		}
 		// Role and connection may come from the list of installed nodes;
 		// the engine checks that they are known.
@@ -160,7 +161,7 @@ func (p *DeploymentPlan) validateCluster() error {
 	case ReleaseHostPackage:
 		for _, n := range append(append([]NodeConfig{}, p.Inventory.Masters...), p.Inventory.Clients...) {
 			if n.Platform == "windows" {
-				return fmt.Errorf("release.source host-package cannot install Windows nodes (%s)", n.Host)
+				return fmt.Errorf("release.source host-package cannot install Windows nodes (%s)", placeOf(&n, n.Host))
 			}
 		}
 		// Whether the block of every node's package manager installs it
@@ -322,6 +323,28 @@ func NodeKey(n *NodeConfig) string {
 		return n.Hostname
 	}
 	return n.Host
+}
+
+// nodeName names a node in an error about it: by its file and entry when it
+// comes from inventory.dir, else by its role and its place in the plan.
+func nodeName(role string, idx int, n *NodeConfig) string {
+	name := fmt.Sprintf("%s[%d]", role, idx)
+	if address := cmp.Or(n.Host, n.Hostname); address != "" {
+		name += " (" + address + ")"
+	}
+	return placeOf(n, name)
+}
+
+// placeOf is the file and entry of a node from inventory.dir with its
+// address, or inPlan, the words an error has for a node of the plan.
+func placeOf(n *NodeConfig, inPlan string) string {
+	if n.Source == "" {
+		return inPlan
+	}
+	if address := cmp.Or(n.Host, n.Hostname); address != "" {
+		return n.Source + " (" + address + ")"
+	}
+	return n.Source
 }
 
 // HasConnection reports whether the node entry sets how to connect to it

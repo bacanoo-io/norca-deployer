@@ -4,10 +4,12 @@
 package plan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -375,19 +377,36 @@ func (c *ClientSettings) hasCredentialSpecs() bool {
 // driverOptionWarnings are the options that have no effect: those of a
 // driver that the client does not run, the paths of Linux on a Windows
 // client, and the credential specs on any other.
-// Options that a node has from client_defaults are no mistake of the node:
+// Options that a node has from defaults are no mistake of the node:
 // they are named when no client runs the driver.
 func (p *DeploymentPlan) driverOptionWarnings() []string {
 	var res []string
 	windows := map[string][]string{} // the Windows clients that have a key with paths of Linux
 	var specs []string               // the other clients that have credential specs
-	inherited := map[string]bool{}   // the drivers of client_defaults that some client runs
+	inherited := map[string]bool{}   // the drivers of the defaults that some client runs
 	defaults := &DriverOptions{}
 	if p.ClientDefaults != nil && p.ClientDefaults.DriverOptions != nil {
 		defaults = p.ClientDefaults.DriverOptions
 	}
+	// A node of inventory.dir has a copy of what the defaults of its role
+	// there and client_defaults say together.
+	fromDir := p.Inventory.Dir != ""
+	defaultsOf := func(role string) *DriverOptions {
+		if !fromDir {
+			return defaults
+		}
+		return cmp.Or(p.dirDriverOptions[role], &DriverOptions{})
+	}
+	inDefaults := defaults.drivers()
+	for _, role := range []string{RoleMaster, RoleClient} {
+		for _, d := range p.dirDriverOptions[role].drivers() {
+			if !slices.Contains(inDefaults, d) {
+				inDefaults = append(inDefaults, d)
+			}
+		}
+	}
 	check := func(what string, cs *ClientSettings, own []string) {
-		for _, d := range defaults.drivers() {
+		for _, d := range inDefaults {
 			inherited[d] = inherited[d] || cs.RunsDriver(d)
 		}
 		for _, d := range own {
@@ -399,13 +418,14 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 	}
 	// The settings of a node have the defaults merged into them already: its
 	// own blocks are those that are not the ones of the defaults.
-	own := func(o *DriverOptions) []string {
+	own := func(o, defaults *DriverOptions) []string {
 		if o == nil {
 			return nil
 		}
 		return (&DriverOptions{
-			Docker: unless(o.Docker, defaults.Docker), Exec: unless(o.Exec, defaults.Exec), Java: unless(o.Java, defaults.Java),
-			QEMU: unless(o.QEMU, defaults.QEMU), Exec2: unless(o.Exec2, defaults.Exec2),
+			Docker: unless(o.Docker, defaults.Docker, fromDir), Exec: unless(o.Exec, defaults.Exec, fromDir),
+			Java: unless(o.Java, defaults.Java, fromDir), QEMU: unless(o.QEMU, defaults.QEMU, fromDir),
+			Exec2: unless(o.Exec2, defaults.Exec2, fromDir),
 		}).drivers()
 	}
 	node := func(what string, n *NodeConfig) {
@@ -413,7 +433,7 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 		if cs == nil {
 			return
 		}
-		check(what+" "+NodeKey(n), cs, own(cs.DriverOptions))
+		check(what+" "+NodeKey(n), cs, own(cs.DriverOptions, defaultsOf(what)))
 		if !strings.EqualFold(n.Platform, "windows") {
 			if cs.hasCredentialSpecs() {
 				specs = append(specs, NodeKey(n))
@@ -430,10 +450,10 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 		}
 	}
 	for i := range p.Inventory.Masters {
-		node("master", &p.Inventory.Masters[i])
+		node(RoleMaster, &p.Inventory.Masters[i])
 	}
 	for i := range p.Inventory.Clients {
-		node("client", &p.Inventory.Clients[i])
+		node(RoleClient, &p.Inventory.Clients[i])
 	}
 	if p.NodeScaling != nil {
 		cs := p.NodeScaling.Client
@@ -454,9 +474,13 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 				"of its own, with the helper of an image that has one")
 		}
 	}
-	for _, d := range defaults.drivers() {
+	for _, d := range inDefaults {
 		if !inherited[d] {
-			res = append(res, fmt.Sprintf("client_defaults: driver_options.%s has no effect: no client has %s in its drivers", d, d))
+			from := "client_defaults"
+			if !slices.Contains(defaults.drivers(), d) {
+				from = "the defaults of " + p.Inventory.Dir
+			}
+			res = append(res, fmt.Sprintf("%s: driver_options.%s has no effect: no client has %s in its drivers", from, d, d))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(windows)) {
@@ -470,9 +494,10 @@ func (p *DeploymentPlan) driverOptionWarnings() []string {
 	return res
 }
 
-// unless returns v, or nil when it is the block that not points to.
-func unless[T any](v, not *T) *T {
-	if v == not {
+// unless returns v, or nil when it is the block that not points to. With
+// copied a block with the same content is that block too.
+func unless[T any](v, not *T, copied bool) *T {
+	if v == not || copied && reflect.DeepEqual(v, not) {
 		return nil
 	}
 	return v

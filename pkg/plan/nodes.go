@@ -125,9 +125,12 @@ func (p *DeploymentPlan) DynamicPortRange() (int, int) {
 // strings and numbers when set, map entries by key, lists and blocks when
 // given. Booleans are true when either sets them. A master does not take
 // drain_on_shutdown (see masterDrainWarning).
+//
+// The nodes of inventory.dir have them already (withClientDefaults), merged
+// where a written false counts. A merge here would make it true again.
 func (p *DeploymentPlan) applyClientDefaults() {
 	d := p.ClientDefaults
-	if d == nil {
+	if d == nil || p.Inventory.Dir != "" {
 		return
 	}
 	merge := func(n *NodeConfig, isMaster bool) {
@@ -318,14 +321,21 @@ func (p *DeploymentPlan) validateCNIKeys() error {
 	if ns := p.NodeScaling; ns != nil {
 		check("node_scaling.client", ns.Client)
 	}
+	node := func(list string, i int, n *NodeConfig) {
+		path := fmt.Sprintf("inventory.%s[%d].client_settings", list, i)
+		if n.Source != "" {
+			path = placeOf(n, "") + ": client_settings"
+		}
+		check(path, n.ClientSettings)
+	}
 	for i := range p.Inventory.Masters {
-		check(fmt.Sprintf("inventory.masters[%d].client_settings", i), p.Inventory.Masters[i].ClientSettings)
+		node("masters", i, &p.Inventory.Masters[i])
 	}
 	for i := range p.Inventory.Clients {
-		check(fmt.Sprintf("inventory.clients[%d].client_settings", i), p.Inventory.Clients[i].ClientSettings)
+		node("clients", i, &p.Inventory.Clients[i])
 	}
 	for i := range p.Inventory.Decommission {
-		check(fmt.Sprintf("inventory.decommission[%d].client_settings", i), p.Inventory.Decommission[i].ClientSettings)
+		node("decommission", i, &p.Inventory.Decommission[i].NodeConfig)
 	}
 	return errors.Join(errs...)
 }
@@ -445,16 +455,18 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 	}
 	for i := range p.Inventory.Masters {
 		m := &p.Inventory.Masters[i]
-		if err := check("master "+NodeKey(m), m.ClientSettings); err != nil {
+		what := placeOf(m, "master "+NodeKey(m))
+		if err := check(what, m.ClientSettings); err != nil {
 			return err
 		}
 		if m.ClientSettings != nil && m.ClientSettings.DrainOnShutdown != nil {
-			return fmt.Errorf("master %s: client_settings.drain_on_shutdown is not allowed on a master: "+
-				"the drain needs leave_on_interrupt, which would also make its server leave Raft on every stop", NodeKey(m))
+			return fmt.Errorf("%s: client_settings.drain_on_shutdown is not allowed on a master: "+
+				"the drain needs leave_on_interrupt, which would also make its server leave Raft on every stop", what)
 		}
 	}
 	for i := range p.Inventory.Clients {
-		if err := check("client "+NodeKey(&p.Inventory.Clients[i]), p.Inventory.Clients[i].ClientSettings); err != nil {
+		c := &p.Inventory.Clients[i]
+		if err := check(placeOf(c, "client "+NodeKey(c)), c.ClientSettings); err != nil {
 			return err
 		}
 	}
