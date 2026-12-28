@@ -53,7 +53,7 @@ func (a *apiRecorder) conn() *connector.FakeConnector {
 			return "< HTTP/1.1 404 Not Found\nunknown Rigger stack path", nil, true
 		}
 		a.calls = append(a.calls, call)
-		a.bodies[call] = string(f.Files["/var/lib/norca-deployer/cli.body"])
+		a.bodies[call] = string(f.Files[callFile(cmd, "body")])
 		path, _, _ := strings.Cut(m[2], "?")
 		if a.conflict[path] {
 			return "< HTTP/1.1 409 Conflict\ncas conflict", nil, true
@@ -571,7 +571,7 @@ func TestPostClusterStopsAfterTheStepInProgress(t *testing.T) {
 	conn.Handler = func(cmd string) (string, error, bool) {
 		if strings.Contains(cmd, "'acl' 'bootstrap'") {
 			cancel() // Ctrl-C while the ACLs are bootstrapped
-			return `{"SecretID":"` + string(conn.Files[cliStateDir+"/cli.body"]) + `"}`, nil, true
+			return `{"SecretID":"` + string(conn.Files[callFile(cmd, "body")]) + `"}`, nil, true
 		}
 		return answer(cmd)
 	}

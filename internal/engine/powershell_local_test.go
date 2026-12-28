@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -36,7 +37,8 @@ func (localWindows) ExecuteCommand(cmd string) (string, error) {
 
 // A CLI command gets its token and its body, and both files are deleted, also
 // when the command fails. findstr stands for the CLI: it prints the lines of
-// the body that have the word.
+// the body that have the word. What a run left that was cut off is deleted once
+// it is an hour old.
 func TestLocalCLI(t *testing.T) {
 	me, err := user.Current()
 	if err != nil {
@@ -59,13 +61,29 @@ func TestLocalCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := first.cli(r, "s3cret")
+	dir := filepath.Join(first.paths.DataDir, "deployer")
 	for word, ok := range map[string]bool{"wanted": true, "missing": false} {
+		if err := windowsdir.Secure(first.conn, "", dir); err != nil {
+			t.Fatal(err)
+		}
+		for name, age := range map[string]time.Duration{
+			"cli.token": 61 * time.Minute, "cli-0123456789abcdef.body": 61 * time.Minute,
+			"cli-fedcba9876543210.token": 50 * time.Minute, "client.txt": 61 * time.Minute,
+		} {
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		out, err := cli.run([]string{word}, []byte("other\r\nwanted line\r\n"))
 		if ok && (err != nil || strings.TrimSpace(out) != "wanted line") || !ok && err == nil {
 			t.Errorf("%s: %q, %v", word, out, err)
 		}
-		left, err := os.ReadDir(filepath.Join(first.paths.DataDir, "deployer"))
-		if err != nil || len(left) != 0 {
+		left, err := os.ReadDir(dir)
+		if err != nil || len(left) != 2 || left[0].Name() != "cli-fedcba9876543210.token" || left[1].Name() != "client.txt" {
 			t.Errorf("%s: left %v, %v", word, left, err)
 		}
 	}

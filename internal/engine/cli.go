@@ -5,6 +5,8 @@ package engine
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -33,6 +35,15 @@ type remoteCLI struct {
 }
 
 const cliStateDir = "/var/lib/norca-deployer"
+
+// callName is the part of the names of the private files that is new for each
+// call, so that two runs on one node, a plan beside an apply, do not take or
+// remove the files of each other.
+func callName() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // it never fails: it ends the program instead
+	return hex.EncodeToString(b)
+}
 
 func (c *remoteCLI) isWindows() bool { return strings.ToLower(c.node.Platform) == "windows" }
 
@@ -112,10 +123,17 @@ type redactedError struct {
 func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
-func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {
+// removeOldCLIFiles removes the private files of calls that were cut off, with
+// the fixed names of older versions too. Those of a call that runs are younger.
+const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -name 'cli.*' -o -name 'cli-*' \) -mmin +60 -exec rm -f {} \; 2>/dev/null`
 
-	envFile := cliStateDir + "/cli.env"
-	bodyFile := cliStateDir + "/cli.body"
+func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
+	name := cliStateDir + "/cli-" + callName()
+	envFile, bodyFile := name+".env", name+".body"
+	cleanup := "rm -f " + connector.ShellQuote(envFile)
+	if body != nil {
+		cleanup += " " + connector.ShellQuote(bodyFile)
+	}
 	if c.token != "" {
 		env["NORCA_TOKEN"] = c.token
 	}
@@ -126,6 +144,7 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 	if err := c.conn.MkdirAll(cliStateDir, 0700); err != nil {
 		return "", err
 	}
+	defer func() { c.removeAfter(err, cleanup) }()
 	if err := c.conn.CopyFile(bytes.NewReader([]byte(sb.String())), envFile, 0600); err != nil {
 		return "", err
 	}
@@ -139,7 +158,6 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 	for _, a := range args {
 		cmd.WriteString(" " + connector.ShellQuote(a))
 	}
-	cleanup := "rm -f " + connector.ShellQuote(envFile)
 	if body != nil {
 		if err := c.conn.CopyFile(bytes.NewReader(body), bodyFile, 0600); err != nil {
 			return "", err
@@ -149,15 +167,39 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 		} else {
 			cmd.WriteString(" < " + connector.ShellQuote(bodyFile))
 		}
-		cleanup += " " + connector.ShellQuote(bodyFile)
 	}
-	return connector.ExecuteStdout(c.conn, cmd.String()+" 2>&1; rc=$?; "+cleanup+"; exit $rc")
+	return connector.ExecuteStdout(c.conn, cmd.String()+" 2>&1; rc=$?; "+cleanup+"; "+removeOldCLIFiles+"; exit $rc")
 }
 
-func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env map[string]string) (string, error) {
+// removeAfter runs the command that removes the private files of a call that
+// ended with err. The command of the call removes them itself, but after an
+// error nobody knows whether it ran. A failure is no news beside err, and a
+// later call removes what is left.
+func (c *remoteCLI) removeAfter(err error, cleanup string) {
+	if err != nil {
+		_, _ = c.conn.ExecuteCommand(cleanup)
+	}
+}
+
+func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	stateDir := c.paths.DataDir + `\deployer`
-	tokenFile := stateDir + `\cli.token`
-	bodyFile := stateDir + `\cli.body`
+	name := stateDir + `\cli-` + callName()
+	tokenFile, bodyFile := name+".token", name+".body"
+	var files []string // with the token or the body, deleted at the end
+	if c.token != "" {
+		files = append(files, tokenFile)
+	}
+	if body != nil {
+		files = append(files, bodyFile)
+	}
+	var cleanup string
+	if len(files) > 0 {
+		quoted := make([]string, 0, len(files))
+		for _, f := range files {
+			quoted = append(quoted, connector.PSQuote(f))
+		}
+		cleanup = "Remove-Item -Force -ErrorAction SilentlyContinue " + strings.Join(quoted, ", ")
+	}
 	if !c.secured {
 		// SFTP cannot give a directory of Windows its rights.
 		if err := windowsdir.Secure(c.conn, "", stateDir); err != nil {
@@ -170,13 +212,14 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	for _, k := range sortedKeys(env) {
 		sb.WriteString("$env:" + k + " = " + connector.PSQuote(env[k]) + "; ")
 	}
-	var files []string // with the token or the body, deleted at the end
+	if cleanup != "" {
+		defer func() { c.removeAfter(err, cleanup) }()
+	}
 	if c.token != "" {
 		if err := c.conn.CopyFile(strings.NewReader(c.token), tokenFile, 0600); err != nil {
 			return "", err
 		}
 		sb.WriteString("$env:NORCA_TOKEN = (Get-Content -Raw " + connector.PSQuote(tokenFile) + ").Trim(); ")
-		files = append(files, tokenFile)
 	}
 	call := "& " + connector.PSQuote(c.paths.BinDir+`\norca.exe`)
 	for _, a := range args {
@@ -196,7 +239,6 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 			sb.WriteString("$OutputEncoding = New-Object System.Text.UTF8Encoding $false; ")
 			call = "Get-Content -Raw -Encoding UTF8 " + connector.PSQuote(bodyFile) + " | " + call
 		}
-		files = append(files, bodyFile)
 	}
 	sb.WriteString("try { ")
 	if len(files) > 0 {
@@ -205,14 +247,13 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 		sb.WriteString(windowsdir.OwnCommand(files...) + "\n")
 	}
 	sb.WriteString(call + " } finally { ")
-	if len(files) > 0 {
-		quoted := make([]string, 0, len(files))
-		for _, f := range files {
-			quoted = append(quoted, connector.PSQuote(f))
-		}
-		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue " + strings.Join(quoted, ", "))
+	if cleanup != "" {
+		sb.WriteString(cleanup + "; ")
 	}
-	sb.WriteString(" }")
+	// As removeOldCLIFiles. A command line of Windows has little room: -ea 0 is
+	// -ErrorAction SilentlyContinue, and ? is Where-Object.
+	sb.WriteString("Get-ChildItem -File -Force -ea 0 -LiteralPath " + connector.PSQuote(stateDir) +
+		" | ? { $_.Name -match '^cli[.-]' -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ea 0 }")
 	return c.conn.ExecuteCommand(sb.String())
 }
 

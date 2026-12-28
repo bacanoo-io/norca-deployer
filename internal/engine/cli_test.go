@@ -5,9 +5,16 @@ package engine
 
 import (
 	"errors"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -28,12 +35,12 @@ func TestRunFileArg(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := conn.Commands[len(conn.Commands)-1]
-			bodyFile, quoted := "/var/lib/norca-deployer/cli.body", "'acl' 'bootstrap' '/var/lib/norca-deployer/cli.body'"
+			bodyFile, dir := callFile(cmd, "body"), "/var/lib/norca-deployer/"
 			if platform == "windows" {
-				bodyFile = first.paths.DataDir + `\deployer\cli.body`
-				quoted = "'acl' 'bootstrap' '" + bodyFile + "'"
+				dir = first.paths.DataDir + `\deployer\`
 			}
-			if !strings.Contains(cmd, quoted) || strings.Contains(cmd, "Get-Content -Raw '"+bodyFile+"' |") || strings.Contains(cmd, "< ") {
+			quoted := "'acl' 'bootstrap' '" + bodyFile + "'"
+			if !strings.HasPrefix(bodyFile, dir+"cli-") || !strings.Contains(cmd, quoted) || strings.Contains(cmd, "Get-Content -Raw '"+bodyFile+"' |") || strings.Contains(cmd, "< ") {
 				t.Fatalf("command does not pass the file as an argument:\n%s", cmd)
 			}
 			if got := string(conn.Files[bodyFile]); got != "secret" {
@@ -178,7 +185,7 @@ func TestRunWindowsBodyIsUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := conn.Commands[len(conn.Commands)-1]
-	bodyFile := first.paths.DataDir + `\deployer\cli.body`
+	bodyFile := callFile(cmd, "body")
 	for _, want := range []string{
 		"$OutputEncoding = New-Object System.Text.UTF8Encoding $false",
 		"Get-Content -Raw -Encoding UTF8 '" + bodyFile + "' | ",
@@ -218,9 +225,9 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 	if _, err := cli.run([]string{"var", "put", "-"}, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	dir := cli.paths.DataDir + `\deployer`
-	_, after, ok := strings.Cut(conn.Commands[len(conn.Commands)-1], "try { "+windowsdir.OwnCommand(dir+`\cli.token`, dir+`\cli.body`)+"\n")
-	if !ok || !strings.HasPrefix(after, "Get-Content -Raw -Encoding UTF8 '"+dir+`\cli.body' | & '`) || !strings.Contains(after, "} finally { Remove-Item") {
+	last := conn.Commands[len(conn.Commands)-1]
+	_, after, ok := strings.Cut(last, "try { "+windowsdir.OwnCommand(callFile(last, "token"), callFile(last, "body"))+"\n")
+	if !ok || !strings.HasPrefix(after, "Get-Content -Raw -Encoding UTF8 '"+callFile(last, "body")+"' | & '") || !strings.Contains(after, "} finally { Remove-Item") {
 		t.Errorf("command %q", conn.Commands[len(conn.Commands)-1])
 	}
 
@@ -233,5 +240,219 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 	}
 	if len(conn.Files) != 0 || len(conn.Commands) != 1 {
 		t.Errorf("files %v, commands %q", conn.Files, conn.Commands)
+	}
+}
+
+// callFileRe finds the private files of a call in its command.
+var callFileRe = regexp.MustCompile(`'([^']*[/\\]cli-[0-9a-f]{16}\.(env|body|token))'`)
+
+// callFile is the private file of a call with the extension, as its command
+// names it, "" without one.
+func callFile(cmd, ext string) string {
+	for _, m := range callFileRe.FindAllStringSubmatch(cmd, -1) {
+		if m[2] == ext {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// cliNode is a node that removes the files that a command removes by name.
+type cliNode struct {
+	*connector.FakeConnector
+	// onCall is called with the command of a call, before its files go. An
+	// error of it is the answer, and the files stay: the node refused the
+	// command.
+	onCall func(cmd string) error
+	// failCopy is the extension of the file whose copy breaks off.
+	failCopy string
+}
+
+func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
+	n.Commands = append(n.Commands, cmd)
+	if n.onCall != nil && (strings.Contains(cmd, "/norca'") || strings.Contains(cmd, `\norca.exe'`)) {
+		if err := n.onCall(cmd); err != nil {
+			return "", err
+		}
+	}
+	for _, remove := range []string{"rm -f ", "Remove-Item -Force -ErrorAction SilentlyContinue "} {
+		if _, files, ok := strings.Cut(cmd, remove); ok {
+			for _, m := range callFileRe.FindAllStringSubmatch(files, -1) {
+				delete(n.Files, m[1])
+			}
+		}
+	}
+	return "", nil
+}
+
+func (n *cliNode) ExecuteStdout(cmd string) (string, error) { return n.ExecuteCommand(cmd) }
+
+func (n *cliNode) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	err := n.FakeConnector.CopyFile(src, dest, mode)
+	if n.failCopy != "" && strings.HasSuffix(dest, "."+n.failCopy) {
+		return errors.New("the copy broke off")
+	}
+	return err
+}
+
+// cliPlatforms runs a test with a call on a node of each platform. secret is
+// the extension of the file with the token.
+func cliPlatforms(t *testing.T, test func(t *testing.T, node *cliNode, cli func(token string) *remoteCLI, secret string)) {
+	for platform, secret := range map[string]string{"linux": "env", "windows": "token"} {
+		t.Run(platform, func(t *testing.T) {
+			r, first, _ := bootstrapRunner(t, bootstrapPlan)
+			first.node.Platform = platform
+			first.paths = storage.ResolveNodePaths(first.node, r.plan)
+			node := &cliNode{FakeConnector: connector.NewFakeConnector()}
+			first.conn = node
+			test(t, node, func(token string) *remoteCLI { return first.cli(r, token) }, secret)
+		})
+	}
+}
+
+// Two runs of the deployer on one node: the second call starts and ends while
+// the first one is about to read its files. Each command reads its own token
+// and its own body, and nothing stays on the node.
+func TestRemoteCLI_TwoCallsAtOnce(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, secret string) {
+		read := map[string]string{}
+		calls := 0
+		node.onCall = func(cmd string) error {
+			calls++
+			name := "first"
+			if calls == 2 {
+				name = "second"
+			} else if _, err := cli("token-second").run([]string{"var", "put", "-"}, []byte("body-second")); err != nil {
+				t.Error(err)
+			}
+			read[name] = string(node.Files[callFile(cmd, secret)]) + " " + string(node.Files[callFile(cmd, "body")])
+			return nil
+		}
+		if _, err := cli("token-first").run([]string{"var", "put", "-"}, []byte("body-first")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"first", "second"} {
+			if !strings.Contains(read[name], "token-"+name) || !strings.Contains(read[name], "body-"+name) {
+				t.Errorf("the %s call read %q", name, read[name])
+			}
+		}
+		if len(node.Files) != 0 {
+			t.Errorf("files stay on the node: %q", slices.Collect(maps.Keys(node.Files)))
+		}
+	})
+}
+
+// The files go also when the call does not come to its end: the copy of one of
+// them breaks off, or the node refuses the command. The error is the one of
+// the call.
+func TestRemoteCLI_RemovesFilesAfterFailedCopy(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, secret string) {
+		for _, failCopy := range []string{secret, "body", ""} {
+			node.failCopy, node.onCall = failCopy, nil
+			want := "the copy broke off"
+			if failCopy == "" {
+				want = "the node refused the command"
+				node.onCall = func(string) error { return errors.New(want) }
+			}
+			_, err := cli("t0ken").run([]string{"var", "put", "-"}, []byte("x"))
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("failed copy %q: err = %v, want %q", failCopy, err, want)
+			}
+			if len(node.Files) != 0 {
+				t.Errorf("failed copy %q: files stay on the node: %q", failCopy, slices.Collect(maps.Keys(node.Files)))
+			}
+		}
+	})
+}
+
+// A call removes the files that a run left that was cut off, those of older
+// versions too, once they are an hour old. A younger one can be of a call that
+// runs. The command runs with the sh of this machine.
+func TestRemoteCLI_RemovesOldFiles(t *testing.T) {
+	if exec.Command("sh", "-c", "find . -maxdepth 0 -mmin +60").Run() != nil {
+		t.Skip("the command is POSIX sh with find")
+	}
+	r, first, _ := bootstrapRunner(t, bootstrapPlan)
+	dir := filepath.ToSlash(t.TempDir())
+	conn := &shConn{FakeConnector: connector.NewFakeConnector(), dir: dir}
+	first.conn = conn
+	old := []string{"cli.env", "cli.body", "cli-0123456789abcdef.env", "cli-0123456789abcdef.body", "cli-0123456789abcdef.env.norca-tmp-01"}
+	kept := []string{"cli-fedcba9876543210.env", "restart-pending", "client-pool.pem"}
+	for _, name := range append(slices.Clone(old), kept...) {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		age := 61 * time.Minute
+		if name == kept[0] {
+			age = 50 * time.Minute
+		}
+		if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := first.cli(r, "t0ken").run([]string{"node", "status"}, nil)
+	// The program is not there: the command keeps its exit code.
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 127 {
+		t.Errorf("err = %v (output %q), want the exit code of the call, 127", err, out)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(kept)
+	if !slices.Equal(names, kept) {
+		t.Errorf("on the node are %q, want %q", names, kept)
+	}
+}
+
+// shConn is a node whose directory of the deployer is dir and whose commands
+// run with the sh of this machine.
+type shConn struct {
+	*connector.FakeConnector
+	dir string
+}
+
+func (c *shConn) ExecuteStdout(cmd string) (string, error) {
+	out, err := exec.Command("sh", "-c", strings.ReplaceAll(cmd, cliStateDir, c.dir)).Output()
+	return string(out), err
+}
+
+func (c *shConn) ExecuteCommand(cmd string) (string, error) { return c.ExecuteStdout(cmd) }
+
+func (c *shConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(strings.ReplaceAll(dest, cliStateDir, c.dir), data, mode)
+}
+
+// A Windows node removes old files too (TestLocalCLI runs the command), and the
+// command has room on the command line of Windows, with a long data_dir too.
+func TestRemoteCLI_RemovesOldFilesOnWindows(t *testing.T) {
+	r, first, _ := bootstrapRunner(t, bootstrapPlan)
+	first.node.Platform = "windows"
+	first.paths = storage.ResolveNodePaths(first.node, r.plan)
+	first.paths.DataDir = `D:\Program Files\Company Name\Platform\Norca\data`
+	conn := connector.NewFakeConnector()
+	first.conn = conn
+	path := "/v1/var/nodescaler/bootstrap/region-with-a-long-name?namespace=" + strings.Repeat("n", 128)
+	if _, _, err := first.cli(r, "t0ken").api("PUT", path, []byte("x")); err == nil {
+		t.Fatal("no error without an HTTP status")
+	}
+	cmd := conn.Commands[len(conn.Commands)-1]
+	_, finally, _ := strings.Cut(cmd, "} finally { ")
+	for _, want := range []string{"-LiteralPath '" + first.paths.DataDir + `\deployer'`, "LastWriteTime -lt (Get-Date).AddHours(-1)", "'^cli[.-]'"} {
+		if !strings.Contains(finally, want) {
+			t.Errorf("the end of the command lacks %q:\n%s", want, finally)
+		}
+	}
+	if l := len(connector.PowerShellCommand(cmd)); l > windowsdir.MaxCommand {
+		t.Errorf("the command has %d characters, over %d", l, windowsdir.MaxCommand)
 	}
 }

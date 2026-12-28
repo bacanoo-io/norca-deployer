@@ -626,7 +626,7 @@ func TestAPIParsesVerboseOutput(t *testing.T) {
 		t.Fatalf("api = %d %q %v", status, body, err)
 	}
 
-	env := string(conn.Files[cliStateDir+"/cli.env"])
+	env := string(conn.Files[callFile(conn.Commands[0], "env")])
 	for _, want := range []string{"NORCA_ADDR='https://127.0.0.1:4646'", "NORCA_CLIENT_CERT='/etc/norca.d/tls/server.pem'", "NORCA_TOKEN='secret-token'"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("env file lacks %q:\n%s", want, env)

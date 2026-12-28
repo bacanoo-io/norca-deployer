@@ -38,8 +38,8 @@ func newACLCLI() *aclCLI {
 				return "Error bootstrapping: Unexpected response code: 400 (ACL bootstrap already done (reset index: 7))", errors.New("exit 1"), true
 			}
 			a.bootstrapped = "00000000-0000-4000-8000-000000000001"
-			if strings.Contains(cmd, "'-json' '/var/lib/norca-deployer/cli.body'") {
-				a.bootstrapped = strings.TrimSpace(string(a.conn.Files["/var/lib/norca-deployer/cli.body"]))
+			if body := callFile(cmd, "body"); body != "" && strings.Contains(cmd, "'-json' '"+body+"'") {
+				a.bootstrapped = strings.TrimSpace(string(a.conn.Files[body]))
 			}
 			return fmt.Sprintf(`{"AccessorID": "a", "SecretID": %q}`, a.bootstrapped), nil, true
 		case strings.Contains(cmd, "'acl' 'token' 'self'"):
@@ -47,7 +47,7 @@ func newACLCLI() *aclCLI {
 			if strings.Contains(cmd, "'-json'") {
 				return "flag provided but not defined: -json Usage: norca acl token self [options]", errors.New("exit 1"), true
 			}
-			env := string(a.conn.Files["/var/lib/norca-deployer/cli.env"])
+			env := string(a.conn.Files[callFile(cmd, "env")])
 			if a.bootstrapped != "" && strings.Contains(env, "NORCA_TOKEN='"+a.bootstrapped+"'") {
 				return `{"Type": "management"}`, nil, true
 			}
