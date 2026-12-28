@@ -203,6 +203,8 @@ With `strict` and a `known_hosts_file` that has the keys of the nodes, each of t
 
 If two addresses do lead to one machine, add its key for the second address to the `known_hosts_file`.
 
+The key of a node is stored under its address, without the name of the bastion. So two regions with the same private addresses [need a directory for each plan](multi-region.md#one-plan-per-region), or a `known_hosts_file` of their own.
+
 ## Files
 
 - `init` writes the plan with mode 0600 and overwrites an existing file only with `--force`.

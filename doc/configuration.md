@@ -943,7 +943,7 @@ A node uses a bastion in one of two ways:
 - If a node behind the bastion stops answering, its commands end after two to three minutes, and the error names the node. A command that runs for long without output is not cut.
 - Only the SSH connections of the deployer to the nodes go through the bastion. For the API of the cluster, [`workbook`](workbook.md) and [`gitops`](gitops.md) have `proxy` blocks.
 
-`validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `forward_port` that is the SSH port of a node without a `bastion` or of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. A bastion with only a `host` may be a router, so its port 22 can lead to a node. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways.
+`validate` refuses a name that is not in `bastions`, a `forward_port` without a `bastion`, two nodes with the same port of a bastion, a `forward_port` that is the SSH port of a node without a `bastion` or of a bastion, a `bastion` with `mode: local`, and a bastion that needs a login and has no user or credentials. A bastion with only a `host` may be a router, so its port 22 can lead to a node. The [host keys](security.md#host-keys-behind-a-bastion) are checked in both ways. Two regions whose nodes have the same private addresses [need a directory for each plan](multi-region.md#one-plan-per-region).
 
 ### server_settings
 

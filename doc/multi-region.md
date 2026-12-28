@@ -45,6 +45,8 @@ Plans in one directory share the CA and the gossip key. That works, since the re
 
 What `apply` writes into the cluster of a region is recorded with the region of the plan, so the plans of several regions in one directory do not skip each other's writes.
 
+**Two regions with the same private addresses need a directory for each plan.** Behind [bastions](configuration.md#bastions), a node in each of two regions can have the address `10.0.0.11`. The deployer stores the key of a node under its address, in `.norca-deployer/known_hosts` next to the plan. When both plans are in one directory, the second region is refused with a changed host key. If the plans must share a directory, give the nodes of one region a [`known_hosts_file`](security.md#ssh-host-keys) of their own that has their keys.
+
 ## Region links
 
 The links of the region-link module trust one **link root**, shared by the regions, and each region signs the certificates of its links with a **link intermediate** that the root signed for that region only. With `security.region_links` the deployer keeps both: nobody makes a link certificate by hand. Put the same block into the plan of every region:

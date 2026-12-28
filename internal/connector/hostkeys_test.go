@@ -253,6 +253,27 @@ func checkKey(check ssh.HostKeyCallback, host string, key ssh.PublicKey) error {
 	return check(host, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 2201}, key)
 }
 
+// Two regions behind bastions have the same private address, and their plans
+// share a directory, so also the file of tofu. The second region is refused,
+// unless its own file has the key (doc/multi-region.md).
+func TestHostKeyCallback_SameAddressInTwoRegions(t *testing.T) {
+	const at = "10.0.0.11:22"
+	first, second := hostKey(t, "ed25519").PublicKey(), hostKey(t, "ed25519").PublicKey()
+	tofu := writeKnownHosts(t, sshtest.KnownHostsLine("10.0.0.11", first))
+	for _, mode := range []string{"strict", "tofu"} {
+		for file, ok := range map[string]bool{"": false, writeKnownHosts(t, sshtest.KnownHostsLine("10.0.0.11", second)): true} {
+			check, err := HostKeyCallback(mode, file, tofu)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkKey(check, at, second)
+			if ok && err != nil || !ok && (err == nil || !strings.Contains(err.Error(), "changed")) {
+				t.Errorf("%s, own file %t: %v", mode, ok, err)
+			}
+		}
+	}
+}
+
 // Behind a forwarded port a mistyped number leads to another machine, whose
 // key is known: it is refused with the address that has it. The key of the
 // node itself is accepted, as often as it comes.
