@@ -5,6 +5,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,45 @@ inventory:
   clients:
     - {host: 10.0.0.9, hostname: w1, platform: %[1]s, path_overrides: {%[3]s}}
 `, platform, paths, overrides)
+}
+
+// A host volume is for jobs. One that is a directory of Norca itself is
+// refused, one in data_dir beside the others is not. The logs get a warning.
+func TestValidate_WindowsDirVolumes(t *testing.T) {
+	const paths = `config_dir: 'D:\n\config', tls_dir: 'D:\n\tls', data_dir: 'D:\n\data', log_dir: 'D:\n\logs'`
+	parse := func(path string) (*DeploymentPlan, error) {
+		volume := "path_overrides: {}, client_settings: {custom_host_volumes: [{name: pg, path: '" + path + "'}]}"
+		return Parse([]byte(strings.Replace(windowsPathsPlan("windows", paths, ""), "path_overrides: {}", volume, 1)), FormatYAML, t.TempDir())
+	}
+	for path, want := range map[string]string{
+		`D:\n\config`:        "config_dir",
+		`d:/N/tls/`:          "tls_dir",
+		`D:\n\data`:          "data_dir",
+		`D:\n\data\server`:   "data_dir",
+		`D:\n\data\.\Client`: "data_dir",
+		`D:\n\data\plugins`:  "data_dir",
+		`D:\n\x\..\config`:   "config_dir",
+		`D:\n\data\volumes`:  "",
+		`D:\n\data\serverx`:  "",
+		`D:\n`:               "",
+		`D:\n\logs`:          "",
+	} {
+		p, err := parse(path)
+		if want != "" {
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "host volume pg") || !strings.Contains(err.Error(), path) {
+				t.Errorf("%s: err %v", path, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		warned := slices.ContainsFunc(p.Warnings(), func(w string) bool { return strings.Contains(w, "host volume pg") && strings.Contains(w, "log_dir") })
+		if warned != strings.HasSuffix(path, "logs") {
+			t.Errorf("%s: warnings %q", path, p.Warnings())
+		}
+	}
 }
 
 // The directories of a Windows node get rights of their own. A plan whose

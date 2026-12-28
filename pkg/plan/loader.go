@@ -484,6 +484,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.programsWarning(); w != "" {
 		res = append(res, w)
 	}
+	res = append(res, p.windowsVolumeWarnings()...)
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	res = append(res, p.workbookWarnings()...)

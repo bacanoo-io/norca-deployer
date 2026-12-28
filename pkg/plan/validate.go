@@ -108,6 +108,9 @@ func (p *DeploymentPlan) validateCluster() error {
 			if err := p.checkWindowsDirs(n); err != nil {
 				return fmt.Errorf("%s: %w", what, err)
 			}
+			if err := p.checkWindowsVolumes(n); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
 		}
 		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)

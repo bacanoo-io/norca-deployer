@@ -5,7 +5,9 @@ package plan
 
 import (
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 )
 
 // checkWindowsDirs refuses the paths of a Windows node for which its
@@ -75,4 +77,59 @@ func (p *DeploymentPlan) checkWindowsDirs(n *NodeConfig) error {
 		}
 	}
 	return nil
+}
+
+// isWindowsDir reports whether a path that the plan has for a volume is the
+// directory dir of a Windows node, however it is written.
+func isWindowsDir(p, dir string) bool {
+	clean := func(p string) []string {
+		parts, err := pathParts(path.Clean(strings.ReplaceAll(p, `\`, "/")), true)
+		if err != nil {
+			return nil
+		}
+		return parts
+	}
+	parts := clean(p)
+	return parts != nil && relation(parts, clean(dir)) == relIs
+}
+
+// checkWindowsVolumes refuses a host volume that is a directory of Norca
+// itself: a job would write there with the rights of the agent, or could not
+// write at all.
+func (p *DeploymentPlan) checkWindowsVolumes(n *NodeConfig) error {
+	if n.Platform != "windows" || n.ClientSettings == nil {
+		return nil
+	}
+	c := p.PathsOf(n)
+	for _, v := range n.ClientSettings.CustomHostVolumes {
+		for _, d := range []struct{ key, path string }{
+			{"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir}, {"data_dir", c.DataDir},
+			{"data_dir", c.DataDir + `\server`}, {"data_dir", c.DataDir + `\client`}, {"data_dir", c.DataDir + `\plugins`},
+		} {
+			if isWindowsDir(v.Path, d.path) {
+				return fmt.Errorf("the path of the host volume %s: %s is a directory of Norca itself (%s), which only the administrators and the agent can open. "+
+					"Give the volume a directory of its own", v.Name, v.Path, d.key)
+			}
+		}
+	}
+	return nil
+}
+
+// windowsVolumeWarnings names the host volumes that are the directory of the
+// logs, which gets rights of its own too.
+func (p *DeploymentPlan) windowsVolumeWarnings() []string {
+	var res []string
+	for _, n := range slices.Concat(p.Inventory.Masters, p.Inventory.Clients) {
+		if n.Platform != "windows" || n.ClientSettings == nil {
+			continue
+		}
+		c := p.PathsOf(&n)
+		for _, v := range n.ClientSettings.CustomHostVolumes {
+			if isWindowsDir(v.Path, c.LogDir) {
+				res = append(res, fmt.Sprintf("%s: the host volume %s is the log_dir %s, which only the administrators and the agent can open: "+
+					"a job that runs without administrator rights cannot use the volume", NodeKey(&n), v.Name, v.Path))
+			}
+		}
+	}
+	return res
 }
