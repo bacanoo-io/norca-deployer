@@ -4,10 +4,12 @@
 package connector
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +32,20 @@ var knownHostsMu sync.Mutex
 //   - tofu: like strict, but an unknown host is trusted on first use and
 //     recorded in tofuFile; a changed key is always rejected.
 func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback, error) {
+	return hostKeyCheck(mode, knownHostsFile, tofuFile, false)
+}
+
+// ForwardedHostKeyCallback is HostKeyCallback for a node behind a port that a
+// bastion forwards. A mistyped port leads to another machine, which tofu
+// would trust under the address of the node. So a key that a file already has
+// for another address is refused, also with tofu, and the error names that
+// address. The same host on another port counts as the same machine. off
+// accepts any key here too.
+func ForwardedHostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback, error) {
+	return hostKeyCheck(mode, knownHostsFile, tofuFile, true)
+}
+
+func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.HostKeyCallback, error) {
 	if mode == "off" {
 		return ssh.InsecureIgnoreHostKey(), nil //nolint:gosec // G106: host_key_checking: off is the user's explicit choice
 	}
@@ -63,7 +79,11 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 				return fmt.Errorf("failed to read known_hosts: %w", err)
 			}
 			if isProbe {
-				return knownKeys(cb(hostname, remote, probe.PublicKey))
+				known := knownKeys(cb(hostname, remote, probe.PublicKey))
+				if known == nil && forwarded {
+					return keysOfOthers(existing)
+				}
+				return known
 			}
 			err = cb(hostname, remote, key)
 			if cert, ok := key.(*ssh.Certificate); ok && err != nil && !isRevoked(err) {
@@ -82,6 +102,11 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 			var keyErr *knownhosts.KeyError
 			if !errors.As(err, &keyErr) {
 				return fmt.Errorf("host key of %s refused (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
+			}
+			if forwarded {
+				if err := keyOfAnother(existing, hostname, key); err != nil {
+					return err
+				}
 			}
 			if len(keyErr.Want) > 0 {
 				// A different key is recorded for this host.
@@ -116,6 +141,97 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 	}, nil
 }
 
+// keyOfAnother is the error for a key that a file has for another machine
+// than the one of hostname, nil when none has it.
+func keyOfAnother(files []string, hostname string, key ssh.PublicKey) error {
+	entries, err := hostKeyEntries(files)
+	if err != nil {
+		return err
+	}
+
+	host := hostOf(knownhosts.Normalize(hostname))
+	for _, e := range entries {
+		if !bytes.Equal(e.Key.Marshal(), key.Marshal()) ||
+			slices.ContainsFunc(e.hosts, func(h string) bool { return strings.EqualFold(hostOf(h), host) }) {
+			continue
+		}
+
+		of := strings.Join(e.hosts, ",")
+		if strings.HasPrefix(of, "|") {
+			of = "a hashed address"
+		}
+
+		return fmt.Errorf("the host key that %s shows (%s) is already known for %s (line %d of %s): "+
+			"the forwarded port leads to another machine. If both are one machine, add the key for %s to known_hosts",
+			hostname, ssh.FingerprintSHA256(key), of, e.Line, e.Filename, knownhosts.Normalize(hostname))
+	}
+
+	return nil
+}
+
+// hostOf is the host of an address as known_hosts writes it: "10.0.0.1" and
+// "[10.0.0.1]:2222" have the same.
+func hostOf(address string) string {
+	if rest, ok := strings.CutPrefix(address, "["); ok {
+		host, _, _ := strings.Cut(rest, "]")
+		return host
+	}
+	return address
+}
+
+// hostKeyEntry is a line of a known_hosts file with a host key.
+type hostKeyEntry struct {
+	knownhosts.KnownKey
+	hosts []string
+}
+
+// hostKeyEntries are the host keys of the files. The lines of authorities and
+// of revoked keys are none.
+func hostKeyEntries(files []string) ([]hostKeyEntry, error) {
+	var res []hostKeyEntry
+
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read known_hosts: %w", err)
+		}
+
+		n := 0
+		for line := range bytes.Lines(data) {
+			n++
+
+			marker, hosts, key, _, _, err := ssh.ParseKnownHosts(line)
+			switch {
+			case errors.Is(err, io.EOF): // a comment or an empty line
+			case err != nil:
+				return nil, fmt.Errorf("failed to read known_hosts: %s line %d: %w", file, n, err)
+			case marker == "":
+				res = append(res, hostKeyEntry{knownhosts.KnownKey{Key: key, Filename: file, Line: n}, hosts})
+			}
+		}
+	}
+
+	return res, nil
+}
+
+// keysOfOthers is the answer to an algorithmProbe for a node behind a
+// forwarded port that nobody knows: the keys of the other machines. A
+// machine has keys of several types, and keyOfAnother finds the wrong one
+// only when it shows a key of a type that the files have.
+func keysOfOthers(files []string) error {
+	entries, err := hostKeyEntries(files)
+	if err != nil || len(entries) == 0 {
+		return nil //nolint:nilerr // the check of the key itself reports it
+	}
+
+	others := &knownKeysError{others: true}
+	for _, e := range entries {
+		others.keys = append(others.keys, e.KnownKey)
+	}
+
+	return others
+}
+
 // algorithmProbe is the key hostKeyAlgorithms passes to a check of
 // HostKeyCallback: instead of checking it (and, with tofu, recording it),
 // the check answers with the keys known_hosts has for the host.
@@ -127,8 +243,13 @@ func isRevoked(err error) bool {
 	return ok
 }
 
-// knownKeysError is the answer to an algorithmProbe.
-type knownKeysError struct{ keys []knownhosts.KnownKey }
+// knownKeysError is the answer to an algorithmProbe. others says that the
+// keys are those of other machines: they tell which types to ask for first,
+// but the node may have a key of any type.
+type knownKeysError struct {
+	keys   []knownhosts.KnownKey
+	others bool
+}
 
 func (e *knownKeysError) Error() string { return fmt.Sprintf("%d known host keys", len(e.keys)) }
 
@@ -209,6 +330,15 @@ func hostKeyAlgorithms(check ssh.HostKeyCallback, hostname string, remote net.Ad
 	if authority {
 		// A host certificate first: the authority checks it.
 		algos = append(slices.Clone(certAlgorithms), algos...)
+	}
+	if known.others {
+		// The rest are the ones that the client takes without a list: an old
+		// node may have only an RSA key that signs with SHA-1.
+		for _, a := range slices.Concat(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys) {
+			if !slices.Contains(algos, a) {
+				algos = append(algos, a)
+			}
+		}
 	}
 	return algos
 }

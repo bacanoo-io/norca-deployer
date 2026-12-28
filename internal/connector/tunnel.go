@@ -20,38 +20,58 @@ import (
 // session is alive: a firewall between them drops an idle session.
 const DefaultTunnelKeepalive = 30 * time.Second
 
+// keepaliveWait is how many intervals a tunnel waits for the answer to a
+// keepalive. It is generous: the answer waits behind the files that are
+// uploaded to many nodes over the same session.
+const keepaliveWait = 3
+
 // TunnelOptions are the settings of an SSH tunnel through a bastion.
 type TunnelOptions struct {
+	// Name is the name of the bastion in the errors, if it has one.
+	Name          string
 	Host          string
 	Port          int
 	User          string
 	KeyPath       string
 	KeyPassphrase string
-	Password      string
+	// PrivateKeyData is the key itself, which wins over KeyPath.
+	PrivateKeyData []byte
+	Password       string
 	// HostKeyCallback checks the key of the bastion; it is required, as in
 	// SSHOptions.
 	HostKeyCallback ssh.HostKeyCallback
 	Timeout         time.Duration
 	// Keepalive is the interval of the keepalive requests (default
-	// DefaultTunnelKeepalive); a failed one closes the session, and the
-	// next dial opens a new one.
+	// DefaultTunnelKeepalive); one that fails, or has no answer within three
+	// intervals, closes the session, and the next dial opens a new one.
 	Keepalive time.Duration
 }
 
 // SSHTunnel opens TCP connections from the network of a bastion: each one
-// is a direct-tcpip channel of one SSH session, opened at the first dial
-// and again after it broke. It needs no SFTP on the bastion.
+// is a direct-tcpip channel of one SSH session, opened by Open or at the
+// first dial, and again after it broke. It needs no SFTP on the bastion.
 type SSHTunnel struct {
 	opts   TunnelOptions
 	config *ssh.ClientConfig
+
+	// opening has an item while a session is opened. Who waits for that
+	// can stop waiting with its own context, which a lock does not allow.
+	opening chan struct{}
+	// life ends with Close, and with it a login in progress.
+	life context.Context
+	end  context.CancelFunc
 
 	mu     sync.Mutex
 	client *ssh.Client
 	stop   chan struct{}
 }
 
-// NewSSHTunnel checks the options of a tunnel; it connects at the first
-// Dial.
+// errTunnelClosed is the answer of a tunnel after Close: a session that is
+// opened then would never be closed.
+var errTunnelClosed = errors.New("the tunnel is closed")
+
+// NewSSHTunnel checks the options of a tunnel; it connects with Open or at
+// the first Dial.
 func NewSSHTunnel(opts TunnelOptions) (*SSHTunnel, error) {
 	if opts.Port == 0 {
 		opts.Port = 22
@@ -66,14 +86,28 @@ func NewSSHTunnel(opts TunnelOptions) (*SSHTunnel, error) {
 		return nil, fmt.Errorf("no host key check for the bastion %s: set host_key_checking", opts.Host)
 	}
 
-	auth, err := authMethods(opts.KeyPath, nil, opts.KeyPassphrase, opts.Password)
+	t := &SSHTunnel{opts: opts, opening: make(chan struct{}, 1)}
+	auth, err := authMethods(opts.KeyPath, opts.PrivateKeyData, opts.KeyPassphrase, opts.Password)
 	if err != nil {
+		if opts.Name != "" {
+			return nil, fmt.Errorf("%s: %w", t.name(), err)
+		}
 		return nil, fmt.Errorf("the bastion %s@%s: %w", opts.User, opts.Host, err)
 	}
 
-	return &SSHTunnel{opts: opts, config: &ssh.ClientConfig{
-		User: opts.User, Auth: auth, HostKeyCallback: opts.HostKeyCallback, Timeout: opts.Timeout,
-	}}, nil
+	t.config = &ssh.ClientConfig{User: opts.User, Auth: auth, HostKeyCallback: opts.HostKeyCallback, Timeout: opts.Timeout}
+	t.life, t.end = context.WithCancel(context.Background())
+	return t, nil
+}
+
+func (t *SSHTunnel) addr() string { return net.JoinHostPort(t.opts.Host, strconv.Itoa(t.opts.Port)) }
+
+// name is the bastion in an error.
+func (t *SSHTunnel) name() string {
+	if t.opts.Name == "" {
+		return "the bastion " + t.addr()
+	}
+	return "bastion " + t.opts.Name + " (" + t.addr() + ")"
 }
 
 // authMethods are the SSH authentications of a key (a file or its bytes)
@@ -117,13 +151,13 @@ func (t *SSHTunnel) DialContext(ctx context.Context, network, addr string) (net.
 		return conn, nil
 	}
 	if ctx.Err() != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: no connection to %s: %w", t.name(), addr, err)
 	}
 	// The bastion answered: it refused this connection (no route, a
 	// forwarding it does not allow). The session is alive, and the other
 	// connections through it go on.
 	if _, refused := errors.AsType[*ssh.OpenChannelError](err); refused {
-		return nil, fmt.Errorf("through the bastion %s: %w", t.opts.Host, err)
+		return nil, t.refused(addr, err)
 	}
 
 	// The session may be dead (a dropped TCP connection): a new one, once.
@@ -133,43 +167,88 @@ func (t *SSHTunnel) DialContext(ctx context.Context, network, addr string) (net.
 	}
 	conn, err = client.DialContext(ctx, network, addr)
 	if err != nil {
-		return nil, fmt.Errorf("through the bastion %s: %w", t.opts.Host, err)
+		return nil, t.refused(addr, err)
 	}
 	return conn, nil
 }
 
+// refused is the error of a connection that the bastion does not open.
+func (t *SSHTunnel) refused(addr string, err error) error {
+	through := "through the bastion " + t.opts.Host
+	if t.opts.Name != "" {
+		through = t.name()
+	}
+	if open, ok := errors.AsType[*ssh.OpenChannelError](err); ok && open.Reason == ssh.Prohibited {
+		return fmt.Errorf("%s: it does not allow TCP forwarding to %s: %w", through, addr, err)
+	}
+	return fmt.Errorf("%s: no connection to %s: %w", through, addr, err)
+}
+
+// Open opens the session, or says why it cannot. An open session stays.
+func (t *SSHTunnel) Open(ctx context.Context) error {
+	_, err := t.session(ctx)
+	return err
+}
+
 // session returns the open session, opening one when there is none.
 func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.client != nil {
-		return t.client, nil
+	select {
+	case t.opening <- struct{}{}:
+		defer func() { <-t.opening }()
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%s: %w", t.name(), ctx.Err())
 	}
 
-	addr := net.JoinHostPort(t.opts.Host, strconv.Itoa(t.opts.Port))
+	if client := t.current(); client != nil {
+		return client, nil
+	}
+
+	client, err := t.login(ctx)
+	if err != nil {
+		if t.life.Err() != nil {
+			err = errTunnelClosed
+		}
+		return nil, fmt.Errorf("%s: %w", t.name(), err)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.life.Err() != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("%s: %w", t.name(), errTunnelClosed)
+	}
+	t.client, t.stop = client, make(chan struct{})
+	go t.keepalive(t.client, t.stop)
+	return client, nil
+}
+
+func (t *SSHTunnel) current() *ssh.Client {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.client
+}
+
+// login connects to the bastion. It ends with ctx and with Close.
+func (t *SSHTunnel) login(ctx context.Context) (*ssh.Client, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(t.life, cancel)()
+
+	addr := t.addr()
 	dialer := net.Dialer{Timeout: t.opts.Timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("dialing the bastion %s: %w", addr, err)
+		return nil, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(t.opts.Timeout))
 	config := *t.config
 	config.HostKeyAlgorithms = hostKeyAlgorithms(config.HostKeyCallback, addr, conn.RemoteAddr())
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, &config)
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("the SSH handshake with the bastion %s: %w", addr, err)
-	}
-	_ = conn.SetDeadline(time.Time{})
-
-	t.client = ssh.NewClient(sshConn, chans, reqs)
-	t.stop = make(chan struct{})
-	go t.keepalive(t.client, t.stop)
-	return t.client, nil
+	return handshake(ctx, conn, addr, &config, t.opts.Timeout)
 }
 
-// keepalive sends a keepalive request at each interval; one that fails
-// drops the session.
+// keepalive sends a keepalive request at each interval; one that fails or
+// stays without an answer drops the session. A bastion that is gone without
+// a word is found only this way, and the commands on its nodes wait until
+// then.
 func (t *SSHTunnel) keepalive(client *ssh.Client, stop chan struct{}) {
 	ticker := time.NewTicker(t.opts.Keepalive)
 	defer ticker.Stop()
@@ -178,7 +257,10 @@ func (t *SSHTunnel) keepalive(client *ssh.Client, stop chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+			silent := time.AfterFunc(keepaliveWait*t.opts.Keepalive, func() { t.drop(client) })
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			silent.Stop()
+			if err != nil {
 				t.drop(client)
 				return
 			}
@@ -190,7 +272,7 @@ func (t *SSHTunnel) keepalive(client *ssh.Client, stop chan struct{}) {
 func (t *SSHTunnel) drop(client *ssh.Client) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.client != client {
+	if t.client != client || client == nil {
 		return
 	}
 	close(t.stop)
@@ -198,13 +280,10 @@ func (t *SSHTunnel) drop(client *ssh.Client) {
 	t.client, t.stop = nil, nil
 }
 
-// Close closes the session.
+// Close closes the session, with every connection through it, and ends a
+// login in progress. A closed tunnel stays closed.
 func (t *SSHTunnel) Close() error {
-	t.mu.Lock()
-	client := t.client
-	t.mu.Unlock()
-	if client != nil {
-		t.drop(client)
-	}
+	t.end()
+	t.drop(t.current())
 	return nil
 }

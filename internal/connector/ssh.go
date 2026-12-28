@@ -34,6 +34,9 @@ type SSHConnector struct {
 	becomePassword string
 	windows        bool
 	ctx            context.Context
+	// way names a connection that goes through another machine, for the
+	// errors; "" for a direct one.
+	way string
 }
 
 // SSHOptions provides connection parameters for SSH.
@@ -59,21 +62,49 @@ type SSHOptions struct {
 	// an error, and accepting any key is HostKeyCallback("off", ...).
 	HostKeyCallback ssh.HostKeyCallback
 
-	// Context ends the connection's commands and the dial when it is done (an
-	// abort of the apply). nil: never. A command that was already started on
-	// the node may run to its end; the session is closed.
+	// Context ends the connection's commands, the dial and the handshake when
+	// it is done (an abort of the apply). nil: never. A command that was
+	// already started on the node may run to its end; the session is closed.
 	Context context.Context
 
 	// Windows wraps commands in PowerShell and maps paths for the Windows
 	// OpenSSH SFTP server.
 	Windows bool
+
+	// Dial opens the connection to the node in place of a direct dial, for a
+	// node that is reached through another machine. Its context ends with
+	// Timeout and with Context, and is for the dial only. addr is Host and
+	// Port, which stay those of the node: the host key is checked for them
+	// whatever way the connection takes.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// Via says in an error what Dial goes through ("the bastion us-east").
+	Via string
 }
 
 // NewSSHConnector establishes an SSH and SFTP session to the remote target.
+// The dial and the SSH handshake have Timeout each.
 func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	if opts.Port == 0 {
 		opts.Port = 22
 	}
+	way := ""
+	if opts.Via != "" {
+		way = net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)) + " through " + opts.Via
+	}
+
+	sc, err := newSSHConnector(opts)
+	if err != nil {
+		if way != "" {
+			err = fmt.Errorf("%s: %w", way, err)
+		}
+		return nil, err
+	}
+	sc.way = way
+	return sc, nil
+}
+
+func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = 15 * time.Second
 	}
@@ -124,24 +155,20 @@ func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	if opts.Context == nil {
 		opts.Context = context.Background()
 	}
-	addr := net.JoinHostPort(opts.Host, fmt.Sprintf("%d", opts.Port))
-	dialer := net.Dialer{Timeout: opts.Timeout}
-	conn, err := dialer.DialContext(opts.Context, "tcp", addr)
+	addr := net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port))
+	conn, err := dialSSH(opts, addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
-	// The handshake has the same timeout as the dial (ssh.Dial did this).
-	_ = conn.SetDeadline(time.Now().Add(opts.Timeout))
 	config.HostKeyAlgorithms = hostKeyAlgorithms(hostKeyCallback, addr, conn.RemoteAddr())
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	client, err := handshake(opts.Context, conn, addr, config, opts.Timeout)
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
-	_ = conn.SetDeadline(time.Time{})
-	client := ssh.NewClient(sshConn, chans, reqs)
 
-	sftpClient, err := sftp.NewClient(client)
+	// The start of SFTP has no time limit, as a node may be slow, but an
+	// abort ends it.
+	sftpClient, err := openOn(opts.Context, client, func() (*sftp.Client, error) { return sftp.NewClient(client) })
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("failed to initialize SFTP subsystem (%s): %w", addr, err)
@@ -167,6 +194,96 @@ func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	return sc, nil
 }
 
+// dialSSH opens the connection to the node, directly or with Dial.
+func dialSSH(opts SSHOptions, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(opts.Context, opts.Timeout)
+	defer cancel()
+
+	if opts.Dial != nil {
+		return opts.Dial(ctx, "tcp", addr)
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+}
+
+// handshake makes an SSH client of a connection, which it closes when it
+// fails. It ends after the timeout, and when ctx does.
+func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
+	limited, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client, err := openOn(limited, conn, func() (*ssh.Client, error) {
+		c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return ssh.NewClient(c, chans, reqs), nil
+	})
+	switch {
+	case err == nil:
+		return client, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("the SSH handshake was aborted: %w", err)
+	case limited.Err() != nil:
+		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout, err)
+	}
+	return nil, err
+}
+
+// openOn runs open, which waits for the other side of conn, and ends with
+// the error of ctx when that is done first. It closes conn then: a
+// connection through a tunnel has no deadlines (SetDeadline is an error
+// there), so nothing else ends the wait of open.
+//
+// The close of a tunneled connection ends the wait only when the bastion
+// answers it, and a bastion may be gone. openOn does not wait for that. What
+// open left behind ends with the session of the bastion, at the latest.
+func openOn[T any](ctx context.Context, conn io.Closer, open func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := open()
+		done <- result{value, err}
+	}()
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	select {
+	case res := <-done:
+		if stop() {
+			return res.value, res.err
+		}
+		// conn is closed, or is being closed: too late.
+	case <-ctx.Done():
+	}
+
+	var none T
+	return none, ctx.Err()
+}
+
+// named adds the way of the connection to an error about it, so that a
+// broken session of a bastion is not looked for on the node. What the node
+// answered (a failed command, a missing file) is no fault of the way.
+func (s *SSHConnector) named(err *error) {
+	if *err == nil || s.way == "" || s.ctx.Err() != nil {
+		return
+	}
+	if _, ok := errors.AsType[*ssh.ExitError](*err); ok {
+		return
+	}
+	if _, ok := errors.AsType[*sftp.StatusError](*err); ok {
+		return
+	}
+	for _, answer := range []error{os.ErrNotExist, os.ErrPermission, os.ErrExist, errors.ErrUnsupported} {
+		if errors.Is(*err, answer) {
+			return
+		}
+	}
+	*err = fmt.Errorf("%s: %w", s.way, *err)
+}
+
 // SetEscalation sets the escalation of the commands that follow. It is
 // ignored when the connection needs none.
 func (s *SSHConnector) SetEscalation(esc Escalation) error {
@@ -187,7 +304,8 @@ func (s *SSHConnector) SetEscalation(esc Escalation) error {
 
 // ExecuteAsUser runs a command as the SSH user, without escalation (the
 // probe of the facts of the node).
-func (s *SSHConnector) ExecuteAsUser(cmd string) (string, error) {
+func (s *SSHConnector) ExecuteAsUser(cmd string) (out string, err error) {
+	defer s.named(&err)
 	stdout, stderr, err := s.exec(cmd, false)
 	if err != nil {
 		return output(stdout, stderr, err)
@@ -246,13 +364,21 @@ func (s *SSHConnector) exec(cmd string, escalate bool) (string, string, error) {
 	return stdout.String(), stderr.String(), err
 }
 
-func (s *SSHConnector) ExecuteCommand(cmd string) (string, error) {
+func (s *SSHConnector) ExecuteCommand(cmd string) (out string, err error) {
+	defer s.named(&err)
+	return s.command(cmd)
+}
+
+// command is ExecuteCommand for the other methods, which name the way
+// themselves.
+func (s *SSHConnector) command(cmd string) (string, error) {
 	stdout, stderr, err := s.run(cmd)
 	return output(stdout, stderr, err)
 }
 
 // ExecuteStdout implements StdoutRunner.
-func (s *SSHConnector) ExecuteStdout(cmd string) (string, error) {
+func (s *SSHConnector) ExecuteStdout(cmd string) (out string, err error) {
+	defer s.named(&err)
 	stdout, stderr, err := s.run(cmd)
 	if err != nil {
 		_, err = output(stdout, stderr, err)
@@ -280,7 +406,8 @@ func output(stdout, stderr string, err error) (string, error) {
 // file next to the destination, which is renamed into place (posix-rename),
 // so that a broken transfer never leaves a cut file; on a Windows node the
 // file is written in place (a staged binary is a separate .new file).
-func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.FileMode) error {
+func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.FileMode) (err error) {
+	defer s.named(&err)
 	if s.become {
 		return s.copyFileBecome(srcReader, destPath, mode)
 	}
@@ -369,7 +496,7 @@ func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode
 
 	cmd := fmt.Sprintf("install -D -o root -g root -m %04o %s %s; rc=$?; rm -f %s; exit $rc",
 		mode.Perm(), ShellQuote(tmpPath), ShellQuote(destPath), ShellQuote(tmpPath))
-	if out, err := s.ExecuteCommand(cmd); err != nil {
+	if out, err := s.command(cmd); err != nil {
 		// sudo refused (a password asked for, the command not allowed):
 		// the rm inside it did not run, and the content may be a secret.
 		// The file is the SSH user's own; one the command removed already
@@ -385,7 +512,8 @@ func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode
 // sudo.
 const absentMarker = "norca-deployer: no such file"
 
-func (s *SSHConnector) ReadFile(remotePath string) ([]byte, error) {
+func (s *SSHConnector) ReadFile(remotePath string) (data []byte, err error) {
+	defer s.named(&err)
 	if s.become {
 		q := ShellQuote(remotePath)
 		stdout, stderr, err := s.run("if [ -e " + q + " ]; then cat -- " + q + "; else echo '" + absentMarker + "' >&2; exit 3; fi")
@@ -408,7 +536,8 @@ func (s *SSHConnector) ReadFile(remotePath string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-func (s *SSHConnector) FileExists(path string) (bool, error) {
+func (s *SSHConnector) FileExists(path string) (exists bool, err error) {
+	defer s.named(&err)
 	if s.become {
 		// The answer is printed: an exit status of 1 is also what sudo
 		// gives when it cannot run the command (it asks for a password).
@@ -424,7 +553,7 @@ func (s *SSHConnector) FileExists(path string) (bool, error) {
 		return false, fmt.Errorf("failed to check remote file (%s): unexpected output %q", path, stdout)
 	}
 
-	_, err := s.sftpClient.Stat(s.sftpPath(path))
+	_, err = s.sftpClient.Stat(s.sftpPath(path))
 	if err == nil {
 		return true, nil
 	}
@@ -438,7 +567,8 @@ var _ Chmoder = (*SSHConnector)(nil)
 
 // FileMode implements Chmoder: over SFTP, or with stat through the
 // escalation. A Windows node has no POSIX modes.
-func (s *SSHConnector) FileMode(path string) (os.FileMode, error) {
+func (s *SSHConnector) FileMode(path string) (mode os.FileMode, err error) {
+	defer s.named(&err)
 	if s.windows {
 		return 0, errors.ErrUnsupported
 	}
@@ -463,12 +593,13 @@ func (s *SSHConnector) FileMode(path string) (os.FileMode, error) {
 }
 
 // Chmod implements Chmoder.
-func (s *SSHConnector) Chmod(path string, mode os.FileMode) error {
+func (s *SSHConnector) Chmod(path string, mode os.FileMode) (err error) {
+	defer s.named(&err)
 	if s.windows {
 		return errors.ErrUnsupported
 	}
 	if s.become {
-		_, err := s.ExecuteCommand(fmt.Sprintf("chmod %04o %s", mode.Perm(), ShellQuote(path)))
+		_, err := s.command(fmt.Sprintf("chmod %04o %s", mode.Perm(), ShellQuote(path)))
 		return err
 	}
 	return s.sftpClient.Chmod(path, mode.Perm())
@@ -478,13 +609,14 @@ func (s *SSHConnector) Chmod(path string, mode os.FileMode) error {
 // with its setuid, setgid and sticky bits, also when it exists (as
 // ensure_dir of the install script does), however the node is reached; mode
 // 0 only creates it.
-func (s *SSHConnector) MkdirAll(dirPath string, mode os.FileMode) error {
+func (s *SSHConnector) MkdirAll(dirPath string, mode os.FileMode) (err error) {
+	defer s.named(&err)
 	if s.become {
 		cmd := "mkdir -p " + ShellQuote(dirPath)
 		if mode != 0 {
 			cmd += fmt.Sprintf(" && chmod %04o %s", ChmodBits(mode), ShellQuote(dirPath))
 		}
-		_, err := s.ExecuteCommand(cmd)
+		_, err := s.command(cmd)
 		return err
 	}
 	p := s.sftpPath(dirPath)
