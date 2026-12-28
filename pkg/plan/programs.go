@@ -79,9 +79,9 @@ func (c *ProgramConfig) Digest(platform string) (string, error) {
 	case sum != "":
 		return sum, nil
 	case len(c.ChecksumsSHA256) > 0:
-		return "", fmt.Errorf("%s.checksums_sha256 has no digest for %s", c.what(), platform)
+		return "", fmt.Errorf("checksums_sha256 has no digest for %s", platform)
 	case c.URL != "":
-		return "", fmt.Errorf("%s: a program with a url needs checksum_sha256 or checksums_sha256 (%s)", c.what(), platform)
+		return "", fmt.Errorf("a program with a url needs checksum_sha256 or checksums_sha256 (%s)", platform)
 	}
 	return "", nil
 }
@@ -402,9 +402,6 @@ func (p *DeploymentPlan) validateProgramFiles(c *ProgramConfig, nodes []programN
 			var errBuild error
 			if _, errBuild = c.Digest(c.Platform(n.Platform, n.Arch, musl)); errBuild == nil && c.File != "" {
 				_, errBuild = os.Stat(p.ResolveLocalPath(c.Location(n.Platform, n.Arch, musl)))
-				if errBuild != nil {
-					errBuild = fmt.Errorf("%s: %w", c.what(), errBuild)
-				}
 			}
 			if errBuild == nil {
 				err = nil
@@ -415,7 +412,7 @@ func (p *DeploymentPlan) validateProgramFiles(c *ProgramConfig, nodes []programN
 			}
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", c.what(), err)
 		}
 	}
 	if c.ChecksumSHA256 != "" && len(files) > 1 {

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -48,13 +49,16 @@ type Resolver struct {
 	// retryDelay is the wait before the first retry of a download that
 	// failed for a passing reason; it doubles with each retry.
 	retryDelay time.Duration
+	// maxBytes bounds the size of a download and of a file extracted from an
+	// archive.
+	maxBytes int64
 
 	mu      sync.Mutex
 	results map[string]*result
 	// files serializes the work on one cache file that several platforms
 	// share, such as the checksum file of a release (fileLock).
 	files map[string]*sync.Mutex
-	// digestUse is, per setting ("release", "cni"), the file and the
+	// digestUse is, per setting ("release", "cni", a program), the file and the
 	// platform its one digest (checksum_sha256) was first used for
 	// (planDigest).
 	digestUse map[string]digestUse
@@ -82,6 +86,7 @@ func NewResolver(plan *config.DeploymentPlan, cacheDir string) *Resolver {
 		client:     &http.Client{Timeout: 10 * time.Minute},
 		log:        os.Stdout,
 		retryDelay: 2 * time.Second,
+		maxBytes:   maxBinaryBytes,
 		results:    map[string]*result{},
 		files:      map[string]*sync.Mutex{},
 
@@ -173,6 +178,17 @@ func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string
 	if one == "" {
 		return "", nil
 	}
+	if first := r.firstUse(setting, file, platform); first.file != file {
+		return "", fmt.Errorf("%[1]s.checksum_sha256 is the digest of one archive, but this plan needs the archives of %[2]s and %[3]s: "+
+			"give %[1]s.checksums_sha256 with the digest of each (keys %[2]s, %[3]s), or no digest (the checksum file of the release is used)",
+			setting, first.platform, platform)
+	}
+	return strings.ToLower(one), nil
+}
+
+// firstUse is the first use of the one digest of a setting, which is this one
+// when there was none.
+func (r *Resolver) firstUse(setting, file, platform string) digestUse {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	first, ok := r.digestUse[setting]
@@ -180,12 +196,7 @@ func (r *Resolver) planDigest(setting, one string, perPlatform map[string]string
 		first = digestUse{file: file, platform: platform}
 		r.digestUse[setting] = first
 	}
-	if first.file != file {
-		return "", fmt.Errorf("%[1]s.checksum_sha256 is the digest of one archive, but this plan needs the archives of %[2]s and %[3]s: "+
-			"give %[1]s.checksums_sha256 with the digest of each (keys %[2]s, %[3]s), or no digest (the checksum file of the release is used)",
-			setting, first.platform, platform)
-	}
-	return strings.ToLower(one), nil
+	return first
 }
 
 // NorcaBinary returns the norca binary for a platform; libc is the C
@@ -225,12 +236,12 @@ func (r *Resolver) releaseBinary(ctx context.Context, name, goos, arch, libc str
 			return nil, err
 		}
 		src := r.plan.ResolveLocalPath(expandRelease(rel.LocalBinaryPath, goos, arch, libc))
-		if isArchive(src) {
+		if config.IsArchive(src) {
 			if err := verifyOptional(src, sum); err != nil {
 				return nil, err
 			}
 			dest := filepath.Join(r.cacheDir, "norca", "local", target, binName)
-			if err := extractBinary(src, binName, dest); err != nil {
+			if err := extractBinary(src, binName, dest, r.maxBytes); err != nil {
 				return nil, err
 			}
 			return fileWithDigest(dest)
@@ -254,7 +265,7 @@ func (r *Resolver) releaseBinary(ctx context.Context, name, goos, arch, libc str
 			return nil, err
 		}
 		dest := filepath.Join(rf.dir, target, binName)
-		if err := extractBinary(archive, binName, dest); err != nil {
+		if err := extractBinary(archive, binName, dest, r.maxBytes); err != nil {
 			return nil, err
 		}
 		return fileWithDigest(dest)
@@ -526,16 +537,38 @@ func expand(p, goos, arch string) string {
 // {os}, {arch}, and {musl}, which is _musl for the musl build (Alpine) and
 // empty otherwise, as in the names of the release archives.
 func expandRelease(p, goos, arch, libc string) string {
-	return strings.ReplaceAll(expand(p, goos, arch), "{musl}", libcSuffix(libc))
+	return config.ExpandPlatform(p, goos, arch, libc == LibcMusl)
 }
 
-func isArchive(p string) bool {
-	return strings.HasSuffix(p, ".tar.gz") || strings.HasSuffix(p, ".tgz") || strings.HasSuffix(p, ".zip")
+// source is where a download comes from.
+type source struct {
+	url string
+	// shown is the URL in the reports and the errors.
+	shown  string
+	client *http.Client
+	// private keeps the addresses of redirects out of the errors: they can
+	// have a token.
+	private bool
+	// auth are the credentials for the host of url, nil for none.
+	auth *config.RepositoryAuth
+}
+
+// hide leaves the address out of an error of the client for a private source.
+func (s source) hide(err error) error {
+	var ue *url.Error
+	if s.private && errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // download fetches url into dest unless dest already has the wanted digest.
 // An empty want accepts any content (used for checksum files).
 func (r *Resolver) download(ctx context.Context, url, dest, want string) error {
+	return r.downloadFrom(ctx, source{url: url, shown: url, client: r.client}, dest, want)
+}
+
+func (r *Resolver) downloadFrom(ctx context.Context, src source, dest, want string) error {
 	if want != "" {
 		if got, err := FileSHA256(dest); err == nil && got == want {
 			return nil
@@ -544,10 +577,10 @@ func (r *Resolver) download(ctx context.Context, url, dest, want string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return err
 	}
-	fmt.Fprintf(r.log, "    Downloading %s\n", url)
+	fmt.Fprintf(r.log, "    Downloading %s\n", src.shown)
 	delay := r.retryDelay
 	for attempt := 1; ; attempt++ {
-		err := r.fetch(ctx, url, dest, want)
+		err := r.fetch(ctx, src, dest, want)
 		var passing *passingError
 		if err == nil || !errors.As(err, &passing) || attempt == downloadAttempts {
 			return err
@@ -572,25 +605,33 @@ func (e *passingError) Error() string { return e.err.Error() }
 func (e *passingError) Unwrap() error { return e.err }
 
 // fetch makes one attempt of a download.
-func (r *Resolver) fetch(ctx context.Context, url, dest, want string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (r *Resolver) fetch(ctx context.Context, src source, dest, want string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url, nil)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return fmt.Errorf("download %s: %w", src.shown, src.hide(err))
 	}
-	resp, err := r.client.Do(req)
+	if src.auth != nil {
+		req.SetBasicAuth(src.auth.Username, src.auth.Password)
+	}
+	resp, err := src.client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("download %s: %w", url, err)
+		err = src.hide(err)
+		if ctx.Err() != nil || errors.Is(err, errRedirect) {
+			return fmt.Errorf("download %s: %w", src.shown, err)
 		}
-		return &passingError{fmt.Errorf("download %s: %w", url, err)}
+		return &passingError{fmt.Errorf("download %s: %w", src.shown, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		err := fmt.Errorf("download %s: HTTP %s", url, resp.Status)
+		err := fmt.Errorf("download %s: HTTP %s", src.shown, resp.Status)
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 			return &passingError{err}
 		}
 		return err
+	}
+	tooLarge := fmt.Errorf("download %s: the file is larger than %d bytes", src.shown, r.maxBytes)
+	if resp.ContentLength > r.maxBytes {
+		return tooLarge
 	}
 	tmp := dest + ".part"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
@@ -598,20 +639,24 @@ func (r *Resolver) fetch(ctx context.Context, url, dest, want string) error {
 		return err
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, r.maxBytes+1))
 	// A Close error of a written file is a file that is not complete.
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = os.Remove(tmp)
 		if copyErr != nil && ctx.Err() == nil {
 			// The connection broke while the body was read.
-			return &passingError{fmt.Errorf("download %s: %w", url, copyErr)}
+			return &passingError{fmt.Errorf("download %s: %w", src.shown, copyErr)}
 		}
-		return fmt.Errorf("download %s: %w", url, errors.Join(copyErr, closeErr))
+		return fmt.Errorf("download %s: %w", src.shown, errors.Join(copyErr, closeErr))
+	}
+	if n > r.maxBytes {
+		_ = os.Remove(tmp)
+		return tooLarge
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); want != "" && got != want {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("download %s: sha256 %s does not match the expected %s: %w", url, got, want, errChecksum)
+		return fmt.Errorf("download %s: sha256 %s does not match the expected %s: %w", src.shown, got, want, errChecksum)
 	}
 	return os.Rename(tmp, dest)
 }
@@ -689,13 +734,30 @@ func FileSHA256(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// maxBinaryBytes bounds the size of a download and of a file extracted from
+// an archive. The archive is checksummed, but a file that inflates without
+// bound would still fill the disk before anyone looks at it.
+const maxBinaryBytes = 1 << 30
+
 // extractBinary extracts the entry named binName from a release archive.
-func extractBinary(archive, binName, dest string) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-		return err
+func extractBinary(archive, binName, dest string, limit int64) error {
+	found := false
+	err := walkArchive(archive, limit, func(name string, open func() (io.ReadCloser, error)) (bool, error) {
+		found = path.Base(name) == binName
+		if !found {
+			return false, nil
+		}
+		return true, writeEntry(archive, name, open, dest, limit)
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("%s has no %s", filepath.Base(archive), binName)
 	}
-	var src io.Reader
-	var closer func()
+	return err
+}
+
+// walkArchive calls visit for each regular file of an archive (.zip, or a tar
+// with gzip) until visit is done. A link or a directory is never visited.
+func walkArchive(archive string, limit int64, visit func(name string, open func() (io.ReadCloser, error)) (done bool, err error)) error {
 	if strings.HasSuffix(archive, ".zip") {
 		zr, err := zip.OpenReader(archive)
 		if err != nil {
@@ -703,54 +765,76 @@ func extractBinary(archive, binName, dest string) error {
 		}
 		defer zr.Close()
 		for _, f := range zr.File {
-			if path.Base(f.Name) == binName && !f.FileInfo().IsDir() {
-				rc, err := f.Open()
-				if err != nil {
-					return err
-				}
-				src, closer = rc, func() { _ = rc.Close() }
-				break
+			if !f.Mode().IsRegular() {
+				continue
 			}
-		}
-	} else {
-		f, err := os.Open(archive)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return err
-		}
-		tr := tar.NewReader(gz)
-		for {
-			hdr, err := tr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
+			if done, err := visit(f.Name, f.Open); done || err != nil {
 				return err
 			}
-			if hdr.Typeflag == tar.TypeReg && path.Base(hdr.Name) == binName {
-				src, closer = tr, func() {}
-				break
-			}
+		}
+		return nil
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	// The files before the wanted one are inflated too.
+	tr := tar.NewReader(&boundedReader{r: gz, left: 4 * limit})
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(archive), err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		open := func() (io.ReadCloser, error) { return io.NopCloser(tr), nil }
+		if done, err := visit(hdr.Name, open); done || err != nil {
+			return err
 		}
 	}
-	if src == nil {
-		return fmt.Errorf("%s has no %s", filepath.Base(archive), binName)
+}
+
+// boundedReader gives an error when more than left bytes are read.
+type boundedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if b.left -= int64(n); b.left < 0 {
+		return 0, errors.New("the content is too large")
 	}
-	defer closer()
+	return n, err
+}
+
+// writeEntry writes an entry of an archive to dest.
+func writeEntry(archive, name string, open func() (io.ReadCloser, error), dest string, limit int64) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		return err
+	}
+	src, err := open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
 	tmp := dest + ".part"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0700) //nolint:gosec // G302: a binary the deployer copies to the nodes must be executable
 	if err != nil {
 		return err
 	}
-	// The archive is checksummed, but a binary that inflates without bound
-	// would still fill the disk before anyone looks at it.
-	n, err := io.Copy(out, io.LimitReader(src, maxBinaryBytes+1))
-	if err == nil && n > maxBinaryBytes {
-		err = fmt.Errorf("%s in %s is larger than %d MiB", binName, filepath.Base(archive), maxBinaryBytes>>20)
+	n, err := io.Copy(out, io.LimitReader(src, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("%s in %s is larger than %d bytes", path.Base(name), filepath.Base(archive), limit)
 	}
 	// Closing a written file can report a late write error: a binary that is
 	// not complete must not be renamed into place.
@@ -763,6 +847,3 @@ func extractBinary(archive, binName, dest string) error {
 	}
 	return os.Rename(tmp, dest)
 }
-
-// maxBinaryBytes bounds the size of a binary extracted from an archive.
-const maxBinaryBytes = 1 << 30
