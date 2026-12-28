@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build windows && pwshlocal
+
+package programs
+
+// These tests run the PowerShell of a Windows node on this machine, as the
+// SSH connector sends it (cmd.exe, -EncodedCommand). They need Windows
+// PowerShell 5.1 and no administrator rights: the current user stands for the
+// Administrators, and everything is in a temporary directory.
+//
+//	go test -tags pwshlocal -run TestLocal -v ./internal/platform/programs/
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+)
+
+type localWindows struct{ connector.Connector }
+
+func (localWindows) ExecuteCommand(cmd string) (string, error) {
+	line := "cmd.exe /c " + connector.PowerShellCommand(cmd)
+	if len(line) > 8191 {
+		return "", fmt.Errorf("the command has %d characters", len(line))
+	}
+	c := exec.Command("cmd.exe")
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	err := c.Run()
+	if err != nil {
+		err = fmt.Errorf("%w (output: %s)", err, &out)
+	}
+	return out.String(), err
+}
+
+// localNode is this machine as a node, with a temporary directory that has
+// letters outside ASCII and characters that need quotes.
+func localNode(t *testing.T) (*node, string) {
+	t.Helper()
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, owner := windowsTrusted, windowsOwner
+	windowsTrusted, windowsOwner = append([]string{me.Uid}, trusted...), me.Uid
+	t.Cleanup(func() { windowsTrusted, windowsOwner = trusted, owner })
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base = filepath.Join(base, "it's $x é")
+	n := &node{ctx: t.Context(), conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true, out: io.Discard}
+	return n, base
+}
+
+func (n *node) must(t *testing.T, calls ...string) string {
+	t.Helper()
+	out, err := n.run("test", calls...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func realDir(t *testing.T, out, how string) string {
+	t.Helper()
+	got := answers(out, how)
+	if len(got) != 1 {
+		t.Fatalf("got %q", out)
+	}
+	b, err := base64.StdEncoding.DecodeString(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func sddl(t *testing.T, p string) string {
+	t.Helper()
+	out, err := localWindows{}.ExecuteCommand("(Get-Item -Force -LiteralPath " + connector.PSQuote(p) + ").GetAccessControl('Owner, Access').Sddl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(out)
+}
+
+func icacls(t *testing.T, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// PowerShell runs an alias (erase, clear) before a function of its name.
+func TestLocalNoAlias(t *testing.T) {
+	for _, f := range windowsFunctions {
+		out, err := localWindows{}.ExecuteCommand("if (Get-Command -CommandType Alias -ErrorAction SilentlyContinue " + f.name + ") { 'taken' }")
+		if err != nil || strings.TrimSpace(out) != "" {
+			t.Errorf("%s: %q, %v", f.name, out, err)
+		}
+	}
+}
+
+// The directories that are made have the rights at once, and the test finds
+// what others could change.
+func TestLocalDirectories(t *testing.T) {
+	n, base := localNode(t)
+	dir := base + `\deep\programs`
+	if got := realDir(t, n.must(t, n.call("real_dir", "checked", dir)), "checked"); got != dir {
+		t.Fatalf("a new directory: %q", got)
+	}
+	n.must(t, n.call("make_dir", dir), n.call("real_dir", "checked", dir))
+	for _, d := range []string{base, base + `\deep`, dir} {
+		// The Administrators (here the user) and SYSTEM all, the users read
+		// and run, nothing inherited.
+		s := sddl(t, d)
+		if strings.Count(s, "(") != 3 || !strings.Contains(s, "D:P") || !strings.Contains(s, "(A;OICI;FA;;;SY)") || !strings.Contains(s, "(A;OICI;0x1200a9;;;BU)") {
+			t.Errorf("%s has the rights %s", d, s)
+		}
+	}
+	icacls(t, base+`\deep`, "/grant", "*S-1-5-32-545:(WD)")
+	if _, err := n.run("test", n.call("real_dir", "checked", dir)); err == nil || !strings.Contains(err.Error(), `\deep can be changed by`) {
+		t.Errorf("a parent that users can write: %v", err)
+	}
+	icacls(t, base+`\deep`, "/remove", "*S-1-5-32-545", "/grant", "*S-1-5-32-545:(OI)(CI)(IO)(M)")
+	n.must(t, n.call("real_dir", "checked", base+`\deep`))
+	// A right that comes from above.
+	if err := os.Mkdir(base+`\deep\open`, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.run("test", n.call("real_dir", "checked", base+`\deep\open`)); err == nil || !strings.Contains(err.Error(), "can be changed by") {
+		t.Errorf("an inherited right: %v", err)
+	}
+	// An owner who is not trusted: without the user in the list.
+	windowsTrusted = windowsTrusted[1:]
+	if _, err := n.run("test", n.call("real_dir", "checked", base)); err == nil || !strings.Contains(err.Error(), "and not to the Administrators") && !strings.Contains(err.Error(), "can be changed by") {
+		t.Errorf("a directory of a user: %v", err)
+	}
+}
+
+func TestLocalLinks(t *testing.T) {
+	n, base := localNode(t)
+	real := base + `\real`
+	n.must(t, n.call("make_dir", real+`\x`))
+	junction := func(link, to string) {
+		t.Helper()
+		if out, err := (localWindows{}).ExecuteCommand("[void](New-Item -ItemType Junction -Path " + connector.PSQuote(link) + " -Value " + connector.PSQuote(to) + ")"); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	junction(base+`\one`, real)
+	junction(base+`\two`, base+`\one`)
+	for _, how := range []string{"checked", "other"} {
+		if got := realDir(t, n.must(t, n.call("real_dir", how, base+`\two\x\new`)), how); got != real+`\x\new` {
+			t.Errorf("%s: %q", how, got)
+		}
+	}
+	junction(base+`\win`, `C:\Windows\System32`)
+	if got := realDir(t, n.must(t, n.call("real_dir", "checked", base+`\win`)), "checked"); !strings.EqualFold(got, `C:\Windows\System32`) {
+		t.Errorf("a link to Windows: %q", got)
+	}
+	// A link that others can change.
+	icacls(t, base+`\one`, "/L", "/grant", "*S-1-5-32-545:(D)")
+	if _, err := n.run("test", n.call("real_dir", "checked", base+`\one`)); err == nil || !strings.Contains(err.Error(), `\one can be changed by`) {
+		t.Errorf("a link that users can delete: %v", err)
+	}
+	if out := n.must(t, "system_dirs"); len(answers(out, "system")) < 5 {
+		t.Errorf("the directories of the system: %q", out)
+	}
+}
+
+func TestLocalPrograms(t *testing.T) {
+	n, base := localNode(t)
+	dir := base + `\programs`
+	n.must(t, n.call("make_dir", dir))
+	system := func(name string) string { return filepath.Join(os.Getenv("SystemRoot"), "System32", name) }
+	upload := func(source string) string {
+		t.Helper()
+		content, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+`\.tool.exe.norca-new`, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return programFile(t, t.TempDir(), "x", string(content)).SHA256
+	}
+	state := func() string { return strings.TrimSpace(n.must(t, n.call("file_state", dir, "tool"))) }
+
+	if got := state(); got != "file none - - -" {
+		t.Fatal(got)
+	}
+	first := upload(system("PING.EXE"))
+	if _, err := n.run("test", n.call("place", dir, "tool", strings.Repeat("0", 64))); err == nil || !strings.Contains(err.Error(), "did not arrive whole") {
+		t.Errorf("another digest: %v", err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+	upload(system("PING.EXE"))
+	n.must(t, n.call("place", dir, "tool", first))
+	if got := state(); got != "file program "+first+" ok -" {
+		t.Fatal(got)
+	}
+
+	start := func() *exec.Cmd {
+		t.Helper()
+		c := exec.Command(dir+`\tool.exe`, "-n", "60", "127.0.0.1")
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Process.Kill() })
+		return c
+	}
+	stop := func(c *exec.Cmd) { _ = c.Process.Kill(); _ = c.Wait() }
+
+	running := start()
+	second := upload(system("where.exe"))
+	n.must(t, n.call("place", dir, "tool", second))
+	if got := state(); got != "file program "+second+" ok old" {
+		t.Fatalf("after the replacement of a running program: %s", got)
+	}
+	n.must(t, n.call("clean", dir, "tool"))
+	if got := state(); got != "file program "+second+" ok old" {
+		t.Fatalf("the old file still runs: %s", got)
+	}
+	upload(system("PING.EXE"))
+	if _, err := n.run("test", n.call("place", dir, "tool", first)); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Errorf("a replacement while the version before runs: %v", err)
+	}
+	if got := state(); got != "file program "+second+" ok old" {
+		t.Errorf("after it: %s", got)
+	}
+	stop(running)
+	n.must(t, n.call("clean", dir, "tool"))
+	if got := state(); !strings.HasSuffix(got, " ok -") {
+		t.Fatalf("the old file is left: %s", got)
+	}
+
+	// A running program that is to be deleted.
+	upload(system("PING.EXE"))
+	n.must(t, n.call("place", dir, "tool", first))
+	running = start()
+	if got := answers(n.must(t, n.call("remove", dir, "tool")), "remove"); len(got) != 1 || got[0] != "kept" {
+		t.Errorf("deleted while it runs: %q", got)
+	}
+	if got := state(); got != "file none - - old" {
+		t.Errorf("after the first try to delete: %s", got)
+	}
+	stop(running)
+	if got := answers(n.must(t, n.call("remove", dir, "tool")), "remove"); len(got) != 1 || got[0] != "done" {
+		t.Errorf("not deleted: %q", got)
+	}
+
+	// Rights of others on the file.
+	upload(system("where.exe"))
+	n.must(t, n.call("place", dir, "tool", second))
+	icacls(t, dir+`\tool.exe`, "/grant", "*S-1-5-32-545:(W)")
+	if got := state(); got != "file program "+second+" other -" {
+		t.Errorf("a file that users can write: %s", got)
+	}
+	n.must(t, n.call("remove", dir, "tool"), n.call("remove_dir", dir))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the empty directory is left: %v", err)
+	}
+}
+
+func TestLocalRecord(t *testing.T) {
+	n, base := localNode(t)
+	dir := base + `\norca-deployer`
+	record := dir + `\programs.json`
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(record+uploadSuffix, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n.must(t, n.call("move_record", record))
+		if got, _ := os.ReadFile(record); string(got) != content {
+			t.Fatalf("the record is %q", got)
+		}
+	}
+	n.must(t, n.call("check_record", dir), n.call("secure_dir", dir))
+	if s := sddl(t, dir); strings.Count(s, "(") != 2 || !strings.Contains(s, "D:P") || strings.Contains(s, "BU") {
+		t.Errorf("the directory has the rights %s", s)
+	}
+	write("one")
+	write("two")
+	n.must(t, n.call("check_record", dir))
+	icacls(t, record, "/grant", "*S-1-5-32-545:(W)")
+	if _, err := n.run("test", n.call("check_record", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {
+		t.Errorf("a record that users can write: %v", err)
+	}
+	n.must(t, n.call("remove_record", record), n.call("remove_record", record))
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Errorf("the record is left: %v", err)
+	}
+}

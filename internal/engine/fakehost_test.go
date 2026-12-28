@@ -21,6 +21,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/programs/programstest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -47,6 +48,10 @@ type equivHost struct {
 	probe string
 	// cmds are the commands as they were run.
 	cmds []string
+	// programs, when set, answers the commands of the programs.
+	programs *programstest.Node
+	// fail, when set, fails the commands that have it.
+	fail string
 }
 
 func equivDigest(data []byte) string {
@@ -95,6 +100,14 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 	defer h.mu.Unlock()
 	h.cmds = append(h.cmds, cmd)
 	h.log("$ %s", strings.ReplaceAll(cmd, "\n", "\n  "))
+	if h.fail != "" && strings.Contains(cmd, h.fail) {
+		return "", fmt.Errorf("exit status 1")
+	}
+	if h.programs != nil {
+		if out, err, ok := h.programs.Execute(cmd); ok {
+			return out, err
+		}
+	}
 	switch {
 	case strings.HasPrefix(cmd, "# check:"):
 		if h.fresh {

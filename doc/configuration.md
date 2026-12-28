@@ -69,6 +69,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `host_packages` | | Packages of the Linux nodes, one block per package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
 | `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers and hosts of your own |
+| `programs` | | Programs that are one file, placed on the nodes: downloaded by the deployer, or local files |
 | `scripts` | | Scripts run on the nodes (bash or sh on Linux, PowerShell on Windows) |
 | `client_defaults` | | Client settings merged into every node that runs a client |
 | `node_pools` | | Node pool descriptions |
@@ -121,7 +122,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 
 ## paths
 
-`paths.linux` and `paths.windows` take `bin_dir`, `config_dir`, `data_dir`, `log_dir`, `tls_dir`, `cni_bin_dir`, `cni_config_dir` and `apps_dir`. The defaults are listed in [Networking and tuning](networking-and-tuning.md#paths-and-volumes). A node can override them with `path_overrides`.
+`paths.linux` and `paths.windows` take `bin_dir`, `config_dir`, `data_dir`, `log_dir`, `tls_dir`, `cni_bin_dir`, `cni_config_dir`, `apps_dir` and `programs_dir`. The defaults are listed in [Networking and tuning](networking-and-tuning.md#paths-and-volumes). A node can override them with `path_overrides`.
 
 ## tuning
 
@@ -509,6 +510,26 @@ A node takes only the block of its package manager (`apt` on Debian and Ubuntu, 
 
 See [Host packages and scripts](host-packages-and-scripts.md).
 
+## programs[]
+
+Programs that are one file, such as an exporter or a tool of your own. See [Programs](host-packages-and-scripts.md#programs).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `name` | | Unique, also without regard to capitals: letters, digits, `_`, `.` and `-`, not `.` or `-` first. The name of the file on the node, with `.exe` added on Windows |
+| `url` | | Where the deployer downloads the file: `https` only, without credentials in it |
+| `file` | | A file on the operator machine, relative to the plan. Exactly one of `url` and `file` |
+| `extract` | | The one file to take out of a `.tar.gz`, `.tgz` or `.zip`: its name, or the end of its path in the archive (`bin/tool`) when the name is there more than once. On Windows it can leave out the `.exe`. Without it the file is copied as it is |
+| `checksum_sha256` | | The SHA-256 of the file of `url` or `file` (the archive, not the program in it), when all nodes need the same file. Checked for `file` too |
+| `checksums_sha256` | | The digest per platform (`linux_amd64`, `linux_arm64`, `linux_amd64_musl`, `windows_amd64`). A `url` needs this key or `checksum_sha256` |
+| `auth.username`, `auth.password` | | HTTP basic authentication for the host of `url`; the password can be an `!enc:` secret |
+| `roles` | all | `master`, `client` |
+| `hosts` | all | Host addresses or hostnames of nodes of the plan |
+
+`{os}`, `{arch}` and `{musl}` in `url` and `file` are replaced, as in `release.local_binary_path`: `linux` or `windows`, `amd64` or `arm64`, and `_musl` on Alpine nodes (nothing on others). With `{musl}` the Alpine nodes get a file of their own, which needs its own digest. `validate` cannot know which nodes are Alpine, so `apply` reports a digest that is missing for them, before it changes any node. Without `{musl}` they get the file of the other Linux nodes, which is right for a static program.
+
+The programs go into `programs_dir` of `paths` (see [Paths and volumes](networking-and-tuning.md#paths-and-volumes)).
+
 ## hosts
 
 Names in `/etc/hosts` of the Linux nodes, in a section of the deployer; Windows nodes are left out. See [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts).
@@ -552,6 +573,7 @@ Present: the nodes it selects become VM hosts. See [libvirt on the hosts](libvir
 | `roles` | all | `master`, `client` |
 | `hosts` | all | Host addresses or hostnames of nodes of the plan (another one is an error) |
 | `env` | | Environment variables; values may be `!enc:` secrets |
+| `programs` | | Names of [programs](#programs): their digests on the node are a part of the digest of the script, so it runs again when one of them changes |
 | `timeout` | `600` | Seconds; then the script is stopped (on Windows with the processes it started) and the node fails |
 | `always` | `false` | Run on every apply |
 
@@ -851,7 +873,7 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `role` | from the installed list | `master` or `client`; required for a node not in the list |
 | `connection` and other node keys | from the installed list | Required for a node not in the list. Each key that the entry sets under `connection` counts, and the others are the installed node's; the node keys it does not set (`platform`, `arch`, paths) are the installed node's, and for a node not in the list the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
 | `drain_deadline` | `600` | Seconds a client's allocations have to move |
-| `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir` |
+| `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir`. The [programs](#programs) are deleted in both cases |
 | `unreachable` | `false` | The machine is gone for good: it is taken out of the cluster without a connection to it, nothing is uninstalled, and it is forgotten. Without it a node that cannot be reached fails the `apply`. Cannot be combined with `purge_data` |
 
 ### connection

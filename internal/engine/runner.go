@@ -21,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -175,6 +176,9 @@ type target struct {
 	wasRunning bool
 	err        error
 
+	// programs are the programs of the node (resolvePrograms).
+	programs []programs.Program
+
 	// hostDNSSources is the docker0 subnet whose containers ask the DNS
 	// stub of the node (consul.dns_forwarding.docker), for the firewall.
 	hostDNSSources []string
@@ -195,6 +199,12 @@ func (t *target) scriptTarget() scripts.Target {
 	st := scripts.Target{Node: t.node, IsMaster: t.isMaster}
 	if t.facts != nil {
 		st.Family = string(t.facts.Family)
+	}
+	for _, p := range t.programs {
+		if st.Programs == nil {
+			st.Programs = map[string]string{}
+		}
+		st.Programs[p.Name] = p.SHA256
 	}
 	return st
 }
@@ -350,8 +360,8 @@ func stopBeforePostCluster(ctx context.Context, clientErr error) error {
 	return err
 }
 
-// resolveArtifacts downloads (or reads) and verifies the Norca binary and
-// the CNI archive of every platform of the connected nodes, before the first
+// resolveArtifacts downloads (or reads) and verifies the Norca binary, the
+// CNI archive and the programs of the connected nodes, before the first
 // change on a node: a wrong release.version, a checksum mismatch or no
 // network stops the apply here. The resolver keeps the results for the
 // steps of the nodes.
@@ -374,6 +384,9 @@ func (r *Runner) resolveArtifacts(ts []*target) error {
 			if _, err := r.artifacts.CNIArchive(r.abortCtx(), t.node.Arch); err != nil {
 				return fmt.Errorf("CNI plugins for %s: %w", t.node.Host, err)
 			}
+		}
+		if err := r.resolvePrograms(t); err != nil {
+			return fmt.Errorf("%s: %w", t.node.Host, err)
 		}
 	}
 	return nil
@@ -475,6 +488,11 @@ func (r *Runner) prepareNode(t *target) error {
 	isWin := t.isWindows()
 	paths := t.paths
 
+	// A client that could not be reached before has none yet, and the scripts
+	// of every phase need the digests.
+	if err := r.resolvePrograms(t); err != nil {
+		return err
+	}
 	if err := r.loadRestartMarker(t); err != nil {
 		return err
 	}
@@ -528,6 +546,11 @@ func (r *Runner) prepareNode(t *target) error {
 	// 0d. libvirt: the units of the daemon, before a post_packages script
 	// uses it (define a storage pool, a secret)
 	if err := r.libvirtStep(t); err != nil {
+		return err
+	}
+	// 0e. The programs, before a post_packages script sets up a service with
+	// one
+	if err := r.syncPrograms(t); err != nil {
 		return err
 	}
 	if err := scripts.Run(conn, r.plan, config.PhasePostPackages, t.scriptTarget(), r.resolveSecret); err != nil {

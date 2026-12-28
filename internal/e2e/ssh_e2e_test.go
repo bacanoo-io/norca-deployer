@@ -25,8 +25,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -220,4 +222,58 @@ func buildDeb(t *testing.T, name, version, arch string) []byte {
 		}
 	}
 	return ar.Bytes()
+}
+
+// The programs over SSH as a user with sudo: placed, unchanged, replaced,
+// refused behind a link into the system, and removed.
+func TestPrograms(t *testing.T) {
+	conn := connect(t, filepath.Join(t.TempDir(), "known_hosts"))
+	defer conn.Close()
+
+	const dir = "/srv/norca-e2e/programs"
+	files := t.TempDir()
+	spec := programs.Spec{Host: "node", Dir: dir, Others: []string{"/srv/norca-e2e/apps"}}
+	sync := func(content string) ([]string, error) {
+		t.Helper()
+		file := filepath.Join(files, "tool")
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := artifacts.FileSHA256(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Programs = []programs.Program{{Name: "tool", Path: file, SHA256: sum}}
+		return programs.Sync(t.Context(), conn, spec)
+	}
+	for _, version := range []string{"1", "2"} {
+		content := "#!/bin/sh\necho " + version + "\n"
+		if changed, err := sync(content); err != nil || len(changed) != 1 {
+			t.Fatalf("version %s: changed %v, %v", version, changed, err)
+		}
+		if changed, err := sync(content); err != nil || len(changed) != 0 {
+			t.Fatalf("version %s again: changed %v, %v", version, changed, err)
+		}
+		out, err := conn.ExecuteCommand(dir + "/tool; stat -c '%U %a' " + dir + "/tool " + dir + " " + programs.RecordPath + "; ls -A " + dir)
+		if want := version + "\nroot 755\nroot 755\nroot 600\ntool\n"; err != nil || out != want {
+			t.Fatalf("got %q, %v, want %q", out, err, want)
+		}
+	}
+	if err := programs.Remove(t.Context(), conn, false); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := conn.ExecuteCommand("ls -A /srv/norca-e2e " + filepath.ToSlash(filepath.Dir(programs.RecordPath))); err != nil || strings.Contains(out, "programs\n") || strings.Contains(out, "programs.json") {
+		t.Fatalf("after the removal: %q, %v", out, err)
+	}
+
+	if out, err := conn.ExecuteCommand("ln -s /usr/local " + dir); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	defer func() { _, _ = conn.ExecuteCommand("rm -rf /srv/norca-e2e") }()
+	if _, err := sync("x"); err == nil || !strings.Contains(err.Error(), "/usr/local") {
+		t.Fatalf("a link to /usr/local: %v", err)
+	}
+	if ok, err := conn.FileExists("/usr/local/tool"); ok || err != nil {
+		t.Fatalf("a program behind the link: %t, %v", ok, err)
+	}
 }

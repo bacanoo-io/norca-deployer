@@ -212,6 +212,13 @@ func RefusedProgramsDir(dir string, windows bool, others []string) error {
 	return nil
 }
 
+// AbsoluteDir reports whether a path of the plan names a directory of the node
+// without doubt: it is absolute and has no "..".
+func AbsoluteDir(dir string, windows bool) bool {
+	_, err := pathParts(dir, windows)
+	return err == nil
+}
+
 // windowsNameRe finds what makes a name of Windows another spelling of a
 // second one: a short name (PROGRA~1), or a dot or a space at the end.
 var windowsNameRe = regexp.MustCompile(`~[0-9]|[. ]$`)

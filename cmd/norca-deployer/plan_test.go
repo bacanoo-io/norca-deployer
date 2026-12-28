@@ -122,3 +122,28 @@ func TestPlanShowsTheSourceOfTheNodes(t *testing.T) {
 		t.Errorf("a plan with its nodes in it (exit code %d, %s):\n%s", code, stderr, out)
 	}
 }
+
+// The programs are listed with their source, without the query of a URL,
+// which can have a token.
+func TestPlanShowsThePrograms(t *testing.T) {
+	plan := filepath.Join(t.TempDir(), "cluster.yaml")
+	text := `
+metadata: {region: eu}
+programs:
+  - {name: tool, url: "https://example.com/tool-{arch}?token=hunter2", checksum_sha256: ` + strings.Repeat("a", 64) + `, roles: [client]}
+  - {name: local, file: cluster.yaml}
+inventory:
+  masters: [{host: 10.0.0.1, hostname: s1}]
+`
+	if err := os.WriteFile(plan, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := execute(t, "plan", "-c", plan)
+	if code != exitOK {
+		t.Fatalf("exit code %d: %s", code, stderr)
+	}
+	want := "Programs (2):\n  - tool: https://example.com/tool-{arch} (roles: client)\n  - local: cluster.yaml (all nodes)\n"
+	if !strings.Contains(out, want) || strings.Contains(out, "hunter2") {
+		t.Errorf("no %q in:\n%s", want, out)
+	}
+}

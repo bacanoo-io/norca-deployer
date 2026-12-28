@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/dns"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
@@ -68,6 +69,20 @@ func portableScripts(t *testing.T) map[string]string {
 		}
 	}
 	res["script-command"] = scripts.Command(&scripts.Prepared{Config: &config.ScriptConfig{Name: "prep", Interpreter: "sh"}}, "/var/lib/norca-deployer/scripts/prep.env")
+	// The programs: placed, and deleted again.
+	r, h, _ := programsRunner(t)
+	r.artifacts = artifacts.NewResolver(r.plan, t.TempDir())
+	for _, hosts := range [][]string{nil, {"s9"}} {
+		r.plan.Programs[0].Hosts = hosts
+		if err := r.prepareNode(r.targets(r.plan.Inventory.Masters, true)[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range h.cmds {
+		if strings.HasPrefix(c, "# apply: programs") {
+			res[fmt.Sprintf("programs-%02d", i)] = c
+		}
+	}
 	for name, yaml := range machineScriptPlans() {
 		res["machine-"+name] = generate(t, loadPlan(t, yaml), MachineScriptOptions{})
 	}

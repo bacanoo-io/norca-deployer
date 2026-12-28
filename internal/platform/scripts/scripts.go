@@ -53,8 +53,8 @@ type Prepared struct {
 	Config *config.ScriptConfig
 	Body   string
 	Env    map[string]string
-	// Digest covers the body and the environment, so that a changed value
-	// re-runs the script.
+	// Digest covers the body, the environment and the programs that the
+	// script names, so that a changed one re-runs the script.
 	Digest string
 }
 
@@ -80,8 +80,9 @@ func filesOf(name string, windows bool) files {
 	return files{script: ScriptPath(name), env: StateDir + "/" + name + ".env", marker: MarkerPath(name)}
 }
 
-// Prepare reads the body and resolves the environment of a script.
-func Prepare(plan *config.DeploymentPlan, s *config.ScriptConfig, resolve Resolver) (*Prepared, error) {
+// Prepare reads the body and resolves the environment of a script. programs
+// are the digests of the programs of the node by their names.
+func Prepare(plan *config.DeploymentPlan, s *config.ScriptConfig, resolve Resolver, programs map[string]string) (*Prepared, error) {
 	body, err := plan.ScriptBody(s)
 	if err != nil {
 		return nil, err
@@ -97,14 +98,20 @@ func Prepare(plan *config.DeploymentPlan, s *config.ScriptConfig, resolve Resolv
 		}
 		env[k] = v
 	}
-	return &Prepared{Config: s, Body: body, Env: env, Digest: digest(body, env)}, nil
+	return &Prepared{Config: s, Body: body, Env: env, Digest: digest(body, env, s.Programs, programs)}, nil
 }
 
-func digest(body string, env map[string]string) string {
+// digest is the digest of a script. names are the programs that it names: one
+// that the node does not get counts too, so the script runs when it goes.
+func digest(body string, env map[string]string, names []string, programs map[string]string) string {
 	h := sha256.New()
 	h.Write([]byte(body))
 	for _, k := range sortedKeys(env) {
 		fmt.Fprintf(h, "\x00%s=%s", k, env[k])
+	}
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		// No name of a variable has a space.
+		fmt.Fprintf(h, "\x00program %s=%s", name, programs[name])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -224,6 +231,8 @@ type Target struct {
 	// Family is the family of the operating system of the node (its
 	// facts); a script with families runs only on the nodes of those.
 	Family string
+	// Programs are the digests of the programs of the node, by their names.
+	Programs map[string]string
 }
 
 func (t Target) isWindows() bool { return strings.EqualFold(t.Node.Platform, "windows") }
@@ -270,7 +279,7 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 	}
 
 	for _, s := range selected {
-		p, err := Prepare(plan, s, resolve)
+		p, err := Prepare(plan, s, resolve, t.Programs)
 		if err != nil {
 			return err
 		}

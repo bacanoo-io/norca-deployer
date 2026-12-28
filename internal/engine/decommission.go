@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -538,16 +539,22 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 	return &decomNode{conn: conn, facts: facts, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}, nil
 }
 
-// uninstall stops the agent on the node and removes the service, the
-// configuration, the certificates and the binary; with purge_data also the
-// data, log and application directories. Host packages, CNI plugins, sysctl
-// and firewall settings stay. A failed step is an error: the node is kept in
-// the installed list. A node marked unreachable (n nil) is skipped.
+// uninstall removes the programs of the deployer, stops the agent on the node
+// and removes the service, the configuration, the certificates and the binary;
+// with purge_data also the data, log and application directories. Host
+// packages, CNI plugins, sysctl and firewall settings stay. A failed step is
+// an error: the node is kept in the installed list. A node marked unreachable
+// (n nil) is skipped.
 func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	if n == nil {
 		return nil
 	}
 	conn, paths := n.conn, n.paths
+	// The programs go first: their record is in the directory of the deployer,
+	// which the script removes.
+	if err := programs.Remove(r.abortCtx(), conn, strings.EqualFold(d.Platform, "windows")); err != nil {
+		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+	}
 	steps := n.drivers.Service.RemoveSteps(paths)
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true, Apply: windowsUninstallScript(paths, d.PurgeData)})

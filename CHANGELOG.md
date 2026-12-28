@@ -22,6 +22,14 @@ GitHub release.
   what waits for it ends with an error. A bastion that is gone from the inventory stops the decommission of its nodes
   before anything is changed, and so do two leaving nodes that are reached in the same way. See
   [bastions](doc/configuration.md#bastions).
+- `programs`: programs that are one file, from an `https` URL or from the operator machine, also out of a `.tar.gz` or
+  `.zip`. The deployer downloads each one once, compares its digest and places it in `programs_dir` of the node, a new
+  key of `paths` (`/opt/norca/programs`, on Windows `C:\norca-programs`). Only an administrator of the node can write
+  there: a directory of the system, one that jobs can write, and one that other users can change are refused, also
+  behind a link. A program that runs is replaced too. A record on the node names the files of the deployer: those that
+  the plan no longer gives the node are deleted, a decommission deletes all, and a file of somebody else is never
+  overwritten. A script that names a program in its new key `programs` runs again when the program changes. See
+  [Programs](doc/host-packages-and-scripts.md#programs).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

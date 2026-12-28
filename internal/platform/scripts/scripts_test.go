@@ -183,7 +183,7 @@ func TestWindowsRun(t *testing.T) {
 	if conn.Commands[0] != windowsDirCommand(dir) {
 		t.Errorf("first command %q, want the access list of the directory", conn.Commands[0])
 	}
-	p, err := Prepare(plan, &plan.Scripts[0], resolve)
+	p, err := Prepare(plan, &plan.Scripts[0], resolve, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestSecretEnv(t *testing.T) {
 		}
 		return v, nil
 	}
-	p, err := Prepare(plan, &plan.Scripts[0], resolve)
+	p, err := Prepare(plan, &plan.Scripts[0], resolve, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,5 +354,31 @@ func TestInterpreterAndFamilies(t *testing.T) {
 	}
 	if got := names(config.FamilyRHEL); got != "any,rhel-only" {
 		t.Errorf("rhel: %s", got)
+	}
+}
+
+// Only the programs that a script names are part of its digest, and a script
+// without the key keeps the digest that it has on the nodes of today.
+func TestDigestOfPrograms(t *testing.T) {
+	env := map[string]string{"A": "1"}
+	sum := func(names []string, programs map[string]string) string { return digest("body", env, names, programs) }
+	const today = "1bc570993efa53ec90d0bcebaf3d75b0e44f2050b83bdacf2a574f68fb48f7d4"
+	if got := sum(nil, map[string]string{"tool": "aa"}); got != today {
+		t.Errorf("without programs: %s", got)
+	}
+	first := sum([]string{"tool", "other"}, map[string]string{"tool": "aa", "other": "bb"})
+	for name, got := range map[string]string{
+		"a new version":   sum([]string{"tool", "other"}, map[string]string{"tool": "ab", "other": "bb"}),
+		"a program less":  sum([]string{"tool", "other"}, map[string]string{"tool": "aa"}),
+		"another name":    sum([]string{"tool"}, map[string]string{"tool": "aa", "other": "bb"}),
+		"without the key": sum(nil, nil),
+		"digests swapped": sum([]string{"tool", "other"}, map[string]string{"tool": "bb", "other": "aa"}),
+	} {
+		if got == first {
+			t.Errorf("%s does not change the digest", name)
+		}
+	}
+	if got := sum([]string{"other", "tool"}, map[string]string{"tool": "aa", "other": "bb", "third": "cc"}); got != first {
+		t.Error("the order of the names, or a program that is not named, changes the digest")
 	}
 }

@@ -19,7 +19,7 @@
 - Loads or generates the gossip key.
 - Connects to every node and finds out what it is: the family of its operating system, its package manager, its init system and how commands get root (`sudo` or `doas`). Each node prints a `Host:` line. Then the plan is checked against the nodes: the block of `host_packages` of each node's package manager, the package of `release.source: host-package`, the interpreter of the scripts. A node that cannot be reached or driven, or a plan that does not fit a node, stops the run **before anything changes** (a client that cannot be reached is reported and skipped, as before).
 - Compares the CA of the nodes with its own (see **Lost state** under [Local state](#local-state)).
-- Resolves the artifacts for the platforms of the nodes (operating system, architecture, C library): the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`. A wrong `release.version`, a checksum that does not match or no network stops the run **before anything changes** on a node.
+- Resolves the artifacts for the platforms of the nodes (operating system, architecture, C library): the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`. So are the files of [`programs`](host-packages-and-scripts.md#programs). A wrong `release.version`, a checksum that does not match or no network stops the run **before anything changes** on a node.
 
 ### 2. Server preparation (in parallel, no restarts)
 
@@ -29,17 +29,18 @@ On every server, in this order:
 2. `pre_install` scripts
 3. Repositories and packages of the node's package manager (`host_packages.apt`, `dnf` or `apk`)
 4. On OpenRC (Alpine): the dependencies of the services read again and the cgroups mounted, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md))
-5. `post_packages` scripts
-6. Kernel tuning (sysctl, modules; `tuning.apply_sysctl`) or Windows tuning (`tuning.windows_long_paths`)
-7. The DNS of the host for the Consul domain (`consul.dns_forwarding`, Linux)
-8. Directories (bin, config, data, log, tls; CNI and app volumes on client nodes) and the directories of `custom_host_volumes`
-9. Norca binary (only copied when its SHA-256 differs)
-10. CNI plugins (nodes that run a client)
-11. TLS certificates (kept while still valid for the node)
-12. `norca.hcl`
-13. Firewall rules (`tuning.apply_firewall_rules`, Linux)
-14. Service unit (systemd, OpenRC or Windows service)
-15. On RHEL with SELinux: the labels of what was written
+5. Programs (`programs`; only copied when the SHA-256 differs), and the removal of those that the node no longer gets
+6. `post_packages` scripts
+7. Kernel tuning (sysctl, modules; `tuning.apply_sysctl`) or Windows tuning (`tuning.windows_long_paths`)
+8. The DNS of the host for the Consul domain (`consul.dns_forwarding`, Linux)
+9. Directories (bin, config, data, log, tls; CNI and app volumes on client nodes) and the directories of `custom_host_volumes`
+10. Norca binary (only copied when its SHA-256 differs)
+11. CNI plugins (nodes that run a client)
+12. TLS certificates (kept while still valid for the node)
+13. `norca.hcl`
+14. Firewall rules (`tuning.apply_firewall_rules`, Linux)
+15. Service unit (systemd, OpenRC or Windows service)
+16. On RHEL with SELinux: the labels of what was written
 
 Each item is a step: its files are written only when their content differs, and its change runs only when its check finds something to do, so **a second `apply` changes nothing**. The commands run in `sh` on the node (dash on Debian and Ubuntu), each starting with a comment that names its step (`# apply: apt packages`). The install script of a scaled machine is made of the same steps (see [Node scaling machines](node-scaling-machines.md)).
 
@@ -113,9 +114,9 @@ A node whose agent is not running is always started. A node is recorded in the l
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |
 | `.norca-deployer/generated/`, `nkeys/` | Generated values and NATS NKey seeds (encrypted when a master key exists) |
 | `.norca-deployer/secrets/`, `acl-policies/`, `namespaces/` | Digests of the written secrets and policies and of the namespace entries |
-| `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
+| `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts, and the programs of `programs` |
 
-On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the restart marker, copied `.deb` files and temporary CLI files).
+On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the restart marker, the record of the programs, copied `.deb` files and temporary CLI files).
 
 **Lost state.** Without `certs/` an `apply` makes a new CA (and, with `AUTO_GENERATE`, a new gossip key). Agents restarted with them are not trusted by the rest of the cluster ("x509: certificate signed by unknown authority", "No cluster leader"). So, after connecting to the nodes and before it changes anything, `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. A node set up with another CA stops the run: the error names the nodes and the SHA-256 fingerprints of both CAs, nothing is changed on a node, and the new CA and gossip key are not kept. Then:
 

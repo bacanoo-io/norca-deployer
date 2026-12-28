@@ -407,6 +407,15 @@ Paths are set per platform in `paths.linux` / `paths.windows`, and per node in `
 | `cni_bin_dir` | `/opt/cni/bin` | `C:\Program Files\norca\cni` |
 | `cni_config_dir` | `/opt/cni/config` | `C:\ProgramData\norca\cni\config` |
 | `apps_dir` | `/opt/norca/apps` | `C:\norca\apps` |
+| `programs_dir` | `/opt/norca/programs` | `C:\norca-programs` |
+
+**The directory of the programs:** `programs_dir` holds the [programs](host-packages-and-scripts.md#programs) of the plan. A node that gets a program must have a directory of its own for them, which is not one of these, does not contain one and is not inside one:
+
+- on Linux `/bin`, `/sbin`, `/lib` (also `/lib32`, `/lib64` and the like), `/libexec`, `/usr`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/root`, `/home`, `/tmp`
+- on Windows `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`, `C:\Users`
+- the other directories of the table, and the `custom_host_volumes` that jobs can write
+
+So `/opt`, `/srv` and mount points of your own are left, and other drives on Windows. `validate` compares the paths as they are written. `apply` compares them again on the node with all links resolved. It also checks that every directory on the way belongs to root and that nobody else can write to it (on Windows: to the Administrators, SYSTEM or TrustedInstaller). A directory that a group can write is refused too. If a test fails, the node stops before a program is uploaded. On a system where `/opt` is a link into `/var`, set `programs_dir` to a directory such as `/srv/programs`.
 
 **Native application volumes:** `client_settings.native_app_volumes.enable_defaults: true` creates `bin/` (0755), `work/` (0770), `config/` (0750) and `data/` (0750) under `apps_dir` and registers them as host volumes `native-apps-bin`, `native-apps-work`, `native-apps-config` (read-only) and `native-apps-data`. Jobs using `exec` or `raw_exec` can mount them.
 

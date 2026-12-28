@@ -1,8 +1,8 @@
 # Host Packages and Scripts
 
-<!-- description: Before Norca is configured, `apply` can install packages with apt, dnf or apk and run scripts: sh or bash on Linux nodes, PowerShell on Windows nodes. -->
+<!-- description: Before Norca is configured, `apply` can install packages with apt, dnf or apk, place programs and run scripts: sh or bash on Linux nodes, PowerShell on Windows nodes. -->
 
-Before Norca is configured, `apply` can install packages on Linux nodes and run scripts on Linux and Windows nodes. Packages are written in **one block per package manager**; a node takes only the block of its own package manager. Windows nodes take no packages; their scripts run in Windows PowerShell.
+Before Norca is configured, `apply` can install packages on Linux nodes, and place programs and run scripts on Linux and Windows nodes. Packages are written in **one block per package manager**; a node takes only the block of its own package manager. Windows nodes take no packages; their scripts run in Windows PowerShell. A [program](#programs) that is one file needs no package.
 
 Order on each node:
 
@@ -10,9 +10,10 @@ Order on each node:
 2. Repositories and package installation (one install transaction; with a [`libvirt` block](libvirt.md) its packages are in it, each checked for a candidate first, and CRB is enabled before it when `enable_crb` asks)
 3. On OpenRC (Alpine): the init system is made ready to start the services of the packages (below)
 4. The [`libvirt` step](libvirt.md) on the VM hosts: the daemon's units, the TLS files and settings of live migration, the restart
-5. `post_packages` scripts
-6. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall (with the libvirt rules), service
-7. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
+5. The [programs](#programs)
+6. `post_packages` scripts
+7. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall (with the libvirt rules), service
+8. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
 
 **An error in any step stops that node.**
 
@@ -244,6 +245,44 @@ host_packages:
 
 With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything. The `norca` of `bin_dir` is then the package's file (`dpkg -L`, `rpm -ql` or `apk info -L` name it): when the package puts it elsewhere, such as `/usr/bin/norca`, it is linked there, and a binary of another source in its place (the downloaded one of `official`) is replaced by the link.
 
+## Programs
+
+`programs` places programs that are one file on the nodes, such as an exporter from a release page or a tool of your own. The deployer downloads them on the operator machine, so the nodes need no internet access.
+
+```hcl
+programs "node_exporter" {
+  url     = "https://github.com/prometheus/node_exporter/releases/download/v1.9.1/node_exporter-1.9.1.linux-{arch}.tar.gz"
+  extract = "node_exporter"
+  checksums_sha256 {
+    linux_amd64 = "..."
+    linux_arm64 = "..."
+  }
+  roles = ["client"]
+}
+
+programs "shoptool" {
+  file = "files/shoptool_{os}_{arch}"        # already on the operator machine
+}
+
+scripts {
+  name     = "node-exporter-service"
+  phase    = "post_packages"
+  path     = "scripts/node-exporter-service.sh"
+  programs = ["node_exporter"]               # runs again for a new version
+  roles    = ["client"]
+}
+```
+
+The keys are listed in [programs](configuration.md#programs).
+
+- **The place.** A program goes into `programs_dir` under its name: `/opt/norca/programs/node_exporter`, on Windows `C:\norca-programs\node_exporter.exe`. `programs_dir` cannot be a directory of the system or one that jobs can write (see [Paths and volumes](networking-and-tuning.md#paths-and-volumes)). The directory and the files belong to root with mode 0755, on Windows to the Administrators and SYSTEM. Other users can read and run them.
+- **The download.** Each file is downloaded once for all nodes, compared with its digest and kept in `.norca-deployer/cache/`. A failure that can pass is tried again. All programs are there before the first node is changed. A redirect must lead to `https`, and `auth` is sent only to the host of the `url`.
+- **The upload.** A program is copied only when its digest on the node differs, first under another name. It takes its place only when it arrived whole. On Linux, a program that runs goes on with the old file. On Windows the old file of a running program becomes `<name>.exe.old`, and a later `apply` deletes it.
+- **The deployer does not start a program.** A `post_packages` script can set up a service with it. Name the program in `programs` of the script: without that, the script does not run for a new version, and the service goes on with the old one. This works in every phase, for example to stop a service in `pre_install`. When a node no longer gets the program, the scripts that name it run once more there, so they must expect that the file is missing.
+- **Removal.** The deployer keeps a record of its programs on each node, `/var/lib/norca-deployer/programs.json` (Windows: `C:\ProgramData\norca-deployer\programs.json`). A program that the node no longer gets is deleted, also after a change of `programs_dir`, and all of them are deleted when the node is decommissioned. On Windows a program that still runs is deleted by the next `apply`, and a decommission stops with an error until it is stopped.
+- **Files of others stay as they are.** If a file with the name of a program is there and the record does not have it, the node stops with an error. Move the file away, or give the program another name. If the record cannot be read, the node stops too, and nothing is deleted.
+- **Node scaling.** A machine that [node scaling](node-scaling-machines.md) creates gets no programs, because no deployer visits it: put them into the image. `validate` warns about that.
+
 ## Scripts
 
 ```yaml
@@ -258,6 +297,7 @@ scripts:
     env:
       DATA_DEVICE: /dev/sdb
       API_TOKEN: "!enc:v1:aes-gcm:..."
+    programs: []                      # names of programs: a new version runs the script again
     timeout: 600                      # seconds (default 600)
     always: false                     # true: run on every apply
 ```
@@ -269,7 +309,8 @@ scripts:
 - `interpreter: sh` runs the script with the `/bin/sh` of the node (dash on Debian and Ubuntu, bash on RHEL, busybox ash on Alpine); write such a script without bash features. Alpine has no bash unless `host_packages.apk` installs it.
 - **A `bash` script on a node without bash is an error** of that node before anything is changed: install `bash` with `host_packages` (for a script after `pre_install`) or set `interpreter: sh`.
 - Environment variables are written to a private file (Linux: mode 0600; Windows: a directory only the Administrators and SYSTEM can open), read by the script runner and deleted afterwards. They never appear on a command line.
-- After a successful run, the SHA-256 of the script and its environment is stored in `/var/lib/norca-deployer/scripts/<name>.sha256` (Windows: `C:\ProgramData\norca-deployer\scripts\<name>.sha256`). The script runs again only when the body or the environment changed, or with `always: true`. **Write scripts so that a second run is harmless anyway.**
+- `programs` names [programs](#programs) of the plan that the script works with. The script then runs again when one of them has a new version on the node, or is no longer there.
+- After a successful run, the SHA-256 of the script, its environment and the digests of its `programs` is stored in `/var/lib/norca-deployer/scripts/<name>.sha256` (Windows: `C:\ProgramData\norca-deployer\scripts\<name>.sha256`). The script runs again only when one of these changed, or with `always: true`. **Write scripts so that a second run is harmless anyway.**
 
 How a script runs on a Windows node (the environment file, the exit code, the timeout): [Windows nodes](windows.md#scripts).
 

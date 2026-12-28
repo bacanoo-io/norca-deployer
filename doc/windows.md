@@ -21,6 +21,7 @@ Windows nodes are supported as clients (typically for native `.exe` workloads wi
 | Tuning | `tuning.windows_long_paths: true` sets `LongPathsEnabled = 1` and the execution policy `RemoteSigned` |
 | Paths | Separate defaults under `C:\Program Files\norca` and `C:\ProgramData\norca` (see [Networking and tuning](networking-and-tuning.md)) |
 | Host packages | No package manager: none of the blocks of `host_packages` applies; a selection for the node is skipped with a warning |
+| Programs | `<name>.exe` in `C:\norca-programs`, which gets an access list of its own (below); see [Programs](#programs) |
 | Scripts | Run in Windows PowerShell 5.1 (`interpreter: powershell`, the default on Windows nodes); `bash` and `sh` scripts are skipped without a warning; see [Scripts](#scripts) |
 | [GitOps](gitops.md) bindings on `apply` | Not run when the first server runs Windows: `apply` fails; `gitops run` works |
 | CNI plugins | Not installed |
@@ -46,6 +47,17 @@ inventory:
 ```
 
 In HCL, Windows paths need doubled backslashes: `data_dir = "D:\\norca\\data"`.
+
+## Programs
+
+The [programs of the plan](host-packages-and-scripts.md#programs) go to Windows nodes too, with these differences:
+
+- **Rights.** The default of `programs_dir` is `C:\norca-programs` and not a directory below `C:\norca`, because Windows lets every user change a directory that is made in the root of a drive without rights of its own. The deployer makes the directory with an access list of its own: full control for the Administrators and SYSTEM, read and run for the users, nothing inherited. A directory that is there already must have such rights, and so must every directory above it and every link on the way. Otherwise the node stops. In the root of the drive, users can have the right to make directories, as Windows sets it.
+- **The drive** must be a fixed drive of the node. A directory where another volume is mounted is refused: use the drive letter of the volume.
+- **A running program** cannot be overwritten, but it can be renamed. The old file becomes `<name>.exe.old`, and a later `apply` deletes it when the program has ended. If two new versions come while the first one still runs, the node stops with an error, and the version in place stays.
+- **The record** is in `C:\ProgramData\norca-deployer`, which only the Administrators and SYSTEM can open from the first program on. Every user can make files and directories in `C:\ProgramData`. So a record that belongs to another user, or that other users can write, is not used, and the node stops.
+
+These parts are tested with Windows PowerShell on a development machine and with a simulated node, not on a Windows Server in the test lab.
 
 ## Scripts
 

@@ -144,6 +144,17 @@ func newPlanCmd() *cobra.Command {
 					fmt.Fprintf(out, "  - %s=%s hold=%t %s\n", name, version, p.Hold, rolesLabel(p.Roles, p.Hosts))
 				}
 			}
+			if len(plan.Programs) > 0 {
+				fmt.Fprintf(out, "Programs (%d):\n", len(plan.Programs))
+				for _, p := range plan.Programs {
+					source := p.File
+					if source == "" {
+						// The query of a URL can have a token.
+						source, _, _ = strings.Cut(p.URL, "?")
+					}
+					fmt.Fprintf(out, "  - %s: %s %s\n", p.Name, source, rolesLabel(p.Roles, p.Hosts))
+				}
+			}
 			if len(plan.Scripts) > 0 {
 				fmt.Fprintf(out, "Scripts (%d):\n", len(plan.Scripts))
 				for _, s := range plan.Scripts {

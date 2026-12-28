@@ -84,11 +84,10 @@ func (r *Resolver) programDownload(ctx context.Context, p *config.ProgramConfig,
 	// The query of a URL can have a token.
 	u.RawQuery, u.Fragment = "", ""
 	src.shown = u.String()
+	// The kind of an archive is known by the end of its name.
 	name := "download"
-	for _, ext := range []string{".tar.gz", ".tgz", ".zip"} {
-		if strings.HasSuffix(u.Path, ext) {
-			name += ext
-		}
+	if strings.HasSuffix(u.Path, ".zip") {
+		name = "download.zip"
 	}
 	dest := filepath.Join(r.programDir(want), name)
 	// Nodes of several platforms, and several programs, can share an archive.
