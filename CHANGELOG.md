@@ -256,6 +256,17 @@ GitHub release.
 
 ### Changed
 
+- On a Windows node, `config_dir`, `tls_dir`, `data_dir` and `log_dir` get access lists of their own before the first
+  file is written: only the Administrators, SYSTEM and the account of the service can open the configuration, the
+  keys, the state, the plugins and the logs of Norca. The next `apply` sets them on the nodes that are there, without
+  a restart of the agent. Entries that somebody gave by hand are replaced, and the output names the accounts. A
+  directory or a file that belongs to another user, or that other users can change, stops the node, and the error
+  names it. The files of the tasks in `data_dir\alloc` keep their rights. If people without administrator rights can
+  log in to a Windows node of an earlier version, change the gossip key, the certificates and the tokens after the
+  update. See [The rights of the directories](doc/windows.md#the-rights-of-the-directories).
+- `validate` refuses the paths of a Windows node that cannot get such rights: a directory of the system or the root of
+  a drive as `config_dir`, `tls_dir`, `data_dir` or `log_dir`, and `apps_dir`, `programs_dir` or a CNI directory in
+  `config_dir`, `tls_dir` or `log_dir`.
 - A download of the deployer can have 1 GiB at most: the archive of the Norca release, the CNI archive and the programs
   of `programs`, also from a `custom-url`. A larger one ends with an error that names the limit.
 - `cni_subnet` and `cni_plugins` of `client_settings`, `client_defaults` and `node_scaling.client` are refused: the

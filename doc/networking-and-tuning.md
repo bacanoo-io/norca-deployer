@@ -409,6 +409,8 @@ Paths are set per platform in `paths.linux` / `paths.windows`, and per node in `
 | `apps_dir` | `/opt/norca/apps` | `C:\norca\apps` |
 | `programs_dir` | `/opt/norca/programs` | `C:\norca-programs` |
 
+**Windows:** `config_dir`, `tls_dir`, `data_dir` and `log_dir` get rights of their own, so they cannot be a directory of the system or the root of a drive, and `apps_dir`, `programs_dir` and the CNI directories cannot be in `config_dir`, `tls_dir` or `log_dir`. A plan with `config_dir: C:\ProgramData\norca` needs another `cni_config_dir` too, because the default is in it. See [the rights of the directories](windows.md#the-rights-of-the-directories).
+
 **The directory of the programs:** `programs_dir` holds the [programs](host-packages-and-scripts.md#programs) of the plan. A node that gets a program must have a directory of its own for them, which is not one of these, does not contain one and is not inside one:
 
 - on Linux `/bin`, `/sbin`, `/lib` (also `/lib32`, `/lib64` and the like), `/libexec`, `/usr`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/run`, `/var`, `/root`, `/home`, `/tmp`

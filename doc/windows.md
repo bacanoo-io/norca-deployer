@@ -20,6 +20,7 @@ Windows nodes are supported as clients (typically for native `.exe` workloads wi
 | Firewall | Not configured: open the ports in Windows Firewall yourself (see [Networking and tuning](networking-and-tuning.md#firewall) for the ports) |
 | Tuning | `tuning.windows_long_paths: true` sets `LongPathsEnabled = 1` and the execution policy `RemoteSigned` |
 | Paths | Separate defaults under `C:\Program Files\norca` and `C:\ProgramData\norca` (see [Networking and tuning](networking-and-tuning.md)) |
+| Rights | The directories with configuration, keys, data and logs get access lists of their own. See [The rights of the directories](#the-rights-of-the-directories) |
 | Host packages | No package manager: none of the blocks of `host_packages` applies; a selection for the node is skipped with a warning |
 | Programs | `<name>.exe` in `C:\norca-programs`, which gets an access list of its own (below); see [Programs](#programs) |
 | Scripts | Run in Windows PowerShell 5.1 (`interpreter: powershell`, the default on Windows nodes); `bash` and `sh` scripts are skipped without a warning; see [Scripts](#scripts) |
@@ -60,6 +61,32 @@ The [programs of the plan](host-packages-and-scripts.md#programs) go to Windows 
 
 These parts are tested with Windows PowerShell on a development machine and with a simulated node, not on a Windows Server in the test lab.
 
+## The rights of the directories
+
+Windows lets every user read what is in `C:\ProgramData` and make files there. So the deployer gives the directories of Norca access lists of their own, before it writes the first file into them. An `apply` does the same on a node that is there already. This needs no restart of the agent.
+
+| Directory | Administrators, SYSTEM | Account of the service | Users |
+| --- | --- | --- | --- |
+| The directories above (`C:\ProgramData\norca`) | full | as before | as before. A new one: read |
+| `config_dir`, `tls_dir` | full | read | nothing |
+| `data_dir` itself | full | full | read the directory, but make nothing in it |
+| `data_dir\server`, `data_dir\client`, `data_dir\plugins` | full | full | nothing |
+| `data_dir\alloc` | as before | as before | as before |
+| `log_dir` | full | full | nothing |
+
+Nothing is inherited from above in the directories with rights of their own. What you should know:
+
+- **The account of the service.** The deployer reads it from the service `norca` on the node. SYSTEM is the usual one and needs no entry. If the service runs with another account, that account gets the rights of the table. If the node does not know the account, for example because no domain controller answers, the node stops, and nothing is changed. After you gave the service another account, run `apply` before you restart the service: the new account has no rights until then.
+- **What is tested first.** Every directory above must belong to an administrator, SYSTEM or TrustedInstaller, and nobody else can have the right to rename or delete what is in it. The directories of the table and all files in them must belong to an administrator or SYSTEM, and nobody else can have the right to change a file. In `data_dir` and `log_dir` they can belong to the account of the service too. Otherwise the node stops, and the error names the file. See [the owner of the files](#the-owner-of-the-files). A directory that is a link is refused: write the path of the directory itself in the plan.
+- **Rights that you gave by hand** in these directories are replaced. The output of `apply` names each account that loses its access. If a program must read the logs, for example, give its account a way that does not need a right in `log_dir`.
+- **The files of the tasks.** `data_dir\alloc` keeps the rights that it had, because the tasks use it with accounts of their own. So **users who can log in to the node can read the files of the tasks**, and secrets that a task has in a file are among them. The deployer does not test what is in it. On the first run Windows writes the inherited entries there again. A file that was moved there from elsewhere can lose an entry that came from its old place.
+- **Host volumes.** `apps_dir` and the `custom_host_volumes` in one of these directories keep the rights that they have, except in `data_dir\server`, `data_dir\client` and `data_dir\plugins`. A volume that is one of the directories of the table gets the rights of the table. Better give a volume a directory of its own elsewhere.
+- **Paths.** `validate` refuses a Windows node when `config_dir`, `tls_dir`, `data_dir` or `log_dir` is the root of a drive, a directory of the system (`C:\ProgramData`, `C:\Program Files`, `C:\Users`) or anywhere in `C:\Windows`. It also refuses `apps_dir`, `programs_dir`, `cni_bin_dir` or `cni_config_dir` in `config_dir`, `tls_dir` or `log_dir`, and `config_dir`, `tls_dir` or `log_dir` in `data_dir\alloc`.
+
+**After an update of the deployer:** on a node that an earlier version made, users of the node could read the secrets of Norca until the first `apply` with this version. The deployer cannot know whether somebody did, and it changes no key by itself. If people without administrator rights can log in to such a node, change the gossip key, the certificates and their keys, and the tokens after the update.
+
+These rules are tested with Windows PowerShell 5.1 on a development machine, not on a Windows Server and not with Windows containers.
+
 ## The owner of the files
 
 The deployer runs scripts and trusts files on the node, so it tests who owns them and who can change them. These accounts are accepted:
@@ -78,7 +105,14 @@ takeown /a /f "C:\ProgramData\norca-deployer\scripts"
 takeown /a /f "C:\ProgramData\norca-deployer\scripts\*"
 ```
 
-Then apply again. If the error says that an account can change a file, take that right away with `icacls`.
+Then apply again. If the error says that an account can change a file or a directory, look at it, and then take that right away:
+
+```bat
+icacls "D:\norca" /inheritance:d
+icacls "D:\norca" /remove:g "Authenticated Users"
+```
+
+The first command makes the entries from above the directory's own, so that the second one can remove one of them. What is in the directory follows. This is usual on another drive than `C:`, where Windows lets every user change a directory that was made without rights of its own.
 
 ## Scripts
 
