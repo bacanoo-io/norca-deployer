@@ -576,7 +576,11 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 
-	// 2. Directory structure preparation
+	// 2. Directory structure preparation. On Windows the directories with
+	// secrets are closed before the first file is written.
+	if err := r.prepareWindowsDirs(t); err != nil {
+		return err
+	}
 	if err := r.runSteps(t, "directories", []step.Step{dirsStep(nodeDirs(node, paths, t.needsClient()))}); err != nil {
 		return err
 	}

@@ -52,6 +52,10 @@ type equivHost struct {
 	programs *programstest.Node
 	// fail, when set, fails the commands that have it.
 	fail string
+	// norcaDirs and norcaDirsErr answer the commands that give the directories
+	// of a Windows node their rights.
+	norcaDirs    string
+	norcaDirsErr error
 }
 
 func equivDigest(data []byte) string {
@@ -109,6 +113,10 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 		}
 	}
 	switch {
+	case strings.Contains(cmd, "\nservice_account '"):
+		return "service SYSTEM\r\n", nil
+	case strings.Contains(cmd, "\nown_dir '"):
+		return h.norcaDirs, h.norcaDirsErr
 	case strings.HasPrefix(cmd, "# check:"):
 		if h.fresh {
 			return "norca-step no\n", nil

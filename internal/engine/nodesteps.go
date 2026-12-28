@@ -5,6 +5,8 @@ package engine
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -17,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -45,13 +48,47 @@ func nodeDirs(node *config.NodeConfig, paths *storage.ResolvedPaths, client bool
 				step.Dir{Path: paths.AppsConfigDir, Mode: 0o750}, step.Dir{Path: paths.AppsDataDir, Mode: 0o750})
 		}
 	}
+	// prepareWindowsDirs makes those that have rights of their own.
+	var ruled []string
+	if strings.EqualFold(node.Platform, "windows") {
+		ruled = []string{paths.ConfigDir, paths.TLSDir, paths.DataDir, paths.LogDir}
+	}
 	res := make([]step.Dir, 0, len(dirs))
 	for _, d := range dirs {
-		if d.Path != "" {
+		if d.Path != "" && !slices.Contains(ruled, d.Path) {
 			res = append(res, d)
 		}
 	}
 	return res
+}
+
+// prepareWindowsDirs makes the directories of Norca on a Windows node and
+// gives them their rights (doc/windows.md). The files that come later get the
+// rights of their directory. The agent works on with the new rights, so this
+// is no reason for a restart.
+func (r *Runner) prepareWindowsDirs(t *target) error {
+	if !t.isWindows() {
+		return nil
+	}
+	service, err := windowsdir.ServiceAccount(t.conn, "norca")
+	if err != nil {
+		return fmt.Errorf("directories: %w", err)
+	}
+	dirs := windowsdir.NorcaDirs{Config: t.paths.ConfigDir, TLS: t.paths.TLSDir, Data: t.paths.DataDir, Log: t.paths.LogDir, Service: service}
+	if cs := t.node.ClientSettings; cs != nil && t.needsClient() {
+		if t.paths.AppsDir != "" && cs.NativeAppVolumes != nil && cs.NativeAppVolumes.EnableDefaults {
+			dirs.Jobs = append(dirs.Jobs, t.paths.AppsDir)
+		}
+		for _, v := range cs.CustomHostVolumes {
+			dirs.Jobs = append(dirs.Jobs, v.Path)
+		}
+	}
+	cmds := windowsdir.NorcaCommands(dirs)
+	steps := make([]step.Step, 0, len(cmds))
+	for _, cmd := range cmds {
+		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd})
+	}
+	return windowsdir.Advise(r.runSteps(t, "directories", steps))
 }
 
 // dirsStep creates the directories of a node.
