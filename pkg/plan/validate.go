@@ -61,7 +61,11 @@ func (p *DeploymentPlan) validateCluster() error {
 	if !locationNameRe.MatchString(p.Metadata.Datacenter) {
 		return fmt.Errorf("metadata.datacenter %q must be letters, digits, '_', '.' or '-' (not first)", p.Metadata.Datacenter)
 	}
+	if err := p.validateBastions(); err != nil {
+		return err
+	}
 	seen := map[string]string{}
+	forwarded := map[string]string{} // the nodes by the port of their bastion
 	check := func(role string, idx int, n *NodeConfig) error {
 		what := nodeName(role, idx, n)
 		if n.Datacenter != "" && !locationNameRe.MatchString(n.Datacenter) {
@@ -96,6 +100,13 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
+		if addr := p.ForwardedAddr(&n.Connection); addr != "" {
+			if prev, ok := forwarded[addr]; ok {
+				return fmt.Errorf("%s: the bastion %s forwards the port %d (%s) to one node, and %s has it too",
+					what, *n.Connection.Bastion, n.Connection.ForwardPort, addr, prev)
+			}
+			forwarded[addr] = what
+		}
 		if err := validateServerSettings(n.ServerSettings); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
@@ -108,13 +119,21 @@ func (p *DeploymentPlan) validateCluster() error {
 		return nil
 	}
 	for i := range p.Inventory.Masters {
-		if err := check("master", i, &p.Inventory.Masters[i]); err != nil {
+		n := &p.Inventory.Masters[i]
+		if err := check("master", i, n); err != nil {
 			return err
+		}
+		if err := p.ValidateBastionOf(&n.Connection); err != nil {
+			return fmt.Errorf("%s: %w", nodeName("master", i, n), err)
 		}
 	}
 	for i := range p.Inventory.Clients {
-		if err := check("client", i, &p.Inventory.Clients[i]); err != nil {
+		n := &p.Inventory.Clients[i]
+		if err := check("client", i, n); err != nil {
 			return err
+		}
+		if err := p.ValidateBastionOf(&n.Connection); err != nil {
+			return fmt.Errorf("%s: %w", nodeName("client", i, n), err)
 		}
 	}
 	// A node to decommission must not be in masters or clients any more
@@ -139,6 +158,14 @@ func (p *DeploymentPlan) validateCluster() error {
 		// sets are checked.
 		withDefaults := *d
 		withDefaults.SetNodeDefaults()
+		if err := p.validateBastionKeys(&withDefaults.Connection); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		// A machine that is gone may have left its port to another one, and
+		// nothing connects to it.
+		if d.Unreachable {
+			withDefaults.Connection.ForwardPort = 0
+		}
 		if err := check("decommission", i, &withDefaults.NodeConfig); err != nil {
 			return err
 		}
@@ -471,14 +498,18 @@ func nodeKeys(n *NodeConfig) []string {
 		if k == "" {
 			continue
 		}
-		if ip := net.ParseIP(k); ip != nil {
-			k = ip.String()
-		} else {
-			k = strings.ToLower(k)
-		}
-		if !slices.Contains(keys, k) {
+		if k = hostSpelling(k); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
 	return keys
+}
+
+// hostSpelling is the one spelling of a host that comparisons use: that of
+// an IP address, or a name in lower case.
+func hostSpelling(host string) string {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return strings.ToLower(host)
 }

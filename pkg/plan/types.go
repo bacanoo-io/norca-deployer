@@ -1266,6 +1266,9 @@ type InventoryConfig struct {
 	// (.norca-deployer/nodes-<region>.json) and stops until it is listed
 	// here.
 	Decommission []DecommissionNode `yaml:"decommission,omitempty" json:"decommission,omitempty"`
+	// Bastions are the machines through which the deployer reaches nodes
+	// that are not open to it (connection.bastion).
+	Bastions []BastionConfig `yaml:"bastions,omitempty" json:"bastions,omitempty"`
 }
 
 // DecommissionNode is a node to remove: clients are drained and purged,
@@ -1378,6 +1381,15 @@ type ConnectionConfig struct {
 	// key must already be known), off.
 	HostKeyChecking string `yaml:"host_key_checking,omitempty" json:"host_key_checking,omitempty"`
 	KnownHostsFile  string `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
+	// Bastion is the name of the bastion (inventory.bastions) through which
+	// the deployer reaches the node. nil says nothing, and a decommission
+	// entry then takes the one of the installed node; "" is a direct
+	// connection, also when the defaults have a bastion.
+	Bastion *string `yaml:"bastion,omitempty" json:"bastion,omitempty"`
+	// ForwardPort is the port of the bastion that leads to the SSH server of
+	// the node. The deployer connects to it and does not log in to the
+	// bastion. SSHPort stays the port on the node.
+	ForwardPort int `yaml:"forward_port,omitempty" json:"forward_port,omitempty"`
 }
 
 type ServerSettings struct {

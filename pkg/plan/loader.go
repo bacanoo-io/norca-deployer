@@ -363,6 +363,10 @@ func (p *DeploymentPlan) SetDefaults() {
 		}
 	}
 
+	for i := range p.Inventory.Bastions {
+		p.Inventory.Bastions[i].setDefaults()
+	}
+
 	for i := range p.Inventory.Clients {
 		c := &p.Inventory.Clients[i]
 		if c.Platform == "" {

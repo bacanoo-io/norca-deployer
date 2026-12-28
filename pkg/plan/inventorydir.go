@@ -39,14 +39,18 @@ type inventoryFile struct {
 	Masters      []NodeConfig       `yaml:"masters"`
 	Clients      []NodeConfig       `yaml:"clients"`
 	Decommission []DecommissionNode `yaml:"decommission"`
+	Bastions     []BastionConfig    `yaml:"bastions"`
 }
 
-// inventoryDefaults is a file of defaults: what every node has, and what the
-// nodes of one role have.
+// inventoryDefaults is a file of defaults: what every node has, what the
+// nodes of one role have, and the bastions, which are no defaults but belong
+// to no single file of nodes.
 type inventoryDefaults struct {
 	Node    *NodeConfig `yaml:"node"`
 	Masters *NodeConfig `yaml:"masters"`
 	Clients *NodeConfig `yaml:"clients"`
+
+	Bastions []BastionConfig `yaml:"bastions"`
 }
 
 // localPaths are the keys of a node that name a file of the operator
@@ -58,11 +62,12 @@ var localPaths = [][]string{
 }
 
 // machineKeys are the keys that belong to one machine. In defaults they
-// would give every node the same address.
+// would give every node the same address, or the same port of a bastion.
 var machineKeys = [][]string{
 	{"host"},
 	{"hostname"},
 	{"cluster_address"},
+	{"connection", "forward_port"},
 	{"libvirt", "migration_address"},
 }
 
@@ -85,25 +90,36 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 
 	for _, own := range []struct {
 		key   string
-		nodes int
+		count int
 	}{
 		{"masters", len(inv.Masters)}, {"clients", len(inv.Clients)}, {"decommission", len(inv.Decommission)},
+		{"bastions", len(inv.Bastions)},
 	} {
-		if own.nodes > 0 {
-			return fmt.Errorf("inventory: the plan has dir (%s) and %s: the nodes are in the plan or in the directory, not in both", inv.Dir, own.key)
+		if own.count > 0 {
+			return fmt.Errorf("inventory: the plan has dir (%s) and %s: the inventory is in the plan or in the directory, not in both", inv.Dir, own.key)
 		}
 	}
 
 	r := &inventoryReader{plan: p, dir: inv.Dir}
 	region := cmp.Or(p.Metadata.Region, defaultRegion)
 
-	common, err := r.commonDefaults(region)
+	commonFile, common, err := r.commonDefaults(region)
 	if err != nil {
 		return err
 	}
 
-	files, own, err := r.regionFiles(region)
+	files, ownFile, own, err := r.regionFiles(region)
 	if err != nil {
+		return err
+	}
+
+	nodes := mergeAll(childOf(common, "node"), childOf(own, "node"))
+
+	if err := r.addBastions(commonFile, common, nodes); err != nil {
+		return err
+	}
+
+	if err := r.addBastions(ownFile, own, nodes); err != nil {
 		return err
 	}
 
@@ -115,6 +131,10 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 	for _, file := range files {
 		doc, err := r.read(file, reflect.TypeFor[inventoryFile]())
 		if err != nil {
+			return err
+		}
+
+		if err := r.addBastions(file, doc, nodes); err != nil {
 			return err
 		}
 
@@ -139,7 +159,7 @@ func (r *inventoryReader) addNodes(file string, doc, masters, clients *yaml.Node
 		{RoleClient, "clients", clients, &inv.Clients},
 	} {
 		for i, item := range itemsOf(doc, role.key) {
-			r.rewritePaths(file, item)
+			r.rewritePaths(file, item, localPaths)
 
 			n := NodeConfig{Source: r.entry(file, role.key, i)}
 			if err := decodeMerged(r.plan.withClientDefaults(role.name, mergeDocuments(role.defaults, item)), &n); err != nil {
@@ -153,7 +173,7 @@ func (r *inventoryReader) addNodes(file string, doc, masters, clients *yaml.Node
 	// The defaults are those of the running nodes. A node that leaves takes
 	// what its entry does not have from the list of installed nodes.
 	for i, item := range itemsOf(doc, "decommission") {
-		r.rewritePaths(file, item)
+		r.rewritePaths(file, item, localPaths)
 
 		d := DecommissionNode{Source: r.entry(file, "decommission", i)}
 		if err := decodeMerged(item, &d); err != nil {
@@ -209,23 +229,24 @@ func (r *inventoryReader) noteDriverOptions(masters, clients *yaml.Node) error {
 	return nil
 }
 
-// commonDefaults reads the defaults of all regions, and tests what the
-// directory itself holds: a directory for the region, and no file but the
-// defaults. The names are compared with the ones that the system lists: it
-// would open "US-East" for "us-east" on Windows, and not on Linux.
-func (r *inventoryReader) commonDefaults(region string) (*yaml.Node, error) {
+// commonDefaults reads the defaults of all regions with the name of their
+// file ("" for none), and tests what the directory itself holds: a directory
+// for the region, and no file but the defaults. The names are compared with
+// the ones that the system lists: it would open "US-East" for "us-east" on
+// Windows, and not on Linux.
+func (r *inventoryReader) commonDefaults(region string) (file string, defaults *yaml.Node, err error) {
 	files, dirs, err := r.list("")
 	if err != nil {
-		return nil, fmt.Errorf("inventory: %w", err)
+		return "", nil, fmt.Errorf("inventory: %w", err)
 	}
 
-	defaults, others, err := r.splitDefaults("", files)
+	file, others, err := r.splitDefaults("", files)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	if len(others) > 0 {
-		return nil, fmt.Errorf("%s: no plan reads a file here: the nodes belong in the directory of their region, such as %s",
+		return "", nil, fmt.Errorf("%s: no plan reads a file here: the nodes belong in the directory of their region, such as %s",
 			r.shown(others[0]), r.shown(region, others[0]))
 	}
 
@@ -235,25 +256,27 @@ func (r *inventoryReader) commonDefaults(region string) (*yaml.Node, error) {
 			has = strings.Join(dirs, ", ")
 		}
 
-		return nil, fmt.Errorf("inventory: %s has no directory for the region %q (it has %s)", r.dir, region, has)
+		return "", nil, fmt.Errorf("inventory: %s has no directory for the region %q (it has %s)", r.dir, region, has)
 	}
 
-	return r.readDefaults(defaults)
+	defaults, err = r.readDefaults(file)
+
+	return file, defaults, err
 }
 
 // regionFiles returns the files of the region with nodes, in the order of
-// their names, and its defaults.
-func (r *inventoryReader) regionFiles(region string) (files []string, defaults *yaml.Node, err error) {
+// their names, and its defaults with the name of their file ("" for none).
+func (r *inventoryReader) regionFiles(region string) (files []string, defaultsFile string, defaults *yaml.Node, err error) {
 	names, dirs, err := r.list(region)
 	if err != nil {
-		return nil, nil, fmt.Errorf("inventory: %w", err)
+		return nil, "", nil, fmt.Errorf("inventory: %w", err)
 	}
 
 	// The files of the region itself are read, so a link back to it hides
 	// nothing.
 	self, err := os.Stat(r.path(region))
 	if err != nil {
-		return nil, nil, fmt.Errorf("inventory: %w", err)
+		return nil, "", nil, fmt.Errorf("inventory: %w", err)
 	}
 
 	seen := []os.FileInfo{self}
@@ -261,18 +284,18 @@ func (r *inventoryReader) regionFiles(region string) (files []string, defaults *
 	for _, dir := range dirs {
 		found, err := r.findInventoryFile(filepath.Join(region, dir), &seen)
 		if err != nil {
-			return nil, nil, fmt.Errorf("inventory: %w", err)
+			return nil, "", nil, fmt.Errorf("inventory: %w", err)
 		}
 
 		if found != "" {
-			return nil, nil, fmt.Errorf("%s: a directory below the one of the region is not read: move the file into %s",
+			return nil, "", nil, fmt.Errorf("%s: a directory below the one of the region is not read: move the file into %s",
 				found, r.shown(region))
 		}
 	}
 
 	defaultsFile, others, err := r.splitDefaults(region, names)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 
 	for _, name := range others {
@@ -281,7 +304,7 @@ func (r *inventoryReader) regionFiles(region string) (files []string, defaults *
 
 	defaults, err = r.readDefaults(defaultsFile)
 
-	return files, defaults, err
+	return files, defaultsFile, defaults, err
 }
 
 // splitDefaults takes the file of defaults out of the files of the
@@ -337,7 +360,7 @@ func (r *inventoryReader) readDefaults(file string) (*yaml.Node, error) {
 			}
 		}
 
-		r.rewritePaths(file, childOf(doc, block))
+		r.rewritePaths(file, childOf(doc, block), localPaths)
 	}
 
 	return doc, nil
@@ -456,11 +479,11 @@ func (r *inventoryReader) entry(file, key string, idx int) string {
 	return fmt.Sprintf("%s: %s[%d]", r.shown(file), key, idx)
 }
 
-// rewritePaths makes the relative paths of a node, which are relative to the
-// file, relative to the plan, as those of a node in a plan are.
-func (r *inventoryReader) rewritePaths(file string, node *yaml.Node) {
-	for _, path := range localPaths {
-		if v := childOf(node, path...); v != nil && v.Kind == yaml.ScalarNode && !isNull(v) {
+// rewritePaths makes the relative paths at the keys of an entry, which are
+// relative to the file, relative to the plan, as those of a plan are.
+func (r *inventoryReader) rewritePaths(file string, entry *yaml.Node, keys [][]string) {
+	for _, path := range keys {
+		if v := childOf(entry, path...); v != nil && v.Kind == yaml.ScalarNode && !isNull(v) {
 			v.Value = r.planPath(filepath.Dir(file), v.Value)
 			v.Tag, v.Style = "!!str", yaml.DoubleQuotedStyle
 		}
@@ -627,33 +650,38 @@ func mappingNode(key string, value *yaml.Node) *yaml.Node {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{textNode(key), value}}
 }
 
-// withoutDirNodes is the plan as a file has it that is written: the nodes of
-// inventory.dir are not in it, they come from the directory again. A node
-// that was added to such a plan in memory has no place in either.
+// withoutDirNodes is the plan as a file has it that is written: the nodes
+// and bastions of inventory.dir are not in it, they come from the directory
+// again. One that was added to such a plan in memory has no place in either.
 func (p *DeploymentPlan) withoutDirNodes() (*DeploymentPlan, error) {
 	inv := p.Inventory
 	if inv.Dir == "" {
 		return p, nil
 	}
 
-	added := func(n *NodeConfig) error {
-		if n.Source != "" {
+	added := func(what, source string) error {
+		if source != "" {
 			return nil
 		}
 
-		return fmt.Errorf("the node %s was added to a plan whose nodes come from inventory.dir (%s): write it into a file of the directory",
-			NodeKey(n), inv.Dir)
+		return fmt.Errorf("the %s was added to a plan whose inventory comes from inventory.dir (%s): write it into a file of the directory",
+			what, inv.Dir)
 	}
 
 	var errs []error
 	for _, nodes := range [][]NodeConfig{inv.Masters, inv.Clients} {
 		for i := range nodes {
-			errs = append(errs, added(&nodes[i]))
+			errs = append(errs, added("node "+NodeKey(&nodes[i]), nodes[i].Source))
 		}
 	}
 
 	for i := range inv.Decommission {
-		errs = append(errs, added(&inv.Decommission[i].NodeConfig))
+		n := &inv.Decommission[i].NodeConfig
+		errs = append(errs, added("node "+NodeKey(n), n.Source))
+	}
+
+	for i := range inv.Bastions {
+		errs = append(errs, added("bastion "+inv.Bastions[i].Name, inv.Bastions[i].Source))
 	}
 
 	if err := errors.Join(errs...); err != nil {
