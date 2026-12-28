@@ -36,7 +36,11 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		return err
 	}
 
-	raw, err := cut.decode(data)
+	if err := repeatedAttribute(data, cut.src); err != nil {
+		return err
+	}
+
+	raw, err := cut.decode()
 	if err != nil {
 		return err
 	}
@@ -62,12 +66,8 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 }
 
 // decode reads the HCL whose blocks of text are cut out, and puts the texts
-// back. data is the file as written.
-func (cut *cutPlan) decode(data []byte) (map[string]any, error) {
-	if err := repeatedAttribute(data, cut.src); err != nil {
-		return nil, err
-	}
-
+// back.
+func (cut *cutPlan) decode() (map[string]any, error) {
 	var raw map[string]any
 	if err := hcl.Decode(&raw, string(cut.src)); err != nil {
 		if cut.notHCL2 != nil {

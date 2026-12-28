@@ -29,13 +29,14 @@ var labelledBlock = reflect.TypeFor[LabelledBlock]()
 // the way a plan is decoded: HCL is shaped after the type of target and
 // decoded through the YAML decoder, so both formats share keys and checks.
 // An unknown key is an error in both formats, at every depth. JSON is read
-// as YAML.
+// as YAML. Unlike in a plan, an attribute given twice in one block of HCL is
+// no error: the last value counts, and lists are joined.
 func DecodeInto(data []byte, format Format, target any) error {
 	if t := reflect.TypeOf(target); t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("decoding into %T: the target is no pointer to a struct", target)
 	}
 
-	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem())
+	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil)
 	if err != nil {
 		return err
 	}
@@ -45,8 +46,10 @@ func DecodeInto(data []byte, format Format, target any) error {
 
 // toYAML makes a file of any format one that the YAML decoder reads: HCL is
 // shaped after the struct type t, whose keys the file has. filename names
-// the file in the errors about a block of text.
-func toYAML(data []byte, format Format, filename string, t reflect.Type) ([]byte, error) {
+// the file in the errors about a block of text. check, when it is not nil,
+// tests the HCL first: the file as written, and with its blocks of text cut
+// out.
+func toYAML(data []byte, format Format, filename string, t reflect.Type, check func(data, cut []byte) error) ([]byte, error) {
 	switch format {
 	case FormatHCL:
 		cut, err := cutContentBlocksOf(data, filename, t)
@@ -54,7 +57,13 @@ func toYAML(data []byte, format Format, filename string, t reflect.Type) ([]byte
 			return nil, err
 		}
 
-		raw, err := cut.decode(data)
+		if check != nil {
+			if err := check(data, cut.src); err != nil {
+				return nil, fmt.Errorf("invalid HCL syntax: %w", err)
+			}
+		}
+
+		raw, err := cut.decode()
 		if err != nil {
 			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
 		}

@@ -5,6 +5,7 @@ package plan
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,12 +292,20 @@ func TestMergeDocuments(t *testing.T) {
 	})
 }
 
-// The formats of a workbook are read the way of a plan: HCL refuses an
-// attribute given twice, as YAML does.
+// Of an attribute given twice the last value counts in the HCL files of a
+// workbook, and lists are joined: such a file loads. The plan and the
+// files of the inventory refuse it.
 func TestDecodeInto_RepeatedAttribute(t *testing.T) {
 	var target decodeTarget
-	err := DecodeInto([]byte("name = \"a\"\nname = \"b\"\n"), FormatHCL, &target)
-	if err == nil || !strings.Contains(err.Error(), "name: given 2 times (lines 1 and 2)") {
-		t.Fatalf("got %v", err)
+	src := "name = \"a\"\nname = \"b\"\nbinding {\n  name = \"c\"\n  name = \"d\"\n}\n" +
+		"notes = [{ text = \"x\" }]\nnotes = [{ text = \"y\" }]\n"
+	if err := DecodeInto([]byte(src), FormatHCL, &target); err != nil {
+		t.Fatal(err)
+	}
+	if target.Name != "b" || target.Binding.Name != "d" {
+		t.Errorf("name %q, binding.name %q, want the last values", target.Name, target.Binding.Name)
+	}
+	if want := []decodeSubItem{{"x"}, {"y"}}; !slices.Equal(target.Notes, want) {
+		t.Errorf("notes %v, want %v", target.Notes, want)
 	}
 }
