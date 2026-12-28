@@ -425,7 +425,8 @@ func (n *node) writeRecord(rec record) error {
 		}
 		return nil
 	}
-	if _, err := n.run("programs record", n.call("check_record", WindowsDir), n.call("secure_dir", WindowsDir)); err != nil {
+	if _, err := n.run("programs record", n.call("check_record", WindowsDir), n.call("secure_dir", WindowsDir),
+		n.call("discard", WindowsRecordPath+uploadSuffix)); err != nil {
 		return fail(err)
 	}
 	// Windows has no rename over a file in the connector: the record goes to

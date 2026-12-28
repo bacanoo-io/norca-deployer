@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -321,8 +323,8 @@ func lines(out string) []string {
 
 // The state directory gets an access list of its own: full control for the
 // Administrators and SYSTEM, inherited by its files, nothing from its
-// parent. A file that was there before takes the new list. Run twice, the
-// command gives the same list.
+// parent. A file that was there before takes the new list. (Run twice, it is
+// the same list: TestLocalStateDirOfAnOlderDeployer.)
 func TestLocalStateDirACL(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "scripts")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -337,10 +339,17 @@ func TestLocalStateDirACL(t *testing.T) {
 		// directory can be removed.
 		_ = exec.Command("icacls.exe", dir, "/reset", "/T", "/C", "/Q").Run()
 	})
-	for range 2 {
-		if res := runLikeSSH(t, windowsDirCommand(dir)); res.code != 0 {
-			t.Fatalf("exit %d\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
-		}
+	// Only the list: the whole command reads the directory after it, which
+	// this user can no longer do (TestLocalStateDirOfAnOlderDeployer runs it).
+	owner := windowsdir.Owner
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	windowsdir.Owner = me.Uid
+	t.Cleanup(func() { windowsdir.Owner = owner })
+	if res := runLikeSSH(t, windowsdir.Script([]string{"(item " + connector.PSQuote(dir) + ").SetAccessControl((rights $false))"})); res.code != 0 {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 	}
 	// The access list of a path, its rules sorted. The .NET call reads it
 	// without listing the directory, which the test may no longer do.

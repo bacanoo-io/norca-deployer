@@ -21,11 +21,13 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 )
 
 type localWindows struct{ connector.Connector }
@@ -54,9 +56,9 @@ func localNode(t *testing.T) (*node, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trusted, owner := windowsTrusted, windowsOwner
-	windowsTrusted, windowsOwner = append([]string{me.Uid}, trusted...), me.Uid
-	t.Cleanup(func() { windowsTrusted, windowsOwner = trusted, owner })
+	trusted, owner, admins := windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators
+	windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = append([]string{me.Uid}, trusted...), me.Uid, me.Uid
+	t.Cleanup(func() { windowsdir.Trusted, windowsdir.Owner, windowsdir.Administrators = trusted, owner, admins })
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -106,10 +108,10 @@ func icacls(t *testing.T, args ...string) {
 
 // PowerShell runs an alias (erase, clear) before a function of its name.
 func TestLocalNoAlias(t *testing.T) {
-	for _, f := range windowsFunctions {
-		out, err := localWindows{}.ExecuteCommand("if (Get-Command -CommandType Alias -ErrorAction SilentlyContinue " + f.name + ") { 'taken' }")
+	for _, f := range slices.Concat(windowsdir.Functions, windowsFunctions) {
+		out, err := localWindows{}.ExecuteCommand("if (Get-Command -CommandType Alias -ErrorAction SilentlyContinue " + f.Name + ") { 'taken' }")
 		if err != nil || strings.TrimSpace(out) != "" {
-			t.Errorf("%s: %q, %v", f.name, out, err)
+			t.Errorf("%s: %q, %v", f.Name, out, err)
 		}
 	}
 }
@@ -145,7 +147,7 @@ func TestLocalDirectories(t *testing.T) {
 		t.Errorf("an inherited right: %v", err)
 	}
 	// An owner who is not trusted: without the user in the list.
-	windowsTrusted = windowsTrusted[1:]
+	windowsdir.Trusted = windowsdir.Trusted[1:]
 	if _, err := n.run("test", n.call("real_dir", "checked", base)); err == nil || !strings.Contains(err.Error(), "and not to the Administrators") && !strings.Contains(err.Error(), "can be changed by") {
 		t.Errorf("a directory of a user: %v", err)
 	}
@@ -452,7 +454,7 @@ func TestLocalRecord(t *testing.T) {
 	write(t, record)
 	icacls(t, record, "/grant", "*S-1-5-32-545:(M)")
 	before := tree(t, dir)
-	if _, err := n.run("test", n.call("secure_dir", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {
+	if _, err := n.run("test", n.call("check_record", dir), n.call("secure_dir", dir)); err == nil || !strings.Contains(err.Error(), "programs.json can be changed by") {
 		t.Errorf("a record of somebody else: %v", err)
 	}
 	if after := tree(t, dir); after != before {

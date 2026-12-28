@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -177,21 +179,23 @@ func TestWindowsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	const dir = `C:\ProgramData\norca-deployer\scripts`
-	if len(conn.Commands) != 3 {
+	secure := windowsdir.SecureCommands(`C:\ProgramData\norca-deployer`, dir)
+	if len(conn.Commands) != len(secure)+2 {
 		t.Fatalf("commands: %q", conn.Commands)
 	}
-	if conn.Commands[0] != windowsDirCommand(dir) {
-		t.Errorf("first command %q, want the access list of the directory", conn.Commands[0])
+	if !slices.Equal(conn.Commands[:len(secure)], secure) {
+		t.Errorf("first commands %q, want the directory to be secured", conn.Commands[:len(secure)])
 	}
+	commands := conn.Commands[len(secure):]
 	p, err := Prepare(plan, &plan.Scripts[0], resolve, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := WindowsCommand(p, dir+`\prep.ps1`, dir+`\prep.env.ps1`); conn.Commands[1] != want {
-		t.Errorf("run command %q, want %q", conn.Commands[1], want)
+	if want := WindowsCommand(p, dir+`\prep.ps1`, dir+`\prep.env.ps1`); commands[0] != want {
+		t.Errorf("run command %q, want %q", commands[0], want)
 	}
-	if want := `Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath 'C:\ProgramData\norca-deployer\scripts\prep.env.ps1'`; conn.Commands[2] != want {
-		t.Errorf("cleanup %q, want %q", conn.Commands[2], want)
+	if want := `Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath 'C:\ProgramData\norca-deployer\scripts\prep.env.ps1'`; commands[1] != want {
+		t.Errorf("cleanup %q, want %q", commands[1], want)
 	}
 	if got := string(conn.Files[dir+`\prep.ps1`]); got != "\ufeffWrite-Output $env:DEV\n" {
 		t.Errorf("script %q", got)
@@ -202,7 +206,7 @@ func TestWindowsRun(t *testing.T) {
 	if got := string(conn.Files[dir+`\prep.sha256`]); got != p.Digest+"\n" {
 		t.Errorf("marker %q", got)
 	}
-	if strings.Contains(conn.Commands[1], "s3cr") {
+	if strings.Contains(commands[0], "s3cr") {
 		t.Errorf("secret in the command line")
 	}
 
@@ -211,8 +215,29 @@ func TestWindowsRun(t *testing.T) {
 	if err := Run(conn, plan, config.PhasePreInstall, Target{Node: node, Family: config.FamilyWindows}, resolve); err != nil {
 		t.Fatal(err)
 	}
-	if len(conn.Commands) != 1 {
+	if len(conn.Commands) != len(secure) {
 		t.Fatalf("unchanged script ran again: %q", conn.Commands)
+	}
+}
+
+// Nothing is uploaded into a directory that is not safe.
+func TestWindowsUnsafeDirectory(t *testing.T) {
+	plan := &config.DeploymentPlan{Scripts: []config.ScriptConfig{{Name: "prep", Phase: config.PhasePreInstall, Inline: "exit 0"}}}
+	node := &config.NodeConfig{Host: "10.0.0.9", Platform: "windows"}
+	conn := connector.NewFakeConnector()
+	const why = `C:\ProgramData\norca-deployer\scripts belongs to a user`
+	conn.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "secure_dir '") {
+			return "error " + why + "\r\n", errBoom{}, true
+		}
+		return "", nil, false
+	}
+	err := Run(conn, plan, config.PhasePreInstall, Target{Node: node, Family: config.FamilyWindows}, nil)
+	if err == nil || !strings.Contains(err.Error(), why) {
+		t.Errorf("err %v", err)
+	}
+	if len(conn.Files) != 0 || len(conn.Commands) != 2 {
+		t.Errorf("files %v, commands %q", conn.Files, conn.Commands)
 	}
 }
 
@@ -239,7 +264,14 @@ func TestWindowsFailure(t *testing.T) {
 // of the state directory, the environment file and the command that runs
 // a script with its timeout.
 func TestWindowsGolden(t *testing.T) {
-	golden(t, "windows_dir.golden", windowsDirCommand(WindowsStateDir)+"\n")
+	dir := windowsdir.SecureCommands(WindowsDeployerDir, WindowsStateDir)
+	golden(t, "windows_dir.golden", strings.Join(dir, "\n\n")+"\n")
+	for _, cmd := range dir {
+		// cmd.exe of the node takes 8191 characters.
+		if l := len(connector.PowerShellCommand(cmd)); l > 8000 {
+			t.Errorf("the command of the directory has %d characters", l)
+		}
+	}
 	golden(t, "windows_env.golden", RenderPowerShellEnvFile(map[string]string{
 		"PLAIN":    "/dev/sdb",
 		"QUOTE":    "it's",

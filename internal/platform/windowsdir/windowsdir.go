@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package windowsdir makes the directories of a Windows node whose files the
+// deployer runs or trusts. Windows lets every user make directories in the
+// root of a drive and in C:\ProgramData, so a directory that is there can
+// belong to anybody: it is tested before it is used. The functions are
+// PowerShell 5.1.
+package windowsdir
+
+import (
+	"context"
+	"regexp"
+	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+)
+
+// The accounts by their SIDs, which do not depend on the language of Windows.
+const (
+	sidAdministrators   = "S-1-5-32-544"
+	sidSystem           = "S-1-5-18"
+	sidTrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+)
+
+// The accounts of the functions. Only tests on a machine without administrator
+// rights change them.
+var (
+	// Trusted are the accounts that can own and change the directories.
+	Trusted = []string{sidAdministrators, sidSystem, sidTrustedInstaller}
+	// Owner owns what the deployer makes, and Administrators has all rights
+	// there, as SYSTEM has.
+	Owner, Administrators = sidAdministrators, sidAdministrators
+)
+
+// Function is a function of PowerShell with its name.
+type Function struct{ Name, Text string }
+
+// Functions are those of this package, the ones that others use first. They
+// are short: a command line has little room.
+//
+// The rights in the numbers: 0xD0156 is every right to change a file or a
+// directory, or what is in it (write and append data and attributes, delete,
+// delete children, change the rights and the owner). In the root of a drive
+// Windows lets the users make directories, which changes none of the present
+// ones: 0xD0040 leaves that out. 0x50000000 are the generic rights to write
+// and to do all.
+var Functions = []Function{
+	{Name: "die", Text: `function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }`},
+	{Name: "item", Text: `function item($p) { Get-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }`},
+	{Name: "discard", Text: `function discard($p) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }`},
+	{Name: "sid", Text: `function sid($s) { New-Object Security.Principal.SecurityIdentifier $s }`},
+	// The current user is the administrator that the deployer logs in as.
+	{Name: "trust_login", Text: `function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }`},
+	{Name: "unsafe", Text: `function unsafe($i, $mask) {
+  $t = [Security.Principal.SecurityIdentifier]
+  $a = $i.GetAccessControl('Owner, Access')
+  $o = $a.GetOwner($t).Value
+  if ($ok -notcontains $o) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
+  foreach ($r in $a.GetAccessRules($true, $true, $t)) {
+    $s = $r.IdentityReference.Value
+    if ($r.AccessControlType -eq 'Allow' -and $ok -notcontains $s -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000))) { return "can be changed by $(who $s)" }
+  }
+}`},
+	{Name: "who", Text: `function who($s) { try { (sid $s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }`},
+	// The test of one directory of a path, which must be there.
+	{Name: "check_dir", Text: `function check_dir($p) {
+  $i = item $p
+  if (-not $i.PSIsContainer) { die "$p is no directory" }
+  $bad = unsafe $i $(if ($p.Length -gt 3) { 0xD0156 } else { 0xD0040 })
+  if ($bad) { die "$p $bad" }
+}`},
+	// The test of everything in a directory. An upload belongs to the login
+	// user until it is placed. $ok is a new variable here, which += would not
+	// fill.
+	{Name: "check_files", Text: `function check_files($d, $mask) {
+  $ok = $ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d) {
+    $bad = unsafe $i $mask
+    if ($bad) { die "$($i.FullName) $bad" }
+  }
+}`},
+	// The rights of a directory of the deployer.
+	{Name: "rights", Text: `function rights($users) {
+  $a = New-Object Security.AccessControl.DirectorySecurity
+  $a.SetAccessRuleProtection($true, $false)
+  $a.SetOwner((sid $me))
+  $all = @(@($adm, 'FullControl'), @('S-1-5-18', 'FullControl'))
+  if ($users) { $all += , @('S-1-5-32-545', 'ReadAndExecute') }
+  foreach ($r in $all) {
+    $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (sid $r[0]), $r[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+  }
+  $a
+}`},
+	// Every user can make directories in the root of a drive. So a new one is
+	// made under a name that nobody can know, with its rights, and then gets
+	// its own name, which fails when that is taken.
+	{Name: "new_dir", Text: `function new_dir($p, $a) {
+  if (item $p) { return }
+  $t = "$p." + [guid]::NewGuid().ToString('N')
+  [void][IO.Directory]::CreateDirectory($t, $a)
+  try { [IO.Directory]::Move($t, $p); 'dir made' }
+  catch { discard $t; if (-not (item $p)) { throw } }
+}`},
+	// make_dir makes a directory that all can read and run, with its parents. It
+	// tests one that is there, with what is in it, before it changes the
+	// rights. It says when it made the directory.
+	{Name: "make_dir", Text: `function make_dir($d) {
+  $a = rights $true; $cur = ''
+  foreach ($n in $d.Split('\')) {
+    $cur = if ($cur) { $cur.TrimEnd('\') + '\' + $n } else { $n + '\' }
+    $made = new_dir $cur $a
+    if ((item $cur).LinkType) { die "$cur is a link" }
+    check_dir $cur
+  }
+  check_files $d 0xD0156
+  (item $d).SetAccessControl($a)
+  $made
+}`},
+	// The test of a directory in C:\ProgramData, where the users have rights in
+	// every directory that has none of its own. Its owner counts, and the
+	// rights in $mask.
+	{Name: "check_owner", Text: `function check_owner($d, $mask) {
+  trust_login
+  $i = item $d
+  if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
+  $bad = unsafe $i $mask
+  if ($bad) { die "$d $bad" }
+}`},
+	// base_dir is for the parent of such a directory. Users can have the right
+	// to make files in it, but none to rename or delete what is there.
+	{Name: "base_dir", Text: `function base_dir($d) {
+  [void](new_dir $d (rights $false))
+  check_owner $d 0xD0040
+}`},
+	// secure_dir makes a directory that only the Administrators and SYSTEM can
+	// open. The owner decides whether one that is there is used. When it has
+	// its rights nobody else can add a file, so the files are tested last.
+	{Name: "secure_dir", Text: `function secure_dir($d) {
+  $a = rights $false
+  [void](new_dir $d $a)
+  check_owner $d 0
+  (item $d).SetAccessControl($a)
+  check_files $d 0
+}`},
+}
+
+var (
+	wordRe = regexp.MustCompile(`[A-Za-z_]+`)
+	// indentRe is what a function needs only for the reader.
+	indentRe = regexp.MustCompile(`\n +`)
+)
+
+// Script is the PowerShell of calls with the functions that they use, those
+// of this package and more.
+func Script(calls []string, more ...Function) string {
+	body := strings.Join(calls, "\n")
+	used := map[string]bool{}
+	functions := append(Functions[:len(Functions):len(Functions)], more...)
+	var visit func(text string)
+	visit = func(text string) {
+		for _, w := range wordRe.FindAllString(text, -1) {
+			if used[w] {
+				continue
+			}
+			for _, f := range functions {
+				if f.Name == w {
+					used[w] = true
+					visit(f.Text)
+				}
+			}
+		}
+	}
+	visit(body)
+	trusted := make([]string, 0, len(Trusted))
+	for _, s := range Trusted {
+		trusted = append(trusted, connector.PSQuote(s))
+	}
+	var b strings.Builder
+	// The connector sets this too, but not on the machine of the deployer.
+	b.WriteString("$ErrorActionPreference = 'Stop'; $ok = @(" + strings.Join(trusted, ", ") + "); $me = " + connector.PSQuote(Owner) +
+		"; $adm = " + connector.PSQuote(Administrators) + "\n")
+	for _, f := range functions {
+		if used[f.Name] {
+			b.WriteString(indentRe.ReplaceAllString(f.Text, "\n") + "\n")
+		}
+	}
+	return b.String() + body
+}
+
+// SecureCommands are the commands that make dir a directory that only the
+// Administrators and SYSTEM can open. base, when set, is its parent, a
+// directory of the deployer too. They are two: a command line has little room,
+// and nobody can swap what is below a parent that passed.
+func SecureCommands(base, dir string) []string {
+	var cmds []string
+	if base != "" {
+		cmds = append(cmds, Script([]string{"base_dir " + connector.PSQuote(base)}))
+	}
+	return append(cmds, Script([]string{"secure_dir " + connector.PSQuote(dir)}))
+}
+
+// Secure runs SecureCommands on a node.
+func Secure(conn connector.Connector, base, dir string) error {
+	ex := &step.Executor{Conn: conn, Windows: true}
+	for _, cmd := range SecureCommands(base, dir) {
+		s := step.Step{Name: "directory " + dir, PowerShell: true, Apply: cmd}
+		if _, err := ex.Run(context.Background(), &s); err != nil {
+			return err
+		}
+	}
+	return nil
+}

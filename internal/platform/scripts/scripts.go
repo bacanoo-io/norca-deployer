@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -166,25 +167,6 @@ func RenderPowerShellEnvFile(env map[string]string) string {
 	return sb.String()
 }
 
-// windowsDirCommand creates the state directory of a Windows node and sets
-// its access list: full control for the Administrators (S-1-5-32-544) and
-// SYSTEM (S-1-5-18), inherited by every file in it, and nothing inherited
-// from ProgramData (which lets every user read). The groups are named by
-// their SIDs, which do not depend on the language of Windows. A file the
-// deployer uploads later takes this list, so the environment file with its
-// secrets is never readable by others.
-func windowsDirCommand(dir string) string {
-	return "$dir = " + connector.PSQuote(dir) + `
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$acl = New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
-  $id = New-Object System.Security.Principal.SecurityIdentifier $sid
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-}
-(Get-Item -LiteralPath $dir).SetAccessControl($acl)`
-}
-
 // WindowsCommand builds the PowerShell that runs an uploaded script on a
 // Windows node; the connector sends it with -EncodedCommand.
 //
@@ -271,8 +253,11 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 	windows := t.isWindows()
 
 	if windows {
-		if out, err := conn.ExecuteCommand(windowsDirCommand(WindowsStateDir)); err != nil {
-			return fmt.Errorf("failed to create %s: %w (output: %s)", WindowsStateDir, err, out)
+		// Only the Administrators and SYSTEM can open the directory, and a
+		// file that is uploaded later takes its rights: the environment file
+		// with its secrets is never readable by others.
+		if err := windowsdir.Secure(conn, WindowsDeployerDir, WindowsStateDir); err != nil {
+			return err
 		}
 	} else if err := conn.MkdirAll(StateDir, 0700); err != nil {
 		return fmt.Errorf("failed to create %s: %w", StateDir, err)

@@ -1,9 +1,105 @@
-$dir = 'C:\ProgramData\norca-deployer\scripts'
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$acl = New-Object System.Security.AccessControl.DirectorySecurity
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
-  $id = New-Object System.Security.Principal.SecurityIdentifier $sid
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule $id, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+$ErrorActionPreference = 'Stop'; $ok = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $me = 'S-1-5-32-544'; $adm = 'S-1-5-32-544'
+function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }
+function item($p) { Get-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }
+function discard($p) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }
+function sid($s) { New-Object Security.Principal.SecurityIdentifier $s }
+function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+function unsafe($i, $mask) {
+$t = [Security.Principal.SecurityIdentifier]
+$a = $i.GetAccessControl('Owner, Access')
+$o = $a.GetOwner($t).Value
+if ($ok -notcontains $o) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
+foreach ($r in $a.GetAccessRules($true, $true, $t)) {
+$s = $r.IdentityReference.Value
+if ($r.AccessControlType -eq 'Allow' -and $ok -notcontains $s -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000))) { return "can be changed by $(who $s)" }
 }
-(Get-Item -LiteralPath $dir).SetAccessControl($acl)
+}
+function who($s) { try { (sid $s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }
+function rights($users) {
+$a = New-Object Security.AccessControl.DirectorySecurity
+$a.SetAccessRuleProtection($true, $false)
+$a.SetOwner((sid $me))
+$all = @(@($adm, 'FullControl'), @('S-1-5-18', 'FullControl'))
+if ($users) { $all += , @('S-1-5-32-545', 'ReadAndExecute') }
+foreach ($r in $all) {
+$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (sid $r[0]), $r[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+}
+$a
+}
+function new_dir($p, $a) {
+if (item $p) { return }
+$t = "$p." + [guid]::NewGuid().ToString('N')
+[void][IO.Directory]::CreateDirectory($t, $a)
+try { [IO.Directory]::Move($t, $p); 'dir made' }
+catch { discard $t; if (-not (item $p)) { throw } }
+}
+function check_owner($d, $mask) {
+trust_login
+$i = item $d
+if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
+$bad = unsafe $i $mask
+if ($bad) { die "$d $bad" }
+}
+function base_dir($d) {
+[void](new_dir $d (rights $false))
+check_owner $d 0xD0040
+}
+base_dir 'C:\ProgramData\norca-deployer'
+
+$ErrorActionPreference = 'Stop'; $ok = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'); $me = 'S-1-5-32-544'; $adm = 'S-1-5-32-544'
+function die($m) { [Console]::Out.WriteLine("error $m"); exit 1 }
+function item($p) { Get-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }
+function discard($p) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $p }
+function sid($s) { New-Object Security.Principal.SecurityIdentifier $s }
+function trust_login { $script:ok += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+function unsafe($i, $mask) {
+$t = [Security.Principal.SecurityIdentifier]
+$a = $i.GetAccessControl('Owner, Access')
+$o = $a.GetOwner($t).Value
+if ($ok -notcontains $o) { return "belongs to $(who $o) and not to the Administrators or SYSTEM" }
+foreach ($r in $a.GetAccessRules($true, $true, $t)) {
+$s = $r.IdentityReference.Value
+if ($r.AccessControlType -eq 'Allow' -and $ok -notcontains $s -and -not ([int]$r.PropagationFlags -band 2) -and ([int]$r.FileSystemRights -band ($mask -bor 0x50000000))) { return "can be changed by $(who $s)" }
+}
+}
+function who($s) { try { (sid $s).Translate([Security.Principal.NTAccount]).Value } catch { $s } }
+function check_files($d, $mask) {
+$ok = $ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d) {
+$bad = unsafe $i $mask
+if ($bad) { die "$($i.FullName) $bad" }
+}
+}
+function rights($users) {
+$a = New-Object Security.AccessControl.DirectorySecurity
+$a.SetAccessRuleProtection($true, $false)
+$a.SetOwner((sid $me))
+$all = @(@($adm, 'FullControl'), @('S-1-5-18', 'FullControl'))
+if ($users) { $all += , @('S-1-5-32-545', 'ReadAndExecute') }
+foreach ($r in $all) {
+$a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (sid $r[0]), $r[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+}
+$a
+}
+function new_dir($p, $a) {
+if (item $p) { return }
+$t = "$p." + [guid]::NewGuid().ToString('N')
+[void][IO.Directory]::CreateDirectory($t, $a)
+try { [IO.Directory]::Move($t, $p); 'dir made' }
+catch { discard $t; if (-not (item $p)) { throw } }
+}
+function check_owner($d, $mask) {
+trust_login
+$i = item $d
+if ($i.LinkType -or -not $i.PSIsContainer) { die "$d is no directory" }
+$bad = unsafe $i $mask
+if ($bad) { die "$d $bad" }
+}
+function secure_dir($d) {
+$a = rights $false
+[void](new_dir $d $a)
+check_owner $d 0
+(item $d).SetAccessControl($a)
+check_files $d 0
+}
+secure_dir 'C:\ProgramData\norca-deployer\scripts'
