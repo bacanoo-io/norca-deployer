@@ -637,6 +637,28 @@ func TestLocalNorca_FileGone(t *testing.T) {
 	}
 }
 
+// Two runs of the deployer use the directory of the CLI at once: a private file
+// that the other one removes in the middle of the test is no error.
+func TestLocalSecure_FileGone(t *testing.T) {
+	_, data := windowsdirtest.ProgramData(t)
+	dir := data + `\deployer`
+	if err := windowsdir.Secure(windowsdirtest.Conn{}, "", dir); err != nil {
+		t.Fatal(err)
+	}
+	p := dir + `\cli-0123456789abcdef.body`
+	windowsdirtest.WriteFile(t, p, "x")
+	const before = "$bad=unsafe $i $mask"
+	change := swap("check_files", before, "Remove-Item -LiteralPath $i.FullName; "+before)
+	for _, cmd := range windowsdir.SecureCommands("", dir) {
+		if out, err := (windowsdirtest.Conn{Longer: true}).ExecuteCommand(change(cmd)); err != nil {
+			t.Errorf("%v: %s", err, out)
+		}
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Error("the test shows nothing: the file is there")
+	}
+}
+
 // An alias of PowerShell comes before a function, so no function can have the
 // name of one.
 func TestLocalNorca_NoAlias(t *testing.T) {

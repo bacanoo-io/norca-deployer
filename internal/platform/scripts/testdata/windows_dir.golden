@@ -51,7 +51,7 @@ foreach($m in([ADSI]"WinNT://./$n,group").Invoke('Members')){try{$sid::new(([ADS
 function who($s){try{$sid::new($s).Translate([Security.Principal.NTAccount]).Value}catch{$s}}
 function check_files($d,$mask){$ok=$ok+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 foreach($i in Get-ChildItem -Force -Recurse -LiteralPath $d){$bad=unsafe $i $mask
-if($bad){die "$($i.FullName) $bad"}}}
+if($bad -and(item $i.FullName)){die "$($i.FullName) $bad"}}}
 function rights($more){$a=New-Object Security.AccessControl.DirectorySecurity
 $a.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$adm)(A;OICI;FA;;;SY)$more",6)
 $a}

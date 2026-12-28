@@ -97,12 +97,13 @@ var Functions = []Function{
 }`},
 	// The test of everything in a directory. An upload belongs to the login
 	// user until it is placed. $ok is a new variable here, which += would not
-	// fill.
+	// fill. A file that is gone meanwhile is no error: another run removes the
+	// files of its calls.
 	{Name: "check_files", Text: `function check_files($d, $mask) {
   $ok = $ok + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   foreach ($i in Get-ChildItem -Force -Recurse -LiteralPath $d) {
     $bad = unsafe $i $mask
-    if ($bad) { die "$($i.FullName) $bad" }
+    if ($bad -and (item $i.FullName)) { die "$($i.FullName) $bad" }
   }
 }`},
 	// The rights of a directory of the deployer. $more are entries of others.
