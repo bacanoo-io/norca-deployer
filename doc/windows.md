@@ -71,19 +71,26 @@ Windows lets every user read what is in `C:\ProgramData` and make files there. S
 | `config_dir`, `tls_dir` | full | read | nothing |
 | `data_dir` itself | full | full | read the directory, but make nothing in it |
 | `data_dir\server`, `data_dir\client`, `data_dir\plugins` | full | full | nothing |
-| `data_dir\alloc` | as before | as before | as before |
+| `data_dir\alloc` | as before | full, beside what it had | as before |
 | `log_dir` | full | full | nothing |
 
 Nothing is inherited from above in the directories with rights of their own. What you should know:
 
 - **The account of the service.** The deployer reads it from the service `norca` on the node. SYSTEM is the usual one and needs no entry. If the service runs with another account, that account gets the rights of the table. If the node does not know the account, for example because no domain controller answers, the node stops, and nothing is changed. After you gave the service another account, run `apply` before you restart the service: the new account has no rights until then.
-- **What is tested first.** Every directory above must belong to an administrator, SYSTEM or TrustedInstaller, and nobody else can have the right to rename or delete what is in it. The directories of the table and all files in them must belong to an administrator or SYSTEM, and nobody else can have the right to change a file. In `data_dir` and `log_dir` they can belong to the account of the service too. Otherwise the node stops, and the error names the file. See [the owner of the files](#the-owner-of-the-files). A directory that is a link is refused: write the path of the directory itself in the plan.
-- **Rights that you gave by hand** in these directories are replaced. The output of `apply` names each account that loses its access. If a program must read the logs, for example, give its account a way that does not need a right in `log_dir`.
+- **What is tested first.** Every directory above must belong to an administrator, SYSTEM or TrustedInstaller, and nobody else can have the right to rename or delete what is in it. The directories of the table and all files in them must belong to an administrator or SYSTEM, and nobody else can have the right to change a file. In `data_dir` and `log_dir` they can belong to the account of the service too. A file whose rights the deployer cannot read does not pass. If a test fails, the node stops, and the error names the file. See [the owner of the files](#the-owner-of-the-files).
+- **Files that come meanwhile.** The agent writes nothing in `config_dir`, `tls_dir` and `data_dir\plugins`. If a file comes into one of them while it gets its rights, the node stops. The file gets a name that ends with `.refused`, and the error names it. Look at it. Delete it when you do not know it, else give it its name back and apply again.
+- **Links.** A directory of the table that is a link is refused, and so is a directory where another volume is mounted: write the path of the directory itself in the plan, and give the volume a drive letter. Only `data_dir\alloc` can be a link, for example to a larger drive. Then the link, the directory that it names and those above it must pass the test, and that directory keeps its rights as its own. For a volume that is mounted in `data_dir\alloc` the deployer tests only the link and changes no rights. If the service has an account of its own, give that account all rights on the volume.
+- **Uploads.** The files that the deployer uploads into `config_dir` and `tls_dir` belong to the Administrators at the end of an `apply`.
+- **Rights that you gave by hand** in these directories are replaced. The output of `apply` names each account that loses its access. It also names one that had its access from a directory above, but not the groups of all users. If a program must read the logs, for example, give its account a way that does not need a right in `log_dir`.
 - **The files of the tasks.** `data_dir\alloc` keeps the rights that it had, because the tasks use it with accounts of their own. So **users who can log in to the node can read the files of the tasks**, and secrets that a task has in a file are among them. The deployer does not test what is in it. On the first run Windows writes the inherited entries there again. A file that was moved there from elsewhere can lose an entry that came from its old place.
-- **Host volumes.** `apps_dir` and the `custom_host_volumes` in one of these directories keep the rights that they have, except in `data_dir\server`, `data_dir\client` and `data_dir\plugins`. A volume that is one of the directories of the table gets the rights of the table. Better give a volume a directory of its own elsewhere.
+- **Host volumes.** `apps_dir` and the `custom_host_volumes` in one of these directories keep the rights that they have, except in `data_dir\server`, `data_dir\client` and `data_dir\plugins`. A volume cannot be `config_dir`, `tls_dir`, `data_dir` or one of these three: `validate` refuses it. A volume that is `log_dir` gets the rights of the table, so a job without administrator rights cannot use it, and `validate` warns. Better give a volume a directory of its own elsewhere. If the deployer makes the directory above it in the same `apply`, the volume gets the rights of `C:\ProgramData`, and jobs can write there.
 - **Paths.** `validate` refuses a Windows node when `config_dir`, `tls_dir`, `data_dir` or `log_dir` is the root of a drive, a directory of the system (`C:\ProgramData`, `C:\Program Files`, `C:\Users`) or anywhere in `C:\Windows`. It also refuses `apps_dir`, `programs_dir`, `cni_bin_dir` or `cni_config_dir` in `config_dir`, `tls_dir` or `log_dir`, and `config_dir`, `tls_dir` or `log_dir` in `data_dir\alloc`.
 
-**After an update of the deployer:** on a node that an earlier version made, users of the node could read the secrets of Norca until the first `apply` with this version. The deployer cannot know whether somebody did, and it changes no key by itself. If people without administrator rights can log in to such a node, change the gossip key, the certificates and their keys, and the tokens after the update.
+**After an update of the deployer:** on a node that an earlier version made, users of the node could read the secrets of Norca until the first `apply` with this version. The deployer cannot know whether somebody did, and it changes no key by itself. If people without administrator rights can log in to such a node, do this after the update:
+
+1. Run `apply`.
+2. Restart the node, or at least end all sessions of other users. A program that opened a file before keeps its access until it ends.
+3. Then change the gossip key, the certificates and their keys, and the tokens, and apply again.
 
 These rules are tested with Windows PowerShell 5.1 on a development machine, not on a Windows Server and not with Windows containers.
 
@@ -112,7 +119,9 @@ icacls "D:\norca" /inheritance:d
 icacls "D:\norca" /remove:g "Authenticated Users"
 ```
 
-The first command makes the entries from above the directory's own, so that the second one can remove one of them. What is in the directory follows. This is usual on another drive than `C:`, where Windows lets every user change a directory that was made without rights of its own.
+The first command makes the entries from above the directory's own, so that the second one can remove one of them. What is in the directory follows. This is usual for a directory that was made in the root of a drive without rights of its own, on `C:` as on every other drive: Windows lets every user change it.
+
+If it is a directory of Norca or one above it, somebody else could have changed what the agent reads and runs. So first compare the files in `data_dir\plugins`, in `bin_dir` and the configuration with their source, or replace them. Then use the two commands. The deployer does not take such a right away by itself.
 
 ## Scripts
 
