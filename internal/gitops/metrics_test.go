@@ -4,9 +4,11 @@
 package gitops
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -79,5 +81,42 @@ func TestDaemon_Metrics(t *testing.T) {
 		if tc.want == http.StatusOK && !strings.Contains(w.Body.String(), "# TYPE norca_deployer_gitops_runs_total counter") {
 			t.Fatalf("body %s", w.Body.String())
 		}
+	}
+}
+
+// blockedWriter is a client that reads nothing until end.
+type blockedWriter struct {
+	once         sync.Once
+	reached, end chan struct{}
+}
+
+func (b *blockedWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.reached) })
+	<-b.end
+	return len(p), nil
+}
+
+// A client that asks for the metrics and does not read them holds up nobody: the runs, the
+// polls and the check of the nodes go on, and other clients get theirs.
+func TestMetrics_SlowReader(t *testing.T) {
+	m := NewMetrics()
+	m.watchNodes()
+	b := &blockedWriter{reached: make(chan struct{}), end: make(chan struct{})}
+	var client sync.WaitGroup
+	client.Go(func() { m.Write(b) })
+	defer client.Wait()
+	defer close(b.end)
+	<-b.reached
+	done := make(chan struct{})
+	client.Go(func() {
+		defer close(done)
+		m.polled("shop", "ok")
+		m.nodeCheckFailed()
+		m.Write(io.Discard)
+	})
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Error("the others wait for the client")
 	}
 }

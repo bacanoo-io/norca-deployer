@@ -4,6 +4,7 @@
 package gitops
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -174,8 +175,15 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.Write(w)
 }
 
-// Write writes the metrics in the Prometheus text format.
+// Write writes the metrics in the Prometheus text format. Nobody waits for w: a client
+// that does not read would hold up the runs, which count.
 func (m *Metrics) Write(w io.Writer) {
+	var b bytes.Buffer
+	m.collect(&b)
+	_, _ = w.Write(b.Bytes()) // the client is gone
+}
+
+func (m *Metrics) collect(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

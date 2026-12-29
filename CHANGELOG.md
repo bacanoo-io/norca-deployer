@@ -402,6 +402,9 @@ GitHub release.
 
 ### Fixed
 
+- A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the runs
+  of all bindings, the polls and the webhooks for up to a minute. It needed an answer that is larger than the network
+  buffers of the system.
 - An `apply` after one that was cut while it switched to the next link root goes on with the new root. It moved the files
   of the new root into place and then stopped with `the link root key ... is not the key of its certificate`, before
   the ACL policies and all that follows them. Only the `apply` after it worked. `gitops daemon` used the old root for
