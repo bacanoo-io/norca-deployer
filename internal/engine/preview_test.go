@@ -30,6 +30,8 @@ type previewHost struct {
 	writes int
 	// unreadable is a file that is there and cannot be read.
 	unreadable string
+	// before, when set, gets the command or the path of each question first.
+	before func(string)
 	// table is the table of nftables that nft -f loaded.
 	table string
 	// answer, when set, answers a command before the host does.
@@ -43,6 +45,9 @@ func newPreviewHost(plan *config.DeploymentPlan, arch, probe string) *previewHos
 }
 
 func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
+	if h.before != nil {
+		h.before(cmd)
+	}
 	if err := h.refuses(cmd); err != nil {
 		return err.Error(), err
 	}
@@ -70,6 +75,9 @@ func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
 }
 
 func (h *previewHost) ReadFile(p string) ([]byte, error) {
+	if h.before != nil {
+		h.before(p)
+	}
 	if p == h.unreadable {
 		return nil, errors.New("sftp: permission denied")
 	}
@@ -77,6 +85,9 @@ func (h *previewHost) ReadFile(p string) ([]byte, error) {
 }
 
 func (h *previewHost) FileExists(p string) (bool, error) {
+	if h.before != nil {
+		h.before(p)
+	}
 	h.mu.Lock()
 	dir := h.dirs[p]
 	h.mu.Unlock()

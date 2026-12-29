@@ -27,6 +27,7 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -340,6 +341,53 @@ func answerFirst(h *previewHost, f func(cmd string) (string, error, bool)) {
 			return out, err, ok
 		}
 		return next(cmd)
+	}
+}
+
+// The checks before the first change go through the nodes one after the other.
+// Nodes that stop to answer after their probe cost their wait only once, all
+// at the same time.
+func TestPreviewNodes_HangBeforeChecks(t *testing.T) {
+	const limit = 500 * time.Millisecond
+	c := appliedCluster(t, twoClientsPlan+"    - {host: 10.0.0.4, hostname: c3}\n")
+	setReadLimit(t, limit)
+	end := make(chan struct{})
+	defer close(end)
+	var mu sync.Mutex
+	hung := map[string]time.Time{}
+	for _, host := range []string{"10.0.0.2", "10.0.0.3", "10.0.0.4"} {
+		var probed atomic.Bool
+		c.hosts[host].before = func(what string) {
+			if what == libvirt.RecordPath { // the last question of the probe
+				probed.Store(true)
+				return
+			}
+			if !probed.Load() {
+				return
+			}
+			mu.Lock()
+			if hung[host].IsZero() {
+				hung[host] = time.Now()
+			}
+			mu.Unlock()
+			<-end
+		}
+	}
+	r := c.runner()
+	nodes, err := c.previewWith(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	times := slices.SortedFunc(maps.Values(hung), time.Time.Compare)
+	if len(times) != 3 || times[2].Sub(times[0]) >= limit {
+		t.Errorf("the nodes are asked one after the other: %v", times)
+	}
+	for _, n := range nodes {
+		if ok := n.Host == "10.0.0.1"; ok != (n.Error == "") || !ok && !strings.HasSuffix(n.Error, ": the node gave no answer within 500ms") {
+			t.Errorf("%s: %q", n.Host, n.Error)
+		}
 	}
 }
 

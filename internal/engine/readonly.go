@@ -127,6 +127,14 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	ctx = r.reading.ctx
 	r.openBastions(ctx)
 	r.probeAll(ctx, all)
+	// The checks go through the nodes one after the other, and each node that
+	// does not answer any more would hold them up. So all are asked at once
+	// first: a connection whose limit is over fails at once from then on.
+	r.eachNode(all, func(t *target) {
+		if t.err == nil {
+			_ = connector.Answers(t.conn)
+		}
+	})
 	for _, check := range r.checksBeforeChange(masters, all) {
 		if err := check(); err != nil && ctx.Err() == nil {
 			r.reading.refuse(err)
