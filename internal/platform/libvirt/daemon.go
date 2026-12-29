@@ -126,7 +126,7 @@ func DetectMonolithic(conn connector.Connector, p *Profile) (*Profile, error) {
 	if p.Family != host.FamilyRHEL || !p.Modular {
 		return p, nil
 	}
-	out, err := conn.ExecuteCommand("systemctl is-enabled libvirtd.service 2>/dev/null || true")
+	out, err := connector.Query(conn, "systemctl is-enabled libvirtd.service 2>/dev/null || true")
 	if err != nil {
 		return nil, fmt.Errorf("libvirt: the state of libvirtd.service: %w", err)
 	}
@@ -176,12 +176,21 @@ func StoppableSockets(sockets []string) (stoppable, kept []string) {
 
 // InactiveSockets returns the sockets of a systemd profile that are not
 // active, in the order of the profile: after the daemon steps, those whose
-// service ran. nil on OpenRC, which has no sockets.
+// service ran. A preview did not run the steps, so it leaves out those whose
+// service does not run. nil on OpenRC, which has no sockets.
 func InactiveSockets(conn connector.Connector, p *Profile) ([]string, error) {
 	if len(p.Sockets) == 0 {
 		return nil, nil
 	}
-	out, err := conn.ExecuteCommand("for s in " + quoteAll(p.Sockets) + `; do systemctl is-active --quiet "$s" || echo "$s"; done`)
+	cmd := "for s in " + quoteAll(p.Sockets) + `; do systemctl is-active --quiet "$s" || echo "$s"; done`
+	if _, ok := conn.(*connector.PreviewConn); ok {
+		cmd = ""
+		for _, s := range p.Sockets {
+			q := connector.ShellQuote(s)
+			cmd += "systemctl is-active --quiet " + q + " || ! systemctl is-active --quiet " + connector.ShellQuote(socketService(s)) + " || echo " + q + "\n"
+		}
+	}
+	out, err := connector.Query(conn, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("libvirt: the state of the sockets: %w", err)
 	}

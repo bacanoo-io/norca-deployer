@@ -45,7 +45,7 @@ var CheckDeadline = 60 * time.Second
 // the daemon: an unknown answer never allows a restart on its own.
 func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 	deadline := time.Now().Add(CheckDeadline)
-	out, err := conn.ExecuteCommand(virshSystem + "list --name")
+	out, err := connector.Query(conn, virshSystem+"list --name")
 	if err != nil {
 		return nil, true
 	}
@@ -55,8 +55,8 @@ func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 			break
 		}
 		q := connector.ShellQuote(d)
-		job, jerr := conn.ExecuteCommand(virshSystem + "domjobinfo " + q)
-		st, serr := conn.ExecuteCommand(virshSystem + "domstate --reason " + q)
+		job, jerr := connector.Query(conn, virshSystem+"domjobinfo "+q)
+		st, serr := connector.Query(conn, virshSystem+"domstate --reason "+q)
 		jt := parseJobType(job)
 		state, reason := parseStateReason(st)
 		if jerr != nil && serr == nil && state == stateShutOff {
