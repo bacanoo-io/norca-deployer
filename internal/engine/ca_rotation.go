@@ -197,6 +197,9 @@ func newCARotationFiles(plan *config.DeploymentPlan, store *state.Store, readOnl
 		disk:     localCADisk{store},
 		readOnly: readOnly,
 	}
+	if readOnly {
+		f.disk = readOnlyCADisk{}
+	}
 	f.cert, f.key = ownCAPaths(plan)
 	if cert, key, configured := caPaths(plan); configured {
 		f.planCert, f.planKey, f.planNames = cert, key, true
@@ -227,6 +230,9 @@ func (f caRotationFiles) none() bool {
 // lock keeps other runs from changing the rotation. Who changes it takes the lock before it
 // reads the state. The error of a lock that another run has is errFileLocked.
 func (f caRotationFiles) lock() (unlock func(), err error) {
+	if f.readOnly {
+		return nil, state.ErrReadOnly // the lock is a file too
+	}
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", f.dir, err)
 	}
@@ -680,6 +686,14 @@ type caDisk interface {
 	// remove removes a file if it is there.
 	remove(path string) error
 }
+
+// readOnlyCADisk is the disk of a run that only reads.
+type readOnlyCADisk struct{}
+
+func (readOnlyCADisk) write(string, []byte, os.FileMode) error { return state.ErrReadOnly }
+func (readOnlyCADisk) writeKey(string, []byte) error           { return state.ErrReadOnly }
+func (readOnlyCADisk) rename(string, string) error             { return state.ErrReadOnly }
+func (readOnlyCADisk) remove(string) error                     { return state.ErrReadOnly }
 
 type localCADisk struct{ store *state.Store }
 

@@ -1177,6 +1177,39 @@ func TestCARotation_JSON(t *testing.T) {
 	}
 }
 
+// The files of a run that only reads refuse every change, whoever asks for it.
+func TestCARotationFiles_ReadOnly(t *testing.T) {
+	for _, step := range []caStep{caPrepared, caDrop} {
+		c := newRotationCase(t, testVault(t), false).at(t, step)
+		if err := os.Remove(c.path("certs/norca-ca.pem")); err != nil { // there is something to repair
+			t.Fatal(err)
+		}
+		before := dirTree(t, c.plan.BaseDir())
+		f := c.reader()
+		for name, change := range map[string]func(rot *caRotation) error{
+			"prepare": func(rot *caRotation) error { return f.prepare(rot, c.next.KeyPEM) },
+			"write":   f.write, "settle": f.settle, "cancel": f.cancel, "end": f.end,
+			"advance": func(rot *caRotation) error { return f.advance(rot, caTrust) },
+			"rename":  func(*caRotation) error { return f.moveOver(f.key, f.nextKey) },
+			"remove":  func(*caRotation) error { return f.removeOwn(f.key) },
+			"lock": func(*caRotation) error {
+				_, err := f.lock()
+				return err
+			},
+		} {
+			rot := *c.rot
+			err := change(&rot)
+			if possible := step == caPrepared && name != "end" || step == caDrop && name != "advance" && name != "cancel"; possible && !errors.Is(err, state.ErrReadOnly) {
+				t.Errorf("%s at the step %s: %v", name, step, err)
+			}
+			if err == nil || rot.Step != step {
+				t.Errorf("%s at the step %s: error %v, the step is %s now", name, step, err, rot.Step)
+			}
+		}
+		sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	}
+}
+
 // Two runs do not change a rotation at the same time.
 func TestCARotationFiles_Lock(t *testing.T) {
 	c := newRotationCase(t, nil, true) // certs/ does not exist
