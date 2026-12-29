@@ -2,31 +2,38 @@
 
 <!-- description: Before Norca is configured, `apply` can install packages with apt, dnf or apk, place programs and run scripts: sh or bash on Linux nodes, PowerShell on Windows nodes. -->
 
-Before Norca is configured, `apply` can install packages on Linux nodes, and place programs and run scripts on Linux and Windows nodes. Packages are written in **one block per package manager**; a node takes only the block of its own package manager. Windows nodes take no packages; their scripts run in Windows PowerShell. A [program](#programs) that is one file needs no package.
+Before `apply` configures Norca on a node, it can install packages, place programs and run scripts. Packages are for Linux nodes only. Programs and scripts are for Linux and Windows nodes.
 
-Order on each node:
+The plan has one block of packages per package manager, and a node takes only the block of its own package manager. The scripts of Windows nodes run in Windows PowerShell. A [program](#programs) that is one file needs no package.
 
-1. `pre_install` scripts
-2. Repositories and package installation (one install transaction; with a [`libvirt` block](libvirt.md) its packages are in it, each checked for a candidate first, and CRB is enabled before it when `enable_crb` asks)
-3. On OpenRC (Alpine): the init system is made ready to start the services of the packages (below)
-4. The [`libvirt` step](libvirt.md) on the VM hosts: the daemon's units, the TLS files and settings of live migration, the restart
-5. The [programs](#programs)
-6. `post_packages` scripts
-7. Tuning, directories, Norca binary, CNI, certificates, `norca.hcl`, firewall (with the libvirt rules), service
-8. `post_install` scripts (after the agent was restarted and is healthy, or was unchanged)
+## The order on a node
 
-**An error in any step stops that node.**
+`apply` does this on each node, in this order:
 
-**A `post_packages` script can start a service that the packages installed**, such as Docker. On an Alpine node the deployer prepares OpenRC for that before the scripts run, on every apply and whatever `tuning.apply_sysctl` says:
+1. It runs the `pre_install` scripts.
+2. It adds the repositories and installs the packages in one install transaction. If the plan has a [`libvirt` block](libvirt.md), the packages of that block are in the same transaction, and `apply` first checks that each of them has a candidate. If `enable_crb` of that block asks for it, `apply` enables the CRB repository before the transaction.
+3. On OpenRC (Alpine), it makes the init system ready to start the services of the packages (see below).
+4. On the VM hosts, it runs the [`libvirt` step](libvirt.md): the units of the daemon, the TLS files and settings of live migration, and the restart.
+5. It places the [programs](#programs).
+6. It runs the `post_packages` scripts.
+7. It sets up the tuning, the directories, the Norca binary, CNI, the certificates, `norca.hcl`, the firewall (with the libvirt rules) and the service.
+8. It runs the `post_install` scripts, after the agent was restarted and is healthy, or was unchanged.
 
-- it reads the dependencies of the services again (`rc-update -u`, while OpenRC runs). OpenRC keeps them in a cache that it renews only when `/etc/init.d` or `/etc/conf.d` is newer than the cache; a cache written while the clock was ahead (a virtual machine whose clock starts on local time and is then set back by NTP) would hide a service apk just installed, and `rc-service docker start` would start dockerd without the services it needs. The cache is a file of `/run`: renewing it changes nothing else and restarts nothing;
-- it mounts the cgroups: the `cgroups` service of OpenRC goes into the `sysinit` runlevel when no cgroup file system is mounted (the cloud images of Alpine do not mount one), and is started while OpenRC runs. Docker needs them (`failed to start daemon: Devices cgroup isn't mounted`), and so does the agent: a client that runs as root does not start without its cgroups (`client cannot run tasks without its cgroups`). Cgroups that something else mounted (a container) are left alone.
+An error in any step stops that node.
 
-A `pre_install` script runs before the packages and before this step. On systemd nodes there is no such step: the packages reload the units of systemd themselves, and systemd mounts the cgroups.
+### Services of the packages on Alpine
+
+A `post_packages` script can start a service that the packages installed, such as Docker. On an Alpine node, the deployer prepares OpenRC for this before the scripts run. It does so on every apply, whatever `tuning.apply_sysctl` says.
+
+First, the deployer reads the dependencies of the services again (`rc-update -u`, while OpenRC runs). OpenRC keeps them in a cache, and it renews the cache only when `/etc/init.d` or `/etc/conf.d` is newer than the cache. A cache can be from a time when the clock was ahead, for example on a virtual machine whose clock starts on local time and is then set back by NTP. Such a cache hides a service that apk installed a moment ago, and `rc-service docker start` then starts dockerd without the services that it needs. The cache is a file of `/run`, so renewing it changes nothing else and restarts nothing.
+
+Then the deployer mounts the cgroups. If no cgroup file system is mounted, it puts the `cgroups` service of OpenRC into the `sysinit` runlevel, and starts the service while OpenRC runs. The cloud images of Alpine do not mount a cgroup file system, but Docker needs the cgroups (`failed to start daemon: Devices cgroup isn't mounted`). The agent needs them too: a client that runs as root does not start without its cgroups (`client cannot run tasks without its cgroups`). If something else mounted the cgroups, such as a container, the deployer leaves them alone.
+
+A `pre_install` script runs before the packages and before this step. On systemd nodes there is no such step, because the packages reload the units of systemd themselves, and systemd mounts the cgroups.
 
 ## Which block a node takes
 
-Before it changes anything, the deployer finds out what every node is (see [`host_facts`](configuration.md#host_facts)): its family (Debian and Ubuntu are the `debian` family) and its package manager.
+Before it changes anything, the deployer finds out what every node is (see [`host_facts`](configuration.md#host_facts)): its family and its package manager. Debian and Ubuntu are the `debian` family.
 
 | Block | Nodes | Status |
 | --- | --- | --- |
@@ -34,12 +41,10 @@ Before it changes anything, the deployer finds out what every node is (see [`hos
 | `host_packages.dnf` | package manager `dnf`: RHEL 9+, Rocky Linux 9+, AlmaLinux 9+ (dnf 4 and dnf5) | supported |
 | `host_packages.apk` | package manager `apk`: Alpine 3.22+ (apk 2.14 and apk 3) | supported |
 
-- A node whose own block selects nothing for it gets nothing.
-- **A forgotten block is an error.** When a block of another manager selects packages for a node and the node's own manager has no block, `apply` fails before any node is changed: `node [10.0.0.5]: the node uses dnf, but host_packages has packages for its roles only in apt`.
-- **`validate` warns, `apply` decides.** `validate` does not connect to the nodes, so it cannot know their package managers. When every Linux node of the inventory takes packages or repositories of a block (entries without `roles` or `hosts` that narrow them to some nodes) and another manager has no block, it prints a warning and the plan stays valid: `[WARN] host_packages: every Linux node of the inventory takes packages or repositories of host_packages.apt, and the plan has no block for dnf or apk: it works only if every Linux node uses apt. apply checks this against the package manager it finds on each node, before it changes anything`. With `-o json` the warning is in `warnings`. A plan whose nodes all use that manager needs nothing more; otherwise add the block of the other manager, or narrow the entries with `roles` or `hosts`.
-- A node with `host_facts.package_manager: none` (a system without a package manager) must not get any package.
+- A node gets nothing if the block of its package manager selects nothing for it.
+- A node with `host_facts.package_manager: none` is a system without a package manager. The plan must not give it any package.
 - `update_cache` and `lock_timeout` are common to all blocks.
-- Each block has the keys of its own format. A key of another block's repositories (`suite` in `dnf`, `baseurl` in `apt`, `tagged` in `apt`) or an unknown key is an error of the plan, with its line.
+- Each block has the keys of its own format. An unknown key is an error of the plan, with its line. So is a key that belongs to the repositories of another block, such as `suite` in `dnf`, `baseurl` in `apt` or `tagged` in `apt`.
 
 A cluster with Debian, RHEL and Alpine nodes writes the three blocks:
 
@@ -57,7 +62,15 @@ host_packages:
 ```
 
 > [!NOTE]
-> Plans of earlier deployer versions had `repositories` and `install` directly under `host_packages`; such a plan is refused with a message that names `host_packages.apt`. Move both lists into `apt` unchanged.
+> Plans of earlier versions of the deployer had `repositories` and `install` directly under `host_packages`. The deployer refuses such a plan with a message that names `host_packages.apt`. Move both lists into `apt` unchanged.
+
+### A block that is missing
+
+A forgotten block is an error. If a block of another package manager selects packages for a node and the plan has no block for the package manager of the node, `apply` fails before any node is changed: `node [10.0.0.5]: the node uses dnf, but host_packages has packages for its roles only in apt`.
+
+`validate` only warns about this, and `apply` decides. `validate` does not connect to the nodes, so it cannot know their package managers. If every Linux node of the inventory takes packages or repositories of one block and another package manager has no block, `validate` prints a warning and the plan stays valid: `[WARN] host_packages: every Linux node of the inventory takes packages or repositories of host_packages.apt, and the plan has no block for dnf or apk: it works only if every Linux node uses apt. apply checks this against the package manager it finds on each node, before it changes anything`. Entries that `roles` or `hosts` narrow to some nodes do not count for this. With `-o json` the warning is in `warnings`.
+
+If all nodes of the plan use that package manager, the plan needs nothing more. If not, add the block of the other package manager, or narrow the entries with `roles` or `hosts`.
 
 ## APT repositories
 
@@ -80,19 +93,19 @@ Each repository becomes:
 | File on the node | Content |
 | --- | --- |
 | `/etc/apt/sources.list.d/norca-<name>.sources` | deb822 source with `Signed-By` |
-| `/etc/apt/keyrings/norca-<name>.asc` or `.gpg` | The key (ASCII-armored or binary), uploaded from the operator machine |
-| `/etc/apt/preferences.d/norca-<name>.pref` | Pin, when `pin_priority` is set |
-| `/etc/apt/auth.conf.d/norca-<name>.conf` (0600) | Credentials, when `auth` is set |
+| `/etc/apt/keyrings/norca-<name>.asc` or `.gpg` | The key (ASCII-armored or binary), uploaded from the machine of the operator |
+| `/etc/apt/preferences.d/norca-<name>.pref` | The pin, if `pin_priority` is set |
+| `/etc/apt/auth.conf.d/norca-<name>.conf` (0600) | The credentials, if `auth` is set |
 
-**Keys:** exactly one of `key` (inline) or `key_file` is required; unsigned repositories are not supported. The node never downloads a key.
+Every repository needs a key, in exactly one of `key` (inline) or `key_file`. Unsigned repositories are not supported. The node never downloads a key.
 
-**Flat repositories:** `suite: "./"` without `components`.
+For a flat repository, write `suite: "./"` without `components`.
 
-**Pins:** `pin_priority` writes an APT preference for the repository's packages (`pin_packages`, default all). Without `pin_release` the pin is `Pin: origin "<host>"`, which applies to **every** repository on that host. Use `pin_release` (e.g. `n=bookworm-backports` or `o=MyCorp,a=stable`) to target one repository. A priority above 1000 also allows downgrades.
+`pin_priority` writes an APT preference for the packages of the repository. The preference is for the packages in `pin_packages`, and by default for all of them. Without `pin_release`, the pin is `Pin: origin "<host>"`, which applies to every repository on that host. To target one repository, use `pin_release`, for example `n=bookworm-backports` or `o=MyCorp,a=stable`. A priority above 1000 also allows downgrades.
 
-**Credentials:** only in `auth` (the password may be an `!enc:` secret). Credentials in the URI are rejected because source files are world-readable. Credentials need an `https` repository: `validate` refuses `auth` with an `http` URI, where basic auth would travel in clear text.
+Write credentials only in `auth`. The password can be an `!enc:` secret. The deployer refuses credentials in the URI, because every user of the node can read the source files. Credentials need an `https` repository: `validate` refuses `auth` with an `http` URI, because basic auth travels in clear text there.
 
-**Dropped repositories:** the files of the deployer's repositories that the plan no longer gives a node (`norca-*` sources, keyrings, pins and credentials) are removed from it, also when the node gets nothing else from `host_packages`.
+If the plan does not give a repository to a node any more, the deployer deletes the files of this repository from the node: the `norca-*` sources, keyrings, pins and credentials. It does so also when the node gets nothing else from `host_packages`.
 
 ## Packages
 
@@ -111,21 +124,27 @@ host_packages:
         sha256: ""                      # optional; only for a file name without {arch}
 ```
 
-- Installation uses `apt-get install -y --no-install-recommends --allow-change-held-packages` with `--force-confdef --force-confold`, so local configuration files are kept. Afterwards the installed versions are checked against the requested ones.
-- **A package with a `version` (or a local `.deb`) ends at that version**, also when the node has a newer one (an upgrade by hand or by unattended-upgrades, a lower version in the plan): the install then adds `--allow-downgrades`. As with apk, the plan's version wins.
-- `hold: true` holds the package; when the plan no longer asks for the hold, the deployer releases it. A held package without a `version` is installed once and then stays at its version (as with apk); give it a `version` to move it with the plan.
-- `update_cache` (default `true`) runs `apt-get update` first; with `update_cache: false` it runs only when the files of a repository changed, so a new repository is indexed, and again on the next apply until an update has read them (a digest in `/var/lib/norca-deployer/apt-index/`), so a failed update is retried. `lock_timeout` (default 300 s) waits for the dpkg lock.
-- The names and versions follow the rules of Debian.
+The deployer installs with `apt-get install -y --no-install-recommends --allow-change-held-packages`, and with `--force-confdef --force-confold`, so local configuration files are kept. Afterwards it checks the installed versions against the requested ones.
+
+A package with a `version` (or a local `.deb`) ends at that version, also when the node has a newer one. A node can have a newer version because of an upgrade by hand or by unattended-upgrades, or because the plan has a lower version than before. The install then adds `--allow-downgrades`. As with apk, the version of the plan wins.
+
+`hold: true` holds the package. If the plan does not ask for the hold any more, the deployer releases it. A held package without a `version` is installed once and then stays at its version, as with apk. To change the version with the plan, give the package a `version`.
+
+`update_cache` (default `true`) runs `apt-get update` first. With `update_cache: false`, it runs only when the files of a repository changed, so that a new repository is indexed. It runs again on the next apply until an update has read these files, so a failed update is tried again. The deployer keeps a digest for this in `/var/lib/norca-deployer/apt-index/`.
+
+`lock_timeout` (default 300 s) is how long the deployer waits for the dpkg lock.
+
+The names and versions follow the rules of Debian.
 
 ### Local `.deb` files (no repository)
 
-Not every site has an APT repository. A package with `file` is copied from the operator machine to `/var/lib/norca-deployer/debs/` and installed from there:
+Not every site has an APT repository. The deployer copies a package with `file` from the machine of the operator to `/var/lib/norca-deployer/debs/` and installs it from there:
 
-- `{arch}` in `file` is the Debian name of the node's architecture (`amd64`, `arm64`, `armhf`, `i386`);
-- the file is copied again only when its SHA-256 differs;
-- `dpkg-deb -f` checks the package name and version in the file;
-- when a node gets only local files and no repository, `apt-get update` is skipped, so the node may be offline;
-- dependencies must come from the node's existing sources or from more `file` entries.
+- `{arch}` in `file` is the Debian name of the architecture of the node (`amd64`, `arm64`, `armhf`, `i386`).
+- The file is copied again only when its SHA-256 differs.
+- `dpkg-deb -f` checks the package name and version in the file.
+- If a node gets only local files and no repository, `apt-get update` is skipped, so the node can be offline.
+- Dependencies must come from the sources that the node has already, or from more `file` entries.
 
 `validate` checks that the file exists for every architecture of the selected nodes.
 
@@ -148,14 +167,18 @@ Each repository becomes:
 
 | File on the node | Content |
 | --- | --- |
-| `/etc/yum.repos.d/norca-<name>.repo` | The repository `norca-<name>`: `baseurl` or `metalink`, `enabled=1`, `gpgcheck=1`, `gpgkey=file://…`, `priority`, `includepkgs`, `excludepkgs`, and the credentials of `auth` (then the file is 0600) |
-| `/etc/pki/rpm-gpg/norca-<name>.asc` | The key, uploaded from the operator machine |
+| `/etc/yum.repos.d/norca-<name>.repo` | The repository `norca-<name>`: `baseurl` or `metalink`, `enabled=1`, `gpgcheck=1`, `gpgkey=file://…`, `priority`, `includepkgs`, `excludepkgs`, and the credentials of `auth`. With credentials the file is 0600 |
+| `/etc/pki/rpm-gpg/norca-<name>.asc` | The key, uploaded from the machine of the operator |
 
-- **Location:** exactly one of `baseurl` or `metalink`, an `http`/`https` URL; the dnf variables `$releasever` and `$basearch` may be used.
-- **Keys:** exactly one of `key` or `key_file`, an ASCII-armored OpenPGP public key (rpm imports no binary key). Every repository is checked with its key (`gpgcheck=1`); unsigned repositories are not supported.
-- **Credentials:** only in `auth` (the password may be an `!enc:` secret and must be one line). dnf reads them from the repository file, which is then readable by root only. Credentials in the URL are rejected, and so is `auth` with an `http` `baseurl` or `metalink` (credentials need an `https` repository). A repository with credentials cannot be used by the install script of a scaled machine at boot (see [node scaling machines](node-scaling-machines.md)).
-- When the key or the file of a repository changed, `dnf makecache --repo=norca-<name>` reads its metadata, so a wrong URL or key fails at that step; and again on the next apply until it has read them (a digest in `/var/lib/norca-deployer/dnf-index/`), so a failed read is retried.
-- The files of the deployer's repositories that the plan no longer gives a node (`norca-*.repo` and their keys) are removed from it, so a dropped repository does not stay enabled; also when the node gets nothing else from `host_packages`.
+The location of a repository is exactly one of `baseurl` or `metalink`, with an `http` or `https` URL. The URL can contain the dnf variables `$releasever` and `$basearch`.
+
+Every repository needs a key, in exactly one of `key` or `key_file`. The key is an ASCII-armored OpenPGP public key, because rpm imports no binary key. dnf checks every repository with its key (`gpgcheck=1`). Unsigned repositories are not supported.
+
+Write credentials only in `auth`. The password can be an `!enc:` secret, and it must be one line. dnf reads the credentials from the repository file, which only root can read then. The deployer refuses credentials in the URL. It also refuses `auth` with an `http` `baseurl` or `metalink`, because credentials need an `https` repository. The install script of a scaled machine cannot use a repository with credentials at boot (see [node scaling machines](node-scaling-machines.md)).
+
+If the key or the file of a repository changed, `dnf makecache --repo=norca-<name>` reads its metadata, so a wrong URL or key fails at that step. The command runs again on the next apply until it has read the metadata, so a failed read is tried again. The deployer keeps a digest for this in `/var/lib/norca-deployer/dnf-index/`.
+
+If the plan does not give a repository to a node any more, the deployer deletes its files from the node (`norca-*.repo` and the key), so a dropped repository does not stay enabled. It does so also when the node gets nothing else from `host_packages`.
 
 ## dnf packages
 
@@ -173,20 +196,41 @@ host_packages:
         file: rpms/mycorp-tool-1.0-1.{arch}.rpm   # local .rpm, {arch} -> x86_64 | aarch64
 ```
 
-- Installation uses `dnf -y install --setopt=install_weak_deps=False` (no weak dependencies, as apt installs no recommended packages), with `--refresh` while `update_cache` is on and a repository is used. Afterwards the installed versions are checked with `rpm -q`.
-- **Versions** are `[epoch:]version-release`. A version without an epoch matches the installed version of any epoch (`27.3.1-1.el9` matches `3:27.3.1-1.el9`).
-- **A package with a `version` (or a local `.rpm`) ends at that version**, also when the node has a newer one: when `dnf install` left it at another version, `dnf downgrade` takes it to the plan's. As with apk and apt, the plan's version wins.
-- **A package without a version is installed once.** The deployer names it to `dnf install` only when it is missing, because dnf 4 upgrades an installed package that an install names (as `apt-get install` does, while dnf5 does not). So such a package stays at the version it was installed with; pin a `version` to move it with the plan.
-- **`hold: true`** adds a versionlock entry for the installed version; when the plan no longer asks for the hold, the deployer deletes it. The versionlock command is installed by a step before the holds when a package is held: the `python3-dnf-plugin-versionlock` plugin of dnf 4 (RHEL 9 and 10), nothing on dnf5, which has its own. A held package whose version changes in the plan is released for the install and held again afterwards.
-- **`lock_timeout`** (default 300 s): before every dnf call the deployer waits until no other `dnf`, `yum` or `rpm` process runs, at most this long, and then fails the node. dnf 4 waits for its own lock without an end, and dnf and rpm stop at once on the lock of the rpm database, so this wait is the deployer's.
-- **Local `.rpm` files** work as local `.deb` files do: copied to `/var/lib/norca-deployer/rpms/` when their SHA-256 differs, checked with `rpm -qp` (name and version), installed with `dnf install /path/file.rpm` (dnf does not check the signature of a local file; the SHA-256 of the plan does). `{arch}` is the RPM name of the architecture (`x86_64`, `aarch64`). A node with only local files gets no `--refresh`, but dnf still reads the metadata of the node's enabled repositories when it has none cached.
-- The names and versions follow the rules of RPM.
+The deployer installs with `dnf -y install --setopt=install_weak_deps=False`. This installs no weak dependencies, as apt installs no recommended packages. While `update_cache` is on and a repository is used, the command also has `--refresh`. Afterwards the deployer checks the installed versions with `rpm -q`.
+
+A version has the form `[epoch:]version-release`. A version without an epoch matches the installed version of any epoch, so `27.3.1-1.el9` matches `3:27.3.1-1.el9`.
+
+A package with a `version` (or a local `.rpm`) ends at that version, also when the node has a newer one. If `dnf install` left the package at another version, `dnf downgrade` takes it to the version of the plan. As with apk and apt, the version of the plan wins.
+
+A package without a version is installed once. The deployer names it to `dnf install` only when it is missing, because dnf 4 upgrades an installed package that an install names. `apt-get install` does the same, but dnf5 does not. So such a package stays at the version that it was installed with. To change the version with the plan, pin a `version`.
+
+`hold: true` adds a versionlock entry for the installed version. If the plan does not ask for the hold any more, the deployer removes the entry. If a held package gets another version in the plan, the deployer releases it for the install and holds it again afterwards. If a package is held, a step before the holds installs the versionlock command. On dnf 4 (RHEL 9 and 10) this is the plugin `python3-dnf-plugin-versionlock`. On dnf5 the step installs nothing, because dnf5 has its own versionlock.
+
+Before every dnf call, the deployer waits until no other `dnf`, `yum` or `rpm` process runs, but at most as long as `lock_timeout` says (default 300 s). If one still runs after that time, the node fails. The deployer does this wait itself, because dnf 4 waits for its own lock without an end, and dnf and rpm stop at once on the lock of the rpm database.
+
+The names and versions follow the rules of RPM.
+
+### Local `.rpm` files
+
+Local `.rpm` files work as local `.deb` files do. The deployer copies a file to `/var/lib/norca-deployer/rpms/` when its SHA-256 differs, checks its name and version with `rpm -qp`, and installs it with `dnf install /path/file.rpm`. dnf does not check the signature of a local file. The SHA-256 of the plan is the check instead.
+
+`{arch}` is the RPM name of the architecture (`x86_64`, `aarch64`). If a node gets only local files, the install has no `--refresh`. But if the node has no metadata of its enabled repositories in the cache, dnf still reads them.
 
 ### SELinux
 
-On a RHEL node where SELinux is enforcing or permissive, `apply` restores the SELinux labels of what it wrote (`restorecon`), after the service and before the agent is started, when it changed something on the node. The deployer uploads a file next to its place and moves it there, and a moved file keeps the label of where it came from, which systemd refuses for the unit and the binary. The labels of the binary, the unit, the configuration and certificates, the CNI directories, the tuning and DNS files and the dnf repository files are restored with everything below them; the data, log and application volume directories get only their own label (their contents belong to the agent and the allocations).
+If SELinux is enforcing or permissive on a RHEL node and `apply` changed something there, `apply` restores the SELinux labels of what it wrote (`restorecon`). It does this after the service and before it starts the agent. This is necessary because the deployer uploads a file next to its place and then moves it there. A moved file keeps the label of the place that it came from, and systemd refuses this label for the unit and the binary.
 
-Under SELinux enforcing `apply` prints one warning per node and goes on: Norca under SELinux enforcing is not verified yet; set SELinux to permissive if the agent or its drivers are denied.
+`apply` restores these labels with everything below them:
+
+- The binary and the unit.
+- The configuration and certificates.
+- The CNI directories.
+- The tuning and DNS files.
+- The dnf repository files.
+
+The data directory, the log directory and the directories of the application volumes get only their own label, because their contents belong to the agent and the allocations.
+
+Norca under SELinux enforcing is not verified yet. `apply` prints one warning for each node under enforcing and goes on. If SELinux denies something to the agent or its drivers, set SELinux to permissive.
 
 ## apk repositories
 
@@ -207,16 +251,24 @@ The repositories become:
 
 | File on the node | Content |
 | --- | --- |
-| `/etc/apk/repositories.d/norca.list` | The repositories of the deployer, one line each (`@norca-<name> <url>` for a tagged one), written whole. `/etc/apk/repositories` stays yours. |
+| `/etc/apk/repositories.d/norca.list` | The repositories of the deployer, one line each (`@norca-<name> <url>` for a tagged one). The deployer writes this file whole, and `/etc/apk/repositories` stays yours |
 | `/etc/apk/keys/<key name>` | The key, under the name of the key file (or `key_name`) |
 
-- **Location:** `url` is the repository: the `http`/`https` directory above `<arch>/APKINDEX.tar.gz`. apk reads the `.list` files of `/etc/apk/repositories.d` from apk 2.14 (Alpine 3.20) on, and apk 3.
-- **Keys:** apk finds the key of a signed index by the name the signature carries, so a key keeps its own name: `key_file` is installed under its file name, and an inline `key` needs `key_name` (e.g. `packager-6165ee59.rsa.pub`, the name of the key that signed the index). The key is an RSA public key in PEM (`BEGIN PUBLIC KEY`), as apk keys are. Without a key the repository must be signed by a key apk has already (the keys of Alpine). Two different keys under one name are refused.
-- **No credentials.** apk reads credentials only from the URL in its repositories files, which every user of the node can read, so `auth` and a user in the `url` are refused. Reach a private repository through local `.apk` files (`file`, below) or a proxy that adds the credentials.
-- **Tagged repositories:** `tagged: true` writes the repository as `@norca-<name>`. apk takes a package from it only when the package names it (`repository: <name>` in `install`), so it cannot replace a package of Alpine.
-- When a key or the repositories file changed, `apk update` reads the indexes, so a wrong URL or key fails at that step; and again on the next apply until it has read them (a digest in `/var/lib/norca-deployer/apk-index/`), so a failed read is retried.
-- **Dropped repositories:** the repositories file is written whole. The deployer records the keys it installed (`/var/lib/norca-deployer/apk-keys`) and removes the key of a repository the plan no longer gives the node, unless a package owns it (the keys of Alpine stay). This happens also when the node gets nothing else from `host_packages`.
-- A package of a tagged repository the plan dropped stays in `/etc/apk/world` as `name@norca-<name>`, and apk refuses every change while a tag of the world has no repository. The node stops with a message that names the tag: keep the repository, or remove its packages (`apk del`) first.
+The location of a repository is its `url`: the `http` or `https` directory above `<arch>/APKINDEX.tar.gz`. apk reads the `.list` files of `/etc/apk/repositories.d` from apk 2.14 (Alpine 3.20) on, and apk 3 reads them too.
+
+apk finds the key of a signed index by the name that the signature carries, so a key keeps its own name. The deployer installs `key_file` under its file name. An inline `key` needs `key_name`, which is the name of the key that signed the index, for example `packager-6165ee59.rsa.pub`. The key is an RSA public key in PEM (`BEGIN PUBLIC KEY`), as apk keys are. A repository without a key must be signed by a key that apk has already (the keys of Alpine). The deployer refuses two different keys under one name.
+
+An apk repository cannot have credentials. apk reads credentials only from the URL in its repositories files, and every user of the node can read these files. So the deployer refuses `auth`, and it refuses a user in the `url`. To use a private repository, take local `.apk` files (see `file` below) or a proxy that adds the credentials.
+
+`tagged: true` writes the repository as `@norca-<name>`. apk takes a package from a tagged repository only when the package names it (`repository: <name>` in `install`), so the repository cannot replace a package of Alpine.
+
+If a key or the repositories file changed, `apk update` reads the indexes, so a wrong URL or key fails at that step. The command runs again on the next apply until it has read the indexes, so a failed read is tried again. The deployer keeps a digest for this in `/var/lib/norca-deployer/apk-index/`.
+
+### Repositories that the plan dropped
+
+The deployer writes the repositories file whole, so a dropped repository is not in it any more. For the keys, the deployer keeps a record of those that it installed (`/var/lib/norca-deployer/apk-keys`). If the plan does not give a repository to a node any more, the deployer deletes its key, unless a package owns the key. So the keys of Alpine stay. This happens also when the node gets nothing else from `host_packages`.
+
+A package of a tagged repository that the plan dropped stays in `/etc/apk/world` as `name@norca-<name>`. apk refuses every change while a tag of this file has no repository, so the node stops with a message that names the tag. Keep the repository, or remove its packages (`apk del`) first.
 
 ## apk packages
 
@@ -234,20 +286,33 @@ host_packages:
         file: apks/mycorp-tool-1.0-r0.{arch}.apk   # local .apk, {arch} -> x86_64 | aarch64
 ```
 
-- Installation is `apk add` of `name[@norca-<repository>][=version]` (with `-U` while `update_cache` is on and a repository is used) when a package is missing, not at its version, or its entry in `/etc/apk/world` is not the one the plan asks for. Afterwards the installed versions are checked (from `/lib/apk/db/installed`). `apk add` does not upgrade an installed package, so a package without a version is installed once; pin a `version` to move it with the plan.
-- **Versions** are `version-rN` (`1.7.27-r0`, `1.1.1w-r0`, `0.3.0_rc1-r2`).
-- **Holds are apk's own:** the version constraint of a package in `/etc/apk/world` keeps `apk upgrade` from moving it. `hold: true` keeps `name=version` there (the installed version when the plan names none). A package with a version and without `hold` is installed at that version and then released (its entry is the name alone), so `apk upgrade` may move it, as `apt upgrade` may move a package that is not held; the next `apply` installs the plan's version again.
-- **`lock_timeout`** (default 300 s): every apk call waits for the lock of apk this long (`apk --wait`), then fails the node.
-- **Local `.apk` files** work as local `.deb` files do: copied to `/var/lib/norca-deployer/apks/` when their SHA-256 differs and checked (the name and version of their `.PKGINFO`; packages of the format abuild builds). They are installed with `apk add --allow-untrusted --no-network`: apk refuses a file that no key of `/etc/apk/keys` signed, the file is the plan's own (its SHA-256), and the option holds for every package of the call, so the call takes nothing from the network. **The dependencies of a local file must be installed already**, from the repositories of the block (installed in the step before) or the node. apk holds a package of a local file at that file (its world entry names the file's checksum). `{arch}` is the name of Alpine (`x86_64`, `aarch64`).
-- The names and versions follow the rules of apk.
+The deployer installs with `apk add` of `name[@norca-<repository>][=version]`. While `update_cache` is on and a repository is used, the command also has `-U`. The command runs when a package is missing, when it is not at its version, or when its entry in `/etc/apk/world` is not the one that the plan asks for. Afterwards the deployer checks the installed versions (from `/lib/apk/db/installed`).
+
+A version has the form `version-rN`, for example `1.7.27-r0`, `1.1.1w-r0` or `0.3.0_rc1-r2`. `apk add` does not upgrade an installed package, so a package without a version is installed once. To change the version with the plan, pin a `version`.
+
+The holds are those of apk itself: a version constraint in `/etc/apk/world` keeps `apk upgrade` from changing the package. `hold: true` keeps `name=version` there, with the installed version if the plan names none. A package with a version and without `hold` is installed at that version and then released, so its entry is the name alone. `apk upgrade` can then change it, as `apt upgrade` can change a package that is not held. The next `apply` installs the version of the plan again.
+
+`lock_timeout` (default 300 s) is how long every apk call waits for the lock of apk (`apk --wait`). After that, the node fails.
+
+The names and versions follow the rules of apk.
+
+### Local `.apk` files
+
+Local `.apk` files work as local `.deb` files do. The deployer copies a file to `/var/lib/norca-deployer/apks/` when its SHA-256 differs, and checks the name and version in its `.PKGINFO`. The packages must have the format that abuild builds. `{arch}` is the name of the architecture in Alpine (`x86_64`, `aarch64`).
+
+The dependencies of a local file must be installed already. Either the step before installed them from the repositories of the block, or the node has them.
+
+The deployer installs local files with `apk add --allow-untrusted --no-network`. Without the first flag, apk refuses a file that no key of `/etc/apk/keys` signed. The deployer can use it because the file is the plan's own (its SHA-256). But it holds for every package of the call, so with the second flag the call takes nothing from the network. apk holds a package of a local file at that file, because the entry of the package in `/etc/apk/world` names the checksum of the file.
 
 ## Norca as a host package
 
-With `release.source: host-package` the norca binary comes from a package of `host_packages` (`release.package`, default `norca`). Every node must install it from the block of its own package manager; `apply` checks this for every node before it changes anything. The `norca` of `bin_dir` is then the package's file (`dpkg -L`, `rpm -ql` or `apk info -L` name it): when the package puts it elsewhere, such as `/usr/bin/norca`, it is linked there, and a binary of another source in its place (the downloaded one of `official`) is replaced by the link.
+With `release.source: host-package`, the norca binary comes from a package of `host_packages`. `release.package` names the package, and its default is `norca`. Every node must install the package from the block of its own package manager, and `apply` checks this for every node before it changes anything.
+
+The `norca` of `bin_dir` is then the file of the package, which `dpkg -L`, `rpm -ql` or `apk info -L` names. If the package puts the file elsewhere, such as `/usr/bin/norca`, the deployer links it into `bin_dir`. If a binary of another source is in that place, such as the downloaded one of `official`, the link replaces it.
 
 ## Programs
 
-`programs` places programs that are one file on the nodes, such as an exporter from a release page or a tool of your own. The deployer downloads them on the operator machine, so the nodes need no internet access.
+`programs` places programs that are one file on the nodes, such as an exporter from a release page or a tool of your own. The deployer downloads them on the machine of the operator, so the nodes need no internet access.
 
 ```hcl
 programs "node_exporter" {
@@ -275,13 +340,35 @@ scripts {
 
 The keys are listed in [programs](configuration.md#programs).
 
-- **The place.** A program goes into `programs_dir` under its name: `/opt/norca/programs/node_exporter`, on Windows `C:\norca-programs\node_exporter.exe`. `programs_dir` cannot be a directory of the system or one that jobs can write (see [Paths and volumes](networking-and-tuning.md#paths-and-volumes)). The directory and the files belong to root with mode 0755, on Windows to the Administrators and SYSTEM. Other users can read and run them.
-- **The download.** Each file is downloaded once for all nodes, compared with its digest and kept in `.norca-deployer/cache/`. A failure that can pass is tried again. All programs are there before the first node is changed. A redirect must lead to `https`, and `auth` is sent only to the host of the `url`.
-- **The upload.** A program is copied only when its digest on the node differs, first under another name. It takes its place only when it arrived whole. On Linux, a program that runs goes on with the old file. On Windows the old file of a running program becomes `<name>.exe.old`, and a later `apply` deletes it.
-- **The deployer does not start a program.** A `post_packages` script can set up a service with it. Name the program in `programs` of the script: without that, the script does not run for a new version, and the service goes on with the old one. This works in every phase, for example to stop a service in `pre_install`. When a node no longer gets the program, the scripts that name it run once more there, so they must expect that the file is missing.
-- **Removal.** The deployer keeps a record of its programs on each node, `/var/lib/norca-deployer/programs.json` (Windows: `C:\ProgramData\norca-deployer\programs.json`). A program that the node no longer gets is deleted, also after a change of `programs_dir`, and all of them are deleted when the node is decommissioned. The directory goes with the last program when the deployer made it and it is empty. If somebody else than root can change the directory by then, nothing is deleted and the node stops: the error names the directory, and another `programs_dir` does not help until its rights are right again. On Windows a program that still runs is deleted by the next `apply`, and a decommission stops with an error until it is stopped.
-- **Files of others stay as they are.** If a file with the name of a program is there and the record does not have it, the node stops with an error. Move the file away, or give the program another name. If the record cannot be read, the node stops too, and nothing is deleted.
-- **Node scaling.** A machine that [node scaling](node-scaling-machines.md) creates gets no programs, because no deployer visits it: put them into the image. `validate` warns about that.
+A machine that [node scaling](node-scaling-machines.md) creates gets no programs, because no deployer visits it. Put the programs into the image. `validate` warns about this.
+
+### The directory of the programs
+
+A program goes into `programs_dir` under its name: `/opt/norca/programs/node_exporter`, or on Windows `C:\norca-programs\node_exporter.exe`. `programs_dir` cannot be a directory of the system or one that jobs can write (see [Paths and volumes](networking-and-tuning.md#paths-and-volumes)). The directory and the files belong to root with mode 0755, and on Windows to the Administrators and SYSTEM. Other users can read and run them.
+
+### Download and upload
+
+The deployer downloads each file once for all nodes, compares it with its digest and keeps it in `.norca-deployer/cache/`. If a download fails for a reason that can pass, the deployer tries it again. All programs are on the machine of the operator before the first node is changed. A redirect must lead to `https`, and `auth` is sent only to the host of the `url`.
+
+The deployer copies a program to a node only when its digest there differs. It copies the program under another name first, and the program takes its place only when it arrived whole. On Linux, a program that runs goes on with the old file. On Windows, the old file of a running program becomes `<name>.exe.old`, and a later `apply` deletes it.
+
+### A service for a program
+
+The deployer does not start a program, but a `post_packages` script can set up a service with it. Name the program in `programs` of the script. Without that, the script does not run for a new version, and the service goes on with the old one. This works in every phase, for example to stop a service in `pre_install`.
+
+If a node does not get the program any more, the scripts that name it run once more there. So they must expect that the file is missing.
+
+### Removal of programs
+
+The deployer keeps a record of its programs on each node: `/var/lib/norca-deployer/programs.json`, or on Windows `C:\ProgramData\norca-deployer\programs.json`. It deletes a program that the node does not get any more, also after a change of `programs_dir`. When the node is decommissioned, it deletes all of them. If the deployer made the directory and it is empty, the directory goes with the last program.
+
+If somebody other than root can change the directory by then, nothing is deleted and the node stops. The error names the directory. Another `programs_dir` does not help until the rights of the directory are right again.
+
+On Windows, a program that still runs cannot be deleted at once. The next `apply` deletes it, and a decommission stops with an error until the program is stopped.
+
+### Files that the deployer did not place
+
+If a file with the name of a program is on the node and the record does not have it, the deployer leaves the file as it is, and the node stops with an error. Move the file away, or give the program another name. If the record cannot be read, the node stops too, and nothing is deleted.
 
 ## Scripts
 
@@ -302,24 +389,50 @@ scripts:
     always: false                     # true: run on every apply
 ```
 
-- Scripts run as root (on Windows: as the administrator of the connection) with their `interpreter` under `timeout`; a non-zero exit fails the node.
-- **A script is written for Linux or for Windows.** `bash` and `sh` run on Linux nodes, `powershell` (Windows PowerShell 5.1, `powershell.exe`) on Windows nodes. A script whose interpreter is of the other platform is skipped on a node without a warning: a `powershell` script on Linux nodes, a `bash` or `sh` script on Windows nodes.
-- **Without `interpreter`** a script runs with `bash` on Linux nodes and with `powershell` on Windows nodes. A plan with Linux and Windows nodes must therefore tell which one a script is for: `validate` refuses a script without `interpreter` and `families` whose `roles` and `hosts` select nodes of both platforms. Set `interpreter`, or `families` (`[windows]`, or Linux families).
-- `families` limits a script to the nodes of those families; other nodes skip it. Families must fit the interpreter: `interpreter: bash` or `sh` with `families: [windows]`, `interpreter: powershell` with a Linux family, and `families` naming `windows` and a Linux family without an interpreter are errors of `validate`.
-- `interpreter: sh` runs the script with the `/bin/sh` of the node (dash on Debian and Ubuntu, bash on RHEL, busybox ash on Alpine); write such a script without bash features. Alpine has no bash unless `host_packages.apk` installs it.
-- **A `bash` script on a node without bash is an error** of that node before anything is changed: install `bash` with `host_packages` (for a script after `pre_install`) or set `interpreter: sh`.
-- Environment variables are written to a private file (Linux: mode 0600; Windows: a directory only the Administrators and SYSTEM can open), read by the script runner and deleted afterwards. They never appear on a command line.
-- `programs` names [programs](#programs) of the plan that the script works with. The script then runs again when one of them has a new version on the node, or is no longer there.
-- After a successful run, the SHA-256 of the script, its environment and the digests of its `programs` is stored in `/var/lib/norca-deployer/scripts/<name>.sha256` (Windows: `C:\ProgramData\norca-deployer\scripts\<name>.sha256`). The script runs again only when one of these changed, or with `always: true`. **Write scripts so that a second run is harmless anyway.**
+A script runs as root, and on Windows as the administrator of the connection. It runs with its `interpreter` and under its `timeout`. If its exit code is not zero, the node fails.
 
-How a script runs on a Windows node (the environment file, the exit code, the timeout): [Windows nodes](windows.md#scripts).
+[Windows nodes](windows.md#scripts) describes how a script runs on a Windows node: the environment file, the exit code and the timeout.
+
+### The interpreter and the system of the node
+
+A script is written for Linux or for Windows. `bash` and `sh` run on Linux nodes, and `powershell` (Windows PowerShell 5.1, `powershell.exe`) runs on Windows nodes. If the interpreter of a script is for the other platform, the node skips the script without a warning. So Linux nodes skip a `powershell` script, and Windows nodes skip a `bash` or `sh` script.
+
+Without `interpreter`, a script runs with `bash` on Linux nodes and with `powershell` on Windows nodes. So a plan with Linux and Windows nodes must tell which of them a script is for. `validate` refuses a script without `interpreter` and `families` if its `roles` and `hosts` select nodes of both platforms. Set `interpreter`, or set `families` to `[windows]` or to Linux families.
+
+`families` limits a script to the nodes of those families, and other nodes skip it. The families must fit the interpreter, so these are errors of `validate`:
+
+- `interpreter: bash` or `sh` with `families: [windows]`.
+- `interpreter: powershell` with a Linux family.
+- `families` with `windows` and a Linux family, without an interpreter.
+
+`interpreter: sh` runs the script with the `/bin/sh` of the node: dash on Debian and Ubuntu, bash on RHEL, busybox ash on Alpine. Write such a script without bash features.
+
+If a node has no bash, a `bash` script is an error of that node before anything is changed. Alpine has no bash unless `host_packages.apk` installs it. Set `interpreter: sh`, or install `bash` with `host_packages`, which helps only the scripts after `pre_install`.
+
+### The environment of a script
+
+The deployer writes the environment variables to a private file, which the script runner reads and which is deleted afterwards. On Linux the file has mode 0600. On Windows it is in a directory that only the Administrators and SYSTEM can open. The variables never appear on a command line.
+
+### When a script runs again
+
+After a successful run, the deployer stores a SHA-256 of the script, its environment and the digests of its `programs`. The file is `/var/lib/norca-deployer/scripts/<name>.sha256`, or on Windows `C:\ProgramData\norca-deployer\scripts\<name>.sha256`. The script runs again only when one of these changed, or with `always: true`. Write your scripts so that a second run is harmless anyway.
+
+`programs` names [programs](#programs) of the plan that the script works with. The script then runs again when one of them has a new version on the node, or is not there any more.
 
 ## Validation
 
-`validate` and `plan` check package names and versions (Debian rules in `apt`, RPM rules in `dnf`, apk rules in `apk`), repository names, URIs and base URLs (`http`/`https` only), suites, components, architectures, pin expressions, dnf priorities and package filters, apk keys and their names, the tagged repositories of apk packages, script names, interpreters, families and environment variable names. Because of these checks, no plan value can inject shell commands or repository options. The values of script environments are not restricted: they are quoted for the shell, or as PowerShell literals on Windows, and reach the script as they are.
+`validate` and `plan` check:
 
-Which block each node takes is decided by `apply` from the facts of the nodes; `validate` only warns of a plan that works only if every Linux node uses the package managers it has blocks of (see [Which block a node takes](#which-block-a-node-takes)).
+- Package names and versions, with the Debian rules in `apt`, the RPM rules in `dnf` and the apk rules in `apk`.
+- Repository names, URIs and base URLs (`http` or `https` only), suites, components, architectures and pin expressions.
+- dnf priorities and package filters.
+- apk keys and their names, and the tagged repositories of apk packages.
+- Script names, interpreters, families and the names of environment variables.
+
+Because of these checks, no value of the plan can inject shell commands or repository options. The values of script environments are not restricted. They are quoted for the shell, or as PowerShell literals on Windows, and reach the script as they are.
+
+`apply` decides from the facts of the nodes which block each node takes. `validate` only warns about a plan that works only if every Linux node uses one of the package managers that have a block (see [Which block a node takes](#which-block-a-node-takes)).
 
 ## Privileges
 
-A non-root SSH user needs `connection.become: true`, with passwordless `sudo` or `doas` (`connection.become_method`; Alpine often has only `doas`: `permit nopass <user> as root`), or `sudo` with `become_password`.
+If the SSH user is not root, set `connection.become: true`. The user then needs passwordless `sudo` or `doas` (`connection.become_method`), or `sudo` with `become_password`. Alpine often has only `doas`, with the rule `permit nopass <user> as root`.
