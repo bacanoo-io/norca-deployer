@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -243,10 +244,8 @@ func (f caRotationFiles) read() (*caRotation, error) {
 	case errors.Is(err, os.ErrNotExist) && f.none():
 		return nil, nil
 	case errors.Is(err, os.ErrNotExist):
-		return nil, fmt.Errorf("a rotation of the cluster CA has lost its state: %s does not exist, but the next CA is there "+
-			"(%s, %s). To go on, restore the state from a backup of this directory. If no apply ran since "+
-			"`norca-deployer pki rotate-ca`, no node knows the next CA: then remove its two files",
-			f.state, f.nextCert, f.nextKey)
+		return nil, fmt.Errorf("a rotation of the cluster CA has lost its state: %s does not exist, but a next CA is there. %s",
+			f.state, f.withoutState())
 	case err != nil:
 		return nil, fmt.Errorf("failed to read the rotation of the cluster CA: %w", err)
 	}
@@ -267,6 +266,20 @@ func (f caRotationFiles) read() (*caRotation, error) {
 		return nil, f.end(rot)
 	}
 	return rot, nil
+}
+
+// withoutState says what a user can do with a rotation whose state nobody can read. The files can
+// be the only ones with a key, so nobody is told to delete them.
+func (f caRotationFiles) withoutState() string {
+	var there []string
+	for _, path := range []string{f.state, f.nextCert, f.nextKey} {
+		if !noLocalFile(path) {
+			there = append(there, path)
+		}
+	}
+	return "To go on, restore the state from a backup of this directory. If no apply ran since `norca-deployer pki rotate-ca`, " +
+		"no node knows the next CA. And if the files are your own, they are of no rotation. In both cases move them away, and do " +
+		"not delete them: " + strings.Join(there, ", ")
 }
 
 // check finds a state that is not complete, and reads its certificates.

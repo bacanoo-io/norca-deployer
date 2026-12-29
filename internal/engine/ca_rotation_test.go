@@ -867,7 +867,7 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		set  func(*testing.T, *rotationCase)
-		want []string
+		want []string // with a ! what the error does not say
 	}{
 		{"broken JSON", func(t *testing.T, c *rotationCase) {
 			writeFiles(t, c.plan.BaseDir(), map[string]string{stateFile: `{"step":`})
@@ -879,11 +879,15 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 		{"another old CA", edit(func(rot *caRotation) { rot.OldPEM = other.CertPEM }), []string{"ca-rotation.json", "old CA"}},
 		{"another next CA", edit(func(rot *caRotation) { rot.Next = rot.Old }), []string{"ca-rotation.json", "next CA"}},
 		{"no next CA", edit(func(rot *caRotation) { rot.NextPEM = nil }), []string{"ca-rotation.json", "next CA"}},
-		{"the state is lost", remove(stateFile), []string{"ca-rotation.json", "norca-ca-next.pem", "norca-ca-next-key.pem", "restore"}},
+		{"the state is lost", remove(stateFile), []string{"ca-rotation.json", "norca-ca-next.pem, ", "norca-ca-next-key.pem", "restore", "your own", "move them away"}},
 		{"only the key is left", func(t *testing.T, c *rotationCase) {
 			remove(stateFile)(t, c)
 			remove("certs/norca-ca-next.pem")(t, c)
-		}, []string{"ca-rotation.json", "norca-ca-next-key.pem", "restore"}},
+		}, []string{"ca-rotation.json", "norca-ca-next-key.pem", "restore", "!norca-ca-next.pem"}},
+		{"only the certificate is left", func(t *testing.T, c *rotationCase) {
+			remove(stateFile)(t, c)
+			remove("certs/norca-ca-next-key.pem")(t, c)
+		}, []string{"ca-rotation.json", "norca-ca-next.pem", "restore", "!norca-ca-next-key.pem"}},
 		{"another CA in certs", func(t *testing.T, c *rotationCase) {
 			writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca.pem": string(other.CertPEM)})
 		}, []string{"norca-ca.pem", "ca-rotation.json", describeCA(other.Certificate)}},
@@ -898,7 +902,7 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 					t.Fatalf("%s: got %+v", name, rot)
 				}
 				for _, w := range tt.want {
-					if !strings.Contains(err.Error(), w) {
+					if text, not := strings.CutPrefix(w, "!"); strings.Contains(err.Error(), text) == not {
 						t.Errorf("%s: %v\nwants %q", name, err, w)
 					}
 				}

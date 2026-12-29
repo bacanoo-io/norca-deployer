@@ -219,8 +219,13 @@ func TestRotateCA_Configured(t *testing.T) {
 	if !rot.Configured || string(rot.NextPEM) != readFile(t, o.CACert) || string(rot.OldPEM) != readFile(t, filepath.Join(own, "ca.pem")) || res.PlainKey {
 		t.Errorf("got %+v, %+v", rot, res)
 	}
-	if key := readFile(t, filepath.Join(plan.BaseDir(), "certs", "norca-ca-next-key.pem")); !strings.HasPrefix(key, crypto.EncryptedPrefix) {
+	copies := RotateCAOptions{CACert: filepath.Join(plan.BaseDir(), "certs", "norca-ca-next.pem"), CAKey: filepath.Join(plan.BaseDir(), "certs", "norca-ca-next-key.pem")}
+	if key := readFile(t, copies.CAKey); !strings.HasPrefix(key, crypto.EncryptedPrefix) {
 		t.Error("the copy of the key is in plain text")
+	}
+	// Nobody is told to move the files of a rotation that runs.
+	if _, err := RotateCA(plan, vault, copies, time.Now()); err == nil || !strings.Contains(err.Error(), "begun already") {
+		t.Errorf("a second rotation with the copies: %v", err)
 	}
 	f := newCARotationFiles(plan, state.New(plan, vault), false)
 	for _, to := range []caStep{caTrust, caIssue} {
@@ -292,6 +297,13 @@ func TestRotateCA_Refuses(t *testing.T) {
 			put(t, c, nextCACert, cert)
 			put(t, c, nextCAKey, key)
 		}
+	}
+	// nameNext gives the files of the next CA other names.
+	nameNext := func(t *testing.T, c *rotateCase, cert, key string) {
+		t.Helper()
+		put(t, c, cert, readFile(t, c.o.CACert))
+		put(t, c, key, readFile(t, c.o.CAKey))
+		c.o.CACert, c.o.CAKey = filepath.Join(c.plan.BaseDir(), cert), filepath.Join(c.plan.BaseDir(), key)
 	}
 	for _, tt := range []struct {
 		name       string
@@ -387,6 +399,16 @@ func TestRotateCA_Refuses(t *testing.T) {
 			next(func(c *x509.Certificate) { c.MaxPathLenZero = true })(t, c)
 			c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
 		}, []string{"--ca-cert", "node CA"}},
+		{"the names of the copies", true, func(t *testing.T, c *rotateCase) {
+			nameNext(t, c, "certs/norca-ca-next.pem", "certs/norca-ca-next-key.pem")
+		}, []string{"--ca-cert", "norca-ca-next.pem", "another name"}},
+		{"the name of the copy of the key", true, func(t *testing.T, c *rotateCase) {
+			nameNext(t, c, "certs/mine.pem", "certs/norca-ca-next-key.pem")
+		}, []string{"--ca-key", "norca-ca-next-key.pem", "another name"}},
+		{"the name of the first copy of the key", true, func(t *testing.T, c *rotateCase) {
+			cert := pemCertificates([]byte(readFile(t, c.o.CACert)))[0]
+			nameNext(t, c, "certs/mine.pem", "certs/norca-ca-new-"+fingerprint(cert)[:16]+"-key.pem")
+		}, []string{"--ca-key", "norca-ca-new-", "another name"}},
 		{"content for a path", true, func(t *testing.T, c *rotateCase) { c.o.CAKey = readFile(t, c.o.CAKey) }, []string{"--ca-key", "not its content"}},
 		{"nobody was asked", false, func(_ *testing.T, c *rotateCase) { c.o.Immediately = true }, []string{"--immediately", "--yes"}},
 		{"cancel with others", false, func(_ *testing.T, c *rotateCase) { c.o.Cancel, c.o.LostKey = true, true }, []string{"--cancel"}},

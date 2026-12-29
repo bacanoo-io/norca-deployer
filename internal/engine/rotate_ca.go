@@ -107,6 +107,11 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: answer the question with yes, or give --yes")
 	}
 	files := newCARotationFiles(plan, state.New(plan, vault), false)
+	if noLocalFile(files.state) { // the files of a rotation that runs have these names
+		if err := o.notACopy(files.nextCert, files.nextKey); err != nil {
+			return nil, err
+		}
+	}
 	certPath, _, _ := caPaths(plan)
 	switch {
 	case !plan.Security.TLSEnabled:
@@ -142,6 +147,9 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, err
 	}
 	rot = newCARotation(old, next, now)
+	if err := o.notACopy(files.newKey(rot)); err != nil {
+		return nil, err
+	}
 	_, _, rot.Configured = caPaths(plan)
 	rot.Immediately, rot.LostKey = o.Immediately, o.LostKey
 	if err := rot.notDistrusted(plan); err != nil {
@@ -184,6 +192,18 @@ func (o RotateCAOptions) Check() error {
 		return errors.New("--cancel gives up a rotation and goes with no option of a new one")
 	case (o.CACert == "") != (o.CAKey == ""):
 		return errors.New("--ca-cert and --ca-key name the two files of the next CA, and one of them is missing")
+	}
+	return nil
+}
+
+// notACopy is the error of a next CA in a file that has the name of a copy which the rotation
+// makes: it would write over the file of the user, and remove it.
+func (o RotateCAOptions) notACopy(copies ...string) error {
+	for _, f := range []struct{ flag, path string }{{"--ca-cert", o.CACert}, {"--ca-key", o.CAKey}} {
+		if slices.ContainsFunc(copies, func(path string) bool { return sameLocalFile(f.path, path) }) {
+			return fmt.Errorf("%s %s: the rotation makes a copy of the next CA with this name, and removes it at the end. "+
+				"Give your files another name, and begin again", f.flag, f.path)
+		}
 	}
 	return nil
 }
