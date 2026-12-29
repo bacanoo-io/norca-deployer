@@ -4,11 +4,9 @@
 package main
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
@@ -92,7 +90,7 @@ func runStatus(cmd *cobra.Command, format string) error {
 	if report == nil {
 		return failed(plan, err)
 	}
-	reading := &statusReading{metadata: plan.Metadata, report: report, hostKeys: sortedHostKeys(runner.Notes().NewHostKeys), err: err}
+	reading := &statusReading{metadata: plan.Metadata, report: report, hostKeys: runner.Notes().NewHostKeys, err: err}
 	hide := runner.HideSecrets()
 	for _, name := range []*string{&reading.metadata.Name, &reading.metadata.Region, &reading.metadata.Datacenter} {
 		*name = hide(*name)
@@ -119,14 +117,6 @@ type statusReading struct {
 	hostKeys []engine.NewHostKey
 	// err ended the command before its end.
 	err error
-}
-
-// sortedHostKeys are the new host keys by their host: the nodes are connected side by
-// side, so they come in any order.
-func sortedHostKeys(keys []engine.NewHostKey) []engine.NewHostKey {
-	keys = slices.Clone(keys)
-	slices.SortFunc(keys, func(a, b engine.NewHostKey) int { return cmp.Compare(a.Host, b.Host) })
-	return keys
 }
 
 // statusLine is a line of the JSON output. The keys after detail are there when the fact is

@@ -357,6 +357,19 @@ func TestPreviewNodes_LocalFileMissing(t *testing.T) {
 	}
 }
 
+// The nodes are connected side by side, so their keys come in any order.
+func TestNotes_HostKeysInOrder(t *testing.T) {
+	r := newReadCluster(t, twoClientsPlan).runner()
+	r.reading = &reading{}
+	for _, host := range []string{"10.0.0.3:22", "10.0.0.1:22", "10.0.0.2:22"} {
+		r.reading.newHostKey(host, "SHA256:"+host)
+	}
+	want := []NewHostKey{{"10.0.0.1:22", "SHA256:10.0.0.1:22"}, {"10.0.0.2:22", "SHA256:10.0.0.2:22"}, {"10.0.0.3:22", "SHA256:10.0.0.3:22"}}
+	if got := r.Notes().NewHostKeys; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // A warning that many nodes have is one line, with their number and the first of them in
 // the order of the plan.
 func TestNotes_WarningsOfManyNodes(t *testing.T) {

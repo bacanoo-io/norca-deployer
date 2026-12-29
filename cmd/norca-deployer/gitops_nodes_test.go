@@ -722,7 +722,7 @@ func TestNodeCheckResult_Notes(t *testing.T) {
 		CertificateFaults: []string{"open certs/cli.pem: access is denied"},
 		Notes: engine.Notes{
 			Refusals:    []engine.Refusal{{Reason: "the server s1 has another CA"}},
-			NewHostKeys: []engine.NewHostKey{{Host: "10.0.0.2:22", Fingerprint: "SHA256:b"}, {Host: "10.0.0.1:22", Fingerprint: "SHA256:a"}},
+			NewHostKeys: []engine.NewHostKey{{Host: "10.0.0.1:22", Fingerprint: "SHA256:a"}, {Host: "10.0.0.2:22", Fingerprint: "SHA256:b"}},
 			Warnings:    []string{"the command plan shows it"},
 		},
 	})

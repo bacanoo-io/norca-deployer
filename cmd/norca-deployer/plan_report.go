@@ -4,7 +4,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,9 +49,6 @@ func newPlanReading(plan *config.DeploymentPlan, report []engine.NodeStatus, pre
 			preview.Nodes = append(preview.Nodes, engine.NodePlan{Key: n.Key, Host: n.Host, Role: n.Role, Error: "not compared"})
 		}
 	}
-	// The nodes are connected side by side, so their keys come in any order.
-	notes.NewHostKeys = slices.Clone(notes.NewHostKeys)
-	slices.SortFunc(notes.NewHostKeys, func(a, b engine.NewHostKey) int { return cmp.Compare(a.Host, b.Host) })
 	res := &planReading{Preview: preview, notes: notes, err: err}
 	for _, n := range report {
 		if n.Remove {

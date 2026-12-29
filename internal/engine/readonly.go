@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,7 +67,7 @@ type NewHostKey struct{ Host, Fingerprint string }
 type Notes struct {
 	Refusals    []Refusal
 	Pending     []Pending
-	NewHostKeys []NewHostKey
+	NewHostKeys []NewHostKey // by their host
 	// Warnings are those that an apply prints, without those about a file that it
 	// writes and the one about a key of a CA that is stored unencrypted, as this
 	// run does not open that key. One that several nodes have is one line.
@@ -272,6 +273,7 @@ func (r *Runner) Notes() Notes {
 	defer r.reading.mu.Unlock()
 	n := r.reading.notes
 	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), r.joinWarnings(n.Warnings)}
+	slices.SortFunc(res.NewHostKeys, func(a, b NewHostKey) int { return cmp.Compare(a.Host, b.Host) })
 	for i := range res.Refusals {
 		res.Refusals[i].Reason = out.text(res.Refusals[i].Reason)
 	}

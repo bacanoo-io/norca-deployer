@@ -88,12 +88,9 @@ func nodeCheckResult(found *engine.NodeCheck) gitops.NodeCheckResult {
 	for _, r := range found.Notes.Refusals {
 		res.Notes = append(res.Notes, "an apply would stop: "+r.Reason)
 	}
-	keys := make([]string, 0, len(found.Notes.NewHostKeys))
 	for _, k := range found.Notes.NewHostKeys {
-		keys = append(keys, "the host key of "+k.Host+" is new and was not recorded: "+k.Fingerprint)
+		res.Notes = append(res.Notes, "the host key of "+k.Host+" is new and was not recorded: "+k.Fingerprint)
 	}
-	slices.Sort(keys) // the nodes are connected side by side
-	res.Notes = append(res.Notes, keys...)
 	return res
 }
 
