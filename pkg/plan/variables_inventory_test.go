@@ -232,6 +232,7 @@ decommission {
 // An error names the file of the inventory, and shows no value.
 func TestLoadFromFile_VariablesInInventoryErrors(t *testing.T) {
 	const block = "variables {\n  pw    = \"hunter2\"\n  words = [\"hunter2\"]\n}\n"
+	const form = "variables {\n  pw = \"!enc:hunter2\"\n}\n"
 	tests := []struct {
 		name, plan, file, text string
 		err                    []string
@@ -256,6 +257,10 @@ func TestLoadFromFile_VariablesInInventoryErrors(t *testing.T) {
 			[]string{"us-east/a.hcl: ", "only the plan has variables"}},
 		{"own variables in the defaults", block, "us-east/defaults.yaml", "variables: {pw: hunter2}\n",
 			[]string{"us-east/defaults.yaml: line 1: ", "only the plan has variables"}},
+		{"form in a longer text, yaml", form, "us-east/a.yaml", "masters: [{host: 10.0.0.1, client_settings: {meta: {a: \"b ${var.pw}\"}}}]\n",
+			[]string{"us-east/a.yaml: masters[0].client_settings.meta.a (line 1): ", `the variable "pw"`, `"!enc:"`}},
+		{"form in a longer text, hcl", form, "us-east/a.hcl", "masters {\n  host = \"10.0.0.1\"\n  client_settings {\n    meta {\n      a = \"b ${var.pw}\"\n    }\n  }\n}\n",
+			[]string{"us-east/a.hcl: masters[0].client_settings.meta.a: ", `the variable "pw"`, `"!enc:"`}},
 		{"reference without quotes", block, "us-east/a.hcl", "masters {\n  host = var.hunter2\n}\n",
 			[]string{"us-east/a.hcl: ", "At 2:", `a text needs them, also "${var.name}"`}},
 	}
@@ -347,6 +352,64 @@ func TestParse_VariablesSecret(t *testing.T) {
 		if p.Variables != nil || p.vars != nil {
 			t.Errorf("%s: the plan still has the variables: %v, %v", format, p.Variables, p.vars)
 		}
+	}
+}
+
+// The deployer reads a form such as !enc: only at the beginning of a value. In
+// a longer text it stayed as it is: the node or the cluster got the encrypted
+// text, or the name of a file, as the secret.
+func TestParse_VariablesFormInLongerText(t *testing.T) {
+	const (
+		headHCL  = "inventory {\n  masters {\n    host = \"10.0.0.1\"\n  }\n}\n"
+		scriptIn = "scripts {\n  name = \"a\"\n  phase = \"post_install\"\n  inline = \"true\"\n  "
+	)
+	places := []struct {
+		name, at  string
+		yaml, hcl string
+	}{
+		{"value of a mapping", "scripts[0].env.URL", `scripts: [{name: a, phase: post_install, inline: "true", env: {URL: "https://bob:${var.pw}@example.com"}}]`,
+			scriptIn + "env {\n    URL = \"https://bob:${var.pw}@example.com\"\n  }\n}\n"},
+		{"item of a list", "tuning.firewall.cluster_cidrs[1]", `tuning: {firewall: {cluster_cidrs: [a, "b ${var.pw}"]}}`,
+			"tuning {\n  firewall {\n    cluster_cidrs = [\"a\", \"b ${var.pw}\"]\n  }\n}\n"},
+		{"script", "scripts[0].inline", `scripts: [{name: a, phase: post_install, inline: "login ${var.pw}"}]`,
+			"scripts {\n  name = \"a\"\n  phase = \"post_install\"\n  inline = \"login ${var.pw}\"\n}\n"},
+		{"at the beginning", "metadata.name", `metadata: {name: "${var.pw}-x"}`, "metadata {\n  name = \"${var.pw}-x\"\n}\n"},
+		{"after another one", "metadata.name", `metadata: {name: "${var.x}${var.pw}"}`, "metadata {\n  name = \"${var.x}${var.pw}\"\n}\n"},
+	}
+	for _, form := range []string{"!enc:", " !enc:", "!file:", "!generate:", "!nkey-seed:", "!nkey-public:", "!env:"} {
+		value := form + "hunter2"
+		for _, place := range places {
+			for format, src := range map[Format]string{
+				FormatHCL:  "variables {\n  x = \"one\"\n  pw = \"" + value + "\"\n}\n" + headHCL + place.hcl,
+				FormatYAML: "variables: {x: one, pw: \"" + value + "\"}\n" + keysPlanHead + place.yaml + "\n",
+			} {
+				_, err := parseUnchecked(src, format)
+				if err == nil {
+					t.Errorf("%s, %s, %s: no error", form, place.name, format)
+					continue
+				}
+				for _, want := range []string{place.at, `the variable "pw"`, `"` + strings.TrimSpace(form) + `"`, `"${var.pw}"`} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s, %s, %s: the error %q does not have %q", form, place.name, format, err, want)
+					}
+				}
+				if got := strings.Contains(err.Error(), "encrypt the whole text"); got != strings.Contains(form, "!enc:") {
+					t.Errorf("%s, %s, %s: the advice in %q", form, place.name, format, err)
+				}
+				if strings.Contains(err.Error(), "hunter2") {
+					t.Errorf("%s, %s, %s: the error shows the value: %v", form, place.name, format, err)
+				}
+			}
+		}
+	}
+
+	// A form that the text itself has at its beginning is right, and so is any
+	// other text of a variable. An @ is the one of a file only in some places.
+	const right = "variables: {dir: keys, mail: \"@example.com\", enc: \"see !enc:\"}\n" + keysPlanHead +
+		"scripts: [{name: a, phase: post_install, inline: \"true\", env: {F: \"!file:${var.dir}/id\", M: \"bob${var.mail}\", E: \"${var.enc} b\"}}]\n"
+	want := map[string]string{"F": "!file:keys/id", "M": "bob@example.com", "E": "see !enc: b"}
+	if got := mustParse(t, FormatYAML, right).Scripts[0].Env; !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

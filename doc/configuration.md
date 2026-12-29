@@ -193,7 +193,7 @@ A script in the plan (`scripts[].inline`) is an ordinary value, so `${var.name}`
 
 ### Secrets in variables
 
-A variable can hold an `!enc:` value, which needs quotes in YAML. It stays encrypted until the key with the reference is read. A secret without encryption is hidden in the outputs of the deployer where the key that uses it is a secret. The errors about variables show names and no values.
+A variable can hold an `!enc:` value, which needs quotes in YAML. It stays encrypted until the key with the reference is read. Use such a variable only alone, as `"${var.name}"`: in a longer text it is an error, because the deployer reads `!enc:` only at the beginning of a value. The same is true for `!file:`, `!generate:`, `!nkey-seed:`, `!nkey-public:` and `!env:`. The `@path` of a secret item names a file only alone too, but there is no error, because `@` is also an ordinary character. A script gets an encrypted value with `env`. A secret without encryption is hidden in the outputs of the deployer where the key that uses it is a secret. The errors about variables show names and no values.
 
 ## release
 

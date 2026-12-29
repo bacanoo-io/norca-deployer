@@ -424,6 +424,12 @@ func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, e
 			return nil, false, fmt.Errorf("%s: the variable %q is %s, and only a text or a number can be a part of a longer text", path, ref[1], form)
 		}
 
+		if ref[0] != text {
+			if err := formInText(ref[1], value.Value, path); err != nil {
+				return nil, false, err
+			}
+		}
+
 		if err := v.take(ref[1], value, path); err != nil {
 			return nil, false, err
 		}
@@ -435,6 +441,25 @@ func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, e
 		res.WriteString(value.Value)
 		rest = rest[len(ref[0]):]
 	}
+}
+
+// formInText refuses a variable with a form such as !enc: in a longer text. No
+// key reads the form there, and the node or the cluster would get the encrypted
+// text or the name of a file as the secret. Some keys take a form with a space
+// before it.
+func formInText(name, value, path string) error {
+	form := valueForm(strings.TrimSpace(value))
+	if form == "" {
+		return nil
+	}
+
+	orElse := ""
+	if form == encryptedForm {
+		orElse = ", or encrypt the whole text"
+	}
+
+	return fmt.Errorf("%s: the variable %q begins with %q, which is read only at the beginning of a value, not in a longer text: give \"${var.%s}\" alone as the value of a key%s",
+		path, name, form, name, orElse)
 }
 
 // replaceFor is replace for a key of the type t. A value that does not fit

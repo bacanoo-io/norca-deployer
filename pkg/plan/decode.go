@@ -5,6 +5,7 @@ package plan
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -85,12 +86,31 @@ func toYAML(data []byte, format Format, filename string, t reflect.Type, check f
 	}
 }
 
+// encryptedForm is the beginning of an encrypted value.
+const encryptedForm = "!enc:"
+
+// valueForms are the beginnings of the values that stand for another one: an
+// encrypted value, one that the deployer makes, the content of a file, and in
+// the values of a workbook an environment variable. A key that knows a form
+// reads it only at the beginning of its value.
+var valueForms = []string{encryptedForm, GeneratePrefix, NKeySeedPrefix, NKeyPublicPrefix, FilePrefix, "!env:"}
+
+// valueForm is the form that a text begins with, "" without one.
+func valueForm(text string) string {
+	for _, form := range valueForms {
+		if strings.HasPrefix(text, form) {
+			return form
+		}
+	}
+
+	return ""
+}
+
 // checkTags refuses a scalar with a tag of its own. The value forms of the
-// deployer start with "!" (!enc:..., !generate:..., !nkey-seed:...,
-// !file:...), and unquoted YAML reads them as a tag with an empty value: a
-// password or a gossip key would be empty without a word. The standard tags
-// (!!str, ...) and the non-specific "!" stay. Aliases are checked where
-// their anchor is.
+// deployer start with "!" (valueForms), and unquoted YAML reads them as a tag
+// with an empty value: a password or a gossip key would be empty without a
+// word. The standard tags (!!str, ...) and the non-specific "!" stay. Aliases
+// are checked where their anchor is.
 func checkTags(n *yaml.Node, path string) error {
 	switch n.Kind {
 	case yaml.DocumentNode:
@@ -122,12 +142,7 @@ func checkTags(n *yaml.Node, path string) error {
 		}
 		// Only a form of the deployer is shown: anything else can be the
 		// start of a password.
-		form := "!"
-		for _, known := range []string{"!enc:", GeneratePrefix, NKeySeedPrefix, NKeyPublicPrefix, FilePrefix} {
-			if strings.HasPrefix(n.Tag, known) {
-				form = known
-			}
-		}
+		form := cmp.Or(valueForm(n.Tag), "!")
 		return fmt.Errorf("%s (line %d): an unquoted value that starts with %q is a YAML tag, which YAML reads as an empty value: "+
 			"quote the value (\"%s...\")", where(path), n.Line, form, form)
 	}
