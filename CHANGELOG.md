@@ -451,7 +451,12 @@ GitHub release.
   The program ended there, and the message showed the text.
 - An error about the syntax of a plan, of a file of `inventory.dir` or of a file of a workbook shows the place and the
   reason, and no text of the file. A forgotten `=` in `ssh_password = "..."`, a `*` at the beginning of an unquoted value
-  in YAML, or a text where a number belongs showed the value, which can be a password.
+  in YAML, or a text where a number belongs showed the value, which can be a password. What Rigger says about a stack
+  that it evaluates is not changed, and it can have a text of the stack.
+- An error about a name in a plan, such as an unknown key or the name of a secret item, does not show a name that can
+  have a value in it, as after a forgotten colon. An error about a URL shows none that can have a login in it.
+- An error in HCL about a list or a block where a text, a number, `true` or `false` belongs names the key. An error in a
+  `.hcl` file with JSON names the place of the mistake first.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
   begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the
