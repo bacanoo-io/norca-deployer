@@ -22,8 +22,10 @@ GitHub release.
   directories, also in an entry without a login. If the old node is gone, `unreachable: true` takes it out of the
   cluster and leaves the machine alone. When a part of this cannot be compared, for example because `norca.hcl` cannot
   be read, a warning says what is missing, and Norca is uninstalled. On a machine without Norca nothing is
-  uninstalled: the node leaves the cluster, and `purge_data` deletes nothing. `plan` shows all of this. The uninstall
-  removes the service first and `norca.hcl` last, so an `apply` after one that broke off goes on with it.
+  uninstalled: the node leaves the cluster, `purge_data` deletes nothing, and a warning names the directory of the
+  deployer and the libvirt setup that stay. If an `apply` only began to install the node, the machine is still that of
+  the node, and what the `apply` left there is removed. `plan` shows all of this. The uninstall removes the service
+  first and `norca.hcl` last, so an `apply` after one that broke off goes on with it.
 - `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
   files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a

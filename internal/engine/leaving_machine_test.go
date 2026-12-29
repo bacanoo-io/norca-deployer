@@ -14,8 +14,10 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -206,20 +208,25 @@ func TestDecommission_MachineWithoutNorca(t *testing.T) {
 	const (
 		nothing = "    10.9.0.%s: there is no Norca on the machine (no norca.hcl in /etc/norca.d, no program in /usr/local/bin, no service), so nothing is uninstalled from it\n"
 		warning = "    [WARN] 10.9.0.%s: purge_data deletes nothing from a machine without Norca. These directories stay: /var/lib/norca\n"
+		stays   = "    [WARN] 10.9.0.%s: this stays, because nothing says whose machine it is: "
 	)
 	for _, tt := range []struct {
 		name, node, role string
 		purge            bool
+		has              map[string]string
+		stays            string
 		events           string
 	}{
-		{"a client", "w2", config.RoleClient, false, "connect w2, drain, drain-status, gc, purge"},
-		{"a client with purge_data", "w2", config.RoleClient, true, "connect w2, drain, drain-status, gc, purge"},
-		{"a server", "s3", config.RoleMaster, true, "connect s3, remove-peer s3, force-leave"},
+		{"a client", "w2", config.RoleClient, false, nil, "", "connect w2, drain, drain-status, gc, purge"},
+		{"a client with purge_data", "w2", config.RoleClient, true, map[string]string{cliStateDir: "x"},
+			"the directory of the deployer (/var/lib/norca-deployer)", "connect w2, drain, drain-status, gc, purge"},
+		{"a server", "s3", config.RoleMaster, true, map[string]string{cliStateDir: "x", libvirt.RecordPath: "{}"},
+			"the directory of the deployer (/var/lib/norca-deployer) and the libvirt setup that /var/lib/norca-deployer/libvirt lists", "connect s3, remove-peer s3, force-leave"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.node, PurgeData: tt.purge})
 			api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.node: true}}
-			r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), nil, "")
+			r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), tt.has, "")
 			var err error
 			out := captureStdout(t, func() { err = r.decommission(first, "") })
 			if got := strings.Join(api.events, ", "); err != nil || got != tt.events {
@@ -230,12 +237,54 @@ func TestDecommission_MachineWithoutNorca(t *testing.T) {
 				strings.Contains(out, "Norca stopped") {
 				t.Errorf("printed\n%s", out)
 			}
+			if named := strings.ReplaceAll(stays, "%s", last); tt.stays == "" && strings.Contains(out, named) || tt.stays != "" && !strings.Contains(out, named+tt.stays+"\n") {
+				t.Errorf("printed\n%s", out)
+			}
 			onlyAsked(t, nodes[tt.node].Commands)
 			n := r.installed.RemovedAs(&config.NodeConfig{Hostname: tt.node})
 			if r.installed.Nodes[tt.node] != nil || n == nil || !slices.Equal(n.DataLeft, []string{"/var/lib/norca"}) {
 				t.Errorf("the list has %+v", r.installed)
 			}
 		})
+	}
+}
+
+// An apply that broke off early has written the programs or the libvirt setup, and nothing of Norca.
+// The list says that the node was never installed, so the machine is still that of the node.
+func TestDecommission_InstallationThatBrokeOff(t *testing.T) {
+	const begun = "    10.9.0.2: there is no Norca on the machine yet (no norca.hcl in /etc/norca.d, no program in /usr/local/bin, no service). " +
+		"An apply began to install the node, and what it left is removed\n"
+	for _, tt := range []struct {
+		name, role string
+		purge      bool
+		events     string
+	}{
+		{"w2", config.RoleClient, false, "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge"},
+		{"w2", config.RoleClient, true, "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge"},
+		{"s3", config.RoleMaster, false, "connect s3, remove-peer s3, stop s3, uninstall s3, force-leave"},
+	} {
+		plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.name, PurgeData: tt.purge})
+		api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.name: true}}
+		r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), map[string]string{cliStateDir: "x"}, "")
+		r.installed.Nodes[tt.name].State = state.StateInstalling
+		var err error
+		out := captureStdout(t, func() { err = r.decommission(first, "") })
+		if got := strings.Join(api.events, ", "); err != nil || got != tt.events {
+			t.Errorf("%s: err %v, events %q", tt.name, err, got)
+		}
+		if !strings.Contains(out, strings.Replace(begun, "0.2", "0."+tt.name[1:], 1)) || strings.Contains(out, "[WARN]") {
+			t.Errorf("%s printed\n%s", tt.name, out)
+		}
+		if script := strings.Join(nodes[tt.name].Commands, "\n"); !strings.Contains(script, deployerDirCleanup) || strings.Contains(script, "rm -rf '/var/lib/norca'") != tt.purge {
+			t.Errorf("%s got\n%s", tt.name, script)
+		}
+		n, left := r.installed.RemovedAs(&config.NodeConfig{Hostname: tt.name}), 0
+		if !tt.purge {
+			left = 3
+		}
+		if r.installed.Nodes[tt.name] != nil || n == nil || len(n.DataLeft) != left {
+			t.Errorf("%s: the list has %+v, removed %+v", tt.name, r.installed, n)
+		}
 	}
 }
 
@@ -259,15 +308,18 @@ func TestCheckMachine_Windows(t *testing.T) {
 		conn := connector.NewFakeConnector()
 		conn.Responses["if (Get-Service -Name norca"] = tt.service
 		conn.Responses["Get-CimInstance Win32_Process"] = tt.processes
-		conn.Dirs = map[string]os.FileMode{`C:\ProgramData\norca\data`: 0o755}
+		conn.Dirs = map[string]os.FileMode{`C:\ProgramData\norca\data`: 0o755, `C:\ProgramData\norca-deployer`: 0o755, libvirt.RecordPath: 0o755}
 		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.Windows{}}, paths: storage.ResolveNodePaths(&d.NodeConfig, plan)}
 		if tt.program != "" {
 			conn.Files[n.paths.BinDir+`\`+tt.program] = nil
 		}
 		var err error
-		out := captureStdout(t, func() { err = NewRunner(plan, nil).checkMachine(n, d) })
+		r := NewRunner(plan, nil)
+		r.installed = &state.Installed{}
+		out := captureStdout(t, func() { err = r.checkMachine(n, d) })
 		if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) ||
-			n.noNorca != tt.noNorca || strings.Contains(out, "there is no Norca") != tt.noNorca || slices.Equal(n.dataThere, []string{n.paths.DataDir}) != tt.noNorca {
+			n.noNorca != tt.noNorca || strings.Contains(out, "there is no Norca") != tt.noNorca ||
+			strings.Contains(out, `whose machine it is: the directory of the deployer (C:\ProgramData\norca-deployer)`+"\n") != tt.noNorca || slices.Equal(n.dataThere, []string{n.paths.DataDir}) != tt.noNorca {
 			t.Errorf("%s: %v, %+v, printed\n%s", tt.name, err, n, out)
 		}
 	}
@@ -348,6 +400,23 @@ func TestDecommission_UninstallThatBrokeOff(t *testing.T) {
 	}
 	if script := strings.Join(nodes["w2"].Commands, "\n"); !strings.Contains(script, "rm -rf '/var/lib/norca'") {
 		t.Errorf("the data stays:\n%s", script)
+	}
+}
+
+// A plan names what an installation that broke off left, as for any other node.
+func TestPreview_InstallationThatBrokeOff(t *testing.T) {
+	c, _ := leavingCluster(t, leavingC2, "{hostname: c2}")
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["c2"].State = state.StateInstalling })
+	h := c.hosts["10.0.0.5"]
+	for _, path := range []string{fakeHCL, leavingProgram, service.UnitPath} {
+		h.remove(path)
+	}
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		return "norca-end\n", nil, strings.HasPrefix(cmd, "for norca_proc in /proc/")
+	})
+	_, left := leavingLines(t, c, c.runner())
+	if n := left["c2"]; n.Error != "" || !slices.ContainsFunc(n.Changes, func(ch PlanChange) bool { return ch.What == "/var/lib/norca-deployer" }) {
+		t.Errorf("the node: %+v", n)
 	}
 }
 

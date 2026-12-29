@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -109,7 +111,9 @@ func elsewhere(n *decomNode) ([]string, error) {
 }
 
 // lookForNorca sets n.noNorca when a machine without a configuration, a CA, a service and an agent
-// has no program of Norca either. Then n.dataThere are the directories of the node that are left.
+// has no program of Norca either. When the list says that the node was never installed, the machine
+// is still that of the node, and n.begun is set. Otherwise nobody can tell whose it is, and what is
+// there stays: n.dataThere are the directories of the node, and the setup of a deployer is named.
 func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 	program := "norca"
 	if strings.EqualFold(n.paths.Platform, "windows") {
@@ -119,6 +123,13 @@ func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 	if err != nil || there {
 		return err
 	}
+	n.noNorca = true
+	where := fmt.Sprintf("no norca.hcl in %s, no program in %s, no service", n.paths.ConfigDir, n.paths.BinDir)
+	if keys := r.installed.KeysOf(&d.NodeConfig); len(keys) == 1 && !r.installed.Nodes[keys[0]].Installed() {
+		n.begun = true
+		r.printf("    %s: there is no Norca on the machine yet (%s). An apply began to install the node, and what it left is removed\n", d.Host, where)
+		return nil
+	}
 	for _, dir := range dataDirs(n.paths) {
 		if there, err = n.conn.FileExists(dir); err != nil {
 			return err
@@ -127,11 +138,36 @@ func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 			n.dataThere = append(n.dataThere, dir)
 		}
 	}
-	n.noNorca = true
-	r.printf("    %s: there is no Norca on the machine (no norca.hcl in %s, no program in %s, no service), so nothing is uninstalled from it\n",
-		d.Host, n.paths.ConfigDir, n.paths.BinDir)
+	r.printf("    %s: there is no Norca on the machine (%s), so nothing is uninstalled from it\n", d.Host, where)
 	if d.PurgeData && len(n.dataThere) > 0 {
 		r.printf("    [WARN] %s: purge_data deletes nothing from a machine without Norca. These directories stay: %s\n", d.Host, strings.Join(n.dataThere, ", "))
+	}
+	return r.nameSetup(n, d)
+}
+
+// nameSetup names what a deployer has on a machine without Norca: its directory, with the records
+// of its programs and of the libvirt setup.
+func (r *Runner) nameSetup(n *decomNode, d *config.DecommissionNode) error {
+	setup := []struct{ path, what string }{
+		{cliStateDir, "the directory of the deployer (" + cliStateDir + ")"},
+		{libvirt.RecordPath, "the libvirt setup that " + libvirt.RecordPath + " lists"},
+	}
+	if strings.EqualFold(n.paths.Platform, "windows") {
+		setup = setup[:1]
+		setup[0].path, setup[0].what = scripts.WindowsDeployerDir, "the directory of the deployer ("+scripts.WindowsDeployerDir+")"
+	}
+	var stays []string
+	for _, s := range setup {
+		there, err := n.conn.FileExists(s.path)
+		if err != nil {
+			return err
+		}
+		if there {
+			stays = append(stays, s.what)
+		}
+	}
+	if len(stays) > 0 {
+		r.printf("    [WARN] %s: this stays, because nothing says whose machine it is: %s\n", d.Host, strings.Join(stays, " and "))
 	}
 	return nil
 }

@@ -46,7 +46,7 @@ func (r *Runner) openLeaving(t *target) {
 
 // readLeaving records what the decommission removes from the machine.
 func (r *Runner) readLeaving(t *target) error {
-	if !t.machine.hasNorca() {
+	if !t.machine.uninstalls() {
 		return nil
 	}
 	err := r.removeNorca(t.machine, t.leaves)

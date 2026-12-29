@@ -133,7 +133,7 @@ func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
 // decommissioned. n is nil for a machine that is gone.
 func (r *Runner) dataLeft(n *decomNode, d *config.DecommissionNode) []string {
 	switch {
-	case n != nil && n.noNorca:
+	case n != nil && !n.uninstalls():
 		return n.dataThere
 	case n != nil && d.PurgeData:
 		return nil
@@ -668,10 +668,15 @@ type decomNode struct {
 	// the directories of dataDirs that it has then.
 	noNorca   bool
 	dataThere []string
+	// begun: Norca is not on the machine because the apply that began to install it broke off.
+	begun bool
 }
 
-// hasNorca says whether there is something to stop and to uninstall.
+// hasNorca says whether there can be an agent to stop.
 func (n *decomNode) hasNorca() bool { return n != nil && !n.noNorca }
+
+// uninstalls says whether the deployer removes what the machine has of the node.
+func (n *decomNode) uninstalls() bool { return n.hasNorca() || n != nil && n.begun }
 
 func (n *decomNode) close() {
 	if n != nil {
@@ -712,9 +717,9 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 // with purge_data also the data, log and application directories. Host
 // packages, CNI plugins, sysctl and firewall settings stay. A failed step is
 // an error: the node is kept in the installed list. A node marked unreachable
-// (n nil) is skipped, and so is a machine without Norca.
+// (n nil) is skipped, and so is a machine that lost its Norca.
 func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
-	if !n.hasNorca() {
+	if !n.uninstalls() {
 		return nil
 	}
 	if err := r.removeNorca(n, d); err != nil {
