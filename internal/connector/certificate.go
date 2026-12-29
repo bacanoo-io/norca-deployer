@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,9 @@ import (
 
 // certificateWarning is how long before its end a certificate gives a warning.
 const certificateWarning = 10 * time.Minute
+
+// portForwarding is the extension that allows a login to forward connections.
+const portForwarding = "permit-port-forwarding"
 
 // certificate reads the user certificate, and finds its key: the private key, or a key of the
 // agent.
@@ -42,7 +46,12 @@ func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, offer,
 	}
 
 	if key == nil {
-		return nil, offer{}, c.aboutCertificate(fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key)))
+		err := fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key))
+		if c.Agent {
+			err = &PassingError{err} // the agent can get the key
+		}
+
+		return nil, offer{}, c.aboutCertificate(err)
 	}
 
 	signer, err := ssh.NewCertSigner(cert, key)
@@ -76,45 +85,86 @@ func readCertificate(path string) (*ssh.Certificate, error) {
 	return cert, nil
 }
 
-// certificateFault says why a server refuses a certificate for a login of the user now. The
-// CA is not checked, as only the server knows which one it trusts.
-func certificateFault(cert *ssh.Certificate, user string, now time.Time) error {
-	seconds := uint64(max(now.Unix(), 0))
-
+// certificateFault says why no server takes a certificate for a login. The CA is not checked,
+// as only the server knows which one it trusts.
+func certificateFault(cert *ssh.Certificate, now time.Time) error {
 	switch {
 	case cert.CertType == ssh.HostCert:
 		return errors.New("it is a host certificate, and a login needs a user certificate")
 	case cert.CertType != ssh.UserCert:
 		return errors.New("it is no user certificate")
-	case seconds < cert.ValidAfter:
-		return fmt.Errorf("it is not valid before %s", certificateTime(cert.ValidAfter))
-	case ends(cert) && seconds >= cert.ValidBefore:
-		return fmt.Errorf("it ended at %s", certificateTime(cert.ValidBefore))
+	case ends(cert) && unixTime(now) >= cert.ValidBefore:
+		return &PassingError{fmt.Errorf("it ended at %s", certificateTime(cert.ValidBefore))}
+	default:
+		return nil
+	}
+}
+
+// notYet says that a certificate is not valid before some time, and otherAccounts that it is
+// for other names than the user. Both are "" when that is not so. Neither is a fault for sure:
+// the clock of this machine can be behind, and a server can map a name to the user.
+func notYet(cert *ssh.Certificate, now time.Time) string {
+	if unixTime(now) >= cert.ValidAfter {
+		return ""
 	}
 
+	return "it is not valid before " + certificateTime(cert.ValidAfter)
+}
+
+func otherAccounts(cert *ssh.Certificate, user string) string {
 	// A certificate without a name is for the server to decide.
-	if len(cert.ValidPrincipals) == 0 {
-		return nil
+	if len(cert.ValidPrincipals) == 0 || slices.Contains(cert.ValidPrincipals, user) {
+		return ""
 	}
 
 	names := make([]string, 0, len(cert.ValidPrincipals))
-
 	for _, name := range cert.ValidPrincipals {
-		if name == user {
-			return nil
-		}
-
 		names = append(names, strconv.Quote(name))
 	}
 
-	return fmt.Errorf("it is for %s, and not the ssh_user %q", strings.Join(names, ", "), user)
+	return fmt.Sprintf("it is for %s, and not the ssh_user %q", strings.Join(names, ", "), user)
 }
+
+// refusals are what can be the reason that a server refused a certificate.
+func refusals(cert *ssh.Certificate, user string, now time.Time) []string {
+	if err := certificateFault(cert, now); err != nil {
+		return []string{err.Error()}
+	}
+
+	return slices.DeleteFunc([]string{notYet(cert, now), otherAccounts(cert, user)}, func(s string) bool { return s == "" })
+}
+
+// certificateWarnings are what a check says about a certificate that has no fault.
+func certificateWarnings(cert *ssh.Certificate, l Login, now time.Time) []string {
+	var out []string
+
+	if why := notYet(cert, now); why != "" {
+		out = append(out, why+", and the clock of this machine says "+now.UTC().Format(time.RFC3339))
+	}
+
+	if why := otherAccounts(cert, l.User); why != "" {
+		out = append(out, why+", so a machine refuses it unless it maps a name to this user")
+	}
+
+	if _, ok := cert.Extensions[portForwarding]; l.Forwards && !ok {
+		out = append(out, "it has no extension "+portForwarding+", and a bastion forwards no connection without it")
+	}
+
+	if endsSoon(cert, now) {
+		out = append(out, "it ends at "+certificateTime(cert.ValidBefore)+", and the machines refuse a login after that")
+	}
+
+	return out
+}
+
+// unixTime is a time as a certificate has it.
+func unixTime(t time.Time) uint64 { return uint64(max(t.Unix(), 0)) }
 
 func ends(cert *ssh.Certificate) bool { return cert.ValidBefore != ssh.CertTimeInfinity }
 
 // endsSoon tells a valid certificate that ends within certificateWarning.
 func endsSoon(cert *ssh.Certificate, now time.Time) bool {
-	return ends(cert) && uint64(max(now.Add(certificateWarning).Unix(), 0)) > cert.ValidBefore
+	return ends(cert) && unixTime(now.Add(certificateWarning)) > cert.ValidBefore
 }
 
 // certificateTime is a time of a certificate, which can be far beyond the years that a text

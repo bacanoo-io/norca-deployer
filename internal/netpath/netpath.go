@@ -170,7 +170,7 @@ func (p *Profile) checkLogin() (warnings []string, err error) {
 
 	found, err := connector.Login{
 		User: p.SSHUser, KeyPath: p.SSHKeyPath, KeyPassphrase: p.SSHPassphrase,
-		CertificatePath: p.SSHCertificatePath, Agent: p.SSHAgent, Password: p.SSHPassword,
+		CertificatePath: p.SSHCertificatePath, Agent: p.SSHAgent, Password: p.SSHPassword, Forwards: true,
 	}.Check(ctx, time.Now())
 	for _, w := range found {
 		warnings = append(warnings, "proxy "+p.Name+": "+w)

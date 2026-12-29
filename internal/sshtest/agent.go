@@ -249,11 +249,13 @@ func (a *Agent) serve(t testing.TB, ln net.Listener, answer func(net.Conn)) {
 }
 
 // NewCertificate makes a certificate of a CA for a key: for the login of a user, from an hour
-// ago until an hour from now. change can make something else of it, before the CA signs it.
+// ago until an hour from now, with the extensions that a shell and a bastion want. change can
+// make something else of it, before the CA signs it.
 func NewCertificate(t testing.TB, ca ssh.Signer, key ssh.PublicKey, user string, change ...func(*ssh.Certificate)) *ssh.Certificate {
 	t.Helper()
 
-	cert := &ssh.Certificate{Key: key, CertType: ssh.UserCert, KeyId: "a login of the test", ValidPrincipals: []string{user}}
+	cert := &ssh.Certificate{Key: key, CertType: ssh.UserCert, KeyId: "a login of the test", ValidPrincipals: []string{user},
+		Extensions: map[string]string{"permit-port-forwarding": "", "permit-pty": ""}}
 	ValidFor(time.Now().Add(-time.Hour), time.Now().Add(time.Hour))(cert)
 
 	for _, c := range change {

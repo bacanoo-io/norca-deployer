@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +33,9 @@ type Login struct {
 	// Agent signs with the keys of the SSH agent of this machine.
 	Agent    bool
 	Password string
+	// Forwards says that the machine is a bastion or a proxy, which forwards connections. Only
+	// a check looks at it.
+	Forwards bool
 }
 
 var (
@@ -41,12 +43,38 @@ var (
 	errTokenKey = errors.New("it is the key of a token, which only the SSH agent can use: set ssh_agent = true, and name the file of its public key in ssh_key_path")
 )
 
-// Check says why the login cannot work, before any connection to the machine: a file is not
-// there, a passphrase does not fit, the agent does not have the key, the certificate ended.
-// It asks the agent, and ctx is the limit for that. A warning is about a certificate that
-// ends soon.
+// PassingError is a fault of a login that can go away without a change of the plan or of a key:
+// a tool renews the certificate, or the SSH agent comes back, or gets the key.
+type PassingError struct{ err error }
+
+func (e *PassingError) Error() string { return e.err.Error() }
+func (e *PassingError) Unwrap() error { return e.err }
+
+// Check says why the login cannot work, before any connection to the machine. See LoginCheck.
 func (l Login) Check(ctx context.Context, now time.Time) (warnings []string, err error) {
-	c, err := l.read()
+	return NewLoginCheck(ctx, now).Login(l)
+}
+
+// LoginCheck checks the logins of a run before the first connection. It asks the SSH agent
+// once, for all of them. It is not for use by several goroutines.
+type LoginCheck struct {
+	now    time.Time
+	agent  *agentLine
+	asked  bool
+	keys   []*agentKey
+	noKeys error
+}
+
+// NewLoginCheck returns a check for the logins at a time. ctx ends the question to the agent.
+func NewLoginCheck(ctx context.Context, now time.Time) *LoginCheck {
+	return &LoginCheck{now: now, agent: &agentLine{ctx: ctx}}
+}
+
+// Login says why a login cannot work: a file is not there, a passphrase does not fit, the agent
+// does not have the key, the certificate ended. A warning is about a certificate that the
+// machine may refuse, or that ends soon.
+func (c *LoginCheck) Login(l Login) (warnings []string, err error) {
+	login, err := l.read()
 	if err != nil {
 		return nil, err
 	}
@@ -54,13 +82,21 @@ func (l Login) Check(ctx context.Context, now time.Time) (warnings []string, err
 	var inAgent []*agentKey
 
 	if l.Agent {
-		inAgent, err = c.agentKeys(&agentLine{ctx: ctx})
-		if errors.Is(err, errNoAgentKey) && (c.key != nil || l.Password != "") {
+		if !c.asked {
+			c.asked = true
+			c.keys, c.noKeys = c.agent.keys()
+		}
+
+		if err = c.noKeys; err == nil {
+			inAgent, err = login.choose(c.keys)
+		}
+
+		if errors.Is(err, errNoAgentKey) && (login.key != nil || l.Password != "") {
 			err = nil // the login works without the agent
 		}
 
 		if err != nil {
-			return nil, err
+			return nil, &PassingError{err}
 		}
 	}
 
@@ -68,18 +104,17 @@ func (l Login) Check(ctx context.Context, now time.Time) (warnings []string, err
 		return nil, nil
 	}
 
-	cert, _, err := c.certificate(inAgent)
+	cert, _, err := login.certificate(inAgent)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := certificateFault(cert, l.User, now); err != nil {
-		return nil, c.aboutCertificate(err)
+	if err := certificateFault(cert, c.now); err != nil {
+		return nil, login.aboutCertificate(err)
 	}
 
-	if endsSoon(cert, now) {
-		warnings = append(warnings, fmt.Sprintf("ssh_certificate_path (%s): it ends at %s, and the machines refuse a login after that",
-			l.CertificatePath, certificateTime(cert.ValidBefore)))
+	for _, w := range certificateWarnings(cert, l, c.now) {
+		warnings = append(warnings, login.aboutCertificate(errors.New(w)).Error())
 	}
 
 	return warnings, nil
@@ -390,8 +425,8 @@ func (a *attempt) explain(err error) error {
 	}
 
 	for _, c := range a.certificates {
-		if fault := certificateFault(c.cert, a.User, time.Now()); fault != nil {
-			notes = append(notes, c.name+": "+fault.Error())
+		if reasons := refusals(c.cert, a.User, time.Now()); len(reasons) > 0 {
+			notes = append(notes, c.name+": "+strings.Join(reasons, ", and "))
 		}
 	}
 
@@ -452,7 +487,19 @@ func (c *credentials) agentKeys(line *agentLine) ([]*agentKey, error) {
 		return nil, err
 	}
 
-	keys := slices.DeleteFunc(all, func(k *agentKey) bool { return !c.selects(k) })
+	return c.choose(all)
+}
+
+// choose returns those of the keys of the agent that this login uses. It leaves all as it is,
+// as other logins choose from it too.
+func (c *credentials) choose(all []*agentKey) ([]*agentKey, error) {
+	var keys []*agentKey
+
+	for _, k := range all {
+		if c.selects(k) {
+			keys = append(keys, k)
+		}
+	}
 
 	switch {
 	case len(keys) > 0:

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -387,41 +388,129 @@ func TestCheckLogins_KeyFileAlone(t *testing.T) {
 	}
 }
 
-// Many nodes have one login, which is checked once. The certificate is not for another user.
-func TestCheckLogins_EachLoginOnce(t *testing.T) {
+// A run asks the agent once, however many logins there are. What it says of a certificate is one
+// line for all nodes that have it: the machines may map another name to the user.
+func TestCheckLogins_AgentAndCertificateOnce(t *testing.T) {
 	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
 	agent := useAgent(t, key)
 	c, _ := newStatusCluster(t, twoClientsPlan)
-	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy")))
-	login := config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHAgent: true, SSHCertificatePath: "cert.pub"}
+	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "ops-team")))
+	i := 0
 	for _, nodes := range [][]config.NodeConfig{c.plan.Inventory.Masters, c.plan.Inventory.Clients} {
-		for i := range nodes {
-			nodes[i].Connection = login
+		for j := range nodes {
+			i++ // each node has a login of its own
+			nodes[j].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHAgent: true, SSHCertificatePath: "cert.pub", BecomePassword: fmt.Sprint("secret-", i)}
 		}
 	}
-	run := c.commands(t, func(string) {})["plan"]
-	if _, err := run(); err != nil {
-		t.Error(err)
+	commands := c.commands(t, func(string) {})
+	for _, name := range []string{"plan", "status", "check of the daemon", "apply"} {
+		before := agent.Accepted.Load()
+		warnings, err := commands[name]()
+		if err != nil && name != "apply" { // the servers of this test take no change
+			t.Errorf("%s: %v", name, err)
+		}
+		warnings = slices.DeleteFunc(warnings, func(w string) bool { return !strings.Contains(w, "ssh_certificate_path") })
+		if len(warnings) != 1 || !strings.HasPrefix(warnings[0], "node s1: ssh_certificate_path (") || !strings.Contains(warnings[0], `it is for "ops-team", and not the ssh_user "deploy"`) {
+			t.Errorf("%s: warnings %q", name, warnings)
+		}
+		if n := agent.Accepted.Load() - before; n != 1 {
+			t.Errorf("%s asked the agent %d times", name, n)
+		}
 	}
-	if n := agent.Accepted.Load(); n != 1 {
-		t.Errorf("the agent was asked %d times", n)
-	}
-	for i := range c.plan.Inventory.Clients {
-		c.plan.Inventory.Clients[i].Connection.SSHUser = "root"
-	}
-	if _, err := run(); err == nil || !strings.Contains(err.Error(), `node c1: ssh_certificate_path (`) || !strings.Contains(err.Error(), `not the ssh_user "root"`) {
-		t.Errorf("another user: %v", err)
-	}
+}
 
-	// Each node says the reason, also when the login was checked at another one.
-	before := agent.Accepted.Load()
-	for _, l := range c.status(t, c.runner()).Nodes {
-		if strings.Contains(l.Detail, `not the ssh_user "root"`) != (l.Name != "s1") {
-			t.Errorf("status: %+v", l)
+// A login is checked for each node where a part of it differs, and with the secrets that the
+// plan has.
+func TestCheckLogins_EachPartOfALogin(t *testing.T) {
+	ca, key, other := sshtest.NewKey(t), sshtest.NewPrivateKey(t), sshtest.NewPrivateKey(t)
+	public := sshtest.PublicKeyOf(t, key)
+	vault := testVault(t)
+	hide := func(text string) string {
+		t.Helper()
+		hidden, err := vault.Encrypt(text)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return hidden
 	}
-	if n := agent.Accepted.Load() - before; n != 2 {
-		t.Errorf("a status asked the agent %d times for two logins", n)
+	raw, err := ssh.ParseRawPrivateKey([]byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(raw, "", []byte("the-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := time.Now().Add(-time.Minute)
+	good := config.ConnectionConfig{SSHUser: "deploy", SSHKeyPath: "key", SSHCertificatePath: "good"}
+	locked := config.ConnectionConfig{SSHUser: "deploy", SSHKeyPath: "locked", SSHKeyPassphrase: hide("the-passphrase"), SSHCertificatePath: "good"}
+	inPlan := config.ConnectionConfig{SSHUser: "deploy", SSHPrivateKey: hide(key), SSHCertificatePath: "good"}
+	emptyAgent := config.ConnectionConfig{SSHUser: "deploy", SSHAgent: true, SSHPassword: "x"}
+	for _, tt := range []struct {
+		name   string
+		first  config.ConnectionConfig
+		change func(*config.ConnectionConfig) // of the second node; nil for one alone
+		want   string                         // of the error of the second node
+	}{
+		{"an encrypted passphrase", locked, nil, ""},
+		{"an encrypted key", inPlan, nil, ""},
+		{"the certificate", good, func(c *config.ConnectionConfig) { c.SSHCertificatePath = "ended" }, "ssh_certificate_path ("},
+		{"the agent", good, func(c *config.ConnectionConfig) { c.SSHAgent = true }, "no SSH agent"},
+		{"the key file", good, func(c *config.ConnectionConfig) { c.SSHKeyPath = "other" }, "ssh_certificate_path ("},
+		{"the key", inPlan, func(c *config.ConnectionConfig) { c.SSHPrivateKey = hide(other) }, "ssh_certificate_path ("},
+		{"the passphrase", locked, func(c *config.ConnectionConfig) { c.SSHKeyPassphrase = "wrong" }, "failed to parse private key ("},
+		{"the password", emptyAgent, func(c *config.ConnectionConfig) { c.SSHPassword = "" }, "the SSH agent has no key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			noAgent(t)
+			if tt.first.SSHAgent {
+				useAgent(t)
+			}
+			c := newReadCluster(t, twoClientsPlan)
+			for name, text := range map[string]string{
+				"key": key, "other": other, "locked": string(pem.EncodeToMemory(block)),
+				"good":  sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy")),
+				"ended": sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended))),
+			} {
+				writeBeside(t, c.plan, name, text)
+			}
+			r := NewRunner(c.plan, vault)
+			c.plan.Inventory.Clients[0].Connection = tt.first
+			c.plan.Inventory.Clients[1].Connection = config.ConnectionConfig{Mode: "local"}
+			if warnings, err := r.checkLogins(t.Context(), false); err != nil || len(warnings) > 0 {
+				t.Fatalf("one node: %q, %v", warnings, err)
+			}
+			if tt.change == nil {
+				return
+			}
+			second := tt.first
+			tt.change(&second)
+			c.plan.Inventory.Clients[1].Connection = second
+			if _, err := r.checkLogins(t.Context(), false); err == nil || !strings.HasPrefix(err.Error(), "node c2: "+tt.want) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// Every warning is kept, and a bastion wants more of a certificate than a node.
+func TestCheckLogins_BastionCertificate(t *testing.T) {
+	noAgent(t)
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	c := newReadCluster(t, twoClientsPlan)
+	writeBeside(t, c.plan, "key", key)
+	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "ops-team",
+		func(c *ssh.Certificate) { delete(c.Extensions, "permit-port-forwarding") })))
+	login := config.ConnectionConfig{SSHUser: "deploy", SSHKeyPath: "key", SSHCertificatePath: "cert.pub"}
+	c.plan.Inventory.Bastions = []config.BastionConfig{{Name: "edge", Host: "10.0.0.9", SSHUser: "deploy", SSHKeyPath: "key", SSHCertificatePath: "cert.pub"}}
+	for i := range c.plan.Inventory.Clients {
+		c.plan.Inventory.Clients[i].Connection = login
+		c.plan.Inventory.Clients[i].Connection.Bastion = new("edge")
+	}
+	warnings, err := c.runner().checkLogins(t.Context(), false)
+	at := "ssh_certificate_path (" + filepath.Join(c.plan.BaseDir(), "cert.pub") + "): "
+	if err != nil || len(warnings) != 2 || !strings.HasPrefix(warnings[0], "node c1: "+at+`it is for "ops-team"`) || !strings.HasPrefix(warnings[1], "bastion edge: "+at+"it has no extension permit-port-forwarding") {
+		t.Errorf("got %q, %v", warnings, err)
 	}
 }
 
@@ -462,6 +551,7 @@ func TestCheckLogins_Interrupted(t *testing.T) {
 	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
 	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
 	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	res, err := c.runner().Status(ctx, "")
@@ -476,6 +566,20 @@ func TestCheckLogins_Interrupted(t *testing.T) {
 	defer cancel()
 	if _, err := c.checker(nil).Check(ctx); err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") {
 		t.Errorf("check of the daemon: %v", err)
+	}
+	for name, run := range map[string]func(context.Context) error{
+		"plan":  func(ctx context.Context) error { _, err := c.runner().Preview(ctx, ""); return err },
+		"apply": func(ctx context.Context) error { return c.runner().Apply(ctx) },
+	} {
+		ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		captureStdout(t, func() { err = run(ctx) })
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if took := time.Since(start); took > 8*time.Second { // the limit of the agent is longer
+		t.Errorf("the end of four runs took %s", took)
 	}
 }
 
@@ -552,6 +656,19 @@ func TestCreateConnector_AgentAndCertificate(t *testing.T) {
 	useNode(t, conn, "s1")
 	if tried := bastion.Tried(); len(tried) == 0 || slices.ContainsFunc(tried, func(k string) bool { return k != ssh.FingerprintSHA256(sshtest.PublicKeyOf(t, jump)) }) {
 		t.Errorf("the bastion was asked for %q", tried)
+	}
+
+	// The certificate of a bastion is beside the plan too.
+	jumpCA := sshtest.NewKey(t)
+	bastion = sshtest.Start(t, sshtest.Options{UserCA: jumpCA.PublicKey(), Forward: forwardTo(map[string]*sshtest.Server{"10.1.0.11:22": node})})
+	r = bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_agent: true, ssh_certificate_path: jump-cert.pub",
+		"{host: 10.1.0.11, hostname: s1, connection: {bastion: us-east, ssh_user: root, ssh_agent: true, ssh_certificate_path: cert.pub}}"))
+	writeBeside(t, r.plan, "jump-cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, jumpCA, sshtest.PublicKeyOf(t, jump), "jump")))
+	writeBeside(t, r.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "root")))
+	if conn, err := r.createConnector(&r.plan.Inventory.Masters[0]); err != nil {
+		t.Error(err)
+	} else {
+		_ = conn.Close()
 	}
 
 	// A bastion that refused the certificate is asked once in a run.

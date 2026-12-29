@@ -622,6 +622,7 @@ func TestLogin_Check(t *testing.T) {
 	endless := certificate(func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 0, ssh.CertTimeInfinity })
 	soon := now.Add(9 * time.Minute)
 	endsSoon, endsLater := certificate(sshtest.ValidFor(ended, soon)), certificate(sshtest.ValidFor(ended, now.Add(11*time.Minute)))
+	noForwarding := certificate(func(c *ssh.Certificate) { delete(c.Extensions, "permit-port-forwarding") })
 	anybody := sshtest.NewCertificate(t, ca, public, "deploy")
 	anybody.ValidPrincipals = nil // the library signs no such certificate, and other CAs do
 	anybodyCert := testFile(t, sshtest.PublicKeyFile(anybody))
@@ -674,10 +675,18 @@ func TestLogin_Check(t *testing.T) {
 			"it belongs to the key " + ssh.FingerprintSHA256(public), ""},
 		{"a host certificate", nil, Login{KeyPath: keyFile, CertificatePath: hostCert}, "it is a host certificate, and a login needs a user certificate", ""},
 		{"neither a user nor a host certificate", nil, Login{KeyPath: keyFile, CertificatePath: certificate(func(c *ssh.Certificate) { c.CertType = 3 })}, "it is no user certificate", ""},
-		{"not valid yet", nil, Login{KeyPath: keyFile, CertificatePath: futureCert}, "it is not valid before " + starts.UTC().Format(time.RFC3339), ""},
+		{"not valid yet, by the clock of this machine", nil, Login{KeyPath: keyFile, CertificatePath: futureCert}, "",
+			"ssh_certificate_path (" + futureCert + "): it is not valid before " + starts.UTC().Format(time.RFC3339) + ", and the clock of this machine says " + now.UTC().Format(time.RFC3339)},
 		{"ended", nil, Login{KeyPath: keyFile, CertificatePath: endedCert}, "it ended at " + ended.UTC().Format(time.RFC3339), ""},
 		{"ended, with a key of the agent", keys, Login{Agent: true, CertificatePath: endedCert}, "it ended at ", ""},
-		{"another principal", nil, Login{KeyPath: keyFile, CertificatePath: rootCert}, `it is for "root", "admin", and not the ssh_user "deploy"`, ""},
+		{"another principal, which the server can map", nil, Login{KeyPath: keyFile, CertificatePath: rootCert}, "",
+			"ssh_certificate_path (" + rootCert + `): it is for "root", "admin", and not the ssh_user "deploy", so a machine refuses it unless it maps a name to this user`},
+		{"ended, and another principal", nil, Login{KeyPath: keyFile, CertificatePath: certificate(sshtest.ValidFor(ended.Add(-time.Hour), ended), func(c *ssh.Certificate) { c.ValidPrincipals = []string{"root"} })},
+			"it ended at ", ""},
+		{"without port forwarding", nil, Login{KeyPath: keyFile, CertificatePath: noForwarding}, "", ""},
+		{"without port forwarding, for a bastion", nil, Login{KeyPath: keyFile, CertificatePath: noForwarding, Forwards: true}, "",
+			"ssh_certificate_path (" + noForwarding + "): it has no extension permit-port-forwarding, and a bastion forwards no connection without it"},
+		{"with port forwarding, for a bastion", nil, Login{KeyPath: keyFile, CertificatePath: endless, Forwards: true}, "", ""},
 		{"no principal: the server decides", nil, Login{KeyPath: keyFile, CertificatePath: anybodyCert}, "", ""},
 		{"a certificate without an end", nil, Login{KeyPath: keyFile, CertificatePath: endless}, "", ""},
 		{"it ends soon", nil, Login{KeyPath: keyFile, CertificatePath: endsSoon}, "", "ssh_certificate_path (" + endsSoon + "): it ends at " + soon.UTC().Format(time.RFC3339)},
@@ -746,6 +755,131 @@ func TestLogin_KeyFileWithMore(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A name of a certificate need not be the user: the machine can map it. Then the check only
+// warns, and the login works. The same is true for a clock that is behind.
+func TestLogin_MappedPrincipal(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+		cert := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "ops-team")))
+		l := Login{User: "deploy", KeyData: []byte(key), CertificatePath: cert}
+		early := time.Now().Add(-2 * time.Hour) // the certificate begins an hour ago
+		if warnings, err := l.Check(t.Context(), early); err != nil || len(warnings) != 2 {
+			t.Errorf("got %q, %v, want two warnings", warnings, err)
+		}
+		if err := login(sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey(), Principal: "ops-team"}), l); err != nil {
+			t.Error(err)
+		}
+		err := login(sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}), l)
+		if want := "ssh_certificate_path (" + cert + `): it is for "ops-team", and not the ssh_user "deploy"`; err == nil || strings.Count(err.Error(), want) != 1 {
+			t.Errorf("a server that does not map the name: %v", err)
+		}
+	})
+}
+
+// The second at which a certificate begins, ends, and gives a warning.
+func TestLogin_CertificateTimes(t *testing.T) {
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	from, until := time.Unix(1_800_000_000, 0), time.Unix(1_800_036_000, 0)
+	cert := sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy", sshtest.ValidFor(from, until))
+	l := Login{User: "deploy", KeyData: []byte(key), CertificatePath: testFile(t, sshtest.PublicKeyFile(cert))}
+	for _, tt := range []struct {
+		name      string
+		now       time.Time
+		warn, err string
+	}{
+		{"before it begins", from.Add(-time.Second), "it is not valid before 2027-01-15T08:00:00Z", ""},
+		{"it begins", from, "", ""},
+		{"ten minutes before the end", until.Add(-10 * time.Minute), "", ""},
+		{"less than ten minutes before the end", until.Add(-10*time.Minute + time.Second), "it ends at 2027-01-15T18:00:00Z", ""},
+		{"before the end", until.Add(-time.Second), "it ends at 2027-01-15T18:00:00Z", ""},
+		{"it ends", until, "", "it ended at 2027-01-15T18:00:00Z"},
+	} {
+		warnings, err := l.Check(t.Context(), tt.now)
+		if text := strings.Join(warnings, "\n"); !strings.Contains(text, tt.warn) || tt.warn == "" && text != "" || (err != nil) != (tt.err != "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+			t.Errorf("%s: %q, %v", tt.name, warnings, err)
+		}
+	}
+
+	// Another case is another user, and a time that no text can have is the last one that can.
+	l.User = "Deploy"
+	if warnings, err := l.Check(t.Context(), from); err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], `it is for "deploy", and not the ssh_user "Deploy"`) {
+		t.Errorf("got %q, %v", warnings, err)
+	}
+	far := sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy", func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 1<<62, ssh.CertTimeInfinity })
+	l = Login{User: "deploy", KeyData: []byte(key), CertificatePath: testFile(t, sshtest.PublicKeyFile(far))}
+	if warnings, err := l.Check(t.Context(), from); err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "it is not valid before 9999-12-31T23:59:59Z") {
+		t.Errorf("got %q, %v", warnings, err)
+	}
+}
+
+// One check asks the agent once, however many logins it has, and keeps the keys apart that each
+// of them selects.
+func TestLoginCheck_AsksTheAgentOnce(t *testing.T) {
+	keys := newKeys(t, 3)
+	a := useAgent(t, keys...)
+	check := NewLoginCheck(t.Context(), time.Now())
+	for i := range 20 {
+		public := sshtest.PublicKeyOf(t, keys[i%3])
+		if _, err := check.Login(Login{User: "deploy", Agent: true, KeyPath: testFile(t, sshtest.PublicKeyFile(public))}); err != nil {
+			t.Errorf("login %d: %v", i, err)
+		}
+	}
+	if _, err := check.Login(Login{User: "deploy", Agent: true}); err != nil {
+		t.Error(err)
+	}
+	if n := a.Accepted.Load(); n != 1 {
+		t.Errorf("the agent was asked %d times", n)
+	}
+	check = NewLoginCheck(t.Context(), time.Now())
+	if _, err := check.Login(Login{User: "deploy", Password: "x"}); err != nil || a.Accepted.Load() != 1 {
+		t.Errorf("a login without the agent: %v, asked %d times", err, a.Accepted.Load())
+	}
+}
+
+// A fault that goes away by itself, or with a tool that renews the certificate, is a
+// PassingError. One in the plan or in a file is none.
+func TestLoginCheck_PassingError(t *testing.T) {
+	keys := newKeys(t, 2)
+	key, public := keys[0], sshtest.PublicKeyOf(t, keys[0])
+	ca, ended := sshtest.NewKey(t), time.Now().Add(-time.Minute)
+	publicFile := testFile(t, sshtest.PublicKeyFile(public))
+	cert := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy")))
+	old := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended))))
+	host := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", func(c *ssh.Certificate) { c.CertType = ssh.HostCert })))
+	none := filepath.Join(t.TempDir(), "none")
+	for _, tt := range []struct {
+		name  string
+		agent []string // nil without an agent
+		login Login
+		want  bool
+	}{
+		{"no agent", nil, Login{Agent: true}, true},
+		{"an agent without a key", []string{}, Login{Agent: true}, true},
+		{"the selected key is not in the agent", keys[1:], Login{Agent: true, KeyPath: publicFile}, true},
+		{"the key of the certificate is not in the agent", keys[1:], Login{Agent: true, CertificatePath: cert}, true},
+		{"a certificate that ended", nil, Login{KeyData: []byte(key), CertificatePath: old}, true},
+		{"a certificate that ended, with the agent", keys, Login{Agent: true, CertificatePath: old}, true},
+
+		{"a certificate of another key", nil, Login{KeyData: []byte(keys[1]), CertificatePath: cert}, false},
+		{"a host certificate", nil, Login{KeyData: []byte(key), CertificatePath: host}, false},
+		{"no file of the certificate", keys, Login{Agent: true, CertificatePath: none}, false},
+		{"no certificate in the file", keys, Login{Agent: true, CertificatePath: publicFile}, false},
+		{"no key file", keys, Login{Agent: true, KeyPath: none}, false},
+		{"a public key without the agent", nil, Login{KeyPath: publicFile}, false},
+		{"nothing", nil, Login{}, false},
+	} {
+		t.Setenv("SSH_AUTH_SOCK", none)
+		if tt.agent != nil {
+			useAgent(t, tt.agent...)
+		}
+		tt.login.User = "deploy"
+		_, err := tt.login.Check(t.Context(), time.Now())
+		if _, passes := errors.AsType[*PassingError](err); err == nil || passes != tt.want {
+			t.Errorf("%s: %v, passes %t, want %t", tt.name, err, passes, tt.want)
+		}
+	}
 }
 
 // opensshKey is the file of a private key as OpenSSH writes it, with a public key of a type and

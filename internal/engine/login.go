@@ -118,7 +118,8 @@ func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, 
 
 // eachLogin checks the logins to the nodes of the run and to the bastions in front of them.
 // fault gets each one that cannot work, that of a bastion with the bastion, and says whether to
-// go on. A login that many nodes have is checked once, and its fault is one of each of them.
+// go on. A login that many nodes have is checked once, and its fault is one of each of them. A
+// warning has the name of the first node or bastion that it is true for, and comes once.
 func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.NodeConfig, *config.BastionConfig, error) bool) (warnings []string) {
 	limit := sshTimeout
 	if r.reading != nil {
@@ -128,23 +129,26 @@ func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.Nod
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	now, seen := time.Now(), map[string]error{}
+	logins, seen, warned := connector.NewLoginCheck(ctx, time.Now()), map[string]error{}, map[string]bool{}
 	// check resolves the secrets of l, and those of other.
 	check := func(name string, l connector.Login, other ...string) error {
 		if !all && !l.Agent && l.CertificatePath == "" {
 			return nil
 		}
 
-		id := fmt.Sprintf("%q", []string{l.User, l.KeyPath, string(l.KeyData), l.KeyPassphrase, l.CertificatePath, fmt.Sprint(l.Agent), l.Password, fmt.Sprint(other)})
+		id := fmt.Sprintf("%q", []string{l.User, l.KeyPath, string(l.KeyData), l.KeyPassphrase, l.CertificatePath, fmt.Sprint(l.Agent, l.Forwards), l.Password, fmt.Sprint(other)})
 		if err, ok := seen[id]; ok {
 			return err
 		}
 
-		found, err := r.checkLogin(ctx, now, l, other...)
+		found, err := r.checkLogin(logins, l, other...)
 		seen[id] = err
 
 		for _, w := range found {
-			warnings = append(warnings, name+": "+w)
+			if !warned[w] {
+				warned[w] = true
+				warnings = append(warnings, name+": "+w)
+			}
 		}
 
 		return err
@@ -174,7 +178,7 @@ func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.Nod
 
 		if err := check("bastion "+b.Name, connector.Login{
 			User: b.SSHUser, KeyPath: b.SSHKeyPath, KeyData: []byte(b.SSHPrivateKey), KeyPassphrase: b.SSHKeyPassphrase,
-			CertificatePath: b.SSHCertificatePath, Agent: b.SSHAgent, Password: b.SSHPassword,
+			CertificatePath: b.SSHCertificatePath, Agent: b.SSHAgent, Password: b.SSHPassword, Forwards: true,
 		}); err != nil && !fault(n, b, err) {
 			return warnings
 		}
@@ -184,7 +188,7 @@ func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.Nod
 }
 
 // checkLogin checks one login with its secrets resolved, and resolves those of other.
-func (r *Runner) checkLogin(ctx context.Context, now time.Time, l connector.Login, other ...string) (warnings []string, err error) {
+func (r *Runner) checkLogin(logins *connector.LoginCheck, l connector.Login, other ...string) (warnings []string, err error) {
 	key := string(l.KeyData)
 
 	values := []*string{&key, &l.KeyPassphrase, &l.Password}
@@ -199,5 +203,5 @@ func (r *Runner) checkLogin(ctx context.Context, now time.Time, l connector.Logi
 	l.KeyData = []byte(key)
 	l.KeyPath, l.CertificatePath = r.localFile(l.KeyPath), r.localFile(l.CertificatePath)
 
-	return l.Check(ctx, now)
+	return logins.Login(l)
 }

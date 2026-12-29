@@ -37,8 +37,11 @@ type Options struct {
 	Key      ssh.PublicKey
 	Keys     []ssh.PublicKey
 	// UserCA is a CA for logins: the server takes a user certificate that it signed,
-	// that is valid now, and that names the user of the login.
+	// that is valid now, and that names the user of the login, or Principal.
 	UserCA ssh.PublicKey
+	// Principal is a name of a certificate that the server maps to each user, as OpenSSH
+	// does with AuthorizedPrincipalsFile.
+	Principal string
 	// MaxAuthTries is that of ssh.ServerConfig. A client can offer twice as many wrong
 	// keys before the server ends the connection.
 	MaxAuthTries int
@@ -322,6 +325,10 @@ func (s *Server) config() *ssh.ServerConfig {
 		cfg.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			s.try(ssh.FingerprintSHA256(key))
 
+			if s.opts.Principal != "" {
+				conn = asUser{conn, s.opts.Principal}
+			}
+
 			return certificates.Authenticate(conn, key)
 		}
 	}
@@ -332,6 +339,15 @@ func (s *Server) config() *ssh.ServerConfig {
 
 	return cfg
 }
+
+// asUser is a login with the name of another user.
+type asUser struct {
+	ssh.ConnMetadata
+
+	user string
+}
+
+func (u asUser) User() string { return u.user }
 
 func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }
 
