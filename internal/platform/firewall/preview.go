@@ -76,8 +76,8 @@ func (res *Result) list(conn connector.Connector, cmd string) (out string, ok bo
 
 // reloadNFTables records in a preview that the table is loaded again, when the
 // loaded one is not that of the ruleset or cannot be compared with it.
-func (res *Result) reloadNFTables(conn connector.Connector, ruleset string) {
-	same, unread, err := nftLoaded(conn, ruleset)
+func (res *Result) reloadNFTables(conn connector.Connector, ruleset string, lines *NFTLines) {
+	same, unread, err := nftLoaded(conn, ruleset, lines)
 	if err != nil {
 		res.fail(err)
 		return

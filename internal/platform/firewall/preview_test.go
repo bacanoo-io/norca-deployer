@@ -881,6 +881,31 @@ func TestPreview_NFTablesOtherWords(t *testing.T) {
 	}
 }
 
+// With Spec.NFTLines, what one node needed to read is not read again for the next one.
+func TestPreview_NFTablesLinesOnce(t *testing.T) {
+	s := previewSpec
+	s.ClusterCIDRs = []string{"10.1.0.7/32"}
+	s.NFTLines = &NFTLines{}
+	for _, name := range []string{"first", "second"} {
+		n := newSimNode(t, "nft")
+		n.apply(s)
+		n.table = strings.ReplaceAll(n.table, "/32 ", " ") // as nft lists it
+		n.wantPreview("the "+name+" node", s)
+		const line = `ip saddr 10.1.0.7 tcp dport 4647 accept comment "norca:4647/tcp:10.1.0.7/32"`
+		text, ok := s.NFTLines.read(line)
+		if want, _ := nftRule(line); !ok || text != want {
+			t.Fatalf("got %q, want %q", text, want)
+		}
+		if name == "second" {
+			s.NFTLines.rules.Store(line, "another rule")
+			n.wantPreview("a line that is known", s, "run: firewall: the nftables table inet norca is loaded again, as it is not the one of its file")
+		}
+	}
+	if text, ok := s.NFTLines.read("jump other"); ok {
+		t.Errorf("read %q", text)
+	}
+}
+
 // A line that the deployer cannot read says so: it is never "no change".
 func TestPreview_NFTablesUnreadable(t *testing.T) {
 	deny := previewSpec
@@ -918,7 +943,7 @@ func TestNFTRules_OwnRulesets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lines, unread := nftRules(text)
+			lines, unread := nftRules(text, nil)
 			if unread != "" {
 				t.Errorf("not read: %s", unread)
 			}

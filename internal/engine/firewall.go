@@ -145,6 +145,9 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 	if t.node.Connection.Mode != "local" {
 		spec.SSHPorts = []int{t.node.Connection.SSHPort}
 	}
+	if r.reading != nil {
+		spec.NFTLines = &r.reading.nftLines
+	}
 	return spec, warnings
 }
 
@@ -292,6 +295,7 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 	}
 	if len(sources) == 0 {
 		var unresolved []string
+		known := map[string]bool{}
 		add := func(n *config.NodeConfig) {
 			if p.NodeDatacenter(n) != dc {
 				return
@@ -308,7 +312,8 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 				}
 				return
 			}
-			if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !slices.Contains(sources, src) {
+			if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !known[src] {
+				known[src] = true
 				sources = append(sources, src)
 			}
 		}

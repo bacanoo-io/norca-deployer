@@ -83,6 +83,32 @@ func TestAllocMigrateFirewall(t *testing.T) {
 	}
 }
 
+// Two nodes whose interfaces have one address are one source.
+func TestAllocMigrateFirewallSameAddress(t *testing.T) {
+	plan := loadPlan(t, allocMigratePlan)
+	plan.Network.InterfacePrefix = "eth"
+	r := NewRunner(plan, nil)
+	r.allocMigrateAddrs = map[string]string{"c-01": "10.1.0.11", "c-02": "10.1.0.11"}
+	got := migrateExtra(r.firewallSpec(migTargets(plan, nil)[1]), "4651")
+	if got == nil || !slices.Equal(got.Sources, []string{"10.1.0.11/32"}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// The nodes of a run that only reads share the lines of nftables that were read.
+func TestFirewallSpec_NFTLines(t *testing.T) {
+	plan := loadPlan(t, allocMigratePlan)
+	r := NewRunner(plan, nil)
+	node := migTargets(plan, nil)[1]
+	if r.firewallSpec(node).NFTLines != nil {
+		t.Error("an apply compares no lines")
+	}
+	r.reading = &reading{}
+	if r.firewallSpec(node).NFTLines != &r.reading.nftLines {
+		t.Error("the lines are not those of the run")
+	}
+}
+
 func TestAllocMigrateFirewallMasterWithClient(t *testing.T) {
 	plan := loadPlan(t, strings.Replace(allocMigratePlan, "    - host: 10.0.0.1\n", "    - host: 10.0.0.1\n      client_settings: {}\n", 1))
 	r := NewRunner(plan, nil)

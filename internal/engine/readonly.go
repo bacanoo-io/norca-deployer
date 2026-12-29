@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -89,6 +90,8 @@ type reading struct {
 	reached map[*config.NodeConfig]bool
 	// leaving are the nodes that the plan decommissions.
 	leaving []*target
+	// nftLines are the lines of nftables that the nodes have in common.
+	nftLines firewall.NFTLines
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 

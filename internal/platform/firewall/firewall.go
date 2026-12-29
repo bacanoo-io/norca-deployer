@@ -104,6 +104,10 @@ type Spec struct {
 	// TCP): the docker0 subnet when systemd-resolved listens there for the
 	// containers (consul.dns_forwarding.docker). Empty opens nothing.
 	HostDNSSources []string
+
+	// NFTLines, when set, keeps the lines of nftables that were read, for the nodes of a
+	// preview.
+	NFTLines *NFTLines
 }
 
 // Extra is a static port or range ("4222" or "4222:4223") of one protocol.

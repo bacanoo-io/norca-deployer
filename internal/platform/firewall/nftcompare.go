@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 )
@@ -20,7 +21,7 @@ import (
 // which differ between versions of nft. So the two are compared by the values
 // that nftRules reads from them. unread is a line that it could not read: then
 // nobody knows whether the two are the same.
-func nftLoaded(conn connector.Connector, ruleset string) (same bool, unread string, err error) {
+func nftLoaded(conn connector.Connector, ruleset string, known *NFTLines) (same bool, unread string, err error) {
 	const none = "norca none"
 	cmd := "nft list table " + NFTTable
 	out, err := connector.Query(conn, cmd+" 2>/dev/null || echo '"+none+"'")
@@ -30,11 +31,11 @@ func nftLoaded(conn connector.Connector, ruleset string) (same bool, unread stri
 	if strings.Contains(out, none) {
 		return false, "", nil
 	}
-	want, unread := nftRules(ruleset)
+	want, unread := nftRules(ruleset, known)
 	if unread != "" {
 		return false, unread, nil
 	}
-	loaded, unread := nftRules(out)
+	loaded, unread := nftRules(out, known)
 	return unread == "" && slices.Equal(loaded, want), unread, nil
 }
 
@@ -45,11 +46,34 @@ var (
 	nftWordRe = regexp.MustCompile(`"[^"]*"|[{},]|[^\s{},"]+`)
 )
 
+// NFTLines keeps what the rules of the tables say. Each client has a rule for each other
+// one, so the nodes of a cluster have nearly the same lines, and each is read once. nil
+// keeps nothing.
+type NFTLines struct {
+	rules sync.Map // from the line to the text of nftRule
+}
+
+// read is nftRule.
+func (l *NFTLines) read(line string) (string, bool) {
+	if l == nil {
+		return nftRule(line)
+	}
+	if text, ok := l.rules.Load(line); ok {
+		return text.(string), true
+	}
+	text, ok := nftRule(line)
+	if ok {
+		// Without the clone each line holds the whole table of its node.
+		l.rules.Store(strings.Clone(line), text)
+	}
+	return text, ok
+}
+
 // nftRules reads the table of the deployer from its file or from the list of a
 // node: one text for each chain, hook and rule, in their order. Only the forms
 // that renderNFTables writes, and what nft makes of them, are known. unread is
 // the first line with another form.
-func nftRules(table string) (rules []string, unread string) {
+func nftRules(table string, known *NFTLines) (rules []string, unread string) {
 	const outside, inTable, inChain = 0, 1, 2
 	level := outside
 	for line := range strings.SplitSeq(table, "\n") {
@@ -84,7 +108,7 @@ func nftRules(table string) (rules []string, unread string) {
 				text = "hook " + m[1] + " " + m[2] + " " + priority + " " + cmp.Or(m[4], "accept")
 			}
 		default:
-			text, ok = nftRule(line)
+			text, ok = known.read(line)
 		}
 		if !ok {
 			return nil, line

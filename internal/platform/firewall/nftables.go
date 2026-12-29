@@ -267,7 +267,7 @@ func configureNFTables(conn connector.Connector, s Spec, nft string) (*Result, e
 	if err != nil {
 		return nil, err
 	}
-	if err := installNFTables(conn, res, ruleset, nft); err != nil {
+	if err := installNFTables(conn, res, ruleset, nft, s.NFTLines); err != nil {
 		if _, refused := errors.AsType[*nftLoadError](err); !refused {
 			return nil, err
 		}
@@ -301,7 +301,7 @@ func (e *nftBootError) Unwrap() error { return e.err }
 // ruleset nft refuses is an *nftLoadError, and nothing is set up for the
 // boot; a loaded ruleset whose boot unit or service could not be written is
 // an *nftBootError; another error is a file written before the load.
-func installNFTables(conn connector.Connector, res *Result, ruleset, nft string) error {
+func installNFTables(conn connector.Connector, res *Result, ruleset, nft string, known *NFTLines) error {
 	if err := conn.MkdirAll(nftDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create %s: %w", nftDir, err)
 	}
@@ -314,7 +314,7 @@ func installNFTables(conn connector.Connector, res *Result, ruleset, nft string)
 	if _, ok := conn.(*connector.PreviewConn); ok {
 		// The changed file says already that the table is loaded.
 		if !written {
-			res.reloadNFTables(conn, ruleset)
+			res.reloadNFTables(conn, ruleset, known)
 		}
 	} else if out, err := connector.Change(conn, "the nftables table "+NFTTable+" is loaded", "nft -f "+NFTRulesetPath); err != nil {
 		return &nftLoadError{msg: fmt.Sprintf("nft -f %s failed: %s", NFTRulesetPath, strings.TrimSpace(out))}
@@ -371,7 +371,7 @@ func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies
 	}
 	ruleset, err := RenderNFTablesBridgeFilter(s)
 	if err == nil {
-		err = installNFTables(conn, res, ruleset, nft)
+		err = installNFTables(conn, res, ruleset, nft, s.NFTLines)
 		if _, ok := conn.(*connector.PreviewConn); ok {
 			res.fail(err) // the node could not be read: nothing was tried on it
 			return
