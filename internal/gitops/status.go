@@ -175,7 +175,7 @@ func backoff(failures int) time.Duration {
 // commit is "" when it is not known before the fetch (a manual run).
 func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time) (bool, string) {
 	switch {
-	case st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead):
+	case st.pauseHolds(commit):
 		return false, "the binding is paused" + reason(st.PauseReason)
 	case commit != "" && commit == st.RejectedCommit:
 		return false, "a deployment of the commit " + shortCommit(commit) + " was " + st.RejectedText() + ": the binding waits for " + UntilSync
@@ -318,6 +318,12 @@ func (st *BindingStatus) RolledBack(commit, head string) {
 
 // hardPaused reports whether only gitops resume ends the pause of the binding.
 func (st *BindingStatus) hardPaused() bool { return st.Paused && st.PausedHead == "" }
+
+// pauseHolds reports whether the pause of the binding holds a run of commit, ""
+// for one that is not known.
+func (st *BindingStatus) pauseHolds(commit string) bool {
+	return st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead)
+}
 
 // Unpause ends a pause and keeps the failures, unlike Resume.
 func (st *BindingStatus) Unpause() {

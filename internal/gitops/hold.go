@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// apply and gitops run run a binding by hand, and the daemon may run the same
+// binding. So they ask its status what the daemon asks: whether the binding is
+// paused or outside its change window, and which tag or branch it follows. They
+// write nothing into the status.
+
+// LoadStatus reads the status of a binding of the plan for a run by hand.
+func (r *Runner) LoadStatus(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	st, err := (&VariableStore{Client: r.Client}).Load(ctx, b)
+	if err != nil {
+		// Servers of another region do not have the status. The run says that
+		// they are of another region, and not that a Variable was not read.
+		if region := r.checkRegion(ctx, b); region != nil {
+			return nil, region
+		}
+		return nil, err
+	}
+
+	return st, nil
+}
+
+// StatusRight is the right that a token needs to read the status of a binding.
+func StatusRight(b *config.GitOpsBinding) string {
+	return "to read the Variable " + statusPath(b.Name) + " in the namespace " + namespaceOf(b)
+}
+
+// Held says why a run of the binding by hand does not start now, and what ends
+// that; "" when it may start. It is the decision of the daemon. head gives the
+// commit that the run is about to apply. It is asked only for a pause that a
+// new commit ends, because it needs the Git host and the secrets of the binding.
+func (st *BindingStatus) Held(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (string, error) {
+	paused := "it is paused" + reason(st.PauseReason)
+	if st.hardPaused() {
+		return paused + "; gitops resume ends the pause", nil
+	}
+	if at, closed := windowOpens(b, now); closed {
+		return "it is outside its change window " + b.Policy.Window + ", which opens at " + at.UTC().Format(time.RFC3339), nil
+	}
+	if !st.Paused {
+		return "", nil
+	}
+
+	commit, err := head()
+	switch {
+	case errors.Is(err, ErrNoHead):
+		// Somebody removed the tag or branch: there is no new commit.
+		commit = ""
+	case err != nil:
+		return "", err
+	case !b.IsSource() && strings.HasPrefix(st.PausedHead, strings.ToLower(commit)):
+		// A person may name a commit by the start of its ID.
+		commit = st.PausedHead
+	}
+	if !st.pauseHolds(commit) {
+		return "", nil
+	}
+
+	return paused + "; " + UntilResume + " ends the pause", nil
+}
+
+// windowOpens reports whether a run of the binding waits for its change
+// window, and when that opens. A run that only plans does not wait.
+func windowOpens(b *config.GitOpsBinding, now time.Time) (time.Time, bool) {
+	w := b.ChangeWindow()
+	if b.PlanOnly() || w.Open(now) {
+		return time.Time{}, false
+	}
+
+	return w.Next(now), true
+}
+
+// Head is the commit that a run with these options applies now, or the version
+// of a published stack, as the poll looks for it.
+func (r *Runner) Head(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions) (string, error) {
+	if b.IsSource() {
+		return sourceHead(ctx, r.Client, b, opts.CommitSHA)
+	}
+
+	return HeadCommit(ctx, opts)
+}
+
+// MayFollow reports whether the status of a binding can name another tag or
+// branch than its plan does.
+func MayFollow(b *config.GitOpsBinding) bool { return filtersChoose(b) }
+
+// FollowOptions are the fetch options of a binding, whose secrets are resolved,
+// at the tag or branch that it follows.
+func FollowOptions(b *config.GitOpsBinding, st *BindingStatus) *FetchOptions {
+	opts := FetchOptionsFor(b)
+	pointAt(opts, followedRef(b, st))
+
+	return opts
+}
+
+// Following names the tag or branch that a push chose for the binding, as "tag
+// v2"; "" when the binding follows the one that its plan names.
+func Following(b *config.GitOpsBinding, st *BindingStatus) string {
+	ref := followedRef(b, st)
+	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return "tag " + tag
+	}
+	if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		return "branch " + branch
+	}
+
+	return ""
+}

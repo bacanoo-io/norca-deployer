@@ -184,9 +184,10 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The region of the binding is checked first; every call goes to the
-	// namespace and the region of the binding.
+	// The status of the binding is read first, then its region is checked; every
+	// call goes to the namespace and the region of the binding.
 	want := []string{
+		bindingStatusCall + "?namespace=platform&region=eu",
 		regionsCall,
 		"PUT /v1/rigger/stack/plan?namespace=platform&region=eu",
 		"PUT /v1/rigger/stack/apply?namespace=platform&region=eu",
@@ -199,7 +200,7 @@ func TestDeployGitOpsAppliesAStack(t *testing.T) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(api.calls, "\n"), strings.Join(want, "\n"))
 	}
 
-	for _, call := range want[1:3] {
+	for _, call := range want[2:4] {
 		sent := sentTo(t, api, call)
 		// The package of the stack: its manifests and the files of the
 		// stack directory, without those whose name starts with a dot and
@@ -255,8 +256,8 @@ func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
 
 			if tc.refused == "" {
 				want := []string{regionsCall, info, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu", regionsCall, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"}
-				if err != nil || !slices.Equal(api.calls, want) {
-					t.Fatalf("got %v, calls %v", err, api.calls)
+				if calls := withoutStatus(api.calls); err != nil || !slices.Equal(calls, want) {
+					t.Fatalf("got %v, calls %v", err, calls)
 				}
 				return
 			}
@@ -264,8 +265,8 @@ func TestDeployGitOpsAsksBeforeAnUnsignedStack(t *testing.T) {
 			if !errors.Is(err, gitops.ErrNeedsVerify) || !strings.Contains(err.Error(), "gitops binding platform") || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("got %v", err)
 			}
-			if !slices.Equal(api.calls, []string{regionsCall, info}) {
-				t.Fatalf("calls %v", api.calls)
+			if calls := withoutStatus(api.calls); !slices.Equal(calls, []string{regionsCall, info}) {
+				t.Fatalf("calls %v", calls)
 			}
 		})
 	}
@@ -279,8 +280,8 @@ func TestDeployGitOpsLeavesAStackInSyncAlone(t *testing.T) {
 	if err := r.deployGitOps(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.calls) != 2 || api.calls[0] != regionsCall || !strings.HasPrefix(api.calls[1], "PUT /v1/rigger/stack/plan?") {
-		t.Fatalf("calls %v", api.calls)
+	if calls := withoutStatus(api.calls); len(calls) != 2 || calls[0] != regionsCall || !strings.HasPrefix(calls[1], "PUT /v1/rigger/stack/plan?") {
+		t.Fatalf("calls %v", calls)
 	}
 }
 
@@ -292,10 +293,11 @@ func TestDeployGitOpsOnlyPlans(t *testing.T) {
 	if err := r.deployGitOps(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.calls) != 2 || api.calls[0] != regionsCall || !strings.HasPrefix(api.calls[1], "PUT /v1/rigger/stack/plan?") {
-		t.Fatalf("calls %v", api.calls)
+	calls := withoutStatus(api.calls)
+	if len(calls) != 2 || calls[0] != regionsCall || !strings.HasPrefix(calls[1], "PUT /v1/rigger/stack/plan?") {
+		t.Fatalf("calls %v", calls)
 	}
-	if sent := sentTo(t, api, api.calls[1]); !sent.Prune || sent.Origin["signer"] != "" {
+	if sent := sentTo(t, api, calls[1]); !sent.Prune || sent.Origin["signer"] != "" {
 		t.Errorf("sent %+v", sent)
 	}
 }
@@ -345,7 +347,7 @@ func TestDeployGitOpsSkipsAWorkbookBinding(t *testing.T) {
 	if strings.Count(out, skipped) != 1 || strings.Contains(out, "Running the GitOps binding cluster") {
 		t.Errorf("printed\n%s", out)
 	}
-	if !strings.Contains(out, "[OK] GitOps binding platform: ") || len(api.calls) != 2 {
+	if !strings.Contains(out, "[OK] GitOps binding platform: ") || len(withoutStatus(api.calls)) != 2 {
 		t.Errorf("the binding after it: calls %v, printed\n%s", api.calls, out)
 	}
 
@@ -358,6 +360,213 @@ func TestDeployGitOpsSkipsAWorkbookBinding(t *testing.T) {
 		if err != nil || len(api.calls) != 0 || strings.Count(out, "\n") != 1 || !strings.Contains(out, skipped) {
 			t.Errorf("error %v, calls %v, printed\n%s", err, api.calls, out)
 		}
+	}
+}
+
+// bindingStatusCall reads the status of the binding of gitopsPlan.
+const bindingStatusCall = "GET /v1/var/gitops/platform/status"
+
+// bindingStatus is the answer of the servers to the read of a status.
+func bindingStatus(t *testing.T, st gitops.BindingStatus) string {
+	t.Helper()
+	status, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variable, err := json.Marshal(map[string]any{"Items": map[string]string{"status": string(status)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "< HTTP/1.1 200 OK\n" + string(variable)
+}
+
+// withoutStatus are the calls but the reads of the status of a binding.
+func withoutStatus(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return strings.HasPrefix(call, "GET /v1/var/gitops/") })
+}
+
+// closedWindow is a change window that opens in three days, and openWindow one
+// that is always open.
+func closedWindow() string {
+	return time.Now().UTC().AddDate(0, 0, 3).Weekday().String()[:3] + " 00:00-24:00 UTC"
+}
+
+const openWindow = "* 00:00-24:00 UTC"
+
+// commitOnto adds a commit to the repository of signedStackRepo, and a tag to
+// it when one is named. It is not signed.
+func commitOnto(t *testing.T, url, tag string) string {
+	t.Helper()
+	repo, err := git.PlainOpen(filepath.FromSlash(strings.TrimPrefix(url, "file://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := tree.Commit("the next one", &git.CommitOptions{AllowEmptyCommits: true, Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag != "" {
+		if _, err := repo.CreateTag(tag, h, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h.String()
+}
+
+// An apply leaves out a binding that is paused or outside its change window,
+// says why, and runs the ones after it. It asks for the secrets of a binding
+// that it leaves out only when a new commit may have ended the pause.
+func TestDeployGitOpsLeavesOutAHeldBinding(t *testing.T) {
+	url, key, commit := signedStackRepo(t)
+	status := func(set func(*gitops.BindingStatus)) gitops.BindingStatus {
+		st := gitops.BindingStatus{Binding: "platform"}
+		set(&st)
+		return st
+	}
+	const notHere = "          auth_secret: \"!file:not-on-this-machine\"\n"
+	for name, tc := range map[string]struct {
+		st     gitops.BindingStatus
+		secret string
+		window string
+		says   string // "" when the binding runs
+	}{
+		"paused": {st: status(func(st *gitops.BindingStatus) { st.Pause("incident") }), secret: notHere,
+			says: "it is paused: incident; gitops resume ends the pause"},
+		"destroyed": {st: status((*gitops.BindingStatus).Destroyed), secret: notHere,
+			says: "it is paused: destroyed by gitops destroy: gitops resume lets it install again; gitops resume ends the pause"},
+		"rolled back": {st: status(func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", commit) }),
+			says: "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + commit + "; a new commit or gitops resume ends the pause"},
+		"rolled back, then a new commit": {st: status(func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", "b2b2b2") })},
+		"outside the window": {window: closedWindow(), secret: notHere,
+			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z"},
+		"inside the window": {window: openWindow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := ""
+			if tc.window != "" {
+				policy = "        policy:\n          window: \"" + tc.window + "\"\n"
+			}
+			after := "      - name: after\n        namespace: platform\n        region: eu\n" +
+				"        forgejo:\n          url: " + url + "\n          subpath: stacks/platform\n" +
+				"        verify:\n          public_keys: [\"" + strings.ReplaceAll(strings.TrimSpace(key), "\n", "\\n") + "\"]\n"
+			const subpath = "          subpath: stacks/platform\n"
+			plan := strings.Replace(gitopsPlan(t, url, key, policy), subpath, subpath+tc.secret, 1) + after
+			r, first, api := gitopsRunner(t, plan)
+			api.answers[bindingStatusCall] = bindingStatus(t, tc.st)
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+
+			var err error
+			out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+			if err != nil {
+				t.Fatal(err)
+			}
+			left, ran := "GitOps binding platform is left out: "+tc.says+"\n", "[OK] GitOps binding platform: "
+			if tc.says == "" {
+				left, ran = ran, "GitOps binding platform is left out"
+			}
+			if !strings.Contains(out, left) || strings.Contains(out, ran) || !strings.Contains(out, "[OK] GitOps binding after: ") {
+				t.Errorf("want %q, printed\n%s", left, out)
+			}
+			for _, call := range api.calls {
+				if strings.Contains(call, " /v1/var/") && !strings.HasPrefix(call, "GET ") {
+					t.Errorf("a status was written: %s", call)
+				}
+			}
+		})
+	}
+}
+
+// Nothing else is asked and no value is made for a plan whose only binding is
+// left out.
+func TestDeployGitOpsWithoutABindingToRun(t *testing.T) {
+	url, key, _ := signedStackRepo(t)
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
+	var st gitops.BindingStatus
+	st.Pause("")
+	api.answers[bindingStatusCall] = bindingStatus(t, st)
+	if err := r.deployGitOps(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{bindingStatusCall + "?namespace=platform&region=eu"}; !slices.Equal(api.calls, want) {
+		t.Errorf("calls %v, want %v", api.calls, want)
+	}
+}
+
+// A binding that somebody pauses while an earlier one runs is left out too.
+func TestDeployGitOpsABindingPausedMeanwhile(t *testing.T) {
+	url, key, _ := signedStackRepo(t)
+	second := "      - name: second\n        namespace: platform\n        region: eu\n" +
+		"        forgejo:\n          url: " + url + "\n          subpath: stacks/platform\n" +
+		"        policy:\n          mode: plan-only\n          poll_interval: 'off'\n"
+	r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, "")+second)
+	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+	var st gitops.BindingStatus
+	st.Pause("incident")
+	const call = "GET /v1/var/gitops/second/status"
+	api.queued = map[string][]string{call: {"< HTTP/1.1 404 Not Found\n"}}
+	api.answers[call] = bindingStatus(t, st)
+
+	var err error
+	out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+	if err != nil || !strings.Contains(out, "[OK] GitOps binding platform: ") || strings.Contains(out, "[OK] GitOps binding second: ") ||
+		strings.Count(out, "GitOps binding second is left out: it is paused: incident") != 1 {
+		t.Fatalf("error %v, printed\n%s", err, out)
+	}
+}
+
+// A binding runs at the tag or branch that a push chose for it, and not at the
+// branch of the plan.
+func TestDeployGitOpsRunsTheTagThatTheBindingFollows(t *testing.T) {
+	url, _, _ := signedStackRepo(t)
+	released := commitOnto(t, url, "v2")
+	head := commitOnto(t, url, "")
+	const policy = "        policy:\n          mode: plan-only\n          poll_interval: 'off'\n"
+	for name, tc := range map[string]struct {
+		st           gitops.BindingStatus
+		commit, says string
+	}{
+		"a pushed tag":     {gitops.BindingStatus{FollowedRef: "refs/tags/v2"}, released, "/001, tag v2, mode plan-only)"},
+		"nothing followed": {gitops.BindingStatus{}, head, "/001, mode plan-only)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := gitopsRunner(t, gitopsPlan(t, url, "", policy+"        webhook:\n          secret_key: not-a-secret-of-anybody\n          filter_tags: ['v*']\n"))
+			api.answers[bindingStatusCall] = bindingStatus(t, tc.st)
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
+			var err error
+			out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+			if err != nil || !strings.Contains(out, tc.says) {
+				t.Fatalf("error %v, printed\n%s\nwant %q", err, out, tc.says)
+			}
+			if sent := sentTo(t, api, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"); sent.Origin["commit"] != tc.commit {
+				t.Errorf("sent the commit %s, want %s", sent.Origin["commit"], tc.commit)
+			}
+		})
+	}
+}
+
+// An apply that cannot read a status does not know whether the binding is
+// paused: it stops, and no stack is sent.
+func TestDeployGitOpsNeedsTheStatus(t *testing.T) {
+	url, key, _ := signedStackRepo(t)
+	for name, tc := range map[string]struct{ answer, says string }{
+		"no right":        {"< HTTP/1.1 403 Forbidden\nPermission denied", "reading the status of the binding platform: HTTP 403"},
+		"a broken server": {"< HTTP/1.1 500 Internal Server Error\nno leader", "reading the status of the binding platform: HTTP 500: no leader"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
+			api.answers[bindingStatusCall] = tc.answer
+			err := r.deployGitOps(first, "token")
+			if err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("got %v, want %q", err, tc.says)
+			}
+			if slices.ContainsFunc(api.calls, func(call string) bool { return strings.HasPrefix(call, "PUT ") }) {
+				t.Fatalf("calls %v", api.calls)
+			}
+		})
 	}
 }
 

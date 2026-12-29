@@ -49,7 +49,8 @@ backups. It restarts too for a restart that an earlier apply left open and with
 
 The command plan shows before what an apply would change. What each apply does without a
 comparison, such as a script with always, runs again. A workbook binding of the plan is
-left to gitops daemon and gitops run, and apply says so.
+left to gitops daemon and gitops run, and apply says so. It also leaves out a GitOps
+binding that is paused or outside its change window, and says what ends that.
 
 With --limit, apply prepares and restarts only the selected nodes, for example to repair
 one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces,

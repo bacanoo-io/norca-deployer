@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// A run by hand waits as the daemon does: for gitops resume, for a new commit
+// after a rollback, and for the change window.
+func TestBindingStatus_Held(t *testing.T) {
+	t.Parallel()
+	const (
+		paused = "it is paused: incident; gitops resume ends the pause"
+		again  = "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than b2b2b2; a new commit or gitops resume ends the pause"
+		window = "it is outside its change window Mon-Fri 07:00-19:00 UTC, which opens at 2026-12-07T07:00:00Z"
+	)
+	weekday, weekend := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	errGit := errors.New("the Git host does not answer")
+	byHand := func(st *BindingStatus) { st.Pause("incident") }
+	rollback := func(st *BindingStatus) { st.RolledBack("a1a1a1", "b2b2b2") }
+
+	for name, tc := range map[string]struct {
+		set    func(*BindingStatus)
+		window string
+		mode   string
+		source bool
+		now    time.Time
+		head   string
+		err    error
+		want   string
+		asked  bool // the head
+	}{
+		"no status":                       {now: weekday},
+		"paused":                          {set: byHand, now: weekday, want: paused},
+		"paused without a reason":         {set: func(st *BindingStatus) { st.Pause("") }, now: weekday, want: "it is paused; gitops resume ends the pause"},
+		"destroyed":                       {set: (*BindingStatus).Destroyed, now: weekday, want: "it is paused: destroyed by gitops destroy: gitops resume lets it install again; gitops resume ends the pause"},
+		"paused, outside the window":      {set: byHand, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: paused},
+		"paused, only plans":              {set: byHand, mode: config.GitOpsModePlanOnly, now: weekday, want: paused},
+		"rolled back":                     {set: rollback, now: weekday, head: "b2b2b2", want: again, asked: true},
+		"rolled back, a new commit":       {set: rollback, now: weekday, head: "c3c3c3", asked: true},
+		"rolled back, the start of an ID": {set: rollback, now: weekday, head: "B2b2", want: again, asked: true},
+		"rolled back, another start":      {set: rollback, now: weekday, head: "b2b3", asked: true},
+		"rolled back, no commit":          {set: rollback, now: weekday, head: "", want: again, asked: true},
+		"rolled back, the tag is gone":    {set: rollback, now: weekday, err: ErrNoHead, want: again, asked: true},
+		"rolled back, no answer":          {set: rollback, now: weekday, err: errGit, asked: true},
+		"rolled back, outside the window": {set: rollback, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: window},
+		// A version is no hash: 1.2.1 is another one than 1.2.10.
+		"rolled back, a published stack": {set: func(st *BindingStatus) { st.RolledBack("1.2.0", "1.2.10") }, source: true, now: weekday, head: "1.2.1", asked: true},
+		"outside the window":             {window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: window},
+		"inside the window":              {window: "Mon-Fri 07:00-19:00 UTC", now: weekday},
+		"the window opens":               {window: "Mon-Fri 07:00-19:00 UTC", now: time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)},
+		"outside the window, only plans": {window: "Mon-Fri 07:00-19:00 UTC", mode: config.GitOpsModePlanOnly, now: weekend},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := &config.GitOpsBinding{Name: "b", Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git"},
+				Policy: &config.GitOpsPolicy{Mode: tc.mode, Window: tc.window}}
+			if tc.source {
+				b.Forgejo, b.Source = nil, "acme/shop"
+			}
+			st := &BindingStatus{}
+			if tc.set != nil {
+				tc.set(st)
+			}
+			asked := false
+			got, err := st.Held(b, tc.now, func() (string, error) {
+				asked = true
+				return tc.head, tc.err
+			})
+			wantErr := tc.err
+			if errors.Is(tc.err, ErrNoHead) {
+				wantErr = nil
+			}
+			if got != tc.want || !errors.Is(err, wantErr) || (err != nil) != (wantErr != nil) || asked != tc.asked {
+				t.Fatalf("held %q, error %v, asked for the head %t\nwant %q, error %v, %t", got, err, asked, tc.want, wantErr, tc.asked)
+			}
+		})
+	}
+}
+
+// The fetch of a run by hand takes the tag or branch that the binding follows.
+func TestFollowOptions(t *testing.T) {
+	t.Parallel()
+	filters := &config.WebhookConfig{FilterTags: []string{"v*"}, FilterBranches: []string{"release-*"}}
+	for name, tc := range map[string]struct {
+		webhook     *config.WebhookConfig
+		ref         string
+		tag, branch string
+		says        string
+	}{
+		"nothing chosen": {webhook: filters, branch: "main"},
+		"a tag":          {webhook: filters, ref: "refs/tags/v2", tag: "v2", says: "tag v2"},
+		"a branch":       {webhook: filters, ref: "refs/heads/release-1", branch: "release-1", says: "branch release-1"},
+		"the plan's":     {webhook: filters, ref: "refs/heads/main", branch: "main"},
+		"no filters now": {ref: "refs/tags/v2", branch: "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := &config.GitOpsBinding{Name: "b", Webhook: tc.webhook, Forgejo: &config.RepoConfig{URL: "https://git.example/o/r.git", Branch: "main"}}
+			st := &BindingStatus{FollowedRef: tc.ref}
+			opts := FollowOptions(b, st)
+			if opts.Tag != tc.tag || opts.Branch != tc.branch || opts.URL != b.Forgejo.URL {
+				t.Errorf("tag %q, branch %q of %s", opts.Tag, opts.Branch, opts.URL)
+			}
+			if says := Following(b, st); says != tc.says {
+				t.Errorf("says %q, want %q", says, tc.says)
+			}
+			if may := MayFollow(b); may != (tc.webhook != nil) {
+				t.Errorf("may follow another one: %t", may)
+			}
+		})
+	}
+}
+
+// statusAnswers is a cluster of the region eu that answers a read of a status.
+type statusAnswers struct {
+	code  int
+	body  string
+	calls []string
+}
+
+func (s *statusAnswers) API(_ context.Context, method, path string, _ []byte) (int, string, error) {
+	s.calls = append(s.calls, method+" "+path)
+	if path == "/v1/regions" {
+		return http.StatusOK, `["eu"]`, nil
+	}
+	return s.code, s.body, nil
+}
+
+func TestRunner_LoadStatus(t *testing.T) {
+	t.Parallel()
+	const read = "GET /v1/var/gitops/b/status?namespace=shop&region="
+	for name, tc := range map[string]struct {
+		region string
+		code   int
+		body   string
+		status int
+		says   string // of the error
+		calls  []string
+	}{
+		"a status":               {region: "eu", code: http.StatusOK, body: `{"Items":{"status":"{\"binding\":\"b\",\"paused\":true}"}}`, calls: []string{read + "eu"}},
+		"no status":              {region: "eu", code: http.StatusNotFound, calls: []string{read + "eu"}},
+		"no right":               {region: "eu", code: http.StatusForbidden, status: http.StatusForbidden, says: "reading the status of the binding b: HTTP 403", calls: []string{read + "eu", "GET /v1/regions"}},
+		"a broken server":        {region: "eu", code: http.StatusInternalServerError, status: http.StatusInternalServerError, says: "HTTP 500", calls: []string{read + "eu", "GET /v1/regions"}},
+		"another region":         {region: "us", code: http.StatusInternalServerError, body: "No path to region", says: "region us is not the region of the servers (eu)", calls: []string{read + "us", "GET /v1/regions"}},
+		"a status like no other": {region: "eu", code: http.StatusOK, body: `{"Items":{"status":"no JSON"}}`, says: "is not readable", calls: []string{read + "eu", "GET /v1/regions"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			servers := &statusAnswers{code: tc.code, body: tc.body}
+			b := &config.GitOpsBinding{Name: "b", Namespace: "shop", Region: tc.region}
+			st, err := (&Runner{Client: servers}).LoadStatus(t.Context(), b)
+			if tc.says == "" {
+				if err != nil || st.Paused != (tc.code == http.StatusOK) {
+					t.Fatalf("status %+v, error %v", st, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.says) || StatusOf(err) != tc.status {
+				t.Fatalf("got %v (HTTP %d), want %q (HTTP %d)", err, StatusOf(err), tc.says, tc.status)
+			}
+			if strings.Join(servers.calls, "\n") != strings.Join(tc.calls, "\n") {
+				t.Fatalf("calls %q, want %q", servers.calls, tc.calls)
+			}
+		})
+	}
+	if right := StatusRight(&config.GitOpsBinding{Name: "b"}); right != "to read the Variable gitops/b/status in the namespace default" {
+		t.Errorf("the right is %q", right)
+	}
+}
+
+// The head that a run by hand asks for is the one that the poll sees.
+func TestRunner_Head(t *testing.T) {
+	repo := newReleaseRepo(t)
+	b := &config.GitOpsBinding{Name: "b", Webhook: &config.WebhookConfig{FilterTags: []string{"v*"}},
+		Forgejo: &config.RepoConfig{URL: "file://" + filepath.ToSlash(repo.dir), Branch: repo.branch}}
+	r := &Runner{}
+	if head, err := r.Head(t.Context(), b, FollowOptions(b, &BindingStatus{FollowedRef: "refs/tags/v2"})); err != nil || head != repo.v2 {
+		t.Errorf("the head of the tag: %s, %v", repo.name(head), err)
+	}
+	if head, err := r.Head(t.Context(), b, FollowOptions(b, &BindingStatus{})); err != nil || head != repo.head {
+		t.Errorf("the head of the branch: %s, %v", repo.name(head), err)
+	}
+
+	// A published stack: the version of the binding, or the one that a flag names.
+	registry := &registryNorca{fakeNorca: &fakeNorca{}, version: "1.2.7"}
+	stack := sourceBinding()
+	stack.SyncRegistries = []string{"global"}
+	r = &Runner{Client: registry}
+	opts := FetchOptionsFor(stack)
+	if head, err := r.Head(t.Context(), stack, opts); err != nil || head != "1.2.7" || registry.synced != 1 {
+		t.Errorf("the version: %s, %v, %d syncs", head, err, registry.synced)
+	}
+	opts.CommitSHA = "1.2.3"
+	if head, err := r.Head(t.Context(), stack, opts); err != nil || head != "1.2.3" {
+		t.Errorf("the version of a flag: %s, %v", head, err)
+	}
+}

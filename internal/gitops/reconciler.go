@@ -799,11 +799,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// Outside the change window a run only plans, and a run applies when
 	// it opens; gitops sync applies. A heal decides for itself.
 	var windowWait time.Time
-	if w := binding.ChangeWindow(); trigger != triggerHeal && !binding.PlanOnly() && !w.Open(r.now()) {
+	if at, closed := windowOpens(&binding, r.now()); closed && trigger != triggerHeal {
 		if trigger == TriggerManual {
 			log("TRIGGER", "gitops sync applies outside the change window "+binding.Policy.Window, nil)
 		} else {
-			windowWait = w.Next(r.now())
+			windowWait = at
 			log("TRIGGER", fmt.Sprintf("Outside the change window %s: the run only plans; a run applies when it opens at %s",
 				binding.Policy.Window, windowWait.Format(time.RFC3339)), nil)
 			binding = *binding.WithMode(config.GitOpsModePlanOnly)
@@ -1244,7 +1244,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	switch {
 	case err != nil:
 	case b.IsSource():
-		head, err = r.sourceHead(ctx, env.client, &env.binding)
+		head, err = sourceHead(ctx, env.client, &env.binding, "")
 	default:
 		head, err = r.head(ctx, opts)
 	}

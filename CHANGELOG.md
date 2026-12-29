@@ -311,6 +311,12 @@ GitHub release.
 
 ### Changed
 
+- `apply` reads the status of each GitOps binding before it runs it. It leaves out a binding that is paused, by
+  `gitops pause`, `gitops rollback` or `gitops destroy`, and one that is outside its change window. It prints why, and
+  what ends that, and goes on. Until now an `apply` that only added a node undid a rollback, installed a destroyed
+  binding again, and applied outside the window. After a rollback a new commit runs, as in the daemon. A binding whose
+  webhook filters let in a tag or branch runs at that one, and no longer at the branch of the plan. `apply` reads only
+  the secrets of the bindings that it runs.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
