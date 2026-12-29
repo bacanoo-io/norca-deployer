@@ -475,6 +475,9 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
+  was a warning, and the node stayed open. A refused rule for an SSH port ends the firewall step before ufw denies
+  anything: ufw denied after it, and could lock the deployer out.
 - With `default_deny` and without `open_ephemeral_ports`, a client whose ufw or firewalld is on closes bridge mode too:
   only the sources of `extra_ports` reach the mapped ports of allocations, as on a node with nftables only. Before this,
   every source reached them. A workload in bridge mode that others use needs its port in `extra_ports` now, or

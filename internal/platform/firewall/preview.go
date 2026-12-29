@@ -39,28 +39,38 @@ func added(what string, needed bool) change {
 func gone(what string) change { return change{kind: connector.ChangeDelete, what: what} }
 
 // run runs a command that changes the node, a failure is a warning. A preview
-// records the change when the node lacks it. It returns false after a failure.
+// records the change when the node lacks it. It returns false after a refused command.
 func (res *Result) run(conn connector.Connector, c change, cmd string) (ok bool) {
+	if err := res.must(conn, c, cmd); err != nil {
+		res.Warnings = append(res.Warnings, err.Error())
+		return false
+	}
+	return true
+}
+
+// must is run for a command without which the node is not as the plan wants it: a
+// failure is an error, and no warning. A preview runs no command, so it returns none:
+// a question that failed ends the preview later (Configure).
+func (res *Result) must(conn connector.Connector, c change, cmd string) error {
 	what := "firewall: " + c.what
 	if p, ok := conn.(*connector.PreviewConn); ok {
 		if res.err != nil {
-			return false
+			return nil //nolint:nilerr // Configure returns it
 		}
 		if c.needed != nil {
 			if needed, err := c.needed(); err != nil || !needed {
 				res.fail(err)
-				return err == nil
+				return nil
 			}
 		}
 		res.changed = true
 		p.Record(connector.NodeChange{Kind: cmp.Or(c.kind, connector.ChangeRun), What: what})
-		return true
+		return nil
 	}
 	if out, err := connector.Change(conn, what, cmd); err != nil {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s", cmd, strings.TrimSpace(out)))
-		return false
+		return fmt.Errorf("%s: %s", cmd, cmp.Or(strings.TrimSpace(out), err.Error()))
 	}
-	return true
+	return nil
 }
 
 // list returns the output of a command that lists rules. A list that fails is

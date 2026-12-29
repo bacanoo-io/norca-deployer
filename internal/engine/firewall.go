@@ -61,11 +61,14 @@ func (r *Runner) configureFirewall(t *target) error {
 	if err == nil && t.hostDNSPending != "" {
 		dependsOn(p, "firewall: 53/udp and 53/tcp from the subnet of docker0", t.hostDNSPending)
 	}
+	if res != nil {
+		// Also before an error: a refused rule can say why the next command failed.
+		for _, w := range res.Warnings {
+			r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("firewall: %w", err)
-	}
-	for _, w := range res.Warnings {
-		r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
 	}
 	return nil
 }
