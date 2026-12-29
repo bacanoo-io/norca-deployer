@@ -338,22 +338,24 @@ func (c *clusterRead) localCerts() {
 			continue
 		default:
 			detail = short.Replace(issued(cert.certPath, why))
-			if path, err := notReplaceable(cert.certPath, cert.keyPath); err != nil {
+			if path, err := notWritable(cert.certPath, cert.keyPath); err != nil {
 				why = strings.TrimPrefix(why, cert.certPath+" ")
-				kind, detail = connector.ChangeUnknown, notCompared+short.Replace(fmt.Sprintf("it is due (%s), and an apply cannot replace %s: %v", why, path, err))
+				kind, detail = connector.ChangeUnknown, notCompared+short.Replace(fmt.Sprintf("it is due (%s), and an apply cannot write %s: %v", why, path, err))
 			}
 		}
 		c.changes = append(c.changes, ClusterChange{Kind: string(kind), Name: "local certificate " + filepath.Base(cert.certPath), Detail: detail})
 	}
 }
 
-// notReplaceable is the first of the files that is there and that an apply cannot write.
-func notReplaceable(paths ...string) (string, error) {
+// notWritable is the first of the files that an apply cannot write or cannot make.
+func notWritable(paths ...string) (string, error) {
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			continue
+			if err = noNewFile(filepath.Dir(path)); err != nil {
+				err = fmt.Errorf("no new file in its directory: %w", err)
+			}
 		case err == nil && !info.Mode().IsRegular():
 			err = errors.New("it is no file")
 		case err == nil:
@@ -367,6 +369,25 @@ func notReplaceable(paths ...string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// noNewFile says why an apply cannot make a file in a directory. Where the directory is not
+// there, the apply makes it, in the first one above it that is.
+func noNewFile(dir string) error {
+	missing := false
+	for {
+		info, err := os.Stat(dir)
+		switch above := filepath.Dir(dir); {
+		case errors.Is(err, os.ErrNotExist) && above != dir:
+			dir, missing = above, true
+			continue
+		case err != nil:
+			return err
+		case !info.IsDir():
+			return fmt.Errorf("%s is no directory", dir)
+		}
+		return mayAdd(dir, missing)
+	}
 }
 
 // localCertDue is certDue for a local client certificate. A file that nobody can read is

@@ -7,10 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -635,6 +638,38 @@ func TestPreviewCluster_Local(t *testing.T) {
 	sameLines(t, previewFirst(t, r, first, api, "node "), []string{"delete node old: the apply decommissions it; what it removes on the machine is not compared"})
 }
 
+// denyNewFiles takes the right to add something to a directory. Whoever has it anyway, as
+// root does, skips the test.
+func denyNewFiles(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		icacls := func(args ...string) error {
+			out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "icacls", append([]string{dir}, args...)...).CombinedOutput()
+			if err != nil {
+				err = fmt.Errorf("icacls: %w: %s", err, out)
+			}
+			return err
+		}
+		if err := icacls("/deny", "*S-1-1-0:(WD,AD)"); err != nil { // everyone: no new file, no new directory
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := icacls("/remove:d", "*S-1-1-0"); err != nil {
+				t.Error(err)
+			}
+		})
+	} else {
+		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // G302: a directory
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // G302: a directory
+	}
+	if probe := filepath.Join(dir, "probe"); os.WriteFile(probe, nil, 0o600) == nil {
+		_ = os.Remove(probe)
+		t.Skip("this user may add files to each directory")
+	}
+}
+
 // The local client certificates are compared as an apply does it.
 func TestPreviewCluster_LocalCertificates(t *testing.T) {
 	const pool = "local certificate client-pool.pem: "
@@ -690,7 +725,7 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 			r.ca = newCA(t, 10)
 			remove(t, c.keyPath)
 			writeFiles(t, c.keyPath, map[string]string{"a": "a"})
-		}, []string{"unknown " + pool + "not compared: it is due (is not signed by the CA of the plan), and an apply cannot replace client-pool-key.pem: it is no file"}},
+		}, []string{"unknown " + pool + "not compared: it is due (is not signed by the CA of the plan), and an apply cannot write client-pool-key.pem: it is no file"}},
 		{"due, and nobody may write it", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
 			r.ca, r.newCA = nil, true
@@ -702,7 +737,32 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 				t.Skip("this user may write each file")
 			}
 			t.Cleanup(func() { _ = os.Chmod(c.certPath, 0o600) })
-		}, []string{"unknown " + pool + "not compared: it is due (by the CA that the apply makes), and an apply cannot replace client-pool.pem: open client-pool.pem: "}},
+		}, []string{"unknown " + pool + "not compared: it is due (by the CA that the apply makes), and an apply cannot write client-pool.pem: open client-pool.pem: "}},
+		{"no certificate, and nobody may add one", func(t *testing.T, _ *Runner, c localClientCert) {
+			t.Helper()
+			remove(t, c.certPath)
+			denyNewFiles(t, filepath.Dir(c.certPath))
+		}, []string{"unknown " + pool + "not compared: it is due (does not exist), and an apply cannot write client-pool.pem: no new file in its directory: "}},
+		{"no key, and nobody may add one", func(t *testing.T, _ *Runner, c localClientCert) {
+			t.Helper()
+			remove(t, c.keyPath)
+			denyNewFiles(t, filepath.Dir(c.certPath))
+		}, []string{"unknown " + pool + "not compared: it is due (client-pool-key.pem does not exist), and an apply cannot write client-pool-key.pem: no new file in its directory: "}},
+		{"no directory, and nobody may add one", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			r.ca, r.newCA = nil, true
+			if err := os.RemoveAll(filepath.Dir(c.certPath)); err != nil {
+				t.Fatal(err)
+			}
+			denyNewFiles(t, r.plan.BaseDir())
+		}, []string{"unknown " + pool + "not compared: it is due (does not exist), and an apply cannot write client-pool.pem: no new file in its directory: "}},
+		{"no directory", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			r.ca, r.newCA = nil, true
+			if err := os.RemoveAll(filepath.Dir(c.certPath)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"create " + pool + "issued"}},
 		{"the first apply makes the CA", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.certPath)

@@ -35,7 +35,7 @@ var localWriters = map[string]string{
 	"Runner.riggerNodes": "refuses",
 	"setAside":           "refuses", // its caller, forgetEarlierCluster
 
-	"notReplaceable": "opens",
+	"notWritable": "opens",
 
 	"Runner.savePKI":              "apply",
 	"Runner.saveLibvirtCA":        "apply",
@@ -132,8 +132,8 @@ func TestReading_LocalWriters(t *testing.T) {
 		t.Errorf("forgetEarlierCluster: %v", err)
 	}
 	there, gone := r.store.Path(riggerNodesFile), r.store.Path("gone")
-	if path, err := notReplaceable(there, gone); path != "" || err != nil {
-		t.Errorf("notReplaceable: %s: %v", path, err)
+	if path, err := notWritable(there, gone, filepath.Join(gone, "a", "b")); path != "" || err != nil {
+		t.Errorf("notWritable: %s: %v", path, err)
 	}
 	dir, err := r.riggerStackDir("", r.plan.Rigger.Stack)
 	if err != nil {
