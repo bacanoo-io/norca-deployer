@@ -1020,7 +1020,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 		}
 	}
 	if st.ConsecutiveFailures > 0 {
-		retry := "not retried until a new commit"
+		retry := "not retried until " + gitops.UntilResume
 		if st.Retryable && !st.NextRetry.IsZero() {
 			retry = "retried from " + st.NextRetry.UTC().Format(time.RFC3339)
 		}
@@ -1055,9 +1055,9 @@ func writeApprovalRows(out io.Writer, st *gitops.BindingStatus) {
 	}
 	switch {
 	case st.RejectedCommit != "" && st.Replaced():
-		fmt.Fprintf(out, "    %-9s %s: replaced by a newer version; not applied again until a new commit or gitops sync\n", "Replaced:", short(st.RejectedCommit))
+		fmt.Fprintf(out, "    %-9s %s: replaced by a newer version; the binding waits for %s\n", "Replaced:", short(st.RejectedCommit), gitops.UntilSync)
 	case st.RejectedCommit != "":
-		fmt.Fprintf(out, "    %-9s %s: not applied again until a new commit or gitops sync\n", "Rejected:", short(st.RejectedCommit))
+		fmt.Fprintf(out, "    %-9s %s: the binding waits for %s\n", "Rejected:", short(st.RejectedCommit), gitops.UntilSync)
 	}
 }
 
@@ -1114,7 +1114,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: its next poll or push runs it (gitops sync runs it now)\n", binding.Name)
+				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: its next poll or push runs it (gitops sync runs its branch or ref now)\n", binding.Name)
 			}
 			return nil
 		},
@@ -1139,8 +1139,12 @@ func newGitOpsSyncCmd() *cobra.Command {
 		Short: "Have the running daemon run a binding now",
 		Long: `Have the running GitOps daemon run a binding now, as a push would. It runs a
 Degraded binding and a failed commit before its retry; a paused binding does
-not run (gitops resume first). With --object the Binding object gets a new
-sync_request, which the operator norca-gitops serves.`,
+not run (gitops resume first). It runs the branch or ref that the binding names.
+When the binding follows a tag or another branch that was pushed, use gitops
+resume to run a failed version of it again.
+
+With --object the Binding object gets a new sync_request, which the operator
+norca-gitops serves.`,
 		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With --object the Binding object is changed through the API;
@@ -1213,7 +1217,7 @@ func newGitOpsCancelCmd() *cobra.Command {
 		Long: `Cancel the running operation of the stack of a binding (of each stack of a workbook
 binding), as the binding status names the stacks. The servers stop it before its
 next release; what it applied stays, and the binding runs again on its next commit
-or gitops sync.`,
+or after gitops resume.`,
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			b, err := planBinding(args[0])

@@ -462,6 +462,11 @@ GitHub release.
 
 ### Fixed
 
+- The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded
+  binding waits for a new commit or `gitops resume`. The texts said `gitops sync`, which runs the branch or ref that the
+  binding names: for a binding that follows a pushed tag this is a version that nobody released. A commit whose
+  deployment was rejected waits for a new commit or `gitops sync`, and the texts say what the sync runs. The
+  notification about a binding that does not run until it is changed no longer names `max_failures`.
 - `workbook apply PLAN_FILE` with other prune flags than the saved plan was made with is a usage error (exit code 2),
   which names the flags of the plan. Without `--prune` it left out a release that the approved plan removes, said that
   there is nothing to do and ended with 0, and `--replan` said that the plan still holds. A flag that the plan did not

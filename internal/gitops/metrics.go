@@ -204,7 +204,7 @@ func (m *Metrics) collect(w io.Writer) {
 	gauge(w, "last_applied_timestamp_seconds", "When a binding last applied a commit, in Unix seconds; time() minus it is the time since the last good apply.", m.lastApplied)
 	gauge(w, "drifted_releases", "Releases of a binding that drifted at the last drift check.", m.drifted)
 	gauge(w, "consecutive_failures", "Failed runs of a binding since its last good one.", m.failures)
-	gauge(w, "degraded", "1 when a binding is Degraded: it failed max_failures times and waits for a new commit or gitops sync.", m.degraded)
+	gauge(w, "degraded", "1 when a binding is Degraded: it failed max_failures times and waits for "+UntilResume+".", m.degraded)
 	gauge(w, "paused", "1 when a binding is paused.", m.paused)
 	counter(w, "polls_total", "Polls of the head of a binding by result: ok or error.", "binding", "result", m.polls)
 	counter(w, "webhook_deliveries_total", "Webhook deliveries by provider and result: accepted, ignored, unauthorized or invalid.", "provider", "result", m.webhooks)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -655,4 +656,79 @@ func TestRollbackHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What a stopped binding that follows a pushed tag waits for, as its texts say:
+// gitops resume runs the tag that failed again, and gitops sync the branch.
+func TestFollow_WhatRunsAStoppedTagAgain(t *testing.T) {
+	refused := fakeAnswer{status: http.StatusBadRequest, body: "the stack is refused"}
+	failing := func(t *testing.T, maxFailures int, told *Notifier) *follower {
+		t.Helper()
+		f := newFollower(t)
+		f.SetNotifier(told)
+		f.b.Policy.MaxFailures = &maxFailures
+		f.RegisterBinding(f.b)
+		f.push(t, "v1")
+		f.norca.applies = []fakeAnswer{refused, {}}
+		f.push(t, "v2")
+		f.poll(t)
+		f.wantApplied(t, "after the failure", "v1", "v2")
+		return f
+	}
+
+	for _, tc := range []struct {
+		name        string
+		maxFailures int
+		phase       string
+		told        string // the notification of a Degraded binding
+	}{
+		{"failed", 3, PhaseFailed, ""},
+		{"Degraded", 1, PhaseDegraded, "the binding is Degraded (max_failures = 1 reached): it waits for a new commit or gitops resume"},
+	} {
+		t.Run(tc.name+", resume", func(t *testing.T) {
+			rc := &receiver{}
+			srv := httptest.NewServer(rc)
+			t.Cleanup(srv.Close)
+			told := newNotifier([]config.GitOpsNotification{{Name: "chat", URL: srv.URL, Events: []string{config.NotifyDegraded}}}, nil, nil)
+			f := failing(t, tc.maxFailures, told)
+			if st := f.status(t); st.Phase != tc.phase {
+				t.Fatalf("after the failure: %+v", st)
+			}
+			told.Wait(t.Context())
+			if got := strings.Join(rc.received(), "\n"); (tc.told == "") != (got == "") || !strings.Contains(got, tc.told) {
+				t.Fatalf("notifications %q, want %q", got, tc.told)
+			}
+			if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.poll(t)
+			f.wantApplied(t, "after gitops resume", "v1", "v2", "v2")
+		})
+		t.Run(tc.name+", sync", func(t *testing.T) {
+			f := failing(t, tc.maxFailures, nil)
+			f.sync(t)
+			f.wantApplied(t, "after gitops sync", "v1", "v2", "the head of the branch")
+		})
+	}
+
+	// A resume is no second submission of a version that a person rejected.
+	t.Run("rejected", func(t *testing.T) {
+		f := newFollower(t)
+		f.push(t, "v1")
+		f.push(t, "v2")
+		if _, err := UpdateStatus(t.Context(), f.store, &f.b, func(st *BindingStatus) {
+			st.LastGoodCommit, st.ApprovalCommit, st.Phase = f.repo.v1, f.repo.v2, PhaseAwaitingApproval
+			st.Rejected(reasonRejected)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		f.poll(t)
+		f.push(t, "v2")
+		f.wantApplied(t, "after gitops resume", "v1", "v2")
+		f.sync(t)
+		f.wantApplied(t, "after gitops sync", "v1", "v2", "the head of the branch")
+	})
 }

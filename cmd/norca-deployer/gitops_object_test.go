@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
 // objectCluster serves one Binding object as the object API of Norca does:
@@ -125,7 +127,7 @@ func TestGitOpsStatus_ObjectPrintsTheStatusAsGitOpsStatusDoes(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
-	for _, want := range []string{"apps/shop", "Status:  Degraded", "Seen:", "01234567", "Error:    plan failed", "Failures: 2 in a row"} {
+	for _, want := range []string{"apps/shop", "Status:  Degraded", "Seen:", "01234567", "Error:    plan failed", "Failures: 2 in a row, not retried until a new commit or gitops resume"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
@@ -178,7 +180,7 @@ func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
 		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
 		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Rejected"})
 	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
-		"Rejected: 0123456789ab: not applied again until a new commit or gitops sync") {
+		"Rejected: 0123456789ab: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("rejected:\n%s", stdout)
 	}
 
@@ -186,7 +188,7 @@ func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
 		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
 		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Superseded"})
 	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
-		"Replaced: 0123456789ab: replaced by a newer version; not applied again until a new commit or gitops sync") {
+		"Replaced: 0123456789ab: replaced by a newer version; the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("superseded:\n%s", stdout)
 	}
 }
@@ -533,5 +535,20 @@ region "eu-1" {
 
 	if spec, _ := c.obj["Spec"].(map[string]any); spec["sync_request"] == nil {
 		t.Errorf("the spec after the commands: %v", spec)
+	}
+}
+
+// A running watch says of a rejected commit what a sync of it runs.
+func TestWorkbookStatus_OfAWatchWithARejectedCommit(t *testing.T) {
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(gitops.TreeWatchStatus{Binding: "acme", Status: &gitops.BindingStatus{Binding: "acme",
+			Phase: gitops.PhaseOutOfSync, RejectedCommit: "0123456789abcdef", RejectedReason: "Rejected"}})
+	}))
+	defer watch.Close()
+
+	code, stdout, stderr := execute(t, "workbook", "status", "--addr", watch.URL)
+	if code != exitOK || !strings.Contains(stdout,
+		"was rejected; the watch waits for a new commit or workbook sync, which runs its branch or ref\n") {
+		t.Fatalf("status: code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 }

@@ -104,7 +104,7 @@ type BindingStatus struct {
 	// RejectedCommit is a commit a deployment of which was rejected, or
 	// replaced by a newer version (RejectedReason Rejected or Superseded):
 	// it is not run again by itself, as that would submit it for approval
-	// again; a new commit or gitops sync does.
+	// again; it waits for UntilSync.
 	RejectedCommit string `json:"rejectedCommit,omitempty"`
 	RejectedReason string `json:"rejectedReason,omitempty"`
 	// FailedApprovalCommit is a commit whose deployment failed after its
@@ -135,6 +135,25 @@ type StatusStore interface {
 	Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error
 }
 
+// What a binding that does not run by itself waits for, as the texts about it
+// say. gitops resume runs a failed commit again, at the tag or branch that the
+// binding follows, but not one whose deployment was rejected or replaced.
+// gitops sync runs what the binding names: another version when the binding
+// follows the tag or branch of a push.
+const (
+	UntilResume = "a new commit or gitops resume"
+	UntilSync   = "a new commit or gitops sync, which runs the branch or ref of the binding"
+)
+
+// degradedText is the notification of a binding that err made Degraded.
+func degradedText(b *config.GitOpsBinding, err error) string {
+	if errors.Is(err, ErrDegraded) {
+		return "the binding is Degraded: it does not run until it is changed"
+	}
+
+	return fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for %s", b.MaxFailures(), UntilResume)
+}
+
 // The backoff of a failed run that may be retried (5.4): 1 minute,
 // doubling, at most 30.
 const (
@@ -159,14 +178,14 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	case st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead):
 		return false, "the binding is paused" + reason(st.PauseReason)
 	case commit != "" && commit == st.RejectedCommit:
-		return false, "a deployment of the commit " + shortCommit(commit) + " was " + st.RejectedText() + ": it is submitted again by a new commit or gitops sync"
+		return false, "a deployment of the commit " + shortCommit(commit) + " was " + st.RejectedText() + ": the binding waits for " + UntilSync
 	case commit == "" || commit != st.LastFailedCommit:
 		// A new commit, or one that is not known yet, always gets a run.
 		return true, ""
 	case maxFailures > 0 && st.ConsecutiveFailures >= maxFailures:
-		return false, fmt.Sprintf("the binding is Degraded after %d failed runs: it waits for a new commit or gitops resume", st.ConsecutiveFailures)
+		return false, fmt.Sprintf("the binding is Degraded after %d failed runs: it waits for %s", st.ConsecutiveFailures, UntilResume)
 	case !st.Retryable:
-		return false, "the commit " + shortCommit(commit) + " failed and is not retried until a new commit"
+		return false, "the commit " + shortCommit(commit) + " failed and is not retried until " + UntilResume
 	case now.Before(st.NextRetry):
 		return false, "the commit " + shortCommit(commit) + " is retried from " + st.NextRetry.UTC().Format(time.RFC3339)
 	}

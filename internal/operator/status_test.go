@@ -158,7 +158,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil || ready.Status != controller.ConditionFalse ||
-		ready.Message != "a deployment of the commit c3 was rejected; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was rejected; the binding waits for a new commit or a sync, which runs the branch or ref of the spec" {
 		t.Errorf("Ready after a rejection = %+v", ready)
 	}
 
@@ -168,7 +168,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil ||
-		ready.Message != "a deployment of the commit c3 was replaced by a newer version; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was replaced by a newer version; the binding waits for a new commit or a sync, which runs the branch or ref of the spec" {
 		t.Errorf("Ready after a supersede = %+v", ready)
 	}
 }

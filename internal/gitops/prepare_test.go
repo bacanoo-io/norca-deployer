@@ -161,6 +161,11 @@ func TestPreparer_ErrorFailsRun(t *testing.T) {
 // change of the binding.
 func TestPreparer_DegradedError(t *testing.T) {
 	rec, repo, _, branch := signedFixture(t, time.Hour)
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	notifier := newNotifier([]config.GitOpsNotification{{Name: "chat", URL: srv.URL, Events: []string{config.NotifyDegraded}}}, nil, nil)
+	rec.SetNotifier(notifier)
 	rec.SetPreparer(func(context.Context, config.GitOpsBinding) (*RunSetup, error) {
 		return nil, Degraded(errors.New("no token for stack x"))
 	})
@@ -176,6 +181,10 @@ func TestPreparer_DegradedError(t *testing.T) {
 	}
 	if st.Phase != PhaseDegraded || st.LastError != "no token for stack x" || st.Retryable || !st.NextRetry.IsZero() || st.ConsecutiveFailures != 1 {
 		t.Fatalf("status %+v", st)
+	}
+	notifier.Wait(ctx)
+	if got := rc.received(); len(got) != 1 || !strings.Contains(got[0], "the binding is Degraded: it does not run until it is changed") {
+		t.Fatalf("notifications %q", got)
 	}
 }
 

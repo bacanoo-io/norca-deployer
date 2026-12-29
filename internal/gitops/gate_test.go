@@ -195,16 +195,16 @@ func TestReconciler_ASupersededDeploymentIsNotRetried(t *testing.T) {
 		t.Fatalf("after the supersede: %+v", st)
 	}
 	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Superseded: cancelled by a newer version) "+
-		"was replaced by a newer version: a new commit or gitops sync submits it again" {
+		"was replaced by a newer version: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding" {
 		t.Fatalf("notifications %q", got)
 	}
 	g.noRunScheduled(t)
 	g.run(t, triggerWebhook)
 	g.noRunScheduled(t)
-	if why := healHeld(&g.b, st, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+	if why := healHeld(&g.b, st, time.Now()); !strings.HasSuffix(why, "was replaced by a newer version; the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("heal held: %q", why)
 	}
-	if _, why := st.ShouldRun(sha, 3, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+	if _, why := st.ShouldRun(sha, 3, time.Now()); !strings.HasSuffix(why, "was replaced by a newer version: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("run refused: %q", why)
 	}
 }
@@ -581,7 +581,7 @@ func TestReconciler_ARejectedDeploymentIsNotRetried(t *testing.T) {
 		t.Fatalf("after the rejection: %+v", st)
 	}
 	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Rejected: Deployment rejected) was not approved: "+
-		"a new commit or gitops sync submits it again" {
+		"the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding" {
 		t.Fatalf("notifications %q", got)
 	}
 
@@ -622,7 +622,7 @@ func TestReconciler_ADeploymentThatFailsAfterTheApprovalFails(t *testing.T) {
 
 	// M16: the release's deployed revision is the version that failed; a
 	// heal would submit it for approval again.
-	if why := healHeld(&g.b, g.status(t), time.Now()); !strings.Contains(why, "failed after the approval") {
+	if why := healHeld(&g.b, g.status(t), time.Now()); !strings.HasSuffix(why, "failed after the approval; the binding waits for a new commit or gitops resume") {
 		t.Fatalf("heal held: %q", why)
 	}
 }

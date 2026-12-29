@@ -125,7 +125,7 @@ func TestBindingStatus_Runs(t *testing.T) {
 	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
 	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
 
-	if ok, why := st.ShouldRun("b2", 3, now.Add(time.Hour)); st.Phase != PhaseDegraded || ok || !strings.Contains(why, "Degraded after 3 failed runs") {
+	if ok, why := st.ShouldRun("b2", 3, now.Add(time.Hour)); st.Phase != PhaseDegraded || ok || why != "the binding is Degraded after 3 failed runs: it waits for a new commit or gitops resume" {
 		t.Fatalf("Degraded: %+v, %v %q", st, ok, why)
 	}
 
@@ -137,6 +137,10 @@ func TestBindingStatus_Runs(t *testing.T) {
 	st.Failed("c3", errors.New("signature verification failed"), 3, now)
 	if st.ConsecutiveFailures != 1 || st.Retryable || st.NeedsRun("c3", 3, now.Add(24*time.Hour)) {
 		t.Fatalf("a failure that can't pass %+v", st)
+	}
+
+	if _, why := st.ShouldRun("c3", 3, now); why != "the commit c3 failed and is not retried until a new commit or gitops resume" {
+		t.Fatalf("a failure that can't pass: %q", why)
 	}
 
 	// The good commit again (a revert): it runs, the failure is past.

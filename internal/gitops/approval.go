@@ -189,7 +189,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 			cur.Rejected(look.notAppliedReason())
 		case len(look.failed) > 0:
 			if cur.Phase == PhaseAwaitingApproval {
-				// A failed apply: not retried until a new commit.
+				// A failed apply: not retried by itself.
 				cur.Failed(commit, decided, b.MaxFailures(), r.now())
 				cur.FailedApprovalCommit = commit
 				degraded = cur.Phase == PhaseDegraded
@@ -210,9 +210,9 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	notifier := env.notifier
 	switch {
 	case look.notApplied():
-		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
+		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync and waits for "+UntilSync, nil)
 		notifier.Notify(Notification{Event: config.NotifyRejected, Binding: b.Name, Commit: commit,
-			Summary: safeError(decided) + ": a new commit or gitops sync submits it again"})
+			Summary: safeError(decided) + ": the binding waits for " + UntilSync})
 		r.settleImages(ctx, env, b, commit, decided, log)
 	case decided != nil:
 		log("FAILED", "The approved deployments failed", decided)
@@ -220,7 +220,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 		notifier.Notify(note)
 		if degraded {
 			note.Event = config.NotifyDegraded
-			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", b.MaxFailures())
+			note.Summary = degradedText(b, decided)
 			notifier.Notify(note)
 		}
 		r.settleImages(ctx, env, b, commit, decided, log)

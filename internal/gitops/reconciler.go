@@ -780,7 +780,7 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		notifier.Notify(note)
 		if degraded {
 			note.Event = config.NotifyDegraded
-			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", binding.MaxFailures())
+			note.Summary = degradedText(&binding, err)
 			notifier.Notify(note)
 		}
 		if entry.Operation != "" || errors.Is(err, ErrTestFailed) {
@@ -1399,12 +1399,12 @@ func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string 
 	case st.RejectedCommit != "":
 		// Their job is back on its previous version, which the servers
 		// report as drift: a heal would submit the rejected version again.
-		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was " + st.RejectedText() + "; a new commit or gitops sync applies it again"
+		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was " + st.RejectedText() + "; the binding waits for " + UntilSync
 	case st.FailedApprovalCommit != "" && st.FailedApprovalCommit == st.LastFailedCommit:
 		// The deployed revision of the release is the version that failed,
 		// which never became stable: a heal would submit it for approval
 		// again.
-		return "a deployment of the commit " + shortCommit(st.FailedApprovalCommit) + " failed after the approval; a new commit or gitops sync applies it again"
+		return "a deployment of the commit " + shortCommit(st.FailedApprovalCommit) + " failed after the approval; the binding waits for " + UntilResume
 	case st.Frozen != "":
 		return "the commit is frozen (" + st.Frozen + ")"
 	case !b.ChangeWindow().Open(now):

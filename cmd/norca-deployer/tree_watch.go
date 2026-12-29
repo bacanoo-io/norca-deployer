@@ -337,10 +337,14 @@ func newTreeSyncCmd() *cobra.Command {
 		Short: "Have the running workbook watch run now",
 		Long: `Have the running workbook watch run now, as a push would. It runs a Degraded
 binding and a failed commit before its retry; a paused watcher does not run
-(workbook resume first). With --object the Binding object of a workbook (in
-norca-system) gets a new sync_request, which the operator norca-gitops serves;
-the API is reached as the other workbook commands reach it, through the region
-block of the startup configuration (--config, --region) and its placement.`,
+(workbook resume first). It runs the branch or ref that the watch block names.
+When the watch follows a tag or another branch that was pushed, use workbook
+resume to run a failed version of it again.
+
+With --object the Binding object of a workbook (in norca-system) gets a new
+sync_request, which the operator norca-gitops serves; the API is reached as the
+other workbook commands reach it, through the region block of the startup
+configuration (--config, --region) and its placement.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
@@ -447,7 +451,7 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s paused: it keeps watching and reporting\n", st.Binding)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: its next poll or push runs it (workbook sync runs it now)\n", st.Binding)
+				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: its next poll or push runs it (workbook sync runs its branch or ref now)\n", st.Binding)
 			}
 			return nil
 		},
@@ -542,7 +546,7 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 		fmt.Fprintf(out, "Awaiting approval: %s (commit %s)\n", st.AwaitingApproval[i].String(), shortSHA(st.ApprovalCommit))
 	}
 	if st.RejectedCommit != "" {
-		fmt.Fprintf(out, "Not applied: a deployment of the commit %s was %s; a new commit or workbook sync applies it again\n",
+		fmt.Fprintf(out, "Not applied: a deployment of the commit %s was %s; the watch waits for a new commit or workbook sync, which runs its branch or ref\n",
 			shortSHA(st.RejectedCommit), st.RejectedText())
 	}
 	for _, so := range st.Stacks {
