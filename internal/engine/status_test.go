@@ -877,6 +877,31 @@ func TestStatus_NodeHangs(t *testing.T) {
 	}
 }
 
+// The version of the plan counts only for a release that is downloaded. For a local file and
+// for a package it is a free text, or the default of the loader.
+func TestStatus_VersionOfPlan(t *testing.T) {
+	for _, tt := range []struct{ source, version, text, wantPlan, wantLine string }{
+		{config.ReleaseOfficial, "v0.1.0", "", "v0.1.0", "warn c1: the program is v0.2.0, the plan has v0.1.0; running"},
+		{config.ReleaseCustomURL, "0.1.0", "", "v0.1.0", "warn c1: the program is v0.2.0, the plan has v0.1.0; running"},
+		{config.ReleaseLocalPath, "v0.1.0", "", "", "ok c1: running, v0.2.0"},
+		{config.ReleaseLocalPath, "lab", "", "", "ok c1: running, v0.2.0"},
+		{config.ReleaseHostPackage, "v0.1.0", "", "", "ok c1: running, v0.2.0"},
+		// The agent and the program still have to agree.
+		{config.ReleaseLocalPath, "lab", "v0.3.0", "", "warn c1: the running agent is v0.2.0, not the installed program; running, v0.3.0"},
+	} {
+		c, f := newStatusCluster(t, threeServers)
+		c.plan.Release.Source, c.plan.Release.Version = tt.source, tt.version
+		if tt.text != "" {
+			f.version = tt.text
+		}
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Nodes)[3:], []string{tt.wantLine})
+		if got := res.Nodes[3].VersionPlan; got != tt.wantPlan {
+			t.Errorf("%s %s: version of the plan %q, want %q", tt.source, tt.version, got, tt.wantPlan)
+		}
+	}
+}
+
 // What is broken on a node that runs: the next restart of its agent fails.
 func TestStatus_BrokenNode(t *testing.T) {
 	const cert, marker = "/etc/norca.d/tls/client.pem", "/var/lib/norca-deployer/restart-pending"

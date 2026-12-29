@@ -237,7 +237,7 @@ Status: all is well.
 	}
 	n := res.Nodes[0]
 	if n.Name != "s1" || n.Host != "127.0.0.1" || n.Role != "master" || n.Reached == nil || !*n.Reached || n.Running == nil || !*n.Running || n.RestartPending == nil || *n.RestartPending ||
-		n.VersionPlan != "v0.3.0" || n.VersionFile != "v0.3.0" || n.VersionAgent != "v0.3.0" {
+		n.VersionPlan != "" || n.VersionFile != "v0.3.0" || n.VersionAgent != "v0.3.0" {
 		t.Errorf("node %+v", n)
 	}
 	for _, cert := range res.Certificates {
@@ -279,7 +279,7 @@ func TestStatus_Attention(t *testing.T) {
 			c.nodes["c1"].put("/var/lib/norca-deployer/restart-pending", "x")
 		}, exitChanges, []string{"  warn      c1   an apply left the restart of the agent open; running, v0.3.0", "  ok        node c1      ends on DATE; the running agent may still use an older one, as its restart is open"}},
 		{"another program", func(_ *testing.T, c *statusCluster) { c.version["c1"] = "0.2.0" }, exitChanges,
-			[]string{"  warn      c1   the program is v0.2.0, the plan has v0.3.0; the running agent is v0.3.0, not the installed program; running"}},
+			[]string{"  warn      c1   the running agent is v0.3.0, not the installed program; running, v0.2.0"}},
 		{"an old agent", func(_ *testing.T, c *statusCluster) { c.edit("/v1/nodes", "0.3.0", "0.2.0") }, exitChanges,
 			[]string{"  warn      c1   the running agent is v0.2.0, not the installed program; running, v0.3.0"}},
 		{"no leader", func(_ *testing.T, c *statusCluster) { c.api["/v1/status/leader"] = `""` }, exitChanges,

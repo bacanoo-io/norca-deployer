@@ -86,7 +86,8 @@ type StatusLine struct {
 	// Reached, Running and RestartPending are of a node: it was reached, its service
 	// runs, and an apply left the restart of the agent open.
 	Reached, Running, RestartPending *bool
-	// The versions of the plan, of the program on the node, and of the agent that runs.
+	// The versions of the plan, of the program on the node, and of the agent that runs. The
+	// plan has one only for a release that is downloaded.
 	VersionPlan, VersionFile, VersionAgent string
 	// Leader, Voter, Healthy and Sealed are of a server.
 	Leader, Voter, Healthy, Sealed *bool
@@ -378,10 +379,20 @@ func (s *statusRun) nodeLines() []StatusLine {
 	return res
 }
 
+// planVersion is the version that the plan promises. For a local file and for a package of
+// the node release.version promises nothing: it is a free text, or the default of the loader.
+func (s *statusRun) planVersion() string {
+	switch s.plan.Release.Source {
+	case config.ReleaseOfficial, config.ReleaseCustomURL:
+		return s.plan.Release.Version
+	}
+	return ""
+}
+
 func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	reached := s.reading.reached[n.node]
 	d := lineDraft{Kind: "node", Name: config.NodeKey(n.node), Host: n.node.Host, Role: roleOf(n.isMaster)}
-	plan := s.plan.Release.Version
+	plan := s.planVersion()
 	d.VersionPlan = withV(plan)
 	switch {
 	case !n.asked && s.ctx.Err() != nil:
