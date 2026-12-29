@@ -4,10 +4,11 @@
 package engine
 
 import (
-	"fmt"
+	"cmp"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 )
@@ -143,51 +144,68 @@ func hideLogins(s string) string {
 	}
 }
 
-// maxEscaped is the length of the longest secret that is looked for in any mix of
-// escapes: longer ones are no part of an address.
-const maxEscaped = 256
-
-// escapedForm finds a secret in which any character is escaped as in an address, in
-// capitals or not; nil when it has no such form.
-func escapedForm(s string) *regexp.Regexp {
-	if len(s) > maxEscaped || !utf8.ValidString(s) || utf8.RuneCountInString(s) < minSecretWord {
-		return nil
-	}
-	var b strings.Builder
-	for _, r := range s {
-		b.WriteString("(?:" + regexp.QuoteMeta(string(r)) + "|(?i:")
-		for _, c := range []byte(string(r)) {
-			fmt.Fprintf(&b, "%%%02x", c)
-		}
-		b.WriteString(")")
-		if r == ' ' {
-			b.WriteString(`|\+`)
-		}
-		b.WriteString(")")
-	}
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return nil
-	}
-	return re
-}
-
-// hideEscaped hides the secrets that have an escape in them. The others are found
-// without this.
+// hideEscaped hides the secrets in which any character is escaped as in an address, in
+// capitals or not. The others are found without this. It takes the escapes out of the
+// text once and looks there, so that a long text with many secrets costs little.
 func (r *redactor) hideEscaped(s string) string {
 	if !strings.Contains(s, "%") {
 		return s
 	}
-	for _, re := range r.escaped() {
-		s = re.ReplaceAllStringFunc(s, func(found string) string {
-			if strings.Contains(found, "%") {
-				return notShown
-			}
-			return found
-		})
+	plain := make([]byte, 0, len(s))
+	at := make([]int, 0, len(s)+1) // where each byte of plain is in s
+	for i := 0; i < len(s); {
+		at = append(at, i)
+		if c, ok := unescaped(s[i:]); ok {
+			plain = append(plain, c)
+			i += len("%41")
+			continue
+		}
+		plain = append(plain, s[i])
+		i++
 	}
-	return s
+	at = append(at, len(s))
+	text := plusAsSpace(string(plain))
+
+	var found [][2]int
+	for _, secret := range r.escaped {
+		for from := 0; ; {
+			i := strings.Index(text[from:], secret)
+			if i < 0 {
+				break
+			}
+			start, end := at[from+i], at[from+i+len(secret)]
+			from += i + len(secret)
+			if strings.Contains(s[start:end], "%") {
+				found = append(found, [2]int{start, end})
+			}
+		}
+	}
+	if len(found) == 0 {
+		return s
+	}
+	slices.SortFunc(found, func(a, b [2]int) int { return cmp.Or(a[0]-b[0], b[1]-a[1]) })
+	var b strings.Builder
+	done := 0
+	for _, f := range found {
+		if f[0] >= done {
+			b.WriteString(s[done:f[0]] + notShown)
+		}
+		done = max(done, f[1])
+	}
+	return b.String() + s[done:]
 }
+
+// unescaped is the byte of an escape like %2F at the beginning of s.
+func unescaped(s string) (byte, bool) {
+	if len(s) < 3 || s[0] != '%' {
+		return 0, false
+	}
+	c, err := strconv.ParseUint(s[1:3], 16, 8)
+	return byte(c), err == nil
+}
+
+// plusAsSpace makes the two the same: a space can be a plus in an address.
+func plusAsSpace(s string) string { return strings.ReplaceAll(s, "+", " ") }
 
 // base64LinesRe is what can be base64 in lines, of which the first and the last can
 // be short. Words that stand below each other look like it too.

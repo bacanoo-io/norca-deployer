@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -327,5 +328,28 @@ func TestPlanSecrets_ItemsOfAVariable(t *testing.T) {
 		if got := sorted(plan(kind)); !slices.Equal(got, all) {
 			t.Errorf("a secret\n got %q\nwant %q", got, all)
 		}
+	}
+}
+
+// A long text with escapes and a plan with many secrets cost no more than reading it.
+func TestRedactor_ManySecrets(t *testing.T) {
+	secrets := make([]string, 400)
+	for i := range secrets {
+		secrets[i] = fmt.Sprintf("s3cret %03d/of+the=plan and more", i)
+	}
+	out := newRedactor(secrets)
+	text := strings.Repeat("50% of it, a%20b%2Fc ", 50<<10)
+	start := time.Now()
+	got := out.text(text + "s3cret%20399%2fof%2Bthe=plan+and%20more" + text)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("%d kB took %s", len(text)>>9, d)
+	}
+	if got != text+notShown+text {
+		t.Errorf("%d characters of %d", len(got), 2*len(text)+len(notShown))
+	}
+	start = time.Now()
+	out.text(strings.Repeat("a://b,", 200<<10) + "@")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("many URLs took %s", d)
 	}
 }

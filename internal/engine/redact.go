@@ -32,8 +32,8 @@ type redactor struct {
 	// words are the short ones. They count only where they stand alone, because
 	// they can be a part of any other word.
 	words []string
-	// escaped finds the secrets that can be in an address.
-	escaped func() []*regexp.Regexp
+	// escaped are all of them, as hideEscaped compares them.
+	escaped []string
 }
 
 const (
@@ -47,7 +47,7 @@ const (
 
 func newRedactor(secrets []string) *redactor {
 	res := &redactor{}
-	var long, whole []string
+	var long []string
 	add := func(s string) {
 		if n := utf8.RuneCountInString(s); n >= minSecretPart {
 			long = append(long, s)
@@ -60,7 +60,9 @@ func newRedactor(secrets []string) *redactor {
 		if noSecretRe.MatchString(s) {
 			continue
 		}
-		whole = append(whole, s)
+		if utf8.RuneCountInString(s) >= minSecretWord {
+			res.escaped = append(res.escaped, plusAsSpace(s))
+		}
 		add(s)
 		for _, e := range encodings(s) {
 			if len(e) >= minSecretPart {
@@ -84,15 +86,6 @@ func newRedactor(secrets []string) *redactor {
 	}
 	res.long = strings.NewReplacer(pairs...)
 	slices.SortFunc(res.words, func(a, b string) int { return len(b) - len(a) })
-	res.escaped = sync.OnceValue(func() []*regexp.Regexp {
-		var forms []*regexp.Regexp
-		for _, s := range whole {
-			if re := escapedForm(s); re != nil {
-				forms = append(forms, re)
-			}
-		}
-		return forms
-	})
 	return res
 }
 
