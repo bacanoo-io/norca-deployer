@@ -6,6 +6,7 @@ package engine
 import (
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -117,6 +118,88 @@ func TestRecordInstalled_Addresses(t *testing.T) {
 	}
 	c.applyKeep(t)
 	check("a plan without interfaces")
+}
+
+// An apply gives the nodes the new address of another one before it fails at that one. The list
+// has the new address then, so that a limited run does not put the old one back.
+func TestRecordAddresses_NodeNotSettled(t *testing.T) {
+	const c2 = "10.0.0.5"
+	// moved gives c2 other addresses, and its agent does not start any more.
+	moved := func(c *readCluster) {
+		answerFirst(c.hosts[c2], func(cmd string) (string, error, bool) {
+			switch {
+			case strings.HasPrefix(cmd, "ip -4 -o addr show") && strings.Contains(cmd, "eth1"):
+				return "3: eth1    inet 10.2.0.77/24 brd 10.2.0.255 scope global eth1\\\n", nil, true
+			case strings.HasPrefix(cmd, "ip -4 -o addr show"):
+				return "2: eth0    inet 10.0.0.77/24 brd 10.0.0.255 scope global eth0\\\n", nil, true
+			case strings.Contains(cmd, "systemctl restart norca |"):
+				return "", errors.New("exit status 1"), true
+			}
+			return "", nil, false
+		})
+		c.hosts[c2].remove(agentConfig)
+	}
+	for _, tt := range []struct {
+		name  string
+		limit []string
+		set   func(c *readCluster)
+		want  func(e *state.InstalledNode) // changes the entry of c2 before the apply to what it must be after it
+		added bool                         // c2 is new in the list
+	}{
+		{name: "a full run", set: moved,
+			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		{name: "a run about this node", limit: []string{"c2"}, set: moved,
+			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		{name: "a node that was never installed", set: moved, added: true,
+			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		{name: "a run that stops at the servers", set: func(c *readCluster) {
+			moved(c)
+			c.hosts["10.0.0.1"].remove(agentConfig)
+			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+				return "", errors.New("exit status 1"), strings.Contains(cmd, "systemctl restart norca |")
+			})
+		}, want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		{name: "a node that does not answer", set: func(c *readCluster) {
+			c.hosts[c2] = nil
+		}, want: func(*state.InstalledNode) {}},
+		// Its agent still runs with the old plan, and may still have its removal before it.
+		{name: "a plan without interfaces", set: func(c *readCluster) {
+			moved(c)
+			c.plan.Network.InterfacePrefix, c.plan.Libvirt = "", nil
+		}, want: func(*state.InstalledNode) {}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedThreeServers(t, threeServersPlan)
+			f.applies = true
+			entry := func() (res state.InstalledNode) {
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+					if e := nodes["c2"]; e != nil {
+						res = *e
+					}
+				})
+				return res
+			}
+			if tt.added {
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "c2") })
+			}
+			before := entry()
+			tt.set(c)
+			run := c.limitedApply(t, nil, tt.limit...)
+			if run.err == nil {
+				t.Fatalf("the apply did not fail at a node:\n%s", run.out)
+			}
+			got := entry()
+			if tt.added {
+				if got.State != state.StateInstalling || got.ClusterAddress != "10.0.0.77" || got.MigrationAddress != "10.2.0.77" {
+					t.Errorf("the entry of c2 is %+v", got)
+				}
+				return
+			}
+			if tt.want(&before); !reflect.DeepEqual(got, before) {
+				t.Errorf("the entry of c2 is\n%+v\nwant\n%+v", got, before)
+			}
+		})
+	}
 }
 
 // A limited run knows the addresses of the nodes that it leaves out from the list, and

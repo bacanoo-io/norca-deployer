@@ -363,10 +363,47 @@ func (r *Runner) recordInstalling(t *target) error {
 	if !r.installed.RecordInstalling(t.node, roleOf(t.isMaster), r.plan.Release.Version, t.facts) {
 		return nil
 	}
+	r.keepAddresses(t)
+	return r.saveInstalled()
+}
+
+func (r *Runner) saveInstalled() error {
 	if err := r.store.SaveInstalled(r.installed); err != nil {
 		return fmt.Errorf("failed to save the installed nodes: %w", err)
 	}
 	return nil
+}
+
+// recordAddresses keeps the addresses that the run found on its nodes, before the first change:
+// the other nodes get firewall rules for them, also when the run then fails at the node itself.
+func (r *Runner) recordAddresses(ts []*target) error {
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	changed := false
+	for _, t := range ts {
+		if t.err == nil && t.conn != nil && r.keepAddresses(t) {
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return r.saveInstalled()
+}
+
+// keepAddresses writes the addresses that the run found on a node into its entry of the list,
+// and says whether that changed it. One that the run did not look for stays: the agent can
+// still run with the plan of the last apply.
+func (r *Runner) keepAddresses(t *target) bool {
+	key := config.NodeKey(t.node)
+	e := r.installed.Nodes[key]
+	if e == nil {
+		return false
+	}
+	before := [2]string{e.ClusterAddress, e.MigrationAddress}
+	e.ClusterAddress = cmp.Or(r.allocMigrateAddrs[key], e.ClusterAddress)
+	e.MigrationAddress = cmp.Or(r.libvirtAddrs[key], e.MigrationAddress)
+	return before != [2]string{e.ClusterAddress, e.MigrationAddress}
 }
 
 // recordInstalled records the nodes whose agent runs what this apply wrote
@@ -393,10 +430,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	if !changed {
 		return nil
 	}
-	if err := r.store.SaveInstalled(r.installed); err != nil {
-		return fmt.Errorf("failed to save the installed nodes: %w", err)
-	}
-	return nil
+	return r.saveInstalled()
 }
 
 // forgetInstalled removes a decommissioned node from the list.

@@ -348,6 +348,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.loadGossipKey(); err != nil {
 		return err
 	}
+	if err := r.recordAddresses(takingPart(all)); err != nil {
+		return err
+	}
 
 	// A limited run changes only the nodes of its selection. It has the other servers too, to
 	// decide about the cluster.
