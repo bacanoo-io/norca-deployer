@@ -303,28 +303,41 @@ func installNFTables(conn connector.Connector, res *Result, ruleset, nft string)
 	if err := conn.MkdirAll(nftDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create %s: %w", nftDir, err)
 	}
-	if _, err := connector.SyncFile(conn, NFTRulesetPath, []byte(ruleset), 0o644); err != nil {
+	written, err := connector.SyncFile(conn, NFTRulesetPath, []byte(ruleset), 0o644)
+	if err != nil {
 		return err
 	}
 	// The table is loaded on every apply: it may have been flushed (a
 	// restart of nftables.service) since the file was written.
-	if out, err := conn.ExecuteCommand("nft -f " + NFTRulesetPath); err != nil {
+	if _, ok := conn.(*connector.PreviewConn); ok {
+		// The changed file says already that the table is loaded.
+		res.run(conn, change{what: "the nftables table " + NFTTable + " is loaded again, as it is not the one of its file",
+			needed: func() (bool, error) {
+				if written {
+					return false, nil
+				}
+				same, err := nftLoaded(conn, ruleset)
+				return !same, err
+			}}, "")
+	} else if out, err := connector.Change(conn, "the nftables table "+NFTTable+" is loaded", "nft -f "+NFTRulesetPath); err != nil {
 		return &nftLoadError{msg: fmt.Sprintf("nft -f %s failed: %s", NFTRulesetPath, strings.TrimSpace(out))}
 	}
-	if _, err := conn.ExecuteCommand("[ -d /run/systemd/system ] && command -v systemctl >/dev/null"); err == nil {
+	if _, err := connector.Query(conn, "[ -d /run/systemd/system ] && command -v systemctl >/dev/null"); err == nil {
 		changed, err := connector.SyncFile(conn, NFTUnitPath, []byte(nftUnitFile(nft)), 0o644)
 		if err != nil {
 			return &nftBootError{err}
 		}
 		if changed {
-			res.run(conn, "systemctl daemon-reload")
+			res.run(conn, change{what: "systemd reads its units again"}, "systemctl daemon-reload")
 		}
-		res.run(conn, "systemctl is-enabled --quiet "+nftUnit+" || systemctl enable --quiet "+nftUnit)
-	} else if _, err := conn.ExecuteCommand("[ -d /run/openrc ] && command -v rc-update >/dev/null"); err == nil {
+		enabled := "systemctl is-enabled --quiet " + nftUnit
+		res.run(conn, change{what: nftUnit + " starts at boot", needed: lacks(conn, enabled)}, enabled+" || systemctl enable --quiet "+nftUnit)
+	} else if _, err := connector.Query(conn, "[ -d /run/openrc ] && command -v rc-update >/dev/null"); err == nil {
 		if _, err := connector.SyncFile(conn, NFTInitScriptPath, []byte(NFTInitScript(nft)), 0o755); err != nil {
 			return &nftBootError{err}
 		}
-		res.run(conn, "[ -e /etc/runlevels/boot/"+nftService+" ] || rc-update add "+nftService+" boot >/dev/null")
+		enabled := "[ -e /etc/runlevels/boot/" + nftService + " ]"
+		res.run(conn, change{what: nftService + " starts at boot", needed: lacks(conn, enabled)}, enabled+" || rc-update add "+nftService+" boot >/dev/null")
 	} else {
 		res.Warnings = append(res.Warnings, "neither systemd nor OpenRC runs: "+NFTRulesetPath+" is not loaded at boot by the deployer")
 	}
@@ -362,6 +375,10 @@ func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies
 	ruleset, err := RenderNFTablesBridgeFilter(s)
 	if err == nil {
 		err = installNFTables(conn, res, ruleset, nft)
+		if _, ok := conn.(*connector.PreviewConn); ok {
+			res.fail(err) // the node could not be read: nothing was tried on it
+			return
+		}
 	}
 	if _, boot := errors.AsType[*nftBootError](err); boot {
 		res.Warnings = append(res.Warnings, "the bridge filter (nftables table "+NFTTable+") is loaded, but not loaded at boot: "+err.Error()+
@@ -390,10 +407,13 @@ func (s Spec) bridgeSources() []string {
 	return srcs
 }
 
+// nftHasTable is the condition that the table of the deployer is loaded.
+const nftHasTable = `command -v nft >/dev/null 2>&1 && nft list table ` + NFTTable + ` >/dev/null 2>&1`
+
 // RemoveNFTablesCommand removes the table, the ruleset and the boot unit or
 // service of the nftables backend; it prints "removed" when there was
 // something.
-const RemoveNFTablesCommand = `if command -v nft >/dev/null 2>&1 && nft list table ` + NFTTable + ` >/dev/null 2>&1; then
+const RemoveNFTablesCommand = `if ` + nftHasTable + `; then
   nft delete table ` + NFTTable + `
   echo removed
 fi
@@ -417,7 +437,16 @@ fi`
 // backend filters the node: its table with a policy drop would still
 // filter what the other one lets in.
 func removeNFTables(conn connector.Connector, res *Result) {
-	out, err := conn.ExecuteCommand(RemoveNFTablesCommand)
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		c := gone("the nftables table " + NFTTable)
+		c.needed = func() (bool, error) { return connector.Holds(conn, nftHasTable) }
+		res.run(conn, c, "")
+		for _, f := range []string{NFTUnitPath, NFTInitScriptPath, NFTRulesetPath} {
+			res.fail(p.RemoveFile(f))
+		}
+		return
+	}
+	out, err := connector.Change(conn, "the nftables table "+NFTTable+" and its files are removed", RemoveNFTablesCommand)
 	switch {
 	case err != nil:
 		res.Warnings = append(res.Warnings, "the nftables table "+NFTTable+" of an earlier apply could not be removed: "+strings.TrimSpace(out))

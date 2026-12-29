@@ -13,6 +13,7 @@
 package firewall
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"path"
@@ -135,6 +136,24 @@ func (r Rule) ID() string {
 	return idPrefix + r.Port + "/" + r.Proto + ":" + src
 }
 
+// String is the rule for a person: "4646/tcp from 10.1.0.0/16".
+func (r Rule) String() string {
+	src := " from " + r.Source
+	switch {
+	case r.Source == "" && r.Forward:
+		src = ""
+	case r.Source == "":
+		src = " from any source"
+	}
+	if r.Forward {
+		return "forwarding to the bridge " + r.Bridge + src
+	}
+	return strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto + src
+}
+
+// egressText is the text of the rule for the traffic of the allocations.
+func egressText(bridge string) string { return "forwarding from the bridge " + bridge }
+
 func sources(list []string) []string {
 	if len(list) == 0 {
 		return []string{""}
@@ -222,13 +241,32 @@ func (s Spec) dynamicRange() (int, int) {
 type Result struct {
 	Backend  string
 	Warnings []string
+
+	// Of a preview: a question to the node that failed, and whether a change
+	// was recorded.
+	err     error
+	changed bool
 }
+
+// ErrNoProgram says that default_deny is wanted and the node has no program
+// that can do it. A preview can find a package before it that brings one.
+var ErrNoProgram = errors.New("default_deny needs nftables (nft), ufw or a running firewalld (install nftables with host_packages)")
 
 // Configure applies the spec on a Linux node.
 func Configure(conn connector.Connector, s Spec) (*Result, error) {
 	detected, warning := detectSSHPorts(conn)
 	s.SSHPorts = mergePorts(s.SSHPorts, detected)
 	res, err := configure(conn, s)
+	if _, ok := conn.(*connector.PreviewConn); ok && err == nil {
+		// Some questions above take a node that does not answer for one that
+		// has no program, which would be no change.
+		if err = res.err; err == nil {
+			_, err = connector.Holds(conn, ":")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the firewall rules of the node could not be read: %w", err)
+		}
+	}
 	if res != nil && warning != "" {
 		res.Warnings = append(res.Warnings, warning)
 	}
@@ -263,7 +301,7 @@ func configure(conn connector.Connector, s Spec) (*Result, error) {
 			res, err = configureUFW(conn, s, true)
 			denies = true
 		case s.DefaultDeny:
-			return nil, fmt.Errorf("default_deny needs nftables (nft), ufw or a running firewalld (install nftables with host_packages)")
+			return nil, ErrNoProgram
 		case installed(conn, "iptables"):
 			res, err = configureIPTables(conn, s)
 		default:
@@ -280,25 +318,25 @@ func configure(conn connector.Connector, s Spec) (*Result, error) {
 // ufwDeniesIncoming says whether the default incoming policy of ufw is deny
 // or reject (ufw status verbose: "Default: deny (incoming), ...").
 func ufwDeniesIncoming(conn connector.Connector) bool {
-	out, err := conn.ExecuteCommand("ufw status verbose")
+	out, err := connector.Query(conn, "ufw status verbose")
 	return err == nil && (strings.Contains(out, "deny (incoming)") || strings.Contains(out, "reject (incoming)"))
 }
 
 func active(conn connector.Connector, cmd, marker string) bool {
 	bin := strings.Fields(cmd)[0]
-	out, err := conn.ExecuteCommand("command -v " + bin + " >/dev/null && " + cmd)
+	out, err := connector.Query(conn, "command -v "+bin+" >/dev/null && "+cmd)
 	return err == nil && strings.Contains(out, marker)
 }
 
 func installed(conn connector.Connector, bin string) bool {
-	_, err := conn.ExecuteCommand("command -v " + bin + " >/dev/null")
+	_, err := connector.Query(conn, "command -v "+bin+" >/dev/null")
 	return err == nil
 }
 
 // lookPath returns the path of a command of the node; a command found
 // without an absolute path (a fake node) is in /usr/sbin.
 func lookPath(conn connector.Connector, bin string) (string, bool) {
-	out, err := conn.ExecuteCommand("command -v " + bin)
+	out, err := connector.Query(conn, "command -v "+bin)
 	if err != nil {
 		return "", false
 	}
@@ -321,7 +359,7 @@ const sshPortsCommand = `if command -v ss >/dev/null 2>&1; then echo ss; ss -Htl
 // none, or the listing fails, it returns port 22 and a warning: with
 // default_deny no SSH port would lock the deployer out of the node.
 func detectSSHPorts(conn connector.Connector) ([]int, string) {
-	out, err := conn.ExecuteCommand(sshPortsCommand)
+	out, err := connector.Query(conn, sshPortsCommand)
 	if err != nil {
 		return []int{22}, fmt.Sprintf("the ports of sshd could not be listed (%v): port 22 is assumed", err)
 	}
@@ -396,12 +434,6 @@ func mergePorts(a, b []int) []int {
 	}
 	sort.Ints(res)
 	return res
-}
-
-func (res *Result) run(conn connector.Connector, cmd string) {
-	if out, err := conn.ExecuteCommand(cmd); err != nil {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s", cmd, strings.TrimSpace(out)))
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -516,18 +548,22 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 
 	// The rules as they are, before anything is added: the deployer's own
 	// (with an identifier) and the others.
-	out, _ := conn.ExecuteCommand("ufw show added")
+	out := res.list(conn, "ufw show added")
 	type addedRule struct{ spec, comment string }
 	var existing []addedRule
 	foreign := map[string]bool{}
+	own := map[string]bool{}       // rules of the deployer
+	marked := map[[2]string]bool{} // the same, with their comment
 	for line := range strings.SplitSeq(out, "\n") {
 		spec, comment, ok := splitUFWLine(strings.TrimSpace(line))
 		if !ok {
 			continue
 		}
 		existing = append(existing, addedRule{spec, comment})
-		if !ownComment(comment) {
-			foreign[normalizeUFWSpec(spec)] = true
+		if printed := normalizeUFWSpec(spec); ownComment(comment) {
+			own[printed], marked[[2]string{printed, comment}] = true, true
+		} else {
+			foreign[printed] = true
 		}
 	}
 
@@ -535,7 +571,7 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 	// families they are wanted for; wantIDs the comments they get.
 	want := map[string]ufwFamilies{}
 	wantIDs := map[string]bool{}
-	allow := func(spec, id string, families ufwFamilies) {
+	allow := func(spec, id, what string, families ufwFamilies) {
 		printed := normalizeUFWSpec(spec)
 		want[printed] |= families
 		wantIDs[id] = true
@@ -543,14 +579,18 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		// with a comment would rewrite the administrator's comment, and the
 		// rule would be deleted as the deployer's later.
 		if !foreign[printed] {
-			res.run(conn, "ufw "+spec+" comment "+connector.ShellQuote(id))
+			c := added(what, !marked[[2]string{printed, id}])
+			if own[printed] {
+				c.kind = connector.ChangeUpdate // it has another comment
+			}
+			res.run(conn, c, "ufw "+spec+" comment "+connector.ShellQuote(id))
 		}
 	}
 	for _, r := range s.Rules() {
-		allow(ufwSpec(r), r.ID(), ruleFamilies(r.Source))
+		allow(ufwSpec(r), r.ID(), r.String(), ruleFamilies(r.Source))
 	}
 	if s.Client {
-		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress", ufwBoth)
+		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress", egressText(s.bridge()), ufwBoth)
 	}
 	// ufw stays on with deny incoming when default_deny is turned off (the
 	// deployer does not turn it off), so the SSH rules it made for
@@ -568,9 +608,9 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		}
 		deleted[spec] = true
 		if after, ok := strings.CutPrefix(spec, "route "); ok {
-			res.run(conn, "ufw route delete "+after)
+			res.run(conn, gone("the rule "+spec), "ufw route delete "+after)
 		} else {
-			res.run(conn, "ufw delete "+spec)
+			res.run(conn, gone("the rule "+spec), "ufw delete "+spec)
 		}
 	}
 	for _, r := range existing {
@@ -601,22 +641,26 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		}
 	}
 
-	if policy, _ := conn.ExecuteCommand(`grep -s '^DEFAULT_FORWARD_POLICY=' /etc/default/ufw`); strings.Contains(policy, "ACCEPT") {
+	if policy, _ := connector.Query(conn, `grep -s '^DEFAULT_FORWARD_POLICY=' /etc/default/ufw`); strings.Contains(policy, "ACCEPT") {
 		res.Warnings = append(res.Warnings, "DEFAULT_FORWARD_POLICY is ACCEPT in /etc/default/ufw (set by an earlier deployer version?): "+
 			"ufw does not filter forwarded traffic, so its route rules restrict nothing; set it back to DROP. "+
 			"ephemeral_cidrs limits allocations in bridge mode through the nftables table "+NFTTable+", not through this policy")
 	}
 
 	if enable || s.DefaultDeny {
-		res.run(conn, "ufw default deny incoming")
+		res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw denies incoming traffic", needed: func() (bool, error) {
+			out, err := connector.Query(conn, "ufw status verbose")
+			return !strings.Contains(out, "deny (incoming)"), err
+		}}, "ufw default deny incoming")
 		// The outgoing policy of a ufw that was already active is the
 		// administrator's.
 		if enable {
-			res.run(conn, "ufw default allow outgoing")
+			res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw allows outgoing traffic"}, "ufw default allow outgoing")
 		}
-		res.run(conn, "ufw --force enable")
+		res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw is turned on", needed: known(enable)}, "ufw --force enable")
 	} else {
-		res.run(conn, "ufw reload")
+		// The rules above are the change; ufw reads its own files again.
+		res.run(conn, change{what: "ufw loads its rules again", needed: known(false)}, "ufw reload")
 	}
 	return res, nil
 }
@@ -673,6 +717,7 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		managed[strings.Replace(e.Port, ":", "-", 1)] = true
 	}
 
+	has := listFirewalld(conn, res, "firewall-cmd --permanent ")
 	for _, r := range s.Rules() {
 		if r.Forward {
 			// firewalld filters forwarding to the trusted zone of the
@@ -682,27 +727,29 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		if r.Source == "" {
 			p := strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto
 			wantPorts[p] = true
-			res.run(conn, "firewall-cmd --permanent --add-port="+p)
+			res.run(conn, added(r.String(), !has.port(p)), "firewall-cmd --permanent --add-port="+p)
 		} else {
 			rich := firewalldRich(r)
 			wantRich[rich] = true
-			res.run(conn, "firewall-cmd --permanent --add-rich-rule="+connector.ShellQuote(rich))
+			res.run(conn, added(r.String(), !has.rich[rich]), "firewall-cmd --permanent --add-rich-rule="+connector.ShellQuote(rich))
 		}
 	}
 	if s.Client {
-		res.run(conn, "firewall-cmd --permanent --zone=trusted --add-interface="+s.bridge())
+		const zone = "firewall-cmd --permanent --zone=trusted "
+		res.run(conn, change{kind: connector.ChangeCreate, what: "the bridge " + s.bridge() + " in the zone trusted",
+			needed: lacks(conn, zone+"--query-interface="+s.bridge()+" >/dev/null 2>&1")}, zone+"--add-interface="+s.bridge())
 		// The masquerade of a zone applies to traffic leaving through its
 		// interfaces: on the bridge it would hide the source of every
 		// connection into an allocation. The CNI bridge masquerades the
 		// traffic of the allocations itself (ipMasq); the one earlier
 		// deployer versions set here is removed.
-		if _, err := conn.ExecuteCommand("firewall-cmd --permanent --zone=trusted --query-masquerade"); err == nil {
-			res.run(conn, "firewall-cmd --permanent --zone=trusted --remove-masquerade")
+		if _, err := connector.Query(conn, zone+"--query-masquerade"); err == nil {
+			res.run(conn, gone("the masquerade of the zone trusted"), zone+"--remove-masquerade")
 		}
 		// The interface earlier deployer versions put there.
 		if s.bridge() != staleBridge {
-			if _, err := conn.ExecuteCommand("firewall-cmd --permanent --zone=trusted --query-interface=" + staleBridge); err == nil {
-				res.run(conn, "firewall-cmd --permanent --zone=trusted --remove-interface="+staleBridge)
+			if _, err := connector.Query(conn, zone+"--query-interface="+staleBridge); err == nil {
+				res.run(conn, gone("the bridge "+staleBridge+" in the zone trusted"), zone+"--remove-interface="+staleBridge)
 			}
 		}
 	}
@@ -716,32 +763,36 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 	for _, p := range s.SSHPorts {
 		keep[strconv.Itoa(p)+"/tcp"] = true
 	}
-	out, _ := conn.ExecuteCommand("firewall-cmd --permanent --list-ports")
+	out := res.list(conn, "firewall-cmd --permanent --list-ports")
 	for p := range strings.FieldsSeq(out) {
 		port, _, _ := strings.Cut(p, "/")
 		if (managed[port] || recPorts[p]) && !wantPorts[p] && !keep[p] {
-			res.run(conn, "firewall-cmd --permanent --remove-port="+p)
+			res.run(conn, gone("the port "+p), "firewall-cmd --permanent --remove-port="+p)
 		}
 	}
-	out, _ = conn.ExecuteCommand("firewall-cmd --permanent --list-rich-rules")
+	out = res.list(conn, "firewall-cmd --permanent --list-rich-rules")
 	for rich := range strings.SplitSeq(out, "\n") {
 		rich = strings.TrimSpace(rich)
 		if rich == "" || wantRich[rich] {
 			continue
 		}
 		if recRich[rich] {
-			res.run(conn, "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
+			res.run(conn, gone("the rule "+rich), "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
 			continue
 		}
 		for port := range managed {
 			if strings.Contains(rich, `port port="`+port+`"`) {
-				res.run(conn, "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
+				res.run(conn, gone("the rule "+rich), "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
 				break
 			}
 		}
 	}
 	writeFirewalldRecord(conn, res, wantPorts, wantRich)
-	res.run(conn, "firewall-cmd --reload")
+	// A changed rule says already that the rules are loaded; the running ones
+	// can be others all the same (a port that was closed by hand).
+	res.run(conn, change{what: "firewalld loads its rules again, as the running ones are others", needed: func() (bool, error) {
+		return !res.changed && !has.same(listFirewalld(conn, res, "firewall-cmd ")), nil
+	}}, "firewall-cmd --reload")
 	return res, nil
 }
 
@@ -779,6 +830,9 @@ func writeFirewalldRecord(conn connector.Connector, res *Result, ports, rich map
 	content := strings.Join(lines, "\n")
 	if content != "" {
 		content += "\n"
+	}
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		p.Unlist(path.Dir(FirewalldRecord), FirewalldRecord) // a note of the deployer for itself
 	}
 	err := conn.MkdirAll(path.Dir(FirewalldRecord), 0o700)
 	if err == nil {
@@ -826,7 +880,7 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	// fails there, so it is used only when it can list its INPUT chain.
 	tools := []string{"iptables"}
 	if installed(conn, "ip6tables") {
-		if _, err := conn.ExecuteCommand("ip6tables -S INPUT"); err == nil {
+		if _, err := connector.Query(conn, "ip6tables -S INPUT"); err == nil {
 			tools = append(tools, "ip6tables")
 		}
 	}
@@ -834,9 +888,13 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	for _, tool := range tools {
 		want[tool] = map[string]bool{}
 	}
-	ensure := func(tool, id, rule string) {
+	ensure := func(tool, id, what, rule string) {
 		want[tool][id] = true
-		res.run(conn, tool+" -C "+rule+" 2>/dev/null || "+tool+" -I "+rule)
+		if tool == "ip6tables" {
+			what += " (IPv6)"
+		}
+		has := tool + " -C " + rule + " 2>/dev/null"
+		res.run(conn, change{kind: connector.ChangeCreate, what: what, needed: lacks(conn, has)}, has+" || "+tool+" -I "+rule)
 	}
 	var noIP6 []string
 	for _, r := range s.Rules() {
@@ -847,7 +905,7 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 		}
 		for _, tool := range tools {
 			if r.Source == "" || v6 == (tool == "ip6tables") {
-				ensure(tool, r.ID(), iptablesRule(r))
+				ensure(tool, r.ID(), r.String(), iptablesRule(r))
 			}
 		}
 	}
@@ -858,14 +916,14 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	if s.Client {
 		id := idPrefix + "cni-egress"
 		for _, tool := range tools {
-			ensure(tool, id, "FORWARD -i "+s.bridge()+" -m comment --comment "+id+" -j ACCEPT")
+			ensure(tool, id, egressText(s.bridge()), "FORWARD -i "+s.bridge()+" -m comment --comment "+id+" -j ACCEPT")
 		}
 	}
 
 	// Remove tagged rules the plan no longer asks for, and legacy rules.
 	for _, tool := range tools {
 		for _, chain := range []string{"INPUT", "FORWARD"} {
-			out, _ := conn.ExecuteCommand(tool + " -S " + chain)
+			out := res.list(conn, tool+" -S "+chain)
 			for line := range strings.SplitSeq(out, "\n") {
 				line = strings.TrimSpace(line)
 				i := strings.Index(line, "--comment ")
@@ -878,19 +936,20 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 				isStale := s.bridge() != staleBridge &&
 					(strings.Contains(line, " -o "+staleBridge+" ") || strings.Contains(line, " -i "+staleBridge+" "))
 				if strings.HasPrefix(id, idPrefix) && (!want[tool][id] || isStale) {
-					res.run(conn, tool+" -D "+strings.TrimPrefix(line, "-A "))
+					rule := strings.TrimPrefix(line, "-A ")
+					res.run(conn, gone("the rule "+rule), tool+" -D "+rule)
 				}
 			}
 		}
 	}
-	for _, rule := range legacyIPTables(s.Ports) {
-		res.run(conn, "while iptables -C "+rule+" 2>/dev/null; do iptables -D "+rule+"; done")
-	}
-	for _, rule := range []string{"FORWARD -i cni0 -j ACCEPT", "FORWARD -o cni0 -j ACCEPT"} {
-		res.run(conn, "while iptables -C "+rule+" 2>/dev/null; do iptables -D "+rule+"; done")
+	for _, rule := range append(legacyIPTables(s.Ports), "FORWARD -i cni0 -j ACCEPT", "FORWARD -o cni0 -j ACCEPT") {
+		has := "iptables -C " + rule + " 2>/dev/null"
+		c := gone("the rule " + rule + " of an earlier version")
+		c.needed = func() (bool, error) { return connector.Holds(conn, has) }
+		res.run(conn, c, "while "+has+"; do iptables -D "+rule+"; done")
 	}
 
-	if out, _ := conn.ExecuteCommand("iptables -S INPUT | head -1"); strings.Contains(out, "-P INPUT ACCEPT") {
+	if out, _ := connector.Query(conn, "iptables -S INPUT | head -1"); strings.Contains(out, "-P INPUT ACCEPT") {
 		res.Warnings = append(res.Warnings, "the iptables INPUT policy is ACCEPT, so these rules restrict nothing; "+
 			"install nftables (nft) or ufw and set tuning.firewall.default_deny to filter traffic")
 	}
