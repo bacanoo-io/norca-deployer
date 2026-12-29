@@ -291,8 +291,9 @@ func (Dnf) Arch(goarch string) string { return config.RPMArch(goarch) }
 // files of the repositories the plan no longer gives the node are removed;
 // the local .rpm files (copied and checked over SSH, required to be
 // installed in the install script); dnf install of the packages that are
-// missing or not at their version (dnf install does not upgrade an
-// installed package, so a package without a version is installed once);
+// missing or not at their version (a package without a version is installed
+// once: dnf 4 upgrades an installed package that an install names, dnf5 does
+// not, so only the missing ones are named);
 // the versionlock command when a package is held; the holds; the check of
 // the installed versions. Every dnf call waits for the other package
 // manager processes first, at most host_packages.lock_timeout.
@@ -348,15 +349,17 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 	// plan are the lines of the preview, one per package: the condition of the
 	// check, and what is said without it.
-	var targets, has, expect, added, plan []string
+	// missing are the packages that an install names only when they are missing,
+	// chosen at run time (dnfMissing).
+	var targets, has, expect, added, missing, plan []string
 	var installs []install
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
 		if slices.Contains(c.Added, p.Name) {
-			// A package of the libvirt block: installed only when missing,
-			// chosen at run time (dnfAdded); its versionlock stays the
-			// operator's.
+			// A package of the libvirt block: installed only when missing; its
+			// versionlock stays the operator's.
 			added = append(added, p.Name)
+			missing = append(missing, p.Name)
 			has = append(has, "rpm_has "+q(p.Name)+" ''")
 			plan = append(plan, has[len(has)-1]+" || dnf_plan "+q(p.Name)+" ''")
 			expect = append(expect, "dnf_expect "+q(p.Name)+" ''")
@@ -366,8 +369,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			spec := p.Name
 			if p.Version != "" {
 				spec += "-" + p.Version
+				targets = append(targets, spec)
+			} else {
+				missing = append(missing, p.Name)
 			}
-			targets = append(targets, spec)
 			has = append(has, "rpm_has "+q(p.Name)+" "+q(p.Version))
 			plan = append(plan, has[len(has)-1]+" || dnf_plan "+q(p.Name)+" "+q(p.Version))
 			expect = append(expect, "dnf_expect "+q(p.Name)+" "+q(p.Version))
@@ -413,7 +418,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		installs = append(installs, install{name: q(p.Name), version: version, downgrade: q(remote)})
 	}
 
-	if len(targets) > 0 || len(added) > 0 {
+	if len(targets) > 0 || len(missing) > 0 {
 		var apply strings.Builder
 		apply.WriteString(wait)
 		refresh := sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache)
@@ -434,13 +439,13 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			fmt.Fprintf(&apply, "if ! rpm_has %[1]s %[2]s && dnf_held %[1]s; then\n  dnf_unlock %[1]s\nfi\n", in.name, in.version)
 		}
 		switch {
-		case len(added) == 0:
+		case len(missing) == 0:
 			apply.WriteString(DnfInstallCommand(targets, refresh))
 		case len(targets) == 0:
-			// Only added packages: no install when none is missing.
-			apply.WriteString(dnfAdded(added) + "[ -z \"$dnf_added\" ] || " + DnfInstallCommand(nil, refresh) + " $dnf_added")
+			// No install when none is missing.
+			apply.WriteString(dnfMissing(missing) + "[ -z \"$dnf_added\" ] || " + DnfInstallCommand(nil, refresh) + " $dnf_added")
 		default:
-			apply.WriteString(dnfAdded(added) + DnfInstallCommand(targets, refresh) + " $dnf_added")
+			apply.WriteString(dnfMissing(missing) + DnfInstallCommand(targets, refresh) + " $dnf_added")
 		}
 		// dnf install does not go down to a lower version (dnf 4 may, dnf5
 		// does not): a package still at another version is newer, and dnf
@@ -453,8 +458,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		}
 		steps = append(steps, step.Step{
 			Name: "dnf packages", Functions: dnfFunctions,
-			// dnf install does not upgrade: install what is missing or not
-			// at its version.
+			// Install what is missing or not at its version.
 			Check:   strings.Join(has, " &&\n  "),
 			Apply:   apply.String(),
 			Preview: planAfter(planDropped([]string{RepoDir + "/norca-*.repo"}, kept), repos) + strings.Join(plan, "\n"),
@@ -502,11 +506,12 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	return steps, nil
 }
 
-// dnfAdded sets dnf_added to the packages of the libvirt block (Added) the
-// install names: those that are missing. An installed one stays at its
-// version: the VM hosts get no unplanned upgrade of qemu or libvirt. The
-// names are those of the table, without shell characters.
-func dnfAdded(names []string) string {
+// dnfMissing sets dnf_added to the packages without a version that the install
+// names: those that are missing. An installed one stays at its version, as the
+// plan names none, and the VM hosts get no unplanned upgrade of qemu or
+// libvirt. The names are those of the table of the libvirt block or checked by
+// the configuration loader, without shell characters.
+func dnfMissing(names []string) string {
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = connector.ShellQuote(n)

@@ -530,8 +530,8 @@ func TestDnfAddedPackagesKeepTheOperatorsLock(t *testing.T) {
 		t.Errorf("jq is not held:\n%s", s)
 	}
 	// Installed when missing (TestDnfAddedInstalledOnlyWhenMissing runs it).
-	if s := stepNamed(t, steps, "dnf packages").Apply; !strings.Contains(s, "for dnf_p in 'qemu-kvm-core'") ||
-		!strings.Contains(s, "install 'jq' $dnf_added") {
+	if s := stepNamed(t, steps, "dnf packages").Apply; !strings.Contains(s, "for dnf_p in 'jq' 'qemu-kvm-core'; do") ||
+		!strings.Contains(s, " install $dnf_added") {
 		t.Errorf("the added package is not installed:\n%s", s)
 	}
 }

@@ -628,7 +628,8 @@ func TestAptPreview_LocalFile(t *testing.T) {
 }
 
 // dnfNodeStubs are dnf and rpm on the files of db: a makecache or an install gives
-// the packages of next a candidate.
+// the packages of next a candidate. An install upgrades an installed package that
+// it names, as dnf 4 does; dnf5 does not.
 var dnfNodeStubs = map[string]string{
 	"rpm": `case $1 in
 -q) if [ -f "$DB/installed/$4" ]; then cat "$DB/installed/$4"; else echo "package $4 is not installed"; exit 1; fi ;;
@@ -666,7 +667,7 @@ install | downgrade)
     /*) read -r name version <"$p"; echo "0:$version" >"$DB/installed/$name"; continue ;;
     esac
     if [ -f "$DB/candidate/$p" ]; then
-      [ -f "$DB/installed/$p" ] || echo "0:$(cat "$DB/candidate/$p")" >"$DB/installed/$p"
+      echo "0:$(cat "$DB/candidate/$p")" >"$DB/installed/$p"
       continue
     fi
     name=${p%-*-*} version=${p#"${p%-*-*}"-}
@@ -707,15 +708,19 @@ func TestDnfPreview(t *testing.T) {
 			"run package jq is installed, version known after the repository is added",
 			"run package containerd.io held", "run package jq released")
 
-		// An installed package without a version stays as it is.
+		// An installed package without a version stays as it is, also when
+		// others are missing.
 		n.put("/db/next/jq", "1.7-1.el9\n")
 		n.put("/db/candidate/jq", "1.7-1.el9\n")
 		n.put("/db/candidate/tree", "2.1.0-1.el9\n")
 		n.put("/db/next/late", "1-1\n")
 		hp.Dnf.Install = append(hp.Dnf.Install, config.HostPackage{Name: "tree"}, config.HostPackage{Name: "late"})
-		n.check(dnfSteps(t, hp, Context{}),
+		out := n.check(dnfSteps(t, hp, Context{}),
 			"run package tree 2.1.0-1.el9 is installed",
 			"run package late is installed, version known after the indexes are read")
+		if !strings.Contains(out, "package jq 1.6-21.el9\n") {
+			t.Errorf("the apply changed the version of jq:\n%s", out)
+		}
 	})
 }
 

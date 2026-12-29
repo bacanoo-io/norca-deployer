@@ -396,6 +396,9 @@ GitHub release.
 - An apt repository with a `pin_priority` above 1000 takes an installed package without a `version` down to its version,
   as the documentation says. `apply` failed there with `Packages were downgraded and -y was used without
   --allow-downgrades`.
+- With dnf 4 (RHEL, Rocky Linux and AlmaLinux 9 and 10) an installed package without a `version` stays at its version,
+  as the documentation says. When another package of the plan was missing, `dnf install` named all of them and so
+  upgraded the installed ones too. dnf5 never did this.
 - `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
   Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
 - With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of `extra_ports`)
