@@ -500,6 +500,14 @@ func TestStatus_LongText(t *testing.T) {
 	}
 }
 
+func TestStatus_Cut(t *testing.T) {
+	for text, want := range map[string]string{"": "", "árvíz": "árvíz", "árvízt": "árvíz... (1 more characters)", "ő": "ő"} {
+		if got := cut(text, 5); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
 // The stored token: nobody gave the master key, or it is not the right one.
 func TestStatus_StoredToken(t *testing.T) {
 	vault := func() *crypto.Vault {
@@ -1146,6 +1154,10 @@ inventory:
 	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
 	if count(f.calls, sealPath) != 1 {
 		t.Errorf("calls %q", f.calls)
+	}
+	// The rights of the directory are looked at once, and not for each request.
+	if n := count(c.hosts["10.0.0.1"].cmds, "function secure_dir("); n != 1 {
+		t.Errorf("the directory was looked at %d times", n)
 	}
 
 	c, _ = newStatusCluster(t, strings.Replace(threeServers, "security: {tls_enabled: true}", "security: {}", 1))

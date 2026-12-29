@@ -16,6 +16,9 @@ import (
 // closeLimit is how long the close of a limited connection may take.
 const closeLimit = 5 * time.Second
 
+// removalGrace is how long the close waits for a CleanupNode that runs beside the rest.
+const removalGrace = 3 * time.Second
+
 // Limit wraps a connection whose node may stop to answer. An operation ends when
 // ctx is done and after d, and does not wait for the node then. After an
 // operation that had no answer in time, all others fail at once.
@@ -31,7 +34,7 @@ func Limit(ctx context.Context, conn Connector, d time.Duration) Connector {
 
 // AsOne is conn for one call that needs several operations: together they have the limit that
 // each of them has over conn, counted from now. When it is over, CleanupNode does not hold up
-// the caller: it runs on beside the others, until Close at the latest. A connection that is
+// the caller: it runs on beside the others, and Close gives it some seconds more. A connection that is
 // none of Limit is returned as it is.
 func AsOne(conn Connector) Connector {
 	switch c := conn.(type) {
@@ -68,6 +71,8 @@ type limitedConn struct {
 type limitState struct {
 	mu   sync.Mutex
 	gone error // the operation that had no answer
+	// removals are the calls of CleanupNode that nobody waits for.
+	removals sync.WaitGroup
 }
 
 // lost is the operation that had no answer, nil without one.
@@ -254,14 +259,16 @@ func (c *limitedConn) CleanupNode(cmd string) error {
 		return run(c.limit)
 	}
 	if err := c.state.lost(); err != nil {
-		go func() { _ = run(c.limit) }()
+		c.state.removals.Go(func() { _ = run(c.limit) })
 		return err
 	}
 	return run(c.left())
 }
 
-// Close closes the connection, and does not wait longer than closeLimit for it.
+// Close closes the connection, and does not wait longer than closeLimit for it. Before that a
+// removal that still runs has removalGrace.
 func (c *limitedConn) Close() error {
+	_, _ = await(context.WithoutCancel(c.ctx), removalGrace, func() (struct{}, error) { c.state.removals.Wait(); return struct{}{}, nil }, nil)
 	_, err := await(context.WithoutCancel(c.ctx), closeLimit, func() (struct{}, error) { return struct{}{}, c.conn.Close() }, nil)
 	return err
 }

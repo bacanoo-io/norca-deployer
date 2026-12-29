@@ -73,8 +73,11 @@ func TestAsOne(t *testing.T) {
 			mu.Lock()
 			ran = append(ran, cmd)
 			mu.Unlock()
-			if cmd == "slow" {
+			switch cmd {
+			case "slow":
 				time.Sleep(40 * time.Second)
+			case "remove":
+				time.Sleep(time.Second)
 			}
 			return handler(cmd)
 		}
@@ -140,6 +143,48 @@ func TestAsOne_Cleanup(t *testing.T) {
 	fake := NewFakeConnector()
 	if AsOne(fake) != Connector(fake) {
 		t.Error("a connection without a limit is not itself")
+	}
+}
+
+// Close gives a removal that runs beside the rest a moment, as it takes a token from the
+// node. A node that does not answer does not get more.
+func TestAsOne_CloseAfterCleanup(t *testing.T) {
+	for _, tt := range []struct{ takes, want time.Duration }{
+		{time.Second, time.Second}, {time.Hour, removalGrace},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			node := newDeafConn()
+			handler := node.Handler
+			removed, closed := false, false
+			node.Handler = func(cmd string) (string, error, bool) {
+				if cmd == "remove" {
+					select {
+					case <-time.After(tt.takes):
+						removed = true
+					case <-node.closed:
+						closed = true
+					}
+				}
+				return handler(cmd)
+			}
+			conn := Limit(t.Context(), node, time.Minute)
+			call := AsOne(conn)
+			if _, err := call.ExecuteCommand("hang"); !errors.Is(err, errNoAnswer) {
+				t.Fatal(err)
+			}
+			_ = CleanupNode(call, "remove")
+			start := time.Now()
+			if err := conn.Close(); err != nil {
+				t.Error(err)
+			}
+			if d := time.Since(start); d != tt.want {
+				t.Errorf("Close took %s, want %s", d, tt.want)
+			}
+			synctest.Wait()
+			if want := tt.takes == time.Second; removed != want || closed == want {
+				t.Errorf("a removal of %s: removed %t, closed %t", tt.takes, removed, closed)
+			}
+		})
 	}
 }
 

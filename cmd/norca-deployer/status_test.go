@@ -429,7 +429,7 @@ func TestStatus_ServersFail(t *testing.T) {
 			"  ok        leader      s1", "  error     s1          its agent stopped to answer: ...", "  ok        s2          voter, not sealed", "  ok        c1   ready, eligible"}},
 		{"HTTP 500", 3, nil, true, []string{
 			"  ok        leader      s1", "  error     peers       HTTP 500: No cluster leader", "  error     autopilot   HTTP 500: No cluster leader", "  error     HTTP 500: No cluster leader",
-			"  error     last backup   HTTP 500: No cluster leader", "  warn      c1   version of the running agent: HTTP 500: No cluster leader; running, v0.3.0"}},
+			"  error     last backup   HTTP 500: No cluster leader", "  error     s2          health and seal: HTTP 500: No cluster leader; sees the leader", "  warn      c1   version of the running agent: HTTP 500: No cluster leader; running, v0.3.0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newStatusServers(t, tt.servers, 1)
@@ -517,6 +517,17 @@ func TestStatus_LocalErrors(t *testing.T) {
 	code, stdout, stderr := c.status()
 	if code != exitChanges || stderr != "" || !strings.Contains(stdout, "\n  warn      installed nodes   ") || !strings.Contains(stdout, "\nStatus: 1 warning.\n") {
 		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// The name of the cluster in the head can be a secret too.
+func TestStatus_SecretInHead(t *testing.T) {
+	c := newStatusCluster(t, 0)
+	c.changePlan("name: prod", "name: fake-login")
+	for _, args := range [][]string{nil, {"-o", "json"}} {
+		if _, stdout, _ := c.status(args...); strings.Contains(stdout, "fake-login") || !strings.Contains(stdout, "<not shown>") {
+			t.Errorf("%q:\n%s", args, stdout)
+		}
 	}
 }
 
