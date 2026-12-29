@@ -66,3 +66,23 @@ func TestPreviewNodes_MetaValues(t *testing.T) {
 		t.Errorf("no change names the values: %+v", nodes)
 	}
 }
+
+// A secret can be a number. One is shown only when it is short and the word before
+// it is known.
+func TestShownWords_Numbers(t *testing.T) {
+	const plan = "ExecStart=/usr/local/bin/norca agent -config=/etc/norca/norca.hcl\nEnvironment=GOMAXPROCS=4\nvm.max_map_count = 1048576\nport 22\n"
+	for _, tt := range []struct{ line, want string }{
+		{"ExecStart=/usr/local/bin/norca agent -config=/etc/norca/norca.hcl -token 493817204511", "ExecStart=/usr/local/bin/norca agent -config=/etc/norca/norca.hcl <not shown> <not shown>"},
+		{"ExecStart=/usr/local/bin/norca agent -pin 4938", "ExecStart=/usr/local/bin/norca agent <not shown> <not shown>"},
+		{"Environment=DB_PIN=493817", "Environment=<not shown>=<not shown>"},
+		{"Environment=x 10.1.2.3 7", "Environment=<not shown> 10.1.2.3 7"},
+		{"vm.max_map_count = 262144", "vm.max_map_count = 262144"},
+		{"vm.max_map_count = 4938172", "vm.max_map_count = <not shown>"},
+		{"port 2222", "port 2222"},
+		{"port 10.1.2.3 30s 4000-5000", "port 10.1.2.3 30s 4000-5000"},
+	} {
+		if got := shownWords(tt.line, plan); got != tt.want {
+			t.Errorf("%q\n got %q\nwant %q", tt.line, got, tt.want)
+		}
+	}
+}

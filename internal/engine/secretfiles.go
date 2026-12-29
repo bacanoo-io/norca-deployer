@@ -343,8 +343,8 @@ func (v *hclView) text(original string) string {
 }
 
 // shownWords is the text that a node has, in the words of the new one: a line that
-// both have is shown, and of another line those words that are in the new text,
-// numbers and addresses.
+// both have is shown, and of another line those words that are in the new text, and
+// addresses, and short numbers that do not follow a hidden word.
 func shownWords(node, plan string) string {
 	lines, words := map[string]bool{}, map[string]bool{}
 	for line := range strings.Lines(plan) {
@@ -370,8 +370,9 @@ func shownWords(node, plan string) string {
 
 func isWordEnd(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`=,;"'(){}`, r) }
 
-// harmlessWordRe is a number, also one with a unit, and a range of ports.
-var harmlessWordRe = regexp.MustCompile(`^[0-9]{1,12}([smhd%]|ms|[KMGT]i?B?|-[0-9]{1,5})?$`)
+// harmlessWordRe is a number, also one with a unit, and a range of ports. A longer
+// one can be a secret.
+var harmlessWordRe = regexp.MustCompile(`^[0-9]{1,6}([smhd%]|ms|[KMGT]i?B?|-[0-9]{1,5})?$`)
 
 func shownWordsOf(line string, words map[string]bool) string {
 	rest := strings.TrimSpace(line)
@@ -387,12 +388,16 @@ func shownWordsOf(line string, words map[string]bool) string {
 	}
 	var b strings.Builder
 	word := 0
+	hidden := false // the word before: what follows it can be its value
 	flush := func(to int) {
-		if w := line[word:to]; w != "" && !words[w] && !harmlessWord(w) {
-			b.WriteString(notShown)
-		} else {
-			b.WriteString(w)
+		w := line[word:to]
+		if w == "" {
+			return
 		}
+		if hidden = !words[w] && (!harmlessWord(w) || hidden && harmlessWordRe.MatchString(w)); hidden {
+			w = notShown
+		}
+		b.WriteString(w)
 	}
 	for i, r := range line {
 		if isWordEnd(r) {

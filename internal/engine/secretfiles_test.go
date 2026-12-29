@@ -279,7 +279,7 @@ func TestShownWords(t *testing.T) {
 		"":                  "",
 		"  ":                "  ",
 		"hunter2":           no,
-		"Restart=hunter2 4": "Restart=" + no + " 4",
+		"Restart=hunter2 4": "Restart=" + no + " " + no,
 		"ExecStart=/usr/local/bin/norca agent -config=/etc/norca.d/norca.hcl -x hunter2 -y=\"a b\"": "ExecStart=/usr/local/bin/norca agent -config=/etc/norca.d/norca.hcl " +
 			no + " " + no + " " + no + "=\"" + no + " " + no + "\"",
 		"tcp dport 22 ip saddr 10.0.0.0/8 accept": "tcp dport 22 " + no + " " + no + " 10.0.0.0/8 accept",
