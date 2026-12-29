@@ -129,7 +129,10 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, err
 	}
 	defer unlock()
-	rot, err := files.read()
+	rot, err := files.readEnded()
+	if rot != nil && rot.ended && !o.Cancel {
+		rot = nil
+	}
 	switch {
 	case err != nil:
 		return nil, err
@@ -232,6 +235,10 @@ func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
 	switch {
 	case rot == nil:
 		return nil, errNoCARotation
+	case rot.ended:
+		res := f.report(rot)
+		res.Ended = true
+		return res, nil
 	case rot.Step == caCancel:
 		return nil, fmt.Errorf("the rotation of the cluster CA is given up already (%s), and the next apply ends it: it went %s",
 			f.state, rot.describe())

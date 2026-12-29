@@ -82,6 +82,8 @@ type caRotation struct {
 	old, next *x509.Certificate
 	// other: the plan uses another CA than the one of the rotation.
 	other bool
+	// ended: this run finished a cancel that had stopped, and the state is removed.
+	ended bool
 }
 
 // caRegion is how far the nodes of a region are.
@@ -250,6 +252,15 @@ func (f caRotationFiles) lock() (unlock func(), err error) {
 // read reads the rotation, nil when there is none. Unless the run only reads, the caller has
 // the lock, and read finishes a change that stopped.
 func (f caRotationFiles) read() (*caRotation, error) {
+	rot, err := f.readEnded()
+	if rot != nil && rot.ended {
+		return nil, err
+	}
+	return rot, err
+}
+
+// readEnded is read, and returns also a rotation that it ended (caRotation.ended).
+func (f caRotationFiles) readEnded() (*caRotation, error) {
 	data, err := f.store.ReadUserFile(f.state)
 	switch {
 	case errors.Is(err, os.ErrNotExist) && f.none():
@@ -274,7 +285,10 @@ func (f caRotationFiles) read() (*caRotation, error) {
 		return nil, err
 	}
 	if rot.NotBegun {
-		return nil, f.end(rot)
+		if err := f.end(rot); err != nil {
+			return nil, err
+		}
+		rot.ended = true
 	}
 	return rot, nil
 }

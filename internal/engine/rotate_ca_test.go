@@ -618,6 +618,46 @@ func TestRotateCA_Cancel(t *testing.T) {
 	}
 }
 
+// A cancel can stop after the state was written, when another program has a file open. The second
+// one ends the rotation and says so, and a new rotation can begin at once too.
+func TestRotateCA_AfterACancelThatStopped(t *testing.T) {
+	for writes := 1; ; writes++ {
+		for _, cancel := range []bool{true, false} {
+			c := newRotationCase(t, nil, false).at(t, caPrepared)
+			f := c.files()
+			f.disk = &stoppingDisk{f.disk, writes}
+			if err := f.cancel(c.rot); err == nil {
+				if writes < 3 {
+					t.Fatalf("a cancel has only %d changes", writes)
+				}
+				return
+			}
+			if cancel { // an apply ends it too, and has no rotation then
+				other := newRotationCase(t, nil, false).at(t, caPrepared)
+				f := other.files()
+				f.disk = &stoppingDisk{f.disk, writes}
+				if err := f.cancel(other.rot); err == nil {
+					t.Fatal("the cancel did not stop")
+				}
+				if rot, err := other.files().read(); rot != nil || err != nil {
+					t.Errorf("after %d changes: an apply reads %+v, %v", writes, rot, err)
+				}
+			}
+			res, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: cancel}, time.Now())
+			if err != nil {
+				t.Errorf("after %d changes, cancel %t: %v", writes, cancel, err)
+				continue
+			}
+			if ended := readRotation(t, c.plan, nil) == nil; ended != cancel || res.Ended != cancel {
+				t.Errorf("after %d changes, cancel %t: %+v", writes, cancel, res)
+			}
+			if same := res.Next == caInfo(c.next.Certificate); same != cancel || (len(res.Files) == 0) != cancel {
+				t.Errorf("after %d changes, cancel %t: it names %+v and %q", writes, cancel, res.Next, res.Files)
+			}
+		}
+	}
+}
+
 // While another run has the lock, the command changes nothing.
 func TestRotateCA_Locked(t *testing.T) {
 	c := newRotationCase(t, nil, false).at(t, caPrepared)
