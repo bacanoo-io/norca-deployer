@@ -779,6 +779,48 @@ func TestPlan_Token(t *testing.T) {
 	refused("an empty name", "", "no file")
 }
 
+// Each error after the flags is in a document of -o json too. The offline plan has none,
+// as before.
+func TestPlan_JSONError(t *testing.T) {
+	c := appliedPlan(t, 1)
+	damaged := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(damaged, []byte("metadata: {name: prod, region: eu, colour: red}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		key   string
+		nodes int
+	}{
+		{"no plan", []string{"-c", c.plan + "-missing"}, "", 0},
+		{"a plan with an error", []string{"-c", damaged}, "", 0},
+		{"a wrong master key", nil, "no-key", 2},
+		{"no token file", []string{"--token-file", c.plan + "-missing"}, "", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NORCA_DEPLOYER_SECRET_KEY", tt.key)
+			code, stdout, stderr := c.readPlan(append([]string{"-o", "json", "--detailed-exitcode"}, tt.args...)...)
+			res := readDocument(t, stdout)
+			if code != exitError || res.Error == "" || stderr != "[ERROR] "+res.Error+"\n" || strings.Contains(stdout, "null") {
+				t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+			}
+			if want := (planSummary{Result: resultIncomplete, NodesNotCompared: tt.nodes}); res.Summary != want || len(res.Nodes) != tt.nodes {
+				t.Errorf("%d nodes, summary %+v, want %+v", len(res.Nodes), res.Summary, want)
+			}
+			if code, stdout, _ := c.readPlan(append([]string{"--detailed-exitcode"}, tt.args...)...); code != exitError || stdout != "" {
+				t.Errorf("text: exit code %d\n%s", code, stdout)
+			}
+			if len(tt.args) > 0 && tt.args[0] == "--token-file" {
+				return
+			}
+			if code, stdout, stderr := c.readPlan(append([]string{"-o", "json", "--offline"}, tt.args...)...); code != exitError || stdout != "" || stderr == "" {
+				t.Errorf("--offline: exit code %d, stderr %q\n%s", code, stderr, stdout)
+			}
+		})
+	}
+}
+
 // fullDisk takes n bytes.
 type fullDisk struct{ n int }
 

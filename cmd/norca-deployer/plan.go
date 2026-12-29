@@ -91,6 +91,9 @@ that earlier applies installed.`,
 			if err := flags.check(cmd); err != nil {
 				return err
 			}
+			if !flags.offline {
+				return runPlan(cmd, &flags)
+			}
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {
 				return err
@@ -98,9 +101,6 @@ that earlier applies installed.`,
 			vault, err := vaultIfAvailable()
 			if err != nil {
 				return err
-			}
-			if !flags.offline {
-				return runPlan(cmd, plan, vault, &flags)
 			}
 			out := cmd.OutOrStdout()
 			if flags.format == formatText {
@@ -161,9 +161,13 @@ func writeText(out io.Writer, text func(io.Writer)) error {
 }
 
 // runPlan reads the nodes and the cluster and prints what an apply would change.
-func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vault, flags *planFlags) error {
-	token, err := planToken(cmd, plan, vault)
+func runPlan(cmd *cobra.Command, flags *planFlags) error {
+	plan, vault, token, err := loadPlan(cmd)
 	if err != nil {
+		if flags.format == formatJSON {
+			read := newPlanReading(plan, nil, engine.Preview{}, engine.Notes{}, err)
+			return errors.Join(err, writeReadJSON(cmd.OutOrStdout(), buildReadResult(plan, unknownStatus(plan), read)))
+		}
 		return err
 	}
 	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
@@ -217,6 +221,19 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 		return read.detailedExit()
 	}
 	return nil
+}
+
+// loadPlan reads the plan and the secrets of the command line. With an error the plan has
+// what was read of it.
+func loadPlan(cmd *cobra.Command) (plan *config.DeploymentPlan, vault *crypto.Vault, token string, err error) {
+	if plan, err = config.LoadFromFile(configFile); err != nil {
+		return &config.DeploymentPlan{}, nil, "", err
+	}
+	if vault, err = vaultIfAvailable(); err != nil {
+		return plan, nil, "", err
+	}
+	token, err = planToken(cmd, plan, vault)
+	return plan, vault, token, err
 }
 
 // unknownStatus are the nodes of the plan when the nodes that earlier applies installed
