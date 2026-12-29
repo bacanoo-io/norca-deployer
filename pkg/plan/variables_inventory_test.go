@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -454,9 +455,8 @@ func TestSaveToFile_Variables(t *testing.T) {
 		t.Errorf("the name is %q, the written plan:\n%s", again.Metadata.Name, text)
 	}
 
-	// A plan without such a text is written once: YAML loses an empty line each
-	// time that it reads and writes one.
-	p = mustParse(t, FormatYAML, keysPlanHead+"scripts: [{name: a, phase: post_install, inline: \"echo ${region} $${x}\", env: {A: \"\\n\"}}]\n")
+	// A plan without such a text is written as the YAML library does it.
+	p = mustParse(t, FormatYAML, keysPlanHead+"scripts: [{name: a, phase: post_install, inline: \"echo ${region} $${x}\\n[a]\\n\", env: {A: \"yes, [a]\", B: \" b\"}}]\n")
 	want, err := yaml.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -465,14 +465,65 @@ func TestSaveToFile_Variables(t *testing.T) {
 		t.Errorf("the written plan:\n%s\nwant\n%s", text, want)
 	}
 
-	// The YAML of some texts cannot be read again. Then there is no file.
+	// The library writes a wrong block for one text, and nothing else is there.
 	p.Scripts[0].Inline = "\n\techo a\necho b\n"
-	saved := filepath.Join(t.TempDir(), "saved.yaml")
-	if err := p.SaveToFile(saved); err == nil {
-		t.Error("a file that cannot be read is no error")
+	_, again = load(t, p)
+	sameLoaded(t, again, p)
+}
+
+// Every text of a plan comes back from its file. The YAML library writes a wrong
+// block for a text of many lines that begins with an empty line, a space or a
+// tab.
+func TestSaveToFile_Texts(t *testing.T) {
+	texts := []string{
+		"\n", "\n\n", "\necho a\n", "\n\techo a\necho b\n", "\n  echo a\necho b\n", "\n\necho a",
+		"\techo a\necho b\n", " echo a\necho b\n", "  echo a\n b\n\n",
+		"\u2028a\nb\n", "\u2029\n", "echo a\r\necho b\r\n", "\r\na\r\n", "\u0085a\nb\n", "a\u2028\nb\n", "a\u2029b\nc",
+		"\n${var.x} $${var.x}\n", "echo a\n\n  echo b\n", "echo \"a\"\n# b: c\n", "a\n\n",
 	}
-	if _, err := os.Stat(saved); !os.IsNotExist(err) {
-		t.Errorf("the file is there: %v", err)
+	p := mustParse(t, FormatYAML, keysPlanHead+"gitops: {enabled: true, bindings: [{name: w, forgejo: {url: \"https://git.example.com/w.git\"}}]}\n")
+	values := map[string]any{}
+	for i, text := range texts {
+		name := fmt.Sprintf("s%d", i)
+		p.Scripts = append(p.Scripts, ScriptConfig{Name: name, Phase: "post_install", Inline: text, Env: map[string]string{"A": text}})
+		values[name] = []any{text, map[string]any{"a": text}}
+	}
+	p.GitOps.Bindings[0].Values = values
+	p.Inventory.Masters[0].ServerSettings = &ServerSettings{Extra: "\n  # a\nb = 1\n"}
+
+	saved := filepath.Join(t.TempDir(), "saved.yaml")
+	if err := p.SaveToFile(saved); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadFromFile(saved)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, data)
+	}
+	for i, text := range texts {
+		if got := again.Scripts[i].Inline; got != text {
+			t.Errorf("the script %q came back as %q", text, got)
+		}
+		if got := again.Scripts[i].Env["A"]; got != text {
+			t.Errorf("the value %q came back as %q", text, got)
+		}
+	}
+	if got := again.GitOps.Bindings[0].Values; !reflect.DeepEqual(got, values) {
+		t.Errorf("the values came back as %q, want %q", got, values)
+	}
+	if got, want := again.Inventory.Masters[0].ServerSettings.Extra, p.Inventory.Masters[0].ServerSettings.Extra; got != want {
+		t.Errorf("extra came back as %q, want %q", got, want)
+	}
+
+	// A script that a block can hold stays readable, and nothing is in the
+	// style with braces.
+	for _, want := range []string{"      inline: |\n        echo \"a\"\n        # b: c\n", "inline: \"\\n\\techo a\\necho b\\n\"\n", "\ninventory:\n    masters:\n"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the file does not have %q:\n%s", want, data)
+		}
 	}
 }
 

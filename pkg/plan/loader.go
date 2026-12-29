@@ -174,23 +174,78 @@ func (p *DeploymentPlan) SaveToFile(path string) error {
 		return fmt.Errorf("failed to write configuration file (%s): %w", path, err)
 	}
 
-	data, err := yaml.Marshal(written)
+	data, err := written.marshal()
 	if err != nil {
 		return fmt.Errorf("failed to serialize YAML: %w", err)
-	}
-
-	// In a loaded plan a text such as ${var.name} is one that stays. With
-	// variables, which only a program can have put there, it is a reference.
-	if len(p.Variables) == 0 {
-		if data, err = escapeReferences(data); err != nil {
-			return fmt.Errorf("failed to serialize YAML: %w", err)
-		}
 	}
 
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		return fmt.Errorf("failed to write configuration file (%s): %w", path, err)
 	}
 	return nil
+}
+
+// marshal writes a plan as YAML that loads to the same plan. The YAML library
+// writes a text of many lines as a block, also one that a block cannot hold
+// (needsQuotes). In its style with braces it writes every such text in quotes,
+// so the plan goes through that style first, and gets its blocks after it.
+func (p *DeploymentPlan) marshal() ([]byte, error) {
+	data, err := yaml.Marshal(struct {
+		Plan *DeploymentPlan `yaml:"plan,flow"`
+	}{p})
+	if err != nil {
+		return nil, err
+	}
+
+	doc, err := parseYAML(data)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := childOf(resolveNode(doc), "plan")
+	res := plan
+
+	// In a loaded plan a text such as ${var.name} is one that stays. With
+	// variables, which only a program can have put there, it is a reference.
+	if len(p.Variables) == 0 {
+		if res, err = escapeReferences(plan); err != nil {
+			return nil, err
+		}
+	}
+
+	if quoted := useBlocks(res); !quoted && res == plan {
+		return yaml.Marshal(p) // the library writes it right, and with fewer quotes
+	}
+
+	return yaml.Marshal(res)
+}
+
+// useBlocks takes the style with braces from a document, and makes a block of
+// each text of many lines that a block can hold. It reports whether another one
+// stays in quotes.
+func useBlocks(n *yaml.Node) (quoted bool) {
+	switch {
+	case n.Kind != yaml.ScalarNode:
+		n.Style &^= yaml.FlowStyle
+	case needsQuotes(n.Value):
+		quoted = true
+	case strings.Contains(n.Value, "\n"):
+		n.Style = yaml.LiteralStyle
+	}
+
+	for _, c := range n.Content {
+		quoted = useBlocks(c) || quoted
+	}
+
+	return quoted
+}
+
+// needsQuotes reports whether the YAML library writes a wrong block for a text
+// of many lines. Only its beginning counts: of an empty line there the library
+// loses the line break, for a space it writes a wrong indentation in a list,
+// and it cannot read a tab. The last two letters are line breaks for it too.
+func needsQuotes(text string) bool {
+	return strings.Contains(text, "\n") && strings.IndexAny(text, " \t\n\u2028\u2029") == 0
 }
 
 // SetDefaults populates missing fields with recommended default values.

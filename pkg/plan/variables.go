@@ -562,13 +562,8 @@ func (v *variables) replaceIn(doc *yaml.Node, t reflect.Type) (*yaml.Node, error
 
 // escapeReferences gives each text of a written plan that looks like a
 // reference the second $ that the text had in its file, so that the plan loads
-// to the same one again. A plan that cannot be read is an error.
-func escapeReferences(data []byte) ([]byte, error) {
-	doc, err := parseYAML(data)
-	if err != nil || doc == nil {
-		return data, err
-	}
-
+// to the same one again.
+func escapeReferences(plan *yaml.Node) (*yaml.Node, error) {
 	w := replaceWalk{done: map[replaced]*yaml.Node{}, text: func(n *yaml.Node, _ reflect.Type, _ string, _ bool) (*yaml.Node, bool, error) {
 		escaped := *n
 		escaped.Value = referenceStartRe.ReplaceAllStringFunc(n.Value, func(start string) string { return "$" + start })
@@ -576,12 +571,7 @@ func escapeReferences(data []byte) ([]byte, error) {
 		return &escaped, escaped.Value != n.Value, nil
 	}}
 
-	res, err := w.walk(doc, reflect.TypeFor[DeploymentPlan](), "", false)
-	if err != nil || res == doc {
-		return data, err
-	}
-
-	return yaml.Marshal(res)
+	return w.walk(plan, reflect.TypeFor[DeploymentPlan](), "", false)
 }
 
 // replaced is a node at a place of one kind. An anchor that is used many times

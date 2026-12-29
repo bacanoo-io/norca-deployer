@@ -449,6 +449,8 @@ GitHub release.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the file:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.
+- `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
+  begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the
   runs of all bindings, the polls and the webhooks for up to a minute. It needed an answer that is larger than the
   network buffers of the system.
