@@ -4,10 +4,14 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -86,42 +90,76 @@ func (c *readCluster) commands(t *testing.T, connect func(host string)) map[stri
 	}
 }
 
-// A login that cannot work ends every command before its first connection, to a node and to a
-// bastion.
+// A login that cannot work ends an apply and a plan before the first connection, to a node and
+// to a bastion. A status and a check of the daemon say it at each node that has it, which they
+// do not connect, and read the others.
 func TestCheckLogins_BeforeTheFirstConnection(t *testing.T) {
 	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
 	public := sshtest.PublicKeyOf(t, key)
 	ended := time.Now().Add(-time.Minute)
 	bastion := sshtest.Start(t, sshtest.Options{})
-	throughBastion := func(b config.BastionConfig) func(*config.DeploymentPlan) {
+	throughBastion := func(b config.BastionConfig, clients ...int) func(*config.DeploymentPlan) {
 		b.Name, b.Host, b.SSHPort, b.SSHUser = "edge", bastion.Host, bastion.Port, "jump"
 		return func(p *config.DeploymentPlan) {
 			p.Inventory.Bastions = []config.BastionConfig{b}
-			p.Inventory.Clients[1].Connection.Bastion = new("edge")
+			for _, i := range clients {
+				p.Inventory.Clients[i].Connection.Bastion = new("edge")
+			}
 		}
 	}
+	leaving := func(p *config.DeploymentPlan) {
+		p.Inventory.Clients = p.Inventory.Clients[:1]
+		p.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
+	}
+	const (
+		endedText = "ssh_certificate_path (BASE/ended-cert.pub): it ended at END"
+		noAgentAt = "no SSH agent at SSH_AUTH_SOCK ("
+		atBastion = "bastion edge (ADDR): "
+	)
 	for _, tt := range []struct {
 		name   string
 		change func(*config.DeploymentPlan)
 		stored func(*config.ConnectionConfig) // of c2 in the list of installed nodes
-		skip   string                         // the command that does not have this login
-		want   string
+		want   string                         // the error of an apply and a plan
+		faults map[string]string              // the reasons of the nodes in the others
 	}{
 		{"a certificate that ended", func(p *config.DeploymentPlan) {
 			p.Inventory.Clients[0].Connection.SSHKeyPath, p.Inventory.Clients[0].Connection.SSHCertificatePath = "key", "ended-cert.pub"
-		}, nil, "", "node c1: ssh_certificate_path (BASE" + string(filepath.Separator) + "ended-cert.pub): it ended at " + ended.UTC().Format(time.RFC3339)},
-		{"no agent", func(p *config.DeploymentPlan) { p.Inventory.Masters[0].Connection.SSHAgent = true }, nil, "", "node s1: no SSH agent"},
-		{"a bastion with a certificate that ended", throughBastion(config.BastionConfig{SSHKeyPath: "key", SSHCertificatePath: "ended-cert.pub"}), nil, "",
-			"bastion edge: ssh_certificate_path (BASE" + string(filepath.Separator) + "ended-cert.pub): it ended at "},
-		{"a bastion without an agent", throughBastion(config.BastionConfig{SSHAgent: true}), nil, "", "bastion edge: no SSH agent"},
-		{"a node that leaves", func(p *config.DeploymentPlan) {
-			p.Inventory.Clients = p.Inventory.Clients[:1]
-			p.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
-		}, func(c *config.ConnectionConfig) { c.SSHAgent = true }, "check of the daemon", "node c2: no SSH agent"},
+		}, nil, "node c1: " + endedText, map[string]string{"c1": endedText}},
+		{"no agent", func(p *config.DeploymentPlan) { p.Inventory.Masters[0].Connection.SSHAgent = true }, nil,
+			"node s1: " + noAgentAt, map[string]string{"s1": noAgentAt}},
+		{"two nodes, each with a reason of its own", func(p *config.DeploymentPlan) {
+			p.Inventory.Clients[0].Connection.SSHAgent = true
+			p.Inventory.Clients[1].Connection.SSHKeyPath, p.Inventory.Clients[1].Connection.SSHCertificatePath = "key", "ended-cert.pub"
+		}, nil, "node c1: " + noAgentAt, map[string]string{"c1": noAgentAt, "c2": endedText}},
+		{"every node", func(p *config.DeploymentPlan) {
+			for _, n := range []*config.NodeConfig{&p.Inventory.Masters[0], &p.Inventory.Clients[0], &p.Inventory.Clients[1]} {
+				n.Connection.SSHAgent = true
+			}
+		}, nil, "node s1: " + noAgentAt, map[string]string{"s1": noAgentAt, "c1": noAgentAt, "c2": noAgentAt}},
+		{"a bastion with a certificate that ended", throughBastion(config.BastionConfig{SSHKeyPath: "key", SSHCertificatePath: "ended-cert.pub"}, 1), nil,
+			"bastion edge: " + endedText, map[string]string{"c2": atBastion + endedText}},
+		{"a bastion without an agent, before two nodes", throughBastion(config.BastionConfig{SSHAgent: true}, 0, 1), nil,
+			"bastion edge: " + noAgentAt, map[string]string{"c1": atBastion + noAgentAt, "c2": atBastion + noAgentAt}},
+		{"a bastion that also forwards a port to a node", func(p *config.DeploymentPlan) {
+			throughBastion(config.BastionConfig{SSHAgent: true}, 0, 1)(p)
+			p.Inventory.Clients[1].Connection.ForwardPort = 2201
+		}, nil, "bastion edge: " + noAgentAt, map[string]string{"c1": atBastion + noAgentAt}},
+		{"a bastion and a node behind it", func(p *config.DeploymentPlan) {
+			throughBastion(config.BastionConfig{SSHKeyPath: "key", SSHCertificatePath: "ended-cert.pub"}, 0, 1)(p)
+			p.Inventory.Clients[1].Connection.SSHAgent = true
+		}, nil, "bastion edge: " + endedText, map[string]string{"c1": atBastion + endedText, "c2": atBastion + endedText}},
+		{"a node that leaves", leaving, func(c *config.ConnectionConfig) { c.SSHAgent = true },
+			"node c2: " + noAgentAt, map[string]string{"c2": noAgentAt}},
+		{"a node that leaves, behind a bastion", func(p *config.DeploymentPlan) {
+			throughBastion(config.BastionConfig{SSHAgent: true})(p)
+			leaving(p)
+		}, func(c *config.ConnectionConfig) { c.Bastion = new("edge") },
+			"bastion edge: " + noAgentAt, map[string]string{"c2": atBastion + noAgentAt}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			noAgent(t)
-			c := appliedCluster(t, twoClientsPlan)
+			c, _ := newStatusCluster(t, twoClientsPlan)
 			writeBeside(t, c.plan, "key", key)
 			writeBeside(t, c.plan, "ended-cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "root", sshtest.ValidFor(ended.Add(-time.Hour), ended))))
 			for i := range c.plan.Inventory.Clients {
@@ -131,23 +169,137 @@ func TestCheckLogins_BeforeTheFirstConnection(t *testing.T) {
 			if tt.stored != nil {
 				changeInstalled(t, c.plan, "c2", tt.stored)
 			}
-			for name, run := range c.commands(t, func(host string) { t.Errorf("connected %s", host) }) {
-				if name == tt.skip {
-					continue
+			text := strings.NewReplacer("BASE/", c.plan.BaseDir()+string(filepath.Separator), "END", ended.UTC().Format(time.RFC3339),
+				"ADDR", net.JoinHostPort(bastion.Host, strconv.Itoa(bastion.Port)))
+			commands := c.commands(t, func(host string) { t.Errorf("connected %s", host) })
+			for _, name := range []string{"apply", "plan"} {
+				_, err := commands[name]()
+				want := text.Replace(tt.want)
+				if name == "apply" {
+					want = "SSH login (nothing was changed): " + want
 				}
-				_, err := run()
-				want := strings.ReplaceAll(tt.want, "BASE", c.plan.BaseDir())
-				if err == nil || !strings.Contains(err.Error(), want) {
+				if err == nil || !strings.HasPrefix(err.Error(), want) {
 					t.Errorf("%s: %v, want %q", name, err, want)
 				}
-				if name == "apply" && err != nil && !strings.Contains(err.Error(), "nothing was changed") {
-					t.Errorf("apply: %v", err)
+			}
+
+			for _, command := range []string{"check of the daemon", "status"} {
+				reasons, connected := c.notReached(t, command)
+				for name, host := range map[string]string{"s1": "10.0.0.1", "c1": "10.0.0.2", "c2": "10.0.0.3"} {
+					want, fault := tt.faults[name]
+					isRead := !fault
+					if name == "c2" && len(c.plan.Inventory.Decommission) > 0 { // neither command reads it
+						fault, isRead = command == "status", false
+					}
+					want = text.Replace(want)
+					if got, ok := reasons[name]; ok != fault || fault && (!strings.HasPrefix(got, want) || strings.Count(got, want) != 1) {
+						t.Errorf("%s: %s: %q, want %t %q", command, name, got, fault, want)
+					}
+					if slices.Contains(connected, host) != isRead {
+						t.Errorf("%s: connected %q, want %s: %t", command, connected, name, isRead)
+					}
 				}
 			}
 			if n := bastion.Accepted.Load(); n != 0 {
 				t.Errorf("%d connections to the bastion", n)
 			}
 		})
+	}
+}
+
+// notReached are the nodes that a status or a check of the daemon does not reach, or cannot
+// decommission, each with the reason, and the hosts that it connects.
+func (c *readCluster) notReached(t *testing.T, command string) (reasons map[string]string, connected []string) {
+	t.Helper()
+	var mu sync.Mutex
+	record := func(host string) {
+		mu.Lock()
+		defer mu.Unlock()
+		connected = append(connected, host)
+	}
+	reasons = map[string]string{}
+	const prefix = "not reached: connection error: "
+	if command != "status" {
+		for _, n := range c.check(t, c.checker(record)).Nodes {
+			why, ok := strings.CutPrefix(n.Error, prefix)
+			if ok != n.NotReached || !ok && n.Error != "" {
+				t.Errorf("%s: %+v", command, n)
+			}
+			if ok {
+				reasons[n.Key] = why
+			}
+		}
+		return reasons, connected
+	}
+	r := c.runner()
+	inner := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { record(n.Host); return inner(n) }
+	for _, l := range c.status(t, r).Nodes {
+		why, ok := strings.CutPrefix(l.Detail, prefix)
+		if !ok {
+			why, ok = strings.CutPrefix(l.Detail, "not read: the next apply cannot decommission it, as its SSH login cannot work: ")
+		}
+		if ok != (l.Level == LevelError) || ok && l.Reached != nil && *l.Reached {
+			t.Errorf("%s: %+v", command, l)
+		}
+		if ok {
+			reasons[l.Name] = why
+		}
+	}
+	return reasons, connected
+}
+
+// For the rest of a status a server with a login that cannot work is one that is not reached:
+// the others are asked, and without one nobody knows the cluster.
+func TestStatus_ServerWithoutALogin(t *testing.T) {
+	noAgent(t)
+	c, f := newStatusCluster(t, threeServers)
+	for count := range 4 {
+		reports := map[bool]*StatusReport{}
+		for _, login := range []bool{false, true} {
+			r := c.runner()
+			inner := r.connect
+			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+				for i := range count {
+					if n.Host != c.plan.Inventory.Masters[i].Host {
+						continue
+					}
+					if login {
+						t.Errorf("connected %s", n.Host)
+					}
+					return nil, errors.New("no route")
+				}
+				return inner(n)
+			}
+			for i := range count {
+				c.plan.Inventory.Masters[i].Connection.SSHAgent = login
+			}
+			f.calls = nil
+			reports[login] = c.status(t, r)
+			for _, call := range f.calls {
+				for i := range count {
+					if strings.HasPrefix(call, c.plan.Inventory.Masters[i].Host+" ") {
+						t.Errorf("%d servers: asked %s", count, call)
+					}
+				}
+			}
+		}
+		away, noLogin := reports[false], reports[true]
+		if away.Level != noLogin.Level || (count > 0) != (noLogin.Level == LevelError) {
+			t.Errorf("%d servers: level %s, and %s when they are away", count, noLogin.Level, away.Level)
+		}
+		for i, section := range noLogin.sections() {
+			want, got := linesOf(*away.sections()[i]), linesOf(*section)
+			for j, l := range got {
+				got[j], _, _ = strings.Cut(l, "connection error: ")
+			}
+			for j, l := range want {
+				want[j], _, _ = strings.Cut(l, "connection error: ")
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%d servers, section %d:\ngot  %q\nwant %q", count, i, got, want)
+			}
+		}
 	}
 }
 
@@ -169,20 +321,23 @@ func TestCheckLogins_LoginsThatAreNotUsed(t *testing.T) {
 		{"a node that leaves, which the daemon does not read", leaves(false), []string{"check of the daemon"}},
 		{"this machine", func(_ *testing.T, p *config.DeploymentPlan) {
 			p.Inventory.Clients[1].Connection = config.ConnectionConfig{Mode: "Local", SSHAgent: true}
-		}, []string{"plan", "status", "check of the daemon"}},
+		}, []string{"plan", "check of the daemon", "status"}},
 		{"a bastion that only forwards a port", func(_ *testing.T, p *config.DeploymentPlan) {
 			p.Inventory.Bastions = []config.BastionConfig{{Name: "edge", Host: "10.0.0.9", SSHUser: "jump", SSHAgent: true}}
 			p.Inventory.Clients[1].Connection.Bastion, p.Inventory.Clients[1].Connection.ForwardPort = new("edge"), 2201
-		}, []string{"plan", "status", "check of the daemon"}},
+		}, []string{"plan", "check of the daemon", "status"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			noAgent(t)
-			c := appliedCluster(t, twoClientsPlan)
+			c, _ := newStatusCluster(t, twoClientsPlan)
 			tt.change(t, c.plan)
-			commands := c.commands(t, func(string) {})
 			for _, name := range tt.commands {
-				if _, err := commands[name](); err != nil {
-					t.Errorf("%s: %v", name, err)
+				if name == "plan" {
+					if _, err := c.commands(t, func(string) {})[name](); err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				} else if reasons, _ := c.notReached(t, name); len(reasons) > 0 {
+					t.Errorf("%s: %q", name, reasons)
 				}
 			}
 		})
@@ -210,7 +365,7 @@ func changeInstalled(t *testing.T, plan *config.DeploymentPlan, name string, cha
 // error of its node, and the other nodes are read.
 func TestCheckLogins_KeyFileAlone(t *testing.T) {
 	noAgent(t)
-	for _, name := range []string{"apply", "plan", "status", "check of the daemon"} {
+	for _, name := range []string{"apply", "plan", "check of the daemon", "status"} {
 		t.Run(name, func(t *testing.T) {
 			c := appliedCluster(t, twoClientsPlan)
 			c.plan.Inventory.Clients[0].Connection.SSHUser, c.plan.Inventory.Clients[0].Connection.SSHKeyPath = "root", "none"
@@ -236,7 +391,7 @@ func TestCheckLogins_KeyFileAlone(t *testing.T) {
 func TestCheckLogins_EachLoginOnce(t *testing.T) {
 	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
 	agent := useAgent(t, key)
-	c := appliedCluster(t, twoClientsPlan)
+	c, _ := newStatusCluster(t, twoClientsPlan)
 	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy")))
 	login := config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHAgent: true, SSHCertificatePath: "cert.pub"}
 	for _, nodes := range [][]config.NodeConfig{c.plan.Inventory.Masters, c.plan.Inventory.Clients} {
@@ -251,15 +406,28 @@ func TestCheckLogins_EachLoginOnce(t *testing.T) {
 	if n := agent.Accepted.Load(); n != 1 {
 		t.Errorf("the agent was asked %d times", n)
 	}
-	c.plan.Inventory.Clients[1].Connection.SSHUser = "root"
-	if _, err := run(); err == nil || !strings.Contains(err.Error(), `node c2: ssh_certificate_path (`) || !strings.Contains(err.Error(), `not the ssh_user "root"`) {
+	for i := range c.plan.Inventory.Clients {
+		c.plan.Inventory.Clients[i].Connection.SSHUser = "root"
+	}
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), `node c1: ssh_certificate_path (`) || !strings.Contains(err.Error(), `not the ssh_user "root"`) {
 		t.Errorf("another user: %v", err)
+	}
+
+	// Each node says the reason, also when the login was checked at another one.
+	before := agent.Accepted.Load()
+	for _, l := range c.status(t, c.runner()).Nodes {
+		if strings.Contains(l.Detail, `not the ssh_user "root"`) != (l.Name != "s1") {
+			t.Errorf("status: %+v", l)
+		}
+	}
+	if n := agent.Accepted.Load() - before; n != 2 {
+		t.Errorf("a status asked the agent %d times for two logins", n)
 	}
 }
 
 // An agent that does not answer holds a command no longer than its limit.
 func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
-	c := appliedCluster(t, twoClientsPlan)
+	c, _ := newStatusCluster(t, twoClientsPlan)
 	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
 	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
 	setReadLimit(t, 200*time.Millisecond)
@@ -267,6 +435,47 @@ func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
 	_, err := c.commands(t, func(host string) { t.Errorf("connected %s", host) })["plan"]()
 	if err == nil || !strings.HasPrefix(err.Error(), "node c1: the SSH agent did not answer") || time.Since(start) > 5*time.Second {
 		t.Errorf("after %s: %v", time.Since(start), err)
+	}
+
+	// The time of a status that the agent took is no fault of another login.
+	setStatusLimit(t, 200*time.Millisecond)
+	key := sshtest.NewPrivateKey(t)
+	writeBeside(t, c.plan, "key", key)
+	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, sshtest.NewKey(t), sshtest.PublicKeyOf(t, key), "root")))
+	c.plan.Inventory.Clients[1].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHKeyPath: "key", SSHCertificatePath: "cert.pub"}
+	start = time.Now()
+	for _, l := range c.status(t, c.runner()).Nodes {
+		if strings.HasPrefix(l.Detail, "not reached: connection error: the SSH agent did not answer") != (l.Name == "c1") || (l.Name != "c1" && !*l.Reached) {
+			t.Errorf("status: %+v", l)
+		}
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("a status took %s", took)
+	}
+}
+
+// The end of the run while an agent is asked is no fault of a login.
+func TestCheckLogins_Interrupted(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	changeInstalled(t, c.plan, "c2", func(c *config.ConnectionConfig) { c.SSHAgent = true })
+	c.plan.Inventory.Clients = c.plan.Inventory.Clients[:1]
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
+	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
+	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	res, err := c.runner().Status(ctx, "")
+	if err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") || res == nil {
+		t.Fatalf("status: %v, %v", res, err)
+	}
+	want := []string{"unknown s1: interrupted", "unknown c1: interrupted", "unknown c2: not read: the next apply decommissions it"}
+	if got := linesOf(res.Nodes); !slices.Equal(got, want) {
+		t.Errorf("status: %q, want %q", got, want)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.checker(nil).Check(ctx); err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") {
+		t.Errorf("check of the daemon: %v", err)
 	}
 }
 

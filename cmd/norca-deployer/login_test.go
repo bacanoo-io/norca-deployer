@@ -4,9 +4,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 )
 
-// The commands say why a login with the agent or a certificate cannot work, before they
-// connect a node, and warn about a certificate that ends soon.
+// The commands say why a login with the agent or a certificate cannot work, and warn about a
+// certificate that ends soon. Before the first connection it is the error of a plan and of an
+// apply. A status says it at the node, which it does not connect, and shows the others.
 func TestCommands_AgentAndCertificate(t *testing.T) {
 	for command, c := range map[string]*fakeCluster{"plan": appliedPlan(t, 1), "status": newStatusCluster(t, 1).fakeCluster} {
 		t.Run(command, func(t *testing.T) {
@@ -28,7 +31,7 @@ func TestCommands_AgentAndCertificate(t *testing.T) {
 			}
 			c.write("key", key)
 			c.changePlan("ssh_password: fake-login", "ssh_password: fake-login, ssh_key_path: key, ssh_certificate_path: cert.pub")
-			connections := func() int32 { return c.nodes["s1"].Accepted.Load() + c.nodes["c1"].Accepted.Load() }
+			connections := func(name string) int32 { return c.nodes[name].Accepted.Load() }
 			soon, ended := time.Now().Add(5*time.Minute), time.Now().Add(-time.Minute)
 
 			certificate(soon)
@@ -40,26 +43,64 @@ func TestCommands_AgentAndCertificate(t *testing.T) {
 				}
 			}
 
-			before := connections()
 			refused := func(what, want string) {
 				t.Helper()
-				if code, _, stderr := c.read(command); code != exitError || !strings.HasPrefix(stderr, "[ERROR] "+want) {
-					t.Errorf("%s: exit code %d, stderr %q", what, code, stderr)
-				}
-				if code, _, stderr := execute(t, "apply", "-c", c.plan); code != exitError || !strings.Contains(stderr, "SSH login (nothing was changed): "+want) {
+				server, client := connections("s1"), connections("c1")
+				if code, _, stderr := execute(t, "apply", "-c", c.plan); code != exitError || !strings.Contains(stderr, "SSH login (nothing was changed): node s1: "+want) {
 					t.Errorf("%s, apply: exit code %d, stderr %q", what, code, stderr)
 				}
-				if n := connections(); n != before {
-					t.Errorf("%s: %d connections", what, n-before)
+				if command == "status" {
+					statusWithoutLogin(t, c, what, want)
+				} else if code, _, stderr := c.read(command); code != exitError || !strings.HasPrefix(stderr, "[ERROR] node s1: "+want) {
+					t.Errorf("%s: exit code %d, stderr %q", what, code, stderr)
+				}
+				if n := connections("s1") - server; n != 0 {
+					t.Errorf("%s: %d connections to the node", what, n)
+				}
+				if n := connections("c1") - client; (n > 0) != (command == "status") {
+					t.Errorf("%s: %d connections to the other node", what, n)
 				}
 			}
 			certificate(ended)
-			refused("a certificate that ended", "node s1: ssh_certificate_path ("+filepath.Join(c.dir, "cert.pub")+"): it ended at "+ended.UTC().Format(time.RFC3339))
+			refused("a certificate that ended", "ssh_certificate_path ("+filepath.Join(c.dir, "cert.pub")+"): it ended at "+ended.UTC().Format(time.RFC3339))
 
 			t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
 			c.changePlan("ssh_key_path: key, ssh_certificate_path: cert.pub", "ssh_agent: true")
-			refused("no agent", "node s1: no SSH agent at SSH_AUTH_SOCK (")
+			refused("no agent", "no SSH agent at SSH_AUTH_SOCK (")
 		})
+	}
+}
+
+// statusWithoutLogin is a status when the login to s1 cannot work, for the reason want.
+func statusWithoutLogin(t *testing.T, c *fakeCluster, what, want string) {
+	t.Helper()
+	code, stdout, stderr := c.read("status")
+	if code != exitChanges || stderr != "" || strings.Count(stdout, want) != 1 || !strings.Contains(stdout, "not reached: connection error: "+want) {
+		t.Errorf("%s: exit code %d, stderr %q\n%s", what, code, stderr, stdout)
+	}
+	code, stdout, stderr = c.read("status", "-o", "json")
+	type line struct {
+		Name, Level, Detail string
+		Reached             *bool
+	}
+	var res struct {
+		Level          string
+		Nodes, Servers []line
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("%s: %v\n%s", what, err, stdout)
+	}
+	if code != exitChanges || stderr != "" || res.Level != "error" || len(res.Nodes) != 2 {
+		t.Fatalf("%s: exit code %d, stderr %q\n%s", what, code, stderr, stdout)
+	}
+	if n := res.Nodes[0]; n.Name != "s1" || n.Level != "error" || n.Reached == nil || *n.Reached || !strings.HasPrefix(n.Detail, "not reached: connection error: "+want) {
+		t.Errorf("%s: %+v", what, n)
+	}
+	if n := res.Nodes[1]; n.Name != "c1" || n.Reached == nil || !*n.Reached || strings.Contains(n.Detail, want) {
+		t.Errorf("%s: %+v", what, n)
+	}
+	if !slices.Contains(res.Servers, line{Name: "s1", Level: "unknown", Detail: "the node was not reached"}) {
+		t.Errorf("%s: servers %+v", what, res.Servers)
 	}
 }
 

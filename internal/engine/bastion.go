@@ -78,11 +78,21 @@ type bastionError struct{ err error }
 func (e *bastionError) Error() string { return e.err.Error() }
 func (e *bastionError) Unwrap() error { return e.err }
 
+// atBastion names a bastion in an error.
+func atBastion(b *config.BastionConfig, err error) error {
+	return fmt.Errorf("bastion %s (%s): %w", b.Name, net.JoinHostPort(b.Host, strconv.Itoa(b.SSHPort)), err)
+}
+
 // bastionTunnel returns the tunnel through a bastion with an open session,
-// or why the login failed, which it tries once in a run.
+// or why the login failed, which it tries once in a run. A login that is known
+// not to work is not tried.
 func (r *Runner) bastionTunnel(b *config.BastionConfig) (*connector.SSHTunnel, error) {
 	l := r.bastions.login(b.Name)
 	l.once.Do(func() {
+		if l.err = r.faults.bastions[b.Name]; l.err != nil {
+			return
+		}
+
 		if l.tunnel, l.err = r.openBastion(b); l.err != nil {
 			l.err = &bastionError{l.err}
 		}
@@ -98,20 +108,17 @@ func (r *Runner) bastionTunnel(b *config.BastionConfig) (*connector.SSHTunnel, e
 // openBastion logs in to a bastion. Its secrets, paths and host key are
 // treated as those of a node (createConnector).
 func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, error) {
-	addr := net.JoinHostPort(b.Host, strconv.Itoa(b.SSHPort))
-	named := func(err error) error { return fmt.Errorf("bastion %s (%s): %w", b.Name, addr, err) }
-
 	password, passphrase, privateKey := b.SSHPassword, b.SSHKeyPassphrase, b.SSHPrivateKey
 	if err := r.resolveSecrets(&password, &passphrase, &privateKey); err != nil {
-		return nil, named(err)
+		return nil, atBastion(b, err)
 	}
 
 	check, err := r.hostKeys(b.HostKeyChecking, b.KnownHostsFile, false).Callback()
 	if err != nil {
-		return nil, named(err)
+		return nil, atBastion(b, err)
 	}
 
-	r.printf("    -> [bastion %s] Connecting (%s)...\n", b.Name, addr)
+	r.printf("    -> [bastion %s] Connecting (%s)...\n", b.Name, net.JoinHostPort(b.Host, strconv.Itoa(b.SSHPort)))
 
 	timeout := sshTimeout
 	if r.reading != nil {

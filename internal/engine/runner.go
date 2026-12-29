@@ -117,6 +117,10 @@ type Runner struct {
 	leftOutConns map[*config.NodeConfig]connector.Connector
 	leftOutMu    sync.Mutex
 
+	// faults are the logins that cannot work, of a status and of a check of
+	// the daemon (noteLogins). Read-only when the nodes are connected.
+	faults loginFaults
+
 	// Out receives what the runner says; nil is the standard output.
 	Out   io.Writer
 	outMu sync.Mutex

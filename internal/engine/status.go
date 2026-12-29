@@ -211,10 +211,7 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	r.reading.limit = statusLimit
 	s := &statusRun{Runner: r, ctx: r.reading.ctx, now: time.Now(), report: &StatusReport{}}
 	s.loadInstalled()
-	var err error
-	if s.report.Warnings, err = r.checkLogins(s.ctx, false); err != nil {
-		return nil, r.redactor().err(err)
-	}
+	s.report.Warnings = r.noteLogins(s.ctx)
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
 	clients := r.targets(r.plan.Inventory.Clients, false)
@@ -449,10 +446,10 @@ func (s *statusRun) nodeLines() []StatusLine {
 	for _, n := range slices.Concat(s.servers, s.clients) {
 		inPlan[config.NodeKey(n.node)] = true
 	}
-	leaving := map[string]bool{}
+	leaving := map[string]*config.NodeConfig{}
 	for _, d := range s.decom {
 		if key, e := s.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil {
-			leaving[key] = true
+			leaving[key] = &d.NodeConfig
 		}
 	}
 	for _, key := range s.installed.Keys() {
@@ -461,10 +458,12 @@ func (s *statusRun) nodeLines() []StatusLine {
 		}
 		e := s.installed.Nodes[key]
 		d := lineDraft{Kind: "node", Name: key, Host: e.Node.Host, Role: e.Role}
-		if leaving[key] {
-			d.say(LevelUnknown, "not read: the next apply decommissions it")
-		} else {
+		if n := leaving[key]; n == nil {
 			d.say(LevelWarn, "an apply installed it, and it is not in the plan")
+		} else if err := s.loginFault(n); err != nil {
+			d.say(LevelError, "not read: the next apply cannot decommission it, as its SSH login cannot work: %v", err)
+		} else {
+			d.say(LevelUnknown, "not read: the next apply decommissions it")
 		}
 		res = append(res, d.line())
 	}

@@ -37,11 +37,29 @@ func (r *Runner) nodesOfRun() []*config.NodeConfig {
 	return res
 }
 
-// newLogins is checkLogins for a run that goes on to connect the nodes. It leaves out a login
-// with a key or a password alone: when that does not work, the connection says so at its node,
-// and the run goes on with the others.
+// loginFaults are the logins of a run that cannot work, each with the reason. A run that has
+// them connects neither these nodes nor the nodes behind these bastions.
+type loginFaults struct {
+	nodes    map[*config.NodeConfig]error
+	bastions map[string]error // each a *bastionError, by the name of the bastion
+}
+
+// newLogins looks at the logins of a run that goes on to connect the nodes, and prints the
+// warnings. It leaves out a login with a key or a password alone: when that does not work, the
+// connection says so at its node, and the run goes on with the others. A check of the daemon
+// goes on with the others here too, for an apply and a plan the first fault is the error.
 func (r *Runner) newLogins(ctx context.Context) error {
-	warnings, err := r.checkLogins(ctx, false)
+	var (
+		warnings []string
+		err      error
+	)
+
+	if r.check != nil {
+		warnings = r.noteLogins(ctx)
+	} else {
+		warnings, err = r.checkLogins(ctx, false)
+	}
+
 	for _, w := range warnings {
 		r.printf("    [WARN] %s\n", w)
 	}
@@ -49,11 +67,59 @@ func (r *Runner) newLogins(ctx context.Context) error {
 	return err
 }
 
+// noteLogins is checkLogins for a run that shows what it can: the fault of a login is the error
+// of its nodes, as if they were not reached.
+func (r *Runner) noteLogins(ctx context.Context) (warnings []string) {
+	r.faults = loginFaults{nodes: map[*config.NodeConfig]error{}, bastions: map[string]error{}}
+
+	return r.eachLogin(ctx, false, func(n *config.NodeConfig, b *config.BastionConfig, err error) bool {
+		switch {
+		case ctx.Err() != nil: // the end of the run is no fault of a login
+			return false
+		case b != nil:
+			r.faults.bastions[b.Name] = &bastionError{atBastion(b, err)}
+		default:
+			r.faults.nodes[n] = err
+		}
+
+		return true
+	})
+}
+
+// loginFault is why the login to a node, or to the bastion in front of it, cannot work, nil
+// when nothing is known. A connection comes to the bastion first.
+func (r *Runner) loginFault(n *config.NodeConfig) error {
+	if b, err := r.plan.BastionOf(&n.Connection); err == nil && b != nil && n.Connection.ForwardPort == 0 {
+		if err := r.faults.bastions[b.Name]; err != nil {
+			return err
+		}
+	}
+
+	return r.faults.nodes[n]
+}
+
 // checkLogins says why a login to a node of the run, or to a bastion in front of it, cannot
 // work: a file that is not there, a certificate that ended, an SSH agent without the key. It
-// connects no machine, and asks only the agent. A login that many nodes have is checked once.
-// Without all it checks only those with the agent or a certificate.
+// connects no machine, and asks only the agent. The error is the first fault. Without all it
+// checks only the logins with the agent or a certificate.
 func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, err error) {
+	warnings = r.eachLogin(ctx, all, func(n *config.NodeConfig, b *config.BastionConfig, fault error) bool {
+		if b != nil {
+			err = fmt.Errorf("bastion %s: %w", b.Name, fault)
+		} else {
+			err = fmt.Errorf("node %s: %w", config.NodeKey(n), fault)
+		}
+
+		return false
+	})
+
+	return warnings, err
+}
+
+// eachLogin checks the logins to the nodes of the run and to the bastions in front of them.
+// fault gets each one that cannot work, that of a bastion with the bastion, and says whether to
+// go on. A login that many nodes have is checked once, and its fault is one of each of them.
+func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.NodeConfig, *config.BastionConfig, error) bool) (warnings []string) {
 	limit := sshTimeout
 	if r.reading != nil {
 		limit = min(limit, r.reading.limit)
@@ -62,40 +128,26 @@ func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, 
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	now, seen := time.Now(), map[string]bool{}
+	now, seen := time.Now(), map[string]error{}
 	// check resolves the secrets of l, and those of other.
 	check := func(name string, l connector.Login, other ...string) error {
-		id := fmt.Sprintf("%q", []string{l.User, l.KeyPath, string(l.KeyData), l.KeyPassphrase, l.CertificatePath, fmt.Sprint(l.Agent), l.Password, fmt.Sprint(other)})
-		if seen[id] || !all && !l.Agent && l.CertificatePath == "" {
+		if !all && !l.Agent && l.CertificatePath == "" {
 			return nil
 		}
 
-		seen[id] = true
-
-		key := string(l.KeyData)
-
-		values := []*string{&key, &l.KeyPassphrase, &l.Password}
-		for i := range other {
-			values = append(values, &other[i])
+		id := fmt.Sprintf("%q", []string{l.User, l.KeyPath, string(l.KeyData), l.KeyPassphrase, l.CertificatePath, fmt.Sprint(l.Agent), l.Password, fmt.Sprint(other)})
+		if err, ok := seen[id]; ok {
+			return err
 		}
 
-		if err := r.resolveSecrets(values...); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-
-		l.KeyData = []byte(key)
-		l.KeyPath, l.CertificatePath = r.localFile(l.KeyPath), r.localFile(l.CertificatePath)
-
-		found, err := l.Check(ctx, now)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
+		found, err := r.checkLogin(ctx, now, l, other...)
+		seen[id] = err
 
 		for _, w := range found {
 			warnings = append(warnings, name+": "+w)
 		}
 
-		return nil
+		return err
 	}
 
 	for _, n := range r.nodesOfRun() {
@@ -107,13 +159,13 @@ func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, 
 		if err := check("node "+config.NodeKey(n), connector.Login{
 			User: c.SSHUser, KeyPath: c.SSHKeyPath, KeyData: []byte(c.SSHPrivateKey), KeyPassphrase: c.SSHKeyPassphrase,
 			CertificatePath: c.SSHCertificatePath, Agent: c.SSHAgent, Password: c.SSHPassword,
-		}, c.BecomePassword); err != nil {
-			return warnings, err
+		}, c.BecomePassword); err != nil && !fault(n, nil, err) {
+			return warnings
 		}
 
 		b, err := r.plan.BastionOf(c)
-		if err != nil {
-			return warnings, err
+		if err != nil && !fault(n, nil, err) {
+			return warnings
 		}
 
 		if b == nil || c.ForwardPort != 0 {
@@ -123,10 +175,29 @@ func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, 
 		if err := check("bastion "+b.Name, connector.Login{
 			User: b.SSHUser, KeyPath: b.SSHKeyPath, KeyData: []byte(b.SSHPrivateKey), KeyPassphrase: b.SSHKeyPassphrase,
 			CertificatePath: b.SSHCertificatePath, Agent: b.SSHAgent, Password: b.SSHPassword,
-		}); err != nil {
-			return warnings, err
+		}); err != nil && !fault(n, b, err) {
+			return warnings
 		}
 	}
 
-	return warnings, nil
+	return warnings
+}
+
+// checkLogin checks one login with its secrets resolved, and resolves those of other.
+func (r *Runner) checkLogin(ctx context.Context, now time.Time, l connector.Login, other ...string) (warnings []string, err error) {
+	key := string(l.KeyData)
+
+	values := []*string{&key, &l.KeyPassphrase, &l.Password}
+	for i := range other {
+		values = append(values, &other[i])
+	}
+
+	if err := r.resolveSecrets(values...); err != nil {
+		return nil, err
+	}
+
+	l.KeyData = []byte(key)
+	l.KeyPath, l.CertificatePath = r.localFile(l.KeyPath), r.localFile(l.CertificatePath)
+
+	return l.Check(ctx, now)
 }

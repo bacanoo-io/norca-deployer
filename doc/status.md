@@ -86,7 +86,9 @@ This section has one line for each node of the plan. It says whether the service
 - `error`: the node was not reached or could not be read, or the service does not run.
 - `warn`: the installed version is not the one of the plan, the running agent has another version than the installed program, an `apply` left a restart open, the clock of the node differs from the one of this machine by more than 5 minutes, or no `apply` installed Norca there yet.
 
-A node that an earlier `apply` installed and that is no longer in the plan is a `warn` too. A node under `inventory.decommission` is not read and is `unknown`. If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
+If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work, for example because the certificate ended, `status` does not connect the node. The line says `not reached` and gives the reason. If this is the login to a bastion, each node behind the bastion gets the reason. The other nodes are read as usual.
+
+A node that an earlier `apply` installed and that is no longer in the plan is a `warn` too. A node under `inventory.decommission` is not read and is `unknown`. If its login with an agent or a certificate cannot work, it is an `error`, because the next `apply` cannot decommission it. If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 
 ### Servers
 
@@ -169,7 +171,7 @@ Without a token, `status` still shows the nodes, their certificates, the leader 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Each line is `ok` or `unknown` |
-| `1` | The command failed, for example because the plan file has an error, or because a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work |
+| `1` | The command failed, for example because the plan file has an error |
 | `2` | A line has the level `warn` or `error`. A wrong command line has this code too, and prints an error |
 | `130` | The command was interrupted, by Ctrl-C, by `SIGTERM` or because its terminal was closed. It prints what it read until then |
 

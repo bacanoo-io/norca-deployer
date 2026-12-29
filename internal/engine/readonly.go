@@ -453,7 +453,8 @@ func (rd *reading) Write(p []byte) (int, error) {
 
 // openConn connects a node. A run that only reads gets a connection that
 // records changes, and closes the one below it at its end. A node that stops to
-// answer holds it up for the limit of the run.
+// answer holds it up for the limit of the run. One whose login is known not to
+// work gets no connection.
 func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) {
 	rd := r.reading
 	switch {
@@ -461,6 +462,9 @@ func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) 
 		return r.connect(node)
 	case rd == nil:
 		return r.connectLeftOut(node)
+	}
+	if err := r.loginFault(node); err != nil {
+		return nil, err
 	}
 	conn, err := connector.Limited(rd.ctx, rd.limit, func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {

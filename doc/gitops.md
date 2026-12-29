@@ -664,12 +664,13 @@ The check needs more than the bindings do:
 
 The best login for a daemon is a key file. An [SSH agent](configuration.md#ssh-agent-and-certificates) usually ends
 with the session of its user, and a token can want a touch. A certificate ends after some hours, so another tool must
-renew it in time. If the agent is gone or a certificate ended, the whole check fails, and the log gives the reason.
+renew it in time. If the agent is gone or a certificate ended, the nodes that need it count as not reached, and the log
+gives the reason. The other nodes are compared as usual.
 
-If a key is missing, the daemon does not start and names it. The check asks the servers nothing, so it needs no ACL
-token. Because the machine of the daemon can then log in to each node, protect it like the machine where you run
-`apply`. If a node has a host key that this machine does not know, the log shows the key, and the daemon does not
-record it.
+If a key is missing when the daemon starts, or a login with an agent or a certificate cannot work then, the daemon
+does not start and says why. The check asks the servers nothing, so it needs no ACL token. Because the machine of
+the daemon can then log in to each node, protect it like the machine where you run `apply`. If a node has a host key
+that this machine does not know, the log shows the key, and the daemon does not record it.
 
 The daemon reads the plan file when it starts. If you change the plan file or a file of its
 [inventory directory](inventory.md), each check fails with `the plan changed since the daemon started; restart the
