@@ -475,6 +475,11 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- With `default_deny` and without `open_ephemeral_ports`, a client whose ufw or firewalld is on closes bridge mode too:
+  only the sources of `extra_ports` reach the mapped ports of allocations, as on a node with nftables only. Before this,
+  every source reached them. A workload in bridge mode that others use needs its port in `extra_ports` now, or
+  `open_ephemeral_ports`. Without `default_deny` nothing changes, and `apply` and `plan` warn that these ports are open
+  although ufw or firewalld denies incoming traffic. The firewall lines of `plan` have `Bridge mode:` in both cases.
 - The warnings about a client whose address is not known name the right direction: the other nodes have no rule for it,
   so a migration of allocation data to it uses the relay. They said "from it".
 - The error about another libvirt CA on the VM hosts says where the master key comes from. It named `.norca-deployer/`,

@@ -17,14 +17,30 @@ import (
 
 // The firewall summary of plan says how bridge mode is limited: by the
 // nftables table on nodes with nft, not by the route rules ufw shows; with
-// any source there is nothing to say.
+// any source there is nothing to say. Without open_ephemeral_ports it says who
+// reaches the ports of the allocations all the same.
 func TestPrintFirewallBridgeMode(t *testing.T) {
 	tests := []struct {
 		name  string
 		fw    *config.FirewallConfig
+		close bool // without open_ephemeral_ports
 		want  []string
 		never []string
 	}{
+		{
+			name: "default_deny, and no open ports", close: true,
+			fw: &config.FirewallConfig{ClusterCIDRs: []string{"10.77.0.0/16"}, DefaultDeny: true},
+			want: []string{"  Bridge mode:   only the sources of extra_ports, by the nftables table inet norca on nodes with nft " +
+				"(not filtered without nft)\n"},
+			never: []string{"Allocations:"},
+		},
+		{
+			name: "no default_deny, and no open ports", close: true,
+			fw: &config.FirewallConfig{ClusterCIDRs: []string{"10.77.0.0/16"}},
+			want: []string{"  Bridge mode:   ANY source, also on nodes whose ufw or firewalld denies incoming traffic " +
+				"(set default_deny)\n"},
+			never: []string{"Allocations:"},
+		},
 		{
 			name: "default_deny",
 			fw:   &config.FirewallConfig{ClusterCIDRs: []string{"10.77.0.0/16"}, DefaultDeny: true},
@@ -45,7 +61,7 @@ func TestPrintFirewallBridgeMode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			plan := &config.DeploymentPlan{}
-			plan.Tuning.ApplyFirewallRules, plan.Tuning.OpenEphemeralPorts, plan.Tuning.Firewall = true, true, tt.fw
+			plan.Tuning.ApplyFirewallRules, plan.Tuning.OpenEphemeralPorts, plan.Tuning.Firewall = true, !tt.close, tt.fw
 			var out bytes.Buffer
 			printFirewall(&out, plan, asItIs)
 			for _, w := range tt.want {

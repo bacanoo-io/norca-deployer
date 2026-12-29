@@ -506,7 +506,14 @@ func printFirewall(out io.Writer, plan *config.DeploymentPlan, hide func(string)
 		if len(eph) > 0 {
 			fmt.Fprintf(out, "  Bridge mode:   %s\n", bridgeModeFilter(fw.DefaultDeny))
 		}
+		return
 	}
+	// ufw and firewalld do not close these ports, so the plan says who reaches them.
+	reach := "ANY source, also on nodes whose ufw or firewalld denies incoming traffic (set default_deny)"
+	if fw.DefaultDeny {
+		reach = "only the sources of extra_ports, by the nftables table " + firewall.NFTTable + " on nodes with nft (not filtered without nft)"
+	}
+	fmt.Fprintf(out, "  Bridge mode:   %s\n", reach)
 }
 
 // bridgeModeFilter says where the sources of the allocation ports limit
