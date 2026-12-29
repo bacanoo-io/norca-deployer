@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bacanoo-io/norca-pki"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -627,12 +630,80 @@ func TestPreviewCluster_NodeScaling(t *testing.T) {
 // What an apply does beside the API is named: the nodes that go, and the
 // certificates that it keeps on this machine.
 func TestPreviewCluster_Local(t *testing.T) {
-	r, first, api := bootstrapRunner(t, strings.Replace(bootstrapPlan, "security:\n", "security:\n  pki: {generate_worker_pool_cert: true}\n", 1)+
-		"  decommission:\n    - {host: 10.0.0.9, hostname: old, role: client, connection: {ssh_user: root}}\n")
+	r, first, api := bootstrapRunner(t, bootstrapPlan+"  decommission:\n    - {host: 10.0.0.9, hostname: old, role: client, connection: {ssh_user: root}}\n")
 	sameLines(t, previewFirst(t, r, first, api, "node "), []string{"delete node old: the apply decommissions it; what it removes on the machine is not compared"})
-	r.reading = nil
-	first.conn = api.conn()
-	sameLines(t, previewFirst(t, r, first, api, "local "), []string{"run local certificate client-pool.pem: not compared: each apply issues it when it is due"})
+}
+
+// The local client certificates are compared as an apply does it.
+func TestPreviewCluster_LocalCertificates(t *testing.T) {
+	const pool = "local certificate client-pool.pem: "
+	newCA := func(t *testing.T, years int) *pki.CertificateAuthority {
+		t.Helper()
+		ca, err := pki.NewCA("c", years, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	remove := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, r *Runner, c localClientCert)
+		want []string
+	}{
+		{"kept", func(*testing.T, *Runner, localClientCert) {}, nil},
+		{"no certificate", func(t *testing.T, _ *Runner, c localClientCert) { t.Helper(); remove(t, c.certPath) }, []string{"create " + pool + "issued"}},
+		{"no key", func(t *testing.T, _ *Runner, c localClientCert) { t.Helper(); remove(t, c.keyPath) },
+			[]string{"update " + pool + "issued again (client-pool-key.pem does not exist)"}},
+		{"another CA", func(t *testing.T, r *Runner, _ localClientCert) { t.Helper(); r.ca = newCA(t, 10) },
+			[]string{"update " + pool + "issued again (is not signed by the CA of the plan)"}},
+		{"near its end", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			id, err := r.localClientIdentity(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := r.ca.IssueFor(id, 21*24*time.Hour+time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, filepath.Dir(c.certPath), map[string]string{filepath.Base(c.certPath): string(b.CertPEM), filepath.Base(c.keyPath): string(b.KeyPEM)})
+		}, []string{"update " + pool + "issued again (ends in 21 days)"}},
+		{"nobody can read it", func(t *testing.T, _ *Runner, c localClientCert) {
+			t.Helper()
+			remove(t, c.certPath)
+			writeFiles(t, c.certPath, map[string]string{"a": "a"})
+		}, []string{"unknown " + pool + "not compared: client-pool.pem: "}},
+		{"the first apply makes the CA", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			remove(t, c.certPath)
+			r.ca, r.newCA = nil, true
+		}, []string{"create " + pool + "issued"}},
+		{"a new CA beside an old certificate", func(_ *testing.T, r *Runner, _ localClientCert) { r.ca, r.newCA = nil, true },
+			[]string{"update " + pool + "issued again (by the CA that the apply makes)"}},
+		{"no CA", func(_ *testing.T, r *Runner, _ localClientCert) { r.ca = nil }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, strings.Replace(bootstrapPlan, "security:\n", "security:\n  pki: {generate_worker_pool_cert: true}\n", 1))
+			r.Out = io.Discard
+			r.ca = newCA(t, 10)
+			c := r.localClientCerts()[0]
+			if err := r.issueLocalClientCert(c); err != nil {
+				t.Fatal(err)
+			}
+			tt.set(t, r, c)
+			got := previewFirst(t, r, first, api, "local ")
+			if len(got) == 1 && len(tt.want) == 1 && strings.HasSuffix(tt.want[0], ": ") && strings.HasPrefix(got[0], tt.want[0]) {
+				return // the rest is an error of the system
+			}
+			sameLines(t, got, tt.want)
+		})
+	}
 }
 
 // A stack written in the plan is packed with the lock file of the last apply,

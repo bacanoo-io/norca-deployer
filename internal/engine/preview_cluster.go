@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -250,17 +251,54 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	if p.Tree != nil {
 		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
 	}
-	for _, cert := range r.localClientCerts() {
-		// An apply issues it before all of the above.
-		c.changes = append(c.changes, ClusterChange{string(connector.ChangeRun), "local certificate " + filepath.Base(cert.certPath),
-			notCompared + "each apply issues it when it is due"})
-	}
+	c.localCerts()
 
 	out := r.redactor()
 	for i := range c.changes {
 		c.changes[i].Name, c.changes[i].Detail = out.title(c.changes[i].Name), out.title(c.changes[i].Detail)
 	}
 	return c.changes
+}
+
+// localCerts compares the client certificates on this machine, as savePKI does it: an
+// apply issues them before all other parts.
+func (c *clusterRead) localCerts() {
+	if c.ca == nil && !c.newCA {
+		return
+	}
+	for _, cert := range c.localClientCerts() {
+		// The files of a user have long names, and these are in one directory.
+		short := strings.NewReplacer(filepath.Dir(cert.certPath)+string(filepath.Separator), "")
+		kind, detail := connector.ChangeUpdate, ""
+		if noLocalFile(cert.certPath) {
+			kind = connector.ChangeCreate
+		}
+		switch why, err := c.localCertDue(cert); {
+		case err != nil:
+			kind, detail = connector.ChangeUnknown, notCompared+short.Replace(err.Error())
+		case why == "":
+			continue
+		default:
+			detail = short.Replace(issued(cert.certPath, why))
+		}
+		c.changes = append(c.changes, ClusterChange{string(kind), "local certificate " + filepath.Base(cert.certPath), detail})
+	}
+}
+
+// localCertDue is certDue for a local client certificate.
+func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error) {
+	switch {
+	case c.ca != nil:
+	case noLocalFile(cert.certPath):
+		return cert.certPath + " does not exist", nil
+	default:
+		return "by the CA that the apply makes", nil
+	}
+	id, err := c.localClientIdentity(cert)
+	if err != nil {
+		return "", err
+	}
+	return c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
 }
 
 // connect finds out whether the cluster answers, and to the token. It does not

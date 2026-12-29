@@ -225,6 +225,17 @@ func TestPlan_ExitCodes(t *testing.T) {
 		}, exitChanges, "c1   no change, but the agent restarts: an earlier apply left a restart open\n"},
 		{"an agent that does not run", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].halt() }, exitChanges, "c1   no change, but the agent starts, as it does not run\n"},
 		{"the cluster only", func(_ *testing.T, c *fakeCluster) { c.changePlan("with a GPU", "x") }, exitChanges, "Plan: no node to change. 1 change in the cluster."},
+		{"a local certificate that is gone", func(t *testing.T, c *fakeCluster) {
+			c.changePlan("tls_enabled: true,", "tls_enabled: true, pki: {generate_worker_pool_cert: true},")
+			c.apply()
+			if err := os.Remove(filepath.Join(c.dir, "certs", "client-pool.pem")); err != nil {
+				t.Fatal(err)
+			}
+		}, exitChanges, "  + local certificate client-pool.pem   issued\n\nPlan: no node to change. 1 change in the cluster."},
+		{"a local certificate that is kept", func(_ *testing.T, c *fakeCluster) {
+			c.changePlan("tls_enabled: true,", "tls_enabled: true, pki: {generate_worker_pool_cert: true},")
+			c.apply()
+		}, exitOK, "Cluster:\n  no change\n\nPlan: nothing to change."},
 		{"a client that is not reached", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].Stop() }, exitChanges, "Plan: no node to change, 1 not reached."},
 		{"a client that is not compared", func(_ *testing.T, c *fakeCluster) {
 			c.nodes["c1"].set(func(cmd string) (string, uint32, bool) { return "broken", 0, strings.Contains(cmd, "/etc/os-release") })
