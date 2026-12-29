@@ -249,8 +249,10 @@ type target struct {
 	wasRunning bool
 	// leaves is the entry of a node that the plan decommissions, in a run that only reads.
 	// stops is why the decommission stops at it before it changes something.
-	leaves *config.DecommissionNode
-	stops  error
+	// machine is its connection, nil for one that is gone.
+	leaves  *config.DecommissionNode
+	stops   error
+	machine *decomNode
 	// silent: a run about clients found that this server does not answer (leaveSilent).
 	silent bool
 	// unknownRelease: checkClientRelease counted it as such a server.

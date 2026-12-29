@@ -40,16 +40,16 @@ func (r *Runner) openLeaving(t *target) {
 		return
 	}
 	if n != nil {
-		t.conn, t.facts, t.drivers, t.paths = n.conn, n.facts, n.drivers, n.paths
+		t.machine, t.conn, t.facts, t.drivers, t.paths = n, n.conn, n.facts, n.drivers, n.paths
 	}
 }
 
 // readLeaving records what the decommission removes from the machine.
 func (r *Runner) readLeaving(t *target) error {
-	if t.leaves.Unreachable {
+	if !t.machine.hasNorca() {
 		return nil
 	}
-	err := r.removeNorca(&decomNode{t.conn, t.facts, t.drivers, t.paths}, t.leaves)
+	err := r.removeNorca(t.machine, t.leaves)
 	if lost := connector.Answers(t.conn); lost != nil {
 		t.lost = true
 		err = cmp.Or(err, lost)

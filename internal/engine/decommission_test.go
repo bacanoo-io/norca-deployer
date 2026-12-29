@@ -393,6 +393,7 @@ type fakeAPI struct {
 	down          map[string]bool // servers whose agent was stopped
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool   // nodes without a norca.hcl
+	noNorca       map[string]bool   // nodes that have nothing of Norca but its data
 	hcl           map[string]string // the norca.hcl of a node, when not the default
 	slowStart     map[string]bool
 	clientNode    string // the name of the client node n2; "" is w2
@@ -441,8 +442,13 @@ const fakeHCL = "/etc/norca.d/norca.hcl"
 // node is the connection to a node that is decommissioned.
 func (a *fakeAPI) node(name string) *connector.FakeConnector {
 	f := probed(debianProbe)
-	if !a.noHCL[name] {
-		f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
+	f.Files["/var/lib/norca/a.db"] = nil
+	f.Dirs = map[string]os.FileMode{"/var/lib/norca": 0o755}
+	if !a.noNorca[name] {
+		f.Files["/usr/local/bin/norca"] = nil
+		if !a.noHCL[name] {
+			f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
+		}
 	}
 	ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 	f.Handler = func(cmd string) (string, error, bool) {

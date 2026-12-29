@@ -1,0 +1,307 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"cmp"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-pki"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+const (
+	leavingCA      = "/etc/norca.d/tls/ca.pem"
+	leavingProgram = "/usr/local/bin/norca"
+	notSure        = "[WARN] 10.9.0.2: nothing on the machine says to which cluster it belongs"
+	onlyIfGone     = "\n  If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster"
+)
+
+func agentHCL(region, name string) string {
+	return "region     = \"" + region + "\"\nname       = \"" + name + "\"\nserver {\n  name = \"other\"\n}\n"
+}
+
+// machineConn is a machine that does not give one of its files, and notes that it was left.
+type machineConn struct {
+	unreadableFile
+
+	closed *bool
+}
+
+func (c machineConn) Close() error { *c.closed = true; return c.unreadableFile.Close() }
+
+// machineRunner is decomRunner with the CA of the plan, nil for a plan without TLS, and with more
+// files on the machine of the node. An empty content removes the file, and noRead cannot be read.
+// Each connection has to be closed at the end.
+func machineRunner(t *testing.T, plan *config.DeploymentPlan, role string, api *fakeAPI, ca *pki.CertificateAuthority, files map[string]string, noRead string) (*Runner, *target, map[string]*connector.FakeConnector) {
+	t.Helper()
+	name := plan.Inventory.Decommission[0].Hostname
+	r, first, nodes := decomRunner(t, plan, installedWith(map[string]string{"s1": "master", name: role}), api)
+	r.ca = ca
+	next := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		conn, err := next(n)
+		if err != nil {
+			return nil, err
+		}
+		for path, text := range files {
+			nodes[n.Hostname].Files[path] = []byte(text)
+			if text == "" {
+				delete(nodes[n.Hostname].Files, path)
+			}
+		}
+		closed := false
+		t.Cleanup(func() {
+			if !closed {
+				t.Error("the connection to the machine stays open")
+			}
+		})
+		return machineConn{unreadableFile{conn, noRead}, &closed}, nil
+	}
+	return r, first, nodes
+}
+
+func testCA(t *testing.T, name string) *pki.CertificateAuthority {
+	t.Helper()
+	ca, err := pki.NewCA(name, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca
+}
+
+// The machine of an entry that stayed in the plan can be a node of another cluster, or another
+// node of this one. Then nothing on it changes, and nothing in the cluster.
+func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
+	ours, other := testCA(t, "ours"), testCA(t, "other")
+	const isAnother = "the machine 10.9.0.2 is not the node w2 of the region global: " + fakeHCL + " has "
+	for _, tt := range []struct {
+		name   string
+		noTLS  bool
+		files  map[string]string
+		noRead string
+		stops  string // the reason, "" when the node is decommissioned
+		unsure string // the reason of the warning, "" for none
+	}{
+		{name: "our CA", files: map[string]string{leavingCA: string(ours.CertPEM)}},
+		{name: "our CA and our node", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}},
+		{name: "another CA", files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")},
+			stops: "the machine 10.9.0.2 belongs to another cluster: " + leavingCA + " holds " + describeCA(other.Certificate) + ", and the CA of this plan is " + describeCA(ours.Certificate)},
+		{name: "two CAs, one of them ours", files: map[string]string{leavingCA: string(other.CertPEM) + string(ours.CertPEM)}},
+		{name: "our CA and another region", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("us", "w2")},
+			stops: isAnother + `the name "w2" and the region "us"`},
+		{name: "our CA and another name", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w5")},
+			stops: isAnother + `the name "w5" and the region "global"`},
+		{name: "our CA and no configuration", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: ""}},
+		{name: "a CA that cannot be read", files: map[string]string{leavingCA: string(ours.CertPEM)}, noRead: leavingCA,
+			stops: "cannot tell to which cluster the machine 10.9.0.2 belongs (nothing was changed for it): " + leavingCA + ": permission denied"},
+		{name: "no CA, our node", files: map[string]string{fakeHCL: agentHCL("global", "w2")}},
+		{name: "no CA, another region", files: map[string]string{fakeHCL: agentHCL("us", "w2")}, stops: isAnother + `the name "w2" and the region "us"`},
+		{name: "no CA, another name", files: map[string]string{fakeHCL: agentHCL("global", "w5")}, stops: isAnother + `the name "w5" and the region "global"`},
+		{name: "no CA, only another region", files: map[string]string{fakeHCL: "region = \"us\"\n"}, stops: isAnother + `the name "" and the region "us"`},
+		{name: "no CA, no name", files: map[string]string{fakeHCL: "region = \"global\"\n"}, unsure: fakeHCL + " does not have both its region and its name"},
+		{name: "no CA, only the names of blocks", files: map[string]string{fakeHCL: "meta {\n  region = \"us\"\n  name = \"w5\"\n}\n"}, unsure: fakeHCL + " does not have both its region and its name"},
+		{name: "no CA, a configuration that cannot be read", noRead: fakeHCL, unsure: fakeHCL + " cannot be read: permission denied"},
+		{name: "only the program", files: map[string]string{fakeHCL: ""}, unsure: fakeHCL + " does not exist"},
+		{name: "only the service", files: map[string]string{fakeHCL: "", leavingProgram: "", service.UnitPath: "x"}, unsure: fakeHCL + " does not exist"},
+		{name: "a plan without TLS, our node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")}},
+		{name: "a plan without TLS, another node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("us", "w2")},
+			stops: isAnother + `the name "w2" and the region "us"`},
+		{name: "a plan without TLS, only a CA", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: "", leavingProgram: ""}, unsure: fakeHCL + " does not exist"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ca := ours
+			if tt.noTLS {
+				ca = nil
+			}
+			plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: true})
+			api := &fakeAPI{servers: []string{"s1"}}
+			r, first, nodes := machineRunner(t, plan, config.RoleClient, api, ca, tt.files, tt.noRead)
+			var err error
+			out := captureStdout(t, func() { err = r.decommission(first, "") })
+			if got := strings.Contains(out, notSure+" ("+tt.unsure+")"); got != (tt.unsure != "") || strings.Contains(out, notSure) != got {
+				t.Errorf("printed\n%s", out)
+			}
+			if tt.stops == "" {
+				if err != nil || !slices.Contains(api.events, "uninstall w2") || !slices.Contains(api.events, "purge") {
+					t.Errorf("err %v, events %q", err, api.events)
+				}
+				return
+			}
+			want := "decommission w2 (10.9.0.2): " + tt.stops
+			if tt.noRead == "" {
+				want += " (nothing was changed for it)" + onlyIfGone
+			}
+			if err == nil || err.Error() != want {
+				t.Errorf("err  %v\nwant %s", err, want)
+			}
+			if !slices.Equal(api.events, []string{"connect w2"}) {
+				t.Errorf("events %q", api.events)
+			}
+			if cmds := nodes["w2"].Commands; len(cmds) != 1 { // the probe
+				t.Errorf("the machine got %q", cmds)
+			}
+			if r.installed.Nodes["w2"] == nil || len(r.installed.Removed) > 0 {
+				t.Errorf("the list has %+v", r.installed)
+			}
+		})
+	}
+}
+
+// A server is not restarted and does not leave Raft either.
+func TestDecommission_ServerWithAnotherOwner(t *testing.T) {
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
+	api := &fakeAPI{servers: []string{"s1", "s3"}, clientNode: "s3"}
+	r, first, _ := machineRunner(t, plan, config.RoleMaster, api, testCA(t, "ours"), map[string]string{leavingCA: string(testCA(t, "other").CertPEM)}, "")
+	r.decom[0].ClientSettings = &config.ClientSettings{}
+	if err := r.decommission(first, ""); err == nil || !strings.Contains(err.Error(), "belongs to another cluster") {
+		t.Errorf("err %v", err)
+	}
+	if !slices.Equal(api.events, []string{"connect s3"}) || !slices.Equal(api.servers, []string{"s1", "s3"}) {
+		t.Errorf("events %q, servers %q", api.events, api.servers)
+	}
+}
+
+// A machine that was set up anew has nothing to uninstall. The node leaves the cluster, and what
+// is on the machine stays, as it can belong to somebody else.
+func TestDecommission_MachineWithoutNorca(t *testing.T) {
+	const (
+		nothing = "    10.9.0.%s: there is no Norca on the machine (no norca.hcl in /etc/norca.d, no program in /usr/local/bin, no service), so nothing is uninstalled from it\n"
+		warning = "    [WARN] 10.9.0.%s: purge_data deletes nothing from a machine without Norca. These directories stay: /var/lib/norca\n"
+	)
+	for _, tt := range []struct {
+		name, node, role string
+		purge            bool
+		events           string
+	}{
+		{"a client", "w2", config.RoleClient, false, "connect w2, drain, drain-status, gc, purge"},
+		{"a client with purge_data", "w2", config.RoleClient, true, "connect w2, drain, drain-status, gc, purge"},
+		{"a server", "s3", config.RoleMaster, true, "connect s3, remove-peer s3, force-leave"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.node, PurgeData: tt.purge})
+			api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.node: true}}
+			r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), nil, "")
+			var err error
+			out := captureStdout(t, func() { err = r.decommission(first, "") })
+			if got := strings.Join(api.events, ", "); err != nil || got != tt.events {
+				t.Errorf("err %v, events %q", err, got)
+			}
+			last := tt.node[1:]
+			if !strings.Contains(out, strings.ReplaceAll(nothing, "%s", last)) || strings.Contains(out, strings.ReplaceAll(warning, "%s", last)) != tt.purge ||
+				strings.Contains(out, "Norca stopped") {
+				t.Errorf("printed\n%s", out)
+			}
+			if cmds := nodes[tt.node].Commands; len(cmds) != 1 {
+				t.Errorf("the machine got %q", cmds)
+			}
+			n := r.installed.RemovedAs(&config.NodeConfig{Hostname: tt.node})
+			if r.installed.Nodes[tt.node] != nil || n == nil || !slices.Equal(n.DataLeft, []string{"/var/lib/norca"}) {
+				t.Errorf("the list has %+v", r.installed)
+			}
+		})
+	}
+}
+
+func TestLookForNorca_Windows(t *testing.T) {
+	d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2", PurgeData: true}
+	d.Platform = "windows"
+	plan := loadPlan(t, restartPendingPlan)
+	for _, tt := range []struct {
+		name, program, service string
+		noNorca, fails         bool
+	}{
+		{"nothing", "", "absent", true, false},
+		{"the program", "norca.exe", "absent", false, false},
+		{"the service", "", "present", false, false},
+		{"no answer", "", "", false, true},
+	} {
+		conn := connector.NewFakeConnector()
+		conn.Responses["if (Get-Service -Name norca"] = tt.service
+		conn.Dirs = map[string]os.FileMode{`C:\ProgramData\norca\data`: 0o755}
+		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.Windows{}}, paths: storage.ResolveNodePaths(&d.NodeConfig, plan)}
+		if tt.program != "" {
+			conn.Files[n.paths.BinDir+`\`+tt.program] = nil
+		}
+		var err error
+		out := captureStdout(t, func() { err = NewRunner(plan, nil).lookForNorca(n, d) })
+		if (err != nil) != tt.fails || n.noNorca != tt.noNorca || (out != "") != tt.noNorca || slices.Equal(n.dataThere, []string{n.paths.DataDir}) != tt.noNorca {
+			t.Errorf("%s: %v, %+v, printed\n%s", tt.name, err, n, out)
+		}
+	}
+}
+
+// An uninstall that broke off is no machine without Norca: the next apply goes on with it.
+func TestDecommission_UninstallThatBrokeOff(t *testing.T) {
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: true})
+	api := &fakeAPI{servers: []string{"s1"}}
+	// What the script leaves until its last line.
+	files := map[string]string{leavingProgram: "", fakeHCL: agentHCL("global", "w2")}
+	r, first, nodes := machineRunner(t, plan, config.RoleClient, api, testCA(t, "ours"), files, "")
+	if err := r.decommission(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	if script := strings.Join(nodes["w2"].Commands, "\n"); !strings.Contains(script, "rm -rf '/var/lib/norca'") {
+		t.Errorf("the data stays:\n%s", script)
+	}
+}
+
+// A plan shows that an apply stops at such a machine, and what it finds on one without Norca.
+func TestPreview_MachineOfAnotherOwner(t *testing.T) {
+	other := testCA(t, "other")
+	const (
+		hcl = "/etc/norca.d/norca.hcl"
+		end = " (nothing was changed for it). If the old node is gone for good, set unreachable: true on its inventory.decommission entry, " +
+			"which only takes it out of this cluster; the nodes of the plan are done by then"
+		stops = "refused node c2: an apply stops here: "
+	)
+	for _, tt := range []struct {
+		name    string
+		entry   string
+		change  func(c *readCluster, h *previewHost)
+		want    string
+		warning string
+	}{
+		{name: "another region", change: func(_ *readCluster, h *previewHost) {
+			h.files[hcl] = []byte(strings.Replace(string(h.files[hcl]), `= "eu"`, `= "us"`, 1))
+		}, want: stops + `the machine 10.0.0.5 is not the node c2 of the region eu: ` + hcl + ` has the name "c2" and the region "us"` + end},
+		{name: "another CA", change: func(c *readCluster, h *previewHost) {
+			c.plan.Security.TLSEnabled = true
+			h.files[leavingCA] = other.CertPEM
+		}, want: stops + "the machine 10.0.0.5 belongs to another cluster: " + leavingCA + " holds " + describeCA(other.Certificate) + ", and the CA of this plan does not exist yet" + end},
+		{name: "no Norca", entry: "{hostname: c2, purge_data: true}", change: func(_ *readCluster, h *previewHost) {
+			for _, path := range []string{hcl, "/usr/local/bin/norca", service.UnitPath} {
+				if h.files[path] == nil {
+					panic("no " + path)
+				}
+				h.remove(path)
+			}
+		}, want: "delete node c2: the apply decommissions it; the machine has no file of Norca",
+			warning: "10.0.0.5: purge_data deletes nothing from a machine without Norca. These directories stay: /var/lib/norca, /var/log/norca"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := leavingCluster(t, leavingC2, cmp.Or(tt.entry, "{hostname: c2}"))
+			tt.change(c, c.hosts["10.0.0.5"])
+			r := c.runner()
+			lines, left := leavingLines(t, c, r)
+			if !slices.Contains(lines, tt.want) {
+				t.Errorf("got %q\nwant %q", lines, tt.want)
+			}
+			if n := left["c2"]; len(n.Changes) > 0 || n.NotReached || strings.HasPrefix(tt.want, "refused") != strings.HasPrefix(n.Error, "not compared: the machine 10.0.0.5 ") || strings.Contains(n.Error, "\n") {
+				t.Errorf("the node: %+v", n)
+			}
+			if got := r.Notes().Warnings; tt.warning != "" && !slices.Contains(got, tt.warning) {
+				t.Errorf("warnings %q", got)
+			}
+		})
+	}
+}

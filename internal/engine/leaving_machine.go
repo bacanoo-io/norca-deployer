@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The machine of an entry of inventory.decommission can have another owner by now: somebody set it
+// up as a node of another cluster, and the entry stayed in the plan. So the machine is asked what
+// it is, before anything is changed for the node.
+
+// checkMachine stops the decommission of a node whose machine is a node of another cluster, or
+// another node of this one. It notes in n that there is no Norca on the machine, which is no error:
+// the cluster can still have the node.
+func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
+	caPath := joinPath(n.paths, n.paths.TLSDir, "ca.pem")
+	certs, err := nodeCAs(n.conn, caPath)
+	if err != nil {
+		return fmt.Errorf("cannot tell to which cluster the machine %s belongs (nothing was changed for it): %s: %w", d.Host, caPath, err)
+	}
+	ours := len(certs) > 0 && r.sharesCA(certs)
+	if len(certs) > 0 && r.hasCA() && !ours {
+		own := "does not exist yet"
+		if r.ca != nil {
+			own = "is " + describeCA(r.ca.Certificate)
+		}
+		return otherOwner("the machine %s belongs to another cluster: %s holds %s, and the CA of this plan %s", d.Host, caPath, describeCAs(certs), own)
+	}
+
+	// The clusters of several regions can have one CA.
+	path := joinPath(n.paths, n.paths.ConfigDir, "norca.hcl")
+	hcl, there, err := readNodeFile(n.conn, path)
+	unsure := ""
+	switch {
+	case err != nil:
+		unsure = fmt.Sprintf("%s cannot be read: %v", path, err)
+	case !there && len(certs) == 0:
+		if err := r.lookForNorca(n, d); err != nil {
+			return fmt.Errorf("cannot tell whether Norca is on the machine %s (nothing was changed for it): %w", d.Host, err)
+		}
+		if n.noNorca {
+			return nil
+		}
+		fallthrough
+	case !there:
+		unsure = path + " does not exist"
+	default:
+		region, name := textIn(hcl, agentRegionRe), textIn(hcl, agentNameRe)
+		if region != "" && region != r.plan.Metadata.Region || name != "" && name != d.Hostname {
+			return otherOwner("the machine %s is not the node %s of the region %s: %s has the name %q and the region %q",
+				d.Host, d.Hostname, r.plan.Metadata.Region, path, name, region)
+		}
+		if region == "" || name == "" {
+			unsure = path + " does not have both its region and its name"
+		}
+	}
+	if unsure != "" && !ours {
+		r.printf("    [WARN] %s: nothing on the machine says to which cluster it belongs (%s). Norca is uninstalled from it all the same\n", d.Host, unsure)
+	}
+	return nil
+}
+
+// otherOwner is the error for a machine that has to be left alone. The error that it wraps has
+// only the reason, for a plan.
+func otherOwner(format string, args ...any) error {
+	return fmt.Errorf("%w (nothing was changed for it)\n"+
+		"  If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster",
+		fmt.Errorf(format, args...))
+}
+
+// lookForNorca sets n.noNorca when a machine without a configuration and a CA has no program and
+// no service of Norca either. Then n.dataThere are the directories of the node that are left.
+func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
+	program := "norca"
+	if strings.EqualFold(n.paths.Platform, "windows") {
+		program += ".exe"
+	}
+	there, err := n.conn.FileExists(joinPath(n.paths, n.paths.BinDir, program))
+	if err != nil || there {
+		return err
+	}
+	if there, err = n.drivers.Service.IsInstalled(n.conn); err != nil || there {
+		return err
+	}
+	for _, dir := range dataDirs(n.paths) {
+		if there, err = n.conn.FileExists(dir); err != nil {
+			return err
+		}
+		if there {
+			n.dataThere = append(n.dataThere, dir)
+		}
+	}
+	n.noNorca = true
+	r.printf("    %s: there is no Norca on the machine (no norca.hcl in %s, no program in %s, no service), so nothing is uninstalled from it\n",
+		d.Host, n.paths.ConfigDir, n.paths.BinDir)
+	if d.PurgeData && len(n.dataThere) > 0 {
+		r.printf("    [WARN] %s: purge_data deletes nothing from a machine without Norca. These directories stay: %s\n", d.Host, strings.Join(n.dataThere, ", "))
+	}
+	return nil
+}
+
+// agentRegionRe and agentNameRe find the region and the name of an agent at the top level of its
+// norca.hcl, as leaveOnInterruptRe does.
+var (
+	agentRegionRe = regexp.MustCompile(`(?m)^region[ \t]*=[ \t]*("(?:[^"\\\n]|\\.)*")`)
+	agentNameRe   = regexp.MustCompile(`(?m)^name[ \t]*=[ \t]*("(?:[^"\\\n]|\\.)*")`)
+)
+
+// textIn is the text that re finds in a norca.hcl, "" for none.
+func textIn(hcl []byte, re *regexp.Regexp) string {
+	m := re.FindSubmatch(hcl)
+	if m == nil {
+		return ""
+	}
+	text, err := strconv.Unquote(string(m[1]))
+	if err != nil {
+		return ""
+	}
+	return text
+}

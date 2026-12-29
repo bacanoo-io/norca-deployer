@@ -146,14 +146,14 @@ func uninstallNode(t *testing.T, names ...string) (p *storage.ResolvedPaths, run
 // The uninstall of a node ends well whatever of its directories is missing, and
 // fails when one stays: the error names each of them.
 func TestLocalUninstall(t *testing.T) {
-	all := []string{`bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `log\a.log`, `apps\a.txt`}
+	all := []string{`config\norca.hcl`, `bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `log\a.log`, `apps\a.txt`}
 	for name, names := range map[string][]string{"nothing": nil, "everything": all, "all but the last directory": all[:len(all)-1]} {
 		for _, purge := range []bool{false, true} {
 			p, run := uninstallNode(t, names...)
 			if out, err := run(windowsUninstallScript(p, purge)); err != nil || out != "" {
 				t.Errorf("%s, purge %t: %v, output %q", name, purge, err, out)
 			}
-			for dir, gone := range map[string]bool{p.BinDir + `\norca.exe`: true, p.TLSDir + `\admission-a.pem`: true, p.DataDir: purge, p.LogDir: purge, p.AppsDir: purge} {
+			for dir, gone := range map[string]bool{p.BinDir + `\norca.exe`: true, p.ConfigDir + `\norca.hcl`: true, p.TLSDir + `\admission-a.pem`: true, p.DataDir: purge, p.LogDir: purge, p.AppsDir: purge} {
 				if _, err := os.Stat(dir); gone && !os.IsNotExist(err) {
 					t.Errorf("%s, purge %t: %s is still there (%v)", name, purge, dir, err)
 				}
@@ -177,6 +177,10 @@ func TestLocalUninstall(t *testing.T) {
 		if want := "still there: " + strings.Join(dirs, ", "); err == nil || strings.TrimSpace(out) != want {
 			t.Errorf("%q stays: %v, output %q, want %q", stay, err, out, want)
 		}
+		// The next apply finds by it that there is still something to remove.
+		if _, err := os.Stat(p.ConfigDir + `\norca.hcl`); err != nil {
+			t.Errorf("%q stays, and the configuration does not: %v", stay, err)
+		}
 		for _, f := range open {
 			if err := f.Close(); err != nil {
 				t.Error(err)
@@ -185,17 +189,20 @@ func TestLocalUninstall(t *testing.T) {
 		if out, err := run(windowsUninstallScript(p, true)); err != nil || out != "" {
 			t.Errorf("%q, the next run: %v, output %q", stay, err, out)
 		}
+		if _, err := os.Stat(p.ConfigDir + `\norca.hcl`); !os.IsNotExist(err) {
+			t.Errorf("%q, the next run leaves the configuration (%v)", stay, err)
+		}
 	}
 }
 
 // The preview of the uninstall says what the script then removes, and ends well
 // on a node without its directories.
 func TestLocalUninstall_Preview(t *testing.T) {
-	all := []string{`bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `apps\a.txt`}
+	all := []string{`config\norca.hcl`, `bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `apps\a.txt`}
 	for name, tt := range map[string]struct{ has, want []string }{
 		"nothing":            {},
 		"an empty directory": {has: []string{`config\tls`}},
-		"everything":         {has: all, want: []string{`bin\norca.exe`, `config\tls\ca.pem`, `deployer`, `data`, `apps`, `config\tls\admission-a.pem`}},
+		"everything":         {has: all, want: []string{`bin\norca.exe`, `config\tls\ca.pem`, `deployer`, `data`, `apps`, `config\norca.hcl`, `config\tls\admission-a.pem`}},
 	} {
 		p, run := uninstallNode(t, tt.has...)
 		preview := func() (removed []string) {

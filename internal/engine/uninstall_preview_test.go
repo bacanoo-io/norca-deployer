@@ -65,10 +65,16 @@ func TestLinuxUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t:\n%s\nwant:\n%s", purge, got, want)
 			}
 		}
-		agent := []string{"log the containers that the agent started are removed\n", "removed ROOT/bin/norca\n", "removed ROOT/etc/norca/norca.hcl\n",
-			"removed ROOT/etc/norca/tls/ca.pem\n", "removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n"}
+		// The configuration goes last: without it an apply after an uninstall that broke off
+		// would find nothing of Norca, and leave the rest.
+		const config = "removed ROOT/etc/norca/norca.hcl\n"
+		agent := []string{"log the containers that the agent started are removed\n", "removed ROOT/bin/norca\n",
+			"removed ROOT/etc/norca/tls/ca.pem\n", "removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
-		want(true, append(agent, "removed ROOT/data\n", "removed ROOT/log\n")...)
+		want(true, append(slices.Clone(agent[:5]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
+		if script := linuxUninstallScript(p, true, ""); strings.LastIndex(script, "norca.hcl") < strings.LastIndex(script, "rm -rf") {
+			t.Errorf("the configuration does not go last:\n%s", script)
+		}
 		tasks("1")
 		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
 		tasks("0") // as after the kill

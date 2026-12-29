@@ -131,7 +131,10 @@ func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
 // dataLeft are the directories of purge_data that stay on the machine of a node that is
 // decommissioned. n is nil for a machine that is gone.
 func (r *Runner) dataLeft(n *decomNode, d *config.DecommissionNode) []string {
-	if n != nil && d.PurgeData {
+	switch {
+	case n != nil && n.noNorca:
+		return n.dataThere
+	case n != nil && d.PurgeData:
 		return nil
 	}
 	return dataDirs(storage.ResolveNodePaths(&d.NodeConfig, r.plan))
@@ -373,7 +376,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 		return err
 	}
 	wasPeer := len(peers) > 0
-	if wasPeer && n != nil {
+	if wasPeer && n.hasNorca() {
 		q, err := r.waitLeaveQuorum(cli, d, peers)
 		if err != nil {
 			return err
@@ -660,7 +663,14 @@ type decomNode struct {
 	facts   *host.Facts
 	drivers *platform.Drivers
 	paths   *storage.ResolvedPaths
+	// noNorca: Norca is not on the machine, for example because it was set up anew. dataThere are
+	// the directories of dataDirs that it has then.
+	noNorca   bool
+	dataThere []string
 }
+
+// hasNorca says whether there is something to stop and to uninstall.
+func (n *decomNode) hasNorca() bool { return n != nil && !n.noNorca }
 
 func (n *decomNode) close() {
 	if n != nil {
@@ -671,7 +681,8 @@ func (n *decomNode) close() {
 // openDecommissioned connects to a node to decommission. A node marked
 // unreachable (a machine that is gone for good) is not connected to: it
 // gets nil. Any other node that cannot be reached or driven is an error,
-// before anything is changed for it: its agent may still run.
+// before anything is changed for it: its agent may still run. A machine that has
+// another owner by now is one too (checkMachine).
 func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, error) {
 	if d.Unreachable {
 		r.printf("    %s is marked unreachable: it is taken out of the cluster, and Norca is not uninstalled from it\n", d.Hostname)
@@ -687,7 +698,12 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		_ = conn.Close()
 		return nil, fmt.Errorf("%s: Norca cannot be uninstalled: %w", d.Host, err)
 	}
-	return &decomNode{conn: conn, facts: facts, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}, nil
+	n := &decomNode{conn: conn, facts: facts, drivers: drivers, paths: storage.ResolveNodePaths(&d.NodeConfig, r.plan)}
+	if err := r.checkMachine(n, d); err != nil {
+		n.close()
+		return nil, err
+	}
+	return n, nil
 }
 
 // uninstall removes the programs of the deployer, stops the agent on the node
@@ -695,9 +711,9 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 // with purge_data also the data, log and application directories. Host
 // packages, CNI plugins, sysctl and firewall settings stay. A failed step is
 // an error: the node is kept in the installed list. A node marked unreachable
-// (n nil) is skipped.
+// (n nil) is skipped, and so is a machine without Norca.
 func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
-	if n == nil {
+	if !n.hasNorca() {
 		return nil
 	}
 	if err := r.removeNorca(n, d); err != nil {
@@ -770,7 +786,8 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // gone before (the RemoveSteps of the init system). Every part is tried:
 // the script does not stop at a failed one. libvirt is the libvirt removal
 // of the node (libvirtUninstallFragment, "" for none): it runs before the
-// record under /var/lib/norca-deployer goes.
+// record under /var/lib/norca-deployer goes. The configuration goes last: it
+// tells the next apply that there is still something to remove (checkMachine).
 func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
@@ -782,8 +799,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	// So would the tasks and executors in the cgroups the agent made for
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
-	sb.WriteString("rm -f " + linuxAgentFiles(p))
-	sb.WriteString("\nrmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
+	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup)
 	if purge {
@@ -791,6 +807,8 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 		sb.WriteString("awk -v d=" + q(p.DataDir+"/") + " 'index($2, d) == 1 {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l 2>/dev/null\n")
 		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
 	}
+	sb.WriteString("rm -f " + q(p.ConfigDir+"/norca.hcl") + "\n")
+	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
 	return sb.String()
 }
@@ -802,10 +820,10 @@ const agentContainers = `ids=$(docker ps -aq --filter label=com.hashicorp.nomad.
 var tlsFiles = []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
-// words of the shell.
+// words of the shell, without its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	q := connector.ShellQuote
-	words := []string{q(p.BinDir + "/norca"), q(p.ConfigDir + "/norca.hcl")}
+	words := []string{q(p.BinDir + "/norca")}
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
@@ -821,6 +839,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 	if purge {
 		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
 	}
+	paths += " " + q(p.ConfigDir+"/norca.hcl")
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
 		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
@@ -837,9 +856,10 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 	return res + "true"
 }
 
-// windowsAgentFiles are the files of the agent that the uninstall removes.
+// windowsAgentFiles are the files of the agent that the uninstall removes,
+// without its configuration.
 func windowsAgentFiles(p *storage.ResolvedPaths) []string {
-	files := []string{p.BinDir + `\norca.exe`, p.BinDir + `\norca.exe` + connector.PendingSuffix, p.ConfigDir + `\norca.hcl`}
+	files := []string{p.BinDir + `\norca.exe`, p.BinDir + `\norca.exe` + connector.PendingSuffix}
 	for _, f := range tlsFiles {
 		files = append(files, p.TLSDir+`\`+f)
 	}
@@ -852,6 +872,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	if purge {
 		paths = append(paths, dataDirs(p)...)
 	}
+	paths = append(paths, p.ConfigDir+`\norca.hcl`)
 	quoted := make([]string, 0, len(paths))
 	for _, f := range paths {
 		quoted = append(quoted, connector.PSQuote(f))
@@ -864,8 +885,9 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 // windowsUninstallScript removes what the deployer wrote on a Windows node, with
 // purge also the data, log and application directories. The status of the script
 // is that of its last command, and Remove-Item fails for a path that is not
-// there. So the script asks at the end which of its directories are still there,
-// names them and fails: an open file can keep any of them.
+// there. So the script asks which of its directories are still there,
+// names them and fails: an open file can keep any of them. The configuration goes
+// after them, as on Linux.
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
 	var sb strings.Builder
@@ -886,6 +908,7 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	sb.WriteString("$dirs = " + strings.Join(dirs, ", ") + "; " +
 		"$dirs | ForEach-Object { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $_ }; " +
 		"$left = @($dirs | Where-Object { [IO.Directory]::Exists($_) }); " +
-		"if ($left) { 'still there: ' + ($left -join ', '); exit 1 }; exit 0")
+		"if ($left) { 'still there: ' + ($left -join ', '); exit 1 }; " +
+		"Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + q(p.ConfigDir+`\norca.hcl`) + "; exit 0")
 	return sb.String()
 }
