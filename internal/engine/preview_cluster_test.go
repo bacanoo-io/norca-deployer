@@ -663,10 +663,10 @@ func denyNew(t *testing.T, dir string, aDirectory bool) {
 			}
 		})
 	} else {
-		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // G302: a directory
+		if err := os.Chmod(dir, 0o500); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // G302: a directory
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	}
 	if probe := filepath.Join(dir, "probe"); add(probe) == nil {
 		_ = os.Remove(probe)
