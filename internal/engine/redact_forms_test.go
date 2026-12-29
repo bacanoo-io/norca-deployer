@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // Forms of a secret that nobody has to know to find them, and texts that look like
@@ -81,5 +84,47 @@ func TestRedactor_MixedForms(t *testing.T) {
 	const other = "x aGVsbG8gd29ybGQsIGhlbGxvIHdvcmxk\naGVsbG8gd29ybGQsIGhlbGxvIHdvcmxk 100% y"
 	if got := out.text(other); got != other {
 		t.Errorf("another text: %q", got)
+	}
+}
+
+// A word that is in every text is no secret, whatever the name of its setting says.
+func TestRedactor_NoSecrets(t *testing.T) {
+	plan := &config.DeploymentPlan{Scripts: []config.ScriptConfig{{Env: map[string]string{
+		"AUTH_ENABLED": "true", "KEY_TYPE": "norca", "KEY_BITS": "4096", "TOKEN_TTL": "3600", "KEY_TTL": "720h", "AUTH_MODE": "Disabled",
+		"DB_PASSWORD": "opal", "API_TOKEN": "4938172",
+	}}}}
+	r := &Runner{plan: plan, reading: &reading{}}
+	r.reading.keepSecret("false", "3600", "required", "beryl")
+	out := r.redactor()
+	const text = "true false norca 4096 3600 720h disabled Disabled required 74727565"
+	if got := out.text(text); got != text {
+		t.Errorf("got %q", got)
+	}
+	if got := out.text("opal 4938172 beryl"); got != notShown+" "+notShown+" "+notShown {
+		t.Errorf("the secrets: %q", got)
+	}
+}
+
+// The path of a file says which file it is, also when a part of it is a short
+// secret.
+func TestPlanChange_PathOfAFile(t *testing.T) {
+	r := &Runner{plan: loadPlan(t, agreePlan(machinePlan(officialRelease, joinMachine)))}
+	node := &r.plan.Inventory.Masters[0]
+	tg := &target{node: node}
+	out := newRedactor([]string{"opal", "opal-long-secret"})
+	for _, tt := range []struct {
+		kind                 connector.ChangeKind
+		what, on, want, onOK string
+	}{
+		{connector.ChangeCreate, "/etc/opal/a.pem", "/etc/opal/b", "/etc/opal/a.pem", "/etc/opal/b"},
+		{connector.ChangeDelete, `C:\opal dir\password=a1\` + "\x1b", "", `C:\opal dir\password=a1\\x1b`, ""},
+		{connector.ChangeMode, "/etc/opal-long-secret/a", "", "/etc/" + notShown + "/a", ""},
+		{connector.ChangeRun, "opal /etc/opal", "script opal", notShown + " /etc/" + notShown, "script " + notShown},
+		{connector.ChangeRun, "/bin/x --password a1", "", "/bin/x --password " + notShown, ""},
+	} {
+		got := r.planChange(tg, connector.NodeChange{Kind: tt.kind, What: tt.what, DependsOn: tt.on}, out)
+		if got.What != tt.want || got.DependsOn != tt.onOK {
+			t.Errorf("%s: %q, depends on %q", tt.what, got.What, got.DependsOn)
+		}
 	}
 }

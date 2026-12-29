@@ -133,7 +133,7 @@ func (r *Runner) restartReason(t *target) string {
 // planChange is what a user sees of a change, with the difference of a file as far
 // as it is no secret.
 func (r *Runner) planChange(t *target, c connector.NodeChange, out *redactor) PlanChange {
-	res := PlanChange{Kind: string(c.Kind), What: out.title(c.What), Detail: out.title(c.Detail), DependsOn: out.title(c.DependsOn), EveryTime: c.EveryTime}
+	res := PlanChange{Kind: string(c.Kind), What: out.what(c), Detail: out.title(c.Detail), DependsOn: out.dependsOn(c), EveryTime: c.EveryTime}
 	if c.Kind == connector.ChangeMode {
 		res.Detail = fmt.Sprintf("mode %04o becomes %04o", connector.ChmodBits(c.BeforeMode), connector.ChmodBits(c.AfterMode))
 	}

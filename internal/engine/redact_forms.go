@@ -8,9 +8,17 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 )
 
 // The forms of a secret in a message that need more than a replacement.
+
+// noSecretRe finds a value that says nothing, whatever the name of its setting is
+// ("AUTH_ENABLED: true", "TOKEN_TTL: 3600"): it is in every text, and without it the
+// output of a plan has gaps everywhere. Somebody whose password is such a word sees
+// it.
+var noSecretRe = regexp.MustCompile(`^(?i:true|false|yes|no|on|off|none|null|default|auto|enabled|disabled|required|optional|norca|rsa|ecdsa|ed25519|[0-9]{1,6}([smhd%]|ms|[KMGT]i?B?)?)$`)
 
 // secretName is the name of a setting with a secret, as a message has it.
 const secretName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api_?key|access_?key|private_?key|credential|encrypt)[\w.-]*`
@@ -147,4 +155,28 @@ func (r *redactor) hideBase64Lines(s string) string {
 		}
 		return found
 	})
+}
+
+// path is the name of a file. It says which file changes, so a short secret in it
+// stays: it is a word of the paths of the deployer, or no secret.
+func (r *redactor) path(s string) string { return printable(r.long.Replace(s), "") }
+
+// onePathRe is a text that is only a path.
+var onePathRe = regexp.MustCompile(`^(?:/|[A-Za-z]:\\)\S*$`)
+
+// what is the What of a change: the path of a file, or what runs.
+func (r *redactor) what(c connector.NodeChange) string {
+	switch c.Kind {
+	case connector.ChangeCreate, connector.ChangeUpdate, connector.ChangeDelete, connector.ChangeMode:
+		return r.path(c.What)
+	}
+	return r.title(c.What)
+}
+
+// dependsOn is the What of an earlier change.
+func (r *redactor) dependsOn(c connector.NodeChange) string {
+	if onePathRe.MatchString(c.DependsOn) {
+		return r.path(c.DependsOn)
+	}
+	return r.title(c.DependsOn)
 }

@@ -60,7 +60,7 @@ func TestRedactor_Encodings(t *testing.T) {
 func TestRedactor(t *testing.T) {
 	const no = notShown
 	key := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----"
-	out := newRedactor([]string{"hunter2-long-one", "hunter2-long", "abcd", "ab", "1", "", " spaced-secret \n", key, "norca"})
+	out := newRedactor([]string{"hunter2-long-one", "hunter2-long", "abcd", "ab", "1", "", " spaced-secret \n", key, "eagle"})
 	for text, want := range map[string]string{
 		"x hunter2-long-one hunter2-long y":    "x " + no + " " + no + " y",
 		"abcd, abcde \"abcd\" x_abcd abcd":     no + ", abcde \"" + no + "\" x_abcd " + no,
@@ -68,7 +68,7 @@ func TestRedactor(t *testing.T) {
 		"spaced-secret":                        no,
 		"line kqhkiG9w0BAQEF of a key":         "line " + no + " of a key",
 		"-----BEGIN PRIVATE KEY-----":          "-----BEGIN PRIVATE KEY-----" + no,
-		"norca-deployer and norcad":            no + "-deployer and norcad",
+		"eagle-deployer and eagled":            no + "-deployer and eagled",
 		"https://user:pw@host/a":               "https://" + no + "@host/a",
 		"https://token@host/a":                 "https://" + no + "@host/a",
 		"https://user:p/w@host/a":              "https://" + no + "@host/a",

@@ -56,6 +56,9 @@ func newRedactor(secrets []string) *redactor {
 	}
 	for _, s := range secrets {
 		s = strings.TrimSpace(s)
+		if noSecretRe.MatchString(s) {
+			continue
+		}
 		whole = append(whole, s)
 		add(s)
 		for _, e := range encodings(s) {
@@ -66,7 +69,7 @@ func newRedactor(secrets []string) *redactor {
 		// A key or a file with credentials comes line by line too.
 		if strings.Contains(s, "\n") {
 			for line := range strings.Lines(s) {
-				if line = strings.TrimSpace(line); len(line) >= minSecretPart && !strings.HasPrefix(line, "-----") {
+				if line = strings.TrimSpace(line); len(line) >= minSecretPart && !strings.HasPrefix(line, "-----") && !noSecretRe.MatchString(line) {
 					add(line)
 				}
 			}
