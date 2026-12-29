@@ -223,7 +223,7 @@ func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
 
 	client, refused, err := t.login(ctx, before)
 	if err != nil {
-		if ctx.Err() != nil {
+		if isOver(ctx) {
 			err = before.cutShort(err)
 		}
 		if t.life.Err() != nil {
@@ -243,6 +243,13 @@ func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
 	t.client, t.stop = client, make(chan struct{})
 	go t.keepalive(t.client, t.stop)
 	return client, nil
+}
+
+// isOver says that ctx ended or that its deadline is over. A dial compares the deadline with the
+// clock, so it can fail a moment before ctx has its error.
+func isOver(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(deadline)
 }
 
 func (t *SSHTunnel) current() *ssh.Client {

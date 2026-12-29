@@ -326,6 +326,42 @@ func TestSSHTunnel_RefusedLogin(t *testing.T) {
 	})
 }
 
+// lateContext is a context whose deadline a dial sees before the context itself says that it is over.
+type lateContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// Two nodes behind one bastion have the same time. When it is over, the login of the first one has
+// waited for the SSH agent, and the second one begins a login of its own that ends at once. That is
+// the time of the agent too, and no bastion that does not answer.
+func TestSSHTunnel_NextLoginAtTheDeadline(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	a := useAgent(t, key)
+	bastion := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	tun := openTunnel(t, bastion, func(o *TunnelOptions) { o.Password, o.Agent = "", true })
+	touch := a.WaitUntilTouched(t)
+	defer touch()
+
+	deadline := time.Now().Add(3 * time.Second)
+	first := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithDeadline(t.Context(), deadline)
+		defer cancel()
+		first <- tun.Open(ctx)
+	}()
+	for tun.trying.Load() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	for name, err := range map[string]error{"second": tun.Open(lateContext{t.Context(), deadline}), "first": <-first} {
+		if err == nil || !strings.Contains(err.Error(), "the SSH agent did not answer") || Silent(err) {
+			t.Errorf("%s: silent %t: %v", name, Silent(err), err)
+		}
+	}
+}
+
 // The session of a bastion breaks, and its new login waits for the SSH agent. Each node behind the
 // bastion waits for the one login, and its error names both: the bastion and what it waits for.
 func TestSSHTunnel_NewLoginWaitsForTheAgent(t *testing.T) {
