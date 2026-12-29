@@ -403,6 +403,18 @@ func canceled() context.Context {
 	return ctx
 }
 
+func TestGitOpsDaemon_Help(t *testing.T) {
+	code, stdout, _ := execute(t, "gitops", "daemon", "--help")
+	for _, w := range []string{"node_drift_interval", "node-drifted", "SSH keys", "master key", ".norca-deployer", "certs", "/metrics", "Restart the daemon", "--addr"} {
+		if !strings.Contains(stdout, w) {
+			t.Errorf("the help has no %q:\n%s", w, stdout)
+		}
+	}
+	if code != exitOK {
+		t.Errorf("exit code %d", code)
+	}
+}
+
 // Many checks of one daemon leave no goroutine, no connection and no directory behind,
 // whatever the nodes do meanwhile.
 func TestNodeCheck_ManyChecks(t *testing.T) {

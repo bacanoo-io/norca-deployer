@@ -848,7 +848,20 @@ func newGitOpsCmd() *cobra.Command {
 	daemonCmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run the continuous webhook listener daemon",
-		Args:  usageArgs(cobra.NoArgs),
+		Long: `daemon runs the GitOps bindings of the plan until it is stopped: when a webhook of a Git
+host comes, and when it finds a new commit there by itself. Its metrics are at /metrics.
+
+With node_drift_interval in the gitops block of the plan it also compares the installed
+nodes with the plan, as the command plan does: when it starts, and again this long after
+the end of each check. It changes nothing on a node. What a check found is in the log and
+in the metrics, and the event node-drifted is sent when other nodes than before differ
+from the plan. The check needs the SSH keys of the nodes, the master key, and the
+directories .norca-deployer and certs beside the plan. The daemon does not start when a
+key is missing.
+
+The daemon reads the plan when it starts. Restart the daemon when you changed the plan:
+each check of the nodes fails until then.`,
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return daemon.run(cmd)
 		},
