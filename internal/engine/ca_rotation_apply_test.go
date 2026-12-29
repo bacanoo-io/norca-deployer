@@ -311,6 +311,8 @@ func TestApplyRotation_AnotherApplyRuns(t *testing.T) {
 	c.want(caDrop)
 	other()
 	host.answer = answer
+	contains(t, c.applied("c1"), "The next apply of the whole plan ends the rotation")
+	c.want(caDrop)
 	contains(t, c.applied(), "has ended")
 	c.want("")
 	if len(c.starts) > 0 {
@@ -869,9 +871,12 @@ func TestApplyRotation_RegionWithoutTheCA(t *testing.T) {
 				us.hosts[host] = h
 			}
 		}
-		runs := func() string {
+		runs := func(limit ...string) string {
 			t.Helper()
 			r, out := us.newRun()
+			if r.AcceptRelease = true; len(limit) > 0 {
+				r.Selection = selected(t, us.plan, limit...)
+			}
 			if err := r.Apply(t.Context()); err != nil {
 				t.Fatalf("%s: %v\n%s", name, err, out)
 			}
@@ -883,6 +888,9 @@ func TestApplyRotation_RegionWithoutTheCA(t *testing.T) {
 		runs()
 		c.rotate(RotateCAOptions{})
 		contains(t, c.applied(), "the next step waits", `"us"`, "another CA or no TLS")
+		if out := runs("d1"); strings.Contains(out, "no step waits") { // u1 can have the CA
+			t.Errorf("%s: a limited run speaks for the region\n%s", name, out)
+		}
 		contains(t, runs(), "no step waits for its nodes")
 		if out := runs(); strings.Contains(out, "no step waits") {
 			t.Errorf("%s: it says it again\n%s", name, out)
@@ -1129,6 +1137,71 @@ func TestApplyRotation_LostKey(t *testing.T) {
 	us.applied()
 	c.applied()
 	c.want(caIssue)
+}
+
+// People need longer than the health timeout, and then one question fails. The time counts from
+// the last answer.
+func TestWaitUnsealed_LongerThanTheTimeout(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.to(caTrust)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	c.plan.Upgrade.HealthTimeout = 2
+	r, _ := c.at(caTrust)
+	r.caSet = &caSet{Step: caTrust}
+	tg, h := r.targets(c.plan.Inventory.Masters, true)[0], c.hosts["10.0.0.1"]
+	tg.conn = h
+	began, failed := time.Now(), false
+	h.answer = func(string) (string, error, bool) {
+		switch {
+		case time.Since(began) < 2100*time.Millisecond:
+			return answer200 + `{"Servers":[{"Sealed":true,"Initialized":true}]}`, nil, true
+		case !failed:
+			failed = true
+			return "connection refused", errors.New("exit status 1"), true
+		}
+		return answer200 + `{"Servers":[{"Sealed":false,"Initialized":true}]}`, nil, true
+	}
+	if err := r.waitUnsealed(t.Context(), tg); err != nil || !failed {
+		t.Errorf("one question failed (%t): %v", failed, err)
+	}
+}
+
+// A server came back with the old CA while the others change to the CA that signs next. It starts
+// first, as no other server may stop before it is back.
+func TestApplyRotation_BehindFirst(t *testing.T) {
+	c := newCACluster(t)
+	restore := c.saved("10.0.0.3")
+	c.to(caTrust)
+	_, next := c.caPEMs()
+	nextKey := c.nextKey()
+	ctx, cancel := context.WithCancel(t.Context())
+	h := c.hosts["10.0.0.1"]
+	answer := h.answer
+	h.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			cancel()
+		}
+		return answer(cmd)
+	}
+	if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	h.answer = answer
+	c.want(caIssue)
+	restore()
+	c.applied()
+	if want := []string{"10.0.0.3", "10.0.0.2"}; len(c.starts) != 4 || !slices.Equal(c.starts[:2], want) {
+		t.Errorf("%q started, want %q first", c.starts, want)
+	}
+	c.ends("one server is behind", next, nextKey)
+
+	r, _ := c.newRun()
+	tg := r.targets(c.plan.Inventory.Masters, true)[0]
+	tg.conn, tg.behind = h, true
+	if r.restartDone(tg); tg.behind {
+		t.Error("a server is behind after its restart")
+	}
 }
 
 // Servers that are behind have no connection to the others. So they start first, and nothing
