@@ -367,11 +367,18 @@ func TestNodeCheck_LeavesNothing(t *testing.T) {
 			return context.WithTimeout(t.Context(), 5*time.Millisecond)
 		}},
 	}
+	// A question that hangs outlives its check, so what the host does is changed under it.
+	var before atomic.Pointer[func(string)]
+	h.before = func(what string) {
+		if f := before.Load(); *f != nil {
+			(*f)(what)
+		}
+	}
 	nc := c.checker(func(string) { opened.Add(1) })
 	start := runtime.NumGoroutine()
 	for range 5 {
 		for _, tt := range checks {
-			h.before = tt.before
+			before.Store(&tt.before)
 			ctx, cancel := t.Context(), context.CancelFunc(func() {})
 			if tt.ctx != nil {
 				ctx, cancel = tt.ctx()
