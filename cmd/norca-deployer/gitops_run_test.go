@@ -599,3 +599,38 @@ func TestGitOpsRun_AFollowedTagThatIsGone(t *testing.T) {
 		})
 	}
 }
+
+// gitops status names the tag or branch that a push chose, and what a binding waits
+// for before the daemon has written it into the status.
+func TestGitOpsStatus_WhatTheBindingFollows(t *testing.T) {
+	repo := newBoundRepo(t)
+	plan := repo.plan(t, "", "        webhook:\n          secret_key: s\n          filter_tags: ['v*']\n          filter_branches: ['release-*']\n")
+	const waits = "it follows the tag old-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"
+	for name, tc := range map[string]struct {
+		ref, pollError string
+		want           []string
+	}{
+		"nothing":                        {"", "", nil},
+		"a tag":                          {"refs/tags/v2", "", []string{"Follows:  tag v2, which a push chose"}},
+		"a branch":                       {"refs/heads/release-1", "", []string{"Follows:  branch release-1, which a push chose"}},
+		"a branch that no longer counts": {"refs/heads/old-1", "", nil},
+		"a tag that no longer counts":    {"refs/tags/old-1", "", []string{"Follows:  tag old-1, which a push chose", "Waits:    " + waits}},
+		"the daemon says it": {"refs/tags/old-1", "nothing runs by itself: " + waits,
+			[]string{"Follows:  tag old-1, which a push chose", "Poll:     nothing runs by itself: " + waits}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, func(st *gitops.BindingStatus) { st.FollowedRef, st.LastPollError = tc.ref, tc.pollError })
+			code, stdout, stderr := execute(t, "gitops", "status", "-c", plan, "--server", server)
+			var got []string
+			for line := range strings.SplitSeq(stdout, "\n") {
+				if line = strings.TrimSpace(line); strings.HasPrefix(line, "Follows:") || strings.HasPrefix(line, "Waits:") || strings.HasPrefix(line, "Poll:") {
+					got = append(got, line)
+				}
+			}
+			if code != exitOK || !slices.Equal(got, tc.want) {
+				t.Fatalf("code %d, got %q, want %q\nstdout %s\nstderr %s", code, got, tc.want, stdout, stderr)
+			}
+		})
+	}
+}

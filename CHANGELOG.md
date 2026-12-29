@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- `gitops status` names the tag or branch that a push chose for a GitOps binding, and what the binding waits for when its
+  filters no longer let the tag in. `workbook status` of a running watch does too, and it shows the error of the last
+  poll.
 - The error of `apply` and `gitops run` for a GitOps binding whose followed tag or branch was deleted on the Git host
   says that it is gone, and that `gitops sync` goes back to the branch of the plan. Until now it was only the error of
   the fetch.

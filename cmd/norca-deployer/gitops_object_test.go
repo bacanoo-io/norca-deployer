@@ -552,3 +552,28 @@ func TestWorkbookStatus_OfAWatchWithARejectedCommit(t *testing.T) {
 		t.Fatalf("status: code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 }
+
+// The status of a Binding and of a running watch name the tag that a push chose, in
+// the text and in the JSON.
+func TestStatus_TheFollowedTag(t *testing.T) {
+	const poll = "nothing runs by itself: it follows the tag v2, which its webhook filters no longer let in"
+	_, server := newObjectCluster(t, map[string]any{"repository": map[string]any{"url": "u"}},
+		map[string]any{"binding": "apps.shop", "phase": "InSync", "followedRef": "refs/tags/v2", "followedRepo": "https://git.example/o/r.git"})
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(gitops.TreeWatchStatus{Binding: "acme", Status: &gitops.BindingStatus{Binding: "acme",
+			Phase: gitops.PhaseInSync, FollowedRef: "refs/tags/v2", LastPollError: poll}})
+	}))
+	defer watch.Close()
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"gitops", "status", "--object", "apps/shop", "--server", server}, []string{"Follows:  tag v2, which a push chose\n"}},
+		{[]string{"workbook", "status", "--object", "apps/shop", "--server", server, "--format", "json"}, []string{`"followedRef": "refs/tags/v2"`}},
+		{[]string{"workbook", "status", "--addr", watch.URL}, []string{"Follows: tag v2, which a push chose\n", "Last poll: " + poll + "\n"}},
+	} {
+		code, stdout, stderr := execute(t, tc.args...)
+		for _, want := range tc.want {
+			if code != exitOK || !strings.Contains(stdout, want) {
+				t.Errorf("%v: code %d, want %q\nstdout %s\nstderr %s", tc.args, code, want, stdout, stderr)
+			}
+		}
+	}
+}

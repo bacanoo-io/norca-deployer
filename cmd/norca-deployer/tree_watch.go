@@ -532,6 +532,12 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 	if line := windowLine(st); line != "" {
 		fmt.Fprintf(out, "Waiting: %s\n", line)
 	}
+	if ref := st.Followed(); ref != "" {
+		fmt.Fprintf(out, "Follows: %s, which a push chose\n", ref)
+	}
+	if st.LastPollError != "" {
+		fmt.Fprintf(out, "Last poll: %s\n", st.LastPollError)
+	}
 	fmt.Fprintf(out, "Phase %s; last seen %s, last applied %s, last good %s\n",
 		firstOf(st.Phase, "-"), shortSHA(st.LastSeenCommit), shortSHA(st.LastAppliedCommit), shortSHA(st.LastGoodCommit))
 	if st.LastError != "" {

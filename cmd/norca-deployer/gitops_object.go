@@ -349,7 +349,9 @@ func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient, format 
 		return enc.Encode(objectStatusJSON{Object: ref.String(), SpecPaused: paused, SpecPauseReason: reason, BindingStatus: st})
 	}
 	fmt.Fprintf(out, "Binding:   %s (object)\n", ref)
-	writeStatusRows(out, &st)
+	// The operator takes a tag that no longer counts out of the status, or says in the
+	// status what the binding waits for.
+	writeStatusRows(out, &st, st.Followed(), "")
 	if paused && !st.Paused {
 		// The operator has not seen the pause yet.
 		fmt.Fprintf(out, "  Spec:    paused%s\n", reasonSuffix(reason))

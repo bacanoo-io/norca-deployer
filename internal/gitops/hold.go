@@ -159,7 +159,18 @@ func FollowOptions(b *config.GitOpsBinding, st *BindingStatus) *FetchOptions {
 // Following names the tag or branch that a push chose for the binding, as "tag
 // v2"; "" when the binding follows the one that its plan names.
 func Following(b *config.GitOpsBinding, st *BindingStatus) string {
-	ref := followedRef(b, st)
+	return refText(followedRef(b, st))
+}
+
+// Waits says why a binding runs nothing by itself although a push chose a tag for it,
+// and what ends that; "" when it does not wait.
+func Waits(b *config.GitOpsBinding, st *BindingStatus) string { return followsOf(b, st).waits }
+
+// Followed is Following by the status alone, for a reader without the plan of the
+// binding.
+func (st *BindingStatus) Followed() string { return refText(st.followed()) }
+
+func refText(ref string) string {
 	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
 		return "tag " + tag
 	}

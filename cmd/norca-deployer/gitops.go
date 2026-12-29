@@ -948,8 +948,9 @@ push that its webhook filters let in, else the one that the plan names. --branch
 --ref and --commit name another one.
 
 A binding that is paused or outside its change window does not run, and neither does a
-version whose deployment was rejected: the servers would ask for the approval again.
-The command says why and ends with exit code 3. --force runs the binding anyway. It ends
+version whose deployment was rejected: the servers would ask for the approval again. A
+tag that the filters no longer let in does not run either. The command names each reason
+and ends with exit code 3. --force runs the binding anyway. It ends
 no pause, and a freeze file, the mode plan-only and the limits of the policy still count.
 A run that only plans changes nothing, so it is not stopped. The token needs the right to
 read the Variable gitops/<binding>/status. Without this right the command prints a
@@ -1121,12 +1122,19 @@ func writeBindingStatus(cmd *cobra.Command, out io.Writer, store gitops.StatusSt
 		fmt.Fprintf(out, "  Status:  not read: %v\n", err)
 		return
 	}
-	writeStatusRows(out, st)
+	writeStatusRows(out, st, gitops.Following(b, st), gitops.Waits(b, st))
 }
 
 // writeStatusRows writes the rows of a binding status: the part of gitops
-// status that is the same for a binding of the plan and a Binding object.
-func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
+// status that is the same for a binding of the plan and a Binding object. follows is
+// the tag or branch that a push chose, and waits is why it does not run by itself.
+func writeStatusRows(out io.Writer, st *gitops.BindingStatus, follows, waits string) {
+	if follows != "" {
+		follows += ", which a push chose"
+	}
+	if strings.HasSuffix(st.LastPollError, waits) {
+		waits = "" // the poll says it
+	}
 	phase := st.Phase
 	if phase == "" {
 		phase = "no run yet"
@@ -1136,7 +1144,7 @@ func writeStatusRows(out io.Writer, st *gitops.BindingStatus) {
 	}
 	fmt.Fprintf(out, "  Status:  %s\n", phase)
 	for _, row := range []struct{ name, value string }{
-		{"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
+		{"Follows", follows}, {"Waits", waits}, {"Seen", short(st.LastSeenCommit)}, {"Applied", short(st.LastAppliedCommit)}, {"Good", short(st.LastGoodCommit)},
 		{"Operation", st.LastOperation}, {"Failed", short(st.LastFailedCommit)}, {"Error", st.LastError}, {"Paused", st.PauseReason},
 		{"Poll", st.LastPollError}, {"Frozen", st.Frozen}, {"Window", windowLine(st)},
 	} {
