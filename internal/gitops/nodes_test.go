@@ -48,7 +48,7 @@ func (p *posted) take(host string) []string {
 // nodeDaemon is a daemon with a check of the nodes, whose notification "all" goes to
 // the host all.
 func nodeDaemon(check func(context.Context) (NodeCheckResult, error), more ...config.GitOpsNotification) (*Daemon, *posted) {
-	d := NewDaemon(DaemonConfig{ListenAddr: "127.0.0.1:0", NodeCheck: check, NodeCheckEvery: time.Hour,
+	d := NewDaemon(DaemonConfig{ListenAddr: "127.0.0.1:0", NodeCheck: check, NodeCheckEvery: 40 * time.Minute, // not the default
 		Notifications: append([]config.GitOpsNotification{{Name: "all", URL: "https://all/x"}}, more...)})
 	p := &posted{bodies: map[string][]string{}}
 	d.notifier.client = &http.Client{Transport: p}
@@ -223,7 +223,7 @@ func TestNodeCheck_NoOverlap(t *testing.T) {
 			if running.Add(1) != 1 {
 				t.Error("two checks at once")
 			}
-			time.Sleep(150 * time.Minute) // longer than two intervals
+			time.Sleep(150 * time.Minute) // longer than three intervals
 			running.Add(-1)
 			return NodeCheckResult{Nodes: []CheckedNode{same("a")}}, nil
 		})
@@ -232,7 +232,7 @@ func TestNodeCheck_NoOverlap(t *testing.T) {
 		if err := d.Shutdown(t.Context()); err != nil {
 			t.Error(err)
 		}
-		if want := []time.Duration{0, 210 * time.Minute, 420 * time.Minute}; !slices.Equal(starts, want) {
+		if want := []time.Duration{0, 190 * time.Minute, 380 * time.Minute}; !slices.Equal(starts, want) {
 			t.Errorf("the checks started after %v, want %v", starts, want)
 		}
 		for _, e := range d.logger.All() {
@@ -491,6 +491,60 @@ func TestNodeCheck_Filters(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A node that differed and is not reached when another one changes is in both lists of the
+// event, and so is one that was not compared.
+func TestNodeCheck_InBothLists(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nodes := []CheckedNode{differs("a", "1"), differs("b", "1"), same("c")}
+		d, sent := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return NodeCheckResult{Nodes: nodes}, nil })
+		d.nodes.pass(t.Context())
+		synctest.Wait()
+		sent.take("all")
+		nodes = []CheckedNode{gone("a"), unread("b"), differs("c", "1")}
+		d.nodes.pass(t.Context())
+		synctest.Wait()
+		var note Notification
+		if err := json.Unmarshal([]byte(sent.take("all")[0]), &note); err != nil {
+			t.Fatal(err)
+		}
+		n := note.Nodes
+		if n.DriftedCount != 3 || len(n.Drifted) != 3 || n.Drifted[0].Node != "a" || n.Drifted[1].Node != "b" || len(n.Drifted[0].Changes) != 1 ||
+			!slices.Equal(n.Unreachable, []string{"a"}) || !slices.Equal(n.NotCompared, []string{"b"}) {
+			t.Errorf("%+v", n)
+		}
+	})
+}
+
+// The metrics and the log are read while checks run (for the race detector).
+func TestNodeCheck_ReadDuringChecks(t *testing.T) {
+	var fails bool
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) {
+		if fails = !fails; fails {
+			return NodeCheckResult{}, errors.New("no plan")
+		}
+		return NodeCheckResult{Nodes: []CheckedNode{differs("a", "1")}, Certificates: map[string]time.Time{"cluster_ca": time.Unix(1, 0)}}, nil
+	})
+	var readers sync.WaitGroup
+	ctx, cancel := context.WithCancel(t.Context())
+	for range 2 {
+		readers.Go(func() {
+			for ctx.Err() == nil {
+				metricsText(d)
+				d.logger.All()
+			}
+		})
+	}
+	for range 200 {
+		d.nodes.pass(t.Context())
+	}
+	cancel()
+	readers.Wait()
+	if got := nodeLines(d)[:2]; !slices.Equal(got, []string{`norca_deployer_node_checks_total{result="error"} 100`, `norca_deployer_node_checks_total{result="ok"} 100`}) {
+		t.Errorf("%q", got)
+	}
+	d.notifier.Wait(t.Context())
 }
 
 // Ten thousand nodes that differ make an event and an entry of twenty names and a number,

@@ -505,6 +505,20 @@ func TestNodeCheck_Panic(t *testing.T) {
 	}
 }
 
+// The error of a check has no secret either.
+func TestNodeCheck_ErrorWithoutSecret(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	secret := filepath.Base(filepath.Dir(c.plan.BaseDir())) // the error names the list of the nodes with its path
+	c.plan.Inventory.Clients[0].Connection.SSHPassword = secret
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), ".norca-deployer", "nodes-eu.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.checker(nil).Check(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "no node of the plan is in the list of installed nodes (") || strings.Contains(err.Error(), secret) {
+		t.Errorf("error %v, secret %q", err, secret)
+	}
+}
+
 // The end of the daemon ends a check at once, also when a node hangs, and is an error: what
 // was read until then says nothing.
 func TestNodeCheck_Cancelled(t *testing.T) {
@@ -533,6 +547,9 @@ func TestNodeCheck_Limit(t *testing.T) {
 	defer close(hang)
 	c.hosts["10.0.0.2"].before = func(string) { <-hang }
 	nc := c.checker(nil)
+	if nc.limit != 24*time.Hour {
+		t.Errorf("the limit is %s", nc.limit)
+	}
 	nc.limit = 300 * time.Millisecond
 	res, err := nc.Check(t.Context())
 	if err != nil || !res.Stopped {
@@ -548,9 +565,11 @@ func TestNodeCheck_Limit(t *testing.T) {
 func TestNodeChecker_Ready(t *testing.T) {
 	c := appliedCluster(t, twoClientsPlan)
 	set := func(change func(*config.DeploymentPlan)) func() {
-		clients, bastions := slices.Clone(c.plan.Inventory.Clients), c.plan.Inventory.Bastions
+		clients, bastions, gossip := slices.Clone(c.plan.Inventory.Clients), c.plan.Inventory.Bastions, c.plan.Security.GossipEncryptionKey
 		change(c.plan)
-		return func() { c.plan.Inventory.Clients, c.plan.Inventory.Bastions = clients, bastions }
+		return func() {
+			c.plan.Inventory.Clients, c.plan.Inventory.Bastions, c.plan.Security.GossipEncryptionKey = clients, bastions, gossip
+		}
 	}
 	login := func(l config.ConnectionConfig) func(*config.DeploymentPlan) {
 		return func(p *config.DeploymentPlan) {
@@ -577,6 +596,11 @@ func TestNodeChecker_Ready(t *testing.T) {
 			p.Inventory.Bastions = []config.BastionConfig{{Name: "edge", Host: "10.0.0.7", SSHUser: "root", SSHKeyPath: "keys/edge"}}
 			login(config.ConnectionConfig{SSHUser: "root", SSHPassword: "x", Bastion: new("edge")})(p)
 		}, "bastion edge: failed to read private key file"},
+		{"a bastion that forwards the port by itself", func(p *config.DeploymentPlan) {
+			p.Inventory.Bastions = []config.BastionConfig{{Name: "edge", Host: "10.0.0.7", SSHUser: "root", SSHKeyPath: "keys/edge"}}
+			login(config.ConnectionConfig{SSHUser: "root", SSHPassword: "x", Bastion: new("edge"), ForwardPort: 2201})(p)
+		}, ""},
+		{"no master key for the gossip key", func(p *config.DeploymentPlan) { p.Security.GossipEncryptionKey = "!enc:v1:aes-gcm:AAAA" }, "gossip key: "},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			defer set(func(p *config.DeploymentPlan) {

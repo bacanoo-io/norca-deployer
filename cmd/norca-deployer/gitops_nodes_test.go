@@ -46,6 +46,8 @@ type runningDaemon struct {
 	stdout, stderr syncBuffer
 	cancel         context.CancelFunc
 	code           chan int
+	// cfg is what the command made of the plan, after stop.
+	cfg gitops.DaemonConfig
 }
 
 // startDaemon runs the command gitops daemon for the plan of the cluster.
@@ -63,6 +65,10 @@ func startDaemon(t *testing.T, c *fakeCluster) *runningDaemon {
 	d.cancel = cancel
 	old := untilStopped
 	untilStopped = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	newDaemon = func(cfg gitops.DaemonConfig) *gitops.Daemon {
+		d.cfg = cfg
+		return gitops.NewDaemon(cfg)
+	}
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -71,7 +77,7 @@ func startDaemon(t *testing.T, c *fakeCluster) *runningDaemon {
 	t.Cleanup(func() {
 		cancel()
 		<-ended
-		untilStopped = old
+		untilStopped, newDaemon = old, gitops.NewDaemon
 		newRootCmd() // sets the flags back
 	})
 	return d
@@ -289,6 +295,9 @@ func TestGitOpsDaemon_NodesUnchanged(t *testing.T) {
 		t.Errorf("metrics %s", m)
 	}
 	d.stop()
+	if d.cfg.NodeCheckEvery != 6*time.Hour {
+		t.Errorf("the daemon checks the nodes every %s, the plan says 6h", d.cfg.NodeCheckEvery)
+	}
 	if got := h.got("/ops"); len(got) != 0 {
 		t.Errorf("events %q", got)
 	}
@@ -307,7 +316,6 @@ func TestGitOpsDaemon_NoNodeCheck(t *testing.T) {
 	}
 	d := startDaemon(t, c)
 	waitFor(t, "daemon", func() bool { return d.get("/healthz") != "" })
-	time.Sleep(200 * time.Millisecond)
 	if m := d.get("/metrics"); strings.Contains(m, "node") || strings.Contains(m, "certificate") {
 		t.Errorf("metrics %s", m)
 	}
@@ -315,6 +323,9 @@ func TestGitOpsDaemon_NoNodeCheck(t *testing.T) {
 		t.Errorf("log %s", log)
 	}
 	d.stop()
+	if d.cfg.NodeCheck != nil { // else a check could start later than the test looks
+		t.Error("the daemon has a check of the nodes")
+	}
 	if strings.Contains(d.stdout.String(), "Nodes") || asked.Load() != 0 {
 		t.Errorf("%d commands on the nodes, stdout %s", asked.Load(), d.stdout.String())
 	}
@@ -573,6 +584,7 @@ func TestNodeDifferences(t *testing.T) {
 		{"equal", node("", file), node("", file), true},
 		{"other lines", node("", file), node("", other), false},
 		{"one more", node("", file), node("", file, cert("issued")), false},
+		{"the change that it depends on", node("", engine.PlanChange{Kind: "run", What: "x", DependsOn: "a"}), node("", engine.PlanChange{Kind: "run", What: "x", DependsOn: "b"}), false},
 		{"the days that are left", node("", cert("issued again (ends in 12 days)")), node("", cert("issued again (ends in 1 day)")), true},
 		{"another reason", node("", cert("issued again (ends in 12 days)")), node("", cert("issued again (has other names than the plan gives it)")), false},
 		{"a restart", node("", file), node("the configuration changes", file), false},

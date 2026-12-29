@@ -514,7 +514,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		return err
 	}
 
-	d := gitops.NewDaemon(gitops.DaemonConfig{
+	d := newDaemon(gitops.DaemonConfig{
 		ListenAddr:    f.addr,
 		Bindings:      bindings,
 		Logger:        gitops.NewRingLogger(plan.GitOpsLogBufferSize()),
@@ -599,6 +599,9 @@ func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (fu
 		return res.String(), nil
 	}, nil
 }
+
+// newDaemon is gitops.NewDaemon, whose configuration a test looks at.
+var newDaemon = gitops.NewDaemon
 
 // untilStopped is a context that ends when the process is told to stop. It is a
 // variable for the tests.
