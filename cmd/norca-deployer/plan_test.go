@@ -47,7 +47,7 @@ func TestPrintFirewallBridgeMode(t *testing.T) {
 			plan := &config.DeploymentPlan{}
 			plan.Tuning.ApplyFirewallRules, plan.Tuning.OpenEphemeralPorts, plan.Tuning.Firewall = true, true, tt.fw
 			var out bytes.Buffer
-			printFirewall(&out, plan)
+			printFirewall(&out, plan, asItIs)
 			for _, w := range tt.want {
 				if !strings.Contains(out.String(), w) {
 					t.Errorf("no %q in:\n%s", w, out.String())

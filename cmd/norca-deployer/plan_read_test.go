@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 const (
@@ -422,6 +424,106 @@ rigger:
 		return "ssh-Zq7Mark: env-Zq7Mark", 1, strings.HasPrefix(cmd, "# check:") || strings.HasPrefix(cmd, "if {")
 	})
 	run(t, "a node fails", "the condition could not be checked")
+}
+
+// A password can be a word of the program. The words of the head stay, as a gap would tell
+// what it is, and the values of the plan have none.
+func TestPlan_HeadKeepsItsWords(t *testing.T) {
+	c := newFakeCluster(t, `
+metadata: {name: prod, region: eu}
+security: {tls_enabled: true, gossip_encryption_key: AUTO_GENERATE}
+node_pools:
+  - {name: gpu, description: the login is linux}
+host_packages:
+  apt:
+    repositories:
+      - {name: web, uri: "https://repo.example/linux/debian", suite: stable, components: [main, linux], key: "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBFit2ioBEADhWpZ8\n-----END PGP PUBLIC KEY BLOCK-----\n"}
+scripts:
+  - {name: tool, phase: post_install, inline: "true", env: {API_TOKEN: client}, hosts: [c1]}
+`, 1, map[string]string{"c1": "      client_settings: {node_class: client-class, meta: {rack: r1}}\n"})
+	c.changePlan("ssh_password: fake-login", "ssh_password: linux")
+	_, stdout, stderr := c.readPlan()
+	head, _, _ := strings.Cut(stdout, "\n\nNodes (")
+	for _, want := range []string{
+		"(" + c.nodes["c1"].Host + ", linux, mode: ssh) [dc=", " meta.rack]\n", "  - gpu: the login is <not shown>\n",
+		"Client Nodes (1 nodes):\n", "  - tool [post_install] inline always=false (all nodes) (hosts: c1)\n",
+		" client new", "  - web: https://repo.example/<not shown>/debian stable [main <not shown>] (all nodes)\n",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("no %q in:\n%s\n%s", want, head, stderr)
+		}
+	}
+}
+
+// Each value of the plan that the head prints goes through hide. The settings with a
+// fixed set of values do not.
+func TestPrintPlan_HidesEachValue(t *testing.T) {
+	const mark = "zq7mark"
+	var fill func(v reflect.Value)
+	fill = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			v.SetString(mark)
+		case reflect.Bool:
+			v.SetBool(true)
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+			fill(v.Elem())
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(v.Type(), 2, 2))
+			fill(v.Index(0))
+			fill(v.Index(1))
+		case reflect.Map:
+			v.Set(reflect.MakeMap(v.Type()))
+			if v.Type().Elem().Kind() == reflect.String {
+				v.SetMapIndex(reflect.ValueOf(mark), reflect.ValueOf(mark))
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				if v.Type().Field(i).IsExported() {
+					fill(v.Field(i))
+				}
+			}
+		}
+	}
+	plan := &config.DeploymentPlan{}
+	fill(reflect.ValueOf(plan).Elem())
+	plan.Release.Source, plan.CNI.Source = "official", "official"
+	plan.Security.PKI.SPIFFE.TrustDomain = mark + ".example"
+	for _, nodes := range [][]config.NodeConfig{plan.Inventory.Masters, plan.Inventory.Clients} {
+		for i := range nodes {
+			nodes[i].Platform, nodes[i].Connection.Mode = "linux", "ssh"
+		}
+	}
+	roles := []string{"client"}
+	hp := plan.HostPackages
+	for i := range 2 {
+		hp.Apt.Repositories[i].Roles, hp.Dnf.Repositories[i].Roles, hp.Apk.Repositories[i].Roles = roles, roles, roles
+		hp.Apt.Install[i].Roles, hp.Dnf.Install[i].Roles, hp.Apk.Install[i].Roles = roles, roles, roles
+		plan.Programs[i].Roles, plan.Scripts[i].Roles, plan.Scripts[i].Phase = roles, roles, config.PhasePreInstall
+		plan.Secrets.Bootstrap[i].Type = config.SecretTypeSecret
+	}
+	plan.Secrets.Store = config.SecretStoreBuiltin
+	hp.Dnf.Repositories[1].BaseURL, plan.Programs[1].File = "", ""
+	for _, bindings := range [][]config.GitOpsBinding{plan.Rigger.GitOps.Bindings, plan.GitOps.Bindings} {
+		bindings[1].Source = ""
+	}
+
+	var out strings.Builder
+	printPlan(&out, plan, true, func(string) string { return "#" })
+	printNodeStatus(&out, []engine.NodeStatus{{Key: mark, Host: mark, Role: "client", Status: "new", Source: mark}}, func(string) string { return "#" })
+	fixed := strings.NewReplacer(" mode="+mark, "", " provider="+mark, "")
+	for line := range strings.Lines(fixed.Replace(out.String())) {
+		if strings.Contains(line, mark) {
+			t.Errorf("not hidden: %s", line)
+		}
+	}
+	if n := strings.Count(out.String(), "#"); n < 80 {
+		t.Errorf("only %d values in:\n%s", n, out.String())
+	}
+	if !strings.Contains(out.String(), "  - norca-system: Norca operators (always; ") {
+		t.Errorf("the words of the program are gone in:\n%s", out.String())
+	}
 }
 
 // The nodes without a change do not fill the text of a large cluster.

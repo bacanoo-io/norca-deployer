@@ -104,7 +104,7 @@ that earlier applies installed.`,
 			}
 			out := cmd.OutOrStdout()
 			if flags.format == formatText {
-				printPlan(out, plan, true)
+				printPlan(out, plan, true, asItIs)
 			}
 			report, err := engine.InventoryReport(plan, vault)
 			if err != nil {
@@ -113,7 +113,7 @@ that earlier applies installed.`,
 			if flags.format == formatJSON {
 				return writeJSON(out, buildPlanResult(plan, report))
 			}
-			printNodeStatus(out, report)
+			printNodeStatus(out, report, asItIs)
 			return nil
 		},
 	}
@@ -159,11 +159,12 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 	report, reportErr := engine.InventoryReport(plan, vault)
 	if flags.format == formatText {
 		var head strings.Builder
-		printPlan(&head, plan, false)
+		hide := runner.HideSecrets()
+		printPlan(&head, plan, false, hide)
 		if reportErr == nil {
-			printNodeStatus(&head, report)
+			printNodeStatus(&head, report, hide)
 		}
-		if _, err := io.WriteString(out, runner.HideSecrets()(head.String())); err != nil {
+		if _, err := io.WriteString(out, head.String()); err != nil {
 			return err
 		}
 	}
@@ -212,51 +213,56 @@ func unknownStatus(plan *config.DeploymentPlan) []engine.NodeStatus {
 	return res
 }
 
+// asItIs is the hide of plan --offline, which prints the plan as it is.
+func asItIs(s string) string { return s }
+
 // printPlan prints the content of the plan. The values of the metadata of the clients are
-// only printed with meta: they can have a secret, which nothing marks as one.
-func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
+// only printed with meta: they can have a secret, which nothing marks as one. Each value of the
+// plan that the user wrote goes through hide. The words of the program do not: a gap in them
+// would tell a password that is such a word.
+func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool, hide func(string) string) {
 	fmt.Fprintf(out, "=== Norca Deployment Plan (Dry-Run) ===\n")
-	fmt.Fprintf(out, "Cluster Name:    %s (Region: %s, DC: %s)\n", plan.Metadata.Name, plan.Metadata.Region, plan.Metadata.Datacenter)
-	fmt.Fprintf(out, "Norca Release:   %s (%s)\n", plan.Release.Version, plan.Release.Source)
+	fmt.Fprintf(out, "Cluster Name:    %s (Region: %s, DC: %s)\n", hide(plan.Metadata.Name), hide(plan.Metadata.Region), hide(plan.Metadata.Datacenter))
+	fmt.Fprintf(out, "Norca Release:   %s (%s)\n", hide(plan.Release.Version), plan.Release.Source)
 	if plan.CNI != nil && plan.CNI.Install != nil && *plan.CNI.Install {
-		fmt.Fprintf(out, "CNI Plugins:     %s (%s)\n", plan.CNI.Version, plan.CNI.Source)
+		fmt.Fprintf(out, "CNI Plugins:     %s (%s)\n", hide(plan.CNI.Version), plan.CNI.Source)
 	}
 	fmt.Fprintf(out, "Rolling Restart: servers one by one, clients %d at a time (health timeout %ds)\n",
 		plan.Upgrade.MaxParallelClients, plan.Upgrade.HealthTimeout)
 	fmt.Fprintf(out, "Gossip Encrypt:  %t\n", plan.Security.GossipEncryptionKey != "")
-	fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", plan.Network.InterfacePrefix, plan.Network.InterfaceSuffix)
+	fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", hide(plan.Network.InterfacePrefix), hide(plan.Network.InterfaceSuffix))
 	if plan.Network.BindAddress != "" {
-		fmt.Fprintf(out, "Listen Address:  %s\n", plan.Network.BindAddress)
+		fmt.Fprintf(out, "Listen Address:  %s\n", hide(plan.Network.BindAddress))
 	} else {
 		fmt.Fprintf(out, "Listen Address:  cluster address of each node (HTTP also on 127.0.0.1)\n")
 	}
-	printFirewall(out, plan)
+	printFirewall(out, plan, hide)
 	fmt.Fprintf(out, "mTLS Security:   %t (Dynamic Worker Pool cert: %t)\n", plan.Security.TLSEnabled, plan.Security.PKI != nil && plan.Security.PKI.GenerateWorkerPoolCert)
 	if td, _ := plan.SPIFFETrustDomain(); td != nil {
-		fmt.Fprintf(out, "SPIFFE IDs:      %s/norca/%s/<server|client>/<node>\n", td, plan.Metadata.Region)
+		fmt.Fprintf(out, "SPIFFE IDs:      %s/norca/%s/<server|client>/<node>\n", hide(td.String()), hide(plan.Metadata.Region))
 	}
 	fmt.Fprintf(out, "Master Nodes (%d nodes):\n", len(plan.Inventory.Masters))
 	for _, m := range plan.Inventory.Masters {
-		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", m.Hostname, m.Host, m.Platform, m.Connection.Mode, nodeLabels(&m, plan, meta))
+		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", hide(m.Hostname), hide(m.Host), m.Platform, m.Connection.Mode, nodeLabels(&m, plan, meta, hide))
 	}
 	fmt.Fprintf(out, "Client Nodes (%d nodes):\n", len(plan.Inventory.Clients))
 	for _, c := range plan.Inventory.Clients {
-		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", c.Hostname, c.Host, c.Platform, c.Connection.Mode, nodeLabels(&c, plan, meta))
+		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", hide(c.Hostname), hide(c.Host), c.Platform, c.Connection.Mode, nodeLabels(&c, plan, meta, hide))
 	}
 	if len(plan.NodePools) > 0 {
 		fmt.Fprintf(out, "Node Pools (%d):\n", len(plan.NodePools))
 		for _, np := range plan.NodePools {
-			fmt.Fprintf(out, "  - %s: %s\n", np.Name, np.Description)
+			fmt.Fprintf(out, "  - %s: %s\n", hide(np.Name), hide(np.Description))
 		}
 	}
 	namespaces := plan.EnsuredNamespaces()
 	fmt.Fprintf(out, "Namespaces (%d):\n", len(namespaces))
 	for _, ns := range namespaces {
-		mode := ""
 		if ns.Implicit {
-			mode = " (always; created when missing)"
+			fmt.Fprintf(out, "  - %s: %s (always; created when missing)\n", ns.Name, ns.Description)
+			continue
 		}
-		fmt.Fprintf(out, "  - %s: %s%s\n", ns.Name, ns.Description, mode)
+		fmt.Fprintf(out, "  - %s: %s\n", hide(ns.Name), hide(ns.Description))
 	}
 	if plan.Network.DynamicPorts != nil {
 		lo, hi := plan.DynamicPortRange()
@@ -265,33 +271,33 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 	if hp := plan.AptPackages(); hp != nil {
 		fmt.Fprintf(out, "APT Repositories (%d):\n", len(hp.Repositories))
 		for _, r := range hp.Repositories {
-			fmt.Fprintf(out, "  - %s: %s %s %v %s\n", r.Name, r.URI, r.Suite, r.Components, rolesLabel(r.Roles, nil))
+			fmt.Fprintf(out, "  - %s: %s %s %s %s\n", hide(r.Name), hide(r.URI), hide(r.Suite), hide(fmt.Sprint(r.Components)), rolesLabel(r.Roles, nil, hide))
 		}
 		fmt.Fprintf(out, "Host Packages (%d):\n", len(hp.Install))
 		for _, p := range hp.Install {
-			version := p.Version
+			version := hide(p.Version)
 			if version == "" {
 				version = "candidate"
 			}
-			fmt.Fprintf(out, "  - %s=%s hold=%t %s\n", p.Name, version, p.Hold, rolesLabel(p.Roles, p.Hosts))
+			fmt.Fprintf(out, "  - %s=%s hold=%t %s\n", hide(p.Name), version, p.Hold, rolesLabel(p.Roles, p.Hosts, hide))
 		}
 	}
 	if hp := plan.DnfPackages(); hp != nil {
 		fmt.Fprintf(out, "dnf Repositories (%d):\n", len(hp.Repositories))
 		for _, r := range hp.Repositories {
-			location := r.BaseURL
+			location := hide(r.BaseURL)
 			if location == "" {
-				location = "metalink " + r.Metalink
+				location = "metalink " + hide(r.Metalink)
 			}
-			fmt.Fprintf(out, "  - %s: %s priority=%d %s\n", r.Name, location, r.Priority, rolesLabel(r.Roles, nil))
+			fmt.Fprintf(out, "  - %s: %s priority=%d %s\n", hide(r.Name), location, r.Priority, rolesLabel(r.Roles, nil, hide))
 		}
 		fmt.Fprintf(out, "Host Packages of dnf (%d):\n", len(hp.Install))
 		for _, p := range hp.Install {
-			version := p.Version
+			version := hide(p.Version)
 			if version == "" {
 				version = "any"
 			}
-			fmt.Fprintf(out, "  - %s-%s hold=%t %s\n", p.Name, version, p.Hold, rolesLabel(p.Roles, p.Hosts))
+			fmt.Fprintf(out, "  - %s-%s hold=%t %s\n", hide(p.Name), version, p.Hold, rolesLabel(p.Roles, p.Hosts, hide))
 		}
 	}
 	if hp := plan.ApkPackages(); hp != nil {
@@ -299,20 +305,20 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 		for _, r := range hp.Repositories {
 			tag := ""
 			if r.Tagged {
-				tag = "@norca-" + r.Name + " "
+				tag = "@norca-" + hide(r.Name) + " "
 			}
-			fmt.Fprintf(out, "  - %s: %s%s %s\n", r.Name, tag, r.URL, rolesLabel(r.Roles, nil))
+			fmt.Fprintf(out, "  - %s: %s%s %s\n", hide(r.Name), tag, hide(r.URL), rolesLabel(r.Roles, nil, hide))
 		}
 		fmt.Fprintf(out, "Host Packages of apk (%d):\n", len(hp.Install))
 		for _, p := range hp.Install {
-			name, version := p.Name, p.Version
+			name, version := hide(p.Name), hide(p.Version)
 			if p.Repository != "" {
-				name += "@norca-" + p.Repository
+				name += "@norca-" + hide(p.Repository)
 			}
 			if version == "" {
 				version = "any"
 			}
-			fmt.Fprintf(out, "  - %s=%s hold=%t %s\n", name, version, p.Hold, rolesLabel(p.Roles, p.Hosts))
+			fmt.Fprintf(out, "  - %s=%s hold=%t %s\n", name, version, p.Hold, rolesLabel(p.Roles, p.Hosts, hide))
 		}
 	}
 	if len(plan.Programs) > 0 {
@@ -323,17 +329,17 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 				// The query of a URL can have a token.
 				source, _, _ = strings.Cut(p.URL, "?")
 			}
-			fmt.Fprintf(out, "  - %s: %s %s\n", p.Name, source, rolesLabel(p.Roles, p.Hosts))
+			fmt.Fprintf(out, "  - %s: %s %s\n", hide(p.Name), hide(source), rolesLabel(p.Roles, p.Hosts, hide))
 		}
 	}
 	if len(plan.Scripts) > 0 {
 		fmt.Fprintf(out, "Scripts (%d):\n", len(plan.Scripts))
 		for _, s := range plan.Scripts {
-			source := s.Path
+			source := hide(s.Path)
 			if source == "" {
 				source = "inline"
 			}
-			fmt.Fprintf(out, "  - %s [%s] %s always=%t %s\n", s.Name, s.Phase, source, s.Always, rolesLabel(s.Roles, s.Hosts))
+			fmt.Fprintf(out, "  - %s [%s] %s always=%t %s\n", hide(s.Name), s.Phase, source, s.Always, rolesLabel(s.Roles, s.Hosts, hide))
 		}
 	}
 	if acl := plan.Security.ACL; acl != nil && len(acl.Policies) > 0 {
@@ -341,9 +347,9 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 		for _, p := range acl.Policies {
 			bound := ""
 			if p.Job != nil {
-				bound = fmt.Sprintf(" (job %s/%s)", p.Job.Namespace, p.Job.JobID)
+				bound = fmt.Sprintf(" (job %s/%s)", hide(p.Job.Namespace), hide(p.Job.JobID))
 			}
-			fmt.Fprintf(out, "  - %s%s\n", p.Name, bound)
+			fmt.Fprintf(out, "  - %s%s\n", hide(p.Name), bound)
 		}
 	}
 	if s := plan.Secrets; s != nil && len(s.Bootstrap) > 0 {
@@ -356,7 +362,7 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 			if b.Type == config.SecretTypeSecret && s.Store == config.SecretStoreExternal {
 				mode = "skipped: external store"
 			}
-			fmt.Fprintf(out, "  - %s %s/%s [%s] (%s)\n", b.Type, b.Namespace, b.Path, strings.Join(sortedKeys(b.Items), ", "), mode)
+			fmt.Fprintf(out, "  - %s %s/%s [%s] (%s)\n", b.Type, hide(b.Namespace), hide(b.Path), hide(strings.Join(sortedKeys(b.Items), ", ")), mode)
 		}
 	}
 	if bindings := plan.AllGitOpsBindings(); len(bindings) > 0 {
@@ -364,40 +370,40 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool) {
 		for _, b := range bindings {
 			repo := b.EffectiveRepo()
 			if b.IsSource() {
-				fmt.Fprintf(out, "  - %s: namespace=%s source=%s mode=%s prune=%t\n", b.Name, b.Namespace, gitops.BindingSource(&b), b.Mode(), b.Prune())
+				fmt.Fprintf(out, "  - %s: namespace=%s source=%s mode=%s prune=%t\n", hide(b.Name), hide(b.Namespace), hide(gitops.BindingSource(&b)), b.Mode(), b.Prune())
 				continue
 			}
 			fmt.Fprintf(out, "  - %s: namespace=%s provider=%s url=%s branch=%s subpath=%s mode=%s prune=%t\n",
-				b.Name, b.Namespace, b.EffectiveProvider(), gitops.SanitizeURL(repo.URL), repo.Branch, repo.Subpath, b.Mode(), b.Prune())
+				hide(b.Name), hide(b.Namespace), b.EffectiveProvider(), hide(gitops.SanitizeURL(repo.URL)), hide(repo.Branch), hide(repo.Subpath), b.Mode(), b.Prune())
 		}
 	}
 }
 
 // printNodeStatus prints the plan compared with the nodes installed by earlier applies.
-func printNodeStatus(out io.Writer, report []engine.NodeStatus) {
+func printNodeStatus(out io.Writer, report []engine.NodeStatus, hide func(string) string) {
 	fmt.Fprintf(out, "Node Status (%d):\n", len(report))
 	for _, n := range report {
 		source := ""
 		if n.Source != "" {
-			source = " (" + n.Source + ")"
+			source = " (" + hide(n.Source) + ")"
 		}
-		fmt.Fprintf(out, "  - %-20s %-15s %-6s %s%s\n", n.Key, n.Host, n.Role, n.Status, source)
+		fmt.Fprintf(out, "  - %-20s %-15s %-6s %s%s\n", hide(n.Key), hide(n.Host), n.Role, n.Status, source)
 	}
 }
 
-func rolesLabel(roles, hosts []string) string {
+func rolesLabel(roles, hosts []string, hide func(string) string) string {
 	label := "(all nodes)"
 	if len(roles) > 0 {
 		label = fmt.Sprintf("(roles: %s)", strings.Join(roles, ", "))
 	}
 	if len(hosts) > 0 {
-		label += fmt.Sprintf(" (hosts: %s)", strings.Join(hosts, ", "))
+		label += fmt.Sprintf(" (hosts: %s)", hide(strings.Join(hosts, ", ")))
 	}
 	return label
 }
 
 // printFirewall summarizes who can reach the Norca ports.
-func printFirewall(out io.Writer, plan *config.DeploymentPlan) {
+func printFirewall(out io.Writer, plan *config.DeploymentPlan, hide func(string) string) {
 	if !plan.Tuning.ApplyFirewallRules {
 		fmt.Fprintf(out, "Firewall:        not managed\n")
 		return
@@ -410,7 +416,7 @@ func printFirewall(out io.Writer, plan *config.DeploymentPlan) {
 		if len(list) == 0 {
 			return "ANY source"
 		}
-		return strings.Join(list, ", ")
+		return hide(strings.Join(list, ", "))
 	}
 	eph := fw.EphemeralCIDRs
 	if len(eph) == 0 {
@@ -449,23 +455,23 @@ func sortedKeys(m map[string]string) []string {
 }
 
 // nodeLabels describes the scheduling labels of a node that runs a client.
-func nodeLabels(n *config.NodeConfig, plan *config.DeploymentPlan, meta bool) string {
+func nodeLabels(n *config.NodeConfig, plan *config.DeploymentPlan, meta bool, hide func(string) string) string {
 	cs := n.ClientSettings
 	if cs == nil {
 		return ""
 	}
 	var parts []string
-	parts = append(parts, "dc="+plan.NodeDatacenter(n))
+	parts = append(parts, "dc="+hide(plan.NodeDatacenter(n)))
 	if cs.NodePool != "" {
-		parts = append(parts, "pool="+cs.NodePool)
+		parts = append(parts, "pool="+hide(cs.NodePool))
 	}
 	if cs.NodeClass != "" {
-		parts = append(parts, "class="+cs.NodeClass)
+		parts = append(parts, "class="+hide(cs.NodeClass))
 	}
 	for _, k := range sortedKeys(cs.Meta) {
-		label := "meta." + k
+		label := "meta." + hide(k)
 		if meta {
-			label += "=" + cs.Meta[k]
+			label += "=" + hide(cs.Meta[k])
 		}
 		parts = append(parts, label)
 	}
