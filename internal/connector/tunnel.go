@@ -123,6 +123,13 @@ func (t *SSHTunnel) name() string {
 	return "bastion " + t.opts.Name + " (" + t.addr() + ")"
 }
 
+// CheckLogin says why a login with a key (a file or its bytes) or a password cannot be
+// tried at all: a file that is not there, a passphrase that does not fit.
+func CheckLogin(keyPath string, keyData []byte, passphrase, password string) error {
+	_, err := authMethods(keyPath, keyData, passphrase, password)
+	return err
+}
+
 // authMethods are the SSH authentications of a key (a file or its bytes)
 // and a password.
 func authMethods(keyPath string, keyData []byte, passphrase, password string) ([]ssh.AuthMethod, error) {

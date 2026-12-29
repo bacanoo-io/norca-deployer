@@ -639,7 +639,7 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 			if r.ca == nil {
 				return certPath + " does not exist", nil
 			}
-			return r.certDue(conn.ReadFile, certPath, keyPath, id)
+			return r.certDue(t.notingEnd(certPath), certPath, keyPath, id)
 		})
 		return changed || c, err
 	}

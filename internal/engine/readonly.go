@@ -128,9 +128,14 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	masters = r.targets(r.plan.Inventory.Masters, true)
 	clients = r.targets(r.plan.Inventory.Clients, false)
 	all := slices.Concat(masters, clients)
+	toRead, mustAnswer := all, masters
 	ctx = r.reading.ctx
-	r.openBastions(ctx)
-	r.probeAll(ctx, all)
+	if r.check == nil {
+		r.openBastions(ctx)
+	} else if toRead, mustAnswer, err = r.installedOnly(all); err != nil {
+		return nil, nil, err
+	}
+	r.probeAll(ctx, toRead)
 	// The checks go through the nodes one after the other, and each node that
 	// does not answer any more would hold them up. So all are asked at once
 	// first, with the questions of the checks: a connection whose limit is over fails
@@ -140,7 +145,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			r.askAhead(t)
 		}
 	})
-	for _, check := range r.checksBeforeChange(masters, all) {
+	for _, check := range r.checksBeforeChange(mustAnswer, all) {
 		if err := check(); err != nil && ctx.Err() == nil {
 			r.reading.refuse(err)
 		}

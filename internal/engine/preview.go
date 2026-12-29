@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -37,6 +38,9 @@ type NodePlan struct {
 	Restart, Starts bool
 	Reason          string
 	Changes         []PlanChange
+	// CertEnd is the end of the certificate that its agent has now. Zero: the node
+	// has none, or it was not read.
+	CertEnd time.Time
 }
 
 // PlanChange is one change of a node. It has no secret: what of a file cannot be
@@ -87,7 +91,7 @@ func (r *Runner) PreviewNodes(ctx context.Context) ([]NodePlan, error) {
 
 // nodePlan is the plan of a node that was read, with its secrets.
 func (r *Runner) nodePlan(t *target) nodeDraft {
-	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster)}
+	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster), CertEnd: t.certEnd}
 	end := r.reading.ctx.Err()
 	switch {
 	case !t.compared && end != nil && (t.err == nil || errors.Is(t.err, end)):

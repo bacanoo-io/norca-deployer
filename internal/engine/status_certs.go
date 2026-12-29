@@ -37,23 +37,10 @@ func (s *statusRun) certificateLines() []StatusLine {
 	file := func(kind, name, path string, limit func(*x509.Certificate) time.Duration) {
 		res = append(res, s.fileCertificate(kind, name, path, limit))
 	}
-	p := s.plan
-	if p.Security.TLSEnabled {
-		path, _, _ := caPaths(p)
-		file("cluster_ca", "cluster CA", path, caLimit)
+	for _, ca := range caFiles(s.plan) {
+		file(ca.kind, ca.name, ca.path, caLimit)
 	}
-	if p.NodeScaling != nil && p.NodeScaling.Enabled {
-		file("node_ca", "node CA", filepath.Join(p.BaseDir(), "certs", "node-ca-"+p.Metadata.Region+".pem"), caLimit)
-	}
-	if p.Libvirt.MigrationOn() {
-		path, _, _ := libvirtCAPaths(p)
-		file("libvirt_ca", "libvirt CA", path, caLimit)
-	}
-	if p.Security.RegionLinks != nil {
-		path, _, _ := p.LinkRootPaths()
-		file("link_root", "link root", path, caLimit)
-	}
-	if p.Security.TLSEnabled {
+	if s.plan.Security.TLSEnabled {
 		for _, n := range slices.Concat(s.servers, s.clients) {
 			res = append(res, s.nodeCertificateLine(n))
 		}
@@ -63,6 +50,29 @@ func (s *statusRun) certificateLines() []StatusLine {
 	}
 	res = append(res, s.scaledCertificates()...)
 	return append(res, s.joinRecords()...)
+}
+
+// caFile is the certificate of a CA of the plan on this machine.
+type caFile struct{ kind, name, path string }
+
+func caFiles(p *config.DeploymentPlan) []caFile {
+	var res []caFile
+	if p.Security.TLSEnabled {
+		path, _, _ := caPaths(p)
+		res = append(res, caFile{"cluster_ca", "cluster CA", path})
+	}
+	if p.NodeScaling != nil && p.NodeScaling.Enabled {
+		res = append(res, caFile{"node_ca", "node CA", filepath.Join(p.BaseDir(), "certs", "node-ca-"+p.Metadata.Region+".pem")})
+	}
+	if p.Libvirt.MigrationOn() {
+		path, _, _ := libvirtCAPaths(p)
+		res = append(res, caFile{"libvirt_ca", "libvirt CA", path})
+	}
+	if p.Security.RegionLinks != nil {
+		path, _, _ := p.LinkRootPaths()
+		res = append(res, caFile{"link_root", "link root", path})
+	}
+	return res
 }
 
 // caLimit is what is left of a CA when a status marks it: that of the warning of an apply.

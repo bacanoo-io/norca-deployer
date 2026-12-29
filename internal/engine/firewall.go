@@ -38,6 +38,10 @@ func (r *Runner) configureFirewall(t *target) error {
 		dependsOn(p, firewallRules, on)
 		return nil
 	}
+	if key := r.sourceNotRead(t); key != "" {
+		p.Record(connector.NodeChange{Kind: connector.ChangeUnknown, What: firewallRules + ": the address of " + key + " is not known, as it was not read"})
+		return nil
+	}
 	res, err := firewall.Configure(t.conn, spec)
 	switch {
 	case errors.Is(err, firewall.ErrNoProgram):
@@ -184,12 +188,18 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 		}
 		key := config.NodeKey(t.node)
 		if t.err != nil || t.conn == nil {
+			if r.addressReadBefore(t) {
+				continue
+			}
 			r.allocMigrateUnreached[key] = true
 			missed = append(missed, t.node.Host)
 			continue
 		}
 		out, err := connector.Query(t.conn, interfaceAddresses)
 		if err != nil {
+			if r.addressReadBefore(t) {
+				continue
+			}
 			r.allocMigrateUnreached[key] = true
 			missed = append(missed, t.node.Host)
 			continue

@@ -146,6 +146,9 @@ type Runner struct {
 	// stack changed, and why.
 	PlanStacks bool
 
+	// check is set in the run of a NodeChecker.
+	check *nodeCheckRun
+
 	// reading is set in a run that only reads (openReadOnly).
 	reading *reading
 }
@@ -215,7 +218,9 @@ type target struct {
 	lost bool
 	// compared: such a run is done with the node.
 	compared bool
-	err      error
+	// certEnd is the end of the certificate of the agent, when such a run read it.
+	certEnd time.Time
+	err     error
 
 	// programs are the programs of the node (resolvePrograms).
 	programs []programs.Program
