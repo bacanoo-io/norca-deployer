@@ -10,10 +10,14 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 // FakeConnector records commands and file writes. It is meant for tests.
 type FakeConnector struct {
+	// mu covers the append to Commands: below Limit a command runs beside one
+	// that was left behind.
+	mu       sync.Mutex
 	Commands []string
 	Files    map[string][]byte
 	Modes    map[string]os.FileMode
@@ -60,7 +64,9 @@ func (f *FakeConnector) ExecuteStdout(cmd string) (string, error) {
 
 // stdout is the answer of a command without Stderr.
 func (f *FakeConnector) stdout(cmd string) (string, error) {
+	f.mu.Lock()
 	f.Commands = append(f.Commands, cmd)
+	f.mu.Unlock()
 	if f.Handler != nil {
 		if out, err, ok := f.Handler(cmd); ok {
 			return out, err

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -81,6 +82,47 @@ func TestLimit_Abort(t *testing.T) {
 		}
 		_ = conn.Close()
 	})
+}
+
+// slowEscalation is a connection whose SetEscalation takes a while.
+type slowEscalation struct {
+	*deafConn
+	set []Escalation
+}
+
+var _ Escalator = (*slowEscalation)(nil)
+
+func (c *slowEscalation) ExecuteAsUser(cmd string) (string, error) { return c.ExecuteCommand(cmd) }
+
+func (c *slowEscalation) SetEscalation(esc Escalation) error {
+	time.Sleep(time.Hour)
+	c.set = append(c.set, esc)
+	return nil
+}
+
+// SetEscalation changes the connection and asks no node, so it is never left
+// behind. After an operation that was, it does not touch the connection.
+func TestLimit_SetEscalation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &slowEscalation{deafConn: newDeafConn()}
+		conn := Limit(t.Context(), inner, time.Minute)
+		if err := SetEscalation(conn, EscalationDoas); err != nil || !slices.Equal(inner.set, []Escalation{EscalationDoas}) {
+			t.Errorf("error %v, set %q", err, inner.set)
+		}
+		if _, err := conn.ExecuteCommand("hang"); !errors.Is(err, errNoAnswer) {
+			t.Errorf("no answer: %v", err)
+		}
+		if err := SetEscalation(conn, EscalationSudo); !errors.Is(err, errNoAnswer) || len(inner.set) != 1 {
+			t.Errorf("after it: error %v, set %q", err, inner.set)
+		}
+		_ = conn.Close()
+	})
+	inner := &slowEscalation{deafConn: newDeafConn()}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := SetEscalation(Limit(ctx, inner, time.Minute), EscalationSudo); !errors.Is(err, context.Canceled) || len(inner.set) != 0 {
+		t.Errorf("after an abort: error %v, set %q", err, inner.set)
+	}
 }
 
 func TestLimited_LateConnectionIsClosed(t *testing.T) {

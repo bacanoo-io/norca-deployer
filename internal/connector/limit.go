@@ -22,6 +22,9 @@ const closeLimit = 5 * time.Second
 //
 // What was left behind ends with Close, at the latest. So this is for a run that
 // only reads: nobody knows how far a write came.
+//
+// CleanupNode and Close run beside an operation that was left behind, so conn must
+// allow that. An SSHConnector does: each command has a session of its own.
 func Limit(ctx context.Context, conn Connector, d time.Duration) Connector {
 	return &limitedConn{conn: conn, ctx: ctx, limit: d}
 }
@@ -93,14 +96,22 @@ func await[T any](ctx context.Context, d time.Duration, f func() (T, error), lat
 	return none, err
 }
 
+// over says why no operation starts any more: an earlier one had no answer, or ctx
+// is done.
+func (c *limitedConn) over() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gone != nil {
+		return c.gone
+	}
+	return c.ctx.Err()
+}
+
 // limited runs an operation of c.
 func limited[T any](c *limitedConn, f func() (T, error)) (T, error) {
-	c.mu.Lock()
-	gone := c.gone
-	c.mu.Unlock()
-	if gone != nil {
+	if err := c.over(); err != nil {
 		var none T
-		return none, gone
+		return none, err
 	}
 	res, err := await(c.ctx, c.limit, f, nil)
 	if errors.Is(err, errNoAnswer) {
@@ -128,8 +139,13 @@ func (c *limitedConn) ExecuteAsUser(cmd string) (string, error) {
 	return limited(c, func() (string, error) { return ExecuteAsUser(c.conn, cmd) })
 }
 
+// SetEscalation asks no node, so it runs here and is never left behind. It changes
+// the connection without a lock, and so not beside an operation that was.
 func (c *limitedConn) SetEscalation(esc Escalation) error {
-	return c.do(func() error { return SetEscalation(c.conn, esc) })
+	if err := c.over(); err != nil {
+		return err
+	}
+	return SetEscalation(c.conn, esc)
 }
 
 func (c *limitedConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
