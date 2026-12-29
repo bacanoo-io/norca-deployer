@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/bacanoo-io/norca-deployer/internal/hclerror"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 )
 
@@ -111,7 +112,7 @@ func readShape(ws *WrittenStack) (*stackShape, error) {
 
 		f, diags := hclsyntax.ParseConfig(ws.Files[name], where, hcl.InitialPos)
 		if diags.HasErrors() {
-			errs = append(errs, diags)
+			errs = append(errs, hclerror.First(diags))
 
 			continue
 		}

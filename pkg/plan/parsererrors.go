@@ -103,32 +103,6 @@ func hclReason(msg string, advise bool) string {
 	return msg
 }
 
-// hcl2Details are the summaries of HCL2 whose details have no text of the file.
-var hcl2Details = []string{
-	"Argument or block definition required", "Extra characters after expression", "Extra characters after interpolation expression",
-	"Invalid 'for' directive", "Invalid 'for' expression", "Invalid argument name", "Invalid attribute name", "Invalid block definition",
-	"Invalid character", "Invalid character encoding", "Invalid expression", "Invalid multi-line string", "Invalid number literal",
-	"Invalid single-argument block definition", "Invalid template directive", "Missing argument separator", "Missing attribute separator",
-	"Missing attribute value", "Missing close bracket on index", "Missing close bracket on splat index", "Missing closing parenthesis",
-	"Missing expression", "Missing false expression in conditional", "Missing function name", "Missing item separator",
-	"Missing key/value separator", "Missing newline after argument", "Missing newline after block definition", "Missing open parenthesis",
-	"Nested splat expression not allowed", "Unbalanced parentheses", "Unclosed configuration block", "Unclosed configuration body",
-	"Unclosed template interpolation sequence", "Unexpected comma after argument", "Unterminated function call",
-	"Unterminated object constructor expression", "Unterminated string literal", "Unterminated template string",
-	"Unterminated tuple constructor expression",
-}
-
-// Error has the reason of HCL2 without a text of the file: the summaries never
-// have one.
-func (e *hcl2Error) Error() string {
-	msg := fmt.Sprintf("%s: %s", e.first.Subject, e.first.Summary)
-	if slices.Contains(hcl2Details, e.first.Summary) {
-		msg += "; " + e.first.Detail
-	}
-
-	return msg
-}
-
 // yamlReasons are the beginnings of the reasons of YAML, which go on without a
 // text of the file.
 var yamlReasons = []string{

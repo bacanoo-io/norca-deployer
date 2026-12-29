@@ -16,6 +16,8 @@ import (
 	hclparser "github.com/hashicorp/hcl/hcl/parser"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/bacanoo-io/norca-deployer/internal/hclerror"
 )
 
 // A key of a plan whose value is text in a language of its own (a stack.hcl,
@@ -43,23 +45,7 @@ type cutPlan struct {
 	texts map[string]string
 	// notHCL2 is why the plan does not parse as HCL2 syntax, nil when it does.
 	// src is then the plan as it is, and a content block in it is no text.
-	notHCL2 *hcl2Error
-}
-
-// hcl2Error is the first place of a file where it is no HCL2 syntax.
-type hcl2Error struct{ first *hcl.Diagnostic }
-
-// start is where the error is.
-func (e *hcl2Error) start() hcl.Pos { return e.first.Subject.Start }
-
-// firstOfHCL2 is the first error in a file. The ones after it are often no
-// mistakes: after a forgotten quote, texts and code change places in the rest
-// of the file. The library has the errors of single characters before the ones
-// of the syntax, so its first one can be a later one of the file.
-func firstOfHCL2(diags hcl.Diagnostics) *hcl2Error {
-	return &hcl2Error{slices.MinFunc(diags, func(a, b *hcl.Diagnostic) int {
-		return cmp.Compare(a.Subject.Start.Byte, b.Subject.Start.Byte)
-	})}
+	notHCL2 *hclerror.Error
 }
 
 // stopsElsewhere reports whether HCL2 stops at another line of the file than
@@ -67,7 +53,7 @@ func firstOfHCL2(diags hcl.Diagnostics) *hcl2Error {
 func (cut *cutPlan) stopsElsewhere(err error) bool {
 	at, ok := errors.AsType[*hclparser.PosError](err)
 
-	return ok && cut.notHCL2 != nil && cut.notHCL2.start().Line != at.Pos.Line
+	return ok && cut.notHCL2 != nil && cut.notHCL2.Place().Start.Line != at.Pos.Line
 }
 
 // missingQuotes is the error of a value that HCL reads as a word of its own.
@@ -81,8 +67,8 @@ func (cut *cutPlan) wrongReference() error {
 		return nil
 	}
 
-	at := cut.notHCL2.start()
-	place := func(line int) string { return fmt.Sprintf("%s:%d", cut.notHCL2.first.Subject.Filename, line) }
+	at := cut.notHCL2.Place().Start
+	place := func(line int) string { return fmt.Sprintf("%s:%d", cut.notHCL2.Place().Filename, line) }
 
 	switch open, inText := cut.openAt(at.Byte); {
 	case inText:
@@ -180,7 +166,7 @@ func cutContentBlocksOf(data []byte, filename string, t reflect.Type) (cutPlan, 
 	}
 
 	if diags.HasErrors() {
-		return cutPlan{src: data, notHCL2: firstOfHCL2(diags)}, nil
+		return cutPlan{src: data, notHCL2: hclerror.First(diags)}, nil
 	}
 
 	body, ok := file.Body.(*hclsyntax.Body)

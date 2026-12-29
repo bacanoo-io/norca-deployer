@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/bacanoo-io/norca-deployer/internal/hclerror"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -352,7 +353,7 @@ func sensitiveVariablesHCL(names []string, typed bool) []byte {
 func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
 	file, diags := hclwrite.ParseConfig(f.Data, f.Path, hcl.InitialPos)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%s: %s", f.Path, diags.Error())
+		return nil, hclerror.First(diags)
 	}
 
 	var cfg *hclwrite.Body
@@ -390,7 +391,7 @@ func (s *Stack) authMethodSecret(f File, r *values.Resolver) ([]byte, error) {
 func (s *Stack) volumeSecrets(f File, r *values.Resolver) ([]byte, error) {
 	file, diags := hclwrite.ParseConfig(f.Data, f.Path, hcl.InitialPos)
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("%s: %s", f.Path, diags.Error())
+		return nil, hclerror.First(diags)
 	}
 
 	var (
@@ -439,7 +440,7 @@ func (s *Stack) volumeSecrets(f File, r *values.Resolver) ([]byte, error) {
 func (s *Stack) secretsAttribute(path string, r *values.Resolver, attr *hclwrite.Attribute) error {
 	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), path, hcl.InitialPos)
 	if diags.HasErrors() {
-		return fmt.Errorf("%s: secrets: %s", path, diags.Error())
+		return fmt.Errorf("%s: secrets: %w", path, hclerror.First(diags))
 	}
 
 	v, diags := expr.Value(nil)
@@ -567,7 +568,7 @@ func (s *Stack) sensitiveAttribute(path string, r *values.Resolver, body *hclwri
 
 	expr, diags := hclsyntax.ParseExpression(attr.Expr().BuildTokens(nil).Bytes(), path, hcl.InitialPos)
 	if diags.HasErrors() {
-		return false, fmt.Errorf("%s: %s: %s", path, label, diags.Error())
+		return false, fmt.Errorf("%s: %s: %w", path, label, hclerror.First(diags))
 	}
 
 	v, diags := expr.Value(nil)

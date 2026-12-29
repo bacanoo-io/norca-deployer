@@ -21,6 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/hclerror"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -75,7 +76,7 @@ func Format(root string, check bool) (*FormatResult, error) {
 		}
 		if _, d := hclsyntax.ParseConfig(src, rel, hcl.InitialPos); d.HasErrors() {
 			res.Invalid = append(res.Invalid, rel)
-			diags = append(diags, fmt.Errorf("%s", d.Error()))
+			diags = append(diags, hclerror.First(d))
 			return nil
 		}
 		out := hclwrite.Format(src)

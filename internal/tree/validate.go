@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/hclerror"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -39,7 +40,7 @@ func CheckSyntax(stacks []*Stack) error {
 			// The error names the file of the workbook, not the one of
 			// the generated module.
 			if _, diags := hclsyntax.ParseConfig(s.Files[name], s.SourceOf(name), hcl.InitialPos); diags.HasErrors() {
-				errs = append(errs, fmt.Errorf("stack %s: %w", s.Name, diags))
+				errs = append(errs, fmt.Errorf("stack %s: %w", s.Name, hclerror.First(diags)))
 			}
 		}
 	}
