@@ -413,6 +413,12 @@ func TestRotateCA_Refuses(t *testing.T) {
 		}, []string{"--ca-key", "norca-ca-new-", "another name"}},
 		{"content for a path", true, func(t *testing.T, c *rotateCase) { c.o.CAKey = readFile(t, c.o.CAKey) }, []string{"--ca-key", "not its content"}},
 		{"nobody was asked", false, func(_ *testing.T, c *rotateCase) { c.o.Immediately = true }, []string{"--immediately", "--yes"}},
+		{"nobody was asked, and the key is missing", false, func(t *testing.T, c *rotateCase) {
+			c.o.Immediately = true
+			if err := os.Remove(caKeyFile(c.plan)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"norca-ca-key.pem", "--lost-key"}},
 		{"cancel with others", false, func(_ *testing.T, c *rotateCase) { c.o.Cancel, c.o.LostKey = true, true }, []string{"--cancel"}},
 		{"cancel without a rotation", false, func(_ *testing.T, c *rotateCase) { c.o.Cancel = true }, []string{"no rotation"}},
 	} {

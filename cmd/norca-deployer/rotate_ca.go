@@ -64,13 +64,14 @@ func newRotateCACmd() *cobra.Command {
 				}
 				return nil
 			}
-			if o.Immediately && !o.Yes {
+			res, err := engine.RotateCA(plan, vault, o, time.Now())
+			if errors.Is(err, engine.ErrNotAgreed) {
 				if !confirmWith(cmd, immediatelyQuestion(plan)) {
 					return errors.New("nothing was prepared")
 				}
 				o.Yes = true
+				res, err = engine.RotateCA(plan, vault, o, time.Now())
 			}
-			res, err := engine.RotateCA(plan, vault, o, time.Now())
 			if err != nil {
 				return err
 			}

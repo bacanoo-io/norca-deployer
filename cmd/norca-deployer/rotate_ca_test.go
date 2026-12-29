@@ -157,6 +157,7 @@ func TestPkiRotateCA_Usage(t *testing.T) {
 	for _, args := range [][]string{
 		{"x"}, {"--show", "--cancel"}, {"--show", "--yes"}, {"--show", "--lost-key"}, {"--show", "--immediately"}, {"--show", "--ca-cert", "a", "--ca-key", "b"},
 		{"--cancel", "--lost-key"}, {"--cancel", "--immediately"}, {"--ca-cert", "a"}, {"--ca-key", "a"},
+		{"--yes"}, {"--yes", "--lost-key"}, {"--cancel", "--yes"},
 		{"--ca-cert", "a", "--ca-key", string(key)},
 	} {
 		code, stdout, stderr := execute(t, append([]string{"pki", "rotate-ca", "-c", plan}, args...)...)
@@ -221,6 +222,10 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	wantText(t, "stdout", stdout, "all steps in one apply")
 	if _, _, err := run("", "--cancel"); err == nil {
 		t.Error("--cancel with --immediately is accepted")
+	}
+	// Nobody has to answer a question about a rotation that cannot begin.
+	if _, stderr, err := run("yes\n"); err == nil || !strings.Contains(err.Error(), "begun already") || stderr != "" {
+		t.Errorf("a second one: %v, asked %q", err, stderr)
 	}
 	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel"); code != exitOK {
 		t.Fatal(stderr)

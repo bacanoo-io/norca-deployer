@@ -129,12 +129,11 @@ func ShowCARotation(plan *config.DeploymentPlan, vault *crypto.Vault) (*CARotati
 // the options, and writes the state. The CA of today stays the one of the cluster. With Cancel
 // it gives up a rotation. A rotation that could not end well is refused here, before a node
 // knows about it.
+//
+// With Immediately and without Yes the error is ErrNotAgreed when nothing else is in the way.
 func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOptions, now time.Time) (*CARotationReport, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
-	}
-	if o.Immediately && !o.Yes {
-		return nil, errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: answer the question with yes, or give --yes")
 	}
 	files := newCARotationFiles(plan, state.New(plan, vault), false)
 	if noLocalFile(files.state) { // the files of a rotation that runs have these names
@@ -195,6 +194,9 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	for _, region := range regions {
 		rot.Regions[region] = &caRegion{}
 	}
+	if o.Immediately && !o.Yes {
+		return nil, ErrNotAgreed
+	}
 	if err := files.prepare(rot, next.KeyPEM); err != nil {
 		return nil, err
 	}
@@ -225,6 +227,11 @@ func (rot *caRotation) warnings(now time.Time) []string {
 	return res
 }
 
+// ErrNotAgreed is the error of a rotation with Immediately that nobody said yes to. All else is
+// right, so it is time to ask.
+var ErrNotAgreed = errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: " +
+	"answer the question with yes, or give --yes")
+
 var errNoCARotation = errors.New("there is no rotation of the cluster CA")
 
 func errCARotationRuns(rot *caRotation, path string) error {
@@ -250,6 +257,8 @@ func (o RotateCAOptions) Check() error {
 		return errors.New("--cancel gives up a rotation and goes with no option of a new one")
 	case (o.CACert == "") != (o.CAKey == ""):
 		return errors.New("--ca-cert and --ca-key name the two files of the next CA, and one of them is missing")
+	case o.Yes && !o.Immediately:
+		return errors.New("--yes goes with --immediately only")
 	}
 	return nil
 }
