@@ -220,6 +220,7 @@ type runFlags struct {
 	treeConfig string
 	adopt      bool
 	full       bool
+	force      bool
 }
 
 // treeApplier is the applier of the tree bindings, with the startup
@@ -245,53 +246,47 @@ const treeConfigUsage = "Startup configuration of the workbook commands for work
 // and the errors.
 const flagsBinding = "command-line"
 
-// resolveBinding returns the binding to run: the one of --binding, the first
-// of the plan when the flags name no repository, or one made of the flags;
-// and the plan it is of, nil for one made of the flags.
-func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *config.DeploymentPlan, error) {
-	b := &config.GitOpsBinding{}
-	var plan *config.DeploymentPlan
+// pickBinding returns the binding to run: the one of --binding, the first of
+// the plan when the flags name no repository, or one made of the flags; and the
+// plan it is of, nil for one made of the flags. Its secrets are not resolved.
+func (f *runFlags) pickBinding() (*config.GitOpsBinding, *config.DeploymentPlan, error) {
 	if f.url == "" {
-		var err error
-		plan, err = config.LoadFromFile(configFile)
+		plan, err := config.LoadFromFile(configFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("--url or a binding in the configuration is required: %w", err)
 		}
-		bindings, err := plan.ResolvedGitOpsBindings(planResolver(plan))
-		if err != nil {
-			return nil, nil, err
-		}
-		for i := range bindings {
-			if f.binding == "" || bindings[i].Name == f.binding {
-				b = &bindings[i]
-				break
+		for _, b := range plan.AllGitOpsBindings() {
+			if f.binding == "" || b.Name == f.binding {
+				return &b, plan, nil
 			}
 		}
-		switch {
-		case b.Name == "" && f.binding != "":
+		if f.binding != "" {
 			return nil, nil, fmt.Errorf("binding %q is not in the plan %s", f.binding, configFile)
-		case b.Name == "":
-			return nil, nil, errors.New("--url or a configured binding is required")
 		}
-	} else {
-		b.Name = flagsBinding
-		// Without --provider, the host of the URL says which it is: a
-		// binding without one would be forgejo, and its archive asked for
-		// at GitHub.
-		b.Provider = cmp.Or(f.provider, gitops.DetectProvider(f.url))
-		repo := &config.RepoConfig{URL: f.url}
-		switch b.EffectiveProvider() {
-		case "gitea":
-			b.Gitea = repo
-		case "github":
-			b.GitHub = &config.GitHubConfig{RepoConfig: *repo}
-		case "gitlab":
-			b.GitLab = &config.GitLabConfig{RepoConfig: *repo}
-		default:
-			b.Forgejo = repo
-		}
+		return nil, nil, errors.New("--url or a configured binding is required")
 	}
 
+	// Without --provider, the host of the URL says which it is: a binding
+	// without one would be forgejo, and its archive asked for at GitHub.
+	b := &config.GitOpsBinding{Name: flagsBinding, Provider: cmp.Or(f.provider, gitops.DetectProvider(f.url))}
+	repo := &config.RepoConfig{URL: f.url}
+	switch b.EffectiveProvider() {
+	case "gitea":
+		b.Gitea = repo
+	case "github":
+		b.GitHub = &config.GitHubConfig{RepoConfig: *repo}
+	case "gitlab":
+		b.GitLab = &config.GitLabConfig{RepoConfig: *repo}
+	default:
+		b.Forgejo = repo
+	}
+	return b, nil, nil
+}
+
+// withFlags is a copy of a binding with what the flags change of it. The binding
+// is of the plan and stays as it is.
+func (f *runFlags) withFlags(cmd *cobra.Command, of *config.GitOpsBinding) (*config.GitOpsBinding, error) {
+	b := *of
 	if f.namespace != "" {
 		b.Namespace = f.namespace
 	}
@@ -299,7 +294,6 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *c
 		b.Region = f.region
 	}
 
-	// The flags change a copy of the policy: the binding is of the plan.
 	policy := config.GitOpsPolicy{}
 	if b.Policy != nil {
 		policy = *b.Policy
@@ -309,7 +303,7 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *c
 	case config.GitOpsModeApply, config.GitOpsModePlanOnly:
 		policy.Mode = f.mode
 	default:
-		return nil, nil, fmt.Errorf("--mode %q is not %s or %s", f.mode, config.GitOpsModeApply, config.GitOpsModePlanOnly)
+		return nil, fmt.Errorf("--mode %q is not %s or %s", f.mode, config.GitOpsModeApply, config.GitOpsModePlanOnly)
 	}
 	if cmd.Flags().Changed("prune") {
 		policy.Prune = f.prune
@@ -317,7 +311,6 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *c
 	b.Policy = &policy
 
 	if len(f.vars) > 0 {
-		// A copy too: the values are of the plan.
 		values := make(map[string]any, len(b.Values)+len(f.vars))
 		maps.Copy(values, b.Values)
 		b.Values = values
@@ -325,86 +318,147 @@ func (f *runFlags) resolveBinding(cmd *cobra.Command) (*config.GitOpsBinding, *c
 	for _, v := range f.vars {
 		k, val, ok := strings.Cut(v, "=")
 		if !ok || k == "" {
-			return nil, nil, fmt.Errorf("--var %q: expected name=value", v)
+			return nil, fmt.Errorf("--var %q: expected name=value", v)
 		}
 		b.Values[k] = val
 	}
-	return b, plan, nil
+	return &b, nil
 }
 
-// options applies the flags to the fetch options of a binding.
-func (f *runFlags) options(b *config.GitOpsBinding) (*gitops.FetchOptions, error) {
-	opts := gitops.FetchOptionsFor(b)
-	if f.branch != "" {
-		opts.Branch, opts.Ref = f.branch, ""
+// resolved is the binding that runs: a binding of the plan with its secrets, and
+// what the flags change of it. No secret of another binding is read.
+func (f *runFlags) resolved(cmd *cobra.Command, of *config.GitOpsBinding, plan *config.DeploymentPlan) (*config.GitOpsBinding, error) {
+	if plan != nil {
+		bindings, _, err := config.ResolveGitOps(plan.BaseDir(), []config.GitOpsBinding{*of}, nil, planResolver(plan))
+		if err != nil {
+			return nil, err
+		}
+		of = &bindings[0]
 	}
-	if f.tag != "" {
-		opts.Tag, opts.Branch, opts.Ref = f.tag, "", ""
-	}
-	if f.ref != "" {
-		opts.Ref = f.ref
-	}
-	opts.CommitSHA = f.commit
-	if f.subpath != "" {
-		opts.Subpath = f.subpath
-	}
-	if f.apiURL != "" {
-		opts.APIURL = f.apiURL
-	}
+	return f.withFlags(cmd, of)
+}
 
+// namesRevision reports whether a flag says what to fetch, which counts before
+// the tag or branch that the binding follows.
+func (f *runFlags) namesRevision() bool {
+	return f.branch != "" || f.tag != "" || f.ref != "" || f.commit != ""
+}
+
+// fetchFlags reads the flags of the fetch, with the files and secrets that they
+// name, and returns what they change of the options of a binding.
+func (f *runFlags) fetchFlags() (func(*gitops.FetchOptions), error) {
 	token := f.token
 	if token == "" && f.tokenEnv != "" {
 		token = os.Getenv(f.tokenEnv)
 	}
-	token, err := secretResolver()(token)
-	if err != nil {
+	var password string
+	var err error
+	if token, err = secretResolver()(token); err != nil {
 		return nil, err
 	}
-	if token != "" {
-		opts.Auth.Token = token
-	}
-	if opts.Auth.Username = f.username; f.password != "" {
-		if opts.Auth.Password, err = secretResolver()(f.password); err != nil {
+	if f.password != "" {
+		if password, err = secretResolver()(f.password); err != nil {
 			return nil, err
 		}
 	}
-	if f.sshKeyFile != "" {
-		data, err := os.ReadFile(f.sshKeyFile)
+	var sshKey, knownHosts, caCert string
+	for _, file := range []struct {
+		path string
+		text *string
+	}{{f.sshKeyFile, &sshKey}, {f.knownHosts, &knownHosts}, {f.caCert, &caCert}} {
+		if file.path == "" {
+			continue
+		}
+		data, err := os.ReadFile(file.path)
 		if err != nil {
 			return nil, err
 		}
-		opts.Auth.SSHPrivateKey = string(data)
+		*file.text = string(data)
 	}
-	if f.knownHosts != "" {
-		data, err := os.ReadFile(f.knownHosts)
-		if err != nil {
-			return nil, err
-		}
-		opts.Auth.KnownHosts = string(data)
-	}
-	if f.caCert != "" {
-		data, err := os.ReadFile(f.caCert)
-		if err != nil {
-			return nil, err
-		}
-		opts.TLS.CACertPEM = string(data)
-	}
-	if f.insecure {
-		opts.TLS.InsecureSkipVerify = true
-	}
-	if f.noVerify {
-		opts.VerifyKeys = nil
-	} else if len(f.verifyKeys) > 0 {
-		opts.VerifyKeys = nil
+	var verifyKeys []string
+	if !f.noVerify {
 		for _, file := range f.verifyKeys {
 			data, err := os.ReadFile(file)
 			if err != nil {
 				return nil, err
 			}
-			opts.VerifyKeys = append(opts.VerifyKeys, string(data))
+			verifyKeys = append(verifyKeys, string(data))
 		}
 	}
-	return opts, nil
+
+	return func(opts *gitops.FetchOptions) {
+		if f.branch != "" {
+			opts.Branch, opts.Ref = f.branch, ""
+		}
+		if f.tag != "" {
+			opts.Tag, opts.Branch, opts.Ref = f.tag, "", ""
+		}
+		opts.Ref = cmp.Or(f.ref, opts.Ref)
+		opts.CommitSHA = f.commit
+		opts.Subpath = cmp.Or(f.subpath, opts.Subpath)
+		opts.APIURL = cmp.Or(f.apiURL, opts.APIURL)
+		opts.Auth.Token = cmp.Or(token, opts.Auth.Token)
+		opts.Auth.Username = f.username
+		opts.Auth.Password = cmp.Or(password, opts.Auth.Password)
+		if f.sshKeyFile != "" {
+			opts.Auth.SSHPrivateKey = sshKey
+		}
+		if f.knownHosts != "" {
+			opts.Auth.KnownHosts = knownHosts
+		}
+		if f.caCert != "" {
+			opts.TLS.CACertPEM = caCert
+		}
+		if f.insecure {
+			opts.TLS.InsecureSkipVerify = true
+		}
+		if f.noVerify || len(f.verifyKeys) > 0 {
+			opts.VerifyKeys = verifyKeys
+		}
+	}, nil
+}
+
+// state reads the status of a binding of the plan, as far as the run needs it: b
+// is the binding with the flags. The error is one of a blocked run when the
+// binding is paused or outside its change window, unless --force runs it anyway.
+func (f *runFlags) state(ctx context.Context, cmd *cobra.Command, runner *gitops.Runner, ofPlan, b *config.GitOpsBinding,
+	head func(*gitops.BindingStatus) (string, error),
+) (*gitops.BindingStatus, error) {
+	follows := gitops.MayFollow(ofPlan) && !f.namesRevision()
+	if b.PlanOnly() && !follows {
+		return &gitops.BindingStatus{}, nil // the run changes nothing
+	}
+
+	st, err := runner.LoadStatus(ctx, ofPlan)
+	switch {
+	case gitops.StatusOf(err) == http.StatusForbidden:
+		var unknown []string
+		if !b.PlanOnly() {
+			unknown = append(unknown, "whether the binding is paused")
+		}
+		if follows {
+			unknown = append(unknown, "which tag or branch the last push chose, and takes the one of the plan")
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] The status of the binding %s was not read: the token has no right %s. The run goes on, but it does not know %s.\n",
+			ofPlan.Name, gitops.StatusRight(ofPlan), strings.Join(unknown, ", nor "))
+		st = &gitops.BindingStatus{}
+	case err != nil:
+		return nil, err
+	}
+	if b.PlanOnly() {
+		return st, nil
+	}
+
+	held, err := st.Held(b, time.Now(), func() (string, error) { return head(st) })
+	switch {
+	case err != nil:
+		return nil, err
+	case held != "" && !f.force:
+		return nil, fmt.Errorf("gitops binding %s: %w: %s, and --force runs the binding anyway", b.Name, tree.ErrBlocked, held)
+	case held != "":
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] --force runs the binding %s, but %s\n", b.Name, held)
+	}
+	return st, nil
 }
 
 func (f *runFlags) run(cmd *cobra.Command) error {
@@ -417,19 +471,38 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	b, plan, err := f.resolveBinding(cmd)
+	ofPlan, plan, err := f.pickBinding()
+	if err != nil {
+		return err
+	}
+	b, err := f.withFlags(cmd, ofPlan)
 	if err != nil {
 		return err
 	}
 	// A take-over the servers refuse of an object this plan creates gets
 	// the hint to adopt once.
 	applier.PlanObjects = tree.PlanObjects(plan)
-	opts, err := f.options(b)
+	flags, err := f.fetchFlags()
 	if err != nil {
 		return err
 	}
-	if opts.Path, err = gitPath(cmd, applier.Config); err != nil {
+	path, err := gitPath(cmd, applier.Config)
+	if err != nil {
 		return err
+	}
+	// fetch is the binding with its secrets, and what to fetch of it.
+	fetch := func(st *gitops.BindingStatus) (*config.GitOpsBinding, *gitops.FetchOptions, error) {
+		b, err := f.resolved(cmd, ofPlan, plan)
+		if err != nil {
+			return nil, nil, err
+		}
+		opts := gitops.FollowOptions(b, st)
+		if f.namesRevision() {
+			opts = gitops.FetchOptionsFor(b)
+		}
+		flags(opts)
+		opts.Path = path
+		return b, opts, nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -437,9 +510,9 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	fmt.Fprintf(out, "=== In-Memory GitOps Fetch & Apply ===\n")
 	fmt.Fprintf(out, "Binding:      %s\n", b.Name)
 	fmt.Fprintf(out, "Provider:     %s\n", b.EffectiveProvider())
-	fmt.Fprintf(out, "Repository:   %s\n", gitops.SanitizeURL(opts.URL))
-	if opts.Subpath != "" {
-		fmt.Fprintf(out, "Subpath:      %s\n", opts.Subpath)
+	fmt.Fprintf(out, "Repository:   %s\n", gitops.SanitizeURL(b.EffectiveRepo().URL))
+	if subpath := cmp.Or(f.subpath, b.EffectiveRepo().Subpath); subpath != "" {
+		fmt.Fprintf(out, "Subpath:      %s\n", subpath)
 	}
 	fmt.Fprintf(out, "Target:       namespace %q, region %q (mode: %s, prune: %t)\n", b.Namespace, b.Region, b.Mode(), b.Prune())
 
@@ -460,6 +533,32 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, AdoptFlag: "norca-deployer gitops run --adopt", Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
+	// The status of the binding, and only then its secrets: a binding that does
+	// not run needs none.
+	st := &gitops.BindingStatus{}
+	if plan != nil {
+		st, err = f.state(ctx, cmd, &runner, ofPlan, b, func(st *gitops.BindingStatus) (string, error) {
+			b, opts, err := fetch(st)
+			if err != nil {
+				return "", err
+			}
+			head, err := runner.Head(ctx, b, opts)
+			if err != nil {
+				return "", fmt.Errorf("gitops binding %s: %w", b.Name, err)
+			}
+			return head, nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	b, opts, err := fetch(st)
+	if err != nil {
+		return err
+	}
+	if ref := gitops.Following(b, st); ref != "" && !f.namesRevision() {
+		fmt.Fprintf(out, "Follows:      %s, which a push chose\n", ref)
+	}
 	// Without verify keys the run asks the servers before it sends the
 	// stack to apply: only servers that evaluate stacks in a process of
 	// their own take an unsigned one.
@@ -830,7 +929,20 @@ func newGitOpsCmd() *cobra.Command {
 	runCmd := &cobra.Command{
 		Use:   "run",
 		Short: "Fetch a stack directory into memory and have the servers plan and apply it",
-		Args:  usageArgs(cobra.NoArgs),
+		Long: `Fetch a stack directory into memory and have the servers plan and apply it: that of a
+binding of the plan (--binding, by default the first), or that of the repository --url.
+
+A binding of the plan runs at the tag or branch that it follows: the one of the last
+push that its webhook filters let in, else the one that the plan names. --branch, --tag,
+--ref and --commit name another one.
+
+A binding that is paused or outside its change window does not run. The command says why
+and ends with exit code 3. --force runs the binding anyway. It ends no pause, and a
+freeze file, the mode plan-only and the limits of the policy still count. A run that
+only plans changes nothing, so it is not stopped. The token needs the right to read the
+Variable gitops/<binding>/status. Without this right the command prints a warning and
+runs the binding.`,
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run.run(cmd)
 		},
@@ -865,6 +977,7 @@ func newGitOpsCmd() *cobra.Command {
 	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
 	f.BoolVar(&run.adopt, "adopt", false, "Take over the objects that exist and no release owns, and the releases another stack or manager owns, for a stack or workbook binding (this run only; a binding never does)")
 	f.BoolVar(&run.full, "full", false, "Send every stack, without asking the servers which of them changed since their last apply")
+	f.BoolVar(&run.force, "force", false, "Run the binding also if it is paused or outside its change window")
 
 	// 2. norca-deployer gitops daemon
 	daemon := &daemonFlags{}

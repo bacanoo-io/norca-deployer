@@ -311,6 +311,13 @@ GitHub release.
 
 ### Changed
 
+- `gitops run` does not run a binding of the plan that is paused or outside its change window. It says why and what
+  ends that, and ends with the exit code 3. The new flag `--force` runs the binding anyway. It ends no pause, and a
+  freeze file, the mode `plan-only` and the limits of the policy still count. A run with `--mode plan-only` is not
+  stopped, and a run with `--url` has no status. A binding whose webhook filters let in a tag or branch runs at that
+  one; `--branch`, `--tag`, `--ref` and `--commit` count before it. The token needs to read the Variable
+  `gitops/<binding>/status`: without this right the command prints a warning and runs the binding, and any other error
+  of the read ends it. The command reads only the secrets of the binding that it runs.
 - `apply` reads the status of each GitOps binding before it runs it. It leaves out a binding that is paused, by
   `gitops pause`, `gitops rollback` or `gitops destroy`, and one that is outside its change window. It prints why, and
   what ends that, and goes on. Until now an `apply` that only added a node undid a rollback, installed a destroyed

@@ -415,7 +415,7 @@ func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
 		"https://git.example.com/o/r.git":    "forgejo",
 	} {
 		f := &runFlags{url: url}
-		b, _, err := f.resolveBinding(&cobra.Command{})
+		b, _, err := f.pickBinding()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -424,7 +424,7 @@ func TestGitOpsRun_ProviderOfTheURL(t *testing.T) {
 		}
 	}
 	f := &runFlags{url: "https://github.com/o/r.git", provider: "forgejo"}
-	if b, _, err := f.resolveBinding(&cobra.Command{}); err != nil || b.EffectiveProvider() != "forgejo" {
+	if b, _, err := f.pickBinding(); err != nil || b.EffectiveProvider() != "forgejo" {
 		t.Fatalf("--provider: %v %v", b, err)
 	}
 }
@@ -737,7 +737,12 @@ func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
 		status   = linkCAStatusJSON(false, time.Time{}, "")
 		linkCall []string
 	)
+	paused := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if paused && r.URL.Path == "/v1/var/gitops/platform/status" {
+			_, _ = w.Write([]byte(`{"Items":{"status":"{\"paused\":true}"}}`))
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, "/v1/mtls/link-ca") {
 			stacks.ServeHTTP(w, r)
 			return
@@ -795,9 +800,18 @@ func TestGitOpsRun_KeepsTheLinkCA(t *testing.T) {
 		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if want := []string{"GET /v1/mtls/link-ca/status?region=eu"}; !slices.Equal(linkCall, want) {
 		t.Fatalf("link CA calls %v", linkCall)
+	}
+	linkCall = nil
+	mu.Unlock()
+
+	// The link CA belongs to the plan: the step is done also when the binding
+	// is paused and does not run.
+	paused = true
+	code, stdout, stderr = execute(t, "gitops", "run", "-c", plan, "--server", srv.URL, "--mode", "apply")
+	if code != exitBlocked || !strings.Contains(stdout, "[OK] Link CA of region eu (eu.link): the intermediate is valid until") || !strings.Contains(stderr, "it is paused") {
+		t.Fatalf("a paused binding: code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 }
 

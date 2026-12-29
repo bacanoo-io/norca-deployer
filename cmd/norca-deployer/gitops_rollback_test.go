@@ -105,6 +105,9 @@ type bindingCluster struct {
 	mu        sync.Mutex
 	variables map[string]string // path to body
 	planned   []string          // the commits of the plans, in their order
+	refuses   int               // the HTTP status of each read of a Variable, when set
+	reads     []string          // the reads of Variables, with their query
+	changes   bool              // the stacks are not in sync
 }
 
 func newBindingCluster(t *testing.T) (*bindingCluster, string) {
@@ -120,7 +123,12 @@ func (c *bindingCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	name, variable := strings.CutPrefix(r.URL.Path, "/v1/var/")
+	if variable && r.Method == http.MethodGet {
+		c.reads = append(c.reads, r.URL.RequestURI())
+	}
 	switch {
+	case variable && r.Method == http.MethodGet && c.refuses != 0:
+		http.Error(w, "refused", c.refuses)
 	case variable && r.Method == http.MethodPut:
 		c.variables[name] = string(body)
 		_, _ = w.Write(body)
@@ -132,8 +140,12 @@ func (c *bindingCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Origin map[string]string }
 		_ = json.Unmarshal(body, &req)
 		c.planned = append(c.planned, req.Origin["commit"])
+		action := "unchanged"
+		if c.changes {
+			action = "install"
+		}
 		_, _ = w.Write([]byte(`{"Plan":{"stack":"demo","region":"global","releases":[` +
-			`{"release":{"namespace":"production","name":"cache"},"action":"unchanged","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]}}`))
+			`{"release":{"namespace":"production","name":"cache"},"action":"` + action + `","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]}}`))
 	default:
 		http.Error(w, "not of the test cluster", http.StatusNotFound)
 	}
