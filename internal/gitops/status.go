@@ -53,9 +53,11 @@ type BindingStatus struct {
 	// LastGoodCommit is the last commit whose run succeeded: applied, in
 	// sync, or planned.
 	LastGoodCommit string `json:"lastGoodCommit,omitempty"`
-	// LastGoodRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
-	// the good commit was fetched from, when the webhook filters of the
-	// binding chose it: the poll follows it (followedRef).
+	// FollowedRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
+	// that the binding follows, when a push that its webhook filters let in
+	// chose another one than its plan names (follow.go). LastGoodRef is what
+	// the status of an earlier version has in its place.
+	FollowedRef      string    `json:"followedRef,omitempty"`
 	LastGoodRef      string    `json:"lastGoodRef,omitempty"`
 	LastOperation    string    `json:"lastOperation,omitempty"`
 	LastRun          time.Time `json:"lastRun,omitzero"`
@@ -270,10 +272,11 @@ func (st *BindingStatus) Resume() {
 // the binding: it is paused until gitops resume, and no commit is good any
 // more, so that the run after the resume installs the last one again (the
 // commit was the good one: NeedsRun would skip it). The last applied
-// commit stays, for gitops rollback and the status.
+// commit stays, for gitops rollback and the status, and so does the tag or
+// branch that the binding follows, which the resume installs.
 func (st *BindingStatus) Destroyed() {
 	st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
-	st.LastGoodCommit, st.LastGoodRef = "", ""
+	st.LastGoodCommit = ""
 	st.Phase = PhaseOutOfSync
 }
 

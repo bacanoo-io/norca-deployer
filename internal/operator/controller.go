@@ -371,8 +371,10 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		return err
 	}
 
+	// A changed spec is no word about the version: it runs the tag or branch
+	// that the binding follows, and only a sync request the branch of the spec.
 	if !scheduled && changed {
-		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
+		rec.ScheduleFollowed(name)
 	}
 
 	return c.status.Update(ctx, obj.Key, func(s *Status) {

@@ -1395,7 +1395,7 @@ is refused.`,
 					return err
 				}
 				head = v.Version
-			} else if head, err = gitops.HeadCommit(cmd.Context(), opts); err != nil {
+			} else if head, err = gitops.RollbackHead(cmd.Context(), b, st); err != nil {
 				return err
 			}
 			opts.CommitSHA = commit

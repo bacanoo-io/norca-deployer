@@ -462,6 +462,20 @@ GitHub release.
 
 ### Fixed
 
+- GitOps: a binding with `filter_tags` or `filter_branches` keeps to the tag or branch of the last push that they let in.
+  The status names it in the new field `followedRef`, whatever became of its run, and the poll, the retry of a failed
+  run, the run at the opening of the change window and `gitops rollback` all look at it. Only the poll did, and only
+  after a run that succeeded, so the others took the head of the binding's branch, which nobody had released:
+  - The opening of the change window applied the head of the branch in place of the tag that was pushed.
+  - The next poll after a `gitops rollback` applied the version again that was rolled back.
+  - When the first run of a new tag failed, or its deployments waited for an approval, the next poll applied the version
+    before it. The tag was not tried again, and the failure was gone from the status.
+  - A tag that was pushed while the binding was paused, or shortly before the daemon stopped, was never applied.
+  - After `gitops destroy` and `gitops resume`, or after a change of the spec of a `Binding` object, the head of the
+    branch was applied.
+
+  A poll that cannot read the status of such a binding looks at nothing and reports it. `gitops sync` still goes back to
+  the branch of the plan, and one that a pause skips changes nothing.
 - `gitops pause` after a `gitops rollback` holds the binding until `gitops resume`. The next commit ended the pause, as
   it ends the pause of a rollback.
 - `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in

@@ -242,6 +242,7 @@ func (r *Reconciler) startLoops(name string, b *config.GitOpsBinding) {
 func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 	r.mu.Lock()
 	delete(r.bindings, name)
+	delete(r.chosen, name)
 	var run <-chan struct{}
 	if d, ok := r.debouncers[name]; ok {
 		if d.timer != nil {

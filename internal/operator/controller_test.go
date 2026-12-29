@@ -26,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/controller"
 	"github.com/bacanoo-io/norca/norca/controller/fake"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -1292,6 +1293,46 @@ func TestReconcile_SpecChangedWhilePausedRunsAtTheUnpause(t *testing.T) {
 	putBinding(t, backend, "team-a", "web", stackDoc(repo, `"values": {"replicas": 2}`))
 	waitStatus(t, backend, "team-a", "web", "the changed spec run at the unpause", func(s Status) bool {
 		return !s.Paused && s.LastAppliedCommit == second
+	})
+}
+
+// A changed spec runs the tag that a push of filter_tags chose, not the head
+// of the branch, which nobody released: a changed value is no word about the
+// version. A sync_request goes to the branch.
+func TestReconcile_AChangedSpecKeepsTheTagThatRuns(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	released := repo.commit(stackFiles("team-a", "1.0.0"))
+	if _, err := repo.repo.CreateTag("v1", plumbing.NewHash(released), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.start()
+
+	const webhook = `"webhook": {"secret": "gitops/web/webhook", "events": ["push"], "filter_tags": ["v*"]}`
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook))
+	waitStatus(t, backend, "team-a", "web", "the first commit applied", func(s Status) bool { return s.LastAppliedCommit == released })
+	h.settled("team-a.web")
+
+	h.c.loop().Schedule("team-a.web", &gitops.WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"})
+	waitStatus(t, backend, "team-a", "web", "the tag followed", func(s Status) bool { return s.FollowedRef == "refs/tags/v1" })
+	h.settled("team-a.web")
+
+	unreleased := repo.commit(stackFiles("team-a", "2.0.0"))
+	plans := len(h.cluster.asked("/v1/rigger/stack/plan"))
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook+`, "values": {"replicas": 2}`))
+	waitFor(t, "the run of the changed spec", func() bool { return len(h.cluster.asked("/v1/rigger/stack/plan")) > plans })
+	h.settled("team-a.web")
+	if st, _ := statusOf(t, backend, "team-a", "web"); st.LastSeenCommit != released || st.LastGoodCommit != released || st.FollowedRef != "refs/tags/v1" {
+		t.Fatalf("the changed spec ran another commit than %s: %+v", released, st)
+	}
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook+`, "values": {"replicas": 2}, "sync_request": "1"`))
+	waitStatus(t, backend, "team-a", "web", "the sync of the branch", func(s Status) bool {
+		return s.LastGoodCommit == unreleased && s.FollowedRef == "" && s.SyncRequestServed == "1"
 	})
 }
 

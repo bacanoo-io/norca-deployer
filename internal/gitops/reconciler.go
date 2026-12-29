@@ -40,6 +40,9 @@ type Reconciler struct {
 	// repository; tests replace them.
 	now  func() time.Time
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
+	// chosen are the tags and branches that pushes and gitops sync chose for
+	// the bindings and that the status does not have yet (choose).
+	chosen map[string]string
 	// tree runs the tree bindings.
 	tree TreeApplier
 	// noPoll turns the polls off; the drift checks go on.
@@ -80,6 +83,7 @@ type debouncer struct {
 	running bool
 	healing bool                    // the run under way is a heal, which carries no request
 	recheck bool                    // the pending event is of a poll that looked during a run (stillNeeded)
+	pushed  bool                    // a push chose a tag or branch since the last run took its event (chooseForRun)
 	cancel  context.CancelCauseFunc // cancels the run under way
 	done    chan struct{}           // closed when the last run ended
 }
@@ -105,6 +109,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		statusLocks:  make(map[string]*sync.Mutex),
 		now:          time.Now,
 		head:         HeadCommit,
+		chosen:       make(map[string]string),
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
 		loops:        make(map[string]*loopSet),
@@ -208,7 +213,9 @@ func (r *Reconciler) binding(name string) (config.GitOpsBinding, bool) {
 }
 
 // updateStatus reads the status of a binding, lets change change it, and
-// writes it, holding the binding's status lock.
+// writes it, holding the binding's status lock. A tag or branch that was
+// chosen for the binding is in every status that is read, and is written with
+// the next change of it.
 func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
 	if change != nil && unregistered(ctx) {
 		return nil, context.Cause(ctx)
@@ -229,6 +236,12 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	if err != nil {
 		return nil, err
 	}
+	ref, chosen := r.chosenFor(b.Name)
+	if chosen && !st.follow(ref) {
+		// The status has it already.
+		r.recorded(b.Name, ref)
+		chosen = false
+	}
 	if change == nil {
 		metrics.observe(b.Name, st)
 		return st, nil
@@ -237,6 +250,9 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	st.Updated = r.now()
 	if err := store.Save(ctx, b, st); err != nil {
 		return st, err
+	}
+	if chosen {
+		r.recorded(b.Name, ref)
 	}
 	metrics.observe(b.Name, st)
 	return st, nil
@@ -324,8 +340,9 @@ func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 
 // Close stops the pending events, cancels the running reconciliations and
 // waits for them. The runs it cancels write no status and send no
-// notification: a shutdown is no failure of a binding. It can be called more
-// than once.
+// notification: a shutdown is no failure of a binding. Only the tag or branch
+// of a push that has not run is written, for the next process. It can be
+// called more than once.
 func (r *Reconciler) Close() {
 	r.cancelOnShutdown()
 
@@ -343,6 +360,7 @@ func (r *Reconciler) Close() {
 	r.mu.Unlock()
 	r.cancel(errClosed)
 	r.wg.Wait()
+	r.recordChosen()
 }
 
 // cancelOnShutdown cancels the running operations of the bindings whose
@@ -513,6 +531,11 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	if event == nil {
 		event = &WebhookEvent{}
 	}
+	b := r.bindings[name]
+	if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
+		r.choose(name, ref)
+		d.pushed = true
+	}
 	if d.pending != nil && triggerWeight(trigger) < triggerWeight(d.trigger) {
 		if trigger == triggerHeal {
 			// The run that waits applies the stack, which heals too; the
@@ -521,13 +544,15 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 		}
 		// A push or poll after gitops sync: its newer event, run as the
 		// sync (which also runs a Degraded binding).
+		polled := trigger == triggerPoll
 		trigger = d.trigger
-		// A lighter event of another branch or tag (a poll of the last
-		// good branch) does not replace the one that waits (a push to
-		// another branch), which would be lost: the poll watches the last
-		// good branch only. Of the same ref, or after an event that names
-		// none (gitops sync), the newer event is run.
-		if eventRef(d.pending) != "" && eventRef(d.pending) != eventRef(event) {
+		// A lighter event of another branch or tag (a poll of the branch
+		// that the binding followed) does not replace the one that waits (a
+		// push to another branch), which would be lost. Of the same ref, or
+		// after an event that names none (gitops sync), the newer event is
+		// run. But the poll of a binding whose filters choose what it follows
+		// looked at what gitops sync leaves, and does not take its place.
+		if waits := eventRef(d.pending); waits != eventRef(event) && (waits != "" || (polled && filtersChoose(&b))) {
 			event = d.pending
 		}
 	}
@@ -548,7 +573,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		return
 	}
 	event, trigger, recheck := d.pending, d.trigger, d.recheck
-	d.pending, d.running, d.healing = nil, true, trigger == triggerHeal
+	d.pending, d.pushed, d.running, d.healing = nil, false, true, trigger == triggerHeal
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -645,6 +670,12 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		entry.CommitSHA = event.CommitSHA
 	}
 
+	// The tag or branch of a push is what the binding follows from now on,
+	// whatever becomes of this run: a pause may skip it, and it may fail.
+	if ref, ok := chosenRef(&binding, event); ok && trigger == triggerWebhook {
+		r.chooseForRun(&binding, ref)
+	}
+
 	// The status decides whether this run may start: a paused binding, a
 	// failed commit before its retry or a Degraded one do not run.
 	// Without it the run does not start, as the poll does not: it may be
@@ -666,6 +697,18 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 		}
 	}
 	metrics, _ := r.observers()
+	// The opening of the change window and a changed Binding name no tag or
+	// branch: the run takes the one that the binding follows.
+	if trigger == triggerWindow || (event != nil && event.Event == eventFollowed) {
+		event = followedEvent(&binding, st)
+	}
+	// A poll looks at the tag or branch that the binding followed then. When
+	// a push chose another one since, a run would bring the older one back.
+	if ref, ok := chosenRef(&binding, event); ok && trigger == triggerPoll && ref != followedRef(&binding, st) {
+		log("SKIPPED", "The binding follows another tag or branch since the poll looked", nil)
+		metrics.ran(binding.Name, "skipped", 0)
+		return nil
+	}
 	notifier := env.notifier
 	// What a person asked of the binding and no run has ended yet: the run
 	// carries it, whatever started it. It is read from the status only, so
@@ -684,6 +727,12 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			return nil
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
+	}
+	// gitops sync goes back to the branch of the plan, once it runs: one that
+	// a pause skips changes nothing.
+	if trigger == TriggerManual && (event == nil || event.Event != eventFollowed) {
+		ref, _ := chosenRef(&binding, event)
+		r.chooseForRun(&binding, ref)
 	}
 
 	// fail records a failed run: the status, the metrics and the events.
@@ -836,9 +885,6 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
 		st.endRequest(req)
-		if st.LastGoodCommit == res.Commit && res.Commit != "" {
-			st.LastGoodRef = followedRef(&binding, opts)
-		}
 		if !windowWait.IsZero() {
 			st.WindowWait = windowWait
 		}
@@ -1176,14 +1222,21 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	}
 	// The secrets and the client of the binding, read for this poll.
 	env := r.prepare(ctx, b)
-	var head string
+	var head, ref string
 	err := env.err
 	opts := r.fetchOptions(&env.binding)
-	if pollsAnotherRef(&env.binding) {
-		// The poll follows the tag or branch the filters deployed last.
-		if st, serr := r.updateStatus(ctx, &b, nil); serr == nil {
-			pollRef(opts, st.LastGoodRef)
+	if err == nil && filtersChoose(&env.binding) {
+		st, serr := r.updateStatus(ctx, &b, nil)
+		if serr != nil {
+			// Only the status knows the tag or branch to look at: the head of
+			// the branch of the plan may be a commit that nobody released.
+			metrics, _ := r.observers()
+			metrics.polled(b.Name, "error")
+			r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The binding status was not read: the poll does not look", Error: serr.Error()})
+			return
 		}
+		ref = followedRef(&env.binding, st)
+		pointAt(opts, ref)
 	}
 	switch {
 	case err != nil:
@@ -1212,6 +1265,11 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			return
 		}
 		st.LastPollError = ""
+		if ref != followedRef(&env.binding, st) {
+			// A push chose another tag or branch while the poll looked, and
+			// runs it.
+			return
+		}
 		run = st.NeedsRun(head, b.MaxFailures(), r.now())
 		if !run && st.Phase == PhaseApplying && !r.active(name) {
 			// No run of this process is behind the Applying: a run or heal
@@ -1283,41 +1341,6 @@ func (r *Reconciler) currentHead(ctx context.Context, b *config.GitOpsBinding, e
 	}
 	now.CommitSHA = head
 	return &now, nil
-}
-
-// pollsAnotherRef tells whether the webhook filters of a binding may
-// deploy a tag or branch other than the one it names: then the good commit
-// may come from another ref than the poll's.
-func pollsAnotherRef(b *config.GitOpsBinding) bool {
-	if b.IsSource() || b.EffectiveRepo().Ref != "" || b.Webhook == nil {
-		return false
-	}
-	return len(b.Webhook.FilterTags) > 0 || len(b.Webhook.FilterBranches) > 0
-}
-
-// followedRef is the tag or branch a successful run fetched, which the poll
-// follows from then on (LastGoodRef); empty for a binding whose filters
-// deploy only what it names.
-func followedRef(b *config.GitOpsBinding, opts *FetchOptions) string {
-	switch {
-	case !pollsAnotherRef(b):
-		return ""
-	case opts.Tag != "":
-		return "refs/tags/" + opts.Tag
-	case opts.Branch != "":
-		return "refs/heads/" + opts.Branch
-	}
-	return ""
-}
-
-// pollRef points the options of a poll at the tag or branch the good
-// commit came from (followedRef), when there is one.
-func pollRef(opts *FetchOptions, ref string) {
-	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
-		opts.Tag, opts.Branch = tag, ""
-	} else if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
-		opts.Branch, opts.Tag = branch, ""
-	}
 }
 
 // applyEvent points the options at what an event carries: its branch or

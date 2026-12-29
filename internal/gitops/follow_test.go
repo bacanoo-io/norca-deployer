@@ -1,0 +1,658 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// releaseRepo is a repository whose releases are tags: v1 and v2 name a
+// commit each, and head, the head of the branch, is a commit that nobody
+// released.
+type releaseRepo struct {
+	repo          *git.Repository
+	dir, branch   string
+	v1, v2, head  string
+	commitCounter int
+}
+
+func newReleaseRepo(t *testing.T) *releaseRepo {
+	t.Helper()
+	r := &releaseRepo{dir: t.TempDir()}
+	var err error
+	if r.repo, err = git.PlainInit(r.dir, false); err != nil {
+		t.Fatal(err)
+	}
+	r.v1 = r.commit(t)
+	r.tag(t, "v1", r.v1)
+	r.v2 = r.commit(t)
+	r.tag(t, "v2", r.v2)
+	r.head = r.commit(t)
+	r.branch = branchOf(t, r.dir)
+	return r
+}
+
+func (r *releaseRepo) commit(t *testing.T) string {
+	t.Helper()
+	r.commitCounter++
+	w, err := r.repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := "1." + string(rune('0'+r.commitCounter)) + ".0"
+	if err := os.WriteFile(filepath.Join(r.dir, "stack.hcl"), []byte(stackAt(version)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("stack.hcl"); err != nil {
+		t.Fatal(err)
+	}
+	h, err := w.Commit(version, &git.CommitOptions{Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.String()
+}
+
+func (r *releaseRepo) tag(t *testing.T, name, commit string) {
+	t.Helper()
+	if _, err := r.repo.CreateTag(name, plumbing.NewHash(commit), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// name is what a commit is in the tests: a failure names it, not its hash.
+func (r *releaseRepo) name(commit string) string {
+	switch commit {
+	case r.v1:
+		return "v1"
+	case r.v2:
+		return "v2"
+	case r.head:
+		return "the head of the branch"
+	}
+	return commit
+}
+
+// faultyStore is a MemoryStore that fails while a test says so.
+type faultyStore struct {
+	MemoryStore
+	failLoad, failSave atomic.Bool
+}
+
+var errNoStore = errors.New("the store does not answer")
+
+func (s *faultyStore) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	if s.failLoad.Load() {
+		return nil, errNoStore
+	}
+	return s.MemoryStore.Load(ctx, b)
+}
+
+func (s *faultyStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	if s.failSave.Load() {
+		return errNoStore
+	}
+	return s.MemoryStore.Save(ctx, b, st)
+}
+
+// follower is a reconciler of the binding b, which filter_tags lets run the
+// tags v*, over a releaseRepo.
+type follower struct {
+	*Reconciler
+	repo  *releaseRepo
+	b     config.GitOpsBinding
+	norca *fakeNorca
+	store *faultyStore
+
+	mu     sync.Mutex
+	clock  time.Time
+	opened func() // the run at the opening of the change window
+}
+
+func newFollower(t *testing.T) *follower {
+	t.Helper()
+	repo := newReleaseRepo(t)
+	f := &follower{repo: repo, norca: &fakeNorca{}, store: &faultyStore{},
+		// A Wednesday, inside the change window that some tests set.
+		clock: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+		b: config.GitOpsBinding{Name: "b", Namespace: "production",
+			Forgejo: &config.RepoConfig{URL: "file://" + filepath.ToSlash(repo.dir), Branch: repo.branch},
+			Webhook: &config.WebhookConfig{SecretKey: "s", Events: []string{"push"}, FilterTags: []string{"v*"}},
+			Policy:  &config.GitOpsPolicy{Mode: config.GitOpsModeApply}}}
+	f.start(t)
+	return f
+}
+
+// start starts a reconciler, a new process after the first one, on the same
+// status.
+func (f *follower) start(t *testing.T) {
+	t.Helper()
+	f.Reconciler = NewReconciler(NewRingLogger(200), f.norca, time.Millisecond)
+	t.Cleanup(f.Close)
+	f.SetStore(f.store)
+	f.now = func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
+	f.afterFunc = func(_ time.Duration, run func()) *time.Timer {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.opened = run
+		return time.NewTimer(time.Hour)
+	}
+	f.RegisterBinding(f.b)
+}
+
+func (f *follower) at(clock time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clock = clock
+}
+
+func (f *follower) later(d time.Duration) { f.at(f.now().Add(d)) }
+
+// open opens the change window at a time.
+func (f *follower) open(t *testing.T, clock time.Time) {
+	t.Helper()
+	f.at(clock)
+	f.mu.Lock()
+	run := f.opened
+	f.mu.Unlock()
+	if run == nil {
+		t.Fatal("no run waits for the change window")
+	}
+	run()
+	f.settle(t)
+}
+
+// settle waits until no run is under way or scheduled.
+func (f *follower) settle(t *testing.T) {
+	t.Helper()
+	eventually(t, "the runs of the binding", func() bool { return !f.active("b") })
+}
+
+// push is a push of a tag as the webhook of the daemon hands it on.
+func (f *follower) push(t *testing.T, tag string) {
+	t.Helper()
+	f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/" + tag, Tag: tag})
+	f.settle(t)
+}
+
+func (f *follower) sync(t *testing.T) {
+	t.Helper()
+	f.ScheduleTrigger("b", TriggerManual, nil)
+	f.settle(t)
+}
+
+func (f *follower) poll(t *testing.T) {
+	t.Helper()
+	f.PollOnce(t.Context(), "b")
+	f.settle(t)
+}
+
+func (f *follower) status(t *testing.T) *BindingStatus {
+	t.Helper()
+	st, err := f.store.MemoryStore.Load(t.Context(), &f.b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// applied names the commits that the servers were asked to apply, in their
+// order.
+func (f *follower) applied() []string {
+	var out []string
+	for _, req := range f.norca.asked() {
+		if strings.HasPrefix(req.Path, "/v1/rigger/stack/apply") {
+			out = append(out, f.repo.name(req.Origin["commit"]))
+		}
+	}
+	return out
+}
+
+func (f *follower) wantApplied(t *testing.T, what string, want ...string) {
+	t.Helper()
+	if got := f.applied(); !slices.Equal(got, want) {
+		t.Fatalf("%s: applied %q, want %q (status %+v)", what, got, want, f.status(t))
+	}
+}
+
+// The run at the opening of the change window applies the tag that was pushed
+// while it was closed, never the head of the branch, which nobody released.
+func TestFollow_WindowAppliesThePushedTag(t *testing.T) {
+	closed := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		restart bool // a new process sets the timer from the status
+	}{{"the process that planned", false}, {"after a restart", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.b.Policy.Window = "Mon-Fri 07:00-19:00 UTC"
+			f.RegisterBinding(f.b)
+			f.push(t, "v1")
+			f.wantApplied(t, "inside the window", "v1")
+
+			f.at(closed)
+			f.push(t, "v2")
+			f.wantApplied(t, "outside the window", "v1")
+
+			if tc.restart {
+				f.Close()
+				f.opened = nil
+				f.start(t)
+				f.armStoredWindows(t.Context(), []string{"b"})
+			}
+			f.open(t, closed.Add(5*time.Hour))
+			f.wantApplied(t, "the window opened", "v1", "v2")
+
+			f.poll(t)
+			f.wantApplied(t, "the next poll", "v1", "v2")
+		})
+	}
+}
+
+// A tag whose first run fails stays what the binding follows: the poll tries
+// it again when its time comes, and does not put the last good version in its
+// place, which would also take the failure out of the status.
+func TestFollow_ANewTagThatFailed(t *testing.T) {
+	t.Run("a failure that passes", func(t *testing.T) {
+		f := newFollower(t)
+		f.push(t, "v1")
+		f.norca.applies = []fakeAnswer{{status: http.StatusServiceUnavailable, body: "no leader"}, {}}
+		f.push(t, "v2")
+		if st := f.status(t); st.Phase != PhaseFailed || !st.Retryable || st.LastFailedCommit != f.repo.v2 {
+			t.Fatalf("after the failure: %+v", st)
+		}
+
+		f.poll(t)
+		f.wantApplied(t, "before the retry", "v1", "v2")
+		if st := f.status(t); st.Phase != PhaseFailed || st.LastError == "" {
+			t.Fatalf("the poll took the failure away: %+v", st)
+		}
+
+		f.later(time.Hour)
+		f.poll(t)
+		f.wantApplied(t, "the retry", "v1", "v2", "v2")
+		if st := f.status(t); st.Phase != PhaseInSync || st.LastGoodCommit != f.repo.v2 {
+			t.Fatalf("after the retry: %+v", st)
+		}
+	})
+
+	t.Run("a failure that stays", func(t *testing.T) {
+		f := newFollower(t)
+		f.push(t, "v1")
+		f.norca.applies = []fakeAnswer{{status: http.StatusBadRequest, body: "the stack is refused"}}
+		f.push(t, "v2")
+
+		f.later(time.Hour)
+		f.poll(t)
+		f.wantApplied(t, "the poll", "v1", "v2")
+		if st := f.status(t); st.Phase != PhaseFailed || st.LastFailedCommit != f.repo.v2 || st.LastError == "" {
+			t.Fatalf("the status lost the failure: %+v", st)
+		}
+	})
+}
+
+// A tag that is pushed while the binding is paused runs after gitops resume.
+func TestFollow_ATagPushedDuringAPause(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{{"one process", false}, {"a restart before the resume", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			if _, err := f.SetPaused(t.Context(), "b", true, "incident"); err != nil {
+				t.Fatal(err)
+			}
+			f.push(t, "v2")
+			f.wantApplied(t, "during the pause", "v1")
+
+			if tc.restart {
+				f.Close()
+				f.start(t)
+			}
+			if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.poll(t)
+			f.wantApplied(t, "after the resume", "v1", "v2")
+		})
+	}
+}
+
+// A push that the status could not take, because the store did not answer, is
+// not lost: the poll runs it once the store is back.
+func TestFollow_TheStoreFailsAtThePush(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.store.failLoad.Store(true)
+	f.store.failSave.Store(true)
+	f.push(t, "v2")
+	f.wantApplied(t, "without a status", "v1")
+
+	f.store.failLoad.Store(false)
+	f.poll(t)
+	f.store.failSave.Store(false)
+	f.poll(t)
+	f.poll(t)
+	if got := f.applied(); got[len(got)-1] != "v2" {
+		t.Fatalf("applied %q", got)
+	}
+	if st := f.status(t); st.LastGoodCommit != f.repo.v2 {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// A poll that cannot read the status does not know what the binding follows:
+// it does not take the head of the branch for it.
+func TestFollow_APollWithoutTheStatus(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+
+	// The first read of the poll fails, and the store is back after it.
+	f.SetStore(&failOnce{StatusStore: f.store})
+	f.poll(t)
+
+	f.wantApplied(t, "the poll", "v1")
+	if st := f.status(t); st.LastSeenCommit != f.repo.v1 {
+		t.Fatalf("the poll saw %s", f.repo.name(st.LastSeenCommit))
+	}
+	if entries := f.logger.Tail(1, "b"); len(entries) != 1 || entries[0].Phase != "WARN" || !strings.Contains(entries[0].Error, errNoStore.Error()) {
+		t.Fatalf("the poll does not say why it did not look: %+v", entries)
+	}
+}
+
+// failOnce fails the first read of the status.
+type failOnce struct {
+	StatusStore
+	failed atomic.Bool
+}
+
+func (s *failOnce) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	if s.failed.CompareAndSwap(false, true) {
+		return nil, errNoStore
+	}
+	return s.StatusStore.Load(ctx, b)
+}
+
+// gitops sync applies the branch of the plan and makes it the one the polls
+// follow. A sync that does not run, because the binding is paused, changes
+// nothing: the tag stays what the binding follows.
+func TestFollow_Sync(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	if _, err := f.SetPaused(t.Context(), "b", true, "incident"); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(t)
+	if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.poll(t)
+	f.wantApplied(t, "a sync during the pause", "v1")
+
+	f.sync(t)
+	f.wantApplied(t, "a sync", "v1", "the head of the branch")
+	f.poll(t)
+	f.wantApplied(t, "the poll after the sync", "v1", "the head of the branch")
+	if st := f.status(t); st.LastSeenCommit != f.repo.head {
+		t.Fatalf("the poll saw %s", f.repo.name(st.LastSeenCommit))
+	}
+}
+
+// A push to the branch of the plan makes the branch the one the polls follow.
+func TestFollow_APushToTheBranch(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.Schedule("b", &WebhookEvent{Event: "push", Branch: f.repo.branch})
+	f.settle(t)
+	next := f.repo.commit(t)
+	f.poll(t)
+	if got := f.applied(); !slices.Equal(got, []string{"v1", "the head of the branch", next}) {
+		t.Fatalf("applied %q", got)
+	}
+}
+
+// A status of an earlier version names only where its good commit came from:
+// the binding follows that, until a push or gitops sync says otherwise.
+func TestFollow_AnEarlierStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next func(*testing.T, *follower)
+		want string
+	}{
+		{"a new tag", func(t *testing.T, f *follower) { f.push(t, "v2") }, "v2"},
+		{"gitops sync", func(t *testing.T, f *follower) { f.sync(t) }, "the head of the branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			if err := f.store.Save(t.Context(), &f.b, &BindingStatus{Binding: "b", Phase: PhaseInSync,
+				LastSeenCommit: f.repo.v1, LastGoodCommit: f.repo.v1, LastAppliedCommit: f.repo.v1, LastGoodRef: "refs/tags/v1"}); err != nil {
+				t.Fatal(err)
+			}
+			f.poll(t)
+			f.wantApplied(t, "the poll")
+			tc.next(t, f)
+			f.poll(t)
+			f.wantApplied(t, tc.name, tc.want)
+		})
+	}
+}
+
+// A push that waits for the end of a run is not lost when the opening of the
+// change window takes its place: that run applies the tag of the push. This
+// also holds when the run under way is a gitops sync, which came before the
+// push.
+func TestFollow_APushThatWaits(t *testing.T) {
+	for _, trigger := range []string{triggerWindow, TriggerManual} {
+		t.Run(trigger, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+
+			running, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			f.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+				once.Do(func() { close(running); <-release })
+				return &RunSetup{Binding: b}, nil
+			})
+			f.ScheduleTrigger("b", trigger, nil)
+			<-running
+			f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"})
+			f.ScheduleTrigger("b", triggerWindow, nil)
+			close(release)
+			f.settle(t)
+			if got := f.applied(); got[len(got)-1] != "v2" {
+				t.Fatalf("applied %q", got)
+			}
+			f.poll(t)
+			if st := f.status(t); st.LastGoodCommit != f.repo.v2 || st.LastSeenCommit != f.repo.v2 {
+				t.Fatalf("after the poll: %+v", st)
+			}
+		})
+	}
+}
+
+// A poll that asked for the head of the tag of then does not bring it back
+// after a newer tag: neither when the newer one ran meanwhile, nor when its
+// run is still under way.
+func TestFollow_APollThatIsLate(t *testing.T) {
+	t.Run("the newer tag ran", func(t *testing.T) {
+		f := newFollower(t)
+		f.push(t, "v1")
+		asked, answer := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		f.head = func(ctx context.Context, opts *FetchOptions) (string, error) {
+			head, err := HeadCommit(ctx, opts)
+			if opts.Tag == "v1" {
+				once.Do(func() { close(asked); <-answer })
+			}
+			return head, err
+		}
+		polled := make(chan struct{})
+		go func() { defer close(polled); f.PollOnce(t.Context(), "b") }()
+		<-asked
+		f.push(t, "v2")
+		close(answer)
+		<-polled
+		f.settle(t)
+		f.wantApplied(t, "the late poll", "v1", "v2")
+		if st := f.status(t); st.LastSeenCommit != f.repo.v2 {
+			t.Fatalf("the late poll left %s as the commit seen last", f.repo.name(st.LastSeenCommit))
+		}
+	})
+
+	t.Run("the event of the poll waited", func(t *testing.T) {
+		f := newFollower(t)
+		f.push(t, "v1")
+		f.push(t, "v2")
+		f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Tag: "v1", CommitSHA: f.repo.v1})
+		f.settle(t)
+		f.wantApplied(t, "the late event", "v1", "v2")
+	})
+}
+
+// A tag that is pushed while a run is under way is not lost when the daemon
+// stops: the next process runs it.
+func TestFollow_TheDaemonStopsBeforeTheRun(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+
+	running := make(chan struct{})
+	f.SetPreparer(func(ctx context.Context, _ config.GitOpsBinding) (*RunSetup, error) {
+		close(running)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	f.ScheduleTrigger("b", triggerWindow, nil)
+	<-running
+	f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"})
+	f.Close()
+
+	f.start(t)
+	f.poll(t)
+	f.wantApplied(t, "the next process", "v1", "v2")
+}
+
+// A poll that looks while gitops sync waits for its turn saw the tag that the
+// sync leaves: the sync applies the branch of the plan.
+func TestFollow_ASyncBeforeAPoll(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.push(t, "v2")
+	f.ScheduleTrigger("b", TriggerManual, nil)
+	f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Tag: "v2", CommitSHA: f.repo.v2})
+	f.settle(t)
+	f.wantApplied(t, "the sync", "v1", "v2", "the head of the branch")
+}
+
+// A tag whose deployments wait for an approval is what the binding follows:
+// the poll does not apply the version before it, which would replace the
+// deployments that wait.
+func TestFollow_ATagThatWaitsForApproval(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.norca.setRelease("cache", awaiting)
+	f.norca.setDeployment("web", deploymentAnswer("d-1", "pending"))
+	f.push(t, "v2")
+	f.poll(t)
+	f.wantApplied(t, "the poll", "v1", "v2")
+	if st := f.status(t); st.Phase != PhaseAwaitingApproval || st.ApprovalCommit != f.repo.v2 {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// After gitops destroy and gitops resume the binding installs the tag that it
+// had, not the head of the branch.
+func TestFollow_ResumeAfterADestroy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		earlier bool // the status of an earlier version
+	}{{"a status of now", false}, {"a status of an earlier version", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			if _, err := UpdateStatus(t.Context(), f.store, &f.b, func(st *BindingStatus) {
+				if tc.earlier {
+					st.FollowedRef, st.LastGoodRef = "", st.FollowedRef
+				}
+				st.Destroyed()
+				st.Resume()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.poll(t)
+			f.wantApplied(t, "after the resume", "v1", "v1")
+		})
+	}
+}
+
+// A binding whose filters let in nothing beside its own branch follows its
+// plan, whatever a status of before says.
+func TestFollow_WithoutFilters(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.b.Webhook = &config.WebhookConfig{SecretKey: "s", Events: []string{"push"}}
+	f.RegisterBinding(f.b)
+	f.poll(t)
+	f.wantApplied(t, "the poll", "v1", "the head of the branch")
+}
+
+// A rollback holds a binding at the head of what it follows. When the tag was
+// deleted on the Git host, that is the last commit that the binding saw.
+func TestRollbackHead(t *testing.T) {
+	repo := newReleaseRepo(t)
+	b := &config.GitOpsBinding{Name: "b", Namespace: "production",
+		Forgejo: &config.RepoConfig{URL: "file://" + filepath.ToSlash(repo.dir), Branch: repo.branch},
+		Webhook: &config.WebhookConfig{FilterTags: []string{"v*"}, FilterBranches: []string{"release-*"}}}
+	pinned := &config.GitOpsBinding{Name: "b", Webhook: b.Webhook,
+		Forgejo: &config.RepoConfig{URL: b.Forgejo.URL, Ref: "v1"}}
+	gone := &config.GitOpsBinding{Name: "b", Forgejo: &config.RepoConfig{URL: b.Forgejo.URL, Branch: "gone"}}
+	noHost := &config.GitOpsBinding{Name: "b", Webhook: b.Webhook, Forgejo: &config.RepoConfig{URL: b.Forgejo.URL + "/nothing"}}
+
+	for name, tc := range map[string]struct {
+		b    *config.GitOpsBinding
+		st   BindingStatus
+		want string // "" is an error
+	}{
+		"nothing chosen":                 {b, BindingStatus{}, repo.head},
+		"a tag":                          {b, BindingStatus{FollowedRef: "refs/tags/v2"}, repo.v2},
+		"a tag of an earlier status":     {b, BindingStatus{LastGoodRef: "refs/tags/v2"}, repo.v2},
+		"a deleted tag":                  {b, BindingStatus{FollowedRef: "refs/tags/v9", LastSeenCommit: sha, LastAppliedCommit: repo.v1}, sha},
+		"a deleted tag, nothing seen":    {b, BindingStatus{FollowedRef: "refs/tags/v9", LastAppliedCommit: repo.v1}, repo.v1},
+		"a deleted tag, an empty status": {b, BindingStatus{FollowedRef: "refs/tags/v9"}, ""},
+		"a deleted branch":               {b, BindingStatus{FollowedRef: "refs/heads/release-1", LastSeenCommit: sha}, sha},
+		"a binding with a ref":           {pinned, BindingStatus{FollowedRef: "refs/tags/v2"}, repo.v1},
+		"the branch of the plan is gone": {gone, BindingStatus{LastSeenCommit: sha}, ""},
+		// Only a tag that is gone is known by the commit of before.
+		"no repository": {noHost, BindingStatus{FollowedRef: "refs/tags/v2", LastSeenCommit: sha}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			head, err := RollbackHead(t.Context(), tc.b, &tc.st)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("no error, head %s", head)
+				}
+				return
+			}
+			if err != nil || head != tc.want {
+				t.Fatalf("head %s, error %v, want %s", head, err, tc.want)
+			}
+		})
+	}
+}
