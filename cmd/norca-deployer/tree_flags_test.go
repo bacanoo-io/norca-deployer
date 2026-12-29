@@ -83,10 +83,25 @@ func TestTreeStatus_FlagsOfAnotherMode(t *testing.T) {
 		{[]string{"workbook", "status", "--addr", "127.0.0.1:1", "--versions"}, "--versions has no effect with --addr"},
 		{[]string{"workbook", "status", "--object", "norca-system/w", "--namespace", "a"}, "--namespace has no effect with --object"},
 		{[]string{"workbook", "status", "--object", "norca-system/w", "--key-file", "k"}, "--key-file has no effect with --object"},
+		{[]string{"workbook", "status", "--object", "norca-system/w", "--addr", "127.0.0.1:1"}, "--addr has no effect with --object"},
+		{[]string{"workbook", "status", "--object", "norca-system/w", "--api-token-env", "T"}, "--api-token-env has no effect with --object"},
 	} {
 		code, _, stderr := execute(t, tc.args...)
 		if code != exitUsage || !strings.Contains(stderr, tc.want) {
 			t.Errorf("%v: code %d stderr %s; want a usage error %q", tc.args, code, stderr, tc.want)
+		}
+	}
+}
+
+// workbook sync, pause and resume change the Binding object with --object. The flags that name a
+// running watcher would do nothing then, and the user would think that they asked the watcher.
+func TestWorkbookObject_FlagsOfTheWatcher(t *testing.T) {
+	for _, command := range []string{"sync", "pause", "resume"} {
+		for _, flag := range []string{"--addr", "--api-token-env"} {
+			code, _, stderr := execute(t, "workbook", command, "--object", "norca-system/w", flag, "x")
+			if want := flag + " has no effect with --object"; code != exitUsage || !strings.Contains(stderr, want) {
+				t.Errorf("%s %s: code %d stderr %s; want a usage error %q", command, flag, code, stderr, want)
+			}
 		}
 	}
 }
