@@ -222,10 +222,10 @@ func left(got string, secrets []string) string {
 		b64 := base64.RawStdEncoding.EncodeToString([]byte(s))
 		for _, form := range []struct {
 			text string
-			n    int // so many characters are eight of the secret, or more
+			n    int // so many characters can have eight of the secret
 		}{
 			{s, minSecretPart}, {hex.EncodeToString([]byte(s)), 2 * minSecretPart},
-			{b64, 14}, {strings.NewReplacer("+", "-", "/", "_").Replace(b64), 14},
+			{b64, 11}, {strings.NewReplacer("+", "-", "/", "_").Replace(b64), 11},
 		} {
 			runes := []rune(form.text)
 			for i := 0; i+form.n <= len(runes); i++ {
