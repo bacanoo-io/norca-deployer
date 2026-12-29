@@ -119,6 +119,9 @@ type clusterState struct {
 	noServer, noToken error
 	// tokenErr is what is wrong with the token that there is.
 	tokenErr error
+	// tokenDoubt is what is wrong with the token if every request is refused.
+	tokenDoubt   error
+	tokenExpired bool
 
 	// leader is the address of the leader, "" without one.
 	leader     string
@@ -175,9 +178,7 @@ func (s *statusRun) askCluster(token string) {
 	}
 	c.peersErr = s.get(peersPath, "", "", &c.peers)
 	if c.noToken == nil && token != "" {
-		if c.tokenErr = s.checkToken(); c.tokenErr != nil {
-			c.noToken = &levelError{LevelUnknown, "the cluster does not accept the ACL token"}
-		}
+		s.checkToken()
 	}
 	c.membersErr = s.get(membersPath, "", rightNodes, &struct{ Members *[]member }{&c.members})
 	if c.leader == "" && c.noToken == nil {
@@ -189,6 +190,28 @@ func (s *statusRun) askCluster(token string) {
 	s.askClients()
 	if s.plan.Backup != nil && s.plan.Backup.Enabled {
 		c.backupsErr = s.get(backupsPath, "", rightBackups, &c.backups)
+	}
+	if c.tokenDoubt != nil {
+		s.checkDoubt()
+	}
+}
+
+// checkDoubt looks whether the cluster refused every request with a token that is perhaps
+// none.
+func (s *statusRun) checkDoubt() {
+	c := &s.cluster
+	errs := []*error{&c.membersErr, &c.healthErr, &c.sealErr, &c.clientsErr}
+	for _, err := range errs {
+		if _, ok := errors.AsType[*rightError](*err); !ok {
+			return
+		}
+	}
+	c.tokenErr = c.tokenDoubt
+	if !c.tokenExpired {
+		return
+	}
+	for _, err := range append(errs, &c.backupsErr) {
+		*err = &levelError{LevelUnknown, "the ACL token expired"}
 	}
 }
 
@@ -210,15 +233,26 @@ func (s *statusRun) requestToken(token string) (string, error) {
 	return token, nil
 }
 
-// checkToken says why the cluster does not accept the token. An answer that does not tell is
+// checkToken finds out whether the cluster accepts the token. An answer that does not tell is
 // left to the requests that follow.
-func (s *statusRun) checkToken() error {
-	var self struct{ Type string }
+func (s *statusRun) checkToken() {
+	c := &s.cluster
+	var self struct{ ExpirationTime *time.Time }
 	err := s.get(selfPath, "", "", &self)
-	if _, ok := errors.AsType[*rightError](err); ok || errors.Is(err, errNotFound) {
-		return errors.New("the cluster does not accept it")
+	if _, ok := errors.AsType[*rightError](err); ok {
+		c.tokenErr = errors.New("the cluster does not accept it")
+		c.noToken = &levelError{LevelUnknown, "the cluster does not accept the ACL token"}
+		return
 	}
-	return nil
+	switch end := self.ExpirationTime; {
+	case errors.Is(err, errNotFound):
+		// The token of a workload is no ACL token, and has rights all the same.
+		c.tokenDoubt = errors.New("the cluster does not know it, or it has no right that status needs")
+	case err == nil && end != nil && !end.IsZero() && end.Before(s.now):
+		// The servers keep a token for a while after its end, and refuse every request
+		// with it. By the clock of this machine alone nobody can say that.
+		c.tokenDoubt, c.tokenExpired = fmt.Errorf("it expired %s", ago(s.now.Sub(*end))), true
+	}
 }
 
 // askLeader asks every server that runs who the leader is, side by side.

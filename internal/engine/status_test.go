@@ -418,6 +418,63 @@ func TestStatus_RequestFails(t *testing.T) {
 	}
 }
 
+// A token that ended: the servers still know it for a while, and refuse every request.
+func TestStatus_ExpiredToken(t *testing.T) {
+	const text403 = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Security.ACL = &config.ACLConfig{Enabled: true}
+	run := func(token string) *StatusReport {
+		t.Helper()
+		res, err := c.runner().Status(t.Context(), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	end := time.Now().Add(-2 * time.Hour)
+	f.answers[selfPath] = `{"Type":"client","ExpirationTime":"` + end.UTC().Format(time.RFC3339) + `"}`
+	for _, path := range []string{nodesPath, membersPath, healthPath, sealPath} {
+		f.answers[path] = text403
+	}
+	res := run("the-token")
+	sameLines(t, linesOf(res.Servers)[:1], []string{"warn ACL token: it expired 2 hours ago"})
+	sameLines(t, linesOf(res.Clients), []string{"unknown : the ACL token expired"})
+	sameLines(t, linesOf(res.Servers)[4:5], []string{"unknown s1: health and seal: the ACL token expired; sees the leader"})
+	// The clock of this machine is ahead, and the servers accept the token.
+	f.answers = map[string]string{selfPath: f.answers[selfPath]}
+	sameLines(t, linesOf(run("the-token").Servers)[:1], []string{"ok leader: s1"})
+
+	// One that has some time left, and the token of a workload, which is no ACL token: the
+	// requests tell what it may do.
+	for _, self := range []string{`{"Type":"client","ExpirationTime":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`, `{"Type":"client","ExpirationTime":null}`,
+		"< HTTP/1.1 404 Not Found\nACL token not found", "< HTTP/1.1 500 Internal Server Error\nbroken"} {
+		f.answers = map[string]string{selfPath: self}
+		res = run("the-token")
+		if res.Level != LevelOK {
+			t.Errorf("%s: level %s, %q", self, res.Level, linesOf(res.Servers))
+		}
+	}
+	// One that the servers do not have any more: 404 as for a workload, but no request goes
+	// through.
+	f.answers = map[string]string{selfPath: "< HTTP/1.1 404 Not Found\nACL token not found"}
+	for _, path := range []string{nodesPath, membersPath, healthPath, sealPath} {
+		f.answers[path] = text403
+	}
+	res = run("the-token")
+	sameLines(t, linesOf(res.Servers)[:1], []string{"warn ACL token: the cluster does not know it, or it has no right that status needs"})
+	sameLines(t, linesOf(res.Clients), []string{"unknown : the token has no right node:read"})
+	// It has one right.
+	f.answers[sealPath] = `{"Servers":[]}`
+	if got := linesOf(run("the-token").Servers)[0]; got != "ok leader: s1" {
+		t.Errorf("got %q", got)
+	}
+
+	f.answers[selfPath] = text403
+	res = run("the-token")
+	sameLines(t, linesOf(res.Servers)[:1], []string{"warn ACL token: the cluster does not accept it"})
+	sameLines(t, linesOf(res.Clients), []string{"unknown : the cluster does not accept the ACL token"})
+}
+
 // The stored token: nobody gave the master key, or it is not the right one.
 func TestStatus_StoredToken(t *testing.T) {
 	vault := func() *crypto.Vault {
