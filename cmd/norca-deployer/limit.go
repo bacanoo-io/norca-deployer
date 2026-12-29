@@ -44,11 +44,11 @@ func limitedTo(sel *engine.Selection, hide func(string) string) string {
 	return fmt.Sprintf("Limited to %s: %s\n", counted(len(names), "node"), strings.Join(names, ", "))
 }
 
-// limitReport leaves the nodes that a run with --limit is about, without those that leave the
-// cluster. It is the same report without a limit.
+// limitReport leaves the nodes that a run with --limit is about. It is the same report without
+// a limit.
 func limitReport(report []engine.NodeStatus, sel *engine.Selection) []engine.NodeStatus {
 	if sel == nil {
 		return report
 	}
-	return slices.DeleteFunc(slices.Clone(report), func(n engine.NodeStatus) bool { return n.Remove || !sel.Keys[n.Key] })
+	return slices.DeleteFunc(slices.Clone(report), func(n engine.NodeStatus) bool { return !sel.Keys[n.Key] })
 }

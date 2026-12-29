@@ -194,7 +194,7 @@ func (r *Runner) previewNodes(ctx context.Context) ([]NodePlan, error) {
 	if r.reading == nil {
 		return nil, err
 	}
-	res := r.nodePlans(slices.Concat(masters, clients))
+	res := r.nodePlans(takingPart(slices.Concat(masters, clients)))
 	if err == nil && r.reading.ctx.Err() != nil {
 		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
 	}

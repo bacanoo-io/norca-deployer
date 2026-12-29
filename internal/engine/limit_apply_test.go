@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
@@ -127,8 +128,6 @@ func runVersion(h *previewHost, version string) {
 // other client has no connection at all.
 func TestApplyLimit_WritesOnlyToSelected(t *testing.T) {
 	c, _ := appliedThreeServers(t, threeServersPlan)
-	good, _ := c.hosts["10.0.0.4"].file(agentConfig)
-	c.hosts["10.0.0.4"].remove(agentConfig)
 	entries := func() map[string]state.InstalledNode {
 		res := map[string]state.InstalledNode{}
 		c.changeList(t, func(nodes map[string]*state.InstalledNode) {
@@ -143,13 +142,22 @@ func TestApplyLimit_WritesOnlyToSelected(t *testing.T) {
 	for host, h := range c.hosts {
 		files[host] = filesOf(h)
 	}
+	c.hosts["10.0.0.4"].remove(agentConfig)
 
 	run := c.limitedApply(t, nil, "c1")
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	if now, _ := c.hosts["10.0.0.4"].file(agentConfig); string(now) != string(good) || len(good) == 0 {
-		t.Error("the configuration of c1 is not repaired")
+	// c1 has all files as the full apply wrote them, also the firewall rules with the addresses of
+	// the nodes that are left out.
+	repaired := filesOf(c.hosts["10.0.0.4"])
+	if len(repaired[agentConfig]) == 0 || !strings.Contains(string(repaired["/etc/nftables.d/norca.nft"]), "10.0.0.5") {
+		t.Error("c1 has no configuration, or no rule for c2")
+	}
+	for name, content := range files["10.0.0.4"] {
+		if string(repaired[name]) != string(content) {
+			t.Errorf("%s of c1 is now\n%s\nwant\n%s", name, repaired[name], content)
+		}
 	}
 	if n := run.logs["10.0.0.4"].restarts(); n != 1 {
 		t.Errorf("the agent of c1 restarted %d times", n)
@@ -410,6 +418,9 @@ func TestApplyLimit_NewerClientRefused(t *testing.T) {
 			}, err: []string{"management token", "--yes"}},
 		{name: "a release from a path", limit: []string{"c1"}, versions: versions{"0.2.0", "0.2.0", "0.2.0"},
 			err: []string{"release.source local-path has no version to compare", "--yes"}},
+		{name: "a release from a package", limit: []string{"c1"}, release: "v0.2.0", versions: versions{"0.2.0", "0.2.0", "0.2.0"},
+			set: func(_ *testing.T, c *readCluster) { c.plan.Release.Source = config.ReleaseHostPackage },
+			err: []string{"release.source host-package has no version to compare", "--yes"}},
 		{name: "a release from a path, accepted", limit: []string{"c1"}, versions: versions{"0.2.0", "0.2.0", "0.2.0"}, accept: true,
 			warning: "release.source local-path has no version to compare"},
 		{name: "a release from a path for each server and a client", limit: []string{"c1", "role=master"}},
@@ -562,12 +573,34 @@ func TestApplyLimit_RestartLeftOpen(t *testing.T) {
 	}
 }
 
-// --force-restart is about the selected nodes only.
+// --force-restart is about the selected nodes only, and so is all that comes after a restart.
 func TestApplyLimit_ForceRestart(t *testing.T) {
-	c, _ := appliedThreeServers(t, threeServersPlan)
+	c, _ := appliedThreeServers(t, threeServersPlan+"scripts: [{name: after, phase: post_install, interpreter: sh, inline: 'true'}]\n")
+	updated := func() map[string]time.Time {
+		res := map[string]time.Time{}
+		c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+			for key, e := range nodes {
+				res[key] = e.UpdatedAt
+			}
+		})
+		return res
+	}
+	before := updated()
 	run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = true }, "s2", "c1")
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+		for line := range strings.Lines(run.out) {
+			if strings.Contains(line, "["+host+"]") && !strings.Contains(line, "Connecting") && !strings.Contains(line, "Host: ") {
+				t.Errorf("printed for %s: %s", host, line)
+			}
+		}
+	}
+	for key, now := range updated() {
+		if now.Equal(before[key]) == slices.Contains([]string{"s2", "c1"}, key) {
+			t.Errorf("the entry of %s is from %v, was from %v", key, now, before[key])
+		}
 	}
 	for host, want := range map[string]int{"10.0.0.1": 0, "10.0.0.2": 1, "10.0.0.3": 0, "10.0.0.4": 1, "10.0.0.5": 0} {
 		if n := run.logs[host].restarts(); n != want {
@@ -688,6 +721,30 @@ func TestApplyLimit_ServerHangs(t *testing.T) {
 	run := c.limitedApply(t, nil, "s2")
 	if run.err == nil || !strings.Contains(run.err.Error(), "cannot tell whether the server s2 runs (nothing was changed)") {
 		t.Errorf("err %v", run.err)
+	}
+}
+
+// A server that is only read holds up the run for the time limit of a question, and no longer.
+func TestApplyLimit_ServerStopsAnswering(t *testing.T) {
+	c, _ := appliedThreeServers(t, threeServersPlan)
+	setReadLimit(t, 500*time.Millisecond)
+	end := make(chan struct{})
+	defer close(end)
+	c.hosts["10.0.0.2"].before = func(what string) {
+		if strings.HasPrefix(what, "systemctl is-active") {
+			select {
+			case <-end:
+			case <-time.After(30 * time.Second): // so that a run without a limit fails and does not hang
+			}
+		}
+	}
+	begin := time.Now()
+	run := c.limitedApply(t, nil, "c1")
+	if run.err == nil || !strings.Contains(run.err.Error(), "cannot tell whether the server s2 runs (nothing was changed)") {
+		t.Errorf("err %v", run.err)
+	}
+	if took := time.Since(begin); took > 20*time.Second {
+		t.Errorf("the run took %v", took)
 	}
 }
 

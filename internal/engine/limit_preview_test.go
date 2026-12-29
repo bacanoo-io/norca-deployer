@@ -5,11 +5,13 @@ package engine
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -56,6 +58,14 @@ func TestPreviewLimit(t *testing.T) {
 		files[host] = filesOf(h)
 	}
 	f.calls = nil
+	// A server that is left out is asked whether it runs, and is not compared.
+	for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+		c.hosts[host].before = func(what string) {
+			if strings.Contains(what, "norca.service") || what == agentConfig {
+				t.Errorf("%s was compared: %s", host, what)
+			}
+		}
+	}
 
 	res, notes, connected := c.limitedPreview(t, "s2", "c1")
 	var keys []string
@@ -68,6 +78,14 @@ func TestPreviewLimit(t *testing.T) {
 	if want := []string{"s2", "c1"}; !slices.Equal(keys, want) {
 		t.Errorf("nodes %q, want %q", keys, want)
 	}
+	r := c.runner()
+	r.Selection = selected(t, c.plan, "s2", "c1")
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return c.hosts[n.Host], nil }
+	captureStdout(t, func() {
+		if nodes, err := r.previewNodes(t.Context()); err != nil || len(nodes) != 2 || nodes[0].Key != "s2" || nodes[1].Key != "c1" {
+			t.Errorf("previewNodes: %+v, err %v", nodes, err)
+		}
+	})
 	var cluster []string
 	for _, change := range res.Cluster {
 		cluster = append(cluster, change.Name)
@@ -132,6 +150,28 @@ func TestPreviewLimit_Refusals(t *testing.T) {
 				t.Errorf("the apply says %v", run.err)
 			}
 		})
+	}
+}
+
+// The token with which the servers are asked for their version is in no text of the plan.
+func TestPreviewLimit_HidesToken(t *testing.T) {
+	c, _ := appliedThreeServers(t, threeServersPlan)
+	token, err := os.ReadFile(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := strings.TrimSpace(string(token))
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		return "< HTTP/1.1 500 x\nno rights for " + secret, nil, strings.Contains(cmd, "/v1/agent/self")
+	})
+	for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+		runVersion(c.hosts[host], "0.2.0")
+	}
+	c.downloads(t)
+	c.plan.Release.Version = "v0.2.0"
+	_, notes, _ := c.limitedPreview(t, "c1")
+	if len(notes.Refusals) != 1 || !strings.Contains(notes.Refusals[0].Reason, "no rights for") || strings.Contains(notes.Refusals[0].Reason, secret) || secret == "" {
+		t.Errorf("refusals %q, the token is %q", notes.Refusals, secret)
 	}
 }
 

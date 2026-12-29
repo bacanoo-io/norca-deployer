@@ -100,6 +100,15 @@ func TestRecordInstalled_Addresses(t *testing.T) {
 	}
 	check("the first apply")
 
+	// An address that could not be read this time is still the one of the last apply.
+	fails := true
+	answerFirst(c.hosts["10.0.0.5"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 1"), fails && cmd == interfaceAddresses
+	})
+	c.applyKeep(t)
+	check("an apply that could not read an address")
+	fails = false
+
 	// An address that nobody asks for any more does not stay: it would be old when the plan
 	// needs one again.
 	c.plan.Network.InterfacePrefix, c.plan.Libvirt = "", nil
@@ -162,6 +171,9 @@ func TestLeftOutAddresses(t *testing.T) {
 			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4"}, warnings: []string{c2Unknown + " and VMs from it"}},
 		{name: "a node that does not answer, and is in the list", limit: "c1", gone: c2, connected: with("10.0.0.4"), cluster: all, migration: vms},
 		{name: "a node of the run that does not answer", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2), cluster: all, migration: vms,
+			warnings: []string{"libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"}},
+		{name: "a node of the run that does not answer, and that no record has", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2),
+			noRecords: true, cluster: all, migration: vms,
 			warnings: []string{"libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"}},
 		{name: "a server without a client", limit: "s1", list: olderList, connected: servers, cluster: map[string]string{}, migration: map[string]string{}},
 		{name: "a datacenter with its own ranges", limit: "c1", list: olderList, connected: with("10.0.0.4"),

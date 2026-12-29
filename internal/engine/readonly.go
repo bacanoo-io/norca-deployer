@@ -235,7 +235,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	})
 	r.warnServerReleases(masters)
-	for _, t := range takingPart(all) {
+	for _, t := range all {
 		p := t.preview()
 		switch key := config.NodeKey(t.node); {
 		case !r.reading.reached[t.node]:

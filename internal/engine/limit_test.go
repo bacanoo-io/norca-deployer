@@ -88,6 +88,7 @@ func TestLimit_Select(t *testing.T) {
 		{"no such name", []string{"c2", "c9"}, nil, `"c9": the plan has no such node`},
 		{"no pattern", []string{"c*"}, nil, `"c*": the plan has no such node`},
 		{"keys that fit nothing", []string{"c2", "role=client,datacenter=dc3"}, nil, `"role=client,datacenter=dc3" fits no node of the plan`},
+		{"a role is no pool of a server without a client", []string{"node_pool=master"}, nil, `"node_pool=master" fits no node of the plan`},
 		{"a node that leaves", []string{"OLD"}, nil, `"OLD": the node is in inventory.decommission`},
 		{"the host of a node that leaves", []string{"10.0.0.9"}, nil, `"10.0.0.9": the node is in inventory.decommission`},
 	} {
