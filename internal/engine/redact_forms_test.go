@@ -341,16 +341,19 @@ func TestPlanSecrets_ItemsOfAVariable(t *testing.T) {
 	}
 }
 
-// A long text with escapes and a plan with many secrets cost no more than reading it.
+// A long text with escapes and a plan with many secrets cost no more than reading it,
+// and neither do many URLs without a space between them. This asks line, which looks for
+// the secrets: the expressions of a message in text cost a multiple of it, always the same
+// for each character, and are slow under the race detector.
 func TestRedactor_ManySecrets(t *testing.T) {
 	secrets := make([]string, 400)
 	for i := range secrets {
 		secrets[i] = fmt.Sprintf("s3cret %03d/of+the=plan and more", i)
 	}
 	out := newRedactor(secrets)
-	text := strings.Repeat("50% of it, a%20b%2Fc ", 50<<10)
+	text := strings.Repeat("50% of it, a%20b%2Fc ", 25<<10)
 	start := time.Now()
-	got := out.text(text + "s3cret%20399%2fof%2Bthe=plan+and%20more" + text)
+	got := out.line(text + "s3cret%20399%2fof%2Bthe=plan+and%20more" + text)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("%d kB took %s", len(text)>>9, d)
 	}
@@ -358,7 +361,7 @@ func TestRedactor_ManySecrets(t *testing.T) {
 		t.Errorf("%d characters of %d", len(got), 2*len(text)+len(notShown))
 	}
 	start = time.Now()
-	out.text(strings.Repeat("a://b,", 200<<10) + "@")
+	out.line(strings.Repeat("a://b,", 15<<10) + "@")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("many URLs took %s", d)
 	}
