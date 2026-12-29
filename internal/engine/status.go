@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,6 +102,11 @@ type StatusLine struct {
 	End, Time *time.Time
 }
 
+// clockLimit is how far the clock of a node may be from the one of this machine. With more
+// one of the two is wrong, and so is perhaps what the lines say about the ends of the
+// certificates.
+const clockLimit = 5 * time.Minute
+
 // StatusReport is how a cluster is, by the sections of the command status.
 type StatusReport struct {
 	// Level is the worst one of all lines.
@@ -155,6 +161,11 @@ type nodeState struct {
 	running    bool
 	version    string
 	versionErr error
+	// name is that of the machine, "" when the node did not say it.
+	name string
+	// clockOff is how far its clock is ahead of the one of this machine, below 0 when it
+	// is behind.
+	clockOff   time.Duration
 	pending    bool
 	pendingErr error
 	cert       *x509.Certificate
@@ -278,7 +289,7 @@ func (s *statusRun) askNodes(nodes []*nodeState) {
 
 func (s *statusRun) askNode(n *nodeState) {
 	n.running = n.drivers.Service.IsRunning(n.conn)
-	n.version, n.versionErr = programVersion(n.target)
+	n.askProgram()
 	n.pending, n.pendingErr = n.conn.FileExists(restartMarker(n.target))
 	if s.plan.Security.TLSEnabled {
 		n.cert, n.certErr = nodeCertificate(n.target)
@@ -291,23 +302,59 @@ func (s *statusRun) askNode(n *nodeState) {
 	n.asked = true
 }
 
-var versionRe = regexp.MustCompile(`(?m)^Norca (v[0-9][0-9A-Za-z.+-]*)\s*$`)
+var (
+	versionRe  = regexp.MustCompile(`(?m)^Norca (v[0-9][0-9A-Za-z.+-]*)\s*$`)
+	nameRe     = regexp.MustCompile(`(?m)^norca-name (\S+)\s*$`)
+	timeRe     = regexp.MustCompile(`(?m)^norca-time ([0-9]+)\s*$`)
+	identityRe = regexp.MustCompile(`norca-(name|time)[^\n]*\n`)
+)
 
-// programVersion asks the program on a node for its version.
-func programVersion(t *target) (string, error) {
-	cmd, query := connector.ShellQuote(t.paths.BinDir+"/norca")+" version", connector.QueryStdout
-	if t.isWindows() {
-		cmd, query = "& "+connector.PSQuote(t.paths.BinDir+`\norca.exe`)+" version", connector.Query
+// The questions for the name of a machine, which is the name of an agent without one in its
+// configuration, and for its time. They go before the version, in the same command.
+const (
+	askIdentity        = `echo "norca-name $(uname -n)"; echo "norca-time $(date +%s)"; `
+	askIdentityWindows = `"norca-name $([System.Net.Dns]::GetHostName())"; "norca-time $([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"; `
+)
+
+// askProgram asks the program on a node for its version, and the machine for its name and its
+// time.
+func (n *nodeState) askProgram() {
+	cmd, query := askIdentity+connector.ShellQuote(n.paths.BinDir+"/norca")+" version", connector.QueryStdout
+	if n.isWindows() {
+		cmd, query = askIdentityWindows+"& "+connector.PSQuote(n.paths.BinDir+`\norca.exe`)+" version", connector.Query
 	}
-	out, err := query(t.conn, cmd)
+	start := time.Now()
+	out, err := query(n.conn, cmd)
+	end := time.Now()
+	if m := nameRe.FindStringSubmatch(out); m != nil {
+		n.name = m[1]
+	}
+	if m := timeRe.FindStringSubmatch(out); m != nil {
+		if sec, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+			n.clockOff = outside(time.Unix(sec, 0), start.Add(-time.Second), end)
+		}
+	}
 	if err != nil {
-		return "", err
+		n.versionErr = errors.New(identityRe.ReplaceAllString(err.Error(), ""))
+		return
 	}
 	m := versionRe.FindStringSubmatch(out)
 	if m == nil {
-		return "", errors.New("the program does not say it")
+		n.versionErr = errors.New("the program does not say it")
+		return
 	}
-	return m[1], nil
+	n.version = m[1]
+}
+
+// outside is how far a time is after to, or before from as a negative duration.
+func outside(at, from, to time.Time) time.Duration {
+	switch {
+	case at.Before(from):
+		return at.Sub(from)
+	case at.After(to):
+		return at.Sub(to)
+	}
+	return 0
 }
 
 // errNoCertificate says that a file was read and has no certificate.
@@ -428,7 +475,14 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 		d.say(LevelOK, "%s", n.version)
 	}
 	if n.running {
-		s.agentVersion(&d, n)
+		s.sayAgentVersion(&d, n)
+	}
+	if n.clockOff.Abs() > clockLimit {
+		where := "ahead of"
+		if n.clockOff < 0 {
+			where = "behind"
+		}
+		d.say(LevelWarn, "its clock is %s %s the one of this machine", roughly(n.clockOff.Abs()), where)
 	}
 	if n.pendingErr != nil {
 		d.say(LevelWarn, "restart marker: %v", n.pendingErr)
@@ -441,9 +495,9 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	return d.line()
 }
 
-// agentVersion compares the agent that runs with the program. The servers know it.
-func (s *statusRun) agentVersion(d *lineDraft, n *nodeState) {
-	version, err := s.cluster.agentVersion(s, n)
+// sayAgentVersion compares the agent that runs with the program. The servers know it.
+func (s *statusRun) sayAgentVersion(d *lineDraft, n *nodeState) {
+	version, err := s.agentVersion(n)
 	switch d.VersionAgent = withV(version); {
 	case err != nil:
 		d.say(sideLevelOf(err), "version of the running agent: %v", err)

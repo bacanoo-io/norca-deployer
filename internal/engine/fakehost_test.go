@@ -145,7 +145,7 @@ func unquote(s string) []string {
 
 // windowsCommandRe finds the PowerShell texts that the deployer sends to a
 // Windows node. A test that needs another one adds it here.
-var windowsCommandRe = regexp.MustCompile(`^(\$ErrorActionPreference='Stop';|\$svc = Get-Service |\(Get-Service |(Stop|Start)-Service |Remove-Item |Get-ChildItem |if \(Test-Path |\$env:NORCA_|echo '[\w ]+'$|& '[^']+\\norca\.exe' version$)`)
+var windowsCommandRe = regexp.MustCompile(`^(\$ErrorActionPreference='Stop';|\$svc = Get-Service |\(Get-Service |(Stop|Start)-Service |Remove-Item |Get-ChildItem |if \(Test-Path |\$env:NORCA_|echo '[\w ]+'$|"norca-name [^;]+; "norca-time [^;]+; & '[^']+\\norca\.exe' version$)`)
 
 // asked says whether a command is a question to which a node says "norca yes".
 func asked(cmd string) bool {

@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -136,7 +138,7 @@ type clusterState struct {
 	// clientsByName are those of clients, the one that lives when a name has more.
 	clientsByName map[string]*clientStub
 	// clientsByAddress has the clients of clientsByName.
-	clientsByAddress map[string]*clientStub
+	clientsByAddress map[netip.Addr]*clientStub
 	clientsErr       error
 	others           []*clientStub
 	// scaled and joins are the IDs of the clients of node scaling, and of those whose
@@ -336,17 +338,18 @@ func (s *statusRun) askClients() {
 			c.clientsByName[n.Name] = n
 		}
 	}
-	c.clientsByAddress = make(map[string]*clientStub, len(c.clientsByName))
+	c.clientsByAddress = make(map[netip.Addr]*clientStub, len(c.clientsByName))
 	for _, n := range c.clientsByName {
-		if old := c.clientsByAddress[n.Address]; old == nil || newer(n, old) {
-			c.clientsByAddress[n.Address] = n
+		addr := ipOf(n.Address)
+		if old := c.clientsByAddress[addr]; old == nil || newer(n, old) {
+			c.clientsByAddress[addr] = n
 		}
 	}
 	ours := map[*clientStub]bool{}
 	names := map[string]bool{}
 	for _, n := range s.clientNodes() {
-		names[n.node.Hostname] = true
-		if stub := c.client(n); stub != nil {
+		names[n.agentName()] = true
+		if stub := s.client(n); stub != nil {
 			ours[stub] = true
 		}
 	}
@@ -412,44 +415,84 @@ func (s *statusRun) clientIDs(filter string) (map[string]bool, error) {
 	return res, err
 }
 
-// client is the entry of a node of the plan in the node list, nil without one. An agent
-// without a hostname in the plan has the name of its machine, so its address tells.
-func (c *clusterState) client(n *nodeState) *clientStub {
-	if n.node.Hostname != "" {
-		return c.clientsByName[n.node.Hostname]
+// agentName is the name of the agent of a node, "" when nobody knows it. Without a hostname in
+// the plan it is the name of the machine.
+func (n *nodeState) agentName() string { return cmp.Or(n.node.Hostname, n.name) }
+
+// address is the IP address of a node in the cluster, invalid when the plan does not tell it:
+// it can have a name of the DNS, or let an interface tell the address.
+func (s *statusRun) address(n *nodeState) netip.Addr {
+	if _, _, ok := discovery.InterfaceSelector(&s.plan.Network); ok {
+		return netip.Addr{}
 	}
-	return c.clientsByAddress[ClusterAddress(n.node)]
+	return ipOf(ClusterAddress(n.node))
+}
+
+// ipOf reads an IP address, which can have a port behind it. A text that is none gives an
+// invalid one. An IPv6 address has more than one form, so the texts are not compared.
+func ipOf(text string) netip.Addr {
+	if host, _, err := net.SplitHostPort(text); err == nil {
+		text = host
+	}
+	addr, _ := netip.ParseAddr(text)
+	return addr.Unmap()
+}
+
+// errNoName is why nothing can be told about a node that the servers may well know.
+var errNoName = &levelError{LevelUnknown, "the plan has no hostname and no IP address for it, and the node did not say its name"}
+
+// canBeFound says whether a node can be told from the others in an answer of the servers.
+func (s *statusRun) canBeFound(n *nodeState) bool {
+	return n.agentName() != "" || s.address(n).IsValid()
+}
+
+// client is the entry of a node of the plan in the node list, nil without one.
+func (s *statusRun) client(n *nodeState) *clientStub {
+	c := &s.cluster
+	stub := c.clientsByName[n.agentName()]
+	if addr := s.address(n); stub == nil && n.node.Hostname == "" && addr.IsValid() {
+		stub = c.clientsByAddress[addr]
+	}
+	return stub
 }
 
 // isServer says whether a server of the plan is the one that the servers call name, which
 // can have the region at its end.
 func (s *statusRun) isServer(n *nodeState, name, address string) bool {
-	if n.node.Hostname == "" {
-		host, _, _ := net.SplitHostPort(address)
-		return host == ClusterAddress(n.node)
+	if want := n.agentName(); want != "" && strings.TrimSuffix(name, "."+s.plan.Metadata.Region) == want {
+		return true
 	}
-	return strings.TrimSuffix(name, "."+s.plan.Metadata.Region) == n.node.Hostname
+	addr := s.address(n)
+	return n.node.Hostname == "" && addr.IsValid() && addr == ipOf(address)
 }
 
 // agentVersion is the version of the agent that runs on a node.
-func (c *clusterState) agentVersion(s *statusRun, n *nodeState) (string, error) {
+func (s *statusRun) agentVersion(n *nodeState) (string, error) {
+	c := &s.cluster
+	unknown := errors.New("the servers do not know the node")
 	version := ""
 	if n.isMaster {
 		if c.membersErr != nil {
 			return "", c.membersErr
 		}
 		i := slices.IndexFunc(c.members, func(m member) bool { return s.isServer(n, m.Name, m.address()) })
-		if i < 0 {
-			return "", errors.New("the servers do not know the node")
+		switch {
+		case i < 0 && !s.canBeFound(n):
+			return "", errNoName
+		case i < 0:
+			return "", unknown
 		}
 		version = c.members[i].Tags["norca_vsn"]
 	} else {
 		if c.clientsErr != nil {
 			return "", c.clientsErr
 		}
-		stub := c.client(n)
-		if stub == nil {
-			return "", errors.New("the servers do not know the node")
+		stub := s.client(n)
+		switch {
+		case stub == nil && !s.canBeFound(n):
+			return "", errNoName
+		case stub == nil:
+			return "", unknown
 		}
 		version = stub.Attributes["norca.version"]
 	}
@@ -463,9 +506,8 @@ func (c *clusterState) agentVersion(s *statusRun, n *nodeState) (string, error) 
 // and the addresses of the plan when nobody may ask for them.
 func (s *statusRun) serverName(address string) string {
 	name := address
-	host, _, _ := net.SplitHostPort(address)
 	for _, n := range s.servers {
-		if ClusterAddress(n.node) == host {
+		if addr := s.address(n); addr.IsValid() && addr == ipOf(address) {
 			name = config.NodeKey(n.node)
 		}
 	}
@@ -515,6 +557,9 @@ func (s *statusRun) serverLines() []StatusLine {
 		res = append(res, s.serverLine(n))
 	}
 	for i := range c.health.Servers {
+		if slices.ContainsFunc(s.servers, func(n *nodeState) bool { return !s.canBeFound(n) }) {
+			break // each of them can be one that the plan has
+		}
 		h := &c.health.Servers[i]
 		if !slices.ContainsFunc(s.servers, func(n *nodeState) bool { return s.isServer(n, h.Name, h.Address) }) {
 			d := lineDraft{Kind: "server", Name: strings.TrimSuffix(h.Name, "."+s.plan.Metadata.Region)}
@@ -582,6 +627,12 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 		d.say(LevelError, "sees no leader")
 	case c.healthErr != nil:
 		d.say(LevelOK, "sees the leader")
+	}
+	if (c.healthErr == nil || c.sealErr == nil) && !s.canBeFound(n) {
+		if no == nil {
+			d.say(LevelUnknown, "health and seal: %v", errNoName)
+		}
+		return d.line()
 	}
 	if c.healthErr == nil {
 		i := slices.IndexFunc(c.health.Servers, func(h serverHealth) bool { return s.isServer(n, h.Name, h.Address) })
@@ -686,14 +737,14 @@ func (s *statusRun) clientLines() []StatusLine {
 	}
 	for _, n := range nodes {
 		d := lineDraft{Kind: "client", Name: config.NodeKey(n.node), Host: n.node.Host}
-		stub := c.client(n)
+		stub := s.client(n)
 		switch {
 		case stub != nil:
 			sayClient(&d, stub, "")
 		case s.neverInstalled(n) && n.asked:
 			d.say(LevelUnknown, "no apply has installed Norca here")
-		case n.node.Hostname == "":
-			d.say(LevelUnknown, "the plan has no hostname for it, and no client has its address")
+		case !s.canBeFound(n):
+			d.say(LevelUnknown, "%v", errNoName)
 		default:
 			d.say(LevelError, "the servers do not know it")
 		}
@@ -734,6 +785,8 @@ func sayClient(d *lineDraft, n *clientStub, prefix string) {
 func (s *statusRun) otherLines() []StatusLine {
 	c := &s.cluster
 	res := []StatusLine{}
+	// A node of the plan that cannot be found is perhaps one of these.
+	hidden := slices.ContainsFunc(s.clientNodes(), func(n *nodeState) bool { return !s.canBeFound(n) })
 	for _, n := range c.others {
 		d := lineDraft{Name: n.Name, Host: n.Address}
 		switch {
@@ -747,6 +800,9 @@ func (s *statusRun) otherLines() []StatusLine {
 		case s.wasInstalled(n.Name):
 			d.Kind = "joined_node"
 			sayClient(&d, n, "installed by an apply, ")
+		case hidden:
+			d.Kind = "other_node"
+			sayClient(&d, n, "perhaps a node of the plan without a hostname, ")
 		default:
 			d.Kind = "joined_node"
 			sayClient(&d, n, "joined by hand, ")
@@ -827,19 +883,25 @@ func (s *statusRun) sayBackup(d *lineDraft, b *backupRecord, schedule *backupSch
 	}
 }
 
-// ago writes how long something is past, in its largest unit.
+// ago writes how long something is past.
 func ago(d time.Duration) string {
+	if d < time.Minute {
+		return "less than a minute ago"
+	}
+	return roughly(d) + " ago"
+}
+
+// roughly writes a duration of at least a minute in its largest unit.
+func roughly(d time.Duration) string {
 	unit, n := "minute", int(d/time.Minute)
 	switch {
 	case d >= 48*time.Hour:
 		unit, n = "day", int(d/(24*time.Hour))
 	case d >= time.Hour:
 		unit, n = "hour", int(d/time.Hour)
-	case d < time.Minute:
-		return "less than a minute ago"
 	}
 	if n != 1 {
 		unit += "s"
 	}
-	return fmt.Sprintf("%d %s ago", n, unit)
+	return fmt.Sprintf("%d %s", n, unit)
 }

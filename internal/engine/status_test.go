@@ -63,6 +63,10 @@ type statusAPI struct {
 	clients []fakeClient
 	records map[string]time.Time // the join records
 	version string               // what the program says of itself
+	// names are the names of the machines by their host, else the hostname of the plan.
+	names map[string]string
+	// clock is how far the clocks of the nodes are ahead.
+	clock time.Duration
 	// calls are the requests, each "host path?query".
 	calls []string
 }
@@ -82,16 +86,19 @@ func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
 		})
 	}
 	c.apply(t)
-	f := &statusAPI{answers: map[string]string{}, records: map[string]time.Time{}, version: "v0.2.0"}
+	f := &statusAPI{answers: map[string]string{}, records: map[string]time.Time{}, version: "v0.2.0", names: map[string]string{}}
 	for _, n := range c.plan.Inventory.Clients {
 		f.clients = append(f.clients, client(n.Hostname))
+	}
+	for _, n := range slices.Concat(c.plan.Inventory.Masters, c.plan.Inventory.Clients) {
+		f.names[n.Host] = n.Hostname
 	}
 	for host, h := range c.hosts {
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			if strings.HasSuffix(cmd, "norca' version") || strings.HasSuffix(cmd, "norca.exe' version") {
 				f.mu.Lock()
 				defer f.mu.Unlock()
-				return "Norca " + f.version + "\nBuildDate x\n", nil, true
+				return fmt.Sprintf("norca-name %s\r\nnorca-time %d\r\nNorca %s\nBuildDate x\n", f.names[host], time.Now().Add(f.clock).Unix(), f.version), nil, true
 			}
 			m := apiCallRe.FindStringSubmatch(cmd)
 			if m == nil {
@@ -531,7 +538,107 @@ func TestStatus_NoHostname(t *testing.T) {
 	sameLines(t, linesOf(res.Clients), []string{"ok 10.0.1.1: ready, eligible"})
 	sameLines(t, linesOf(res.Servers)[3:4], []string{"ok 10.0.0.1: leader, voter, not sealed"})
 	f.clients[0].Address = "10.0.1.7"
-	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"unknown 10.0.1.1: the plan has no hostname for it, and no client has its address"})
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"error 10.0.1.1: the servers do not know it"})
+}
+
+// dnsServers is a plan that says nothing of the names and the addresses in the cluster: its
+// hosts are names of the DNS, and an interface has the address.
+const dnsServers = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security: {tls_enabled: true}
+network: {interface_prefix: wg}
+inventory:
+  masters: [{host: srv1.example.com}, {host: srv2.example.com}, {host: srv3.example.com}]
+  clients: [{host: work1.example.com}]
+`
+
+// dnsAnswers are the answers of the servers of dnsServers, which have IP addresses.
+func (f *statusAPI) dnsAnswers() {
+	var servers, peers []string
+	for i := range 3 {
+		addr := fmt.Sprintf("10.0.0.%d", i+1)
+		peers = append(peers, `"`+addr+`:4647"`)
+		servers = append(servers, fmt.Sprintf(`{"Name":"m%d.eu","Address":"%s:4647","SerfStatus":"alive","Healthy":true,"Voter":true,"Leader":%t,"Tags":{"norca_vsn":"0.2.0","rpc_addr":%[2]q,"port":"4647"}}`, i+1, addr, i == 0))
+	}
+	list := strings.Join(servers, ",")
+	f.answers[leaderPath], f.answers[peersPath] = `"10.0.0.1:4647"`, "["+strings.Join(peers, ",")+"]"
+	f.answers[healthPath], f.answers[membersPath], f.answers[sealPath] = `{"Healthy":true,"FailureTolerance":1,"Servers":[`+list+`]}`, `{"Members":[`+list+`]}`, `{"Servers":[`+list+`]}`
+	f.clients = []fakeClient{client("w1")}
+}
+
+// A node without a hostname in the plan is asked for the name of its machine, which its agent
+// has then.
+func TestStatus_NameOfMachine(t *testing.T) {
+	c, f := newStatusCluster(t, dnsServers)
+	f.dnsAnswers()
+	f.names = map[string]string{"srv1.example.com": "m1", "srv2.example.com": "m2", "srv3.example.com": "m3", "work1.example.com": "w1"}
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers), []string{"ok leader: m1", "ok peers: 3, as in the plan", "ok autopilot: healthy, 1 server can fail",
+		"ok srv1.example.com: leader, voter, not sealed", "ok srv2.example.com: voter, not sealed", "ok srv3.example.com: voter, not sealed"})
+	sameLines(t, linesOf(res.Clients), []string{"ok work1.example.com: ready, eligible"})
+	if res.Level != LevelOK || len(res.OtherNodes) != 0 {
+		t.Errorf("level %s, %+v", res.Level, res.OtherNodes)
+	}
+	// A client that the servers do not have is still an error.
+	f.names["work1.example.com"] = "w2"
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"error work1.example.com: the servers do not know it"})
+}
+
+// Without the name nobody can say which server is which. That is no fault of the cluster, and
+// no server is called one that the plan does not have.
+func TestStatus_NoNameOfMachine(t *testing.T) {
+	c, f := newStatusCluster(t, dnsServers)
+	f.dnsAnswers()
+	res := c.status(t, c.runner())
+	const why = "the plan has no hostname and no IP address for it, and the node did not say its name"
+	sameLines(t, linesOf(res.Servers)[2:], []string{"ok autopilot: healthy, 1 server can fail", "unknown srv1.example.com: health and seal: " + why,
+		"unknown srv2.example.com: health and seal: " + why, "unknown srv3.example.com: health and seal: " + why})
+	sameLines(t, linesOf(res.Clients), []string{"unknown work1.example.com: " + why})
+	sameLines(t, linesOf(res.OtherNodes), []string{"ok w1: perhaps a node of the plan without a hostname, ready, eligible"})
+	sameLines(t, linesOf(res.Nodes)[2:], []string{"unknown srv3.example.com: version of the running agent: " + why + "; running, v0.2.0",
+		"unknown work1.example.com: version of the running agent: " + why + "; running, v0.2.0"})
+	if res.Level != LevelUnknown {
+		t.Errorf("level %s", res.Level)
+	}
+}
+
+// The addresses of the plan are not those of the cluster when an interface is matched. And an
+// IPv6 address has more than one form.
+func TestStatus_Addresses(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	f.dnsAnswers()
+	for i := range c.plan.Inventory.Masters {
+		n := &c.plan.Inventory.Masters[i]
+		n.Hostname, n.ClusterAddress = "", []string{"10.0.0.2", "10.0.0.3", "10.0.0.1"}[i]
+		f.names[n.Host] = fmt.Sprintf("m%d", i+1)
+	}
+	c.plan.Network.InterfacePrefix = "wg"
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers)[3:4], []string{"ok 10.0.0.1: leader, voter, not sealed"})
+	sameLines(t, linesOf(res.Servers)[:1], []string{"ok leader: m1"})
+
+	c, f = newStatusCluster(t, threeServers)
+	n := &c.plan.Inventory.Masters[0]
+	n.Hostname, n.ClusterAddress, f.names[n.Host] = "", "fd00:0:0:0:0:0:0:1", ""
+	f.answers[healthPath] = `{"Healthy":true,"Servers":[{"Name":"x.eu","Address":"[fd00::1]:4647","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true}]}`
+	f.answers[sealPath] = `{"Servers":[{"Name":"x","Address":"[fd00::1]:4647"}]}`
+	res = c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers)[3:4], []string{"ok 10.0.0.1: leader, voter, not sealed"})
+}
+
+// The nodes say their time beside their version. A clock that is far from that of this
+// machine makes each end of a certificate doubtful.
+func TestStatus_Clock(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	for off, want := range map[time.Duration]string{
+		0: "ok c1: running, v0.2.0", 4 * time.Minute: "ok c1: running, v0.2.0", -4 * time.Minute: "ok c1: running, v0.2.0",
+		6*time.Minute + 30*time.Second: "warn c1: its clock is 6 minutes ahead of the one of this machine; running, v0.2.0",
+		-60*day - time.Hour:            "warn c1: its clock is 60 days behind the one of this machine; running, v0.2.0",
+	} {
+		f.clock = off
+		sameLines(t, linesOf(c.status(t, c.runner()).Nodes)[3:], []string{want})
+	}
 }
 
 // The node list comes in pages, each once.
@@ -950,6 +1057,7 @@ func TestStatus_BrokenNode(t *testing.T) {
 		{"a damaged certificate", "-----BEGIN CERTIFICATE-----\nx", "", "", []string{fine[0], "error node c1: " + cert + " has no certificate that can be read"}},
 		{"a certificate that cannot be read", "", cert, "", []string{fine[0], "warn node c1: sftp: permission denied"}},
 		{"a program that is gone", "", "norca' version", "", []string{"warn c1: version of the program: permission denied; running", fine[1]}},
+		{"a program that is gone, after the name", "", "", "exit status 127 (output: norca-name c1\nnorca-time 5\nsh: norca: not found)", []string{"warn c1: version of the program: exit status 127 (output: sh: norca: not found); running", fine[1]}},
 		{"a program that says no version", "", "", "Segmentation fault\n", []string{"warn c1: version of the program: the program does not say it; running", fine[1]}},
 		{"a marker that cannot be read", "", marker, "", []string{"warn c1: restart marker: sftp: permission denied; running, v0.2.0", fine[1]}},
 	} {
@@ -963,6 +1071,9 @@ func TestStatus_BrokenNode(t *testing.T) {
 				h.files[cert] = []byte(tt.cert)
 			}
 			answerFirst(h, func(cmd string) (string, error, bool) {
+				if strings.Contains(cmd, "norca' version") && strings.HasPrefix(tt.says, "exit status") {
+					return "", errors.New(tt.says), true
+				}
 				if strings.Contains(cmd, "norca' version") && tt.says != "" {
 					return tt.says, nil, true
 				}
