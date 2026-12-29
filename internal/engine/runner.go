@@ -862,6 +862,10 @@ func restartMarker(t *target) string {
 	return cliStateDir + "/restart-pending"
 }
 
+// RestartLeftOpen is the reason for the restart of an agent that an earlier apply left
+// open. It is also there while an apply runs: the marker is its first step on a node.
+const RestartLeftOpen = "an earlier apply left a restart open"
+
 // loadRestartMarker marks the node changed when an earlier apply left its
 // restart marker.
 func (r *Runner) loadRestartMarker(t *target) error {
@@ -871,7 +875,7 @@ func (r *Runner) loadRestartMarker(t *target) error {
 	}
 	if pending {
 		r.printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
-		t.restartFor(true, "an earlier apply left a restart open")
+		t.restartFor(true, RestartLeftOpen)
 		t.markerWritten = true
 	}
 	return nil

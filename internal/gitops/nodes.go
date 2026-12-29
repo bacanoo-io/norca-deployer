@@ -51,6 +51,10 @@ type CheckedNode struct {
 	// belongs to them. Both are empty when there is none.
 	Changes []string
 	Digest  string
+	// RestartOpen: the only difference is that an apply left the restart of the agent open.
+	// While an apply runs each node is so for a time, so it counts as a difference when the
+	// next comparison finds it too.
+	RestartOpen bool
 	// CertEnd is the end of the certificate of its agent. Zero: it has none, or, when it
 	// is Unknown, nobody read it.
 	CertEnd time.Time
@@ -100,6 +104,8 @@ type nodeWatch struct {
 // nodeCounts are the numbers of a check.
 type nodeCounts struct {
 	all, differ, unreached, uncompared int
+	// open are those with an open restart that does not count yet.
+	open int
 	// first: no check since the start of the daemon compared the nodes before.
 	first bool
 }
@@ -113,6 +119,9 @@ func (c nodeCounts) unknown() string {
 	if n := c.uncompared; n > 0 {
 		res += fmt.Sprintf(", %d of %d %s not compared", n, c.all, verb(n, "was", "were"))
 	}
+	if n := c.open; n > 0 {
+		res += fmt.Sprintf(", %d of %d %s an open restart", n, c.all, verb(n, "has", "have"))
+	}
 	return res
 }
 
@@ -120,6 +129,9 @@ type knownNode struct {
 	changes []string
 	digest  string
 	certEnd time.Time
+	// open: the last comparison found only an open restart, and the one before did not. The
+	// rest is that of the one before.
+	open bool
 }
 
 // pass runs one check. One that the end of the daemon cuts says nothing.
@@ -147,8 +159,12 @@ func (w *nodeWatch) pass(ctx context.Context) {
 		case n.Unknown != "":
 			count.uncompared++
 		}
-		if w.known[n.Name].digest != "" {
+		k := w.known[n.Name]
+		if k.digest != "" {
 			count.differ++
+		}
+		if n.Unknown == "" && k.open {
+			count.open++
 		}
 	}
 	w.metrics.nodesChecked(count, w.certificateEnds(res.Certificates))
@@ -163,10 +179,15 @@ func (w *nodeWatch) learn(nodes []CheckedNode) {
 	for i := range nodes {
 		n := &nodes[i]
 		k := w.known[n.Name]
-		if n.Unknown == "" {
+		switch {
+		case n.Unknown != "":
+			if !n.CertEnd.IsZero() {
+				k.certEnd = n.CertEnd
+			}
+		case n.RestartOpen && !k.open && k.digest != n.Digest:
+			k.open, k.certEnd = true, n.CertEnd
+		default:
 			k = knownNode{changes: n.Changes, digest: n.Digest, certEnd: n.CertEnd}
-		} else if !n.CertEnd.IsZero() {
-			k.certEnd = n.CertEnd
 		}
 		known[n.Name] = k
 	}
@@ -240,7 +261,7 @@ func (w *nodeWatch) entry(res *NodeCheckResult, count nodeCounts) string {
 	switch {
 	case count.differ > 0:
 		fmt.Fprintf(&b, "%d %s", count.differ, verb(count.differ, "differs", "differ"))
-	case count.unreached+count.uncompared > 0:
+	case count.unreached+count.uncompared+count.open > 0:
 		b.WriteString("none known to differ")
 	default:
 		b.WriteString("none differs")
@@ -251,46 +272,54 @@ func (w *nodeWatch) entry(res *NodeCheckResult, count nodeCounts) string {
 	if count.uncompared > 0 {
 		fmt.Fprintf(&b, ", %d not compared", count.uncompared)
 	}
-	list := func(title string, count int, say func(*CheckedNode) string) {
+	if count.open > 0 {
+		fmt.Fprintf(&b, ", %d with an open restart", count.open)
+	}
+	// list names the nodes of a kind, with what there is to say of each.
+	list := func(title string, count int, say func(n *CheckedNode, k knownNode) (text string, ok bool)) {
 		if count == 0 {
 			return
 		}
 		b.WriteString(". " + title + ": ")
 		named := 0
 		for i := range res.Nodes {
-			text := say(&res.Nodes[i])
-			if text == "" {
+			n := &res.Nodes[i]
+			text, ok := say(n, w.known[n.Name])
+			if !ok {
 				continue
-			}
-			if named == maxNodesNamed {
-				break
 			}
 			if named++; named > 1 {
 				b.WriteString(", ")
 			}
-			fmt.Fprintf(&b, "%s (%s)", res.Nodes[i].Name, text)
+			b.WriteString(n.Name)
+			if text != "" {
+				b.WriteString(" (" + text + ")")
+			}
+			if named == maxNodesNamed {
+				break
+			}
 		}
 		b.WriteString(andMore(count - named))
 	}
-	list(verb(count.differ, "Differs", "Differ"), count.differ, func(n *CheckedNode) string {
-		k := w.known[n.Name]
+	list(verb(count.differ, "Differs", "Differ"), count.differ, func(_ *CheckedNode, k knownNode) (string, bool) {
 		if k.digest == "" {
-			return ""
+			return "", false
 		}
 		shown, more := shownChanges(k.changes)
-		return strings.Join(shown, "; ") + andMore(more)
+		return strings.Join(shown, "; ") + andMore(more), true
 	})
-	list("Not reached", count.unreached, func(n *CheckedNode) string {
-		if !n.NotReached {
-			return ""
+	unknown := func(reached bool) func(*CheckedNode, knownNode) (string, bool) {
+		return func(n *CheckedNode, _ knownNode) (string, bool) {
+			if n.Unknown == "" || n.NotReached == reached {
+				return "", false
+			}
+			return oneLine(n.Unknown, maxReasonBytes), true
 		}
-		return oneLine(n.Unknown, maxReasonBytes)
-	})
-	list("Not compared", count.uncompared, func(n *CheckedNode) string {
-		if n.NotReached {
-			return ""
-		}
-		return oneLine(n.Unknown, maxReasonBytes)
+	}
+	list("Not reached", count.unreached, unknown(false))
+	list("Not compared", count.uncompared, unknown(true))
+	list("An open restart, as while an apply runs, counts when the next check finds it too", count.open, func(n *CheckedNode, k knownNode) (string, bool) {
+		return "", n.Unknown == "" && k.open
 	})
 	for i, note := range res.Notes {
 		if i == maxNodesNamed {

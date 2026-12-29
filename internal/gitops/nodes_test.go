@@ -79,6 +79,9 @@ func gone(name string) CheckedNode {
 func unread(name string) CheckedNode {
 	return CheckedNode{Name: name, Unknown: "the probe of the node failed"}
 }
+func restartOpen(name string) CheckedNode {
+	return CheckedNode{Name: name, Changes: []string{"the agent restarts: an earlier apply left a restart open"}, Digest: "restart", RestartOpen: true}
+}
 func differs(name, digest string) CheckedNode {
 	return CheckedNode{Name: name, Changes: []string{"update /etc/norca.d/norca.hcl"}, Digest: digest}
 }
@@ -141,6 +144,27 @@ func TestNodeCheck_Transitions(t *testing.T) {
 			{[]CheckedNode{differs("a", "1"), gone("b"), unread("c"), unread("d")},
 				"1 of 4 nodes differs from the plan, 1 of 4 was not reached, 2 of 4 were not compared", []string{"a"}},
 			{[]CheckedNode{unread("a"), unread("b"), gone("c"), same("d")}, "", nil}}},
+		{"an apply runs during one check", []step{
+			{[]CheckedNode{same("a"), same("b")}, "", nil},
+			{[]CheckedNode{restartOpen("a"), restartOpen("b")}, "", nil},
+			{[]CheckedNode{same("a"), same("b")}, "", nil},
+			{[]CheckedNode{restartOpen("a"), same("b")}, "", nil}}},
+		{"a restart stays open", []step{
+			{[]CheckedNode{restartOpen("a"), same("b")}, "", nil},
+			{[]CheckedNode{restartOpen("a"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}},
+			{[]CheckedNode{restartOpen("a"), same("b")}, "", nil},
+			{[]CheckedNode{same("a"), same("b")}, back, nil}}},
+		{"a restart is open before and after the node is away", []step{
+			{[]CheckedNode{restartOpen("a"), same("b")}, "", nil},
+			{[]CheckedNode{gone("a"), same("b")}, "", nil},
+			{[]CheckedNode{restartOpen("a"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}}}},
+		{"an apply repairs a node during a check", []step{
+			{[]CheckedNode{differs("a", "1"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}},
+			{[]CheckedNode{restartOpen("a"), same("b")}, "", nil},
+			{[]CheckedNode{same("a"), same("b")}, back, nil}}},
+		{"a node is well again while an apply runs on another", []step{
+			{[]CheckedNode{differs("a", "1"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}},
+			{[]CheckedNode{same("a"), restartOpen("b")}, back + ", 1 of 2 has an open restart", nil}}},
 		{"never reached", []step{
 			{[]CheckedNode{gone("a"), gone("b")}, "", nil},
 			{[]CheckedNode{gone("a"), gone("b")}, "", nil}}},
@@ -366,7 +390,9 @@ func TestNodeCheck_DiffersAndAway(t *testing.T) {
 // before is gone, so a node that is well again now makes no event.
 func TestNodeCheck_First(t *testing.T) {
 	var fail error
-	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return NodeCheckResult{Nodes: []CheckedNode{same("a")}}, fail })
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) {
+		return NodeCheckResult{Nodes: []CheckedNode{same("a")}}, fail
+	})
 	for i, want := range []string{"The nodes were not compared with the plan",
 		"1 node compared with the plan, for the first time since the start: none differs", "1 node compared with the plan: none differs"} {
 		if fail = nil; i == 0 {
@@ -375,6 +401,27 @@ func TestNodeCheck_First(t *testing.T) {
 		d.nodes.pass(t.Context())
 		if got := d.logger.All()[i].Details; got != want {
 			t.Errorf("check %d: %s, want %s", i+1, got, want)
+		}
+	}
+}
+
+// A node with nothing but an open restart is not called well, and does not count before the
+// next check finds it too.
+func TestNodeCheck_RestartOpen(t *testing.T) {
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) {
+		return NodeCheckResult{Nodes: []CheckedNode{same("a"), restartOpen("b")}}, nil
+	})
+	for i, want := range []string{
+		"2 nodes compared with the plan, for the first time since the start: none known to differ, 1 with an open restart. " +
+			"An open restart, as while an apply runs, counts when the next check finds it too: b",
+		"2 nodes compared with the plan: 1 differs. Differs: b (the agent restarts: an earlier apply left a restart open)",
+	} {
+		d.nodes.pass(t.Context())
+		if got := d.logger.All()[i].Details; got != want {
+			t.Errorf("entry %s\nwant  %s", got, want)
+		}
+		if got := nodeLines(d)[2]; got != fmt.Sprintf("norca_deployer_nodes_drifted %d", i) {
+			t.Errorf("check %d: %s", i+1, got)
 		}
 	}
 }

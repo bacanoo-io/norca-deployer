@@ -520,6 +520,38 @@ func TestNodeCheck_PlanChanged(t *testing.T) {
 	}
 }
 
+// The marker with which an apply begins on a node is told apart from other differences: it
+// is there while each apply runs.
+func TestNodeCheck_RestartOpen(t *testing.T) {
+	c := appliedPlan(t, 3)
+	c.watchNodes(startHooks(t))
+	const marker = "/var/lib/norca-deployer/restart-pending"
+	c.nodes["c1"].put(marker, "x")
+	c.nodes["c2"].put(marker, "x")
+	c.nodes["c2"].edit(t, nodeHCL, "client {", "client {\n  # x")
+	c.nodes["c3"].edit(t, nodeHCL, "client {", "client {\n  # x")
+	plan, err := config.LoadFromFile(c.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := nodeCheck(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := check(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range res.Nodes {
+		if want := n.Name != "s1"; (n.Digest != "") != want {
+			t.Errorf("%+v", n)
+		}
+		if n.RestartOpen != (n.Name == "c1") {
+			t.Errorf("%s: open %t, %q", n.Name, n.RestartOpen, n.Changes)
+		}
+	}
+}
+
 // The digest of a node is another one when its differences are, and only then.
 func TestNodeDifferences(t *testing.T) {
 	file := engine.PlanChange{Kind: string(connector.ChangeUpdate), What: "/x", Diff: []engine.DiffLine{{Op: "+", Text: "a"}}}
