@@ -65,6 +65,9 @@ type cluster struct {
 	checked [][]string
 	// adopts are the Adopt of each apply.
 	adopts []bool
+	// noReleases is the status that the list of the releases is refused with;
+	// 0 answers it.
+	noReleases int
 	// refuseAdopt refuses an apply without Adopt as servers refuse a
 	// take-over of an object no release owns (HTTP 409).
 	refuseAdopt bool
@@ -129,6 +132,8 @@ func (c *cluster) API(_ context.Context, method, path string, body []byte) (int,
 		c.regionsAsked++
 
 		return http.StatusOK, `["` + cmp.Or(c.region, "global") + `"]`, nil
+	case u.Path == "/v1/releases" && c.noReleases != 0:
+		return c.noReleases, "no list of releases", nil
 	case u.Path == "/v1/releases":
 		return http.StatusOK, "[]", nil
 	case u.Path == "/v1/rigger/info":
@@ -405,6 +410,61 @@ func TestBindingApplier(t *testing.T) {
 
 	if _, err = (&BindingApplier{}).ApplyTree(context.Background(), verified, broken, origin, c, report, nil); err == nil || !strings.Contains(err.Error(), "the extension names no kind") {
 		t.Fatalf("invalid: %v", err)
+	}
+}
+
+// A binding with prune = true removes the releases of a namespace directory that
+// is gone. A run that could not look for them is no good run of its commit. It
+// is tried again when the servers may answer the next time.
+func TestBindingApplier_PruneWithoutTheSearch(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		status    int
+		prune     bool
+		mode      string
+		failed    bool
+		transient bool
+	}{
+		"prune, no right to list":            {status: http.StatusForbidden, prune: true, mode: config.GitOpsModeApply, failed: true},
+		"prune, the servers have no leader":  {status: http.StatusInternalServerError, prune: true, mode: config.GitOpsModeApply, failed: true, transient: true},
+		"prune, a binding that only plans":   {status: http.StatusForbidden, prune: true, mode: config.GitOpsModePlanOnly, failed: true},
+		"without prune, no right to list":    {status: http.StatusForbidden, mode: config.GitOpsModeApply},
+		"prune, the servers answer the list": {prune: true, mode: config.GitOpsModeApply},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b := &config.GitOpsBinding{Name: "cluster", Tree: &config.GitOpsTree{}, Policy: &config.GitOpsPolicy{Mode: tc.mode, Prune: tc.prune}}
+			c := &cluster{members: oneServer, noReleases: tc.status, plans: map[string]string{
+				"default": planOf("workbook-shared", "default", "unchanged", ""),
+				"apps":    planOf("workbook-ns-apps", "apps", "upgrade", ""),
+				"web":     planOf("workbook-ns-web", "web", "unchanged", ""),
+			}}
+
+			const missed = "the releases of removed namespace directories were not looked for"
+
+			warned := false
+			report := func(e gitops.Event) { warned = warned || strings.HasPrefix(e.Details, "warning: "+missed) }
+
+			res, err := (&BindingApplier{}).ApplyTree(t.Context(), b, fetchedTree(), &gitops.Origin{}, c, report, nil)
+
+			if !tc.failed {
+				if err != nil || res.Outcome != gitops.OutcomeApplied || c.operated != 1 || warned != (tc.status != 0) {
+					t.Fatalf("result %+v, error %v, %d applies, warned %t", res, err, c.operated, warned)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), missed) || !strings.Contains(err.Error(), "no list of releases") || c.planned != 0 {
+				t.Fatalf("result %+v, error %v, %d plans", res, err, c.planned)
+			}
+
+			if gitops.IsTransient(err) != tc.transient {
+				t.Errorf("tried again: %t, want %t: %v", !tc.transient, tc.transient, err)
+			}
+		})
 	}
 }
 

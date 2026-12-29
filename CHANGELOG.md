@@ -462,6 +462,10 @@ GitHub release.
 
 ### Fixed
 
+- A run of a workbook binding with `prune = true`, and of the `workbook` block of a plan with `prune: true`, fails when
+  it cannot look for the releases of removed namespace directories, as `workbook apply --prune` does. It only warned, so
+  the commit counted as applied and the releases stayed. A run that failed because the servers answered with an error of
+  their own, here or at the check of the versions, is tried again.
 - `apply` leaves a workbook binding to `gitops daemon` and `gitops run`, prints one line that says so, and goes on with
   the bindings after it and the workbook of the plan. It stopped there with an error, after the nodes were done. `plan`
   says the same of such a binding, and no longer that it runs at every apply.
