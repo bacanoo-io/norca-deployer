@@ -319,6 +319,8 @@ GitHub release.
 
 ### Changed
 
+- A node whose CA file has several certificates belongs to the cluster when one of them is a CA of the plan. `apply`
+  and `plan` compared only the first one, and stopped at such a node.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a

@@ -63,10 +63,6 @@ func (r *Runner) checkGossipKey(ts []*target) error {
 // hasGossipKey says whether the configuration of a server has a gossip key. A machine without
 // a configuration has none.
 func hasGossipKey(t *target) (bool, error) {
-	there, err := t.conn.FileExists(t.configFile())
-	if err != nil || !there {
-		return false, err
-	}
-	data, err := t.conn.ReadFile(t.configFile())
+	data, _, err := readNodeFile(t.conn, t.configFile())
 	return gossipKeyRe.Match(data), err
 }

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,7 +224,7 @@ func (r *Runner) checkCAKey(ts []*target) error {
 // would cut the cluster apart one node at a time. It runs after the probe of
 // the nodes and before the first change on any of them.
 func (r *Runner) checkClusterCA(ts []*target) error {
-	if r.ca == nil && !r.newCA {
+	if !r.hasCA() {
 		return nil
 	}
 	var others, unknown []string
@@ -232,12 +233,12 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 			continue // not reached: this apply does not change it either
 		}
 		path := joinPath(t.paths, t.paths.TLSDir, "ca.pem")
-		cert, err := nodeCA(t.conn, path)
+		certs, err := nodeCAs(t.conn, path)
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, path, err))
-		case cert != nil && (r.ca == nil || !bytes.Equal(cert.Raw, r.ca.Certificate.Raw)):
-			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCA(cert)))
+		case len(certs) > 0 && !r.sharesCA(certs):
+			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCAs(certs)))
 		}
 	}
 	if len(unknown) > 0 {
@@ -280,36 +281,67 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 	return errors.New(b.String())
 }
 
-// nodeCA returns the first certificate of the CA file of a node: nil when
+// hasCA says whether the agents of the plan get certificates. A run that only reads has no CA
+// yet when the first apply will make it.
+func (r *Runner) hasCA() bool { return r.ca != nil || r.newCA }
+
+// sharesCA says whether one of the certificates in the CA file of a node is a CA of this plan. A
+// file has several while the CA is replaced, and agents with one in common trust each other.
+func (r *Runner) sharesCA(certs []*x509.Certificate) bool {
+	if r.ca == nil {
+		return false
+	}
+	return slices.ContainsFunc(certificatesIn(r.ca.CertPEM), func(own *x509.Certificate) bool { return slices.ContainsFunc(certs, own.Equal) })
+}
+
+// nodeCAs returns the certificates of the CA file of a node: none when
 // the file does not exist or holds no certificate, an error when the node
 // cannot tell.
+func nodeCAs(conn connector.Connector, path string) ([]*x509.Certificate, error) {
+	data, _, err := readNodeFile(conn, path)
+	return certificatesIn(data), err
+}
+
+// nodeCA returns the first certificate of nodeCAs, nil for none.
 func nodeCA(conn connector.Connector, path string) (*x509.Certificate, error) {
-	exists, err := conn.FileExists(path)
-	if err != nil {
+	certs, err := nodeCAs(conn, path)
+	if len(certs) == 0 {
 		return nil, err
 	}
-	if !exists {
-		return nil, nil
+	return certs[0], nil
+}
+
+// readNodeFile reads a file of a node that need not exist.
+func readNodeFile(conn connector.Connector, path string) (data []byte, there bool, err error) {
+	if there, err = conn.FileExists(path); err != nil || !there {
+		return nil, false, err
 	}
-	data, err := conn.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	for rest := data; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return nil, nil
-		}
+	data, err = conn.ReadFile(path)
+	return data, true, err
+}
+
+// certificatesIn returns the certificates of a PEM file. What is no certificate
+// is no CA that a cluster could trust, and is left out.
+func certificatesIn(data []byte) []*x509.Certificate {
+	var res []*x509.Certificate
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, nil //nolint:nilerr // a file that is no CA certificate is no CA a cluster could trust
+		if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+			res = append(res, cert)
 		}
-		return cert, nil
 	}
+	return res
+}
+
+// describeCAs is describeCA for the certificates of one file.
+func describeCAs(certs []*x509.Certificate) string {
+	var res []string
+	for _, c := range certs {
+		res = append(res, describeCA(c))
+	}
+	return strings.Join(res, " and ")
 }
 
 // describeCA names a CA certificate by its subject and its SHA-256
