@@ -194,6 +194,7 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 		given     = "token-of-the-user"
 		forbidden = "< HTTP/1.1 403 Forbidden\nPermission denied for " + given
 		older     = "which is newer than what these servers run: s3 (v0.1.0)"
+		fails     = "< HTTP/1.1 500 x\nno leader for THE-STORED-TOKEN" // and says a secret
 	)
 	says := func(version string) string { return answer200 + `{"norca_version":"` + version + `"}` }
 	for _, tt := range []struct {
@@ -210,7 +211,7 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 		{name: "the token has the right", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, asked: true},
 		{name: "the token has no right", answers: [3]string{forbidden, forbidden, says("0.2.0")}, asked: true, unknown: "the release of s1, s2"},
 		{name: "a server is older", answers: [3]string{forbidden, says("0.2.0"), says("0.1.0")}, asked: true, unknown: "the release of s1", refuses: []string{older}},
-		{name: "a server that fails", answers: [3]string{"< HTTP/1.1 500 x\nno leader", says("0.2.0"), says("0.2.0")}, asked: true, refuses: []string{"s1", "HTTP 500", "--yes"}},
+		{name: "a server that fails", answers: [3]string{fails, says("0.2.0"), says("0.2.0")}, asked: true, refuses: []string{"s1: the version of its agent: HTTP 500: no leader for ", "--yes"}},
 		{name: "no management token is stored", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-",
 			refuses: []string{"the deployer has no management token of this cluster, and an apply does not use the token of this plan", "add --yes to the apply"}},
 		{name: "no token at all", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-", none: true,
@@ -236,11 +237,15 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			data, _ := os.ReadFile(file)
+			stored := strings.TrimSpace(string(data))
 			var mu sync.Mutex
 			var tokens []string // the ones that the user gave
 			byStored := 0
 			for i, answer := range tt.answers {
 				h := c.hosts[fmt.Sprintf("10.0.0.%d", i+1)]
+				failing := answer == fails
+				answer = strings.Replace(answer, "THE-STORED-TOKEN", stored, 1)
 				answerFirst(h, func(cmd string) (string, error, bool) {
 					if !strings.Contains(cmd, "/v1/agent/self") {
 						return "", nil, false
@@ -253,8 +258,11 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 						return answer, nil, true
 					}
 					byStored++
-					if tt.strange {
+					switch {
+					case tt.strange:
 						return "< HTTP/1.1 403 Forbidden\nACL token not found", nil, true
+					case failing:
+						return answer, nil, true
 					}
 					return says("0.2.0"), nil, true
 				})
@@ -278,6 +286,9 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 			for _, want := range tt.refuses {
 				if !strings.Contains(notes.Refusals[0].Reason, want) {
 					t.Errorf("the plan refuses %q, want %q", notes.Refusals[0].Reason, want)
+				}
+				if stored != "" && strings.Contains(notes.Refusals[0].Reason, stored) || strings.Contains(notes.Refusals[0].Reason, "; s2: ") == tt.asked {
+					t.Errorf("the plan refuses %q", notes.Refusals[0].Reason)
 				}
 			}
 			var unknown []string

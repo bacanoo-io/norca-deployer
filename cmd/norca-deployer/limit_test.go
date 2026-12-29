@@ -4,6 +4,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -218,6 +224,66 @@ Plan: 1 node to change.
 	code, stdout, _ = c.readPlan("--limit", "s1", "--detailed-exitcode")
 	if code != exitOK || !strings.HasSuffix(stdout, "\n\nPlan: nothing to change on the selected node.\n") {
 		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+}
+
+// The user gives plan a good token, and the stored one is of no use. The apply has only that one and
+// stops, so the plan says it, with the exit code of a refused plan.
+func TestLimit_PlanWithoutStoredToken(t *testing.T) {
+	const given, usual = "the-token-given", "the-token-stored"
+	c := newFakeCluster(t, strings.Replace(readHead, "security: {", "security: {acl: {enabled: true, auto_bootstrap: false},", 1), 1, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := os.ReadFile(filepath.Join(c.dir, "norca.tar.gz"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "_SHA256SUMS") {
+			fmt.Fprintf(w, "%x  norca_0.3.0_linux_amd64.tar.gz\n", sha256.Sum256(data))
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+	c.changePlan("source: local-path, local_binary_path: norca.tar.gz", "source: custom-url, download_base_url: "+srv.URL)
+	c.apply() // the archive is in the cache then
+	c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+		if !strings.Contains(cmd, "/v1/agent/self") {
+			return "", 0, false
+		}
+		_, name, _ := strings.Cut(cmd, "/cli-")
+		env := c.nodes["s1"].content("/var/lib/norca-deployer/cli-" + name[:len("0123456789abcdef.env")])
+		if strings.Contains(env, "'"+given+"'") || strings.Contains(env, "'"+usual+"'") {
+			return httpOK + `{"norca_version":"0.3.0"}`, 0, true
+		}
+		return "< HTTP/1.1 403 Forbidden\nACL token not found", 0, true
+	})
+	for _, tt := range []struct{ name, stored, says string }{
+		{"empty", "", "the deployer has no management token of this cluster"},
+		{"refused", "the-token-old", "s1: the version of its agent: HTTP 403: ACL token not found"},
+		{"good", usual, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c.write(".norca-deployer/management-token-eu", tt.stored)
+			t.Setenv("NORCA_TOKEN", given)
+			code, stdout, stderr := c.readPlan("--limit", "c1", "--detailed-exitcode")
+			applyCode, _, applyErr, _ := c.applyWith("--limit", "c1")
+			if strings.Contains(stdout+stderr+applyErr, "the-token-") {
+				t.Errorf("a token is shown:\n%s\n%s\n%s", stdout, stderr, applyErr)
+			}
+			if tt.says == "" {
+				if code == exitBlocked || strings.Contains(stdout, "An apply stops:") || applyCode != exitOK {
+					t.Errorf("plan: exit code %d\n%s\napply: exit code %d, stderr %q", code, stdout, applyCode, applyErr)
+				}
+				return
+			}
+			if code != exitBlocked || !strings.Contains(stdout, "\nAn apply stops:\n  ! ") || !strings.Contains(stdout, tt.says) {
+				t.Errorf("plan: exit code %d, stderr %q, want %q in\n%s", code, stderr, tt.says, stdout)
+			}
+			if applyCode != exitError || !strings.Contains(applyErr, tt.says) {
+				t.Errorf("apply: exit code %d, stderr %q", applyCode, applyErr)
+			}
+		})
 	}
 }
 
