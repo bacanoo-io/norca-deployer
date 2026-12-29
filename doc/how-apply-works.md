@@ -162,7 +162,7 @@ If there is something to say, three more parts follow the cluster:
 - `New host keys, which an apply records:` lists the SSH host keys that this machine sees for the first time, with their fingerprints. `plan` does not record them.
 - `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
 
-Warnings go to stderr as `[WARN] ...`.
+Warnings go to stderr as `[WARN] ...`. A warning that several nodes have is one line, which ends with the number of the nodes and the first names.
 
 ### Nodes that leave
 

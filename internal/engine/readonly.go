@@ -69,7 +69,7 @@ type Notes struct {
 	NewHostKeys []NewHostKey
 	// Warnings are those that an apply prints, without those about a file that it
 	// writes and the one about a key of a CA that is stored unencrypted, as this
-	// run does not open that key.
+	// run does not open that key. One that several nodes have is one line.
 	Warnings []string
 }
 
@@ -271,7 +271,7 @@ func (r *Runner) Notes() Notes {
 	r.reading.mu.Lock()
 	defer r.reading.mu.Unlock()
 	n := r.reading.notes
-	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), slices.Clone(n.Warnings)}
+	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), r.joinWarnings(n.Warnings)}
 	for i := range res.Refusals {
 		res.Refusals[i].Reason = out.text(res.Refusals[i].Reason)
 	}
@@ -282,6 +282,79 @@ func (r *Runner) Notes() Notes {
 		res.Warnings[i] = out.text(res.Warnings[i])
 	}
 	return res
+}
+
+// joinWarnings makes one line of the warnings "[HOST] text" that differ only in their node:
+// the text with the number of the nodes and the first names, in the order of the plan. It
+// is in the place of the first of them.
+func (r *Runner) joinWarnings(warnings []string) []string {
+	place, names := map[string]int{}, []string(nil) // of the nodes, by host
+	add := func(n *config.NodeConfig) {
+		place[n.Host] = len(names)
+		names = append(names, config.NodeKey(n))
+	}
+	for i := range r.plan.Inventory.Masters {
+		add(&r.plan.Inventory.Masters[i])
+	}
+	for i := range r.plan.Inventory.Clients {
+		add(&r.plan.Inventory.Clients[i])
+	}
+	for _, d := range r.decom {
+		add(&d.NodeConfig)
+	}
+	type line struct {
+		first string // the warning as it came
+		nodes []int
+	}
+	var lines []*line
+	seen, of := map[string]bool{}, map[string]*line{} // of: by the text without the node
+	for _, w := range warnings {
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		host, text := warnedNode(w)
+		node, known := place[host]
+		l := of[text]
+		if !known || l == nil {
+			l = &line{first: w}
+			lines = append(lines, l)
+		}
+		if known {
+			of[text] = l
+			l.nodes = append(l.nodes, node)
+		}
+	}
+	res := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if len(l.nodes) < 2 {
+			res = append(res, l.first)
+			continue
+		}
+		slices.Sort(l.nodes)
+		const most = 3
+		var first []string
+		for _, n := range l.nodes[:min(most, len(l.nodes))] {
+			first = append(first, names[n])
+		}
+		more := ""
+		if n := len(l.nodes) - most; n > 0 {
+			more = fmt.Sprintf(" and %d more", n)
+		}
+		_, text := warnedNode(l.first)
+		res = append(res, fmt.Sprintf("%s (%d nodes: %s%s)", text, len(l.nodes), strings.Join(first, ", "), more))
+	}
+	return res
+}
+
+// warnedNode splits a warning "[HOST] text". host is empty for another one.
+func warnedNode(w string) (host, text string) {
+	if rest, ok := strings.CutPrefix(w, "["); ok {
+		if host, text, ok := strings.Cut(rest, "] "); ok {
+			return host, text
+		}
+	}
+	return "", w
 }
 
 // refuse notes the error of a check that stops an apply.
@@ -311,9 +384,7 @@ func (rd *reading) Write(p []byte) (int, error) {
 	if ok {
 		rd.mu.Lock()
 		defer rd.mu.Unlock()
-		if w := string(text); !slices.Contains(rd.notes.Warnings, w) {
-			rd.notes.Warnings = append(rd.notes.Warnings, w)
-		}
+		rd.notes.Warnings = append(rd.notes.Warnings, string(text))
 	}
 	return len(p), nil
 }

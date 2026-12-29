@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -353,5 +354,24 @@ func TestPreviewNodes_LocalFileMissing(t *testing.T) {
 		if len(h.cmds) > 0 {
 			t.Errorf("%s was asked", host)
 		}
+	}
+}
+
+// A warning that many nodes have is one line, with their number and the first of them in
+// the order of the plan.
+func TestNotes_WarningsOfManyNodes(t *testing.T) {
+	c := newReadCluster(t, twoClientsPlan+"    - {host: 10.0.0.4, hostname: c3}\n  decommission:\n    - {host: 10.0.0.5, hostname: old, role: client, connection: {ssh_user: root}}\n")
+	r := c.runner()
+	r.decom = []*config.DecommissionNode{&c.plan.Inventory.Decommission[0]}
+	r.reading = &reading{}
+	for _, line := range []string{
+		"[10.0.0.5] everybody", "[10.0.0.3] some", "[10.0.0.4] everybody", "[10.0.0.3] everybody", "[10.0.0.1] everybody", "[10.0.0.2] everybody", "[10.0.0.2] everybody",
+		"[10.0.0.4] one", "no node", "no node", "[10.0.0.2] some", "[elsewhere] some", "[10.0.0.1]",
+	} {
+		fmt.Fprintf(r.reading, "    [WARN] %s\n", line)
+	}
+	want := []string{"everybody (5 nodes: s1, c1, c2 and 2 more)", "some (2 nodes: c1, c2)", "[10.0.0.4] one", "no node", "[elsewhere] some", "[10.0.0.1]"}
+	if got := r.Notes().Warnings; !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
