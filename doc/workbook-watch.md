@@ -76,7 +76,7 @@ These rules hold for the block:
 
 ## Running it
 
-Let the first run of a new watcher only plan, with a token that can only read (release `read`, and read on what the plans compare). For this run, give `--mode plan-only`, which wins over the policy:
+Let the first run of a new watcher only plan, with a token that can change nothing in the workbook. The token needs `read` on the releases and on what the plans compare, `read-secret` for the generated values of the stacks, and `read` and `write` on the Variable `gitops/<binding>/status` of the namespace `default`, where the watcher keeps its status. For this run, give `--mode plan-only`, which wins over the policy:
 
 ```sh
 norca-deployer workbook watch --config norca-workbook.hcl --mode plan-only
@@ -104,7 +104,7 @@ The watcher does the following, and all of it comes from the GitOps daemon:
 You can stop the applies in three ways. In each of them, the watcher keeps watching and reporting:
 
 - `workbook pause` stops the applies through the API, or through the status in the cluster.
-- With a change window (`policy.window`), a run outside the window only plans. When the window opens, a run applies, also after a restart.
+- With a change window (`policy.window`), a run outside the window only plans, unless a person starts it. A `workbook sync` applies outside the window too. When the window opens, a run applies, also after a restart.
 - A `freeze` file at the root of the workbook, committed during an incident, stops the applies while the head has it. Every run then only plans, also a run of `workbook sync`, and no drift is healed. The first line of the file is the reason.
 
 [GitOps](gitops.md#status-retries-and-pause) has the details. None of the three stops a `workbook apply` that a person runs, but this command warns about a `freeze` file.
@@ -171,11 +171,7 @@ A watcher outside the cluster that it manages is the way to repair the cluster i
 The watcher can run as a service job of the cluster that it manages. Norca then schedules, restarts and updates it, and shows it in its service catalog with the health check. [`examples/workbook/watch`](../examples/workbook/watch) has the job, the startup configuration and the ACL policy. The following holds for such a job:
 
 - `identity { env = true }` gives the task its token (`NORCA_TOKEN`), which is the workload identity of the job. The ACL policy is bound to the job with `job_acl`, so there is no long-lived management token.
-- In the namespaces to which the watcher writes, give the policy what the kinds of `auto_apply` need: object `write` on `rigger.norca.io/*`, and the rights of the resources ([tokens](workbook.md#tokens-on-the-servers)). A `plan-only` watcher needs only read.
+- In the namespaces to which the watcher writes, give the policy what the kinds of `auto_apply` need: object `write` on `rigger.norca.io/*`, and the rights of the resources ([tokens](workbook.md#tokens-on-the-servers)). A `plan-only` watcher needs only the read rights, with `read-secret` for the generated values of the stacks. Every watcher also needs `read` and `write` on the Variable `gitops/<binding>/status` of the namespace `default`.
 - The secrets are the startup configuration, the Git token, the secret of the webhook and the token of the API. They come from a Variable of the job through templates, and never from the job file.
-- Run only one instance, because two instances both apply. High availability with a leader is a later form of the watcher, as an operator.
+- Run only one instance, because two instances both apply. If you need high availability with a leader, use a workbook Binding of [the GitOps operator](gitops-operator.md).
 - A watcher in Norca cannot repair Norca, so keep a watcher outside the cluster for an emergency. If both run at the same time, one of them must be `plan-only`.
-
-## Not yet
-
-High availability (the form as an operator) and the chaos tests in the lab do not exist yet.

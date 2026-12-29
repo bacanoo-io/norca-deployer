@@ -1,6 +1,6 @@
 # Node Labels, Pools and Resources
 
-The scheduler places allocations by the attributes of the nodes, and the deployer sets those attributes that belong to the configuration of a node. They are in `norca.hcl`. If you change them, the client agents restart one at a time, and the allocations keep running.
+The scheduler places allocations by the attributes of the nodes, and the deployer sets those attributes that belong to the configuration of a node. They are in `norca.hcl`. If you change them, the client agents restart in batches of `upgrade.max_parallel_clients` (one at a time by default), and the allocations keep running.
 
 ## Labels: meta and node class
 
@@ -142,12 +142,12 @@ The agent drains the node when it leaves gracefully, on SIGINT. So the deployer 
 The agent waits for the drain before it exits:
 
 - With a deadline, it stops waiting after the deadline and a margin of 5 seconds.
-- With `force`, it waits up to the `max_kill_timeout` of the client (30s by default, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)).
+- With `force`, it waits up to the `max_kill_timeout` of the client (30s by default, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)) and the same margin of 5 seconds.
 - With `deadline: "0"`, it waits until the drain ends.
 
 A second SIGINT or SIGTERM ends the wait at once. When the agent starts again and the drain was its own, it marks the node eligible again.
 
-The restarts of the deployer (`apply`, `upgrade`, `gitops`) are rolling and do not drain. Before the restart, the deployer sets the flag file `/run/norca/restart-without-drain`. If the flag is there, the stop of the service sends SIGTERM instead of SIGINT, and the agent ends at once with exit status 1. systemd and OpenRC do not count this as a crash, because the stop was asked for, and they start the agent once. The start removes a flag that was left. If you run `systemctl restart norca` by hand, it drains the node, as a stop does.
+The restarts of `apply` are rolling and do not drain. Before the restart, the deployer sets the flag file `/run/norca/restart-without-drain`. If the flag is there, the stop of the service sends SIGTERM instead of SIGINT, and the agent ends at once with exit status 1. systemd and OpenRC do not count this as a crash, because the stop was asked for, and they start the agent once. The start removes a flag that was left. If you run `systemctl restart norca` by hand, it drains the node, as a stop does.
 
 The stop timeout of the service covers the drain:
 
@@ -208,4 +208,4 @@ client_settings {
 }
 ```
 
-The deployer does not check these lines. A mistake shows up when the agent starts, and the rollout then stops.
+The deployer checks almost nothing in these lines. In the `extra` of `client_settings` it refuses only `options`, a `max_kill_timeout` that `client_settings` also has, and a NUL byte. A mistake shows up when the agent starts, and the rollout then stops.

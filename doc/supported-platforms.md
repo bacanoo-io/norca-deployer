@@ -24,10 +24,10 @@ The deployer refuses these systems before it changes anything:
 - A system whose init system is neither systemd nor OpenRC.
 - A version that is older than the minimum in the table:
   - Debian 10 and Ubuntu 18.04, because their glibc is too old and they have no deb822 `Signed-By`.
-  - RHEL 8 and its rebuilds, because they have glibc 2.28 and Norca needs 2.34.
+  - RHEL 8 and its rebuilds, because they have glibc 2.28 and Norca needs 2.31.
   - Alpine before 3.22, because Alpine does not support these versions any more.
 
-The [install script of scaled machines](node-scaling-machines.md) refuses the same systems.
+The [install script of scaled machines](node-scaling-machines.md#what-the-script-does) refuses the same families and versions. It does not check the init system, because it can also run while an image is built.
 
 ### Architectures
 
@@ -56,7 +56,7 @@ The commands of the deployer run in `sh`, and busybox `sh` on Alpine is enough. 
 
 Unsigned repositories are not supported. The node never downloads a key itself. The key comes from the plan or, on Alpine, is one of the keys that Alpine has.
 
-On dnf and apk, a package without a version stays at the version that was installed first, because `dnf install` and `apk add` do not upgrade an installed package. To change the version with the plan, pin a `version`.
+On dnf and apk, a package without a version stays at the version that was installed first. The deployer names it to `dnf install` only when it is missing, and `apk add` does not upgrade an installed package. To change the version with the plan, pin a `version`.
 
 If the packages for the roles of a node are only in the block of another package manager, `validate` warns about this and `apply` refuses it. An example is a plan with only an `apt` block and an Alpine node.
 

@@ -1,6 +1,6 @@
 # Platform workbook: runbook
 
-This runbook brings a Norca platform under a workbook of `norca-deployer workbook` ([Platform workbook](workbook.md)), step by step. It starts with an empty or an existing cluster, and ends with a GitOps daemon that applies the workbook on every push. Each step has a check, and you can repeat each step. The steps go from read-only to write-enabled in small steps, because the first runs of a new tool are where people get hurt.
+This runbook brings a Norca platform under a workbook of `norca-deployer workbook` ([Platform workbook](workbook.md)), step by step. It starts with an empty or an existing cluster, and ends with a GitOps daemon that applies the workbook on every push. Each step except the last one has a check, and you can repeat each step. The steps go from read-only to write-enabled in small steps, because the first runs of a new tool are where people get hurt.
 
 ## 0. Cluster
 
@@ -128,7 +128,16 @@ norca-deployer workbook validate -d cluster-config
 norca-deployer workbook plan -d cluster-config
 ```
 
-`workbook import` writes namespaces, quotas, ACL policies and jobs. It writes the jobs from the HCL source that the servers keep, and it writes Variables only with `--kind variable`. It leaves out `norca-system`, which `norca-deployer apply` creates for the operator modules.
+`workbook import` writes the objects of these kinds:
+
+- namespaces, quotas and node pools
+- ACL policies, roles, auth methods and binding rules
+- network policies, admin network policies, service intentions and admission policies
+- object kinds and custom objects
+- CSI volumes and external services
+- jobs, from the HCL source that the servers keep
+
+It writes Variables, the scheduler and autopilot configuration and the keys of the Consul KV only if you name them with `--kind` (`variable`, `scheduler-config`, `autopilot-config`, `kv-entry`). It leaves out `norca-system`, which `norca-deployer apply` creates for the operator modules.
 
 The imported objects exist and no release owns them, so the servers refuse the first apply without `--adopt`. With `--adopt`, the first apply takes the objects over as they are.
 
@@ -163,7 +172,7 @@ To check this step, make sure that a pull request with a deliberate error fails,
 
 ## 4. The daemon, read only
 
-Write a workbook binding with `mode = "plan-only"` and the safe kinds only ([A workbook binding](workbook.md#a-workbook-binding-of-the-gitops-daemon)):
+Write a workbook binding with `mode = "plan-only"` ([A workbook binding](workbook.md#a-workbook-binding-of-the-gitops-daemon)). It plans all kinds and applies nothing:
 
 ```hcl
 rigger {
@@ -222,7 +231,7 @@ To check this step, make sure that the operation shows what was created, and tha
 
 `workbook rollback --stack S` applies an earlier revision again.
 
-After the servers restored a release, the objects are those of the last good revision. But `workbook status` shows the failed revision (`revision 2, failed, in sync`) until a commit applies cleanly. So fix the commit, or revert it, and apply it. `workbook rollback` has nothing to do in this case, because the release holds no earlier revision than the one to which it was restored.
+After the servers restored a release, the objects are those of the last good revision. But `workbook status` shows the failed revision (`revision 2, failed, in sync`) until a commit applies cleanly. So fix the commit, or revert it, and apply it. Do not run `workbook rollback` in this case. It does not repair the failed revision. It takes each release of the stack back to the good revision before the present one, and that is an older state than the one that the servers restored. If a release has no such revision, the command ends with an error.
 
 To check this step, make sure that a failed release is restored, so that its objects are those of the last good revision. After you applied the fixed commit, make sure that `workbook status` shows each release `deployed` and in sync.
 
@@ -230,9 +239,9 @@ To check this step, make sure that a failed release is restored, so that its obj
 
 For `mode = "apply"`, the commits must be signed (a `verify` block), unless the servers evaluate stacks in a process of their own. The watcher asks the servers whether they do ([unsigned stacks](gitops.md#unsigned-stacks)).
 
-Then raise `auto_apply` step by step:
+Set `auto_apply` in the same commit as `mode = "apply"`. If a binding has no `auto_apply`, it applies every kind. Then raise it step by step:
 
-1. Start with one kind that is not sensitive (`job`).
+1. Start with one kind that is not sensitive (`auto_apply = ["job"]`).
 2. Add more kinds. Leave `acl` and `quota` to a person, unless the team decides otherwise.
 
 If a stack changes a kind outside `auto_apply`, it is held for `workbook apply`, and the stacks after it are held too.

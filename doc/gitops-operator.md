@@ -14,7 +14,7 @@ This table compares the operator with the daemon (`gitops daemon`) and the watch
 | --- | --- | --- |
 | Runs | on a machine that you keep outside the cluster, or as a job that you set up | as a job of the cluster, from a module |
 | Bindings | in a plan or a startup configuration file | objects, in the namespace of the team |
-| Credentials | in the file, or with `!env:`, `@file` or `!enc:` | in the secrets of the namespace, which the operator reads at every run |
+| Credentials | in the file, or with `!enc:` or `!file:` | in the secrets of the namespace, which the operator reads at every run |
 | Status | the Variable `gitops/<binding>/status` | the object of the Binding (`status`), and its events |
 | High availability | none, because it is one process | `count = 2` or more, with one leader |
 | Works when the cluster is down | yes | no, because it is part of the cluster |
@@ -41,13 +41,13 @@ norca rigger release status norca-gitops -namespace norca-system
 
 The job runs the binary `norca-gitops` from the nodes, or an image with `driver = "docker"`. If you use the binary, it must be on the nodes, by default at `/usr/local/bin/norca-gitops`.
 
-To build it, run `go build -o norca-gitops ./cmd/norca-gitops` in a checkout of this repository (Go 1.27.4). The build needs [bacanoo-io/norca](https://github.com/bacanoo-io/norca) checked out beside this repository (`../norca`), because `go.mod` takes the Norca API client and the controller SDK from there.
+To build it, run `go build -o norca-gitops ./cmd/norca-gitops` in a checkout of this repository (Go 1.27.5 or newer). The build needs [bacanoo-io/norca](https://github.com/bacanoo-io/norca) checked out beside this repository (`../norca`), because `go.mod` takes the Norca API client and the controller SDK from there.
 
 The module has these variables for it:
 
 - `binary` is the path on the nodes.
 - `image` is the container image, with the binary as its entrypoint.
-- `driver` is `exec`, `raw_exec` or `docker`.
+- `driver` is `exec` (the default), `raw_exec` or `docker`. The module refuses `raw_exec` unless you also set `allow_raw_exec_nodes = true`, because a task on a node with this driver can read the token of the operator. With `docker`, you must set `image`.
 
 ### High availability
 
@@ -224,7 +224,7 @@ spec {
 
 ## Secrets and tokens
 
-A Binding never holds a credential. It names secrets of its own namespace. The operator reads each secret at every run and keeps none, so a rotated or revoked secret counts from the next run on.
+A Binding never holds a credential. It names secrets of its own namespace. The operator reads each secret at every run and keeps none, so a rotated or revoked secret counts from the next run on. The key of a webhook is the exception. The operator reads it when a push arrives and keeps it for 30 seconds.
 
 A Binding can name only secrets with these paths:
 
@@ -322,9 +322,9 @@ These commands take `--object <namespace>/<name>` for a Binding object, in place
 - `gitops status`, `pause`, `resume`, `sync` and `destroy`
 - `workbook status`, `pause`, `resume` and `sync`
 
-They use the HTTP API of the cluster. The token of the CLI needs `write` on the object. For `destroy` it also needs `write-status`, which is the right to write the status of the object, and the rights that the destroy of the stacks needs.
+They use the HTTP API of the cluster. For `status`, the token of the CLI needs `read` on the object. For the other commands it needs `read` and `write`. For `destroy` it also needs `write-status`, which is the right to write the status of the object, and the rights that the destroy of the stacks needs.
 
-The commands change the object with a check-and-set. If a person writes the spec at the same moment, the command ends with a conflict and says so. A change of `paused` or of a request does not restart the Binding.
+All commands except `status` change the object with a check-and-set. If somebody else writes the object at the same moment, the command reads it again and tries once more. After a second conflict it ends with an error. Run the command again then. A change of `paused` or of a request does not restart the Binding.
 
 `gitops rollback --object` is refused. To roll back, make a revert commit in the repository. The operator then applies the new head.
 
@@ -380,7 +380,7 @@ You can take a pending request back: remove `sync_request` from the spec, or set
    - a Binding whose status names a stack outside the namespace of the object, unless it is a workbook Binding, the only kind that the operator lets write to other namespaces
 2. It lists the stacks, each as `<namespace>/<name>`, and the releases that they own. Then it asks you, unless you give `--yes`.
 3. It sets `spec.paused` and `spec.pause_reason`, so that the operator does not install the stack again. From here on the object stays paused, whatever fails. `gitops resume --object` ends the pause.
-4. It waits, up to 30 seconds, until the status says that the operator took the pause and that no run is under way, and reads the object again. If the operator does not answer, if a run started before the operator saw the pause, or if the stacks or their releases are not the ones from the list, nothing is destroyed. In each of these cases, run the command again.
+4. It waits, up to 30 seconds, until the status says that the operator took the pause and that no run is under way, and reads the object again. If the operator does not answer in this time, if a run that started before the pause is still under way at its end, or if the stacks or their releases are not the ones from the list, nothing is destroyed. In each of these cases, run the command again.
 5. It destroys the stacks. It does not send a stack that owns no release any more to the servers.
 6. It writes the status of a destroyed binding and leaves the other fields of the status as they are. This status has `paused` and no `lastGoodCommit`, so the run after `resume` installs the stack again. If other writers get in the way, the command tries this write five times.
 

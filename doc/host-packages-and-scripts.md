@@ -10,13 +10,13 @@ The plan has one block of packages per package manager, and a node takes only th
 
 `apply` does this on each node, in this order:
 
-1. It runs the `pre_install` scripts.
-2. It adds the repositories and installs the packages in one install transaction. If the plan has a [`libvirt` block](libvirt.md), the packages of that block are in the same transaction, and `apply` first checks that each of them has a candidate. If `enable_crb` of that block asks for it, `apply` enables the CRB repository before the transaction.
+1. On Linux, it writes the names of the [`hosts` section](networking-and-tuning.md#names-in-etchosts) into `/etc/hosts`. Then it runs the `pre_install` scripts.
+2. It adds the repositories and installs the packages in one install transaction. There are two exceptions: a held apt package without a version, and local `.apk` files. Each of them has an install of its own after that. If the plan has a [`libvirt` block](libvirt.md), the packages of that block are in the same transaction, and `apply` first checks that each of them has a candidate. If `enable_crb` of that block asks for it, `apply` enables the CRB repository before the transaction.
 3. On OpenRC (Alpine), it makes the init system ready to start the services of the packages (see below).
 4. On the VM hosts, it runs the [`libvirt` step](libvirt.md): the units of the daemon, the TLS files and settings of live migration, and the restart.
 5. It places the [programs](#programs).
 6. It runs the `post_packages` scripts.
-7. It sets up the tuning, the directories, the Norca binary, CNI, the certificates, `norca.hcl`, the firewall (with the libvirt rules) and the service.
+7. It sets up the tuning, the DNS of the host for the consul domain, the directories, the Norca binary, CNI, the certificates, `norca.hcl`, the firewall (with the libvirt rules) and the service. On RHEL, it then restores the [SELinux labels](#selinux).
 8. It runs the `post_install` scripts, after the agent was restarted and is healthy, or was unchanged.
 
 An error in any step stops that node.
@@ -204,7 +204,7 @@ A package with a `version` (or a local `.rpm`) ends at that version, also when t
 
 A package without a version is installed once. The deployer names it to `dnf install` only when it is missing, because dnf 4 upgrades an installed package that an install names. `apt-get install` does the same, but dnf5 does not. So such a package stays at the version that it was installed with. To change the version with the plan, pin a `version`.
 
-`hold: true` adds a versionlock entry for the installed version. If the plan does not ask for the hold any more, the deployer removes the entry. If a held package gets another version in the plan, the deployer releases it for the install and holds it again afterwards. If a package is held, a step before the holds installs the versionlock command. On dnf 4 (RHEL 9 and 10) this is the plugin `python3-dnf-plugin-versionlock`. On dnf5 the step installs nothing, because dnf5 has its own versionlock.
+`hold: true` adds a versionlock entry for the installed version. If the plan does not ask for the hold any more, the deployer removes the entry. If a held package gets another version in the plan, the deployer releases it for the install and holds it again afterwards. If a package is held, a step before the holds installs the versionlock command. On dnf 4 (RHEL 9 and 10) this is the plugin `python3-dnf-plugin-versionlock`. dnf5 has its own versionlock, so the step normally installs nothing there. If the command is missing, the step installs `dnf5-command(versionlock)`.
 
 Before every dnf call, the deployer waits until no other `dnf`, `yum` or `rpm` process runs, but at most as long as `lock_timeout` says (default 300 s). If one still runs after that time, the node fails. The deployer does this wait itself, because dnf 4 waits for its own lock without an end, and dnf and rpm stop at once on the lock of the rpm database.
 
@@ -226,7 +226,9 @@ If SELinux is enforcing or permissive on a RHEL node and `apply` changed somethi
 - The configuration and certificates.
 - The CNI directories.
 - The tuning and DNS files.
-- The dnf repository files.
+- The dnf repository files and their keys.
+- The copied `.rpm` files in `/var/lib/norca-deployer/rpms/`.
+- On a VM host with live migration, the TLS files and the configuration files of libvirt.
 
 The data directory, the log directory and the directories of the application volumes get only their own label, because their contents belong to the agent and the allocations.
 
@@ -350,7 +352,7 @@ A program goes into `programs_dir` under its name: `/opt/norca/programs/node_exp
 
 The deployer downloads each file once for all nodes, compares it with its digest and keeps it in `.norca-deployer/cache/`. If a download fails for a reason that can pass, the deployer tries it again. All programs are on the machine of the operator before the first node is changed. A redirect must lead to `https`, and `auth` is sent only to the host of the `url`.
 
-The deployer copies a program to a node only when its digest there differs. It copies the program under another name first, and the program takes its place only when it arrived whole. On Linux, a program that runs goes on with the old file. On Windows, the old file of a running program becomes `<name>.exe.old`, and a later `apply` deletes it.
+The deployer copies a program to a node only when its digest there differs. It copies the program under another name first, and the program takes its place only when it arrived whole. On Linux, a program that runs goes on with the old file. On Windows, the old file of a running program becomes `<name>.exe.old`, and a later `apply` deletes it after the program ended. If another new version arrives while the old file still runs, the node stops with an error, and the present version stays. Stop the old program and run `apply` again.
 
 ### A service for a program
 

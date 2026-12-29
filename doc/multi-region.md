@@ -120,13 +120,13 @@ A region with links needs a name of letters, digits and `-`. The `-` cannot be f
 
 The deployer rotates an `AUTO_GENERATE` link root in two steps, the preparation and the switch, without an interruption of the links. After the switch, the previous root goes:
 
-1. The preparation creates the next root in `ca_dir` (`link-root-next.pem` and `.key`, the key encrypted with the master key). `apply` or a pass of `gitops daemon` does this when less than a third of the lifetime of the root is left. The key `rotate_root_percent_left` changes this limit, in percent. The default of a third is the rule that the servers use for their own workload CA. If you want a rotation now, `norca-deployer pki rotate-link-root` prepares the next root at once.
+1. The preparation creates the next root in `ca_dir` (`link-root-next.pem` and `.key`, the key encrypted with the master key). `apply`, `gitops run` or a pass of `gitops daemon` does this when less than a third of the lifetime of the root is left. The key `rotate_root_percent_left` changes this limit, in percent. The default of a third is the rule that the servers use for their own workload CA. If you want a rotation now, `norca-deployer pki rotate-link-root` prepares the next root at once.
 
    The preparation also records in `link-rotation.json` when the next root becomes the root. This is after `activation_delay` (default `720h`, 30 days). From the preparation on, each run of a region makes the servers of the region trust the next root besides the root (`norca mtls link-ca status` shows it as the next root). The next root enters the link bundle of the tasks at once, and it signs nothing yet.
 2. The switch makes the next root the root of `ca_dir`. The first `apply`, `gitops run` or pass of `gitops daemon` after the activation time does this. It deletes the old root key, which signs nothing any more, and installs an intermediate of the new root in the region, which switches the region. The old root stays in the link bundle of the region as the previous root, so the links with the regions that did not switch yet keep working.
 
-   If the servers of a region do not trust the new root yet, because the region missed every run during the delay, the region trusts the new root first and then switches.
-3. At the end, the previous root goes. A link certificate lasts at most 24 hours, whatever [`mtls.leaf_cert_ttl`](configuration.md#mtls) of the servers says. A shorter `leaf_cert_ttl` makes it shorter. So the first run after 24 hours and `previous_root_grace` (default `1h`), counted from the switch of `ca_dir`, lets the previous root go. It deletes `link-rotation.json`, and the previous root leaves the link bundle of each region at the next run of the region.
+   If the servers of a region do not trust the new root yet, because the region missed every run during the delay, the region trusts the new root first and then switches. This works only until the previous root goes, which is the next step. After that, the region needs your help, as the end of this section describes.
+3. At the end, the previous root goes. A link certificate lasts at most 24 hours, whatever [`mtls.leaf_cert_ttl`](configuration.md#mtls) of the servers says. A shorter `leaf_cert_ttl` makes it shorter. So the first run after 24 hours and `previous_root_grace` (default `1h`), counted from the switch of `ca_dir`, lets the previous root go. It takes the previous root out of `link-rotation.json`, and it deletes the file unless the file still lists roots that `pki rotate-link-root --immediately` replaced. The previous root leaves the link bundle of each region at the next run of the region.
 
 ```yaml
 security:
@@ -142,9 +142,17 @@ What the rotation needs from you:
 
 - Commit `ca_dir` after each step that changed it, because the plans of every region must use the same next root and the same root. The run that changed it warns: `The link root rotation changed ...`. If the plans of the regions run on several machines, each with a copy of `ca_dir`, each copy can prepare a next root of its own. Then commit one of them (the first) to every copy before the activation. The runs of the other regions trust that one instead of their own.
 - Run every region within the activation delay, so that each region trusts the next root before any region switches. To run a region, `apply` it or keep its `gitops daemon` running. If a region did not trust the next root when another region switched, it cannot verify the links of the region that switched until it runs itself.
-- Run every region soon after the activation, all of them together. Each region switches at its own first run after the activation. The previous root leaves the link bundle of a region at the first run of the region after a day and `previous_root_grace`, counted from the switch of its `ca_dir`. If a region switches later than that, its links fail until it switches and its tasks renew their link certificates.
+- Run every region soon after the activation, all of them together. Each region switches at its own first run after the activation. The previous root leaves the link bundle of a region at the first run of the region after a day and `previous_root_grace`, counted from the switch of its `ca_dir`. If a region that trusts the new root switches later than that, its links fail until it switches and its tasks renew their link certificates.
 
 A rotation waits while a previous root is still trusted, and `ca_dir` keeps at most one next root.
+
+A region that had no run from the preparation until the previous root went cannot switch by itself. Its `apply` stops with an error that says that the region "neither trusts it as its next root nor uses a root that this ca_dir rotated or replaced", and the steps after the link CA do not run. The deployer does not go on here, because it cannot tell this region from a region with a foreign root. Do this:
+
+1. Make sure that `ca_dir` is the one that the other regions use, and that the fingerprint of the region in the error is the one of your old root.
+2. Run `norca mtls link-ca trust link-root.pem` with the `link-root.pem` of `ca_dir`, against the servers of this region and with a token that has `operator:write`.
+3. Run `apply` for this region. It switches the region to the root.
+
+Until then, the links of this region fail.
 
 ### Replacing a compromised root
 
@@ -154,7 +162,7 @@ Each region then moves to the new root at its next `apply`, `gitops run` or pass
 
 Until every region moved, the links between a region that moved and a region that did not move fail, because the old roots leave the link bundle of a region at once when it moves. So commit `ca_dir` and apply every region right after the command.
 
-If the command is interrupted, the next `apply` or pass of `gitops daemon` finishes the replacement. Commit `ca_dir` after that run.
+If the command is interrupted, the next `apply`, `gitops run` or pass of `gitops daemon` finishes the replacement. Commit `ca_dir` after that run.
 
 The deployer never starts a replacement on its own.
 

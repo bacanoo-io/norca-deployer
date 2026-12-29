@@ -37,7 +37,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 
 ## Build
 
-The build needs Go 1.27.4 or newer.
+The build needs Go 1.27.5 or newer.
 
 ```sh
 go build -o bin/norca-deployer ./cmd/norca-deployer
@@ -91,12 +91,13 @@ norca-deployer status -c cluster-deploy.yaml
 | `workbook init\|validate\|plan\|apply\|import\|watch\|...` | Apply the objects of a running platform from a workbook (a directory of files) as Rigger stacks ([Platform workbook](doc/workbook.md)) |
 | `version` | Print the version |
 
-With `-o json`, a command prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`, never to stdout. The exit codes are:
+With `-o json`, a command prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`. With `-o json`, the document on stdout has the error too. The exit codes are:
 
 - `0`: success.
 - `1`: a failure while the command ran.
-- `2`: a wrong command line (an unknown command or flag, a missing argument), changes that `plan --detailed-exitcode` found, or a warning or an error that `status` found.
-- `3`: `plan --detailed-exitcode` found that an `apply` will stop.
+- `2`: a wrong command line (an unknown command or flag, a missing argument), changes that a command with `--detailed-exitcode` found, files that `workbook fmt --check` wants to format, or a warning or an error that `status` found.
+- `3`: `plan --detailed-exitcode` found that an `apply` will stop, or a check blocked a run of a workbook, so that nothing was applied.
+- `4`: a run of a workbook failed, and the rollback after it failed too. Look at the cluster before you go on.
 - `130`: the command was interrupted (Ctrl-C) and stopped between two steps.
 
 The global flags are `-c, --config`, `--secret-key` and `--secret-key-file`. `-c, --config` names the file of the plan (`.yaml`/`.yml` or `.hcl`), and its default is `cluster-deploy.yaml`. You can also give the master key in `NORCA_DEPLOYER_SECRET_KEY`.
@@ -131,7 +132,7 @@ You can write a plan in YAML or HCL. Both formats use the same keys, and the YAM
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
 | `.norca-deployer.key` | The master encryption key, which `secret create-key` creates in the current directory |
 
-On the nodes, the deployer keeps its markers under `/var/lib/norca-deployer/`.
+On the nodes, the deployer keeps its markers under `/var/lib/norca-deployer/`, and on Windows nodes under `C:\ProgramData\norca-deployer\`.
 
 ## The plan as a library
 
@@ -163,13 +164,17 @@ NORCA_E2E_SSH=127.0.0.1:2222 NORCA_E2E_USER=deploy NORCA_E2E_PASSWORD=... \
 The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user documentation is in [doc/](doc/README.md):
 
 - [Getting started](doc/getting-started.md)
+- [Supported systems](doc/supported-platforms.md)
 - [How apply works](doc/how-apply-works.md)
 - [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)
 - [Security](doc/security.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)
+- [libvirt on the hosts](doc/libvirt.md)
 - [Networking and tuning](doc/networking-and-tuning.md)
+- [Inventory directory](doc/inventory.md)
 - [Node labels, pools and resources](doc/node-labels-and-pools.md)
+- [Server roles](doc/server-roles.md)
 - [Adding and removing nodes](doc/adding-and-removing-nodes.md)
 - [Machines of the node scaling operator](doc/node-scaling-machines.md)
 - [Bootstrap secrets and ACL policies](doc/secrets-and-policies.md)

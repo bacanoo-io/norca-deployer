@@ -4,7 +4,7 @@ This page shows what you need for a first Norca cluster, which operating systems
 
 ## Requirements
 
-The machine of the operator needs the `norca-deployer` binary and SSH access to every node. To build the binary, you need Go 1.27.4 or newer.
+The machine of the operator needs the `norca-deployer` binary and SSH access to every node. To build the binary, you need Go 1.27.5 or newer.
 
 Each Linux node needs:
 
@@ -12,7 +12,7 @@ Each Linux node needs:
 - `sha256sum` and `tar`.
 - SSH access as `root`, or as a user with `sudo` or `doas` (`connection.become: true`).
 
-The commands of the deployer run in `sh`. A node needs `bash` only for the scripts of the plan with `interpreter: bash`, which is the default.
+The commands of the deployer run in `sh`. A node needs `bash` only for the scripts of the plan with `interpreter: bash`, which is the default on Linux.
 
 Each Windows node needs OpenSSH Server and an administrator account.
 
@@ -42,7 +42,7 @@ If the detection is wrong, set the right values in [`host_facts`](configuration.
 
 The deployer refuses older systems before it changes anything, and it gives the reason:
 
-- RHEL 8 and its rebuilds: the Norca binary needs glibc 2.34, but RHEL 8 has glibc 2.28.
+- RHEL 8 and its rebuilds: the Linux release needs glibc 2.31, but RHEL 8 has glibc 2.28.
 - Debian 10 and Ubuntu 18.04: the Linux release needs glibc 2.31, but Debian 10 has glibc 2.28 and Ubuntu 18.04 has glibc 2.27. The deployer also writes deb822 sources with `Signed-By`.
 - Alpine before 3.22: Alpine does not support these versions any more.
 
@@ -131,7 +131,7 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
 
 ## A local development node
 
-[examples/local-dev.yaml](../examples/nodes/local-dev.yaml) installs Norca as server and client on the machine on which you run the deployer, without SSH (`connection.mode: local`). Norca listens on 127.0.0.1 only, without TLS and ACLs. Run the deployer as root on a Linux machine with systemd:
+[examples/local-dev.yaml](../examples/nodes/local-dev.yaml) installs Norca as server and client on the machine on which you run the deployer, without SSH (`connection.mode: local`). Norca listens on 127.0.0.1 only, without TLS and ACLs. Run the deployer as root on a Linux machine with systemd or OpenRC:
 
 ```sh
 sudo norca-deployer apply -c examples/nodes/local-dev.yaml
@@ -145,7 +145,7 @@ To test your own Norca build, set `release.source` to `local-path` and point `lo
 
 To update a cluster, change the plan, look at the changes with `plan`, and run `apply` again. To upgrade Norca, change `release.version`.
 
-`apply` restarts only the nodes whose binary, certificate, `norca.hcl` or service unit changed. Servers restart one at a time with health checks, and clients restart in batches.
+`apply` restarts only the nodes on which something changed that the agent reads at its start: the binary, a certificate, `norca.hcl` or the service unit, and on servers also the files of the admission webhooks and the key that signs the backups. It also does a restart that an earlier `apply` left open, and it starts an agent that does not run. Servers restart one at a time with health checks, and clients restart in batches.
 
 ```sh
 norca-deployer plan  -c cluster-deploy.yaml                   # show the changes
@@ -157,4 +157,4 @@ norca-deployer apply -c cluster-deploy.yaml --adopt           # the Rigger stack
 
 ## Keep the local state
 
-Keep the directory of the plan with `certs/`, `.norca-deployer/` and the master key. If you lose the CA, you must issue every certificate again. If you lose the management token, you cannot bootstrap ACLs again. Do not commit these files (see the `.gitignore` of the repository).
+Keep the directory of the plan with `certs/`, `.norca-deployer/` and the master key. If you lose the CA, you must issue every certificate again. If you lose the management token, `apply` cannot bootstrap the ACLs a second time, and it skips the steps that need the token, for example the ACL policies and the Rigger stack. Do not commit these files (see the `.gitignore` of the repository).

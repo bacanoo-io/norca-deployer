@@ -41,7 +41,7 @@ Complete plans with comments are in [../examples](../examples):
 
 ## Writing these documents
 
-These files are the source of the [Deployer section](https://bacanoo-io.github.io/norca-doc/docs/deployer/) of the Norca documentation. norca-doc copies `README.md`, `doc/*.md` and `examples/nodes/` with `scripts/sync-deployer-docs.py`, and checks every day that its pages are equal to them. The exceptions are `gitops.md`, `gitops-operator.md` and `workbook*.md`, which the GitOps section of norca-doc covers by hand. Change the text here, never in norca-doc.
+These files are the source of the [Deployer section](https://bacanoo-io.github.io/norca-doc/docs/deployer/) of the Norca documentation. norca-doc copies `README.md`, `doc/*.md`, `examples/nodes/` and `examples/inventory/` with `scripts/sync-deployer-docs.py`, and checks every day that its pages are equal to them. The exceptions are `gitops.md`, `gitops-operator.md` and `workbook*.md`, which the GitOps section of norca-doc covers by hand. Change the text here, never in norca-doc.
 
 How the text is written:
 
@@ -76,5 +76,5 @@ flowchart LR
 
 - The plan is one file per region. Its machines can be in an [inventory directory](inventory.md). YAML and HCL use the same keys.
 - The engine checks the plan, prepares every node in parallel and restarts what changed in a safe order. At the end it does the post-cluster tasks: ACL bootstrap, secrets, the Rigger stack and GitOps.
-- The transport is native Go SSH and SFTP. On Linux, `become` runs commands through `sudo`. On Windows, commands run as PowerShell.
+- The transport is native Go SSH and SFTP. On Linux, `become` runs commands through `sudo` or `doas`. On Windows, commands run as PowerShell.
 - The local state is next to the file of the plan: the CA, the gossip key, the ACL management token, the trusted host keys and the downloaded artifacts.

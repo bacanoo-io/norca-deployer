@@ -1,18 +1,21 @@
 # Bootstrap Secrets and ACL Policies
 
-After the cluster is up, `apply` can create the ACL policies, the namespaces, the secrets and the Variables that the jobs of the cluster need. It does this before it applies the Rigger stack and the GitOps bindings, because their releases read them.
+After the cluster is up, `apply` can create the ACL policies, the namespaces, the secrets and the Variables that the jobs of the cluster need. It does this before it applies the Rigger stack, the GitOps bindings and the workbook, because their releases read them.
 
 The post-cluster stage has this order:
 
 1. ACL bootstrap
 2. Decommission
-3. ACL policies
-4. Node pools
-5. Namespaces
-6. Secrets
-7. Node scaling Variables
-8. The Rigger stack
-9. GitOps bindings
+3. Autopilot configuration
+4. The link CA of region links
+5. ACL policies
+6. Node pools
+7. Namespaces
+8. Secrets
+9. Node scaling Variables
+10. The Rigger stack
+11. GitOps bindings
+12. The workbook
 
 ## Namespaces
 
@@ -95,7 +98,7 @@ Secrets and Variables are regional, so the plan of each region writes its own. W
 
 The deployer creates a generated value on its first use and keeps it in `.norca-deployer/generated/<name>` or `.norca-deployer/nkeys/<name>`, encrypted if a master key exists. Every `apply` and every entry with the same `<name>` get the same value. So you can use one value in several places, for example for a server token and for the client that presents it. You can also read the value from the state directory to give it to a client.
 
-You can use the generated and NKey forms also in the `values` of a GitOps binding of the plan. The deployer refuses them in the secrets of the binding (`auth_secret`, `webhook.secret_key`, ...). `@path` works only in `bootstrap[].items`.
+You can use the generated and NKey forms also in the `values` of a GitOps binding of the plan. The deployer refuses them in the secrets of the binding (`auth_secret`, `webhook.secret_key`, ...). In a plan, `@path` works only in `bootstrap[].items`.
 
 Only `apply` makes generated values and NKeys. `gitops run` and `gitops daemon` read the values that `apply` made from the state directory of the plan, and decrypt them with the master key if they are encrypted. They never make a value, so a value that `apply` did not make yet is an error that says to run `apply` first.
 
