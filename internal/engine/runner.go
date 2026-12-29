@@ -423,16 +423,37 @@ func (r *Runner) loadGossipKey() error {
 	return nil
 }
 
+// pendingToken notes the management token among what the first apply makes, in a run
+// that only reads. A cluster that has a server got its token already, from somebody.
+func (r *Runner) pendingToken(masters []*target) {
+	acl := r.plan.Security.ACL
+	if acl == nil || !acl.Enabled || !acl.AutoBootstrap ||
+		slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning || r.isInstalled(t.node) }) {
+		return
+	}
+	path := r.plan.ResolveLocalPath(acl.ManagementTokenOutput)
+	if _, ok, err := r.store.ReadSecret(path); ok || err != nil {
+		return
+	}
+	if _, err := r.store.PendingBootstrapSecret(path); errors.Is(err, state.ErrReadOnly) {
+		r.reading.pending("the ACL management token")
+	}
+}
+
 // checksBeforeChange are the checks between the probe of the nodes and the first
 // change, in their order. An apply stops at the first error. A run that only
 // reads goes through all of them.
 func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 	return []func() error{
 		func() error {
-			if err := collect(masters); err != nil {
-				return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
+			err := collect(masters)
+			switch {
+			case err == nil:
+				return nil
+			case r.reading != nil: // nobody tried to provision
+				return fmt.Errorf("a server cannot be read, and an apply changes nothing then: %w", err)
 			}
-			return nil
+			return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
 		},
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is

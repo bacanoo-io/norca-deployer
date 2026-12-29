@@ -535,8 +535,13 @@ type apiError struct {
 	Body   string
 }
 
+// StatusError is the error of an answer of the servers with this status, which is not
+// the one that was wanted.
+func StatusError(status int, body string) error { return &apiError{Status: status, Body: body} }
+
 func (e *apiError) Error() string {
-	return fmt.Sprintf("HTTP %d: %s", e.Status, clip(strings.TrimSpace(e.Body), maxMessageBytes))
+	text := clip(strings.TrimSpace(e.Body), maxMessageBytes)
+	return fmt.Sprintf("HTTP %d: %s", e.Status, cmp.Or(text, http.StatusText(e.Status), "no text"))
 }
 
 // runningOperation is how the servers word the conflict of a stack that has

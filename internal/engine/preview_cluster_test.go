@@ -354,9 +354,20 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 		{"another token", func(_ *testing.T, _ *readCluster, f *clusterAPI, _ *Runner) {
 			f.answers["GET /v1/acl/token/self"] = "< HTTP/1.1 403 Forbidden\nPermission denied"
 		}, "the cluster does not accept the ACL token"},
-		{"no answer", func(_ *testing.T, _ *readCluster, f *clusterAPI, _ *Runner) {
-			f.answers["GET /v1/regions"] = "< HTTP/1.1 502 Bad Gateway\nno"
+		{"no answer", func(_ *testing.T, c *readCluster, _ *clusterAPI, _ *Runner) {
+			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+				return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "/v1/regions")
+			})
 		}, "the servers do not answer: "},
+		{"an error", func(_ *testing.T, _ *readCluster, f *clusterAPI, _ *Runner) {
+			f.answers["GET /v1/regions"] = "< HTTP/1.1 502 Bad Gateway\nno"
+		}, "no usable answer from the servers: HTTP 502: no"},
+		{"an error without a text", func(_ *testing.T, _ *readCluster, f *clusterAPI, _ *Runner) {
+			f.answers["GET /v1/regions"] = "< HTTP/1.1 404 Not Found\n"
+		}, "no usable answer from the servers: HTTP 404: Not Found"},
+		{"an error at the token", func(_ *testing.T, _ *readCluster, f *clusterAPI, _ *Runner) {
+			f.answers["GET /v1/acl/token/self"] = "< HTTP/1.1 500 Internal Server Error\n"
+		}, "no usable answer from the servers: HTTP 500: Internal Server Error"},
 		{"the server is not reached", func(_ *testing.T, c *readCluster, _ *clusterAPI, r *Runner) {
 			next := r.connect
 			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
@@ -373,7 +384,7 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 		{"an answer, and the program is elsewhere", func(_ *testing.T, c *readCluster, f *clusterAPI, _ *Runner) {
 			c.hosts["10.0.0.1"].remove("/usr/local/bin/norca")
 			f.answers["GET /v1/regions"] = "< HTTP/1.1 502 Bad Gateway\nno"
-		}, "the servers do not answer: HTTP 502"},
+		}, "no usable answer from the servers: HTTP 502: no"},
 		{"an open directory", func(_ *testing.T, _ *readCluster, _ *clusterAPI, r *Runner) {
 			next := r.connect
 			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
@@ -426,6 +437,54 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 			t.Errorf("calls %q", api.calls)
 		}
 	})
+}
+
+// The first apply makes the management token too. Nothing says so for a cluster that
+// is there, and for a token that is there.
+func TestPreview_ManagementTokenPending(t *testing.T) {
+	file := func(c *readCluster) string {
+		return filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")
+	}
+	lose := func(c *readCluster) {
+		if err := os.Remove(file(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		plan  string
+		apply bool
+		set   func(c *readCluster)
+		want  bool
+	}{
+		{"a new cluster", clusterPlan, false, lose, true},
+		{"after the apply", clusterPlan, true, nil, false},
+		{"after the apply, and the token is lost", clusterPlan, true, lose, false},
+		{"the plan does not want it", strings.Replace(clusterPlan, "auto_bootstrap: true", "auto_bootstrap: false", 1), false, lose, false},
+		{"the token of the user", clusterPlan, false, nil, false},
+		{"an apply broke at it", clusterPlan, false, func(c *readCluster) {
+			if err := os.Rename(file(c), file(c)+".pending"); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newClusterRead(t, tt.plan)
+			if tt.apply {
+				f.applies = true
+				c.apply(t)
+				f.applies = false
+			}
+			if tt.set != nil {
+				tt.set(c)
+			}
+			r := c.runner()
+			clusterOf(t, c, r, "")
+			if got := slices.Contains(r.Notes().Pending, Pending{"the ACL management token"}); got != tt.want {
+				t.Errorf("%t, pending %q", got, r.Notes().Pending)
+			}
+		})
+	}
 }
 
 // The token that the caller gives is the one of the requests, and no secret goes

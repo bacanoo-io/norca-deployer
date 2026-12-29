@@ -339,7 +339,7 @@ func TestPlan_ExitCodes(t *testing.T) {
 		{"a server that is not reached", func(t *testing.T, c *fakeCluster) {
 			c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
 			c.nodes["s1"].Stop()
-		}, exitBlocked, "\nAn apply stops:\n  ! master node provisioning failed (nothing was changed): \n"},
+		}, exitBlocked, "\nAn apply stops:\n  ! a server cannot be read, and an apply changes nothing then: \n"},
 		{"a server with an error", func(_ *testing.T, c *fakeCluster) {
 			c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
 				return "broken", 1, strings.HasPrefix(cmd, "# check: norca service")

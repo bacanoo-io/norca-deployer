@@ -624,7 +624,7 @@ func TestPreviewNodes_ServerNotReached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "node [10.0.0.1]: connection error: no route") {
+	if got := r.Notes().Refusals; len(got) != 1 || got[0].Reason != "a server cannot be read, and an apply changes nothing then: \n - node [10.0.0.1]: connection error: no route" {
 		t.Errorf("refusals %q", got)
 	}
 	if n := nodeOf(t, nodes, "10.0.0.2"); n.Error != "" || len(counted(n)) != 0 {

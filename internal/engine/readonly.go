@@ -221,6 +221,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadGossipKey(); err != nil {
 		return nil, nil, err
 	}
+	r.pendingToken(masters)
 	r.eachNode(slices.Concat(all, leaving), func(t *target) {
 		if t.err == nil && ctx.Err() == nil {
 			if t.leaves != nil {

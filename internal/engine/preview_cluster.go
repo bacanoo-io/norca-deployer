@@ -410,6 +410,8 @@ func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error)
 	return c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
 }
 
+const noUsableAnswer = "no usable answer from the servers: %w"
+
 // connect finds out whether the cluster answers, and to the token. It does not
 // wait for it: an apply starts servers, a plan does not.
 func (c *clusterRead) connect(first *target, token string) error {
@@ -443,11 +445,10 @@ func (c *clusterRead) connect(first *target, token string) error {
 	}
 	regions := &answeredAPI{APIClient: c.client}
 	if _, err := gitops.ServersRegion(c.ctx, regions); err != nil {
-		err = fmt.Errorf("the servers do not answer: %w", err)
 		if regions.replied {
-			return err
+			return fmt.Errorf(noUsableAnswer, err)
 		}
-		return cannotAsk(cli, err)
+		return cannotAsk(cli, fmt.Errorf("the servers do not answer: %w", err))
 	}
 	if !withACL {
 		return nil
@@ -458,7 +459,7 @@ func (c *clusterRead) connect(first *target, token string) error {
 	case status == http.StatusForbidden || status == http.StatusNotFound:
 		return errors.New("the cluster does not accept the ACL token")
 	case status != http.StatusOK:
-		return fmt.Errorf("the servers do not answer: HTTP %d: %s", status, out)
+		return fmt.Errorf(noUsableAnswer, gitops.StatusError(status, out))
 	}
 	return nil
 }
