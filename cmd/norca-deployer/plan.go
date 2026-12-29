@@ -59,8 +59,10 @@ func newPlanCmd() *cobra.Command {
 and shows what an apply would change: the files, packages and commands of each node,
 which agents restart, what goes from the machine of a node that leaves, and the objects
 of the cluster. It changes nothing on a node, in the cluster or beside the plan, with two
-exceptions. The cache of the downloads can get new files. Private files, with the token
-of the requests to the servers, are on the first server for the moment of a request.
+exceptions. The cache of the downloads can get new files, and loses parts of downloads
+that are older than a day. Private files, with the token of the requests to the servers,
+are on the first server for the moment of a request. One can stay there if the connection
+breaks, and a later request removes those that are older than an hour.
 
 The sign before a change:
   +  something new

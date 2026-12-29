@@ -120,7 +120,7 @@ If the plan has a `backup` block, this section shows the last backup and how the
 2. the token in the environment variable `NORCA_TOKEN`,
 3. the management token that `apply` stored in `.norca-deployer/`.
 
-The file can hold the token as it is, or a value that `norca-deployer secret encrypt` made with the master key. For the moment of a request, the token is in a private file on the server that `status` asks. If the connection breaks at that moment, the file can stay there. After an hour, the next request through the same server removes such a file.
+The file can hold the token as it is, or a value that `norca-deployer secret encrypt` made with the master key. For the moment of a request, the token is in a private file on the server that `status` asks. If the connection breaks at that moment, the file can stay there. After an hour, the next request through the same server removes such a file, and copies of the deployer in its `/tmp` that are as old.
 
 A monitoring system does not need the management token. A token with this ACL policy is enough:
 
