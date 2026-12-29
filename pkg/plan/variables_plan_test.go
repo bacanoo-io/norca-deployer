@@ -885,8 +885,8 @@ func TestParse_MistakeBesideBlock(t *testing.T) {
 			[]string{"syntax: At 2:10: a value without quotes", "p.hcl:2,"}, "hunter2",
 		},
 		{
-			"of JSON, whose parser has no line", `{"variables": {"a": [null]}}`,
-			[]string{"syntax: unexpected token while parsing list", "need: ", "p.hcl:1,"}, "as HCL v1 syntax",
+			"of JSON, which has no blocks of text", `{"variables": {"a": [null]}}`,
+			[]string{"syntax: unexpected token while parsing list"}, "need: ",
 		},
 	}
 	for _, tt := range tests {

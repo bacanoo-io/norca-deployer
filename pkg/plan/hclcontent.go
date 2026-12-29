@@ -146,9 +146,10 @@ func cutContentBlocks(data []byte, filename string) (cutPlan, error) {
 
 // cutContentBlocksOf is cutContentBlocks for a file whose keys are those of
 // t. A file whose type has no content key is not parsed as HCL2: it needs
-// none, and a syntax error of it would name the blocks of text.
+// none, and a syntax error of it would name the blocks of text. JSON, which HCL
+// v1 reads too, has no such blocks and is no HCL2.
 func cutContentBlocksOf(data []byte, filename string, t reflect.Type) (cutPlan, error) {
-	if !holdsContent(t, map[reflect.Type]bool{}) {
+	if !holdsContent(t, map[reflect.Type]bool{}) || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 		return cutPlan{src: data}, nil
 	}
 

@@ -438,42 +438,29 @@ func (s shaper) shape(v any, t reflect.Type, path string, inList bool) (any, err
 // wrong one is reported with its key, not with a line of the YAML the plan
 // is turned into: a number for a string field is refused (HCL reads 0755
 // as 493 and 1.10 as 1.1, where YAML keeps the text), a text for a number
-// or a boolean too.
+// or a boolean too, and a list or a block for any of them.
 func scalar(v any, t reflect.Type, path string) (any, error) {
-	isNumber := false
+	has, takes := formText, formOfType(t)
+
 	switch v.(type) {
 	case int, int64, float64:
-		isNumber = true
+		has = formNumber
+	case bool:
+		has = formBool
+	case []any:
+		has = formList
+	case map[string]any, []map[string]any:
+		has = formBlock
 	}
-	_, isText := v.(string)
-	_, isBool := v.(bool)
 
-	switch t.Kind() {
-	case reflect.String:
-		if isNumber {
-			return nil, fmt.Errorf("%s: quote the value: HCL reads an unquoted number as a number, which may not be the text written", where(path))
-		}
-	case reflect.Bool:
-		if !isBool {
-			has := "a number"
-			if isText {
-				has = "a text"
-			}
-
-			return nil, fmt.Errorf("%s: expected true or false, not %s", where(path), has)
-		}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
-		if isText || isBool {
-			has := "a text"
-			if isBool {
-				has = "true or false"
-			}
-
-			return nil, fmt.Errorf("%s: expected a number, not %s", where(path), has)
-		}
+	switch {
+	case has == takes, has == formBool && takes == formText:
+		return v, nil
+	case has == formNumber && takes == formText:
+		return nil, fmt.Errorf("%s: quote the value: HCL reads an unquoted number as a number, which may not be the text written", where(path))
 	}
-	return v, nil
+
+	return nil, fmt.Errorf("%s: expected %s, not %s", where(path), takes, has)
 }
 
 // unknownKeyError is a key that the type of its place does not have. line is

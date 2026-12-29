@@ -48,7 +48,11 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 			[]string{"plan:5,25-28: Invalid template control keyword"}},
 		{"text for a number", hclPlan(`ssh_port = "Zq7"`), FormatHCL, []string{"connection.ssh_port: expected a number, not a text"}},
 		// The line of the decoder is one of the YAML that HCL becomes, and not of the file.
-		{"list for a text", hclPlan(`ssh_password = ["Zq7"]`), FormatHCL, []string{"yaml: unmarshal errors:\n  cannot unmarshal !!seq into string"}},
+		{"number too large", hclPlan(`ssh_port = 9.007e30`), FormatHCL, []string{"yaml: unmarshal errors:\n  cannot unmarshal !!float into int"}},
+		{"list for a text", hclPlan(`ssh_password = ["Zq7"]`), FormatHCL, []string{"inventory.masters[0].connection.ssh_password: expected a text, not a list"}},
+		{"block for a text", hclPlan(`ssh_password { a = "Zq7" }`), FormatHCL, []string{"inventory.masters[0].connection.ssh_password: expected a text, not a block"}},
+		{"blocks for a number", hclPlan("ssh_port { a = \"Zq7\" }\nssh_port { a = 1 }"), FormatHCL, []string{"connection.ssh_port: expected a number, not a block"}},
+		{"list for true", hclPlan(`become = ["Zq7"]`), FormatHCL, []string{"connection.become: expected true or false, not a list"}},
 		{"text for true", "gitops {\n  enabled = \"Zq7\"\n}\n", FormatHCL, []string{"gitops.enabled: expected true or false, not a text"}},
 		{"number for true", "gitops {\n  enabled = 9007\n}\n", FormatHCL, []string{"gitops.enabled: expected true or false, not a number"}},
 		{"number for a text", hclPlan(`ssh_password = 9007`), FormatHCL, []string{"connection.ssh_password: quote the value: "}},
@@ -56,12 +60,14 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		{"value as a key", hclPlan(`"Zq7 p" = 1`), FormatHCL, []string{"connection: unknown key " + notShown}},
 		{"value in the name of a variable", "variables {\n  \"pw Zq7\" = 1\n}\n", FormatHCL, []string{"variables (line 2): " + notShown + " is not the name of a variable"}},
 
-		{"json: no quotes", jsonPlan(`"ssh_password": Zq7`), FormatHCL, []string{"At 3:34: illegal char"}},
+		{"json: no quotes", jsonPlan(`"ssh_password": Zq7`), FormatHCL, []string{"invalid HCL syntax: At 3:34: illegal char"}},
+		{"json: block for a text", jsonPlan(`"ssh_password": {"a": "Zq7"}`), FormatHCL, []string{"connection.ssh_password: expected a text, not a block"}},
 		{"json: no quotes around a word", jsonPlan(`"a": trueZq7`), FormatHCL, []string{"invalid HCL syntax: "}},
 		{"json: number for a text", jsonPlan(`"ssh_password": 9007`), FormatHCL, []string{"connection.ssh_password: quote the value: "}},
 
 		{"yaml: no colon", yamlPlan("{ssh_password Zq7 p}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: no space", yamlPlan("{ssh_password:Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
+		{"yaml: key of a block without a value", yamlPlan("\n        ssh_pasword:"), FormatYAML, []string{`connection (line 5): unknown key "ssh_pasword"`}},
 		{"yaml: comma for a colon", yamlPlan("{ssh_password, Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: text with a comma and no quotes", yamlPlan("{ssh_password: a, Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: unknown key with a null", yamlPlan("{ssh_pasword: null}"), FormatYAML, []string{`connection (line 4): unknown key "ssh_pasword"`}},
@@ -96,6 +102,9 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 					t.Errorf("the error %q does not have %q", err, want)
 				}
 			}
+			if strings.HasPrefix(tt.name, "json") && strings.Contains(err.Error(), "HCL2") {
+				t.Errorf("the error says why JSON is no HCL2: %v", err)
+			}
 			if strings.Contains(err.Error(), secretMark) || strings.Contains(err.Error(), "9007") {
 				t.Errorf("the error shows the text: %v", err)
 			}
@@ -115,12 +124,12 @@ func TestDecode_MistakeShowsNoText(t *testing.T) {
 
 	for name, src := range map[string]string{
 		"a.yaml": "masters: [{host: 10.0.0.1, connection: {ssh_port: Zq7}}]\n",
-		"a.hcl":  "masters {\n  host = [\"Zq7\"]\n}\n",
+		"a.hcl":  "masters {\n  connection {\n    ssh_port = 1e30\n  }\n}\n",
 	} {
 		_, err := loadDir(t, map[string]string{"inventory/us-east/m.yaml": "masters: [{host: 10.0.0.9}]\n", "inventory/us-east/" + name: src})
 		want := "a.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str into int"
 		if name == "a.hcl" {
-			want = "a.hcl: yaml: unmarshal errors:\n  cannot unmarshal !!seq into string"
+			want = "a.hcl: yaml: unmarshal errors:\n  cannot unmarshal !!float into int"
 		}
 		check(err, want)
 	}
@@ -130,7 +139,7 @@ func TestDecode_MistakeShowsNoText(t *testing.T) {
 		Port int    `yaml:"port"`
 	}
 	check(DecodeInto([]byte("port: Zq7\n"), FormatYAML, &target), "yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str into int")
-	check(DecodeInto([]byte("name = [\"Zq7\"]\n"), FormatHCL, &target), "yaml: unmarshal errors:\n  cannot unmarshal !!seq into string")
+	check(DecodeInto([]byte("port = 1e30\n"), FormatHCL, &target), "yaml: unmarshal errors:\n  cannot unmarshal !!float into int")
 
 	doc, err := parseYAML([]byte("port: Zq7\n"))
 	if err != nil {
