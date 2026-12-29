@@ -115,18 +115,23 @@ func (r *Runner) addressPending(n *config.NodeConfig) bool {
 }
 
 // restartOrder are the servers in the order of the rolling restart: first those that are lost, as
-// no other one may restart before all are healthy, then the others whose address changed, which can
-// still miss their vote, and then the rest as the plan has them. One that an earlier apply restarted
-// with another address, without seeing its vote, is among those whose address changed.
+// no other one may restart before all are healthy, then the voters without a vote (votersWithoutVote),
+// then the others whose address changed, which can still miss their vote, and then the rest as the
+// plan has them. One that an earlier apply restarted with another address, without seeing its vote,
+// is among those whose address changed.
 func (r *Runner) restartOrder(masters []*target, lost map[*target]string) []*target {
+	voteless := r.votersWithoutVote(masters, lost)
 	rank := func(t *target) int {
 		if _, away := lost[t]; away {
 			return 0
 		}
-		if _, moved := r.agentMoved(t.node); moved || t.openRestart && r.addressPending(t.node) {
+		if voteless[t] {
 			return 1
 		}
-		return 2
+		if _, moved := r.agentMoved(t.node); moved || t.openRestart && r.addressPending(t.node) {
+			return 2
+		}
+		return 3
 	}
 	order := slices.Clone(masters)
 	slices.SortStableFunc(order, func(a, b *target) int { return rank(a) - rank(b) })

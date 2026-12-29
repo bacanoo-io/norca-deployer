@@ -1080,8 +1080,9 @@ func (r *Runner) needsRestart(t *target) bool {
 // elect a leader before bootstrap_expect servers joined. In an existing
 // cluster the servers that are not running (added ones) start first and
 // join; then the running servers restart one at a time, each waited for
-// until it is healthy, has a leader and sees all peers. Those whose address
-// changed come first, and get their vote back before the next one (waitVote).
+// until it is healthy, has a leader and sees all peers. Those without a vote and
+// those whose address changed come first (restartOrder), and the latter get their
+// vote back before the next one (waitVote).
 // No voter stops while the others are too few without it (waitVoters).
 //
 // masters are all servers of the plan, also those that a limited run leaves out:

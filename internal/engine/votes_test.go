@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 const notRestartedYet = "] not restarted yet: "
@@ -93,16 +94,109 @@ func TestApplyLimit_NotHealthyAfterVote(t *testing.T) {
 }
 
 // The machines of two servers started again with new addresses. The one votes again, and the
-// other one does not yet.
+// other one does not yet, so that one is first.
 func TestApply_MovedServersStartedAgain(t *testing.T) {
 	c, f := appliedRaftServers(t, serversPlan(3))
 	f.startedAgain("10.0.0.2", "10.8.0.72")
 	f.startedAgain("10.0.0.3", "10.8.0.73")
 	f.entry("10.0.0.3").voter = false
 	run := c.limitedApply(t, nil)
-	f.restartsOnly(t, run, "10.0.0.2", "10.0.0.3", "10.0.0.1")
-	if !strings.Contains(run.out, "[10.0.0.2"+notRestartedYet) {
-		t.Errorf("it does not wait for the vote of s3:\n%s", run.out)
+	f.restartsOnly(t, run, "10.0.0.3", "10.0.0.2", "10.0.0.1")
+}
+
+// setRoles gives servers of the plan other roles. Norca gives and takes a vote by the role that the
+// agent tells the others, so only after its restart.
+func (f *raftServers) setRoles(c *readCluster, roles map[string]string) {
+	voters := 0
+	for i := range c.plan.Inventory.Masters {
+		m := &c.plan.Inventory.Masters[i]
+		if role := roles[m.Hostname]; role != "" {
+			m.ServerSettings = &config.ServerSettings{Role: role}
+		}
+		if isVoter(m) {
+			voters++
+		}
+	}
+	told := map[string]bool{}
+	for i := range c.plan.Inventory.Masters {
+		m := &c.plan.Inventory.Masters[i]
+		settings := config.ServerSettings{}
+		if m.ServerSettings != nil {
+			settings = *m.ServerSettings
+		}
+		settings.BootstrapExpect = voters
+		m.ServerSettings = &settings
+		answerFirst(c.hosts[m.Host], func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "systemctl restart norca") {
+				f.mu.Lock()
+				told[m.Host] = true
+				f.mu.Unlock()
+			}
+			return "", nil, false
+		})
+	}
+	votes := f.votes
+	f.votes = func(e *raftEntry) bool { // it runs with the lock
+		for i := range c.plan.Inventory.Masters {
+			if m := &c.plan.Inventory.Masters[i]; m.Host == e.host && roles[m.Hostname] != "" {
+				if told[m.Host] && !isVoter(m) {
+					e.voter = false
+				}
+				return told[m.Host] && isVoter(m) && votes(e)
+			}
+		}
+		return votes(e)
+	}
+}
+
+// A server that the plan makes a voter gets its vote after its restart. The voters of today wait for
+// that vote, so it restarts before them.
+func TestApply_ServersBecomeVoters(t *testing.T) {
+	role := func(plan, name, role string) string {
+		return strings.Replace(plan, "hostname: "+name+",", "hostname: "+name+", server_settings: {role: "+role+"},", 1)
+	}
+	two := role(serversPlan(3), "s3", "standby")
+	for _, tt := range []struct {
+		name, plan string
+		roles      map[string]string
+		force      bool   // restart all; the others have another bootstrap_expect
+		lost       string // a server that moved, and that nobody reaches
+		order      []string
+	}{
+		{name: "the role alone", plan: two, roles: map[string]string{"s3": "voter"}, order: []string{"10.0.0.3", "10.0.0.1", "10.0.0.2"}},
+		{name: "two servers change roles", plan: standbyPlan, roles: map[string]string{"s1": "standby", "s4": "voter"}, force: true,
+			order: []string{"10.0.0.4", "10.0.0.1", "10.0.0.2", "10.0.0.3"}},
+		{name: "one voter becomes three", plan: role(two, "s2", "observer"), roles: map[string]string{"s2": "voter", "s3": "voter"},
+			order: []string{"10.0.0.2", "10.0.0.3", "10.0.0.1"}},
+		{name: "after one that nobody reaches", plan: role(serversPlan(5), "s5", "standby"), roles: map[string]string{"s5": "voter"}, lost: "10.0.0.3",
+			order: []string{"10.0.0.3", "10.0.0.5", "10.0.0.1", "10.0.0.2", "10.0.0.4"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, tt.plan)
+			f.setRoles(c, tt.roles)
+			if tt.lost != "" {
+				f.move(tt.lost, "10.8.0.77")
+			}
+			run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = tt.force })
+			f.restartsOnly(t, run, tt.order...)
+			for _, m := range c.plan.Inventory.Masters {
+				if e := f.entry(m.Host); e.voter != isVoter(&m) && m.Hostname != "s1" {
+					t.Errorf("Raft has %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// If nobody can read the votes, the servers restart in the order of the plan.
+func TestApply_VotersWithoutVoteUnread(t *testing.T) {
+	for _, stored := range []string{"", "another-token"} {
+		c, f := appliedRaftServers(t, strings.Replace(standbyPlan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1))
+		c.storeToken(t, stored)
+		f.token = "the-management-token"
+		f.setRoles(c, map[string]string{"s4": "voter"})
+		run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = true })
+		f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4")
 	}
 }
 

@@ -115,6 +115,42 @@ func planVoters(masters []*target) int {
 	return voters
 }
 
+// votersWithoutVote are the voters of the plan that have no vote in Raft. The stop of one costs the
+// cluster nothing, and it can need its restart to get the vote: Norca gives a vote by the role that
+// the agent tells the others, and the agent of a server that was a standby tells its new role only
+// then. The others wait for that vote before they stop (waitVoters). It is empty when nobody waits
+// for votes, when no two servers restart, and when the run cannot read the votes.
+func (r *Runner) votersWithoutVote(masters []*target, lost map[*target]string) map[*target]bool {
+	restarts := 0
+	for _, t := range masters {
+		if t.wasRunning && !t.leftOut && r.needsRestart(t) {
+			restarts++
+		}
+	}
+	token, unread := r.voteToken()
+	if planVoters(masters) < 3 || restarts < 2 || unread != "" {
+		return nil
+	}
+	voteless := map[*target]bool{}
+	for _, o := range masters {
+		if _, away := lost[o]; away {
+			continue
+		}
+		servers, status, _ := raftConfiguration(o.cli(r, token))
+		if status == http.StatusForbidden {
+			return nil
+		}
+		if len(servers) == 0 {
+			continue // this one can be broken
+		}
+		for _, t := range masters {
+			voteless[t] = isVoter(t.node) && !slices.ContainsFunc(servers, func(s raftServer) bool { return s.Voter && r.isRaftServer(s, t.node) })
+		}
+		return voteless
+	}
+	return nil
+}
+
 // votersMissing says why t cannot stop, "" when it can: the voters that are left have to be more than
 // half of all voters of Raft. A voter that the plan does not have counts, as one that leaves the
 // cluster after the restarts. A server that nobody reaches (lost) does not, and neither does an
