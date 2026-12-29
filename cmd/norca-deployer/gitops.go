@@ -420,7 +420,8 @@ func (f *runFlags) fetchFlags() (func(*gitops.FetchOptions), error) {
 
 // state reads the status of a binding of the plan, as far as the run needs it: b
 // is the binding with the flags. The error is one of a blocked run when the
-// binding is paused or outside its change window, unless --force runs it anyway.
+// binding is paused, at a rejected version or outside its change window, unless
+// --force runs it anyway.
 func (f *runFlags) state(ctx context.Context, cmd *cobra.Command, runner *gitops.Runner, ofPlan, b *config.GitOpsBinding,
 	head func(*gitops.BindingStatus) (string, error),
 ) (*gitops.BindingStatus, error) {
@@ -434,7 +435,7 @@ func (f *runFlags) state(ctx context.Context, cmd *cobra.Command, runner *gitops
 	case gitops.StatusOf(err) == http.StatusForbidden:
 		var unknown []string
 		if !b.PlanOnly() {
-			unknown = append(unknown, "whether the binding is paused")
+			unknown = append(unknown, "whether the binding is paused or its version was rejected")
 		}
 		if follows {
 			unknown = append(unknown, "which tag or branch the last push chose, and takes the one of the plan")
@@ -936,12 +937,13 @@ A binding of the plan runs at the tag or branch that it follows: the one of the 
 push that its webhook filters let in, else the one that the plan names. --branch, --tag,
 --ref and --commit name another one.
 
-A binding that is paused or outside its change window does not run. The command says why
-and ends with exit code 3. --force runs the binding anyway. It ends no pause, and a
-freeze file, the mode plan-only and the limits of the policy still count. A run that
-only plans changes nothing, so it is not stopped. The token needs the right to read the
-Variable gitops/<binding>/status. Without this right the command prints a warning and
-runs the binding.`,
+A binding that is paused or outside its change window does not run, and neither does a
+version whose deployment was rejected: the servers would ask for the approval again.
+The command says why and ends with exit code 3. --force runs the binding anyway. It ends
+no pause, and a freeze file, the mode plan-only and the limits of the policy still count.
+A run that only plans changes nothing, so it is not stopped. The token needs the right to
+read the Variable gitops/<binding>/status. Without this right the command prints a
+warning and runs the binding.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run.run(cmd)
@@ -977,7 +979,7 @@ runs the binding.`,
 	f.StringVar(&run.treeConfig, "workbook-config", "", treeConfigUsage)
 	f.BoolVar(&run.adopt, "adopt", false, "Take over the objects that exist and no release owns, and the releases another stack or manager owns, for a stack or workbook binding (this run only; a binding never does)")
 	f.BoolVar(&run.full, "full", false, "Send every stack, without asking the servers which of them changed since their last apply")
-	f.BoolVar(&run.force, "force", false, "Run the binding also if it is paused or outside its change window")
+	f.BoolVar(&run.force, "force", false, "Run the binding also if it is paused or outside its change window, or if a deployment of the version was rejected")
 
 	// 2. norca-deployer gitops daemon
 	daemon := &daemonFlags{}

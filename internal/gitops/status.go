@@ -177,7 +177,7 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 	switch {
 	case st.pauseHolds(commit):
 		return false, "the binding is paused" + reason(st.PauseReason)
-	case commit != "" && commit == st.RejectedCommit:
+	case st.rejects(commit):
 		return false, "a deployment of the commit " + shortCommit(commit) + " was " + st.RejectedText() + ": the binding waits for " + UntilSync
 	case commit == "" || commit != st.LastFailedCommit:
 		// A new commit, or one that is not known yet, always gets a run.
@@ -323,6 +323,12 @@ func (st *BindingStatus) hardPaused() bool { return st.Paused && st.PausedHead =
 // for one that is not known.
 func (st *BindingStatus) pauseHolds(commit string) bool {
 	return st.Paused && (st.PausedHead == "" || commit == "" || commit == st.PausedHead)
+}
+
+// rejects reports whether commit is the one a deployment of which was rejected
+// or replaced: it does not run by itself. commit is "" when it is not known.
+func (st *BindingStatus) rejects(commit string) bool {
+	return commit != "" && commit == st.RejectedCommit
 }
 
 // Unpause ends a pause and keeps the failures, unlike Resume.

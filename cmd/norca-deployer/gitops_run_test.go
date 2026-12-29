@@ -106,9 +106,16 @@ func windowPolicy(window string) string {
 	return "        policy:\n          window: \"" + window + "\"\n"
 }
 
-// gitops run does not run a binding that is paused or outside its change
-// window: it says why, with the exit code of a blocked run, and needs no secret
-// of the binding for it. --force runs it, and a run that only plans is not
+// rejected gives a status a commit whose deployment a person rejected, or a
+// newer version replaced.
+func rejected(st *gitops.BindingStatus, commit, reason string) {
+	st.ApprovalCommit = commit
+	st.Rejected(reason)
+}
+
+// gitops run does not run a binding that is paused, at a rejected version or
+// outside its change window: it says why, with the exit code of a blocked run,
+// and needs no secret of the binding for it, unless a new commit may run. --force runs it, and a run that only plans is not
 // stopped. The status stays as it is.
 func TestGitOpsRun_AHeldBinding(t *testing.T) {
 	repo := newBoundRepo(t)
@@ -125,6 +132,8 @@ func TestGitOpsRun_AHeldBinding(t *testing.T) {
 			says: "it is paused: destroyed by gitops destroy: gitops resume lets it install again; gitops resume ends the pause"},
 		"rolled back": {set: func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", repo.first) },
 			says: "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + repo.first + "; a new commit or gitops resume ends the pause"},
+		"rejected": {set: func(st *gitops.BindingStatus) { rejected(st, repo.first, "Rejected") },
+			says: "a deployment of the commit " + repo.first[:12] + " was rejected; a new commit runs"},
 		"outside the window": {set: func(*gitops.BindingStatus) {}, policy: windowPolicy(closedWindow()), secret: notHere,
 			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z"},
 	} {
@@ -214,6 +223,79 @@ func TestGitOpsRun_AfterARollback(t *testing.T) {
 	}
 }
 
+// A rejected version does not run, however the flags name it. Each other one
+// does, and a version that another one replaced.
+func TestGitOpsRun_ARejectedVersion(t *testing.T) {
+	repo := newBoundRepo(t)
+	bad := repo.commit(t, "v2", nil)
+	next := repo.commit(t, "", nil)
+	branch := plumbing.NewHashReference("refs/heads/bad", plumbing.NewHash(bad))
+	if err := repo.repo.Storer.SetReference(branch); err != nil {
+		t.Fatal(err)
+	}
+	plan := repo.plan(t, "", "")
+	for name, tc := range map[string]struct {
+		reason string
+		flags  []string
+		ran    string // "" when nothing ran
+	}{
+		"the head of the branch": {"Rejected", nil, next},
+		"--commit of another":    {"Rejected", []string{"--commit", repo.first}, repo.first},
+		"--tag":                  {"Rejected", []string{"--tag", "v2"}, ""},
+		"--branch":               {"Rejected", []string{"--branch", "bad"}, ""},
+		"--ref":                  {"Rejected", []string{"--ref", "refs/tags/v2"}, ""},
+		"--commit":               {"Rejected", []string{"--commit", bad}, ""},
+		"--commit, its start":    {"Rejected", []string{"--commit", bad[:10]}, ""},
+		"--tag and --force":      {"Rejected", []string{"--tag", "v2", "--force"}, bad},
+		"--tag, only a plan":     {"Rejected", []string{"--tag", "v2", "--mode", "plan-only"}, bad},
+		"--tag of a replaced":    {"Superseded", []string{"--tag", "v2"}, bad},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, func(st *gitops.BindingStatus) { rejected(st, bad, tc.reason) })
+			code, stdout, stderr := execute(t, append([]string{"gitops", "run", "-c", plan, "--server", server}, tc.flags...)...)
+			wantCode, want := exitOK, []string{tc.ran}
+			if tc.ran == "" {
+				wantCode, want = exitBlocked, nil
+				if !strings.Contains(stderr, "a deployment of the commit "+bad[:12]+" was rejected; a new commit runs, and --force runs the binding anyway\n") {
+					t.Errorf("stderr %s", stderr)
+				}
+			}
+			if code != wantCode || !slices.Equal(c.plans(), want) {
+				t.Fatalf("code %d, ran %v, want %v\nstdout %s\nstderr %s", code, c.plans(), want, stdout, stderr)
+			}
+		})
+	}
+}
+
+// After the rollback of a rejected version the pause of the rollback holds it. A
+// new commit runs, and gitops resume lets the version run again, as the text of
+// the pause says.
+func TestGitOpsRun_ARejectedVersionAfterARollback(t *testing.T) {
+	repo := newBoundRepo(t)
+	bad := repo.commit(t, "", nil)
+	c, server := newBindingCluster(t)
+	c.has(t, func(st *gitops.BindingStatus) {
+		st.LastAppliedCommit, st.PreviousAppliedCommit = bad, repo.first
+		rejected(st, bad, "Rejected")
+	})
+	plan := repo.plan(t, "", "")
+	run := func(want int, says string, args ...string) {
+		t.Helper()
+		if code, stdout, stderr := execute(t, append(args, "-c", plan, "--server", server)...); code != want || !strings.Contains(stdout+stderr, says) {
+			t.Fatalf("%v: code %d, want %d\nstdout %s\nstderr %s\nwant %s", args, code, want, stdout, stderr, says)
+		}
+	}
+	run(exitOK, "rolled back to "+repo.first+" and paused until a new commit\n", "gitops", "rollback", "platform")
+	run(exitBlocked, "it is paused: rolled back to "+repo.first, "gitops", "run")
+	run(exitOK, "[OK] ", "gitops", "run", "--commit", repo.first)
+	run(exitOK, "resumed", "gitops", "resume", "platform")
+	run(exitOK, "[OK] ", "gitops", "run")
+	if want := []string{repo.first, repo.first, bad}; !slices.Equal(c.plans(), want) {
+		t.Fatalf("ran %v, want %v", c.plans(), want)
+	}
+}
+
 // Inside its window a binding runs as one without a window.
 func TestGitOpsRun_InsideTheWindow(t *testing.T) {
 	repo := newBoundRepo(t)
@@ -266,6 +348,7 @@ func TestGitOpsRun_AStatusThatIsNotRead(t *testing.T) {
 	const noRight = "[WARN] The status of the binding platform was not read: the token has no right to read the Variable " +
 		"gitops/platform/status in the namespace production. The run goes on, but it does not know "
 	const itsTag = "which tag or branch the last push chose, and takes the one of the plan.\n"
+	const held = "whether the binding is paused or its version was rejected"
 	for name, tc := range map[string]struct {
 		status  int
 		binding string
@@ -273,8 +356,8 @@ func TestGitOpsRun_AStatusThatIsNotRead(t *testing.T) {
 		code    int
 		says    string
 	}{
-		"no right":                     {http.StatusForbidden, "", nil, exitOK, noRight + "whether the binding is paused.\n"},
-		"no right, a filter":           {http.StatusForbidden, webhook, nil, exitOK, noRight + "whether the binding is paused, nor " + itsTag},
+		"no right":                     {http.StatusForbidden, "", nil, exitOK, noRight + held + ".\n"},
+		"no right, a filter":           {http.StatusForbidden, webhook, nil, exitOK, noRight + held + ", nor " + itsTag},
 		"no right, a filter, a plan":   {http.StatusForbidden, webhook, []string{"--mode", "plan-only"}, exitOK, noRight + itsTag},
 		"no right, a closed window":    {http.StatusForbidden, windowPolicy(closedWindow()), nil, exitBlocked, "it is outside its change window"},
 		"a broken server":              {http.StatusInternalServerError, "", nil, exitError, "reading the status of the binding platform: HTTP 500"},
@@ -402,18 +485,32 @@ func TestRunFlags_FetchFlags(t *testing.T) {
 }
 
 // A workbook binding of the plan waits as a stack binding does.
-func TestGitOpsRun_APausedWorkbookBinding(t *testing.T) {
+func TestGitOpsRun_AHeldWorkbookBinding(t *testing.T) {
 	repo := newBoundRepo(t)
+	next := repo.commit(t, "", nil)
 	plan := filepath.Join(t.TempDir(), "plan.yaml")
 	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
 		"      - name: platform\n        workbook: {}\n        forgejo:\n          url: " + repo.url + "\n"
 	if err := os.WriteFile(plan, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, server := newBindingCluster(t)
-	c.has(t, func(st *gitops.BindingStatus) { st.Pause("incident") })
-	code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server)
-	if code != exitBlocked || !strings.Contains(stderr, "it is paused: incident") || !slices.Equal(c.reads, []string{"/v1/var/gitops/platform/status?namespace=default"}) {
-		t.Fatalf("code %d, read %v\nstdout %s\nstderr %s", code, c.reads, stdout, stderr)
+	for name, tc := range map[string]struct {
+		set  func(*gitops.BindingStatus)
+		code int
+		says string
+	}{
+		"paused":   {func(st *gitops.BindingStatus) { st.Pause("incident") }, exitBlocked, "it is paused: incident"},
+		"rejected": {func(st *gitops.BindingStatus) { rejected(st, next, "Rejected") }, exitBlocked, "a deployment of the commit " + next[:12] + " was rejected"},
+		// The run starts, and asks for the region, which the servers do not have.
+		"an older version was rejected": {func(st *gitops.BindingStatus) { rejected(st, repo.first, "Rejected") }, exitError, "the region of the servers was not read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, tc.set)
+			code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server)
+			if code != tc.code || !strings.Contains(stderr, tc.says) || !slices.Equal(c.reads, []string{"/v1/var/gitops/platform/status?namespace=default"}) {
+				t.Fatalf("code %d, read %v\nstdout %s\nstderr %s", code, c.reads, stdout, stderr)
+			}
+		})
 	}
 }

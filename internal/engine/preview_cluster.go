@@ -328,9 +328,9 @@ func (c *clusterRead) binding(b *config.GitOpsBinding, noAnswer error) {
 			runs += ", with the " + ref + ", which a push chose"
 		}
 	} else {
-		runs += " unless it is paused, which only the servers know"
+		runs += " unless it is paused or its version was rejected, which only the servers know"
 	}
-	held, err := st.Held(b, time.Now(), func() (string, error) {
+	held, err := st.LeftOut(b, time.Now(), func() (string, error) {
 		if b.IsSource() {
 			// An apply syncs the registry first, which changes something there.
 			return "", errNewVersion
@@ -338,6 +338,8 @@ func (c *clusterRead) binding(b *config.GitOpsBinding, noAnswer error) {
 		return c.bindingHead(c.ctx, &gitops.Runner{}, b, st)
 	})
 	switch {
+	case errors.Is(err, errNewVersion) && !st.Paused:
+		run("a deployment of the version " + st.RejectedCommit + " was rejected; it runs when the registry has another version, and " + gitops.RunsAgain(b, st))
 	case errors.Is(err, errNewVersion):
 		run("it is paused after a rollback, and runs when the registry has another version than " + st.PausedHead)
 	case err != nil:

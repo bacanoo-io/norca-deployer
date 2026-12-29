@@ -417,9 +417,16 @@ func commitOnto(t *testing.T, url, tag string) string {
 	return h.String()
 }
 
-// An apply leaves out a binding that is paused or outside its change window,
-// says why, and runs the ones after it. It asks for the secrets of a binding
-// that it leaves out only when a new commit may have ended the pause.
+// rejected gives a status a commit whose deployment a person rejected, or a
+// newer version replaced.
+func rejected(st *gitops.BindingStatus, commit, reason string) {
+	st.ApprovalCommit = commit
+	st.Rejected(reason)
+}
+
+// An apply leaves out a binding that is paused, at a rejected version or outside
+// its change window, says why, and runs the ones after it. It asks for the
+// secrets of a binding that it leaves out only when a new commit may run.
 func TestDeployGitOpsLeavesOutAHeldBinding(t *testing.T) {
 	url, key, commit := signedStackRepo(t)
 	status := func(set func(*gitops.BindingStatus)) gitops.BindingStatus {
@@ -441,6 +448,10 @@ func TestDeployGitOpsLeavesOutAHeldBinding(t *testing.T) {
 		"rolled back": {st: status(func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", commit) }),
 			says: "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + commit + "; a new commit or gitops resume ends the pause"},
 		"rolled back, then a new commit": {st: status(func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", "b2b2b2") })},
+		"rejected": {st: status(func(st *gitops.BindingStatus) { rejected(st, commit, "Rejected") }),
+			says: "a deployment of the commit " + commit[:12] + " was rejected; a new commit runs, and gitops sync or gitops run --force runs this one again"},
+		"rejected, then a new commit": {st: status(func(st *gitops.BindingStatus) { rejected(st, "b2b2b2", "Rejected") })},
+		"replaced by a newer version": {st: status(func(st *gitops.BindingStatus) { rejected(st, commit, "Superseded") })},
 		"outside the window": {window: closedWindow(), secret: notHere,
 			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z"},
 		"inside the window": {window: openWindow},
@@ -543,6 +554,39 @@ func TestDeployGitOpsRunsTheTagThatTheBindingFollows(t *testing.T) {
 			}
 			if sent := sentTo(t, api, "PUT /v1/rigger/stack/plan?namespace=platform&region=eu"); sent.Origin["commit"] != tc.commit {
 				t.Errorf("sent the commit %s, want %s", sent.Origin["commit"], tc.commit)
+			}
+		})
+	}
+}
+
+// The tag that a push chose has the rejected version: the binding is left out,
+// and gitops sync, which runs the branch, is not named. The branch may have a
+// rejected version too, which does not matter for a binding that follows a tag.
+func TestDeployGitOpsARejectedTag(t *testing.T) {
+	url, _, _ := signedStackRepo(t)
+	released := commitOnto(t, url, "v2")
+	head := commitOnto(t, url, "")
+	const more = "        policy:\n          mode: plan-only\n          poll_interval: 'off'\n" +
+		"        webhook:\n          secret_key: not-a-secret-of-anybody\n          filter_tags: ['v*']\n"
+	for name, tc := range map[string]struct{ commit, says string }{
+		"the version of the tag": {released, "GitOps binding platform is left out: a deployment of the commit " + released[:12] +
+			" was rejected; a new commit runs, and gitops run --force runs this one again\n"},
+		"the version of the branch": {head, "/001, tag v2, mode plan-only)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := gitopsRunner(t, gitopsPlan(t, url, "", more))
+			st := gitops.BindingStatus{FollowedRef: "refs/tags/v2"}
+			rejected(&st, tc.commit, "Rejected")
+			api.answers[bindingStatusCall] = bindingStatus(t, st)
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + gitopsPlanAnswer
+			var err error
+			out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+			if err != nil || !strings.Contains(out, tc.says) {
+				t.Fatalf("error %v, printed\n%s\nwant %q", err, out, tc.says)
+			}
+			sent := slices.ContainsFunc(api.calls, func(call string) bool { return strings.HasPrefix(call, "PUT ") })
+			if sent != (tc.commit == head) {
+				t.Errorf("sent %t: %v", sent, api.calls)
 			}
 		})
 	}

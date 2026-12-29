@@ -81,7 +81,7 @@ management token that apply stored. A smaller token needs operator:read, and the
 read the namespaces of the plan, to list the secrets and Variables of secrets.bootstrap,
 and to read the releases of the Rigger stack and the jobs, Variables and secrets in it.
 For the GitOps bindings it needs to read the Variables gitops/<binding>/status: they say
-which bindings an apply leaves out, as they are paused.
+which bindings an apply leaves out, as they are paused or their version was rejected.
 With --limit it needs only agent:read. The plan names what a token may not read.
 
 Exit codes with --detailed-exitcode:

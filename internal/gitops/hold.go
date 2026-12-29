@@ -14,8 +14,8 @@ import (
 
 // apply and gitops run run a binding by hand, and the daemon may run the same
 // binding. So they ask its status what the daemon asks: whether the binding is
-// paused or outside its change window, and which tag or branch it follows. They
-// write nothing into the status.
+// paused or outside its change window, whether the version was rejected, and which
+// tag or branch the binding follows. They write nothing into the status.
 
 // LoadStatus reads the status of a binding of the plan for a run by hand.
 func (r *Runner) LoadStatus(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
@@ -38,37 +38,77 @@ func StatusRight(b *config.GitOpsBinding) string {
 }
 
 // Held says why a run of the binding by hand does not start now, and what ends
-// that; "" when it may start. It is the decision of the daemon. head gives the
-// commit that the run is about to apply. It is asked only for a pause that a
-// new commit ends, because it needs the Git host and the secrets of the binding.
+// that; "" when it may start. It is the decision of the daemon, but for a failed
+// commit and one that a newer version replaced: a person may run them again. head
+// gives the commit that the run is about to apply. It is asked only for a pause
+// that a new commit ends and for a rejected version, because it needs the Git host
+// and the secrets of the binding.
 func (st *BindingStatus) Held(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (string, error) {
+	held, _, err := st.held(b, now, head)
+	return held, err
+}
+
+// LeftOut says why an apply leaves the binding out, as Held does. For a rejected
+// version it also names the commands that run it again.
+func (st *BindingStatus) LeftOut(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (string, error) {
+	held, rejected, err := st.held(b, now, head)
+	if rejected {
+		held += ", and " + RunsAgain(b, st)
+	}
+
+	return held, err
+}
+
+// RunsAgain names the commands that run a rejected version again. gitops sync
+// does it only when the binding follows what its plan names.
+func RunsAgain(b *config.GitOpsBinding, st *BindingStatus) string {
+	commands := "gitops run --force"
+	if Following(b, st) == "" {
+		commands = "gitops sync or " + commands
+	}
+
+	return commands + " runs this one again"
+}
+
+// held is Held, and reports whether a rejected version is the reason.
+func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (why string, rejected bool, err error) {
 	paused := "it is paused" + reason(st.PauseReason)
 	if st.hardPaused() {
-		return paused + "; gitops resume ends the pause", nil
+		return paused + "; gitops resume ends the pause", false, nil
 	}
 	if at, closed := windowOpens(b, now); closed {
-		return "it is outside its change window " + b.Policy.Window + ", which opens at " + at.UTC().Format(time.RFC3339), nil
+		return "it is outside its change window " + b.Policy.Window + ", which opens at " + at.UTC().Format(time.RFC3339), false, nil
 	}
-	if !st.Paused {
-		return "", nil
+	refused := st.RejectedCommit != "" && !st.Replaced()
+	if !st.Paused && !refused {
+		return "", false, nil
 	}
 
 	commit, err := head()
-	switch {
-	case errors.Is(err, ErrNoHead):
+	if st.Paused && errors.Is(err, ErrNoHead) {
 		// Somebody removed the tag or branch: there is no new commit.
-		commit = ""
-	case err != nil:
-		return "", err
-	case !b.IsSource() && strings.HasPrefix(st.PausedHead, strings.ToLower(commit)):
-		// A person may name a commit by the start of its ID.
-		commit = st.PausedHead
+		commit, err = "", nil
 	}
-	if !st.pauseHolds(commit) {
-		return "", nil
+	if err != nil {
+		return "", false, err
+	}
+	// whole is the commit, or id when the commit is the start of it: a person may
+	// name a commit so.
+	whole := func(id string) string {
+		if commit != "" && !b.IsSource() && strings.HasPrefix(id, strings.ToLower(commit)) {
+			return id
+		}
+		return commit
 	}
 
-	return paused + "; " + UntilResume + " ends the pause", nil
+	switch {
+	case st.pauseHolds(whole(st.PausedHead)):
+		return paused + "; " + UntilResume + " ends the pause", false, nil
+	case refused && st.rejects(whole(st.RejectedCommit)):
+		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was rejected; a new commit runs", true, nil
+	}
+
+	return "", false, nil
 }
 
 // windowOpens reports whether a run of the binding waits for its change

@@ -311,6 +311,12 @@ GitHub release.
 
 ### Changed
 
+- A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
+  Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
+  binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when
+  `--tag`, `--branch`, `--ref` or `--commit` names the rejected version, and runs it with `--force`. `plan` says it
+  before. A new commit runs as before, and so does a version whose deployment a newer version replaced. The commands
+  ask the Git host for the commit of the binding first when its status names a rejected one.
 - `norca-deployer plan` says which GitOps bindings an `apply` leaves out now, and why: a pause, or a closed change
   window. It names the tag or branch that a push chose for a binding. After a rollback it asks the Git host for the head
   of the binding, as a new commit ends that pause. A token of `--token-file` needs to read the Variables

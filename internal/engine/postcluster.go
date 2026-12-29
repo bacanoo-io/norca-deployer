@@ -435,7 +435,8 @@ const workbookBindingSkipped = "an apply skips a workbook binding; gitops daemon
 // the cluster, so the deployer keeps no marker: a stack that is in sync is
 // left alone, another is applied (or, by its policy, only planned). A whole
 // workbook is left to the commands that run bindings only. A binding that is
-// paused or outside its change window is left out, as the daemon does it.
+// paused, at a rejected version or outside its change window is left out, as the
+// daemon does it.
 func (r *Runner) deployGitOps(first *target, token string) error {
 	var bindings []config.GitOpsBinding
 	for _, b := range r.plan.AllGitOpsBindings() {
@@ -532,7 +533,7 @@ func (r *Runner) bindingState(ctx context.Context, runner *gitops.Runner, b *con
 	if err != nil {
 		return nil, "", err
 	}
-	held, err := st.Held(b, time.Now(), func() (string, error) { return r.bindingHead(ctx, runner, b, st) })
+	held, err := st.LeftOut(b, time.Now(), func() (string, error) { return r.bindingHead(ctx, runner, b, st) })
 	return st, held, err
 }
 

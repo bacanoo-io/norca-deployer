@@ -222,7 +222,7 @@ func changePlan(t *testing.T, c *readCluster, from, to string) {
 }
 
 // A plan says which GitOps bindings an apply leaves out, and why. It asks the Git
-// host only after a rollback, and it syncs no registry.
+// host only after a rollback or a rejection, and it syncs no registry.
 func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 	const (
 		name     = "run GitOps binding web: not compared: "
@@ -232,6 +232,7 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 		filter   = ", webhook: {secret_key: s, filter_tags: [\"v*\"]}"
 		read     = "GET /v1/var/gitops/web/status"
 		rollback = "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than "
+		sync     = "gitops sync or gitops run --force runs this one again"
 	)
 	url, _, commit := signedStackRepo(t)
 	gone := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "gone-Zq7Mark"))
@@ -239,6 +240,9 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 	paused := func(st *gitops.BindingStatus) { st.Pause("incident") }
 	rolledBack := func(head string) func(*gitops.BindingStatus) {
 		return func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", head) }
+	}
+	reject := func(commit, reason string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) { rejected(st, commit, reason) }
 	}
 	window := func(w string) string { return ", policy: {window: \"" + w + "\"}" }
 	for name, tc := range map[string]struct {
@@ -258,6 +262,16 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 			want: "unknown GitOps binding web: not compared: gitops binding web: listing the references of "},
 		"rolled back, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: rolledBack("1.0.2"),
 			want: name + "it is paused after a rollback, and runs when the registry has another version than 1.0.2"},
+		"rejected": {binding: git(url, ""), set: reject(commit, "Rejected"),
+			want: leftOut + "a deployment of the commit " + commit[:12] + " was rejected; a new commit runs, and " + sync},
+		"rejected, a new commit": {binding: git(url, ""), set: reject("b2b2b2", "Rejected"), want: runs},
+		"rejected, the tag is gone": {binding: git(url, "") + filter, set: func(st *gitops.BindingStatus) {
+			st.FollowedRef = "refs/tags/v2"
+			rejected(st, commit, "Rejected")
+		}, want: "unknown GitOps binding web: not compared: gitops binding web: tag v2: not in the repository"},
+		"replaced by a newer version": {binding: git(url, notHere), set: reject(commit, "Superseded"), want: runs},
+		"rejected, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: reject("1.0.2", "Rejected"),
+			want: name + "a deployment of the version 1.0.2 was rejected; it runs when the registry has another version, and " + sync},
 		"a pushed tag": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" },
 			want: runs + ", with the tag v2, which a push chose"},
 		"no right": {binding: git(url, notHere), answer: "< HTTP/1.1 403 Forbidden\nPermission denied",
@@ -295,12 +309,53 @@ func TestPreviewCluster_GitOpsBindingsWithoutAnswer(t *testing.T) {
 	f.answers["GET /v1/regions"] = "< HTTP/1.1 500 Internal Server Error\nno leader"
 	got := clusterOf(t, c, c.runner(), "")
 	for _, want := range []string{
-		"run GitOps binding web: not compared: it runs at every apply unless it is paused, which only the servers know",
+		"run GitOps binding web: not compared: it runs at every apply unless it is paused or its version was rejected, which only the servers know",
 		"run GitOps binding shop: not compared: an apply leaves it out now: it is outside its change window ",
 	} {
 		if !slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, want) }) {
 			t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 		}
+	}
+}
+
+// An apply that only adds a node does not submit a rejected version for approval
+// again. A new commit runs in the same apply.
+func TestApply_ANewNodeAndARejectedVersion(t *testing.T) {
+	url, _, commit := signedStackRepo(t)
+	for name, tc := range map[string]struct {
+		rejected string
+		runs     bool
+	}{
+		"the version of the plan": {commit, false},
+		"an older version":        {"b2b2b2", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, forgejo: {url: \""+url+"\", subpath: stacks/platform}}]}\n  vars: {password:")
+			c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, c.plan.Inventory.Clients[0])
+			added := &c.plan.Inventory.Clients[1]
+			added.Host, added.Hostname = "10.0.0.5", "c2"
+			h := newPreviewHost(c.plan, added.Arch, debianProbe)
+			h.fresh, h.answer = true, healthyAgent
+			agreeHost(h)
+			c.hosts[added.Host] = h
+			var st gitops.BindingStatus
+			rejected(&st, tc.rejected, "Rejected")
+			f.answers["GET /v1/var/gitops/web/status"] = bindingStatus(t, st)
+			f.answers["GET /v1/rigger/info"] = answer200 + `{"Evaluation":{"Mode":"process","MaxMemory":1073741824,"MemoryEnforced":true,"MaxTime":300000000000}}`
+			f.answers["PUT /v1/rigger/stack/plan"] = answer200 + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+
+			f.applies = true
+			out := c.applyKeep(t)
+			if hcl := string(h.files["/etc/norca.d/norca.hcl"]); hcl == "" {
+				t.Errorf("the new node was not set up:\n%s", out)
+			}
+			sent := slices.ContainsFunc(f.calls, func(call string) bool { return strings.HasPrefix(call, "PUT /v1/rigger/stack/plan?namespace=web") })
+			left := strings.Contains(out, "GitOps binding web is left out: a deployment of the commit "+commit[:12]+" was rejected; ")
+			if sent != tc.runs || left == tc.runs {
+				t.Errorf("sent %t, left out %t, calls %q\n%s", sent, left, f.calls, out)
+			}
+		})
 	}
 }
 
