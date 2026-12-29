@@ -219,7 +219,10 @@ func TestLeftOutAddresses(t *testing.T) {
 	const (
 		c2Unknown = "firewall: the address of c2 is not known, as it was not read (connection error: no route to host): " +
 			"the nodes of this run get no rule for the migration of allocation data"
+		c2Kept = "libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"
 	)
+	replaced := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(threeServersPlan) }
+	const ownRanges, vmRanges = "apply_firewall_rules: true, firewall: {migrate_cidrs: {dc1: [10.0.0.0/24]}},", "enabled: true, cidrs: [10.2.0.0/24],"
 	for _, tt := range []struct {
 		name  string
 		limit string
@@ -248,16 +251,15 @@ func TestLeftOutAddresses(t *testing.T) {
 		{name: "a node that does not answer", limit: "c1", gone: c2, connected: with("10.0.0.4", c2), cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"},
 			list: olderList,
 			// c1 has it in the record of its last apply.
-			migration: vms, warnings: []string{c2Unknown + " from it"}},
+			migration: vms, warnings: []string{c2Kept, c2Unknown + " from it"}},
 		{name: "a node that does not answer, and that no record has", limit: "c1", gone: c2, connected: with("10.0.0.4", c2),
 			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, list: olderList, noRecords: true,
 			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4"}, warnings: []string{c2Unknown + " and VMs from it"}},
 		{name: "a node that does not answer, and is in the list", limit: "c1", gone: c2, connected: with("10.0.0.4"), cluster: all, migration: vms},
 		{name: "a node of the run that does not answer", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2), cluster: all, migration: vms,
-			warnings: []string{"libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"}},
+			warnings: []string{c2Kept}},
 		{name: "a node of the run that does not answer, and that no record has", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2),
-			noRecords: true, cluster: all, migration: vms,
-			warnings: []string{"libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"}},
+			noRecords: true, cluster: all, migration: vms, warnings: []string{c2Kept}},
 		{name: "a server without a client", limit: "s1", list: olderList, connected: servers, cluster: map[string]string{}, migration: map[string]string{}},
 		{name: "a datacenter with its own ranges", limit: "c1", list: olderList, connected: with("10.0.0.4"),
 			plan: strings.NewReplacer("apply_firewall_rules: true,", "apply_firewall_rules: true, firewall: {migrate_cidrs: {dc1: [10.0.0.0/24]}},",
@@ -266,6 +268,18 @@ func TestLeftOutAddresses(t *testing.T) {
 		{name: "without firewall rules", limit: "c1", list: olderList, connected: with("10.0.0.4"),
 			plan:    strings.NewReplacer("apply_firewall_rules: true, ", "", ", interface: eth1", "").Replace(threeServersPlan),
 			cluster: map[string]string{"c1": "10.0.0.4"}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+		// No rule needs the address of a VM host here, so nobody asks for it. The record of c1
+		// keeps the one that it has.
+		{name: "without firewall rules, and VMs that migrate over an interface", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4"),
+			plan: replaced("apply_firewall_rules: true, ", ""), cluster: map[string]string{"c1": "10.0.0.4"}, migration: vms},
+		{name: "ranges for all migrations", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4"),
+			plan: replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges), cluster: map[string]string{}, migration: vms},
+		{name: "ranges for the migration of VMs", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4", c2),
+			plan:    replaced("enabled: true,", vmRanges),
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms, warnings: []string{c2Unknown + " from it"}},
+		{name: "ranges for all migrations, and a node that no record has", limit: "c1", gone: c2, list: olderList, noRecords: true, connected: with("10.0.0.4"),
+			plan:    replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges),
+			cluster: map[string]string{}, migration: map[string]string{"c1": "10.2.0.4"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			text := tt.plan

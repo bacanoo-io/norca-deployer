@@ -260,25 +260,30 @@ type leftOutNode struct {
 
 // resolveLeftOutAddresses finds the addresses of the nodes that a limited run leaves out, for
 // the firewall rules and the certificates of the nodes that it changes: in the plan, in the list
-// of installed nodes, and else on the node, which is connected for that alone. It comes after
-// resolveMigrationAddresses and resolveAllocMigrateAddresses, which read the nodes of the run.
+// of installed nodes, and else on the node, which is connected for that alone, if a rule needs
+// the address. It comes after resolveMigrationAddresses and resolveAllocMigrateAddresses, which
+// read the nodes of the run.
 func (r *Runner) resolveLeftOutAddresses(all []*target) {
 	if r.Selection == nil {
 		return
 	}
-	datacenters, migration := r.addressesNeeded(all)
+	datacenters, vmHosts, vmRules := r.addressesNeeded(all)
+	records := r.peersOfRecords(all)
 	var ask []*leftOutNode
 	for _, t := range r.leftOutTargets(all) {
 		key, n := config.NodeKey(t.node), &leftOutNode{target: t}
-		if migration && r.plan.LibvirtSelects(t.node, t.isMaster) {
-			n.needsMigration = true
+		if vmHosts && r.plan.LibvirtSelects(t.node, t.isMaster) {
 			addr, ok, _ := r.plannedMigrationAddress(t.node) // an error: no address in the plan
 			if !ok {
 				addr = r.recorded(t.node).MigrationAddress
 			}
-			if addr != "" {
-				r.libvirtAddrs[key], n.needsMigration = addr, false
+			if addr == "" && !vmRules {
+				addr = records[key] // no rule has it, and the records of the VM hosts keep it
 			}
+			if addr != "" {
+				r.libvirtAddrs[key] = addr
+			}
+			n.needsMigration = addr == "" && vmRules
 		}
 		if datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
 			n.needsCluster = true
@@ -291,14 +296,14 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 		}
 	}
 	r.askLeftOut(ask)
-	records := r.peersOfRecords(all)
 	for _, n := range ask {
 		key := config.NodeKey(n.node)
 		if n.cluster != "" {
 			r.allocMigrateAddrs[key] = n.cluster
 		}
-		if n.migration == "" {
+		if n.needsMigration && n.migration == "" && records[key] != "" {
 			n.migration = records[key]
+			r.printf("    [WARN] libvirt: %s not reached; its migration rules on the peers are kept\n", n.node.Host)
 		}
 		if n.migration != "" {
 			r.libvirtAddrs[key] = n.migration
@@ -322,22 +327,23 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 }
 
 // addressesNeeded says of which nodes the run needs an address: those with a client of some
-// datacenters, by the address of an interface, and the VM hosts.
-func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, migration bool) {
+// datacenters, by the address of an interface, and the VM hosts, if the run has a VM host. With
+// vmRules a firewall rule needs the addresses of the VM hosts, and not only their records.
+func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, vmHosts, vmRules bool) {
 	datacenters = map[string]bool{}
 	_, _, template := discovery.InterfaceSelector(&r.plan.Network)
 	for _, t := range all {
 		if t.leftOut || t.err != nil {
 			continue
 		}
-		migration = migration || r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster)
+		vmHosts = vmHosts || r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster)
 		dc := r.plan.NodeDatacenter(t.node)
 		fw := r.plan.Tuning.Firewall
 		if template && r.plan.Tuning.ApplyFirewallRules && t.needsClient() && !t.isWindows() && (fw == nil || len(fw.MigrateCIDRs[dc]) == 0) {
 			datacenters[dc] = true
 		}
 	}
-	return datacenters, migration
+	return datacenters, vmHosts, vmHosts && r.plan.Tuning.ApplyFirewallRules && len(r.plan.Libvirt.Migration.CIDRs) == 0
 }
 
 // askLeftOut reads the addresses that are missing from their nodes, side by side.
