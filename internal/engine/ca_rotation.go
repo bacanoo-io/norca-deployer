@@ -729,7 +729,7 @@ func (localCADisk) rename(from, to string) error {
 }
 
 func (localCADisk) remove(path string) error {
-	if err := os.Remove(path); err != nil {
+	if err := state.RemoveFile(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

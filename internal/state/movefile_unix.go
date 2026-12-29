@@ -40,3 +40,6 @@ func SyncDir(dir string) error {
 	}
 	return nil
 }
+
+// RemoveFile removes a file, also while another process reads it.
+func RemoveFile(path string) error { return os.Remove(path) }

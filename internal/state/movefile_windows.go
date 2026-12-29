@@ -6,6 +6,7 @@ package state
 import (
 	"errors"
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -14,7 +15,7 @@ import (
 // has the new name. os.Rename does not wait for that, so a power failure can take back a rename
 // that a run went on from.
 func MoveFile(from, to string) error {
-	err := moveFile(from, to)
+	err := whileShared(to, func() error { return moveFile(from, to) })
 	if errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 		return os.Rename(from, to) // it can open long paths on an old Windows, or has the same error
 	}
@@ -39,3 +40,27 @@ func moveFile(from, to string) error {
 // SyncDir does nothing: Windows cannot flush a directory. The file system keeps the order of the
 // changes, and MoveFile waits for the disk.
 func SyncDir(string) error { return nil }
+
+// RemoveFile removes a file, also while another process reads it.
+func RemoveFile(path string) error {
+	return whileShared(path, func() error { return os.Remove(path) })
+}
+
+// sharedWait is how long a change of a file waits for the end of those who read it.
+const sharedWait = 2 * time.Second
+
+// whileShared does a change of a file, and tries it again while another process has the file open.
+// Windows refuses the change then. It can be another run of the deployer, or a program that looks
+// at each new file. The error is that of a file without the rights for the change, so it can also
+// stay.
+func whileShared(path string, change func() error) error {
+	for end := time.Now().Add(sharedWait); ; time.Sleep(10 * time.Millisecond) {
+		err := change()
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !time.Now().Before(end) {
+			return err
+		}
+		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+			return err
+		}
+	}
+}

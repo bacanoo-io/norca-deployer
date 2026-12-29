@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMoveFile(t *testing.T) {
@@ -70,6 +71,52 @@ func TestMoveFile(t *testing.T) {
 			t.Errorf("the file after the errors: %q, %v", data, err)
 		}
 	})
+}
+
+// Another process can read a file at the moment in which it gets a new content or goes away.
+// Windows refuses both then, so a run would end in the middle of its changes.
+func TestMoveFile_WhileOthersRead(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "new"), filepath.Join(dir, "file")
+	if err := os.WriteFile(to, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reads := make(chan struct{})
+	go func() {
+		for {
+			if f, err := os.Open(to); err == nil {
+				time.Sleep(time.Millisecond) // it reads
+				_ = f.Close()
+			}
+			select {
+			case reads <- struct{}{}: // the test changes the file while the next one reads
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	for range 20 {
+		<-reads
+		if err := os.WriteFile(from, []byte("text"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := MoveFile(from, to); err != nil {
+			t.Fatal(err)
+		}
+		<-reads
+		if err := RemoveFile(to); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to, []byte("text"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveFile(to); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveFile(to); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a file that is not there: %v", err)
+	}
 }
 
 // Not every directory can be flushed, and that is no reason to stop.
