@@ -28,6 +28,16 @@ const variablesKey = "variables"
 // variableForms says what a variable can hold.
 const variableForms = "a variable is a text, a number, true, false, or a list of these"
 
+// What the variables may bring into a plan and the files of its inventory, in
+// all places together. A reference is short, and so is an alias, but the list
+// or the text behind it can be long: without a limit a plan of a few kilobytes
+// needed gigabytes of memory. The limits are 10 items of lists and 1.6 KiB of
+// text for each node of a region with 10,000 nodes.
+const (
+	maxVariableItems = 100_000
+	maxVariableText  = 16 << 20
+)
+
 // variableName is what the name of a variable looks like.
 const variableName = `[A-Za-z_][A-Za-z0-9_-]*`
 
@@ -51,6 +61,9 @@ type variables struct {
 	values map[string]*yaml.Node
 	// used are the names that some text referred to.
 	used map[string]bool
+	// items and text are what take has counted: the items of lists, and the
+	// bytes of texts.
+	items, text int
 }
 
 // variablesOf reads the variables block of a YAML or JSON plan.
@@ -254,6 +267,10 @@ func (v *variables) add(name string, value *yaml.Node, line int) error {
 	path := join(variablesKey, name)
 	from := resolveNode(value)
 
+	if err := v.take(name, from, atLine(path, line)); err != nil {
+		return err
+	}
+
 	if from == nil || from.Kind != yaml.SequenceNode {
 		res, err := variableScalar(from, atLine(path, line))
 		if err != nil {
@@ -291,6 +308,30 @@ func (v *variables) add(name string, value *yaml.Node, line int) error {
 	v.values[name] = list
 
 	return nil
+}
+
+// take counts the value of a variable that is to come to the place at, before
+// it uses memory there. It is an error above the limits.
+func (v *variables) take(name string, value *yaml.Node, at string) error {
+	if value == nil {
+		return nil
+	}
+
+	v.items += len(value.Content)
+	v.text += len(value.Value)
+
+	for _, item := range value.Content {
+		if item = resolveNode(item); item != nil {
+			v.text += len(item.Value)
+		}
+	}
+
+	if v.items <= maxVariableItems && v.text <= maxVariableText {
+		return nil
+	}
+
+	return fmt.Errorf("%s: with the variable %q here the plan is too large: in all places together, the variables can give %d items of lists and %d MiB of text",
+		at, name, maxVariableItems, maxVariableText>>20)
 }
 
 // variableScalar is a value of a variable, or an item of its list, in a form
@@ -379,10 +420,16 @@ func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, e
 		case ref[0] == text && inList && value.Kind == yaml.SequenceNode:
 			return nil, false, fmt.Errorf("%s: the variable %q is a list, and a list cannot be an item of a list: write %q in place of the whole list",
 				path, ref[1], ref[0])
-		case ref[0] == text:
-			return cloneNode(value), true, nil
-		case form != formText && form != formNumber:
+		case ref[0] != text && form != formText && form != formNumber:
 			return nil, false, fmt.Errorf("%s: the variable %q is %s, and only a text or a number can be a part of a longer text", path, ref[1], form)
+		}
+
+		if err := v.take(ref[1], value, path); err != nil {
+			return nil, false, err
+		}
+
+		if ref[0] == text {
+			return cloneNode(value), true, nil
 		}
 
 		res.WriteString(value.Value)
