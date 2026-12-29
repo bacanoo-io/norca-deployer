@@ -223,6 +223,7 @@ func TestRedactor_NoValueAfterAColon(t *testing.T) {
 		"password: /aB3dEf9hXk2":          "password: " + no,
 		"password: /aB3dEf9h/Xk2+a":       "password: " + no,
 		"password: aB3d/Ef9h":             "password: " + no,
+		"password: /hunter2":              "password: " + no,
 		"password: 4711":                  "password: " + no,
 		"password: 471x":                  "password: " + no,
 		"password: HunterTwoXyz":          "password: " + no,
@@ -237,6 +238,15 @@ func TestRedactor_NoValueAfterAColon(t *testing.T) {
 		texts[text] = text
 	}
 	sameTexts(t, texts)
+}
+
+// A login whose password begins with a secret that the run knows goes whole.
+func TestRedactor_KnownSecretInALogin(t *testing.T) {
+	out := newRedactor([]string{"aB3dEf9hXk2"})
+	got, want := out.text("fetch https://bob:aB3dEf9hXk2rest@host/x failed"), "fetch https://"+notShown+"@host/x failed"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 // More forms in which a message has a secret that nobody knows.
