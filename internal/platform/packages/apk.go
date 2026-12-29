@@ -46,12 +46,16 @@ func RenderApkRepositories(repos []config.ApkRepository) string {
 	var sb strings.Builder
 	sb.WriteString("# Managed by norca-deployer. Do not edit: the deployer writes this file whole.\n")
 	for i := range repos {
-		if repos[i].Tagged {
-			sb.WriteString("@" + ApkTag(&repos[i]) + " ")
-		}
-		sb.WriteString(repos[i].URL + "\n")
+		sb.WriteString(apkRepositoryLine(&repos[i]) + "\n")
 	}
 	return sb.String()
+}
+
+func apkRepositoryLine(repo *config.ApkRepository) string {
+	if repo.Tagged {
+		return "@" + ApkTag(repo) + " " + repo.URL
+	}
+	return repo.URL
 }
 
 // SelectApk filters the repositories and packages of the apk block by the
@@ -77,7 +81,7 @@ func SelectApk(apk *config.ApkPackages, node *config.NodeConfig, isMaster bool) 
 // apkFunctions are the shell functions of the apk steps. They read the
 // database of apk (/lib/apk/db/installed, the same in apk 2 and 3) and
 // /etc/apk/world directly: no lock is needed for that.
-const apkFunctions = `# apk_version NAME prints the installed version of a package.
+var apkFunctions = `# apk_version NAME prints the installed version of a package.
 apk_version() {
   awk -v p="P:$1" '$0 == p { f = 1; next } f && /^V:/ { print substr($0, 3); exit } /^$/ { f = 0 }' /lib/apk/db/installed 2>/dev/null
 }
@@ -142,6 +146,21 @@ apk_require() {
   apk_has "$1" "$2" || die "package $1${2:+ $2} is installed from the local file $3 on the deployer machine: install it into the image first"
 }
 
+# apk_plan NAME VERSION says in a plan what the install does with a package
+# that is not as it must be.
+apk_plan() {
+  apk_to=$2
+  if [ -z "$apk_to" ] && [ -z "$repo_new" ]; then
+    apk_to=$(apk search -x "$1" 2>/dev/null | sed -n '/./{p;q;}')
+    apk_to=${apk_to#"$1"-}
+  fi
+  plan_package "$1" "$(apk_version "$1")" "$apk_to"
+}
+` + planFunctions + apkKeyDrop + strings.NewReplacer(
+	"# apk_key_drop NAME removes a key", "# apk_key_find NAME says in a plan that apk_key_drop removes a key",
+	"apk_key_drop()", "apk_key_find()", "  rm -f \"$apk_kf\"\n", "").Replace(apkKeyDrop)
+
+const apkKeyDrop = `
 # apk_key_drop NAME removes a key of ` + ApkKeyDir + ` that an earlier plan
 # installed, unless a package owns it (the keys of Alpine).
 apk_key_drop() {
@@ -242,17 +261,15 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			tags = append(tags, ApkTag(&sel.ApkRepositories[i]))
 		}
 	}
-	steps := []step.Step{{
-		Name: "apk",
-		Apply: "if ! command -v apk >/dev/null 2>&1; then\n  die \"host_packages.apk need a node with apk\"\nfi\n" +
-			"apk_tags=' " + strings.Join(tags, " ") + " '\n" +
-			"apk_world_tags=$(sed -n 's/^[^@=<>~]*@\\(norca-[a-z0-9-]*\\).*/\\1/p' " + apkWorld + " 2>/dev/null | sort -u)\n" +
-			"for apk_tag in $apk_world_tags; do\n" +
-			"  case $apk_tags in\n" +
-			"  *\" $apk_tag \"*) ;;\n" +
-			"  *) die \"/etc/apk/world takes packages from the tagged repository @$apk_tag, which host_packages.apk no longer gives the node: keep the repository, or remove its packages (apk del) first\" ;;\n" +
-			"  esac\ndone",
-	}}
+	steps := []step.Step{decide(step.Step{Name: "apk"},
+		"if ! command -v apk >/dev/null 2>&1; then\n  die \"host_packages.apk need a node with apk\"\nfi\n"+
+			"apk_tags=' "+strings.Join(tags, " ")+" '\n"+
+			"apk_world_tags=$(sed -n 's/^[^@=<>~]*@\\(norca-[a-z0-9-]*\\).*/\\1/p' "+apkWorld+" 2>/dev/null | sort -u)\n"+
+			"for apk_tag in $apk_world_tags; do\n"+
+			"  case $apk_tags in\n"+
+			"  *\" $apk_tag \"*) ;;\n"+
+			"  *) die \"/etc/apk/world takes packages from the tagged repository @$apk_tag, which host_packages.apk no longer gives the node: keep the repository, or remove its packages (apk del) first\" ;;\n"+
+			"  esac\ndone")}
 	repos, keyNames, err := apkRepositoriesStep(c, sel.ApkRepositories, apk)
 	if err != nil {
 		return nil, err
@@ -262,8 +279,14 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
+	// The repositories are lines of one file.
+	lines := make([]string, 0, len(sel.ApkRepositories))
+	for i := range sel.ApkRepositories {
+		lines = append(lines, "grep -qxF -- "+q(apkRepositoryLine(&sel.ApkRepositories[i]))+" "+ApkRepositoriesFile+" 2>/dev/null")
+	}
+	repoNew := newRepository(lines)
 	var pkgs []apkPackage
-	var files, fileHas, expect, added []string
+	var files, fileHas, expect, added, filePlan []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
 		if slices.Contains(c.Added, p.Name) {
@@ -282,7 +305,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		if c.Script {
 			// The machine cannot reach the file: it must be in the image.
 			steps = append(steps, step.Step{
-				Name: "apk package " + p.Name, Functions: apkFunctions,
+				Name: "apk package " + p.Name, Functions: apkFunctions, EveryTime: true,
 				Apply: "apk_require " + q(p.Name) + " " + q(p.Version) + " " + q(filepath.Base(local)),
 			})
 			expect = append(expect, "apk_expect "+q(p.Name)+" "+q(p.Version))
@@ -302,18 +325,23 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Files:     []step.File{{Path: remote, Mode: 0o644, Local: local, SHA256: sum}},
 			Functions: apkFunctions,
 			Apply:     "apk_check " + q(remote) + " " + q(p.Name) + " " + q(p.Version),
+			EveryTime: true,
 		})
 		files = append(files, q(remote))
 		// The version of the file is the one to find installed.
 		version := `"$(apk_field ` + q(remote) + ` pkgver)"`
 		fileHas = append(fileHas, "apk_has "+q(p.Name)+" "+version)
+		filePlan = append(filePlan, planFile(p.Name, p.Version, remote, sum, fileHas[len(fileHas)-1],
+			"apk_has "+q(p.Name)+" "+q(p.Version)+" || apk_plan "+q(p.Name)+" "+q(p.Version)))
 		expect = append(expect, "apk_expect "+q(p.Name)+" "+version)
 	}
 
 	if len(pkgs) > 0 || len(added) > 0 {
-		var check, specs, fixups []string
+		var check, specs, fixups, plan []string
 		for _, p := range pkgs {
 			check = append(check, "apk_has "+q(p.name)+" "+q(p.version), "apk_world "+p.world)
+			plan = append(plan, "if ! apk_has "+q(p.name)+" "+q(p.version)+"; then\n  apk_plan "+q(p.name)+" "+q(p.version)+"\n"+
+				"elif ! apk_world "+p.world+"; then\n  log \"package "+p.name+": its entry in "+apkWorld+" becomes \""+p.world+"\nfi")
 			specs = append(specs, q(p.spec))
 			if p.fixup != "" {
 				fixups = append(fixups, p.fixup)
@@ -322,6 +350,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		for _, name := range added {
 			// Installed is enough: the world entry may be the operator's pin.
 			check = append(check, "apk_has "+q(name)+" ''")
+			plan = append(plan, "apk_has "+q(name)+" '' || apk_held "+q(name)+" || apk_plan "+q(name)+" ''")
 		}
 		update, apply := "", ""
 		if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
@@ -354,8 +383,9 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Name: "apk packages", Functions: apkFunctions,
 			// apk add does not upgrade an installed package: install what is
 			// missing, not at its version, or without its world entry.
-			Check: strings.Join(check, " &&\n  "),
-			Apply: apply,
+			Check:   strings.Join(check, " &&\n  "),
+			Apply:   apply,
+			Preview: repoNew + strings.Join(plan, "\n"),
 		})
 	}
 	if len(added) > 0 {
@@ -371,10 +401,11 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// call, so the call takes nothing from the network: the
 			// dependencies of the files come from the repositories in the
 			// step before.
-			Apply: apk + " add -q --allow-untrusted --no-network " + strings.Join(files, " "),
+			Apply:   apk + " add -q --allow-untrusted --no-network " + strings.Join(files, " "),
+			Preview: "repo_new=\n" + strings.Join(filePlan, "\n"),
 		})
 	}
-	steps = append(steps, step.Step{Name: "apk versions", Functions: apkFunctions, Apply: strings.Join(expect, "\n")})
+	steps = append(steps, step.Step{Name: "apk versions", Functions: apkFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")})
 	return steps, nil
 }
 
@@ -402,22 +433,20 @@ func apkAdded(names []string) string {
 // be replaced); otherwise a warning says why the package stays without an
 // entry. It reports a change only when it adds one.
 func apkWorldStep(names []string, apk string) step.Step {
-	return step.Step{
-		Name: "apk world entries of the added packages", Lines: true, Functions: apkFunctions,
-		Apply: "for apk_p in " + quoteNames(names) + "; do\n" +
-			"  apk_has \"$apk_p\" '' || continue\n" +
-			"  if apk_listed \"$apk_p\"; then\n    continue\n  fi\n" +
-			"  if ! apk_s=$(" + apk + " add -s \"$apk_p\" 2>&1); then\n" +
-			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add -s $apk_p failed: $apk_s\"\n" +
-			"    continue\n  fi\n" +
-			"  apk_c=$(printf '%s\\n' \"$apk_s\" | grep '^(' || true)\n" +
-			"  if [ -n \"$apk_c\" ]; then\n" +
-			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add $apk_p would also do $(printf '%s' \"$apk_c\" | tr '\\n' ' ')\"\n" +
-			"    continue\n  fi\n" +
-			"  " + apk + " add -q \"$apk_p\"\n" +
-			"  log \"package $apk_p added to /etc/apk/world (it came as a dependency)\"\n" +
-			"  echo \"changed $apk_p\"\ndone",
-	}
+	return decide(step.Step{Name: "apk world entries of the added packages", Lines: true, Functions: apkFunctions},
+		"for apk_p in "+quoteNames(names)+"; do\n"+
+			"  apk_has \"$apk_p\" '' || continue\n"+
+			"  if apk_listed \"$apk_p\"; then\n    continue\n  fi\n"+
+			"  if ! apk_s=$("+apk+" add -s \"$apk_p\" 2>&1); then\n"+
+			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add -s $apk_p failed: $apk_s\"\n"+
+			"    continue\n  fi\n"+
+			"  apk_c=$(printf '%s\\n' \"$apk_s\" | grep '^(' || true)\n"+
+			"  if [ -n \"$apk_c\" ]; then\n"+
+			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add $apk_p would also do $(printf '%s' \"$apk_c\" | tr '\\n' ' ')\"\n"+
+			"    continue\n  fi\n"+
+			write+"  "+apk+" add -q \"$apk_p\"\n"+
+			"  log \"package $apk_p added to /etc/apk/world (it came as a dependency)\"\n"+
+			"  echo \"changed $apk_p\"\ndone")
 }
 
 // apkCandidateCheck stops unless every package is installed or found in
@@ -475,10 +504,12 @@ func droppedKeysStep(keep []string) step.Step {
 	b.WriteString("    apk_key_drop \"$apk_key\"\n")
 	b.WriteString("  done <" + ApkKeysRecord + "\nfi\n")
 	if len(keep) == 0 {
-		b.WriteString("rm -f " + ApkKeysRecord)
+		b.WriteString(write + "rm -f " + ApkKeysRecord)
 	} else {
-		b.WriteString("mkdir -p " + path.Dir(ApkKeysRecord) + "\n")
-		b.WriteString("printf '%s\\n' \"$apk_keys_keep\" >" + ApkKeysRecord)
+		b.WriteString(write + "mkdir -p " + path.Dir(ApkKeysRecord) + "\n")
+		b.WriteString(write + "printf '%s\\n' \"$apk_keys_keep\" >" + ApkKeysRecord)
 	}
-	return step.Step{Name: "apk keys the plan dropped", Lines: true, Functions: apkFunctions, Apply: b.String()}
+	s := decide(step.Step{Name: "apk keys the plan dropped", Lines: true, Functions: apkFunctions}, b.String())
+	s.Preview = strings.ReplaceAll(s.Preview, "apk_key_drop", "apk_key_find")
+	return s
 }

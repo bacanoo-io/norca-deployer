@@ -111,6 +111,9 @@ func (s *Step) validate() error {
 	if s.Apply == "" && (s.Preview != "" || s.EveryTime) {
 		return fmt.Errorf("step %q: Preview or EveryTime without Apply", s.Name)
 	}
+	if s.Apply != "" && s.Check == "" && s.Preview == "" && !s.EveryTime {
+		return fmt.Errorf("step %q: Apply needs a Check, a Preview or EveryTime, so that a plan can say what it does", s.Name)
+	}
 	if s.EveryTime && (s.Check != "" || s.Preview != "") {
 		return fmt.Errorf("step %q: a step that runs every time has nothing to compare (no Check, no Preview)", s.Name)
 	}

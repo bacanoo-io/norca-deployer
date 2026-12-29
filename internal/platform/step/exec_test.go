@@ -96,7 +96,7 @@ func TestExecutorWhenAndRemove(t *testing.T) {
 // sentences whose subject is the node.
 func TestExecutorLines(t *testing.T) {
 	e, _, out := localHost(t)
-	s := Step{Name: "consul.dns_forwarding", Lines: true, Apply: "echo 'method systemd-resolved'; echo 'changed /etc/x'; echo 'warn no upstream'"}
+	s := Step{Name: "consul.dns_forwarding", Lines: true, EveryTime: true, Apply: "echo 'method systemd-resolved'; echo 'changed /etc/x'; echo 'warn no upstream'"}
 	res, err := e.Run(t.Context(), &s)
 	if err != nil || !res.Changed || !strings.Contains(res.Output, "method systemd-resolved") {
 		t.Fatalf("lines: %+v, %v", res, err)
@@ -116,17 +116,17 @@ func TestExecutorLines(t *testing.T) {
 
 func TestExecutorErrors(t *testing.T) {
 	e, _, _ := localHost(t)
-	s := Step{Name: "apt packages", Apply: "echo 'E: Unable to locate package nothere'\nexit 100"}
+	s := Step{Name: "apt packages", EveryTime: true, Apply: "echo 'E: Unable to locate package nothere'\nexit 100"}
 	if _, err := e.Run(t.Context(), &s); err == nil || !strings.Contains(err.Error(), "apt packages failed") ||
 		!strings.Contains(err.Error(), "Unable to locate package nothere") {
 		t.Fatalf("a failed apply: %v", err)
 	}
-	s = Step{Name: "version check", Apply: "die 'package jq: version 1.6 installed, 1.7 requested'"}
+	s = Step{Name: "version check", EveryTime: true, Apply: "die 'package jq: version 1.6 installed, 1.7 requested'"}
 	if _, err := e.Run(t.Context(), &s); err == nil || err.Error() != "version check: package jq: version 1.6 installed, 1.7 requested" {
 		t.Fatalf("die: %v", err)
 	}
 	// set -u: an unset variable stops Apply.
-	s = Step{Name: "unset", Apply: "echo \"$not_set\""}
+	s = Step{Name: "unset", EveryTime: true, Apply: "echo \"$not_set\""}
 	if _, err := e.Run(t.Context(), &s); err == nil {
 		t.Fatal("an unset variable passed")
 	}
@@ -155,7 +155,7 @@ func TestExecutorErrors(t *testing.T) {
 // RunAll stops at the first error and collects the restart.
 func TestRunAll(t *testing.T) {
 	e, dir, _ := localHost(t)
-	steps := []Step{unitStep(dir, "v1\n"), {Name: "fails", Apply: "false"}, {Name: "never", Apply: "touch " + q(filepath.Join(dir, "never"))}}
+	steps := []Step{unitStep(dir, "v1\n"), {Name: "fails", EveryTime: true, Apply: "false"}, {Name: "never", EveryTime: true, Apply: "touch " + q(filepath.Join(dir, "never"))}}
 	changed, restart, err := e.RunAll(t.Context(), steps)
 	if err == nil || !changed || !restart {
 		t.Fatalf("RunAll: %t %t %v", changed, restart, err)

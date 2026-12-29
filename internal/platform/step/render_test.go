@@ -89,8 +89,8 @@ func TestRenderRunsTwice(t *testing.T) {
 				unitStep(dir, "v1\n"),
 				{Name: "binary key", Files: []File{{Path: filepath.Join(dir, "key.gpg"), Mode: 0o644, Content: []byte{0x99, 0x01, 0x0d}}},
 					Remove: []string{stale}},
-				{Name: "guarded", When: "[ -e " + q(stale) + " ]", Apply: "touch " + q(filepath.Join(dir, "guarded"))},
-				{Name: "lines", Lines: true, Apply: "echo 'unchanged x'"},
+				{Name: "guarded", EveryTime: true, When: "[ -e " + q(stale) + " ]", Apply: "touch " + q(filepath.Join(dir, "guarded"))},
+				{Name: "lines", Lines: true, EveryTime: true, Apply: "echo 'unchanged x'"},
 			}
 			body, err := Render(steps, RenderOptions{})
 			if err != nil {
@@ -130,7 +130,7 @@ func TestRenderLinesStepStopsAtAFailingCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			after := filepath.Join(dir, "after")
-			steps := []Step{{Name: "dns", Lines: true, Apply: "false\ntouch " + q(after) + "\necho 'changed dns'"}}
+			steps := []Step{{Name: "dns", Lines: true, EveryTime: true, Apply: "false\ntouch " + q(after) + "\necho 'changed dns'"}}
 			body, err := Render(steps, RenderOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -149,7 +149,7 @@ func TestRenderLinesStepStopsAtAFailingCommand(t *testing.T) {
 
 		// A step that succeeds leaves errexit of the script on.
 		t.Run(name+" keeps errexit", func(t *testing.T) {
-			steps := []Step{{Name: "ok", Lines: true, Apply: "echo 'unchanged ok'"}}
+			steps := []Step{{Name: "ok", Lines: true, EveryTime: true, Apply: "echo 'unchanged ok'"}}
 			body, err := Render(steps, RenderOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -173,7 +173,7 @@ func TestRenderRefuses(t *testing.T) {
 		{"secret at boot", Step{Name: "apt credentials docker", Secret: true, Files: []File{{Path: "/a", Content: []byte("x\n")}}},
 			RenderOptions{Boot: true, BootHint: "use install: image"}, "apt credentials docker has credentials: at boot they would travel in the user data of the machine; use install: image"},
 		{"local file", Step{Name: "deb", Files: []File{{Path: "/a", Local: "/tmp/a.deb"}}}, RenderOptions{}, "cannot reach"},
-		{"windows", Step{Name: "service", PowerShell: true, Apply: "x"}, RenderOptions{}, "Windows"},
+		{"windows", Step{Name: "service", PowerShell: true, EveryTime: true, Apply: "x"}, RenderOptions{}, "Windows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -305,3 +305,30 @@ func TestExecutor_PreviewThenApply(t *testing.T) {
 		}
 	}
 }
+
+// A step with an Apply says what a plan does with it, and only one thing.
+func TestStep_Decides(t *testing.T) {
+	for name, tc := range map[string]struct {
+		step Step
+		err  string
+	}{
+		"nothing":             {Step{Apply: "x"}, "needs a Check, a Preview or EveryTime"},
+		"nothing, PowerShell": {Step{Apply: "x", PowerShell: true}, "needs a Check, a Preview or EveryTime"},
+		"no Apply":            {Step{}, ""},
+		"check":               {Step{Apply: "x", Check: "x"}, ""},
+		"preview":             {Step{Apply: "x", Preview: "x"}, ""},
+		"check and preview":   {Step{Apply: "x", Check: "x", Preview: "x"}, ""},
+		"every time":          {Step{Apply: "x", EveryTime: true}, ""},
+		"every time, check":   {Step{Apply: "x", Check: "x", EveryTime: true}, "nothing to compare"},
+		"every time, preview": {Step{Apply: "x", Preview: "x", EveryTime: true}, "nothing to compare"},
+		"preview, no Apply":   {Step{Preview: "x"}, "without Apply"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.step.Name = "x"
+			err := tc.step.validate()
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("err %v, want %q", err, tc.err)
+			}
+		})
+	}
+}

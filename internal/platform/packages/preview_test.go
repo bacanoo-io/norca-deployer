@@ -452,3 +452,124 @@ func TestDnfPreview_LocalFile(t *testing.T) {
 		return dnfSteps(t, &config.HostPackages{Dnf: &config.DnfPackages{Install: []config.HostPackage{p}}}, Context{})
 	})
 }
+
+// apkNodeStubs are apk on its two files and on those of db. An update gives the
+// packages of next a candidate; an .apk file has its name and version as text.
+var apkNodeStubs = map[string]string{
+	"tar": `read -r name version <"$2" || exit 1
+echo "pkgname = $name"; echo "pkgver = $version"`,
+	"apk": `installed=/lib/apk/db/installed world=/etc/apk/world simulate=
+if [ "$1" = --wait ]; then shift 2; fi
+do=$1; shift
+update() { for f in "$DB/next"/*; do if [ -f "$f" ]; then cp "$f" "$DB/candidate/"; fi; done; }
+version() { awk -v p="P:$1" '$0 == p { f = 1; next } f && /^V:/ { print substr($0, 3); exit }' "$installed"; }
+# install NAME VERSION ENTRY sets the version and the world entry.
+install() {
+  if [ "$(version "$1")" != "$2" ]; then
+    awk -v p="P:$1" '$0 == p { f = 1 } !f { print } /^$/ { f = 0 }' "$installed" >"$DB/new"
+    { cat "$DB/new"; echo "P:$1"; echo "V:$2"; echo; } >"$installed"
+  fi
+  awk -v n="$1" '{ e = $0; sub(/[=<>~].*/, "", e); sub(/@.*/, "", e) } e != n' "$world" >"$DB/new"
+  { cat "$DB/new"; echo "$3"; } >"$world"
+}
+case $do in
+update) update ;;
+search) if [ -f "$DB/candidate/$2" ]; then echo "$2-$(cat "$DB/candidate/$2")"; fi ;;
+info) for f in "$@"; do :; done; [ -f "$DB/owned/${f##*/}" ] ;;
+add)
+  for a in "$@"; do
+    case $a in
+    -s) simulate=1 ;;
+    -U) update ;;
+    -*) ;;
+    *)
+      if [ -n "$simulate" ]; then echo 'OK: 8 MiB in 18 packages'; exit 0; fi
+      case $a in
+      /*) read -r name v <"$a"; install "$name" "$v" "$name><Q1=" ;;
+      *=*) name=${a%%=*}; install "${name%%@*}" "${a#*=}" "$a" ;;
+      *) name=${a%%@*}; v=$(version "$name"); install "$name" "${v:-$(cat "$DB/candidate/$name")}" "$a" ;;
+      esac ;;
+    esac
+  done ;;
+esac`,
+}
+
+func apkSteps(t *testing.T, hp *config.HostPackages, c Context) []step.Step {
+	t.Helper()
+	c.Plan, c.Arch = &config.DeploymentPlan{HostPackages: hp}, "amd64"
+	sel := SelectApk(hp.Apk, testNode, false)
+	for _, name := range c.Added {
+		sel.Packages = append(sel.Packages, config.HostPackage{Name: name})
+	}
+	steps, err := Apk{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+func newApkNode(t *testing.T, shell []string) *pkgNode {
+	t.Helper()
+	n := newPkgNode(t, shell, apkNodeStubs)
+	n.put("/lib/apk/db/installed", "P:containerd\nV:2.0-r0\n\nP:tree\nV:2.1-r0\n\nP:qemu-img\nV:9.0-r0\n\n")
+	n.put("/etc/apk/world", "containerd\ntree=2.1-r0\n")
+	return n
+}
+
+func TestApkPreview(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		hp := testApkPackages()
+		n := newApkNode(t, shell)
+		n.put("/db/next/jq", "1.7.1-r0\n")
+		for _, key := range []string{"old.rsa.pub", "alpine.rsa.pub"} {
+			n.put(ApkKeyDir+"/"+key, "key\n")
+		}
+		n.put("/db/owned/alpine.rsa.pub", "")
+		n.put(ApkKeysRecord, "old.rsa.pub\nalpine.rsa.pub\ngone.rsa.pub\n")
+		n.check(apkSteps(t, hp, Context{}),
+			"run apk repositories",
+			"delete "+ApkKeyDir+"/old.rsa.pub",
+			"run package containerd 2.0-r0 becomes 1.7.27-r0",
+			"run package norca-agent 0.3.0-r1 is installed",
+			"run package jq is installed, version known after the repository is added",
+			"run package tree: its entry in /etc/apk/world becomes tree")
+
+		// jq is held at the version that it got; tree is held now.
+		n.put("/db/candidate/jq", "1.8-r0\n")
+		n.put("/db/candidate/less", "643-r0\n")
+		n.put("/db/next/late", "1-r0\n")
+		hp.Apk.Install[3].Hold = true
+		hp.Apk.Install = append(hp.Apk.Install, config.HostPackage{Name: "less"}, config.HostPackage{Name: "late"})
+		n.check(apkSteps(t, hp, Context{}),
+			"run package tree: its entry in /etc/apk/world becomes tree=2.1-r0",
+			"run package less 643-r0 is installed",
+			"run package late is installed, version known after the indexes are read")
+
+		// One more repository in the same file.
+		hp.Apk.Repositories = append(hp.Apk.Repositories, config.ApkRepository{Name: "more", URL: "https://apk.example.com/more"})
+		hp.Apk.Install = append(hp.Apk.Install, config.HostPackage{Name: "extra"})
+		n.put("/db/candidate/extra", "1-r0\n")
+		n.check(apkSteps(t, hp, Context{}),
+			"update "+ApkRepositoriesFile, "run apk repositories",
+			"run package extra is installed, version known after the repository is added")
+	})
+}
+
+func TestApkPreview_Added(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newApkNode(t, shell)
+		n.put("/db/candidate/libvirt", "11.3-r0\n")
+		n.check(apkSteps(t, &config.HostPackages{Apk: &config.ApkPackages{}},
+			Context{Added: []string{"qemu-img", "libvirt", "tree"}, Candidates: []Candidate{{"libvirt", "community"}}}),
+			"run package libvirt 11.3-r0 is installed",
+			"update apk world entries of the added packages: qemu-img")
+	})
+}
+
+func TestApkPreview_LocalFile(t *testing.T) {
+	stubs := map[string]string{"tar": apkNodeStubs["tar"],
+		"apk": "mkdir -p /lib/apk/db /etc/apk; : >>/lib/apk/db/installed; : >>/etc/apk/world\n" + apkNodeStubs["apk"]}
+	testLocalFilePreview(t, stubs, func(t *testing.T, p config.HostPackage) []step.Step {
+		return apkSteps(t, &config.HostPackages{Apk: &config.ApkPackages{Install: []config.HostPackage{p}}}, Context{})
+	})
+}
