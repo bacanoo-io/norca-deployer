@@ -74,6 +74,12 @@ Addresses in the cluster:
 
 **The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than before, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. So give a server a fixed address on its card, and not one that DHCP can change.
 
+If you have to change the addresses of servers, change them **one server at a time, with an `apply` after each**. That `apply` restarts the server with the new address first and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)). If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before it restarts a server. It names the servers and their old addresses. Then:
+
+1. Give the network cards the old addresses back.
+2. Run `apply`. The agents still have these addresses, so the servers find each other again.
+3. Change the address of one server, run `apply`, and go on with the next one.
+
 **An agent reads its own card only when it starts.** Until then it tells the others its old address. So `apply` restarts the agent of a node whose card has another address now than when the agent last started. The reason in `plan` is `the address on its network card changed`. Clients restart in batches as after any other change, and `apply` changes the firewall rules of the other nodes too. The [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes) has the address with which each agent last started. Two cases follow from that:
 
 - If the agent started by itself since then, for example with its machine, it has the new address already. The next `apply` does not know that and restarts it once more.

@@ -1077,7 +1077,8 @@ func (r *Runner) needsRestart(t *target) bool {
 // elect a leader before bootstrap_expect servers joined. In an existing
 // cluster the servers that are not running (added ones) start first and
 // join; then the running servers restart one at a time, each waited for
-// until it is healthy, has a leader and sees all peers.
+// until it is healthy, has a leader and sees all peers. Those whose address
+// changed come first, and get their vote back before the next one (waitVote).
 //
 // masters are all servers of the plan, also those that a limited run leaves out:
 // they count for the state of the cluster, and are not started or restarted.
@@ -1150,9 +1151,10 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// These are all servers of the plan, unless an interrupt stopped the starts
 		// or a limited run leaves out one that does not run. Such a server is no
 		// peer yet, or autopilot took it out of them.
+		lost := r.lostServers(masters) // no peers either, until they restart
 		expectPeers := running + len(started)
 		for _, t := range started {
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			if err := r.waitJoined(t, masters, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1160,7 +1162,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		if stopped != nil {
 			return stopped
 		}
-		for _, t := range masters {
+		for _, t := range r.restartOrder(masters, lost) {
 			if !t.wasRunning || t.leftOut {
 				continue // started above, or not of this run
 			}
@@ -1172,14 +1174,15 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				t.settled = true
 				continue
 			}
-			if err := r.othersHealthy(t, masters); err != nil {
+			if err := r.othersHealthy(t, masters, lost); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 			}
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			delete(lost, t)
+			if err := r.waitJoined(t, masters, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1274,10 +1277,14 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 // Raft peer count cannot tell: a stopped server stays in the configuration.
 // A server that is not healthy within upgrade.health_timeout stops the
 // rollout before t is touched.
-func (r *Runner) othersHealthy(t *target, masters []*target) error {
+//
+// lost are the servers that nobody reaches until their restart (lostServers).
+// One of them does not wait for the others of them: it is no part of the
+// quorum now, so its restart cannot cost it.
+func (r *Runner) othersHealthy(t *target, masters []*target, lost map[*target]string) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	for _, o := range masters {
-		if o == t {
+		if o == t || lost[t] != "" && lost[o] != "" {
 			continue
 		}
 		cli := o.cli(r, "")
@@ -1287,7 +1294,7 @@ func (r *Runner) othersHealthy(t *target, masters []*target) error {
 				break
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first", o.node.Host, reason, t.node.Host)
+				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first%s", o.node.Host, reason, t.node.Host, lostHint(o, masters, lost))
 			}
 			if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
 				return fmt.Errorf("node [%s]: waiting for the other servers to be healthy aborted: %w", t.node.Host, err)

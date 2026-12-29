@@ -824,7 +824,7 @@ func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 		case stored == "" && r.givenToken != "": // no file, or an empty one
 			return all(errors.New("the deployer has no management token of this cluster, and an apply does not use the token of this plan"))
 		case stored == "":
-			return all(errors.New("the deployer has no management token of this cluster"))
+			return all(errNoManagementToken)
 		}
 		token = cmp.Or(r.givenToken, stored)
 		given = token != stored

@@ -286,7 +286,10 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 }
 
 // raftServer is a server of the Raft configuration.
-type raftServer struct{ ID, Node, Address string }
+type raftServer struct {
+	ID, Node, Address string
+	Voter             bool
+}
 
 // leaveQuorum is what the leader reports about the voting servers other than
 // the one that leaves: how many there are, how many are healthy, and which
@@ -390,22 +393,32 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 	return q, nil
 }
 
+// raftConfiguration returns the servers of the Raft configuration, as the leader has it. status is
+// that of the answer, 0 without one: only a management token may read it.
+func raftConfiguration(cli *remoteCLI) (servers []raftServer, status int, err error) {
+	status, out, err := cli.api(reads, "GET", "/v1/operator/raft/configuration", nil)
+	if err != nil || status != 200 {
+		return nil, status, apiError("raft configuration", status, out, err)
+	}
+	var cfg struct{ Servers []raftServer }
+	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
+		return nil, status, fmt.Errorf("raft configuration: %w", err)
+	}
+	return cfg.Servers, status, nil
+}
+
 // raftPeers returns the entries of the Raft configuration (asked through
 // the first server, which forwards to the leader) that are the server d:
 // by its Serf name, or by its RPC address, as the configuration lists a
 // server Serf no longer knows ("(unknown)").
 func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
-	status, out, err := cli.api(reads, "GET", "/v1/operator/raft/configuration", nil)
-	if err != nil || status != 200 {
-		return nil, apiError("raft configuration", status, out, err)
-	}
-	var cfg struct{ Servers []raftServer }
-	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
-		return nil, fmt.Errorf("raft configuration: %w", err)
+	servers, _, err := raftConfiguration(cli)
+	if err != nil {
+		return nil, err
 	}
 	rpc := net.JoinHostPort(r.leavingAddress(d), strconv.Itoa(r.plan.Network.Ports.RPC))
 	var res []raftServer
-	for _, s := range cfg.Servers {
+	for _, s := range servers {
 		// By its address only an entry Serf no longer names: a server
 		// Serf names is another one, though it took the address (the
 		// replacement on the same machine).

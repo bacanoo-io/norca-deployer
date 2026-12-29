@@ -106,6 +106,13 @@ func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
 					"3: eth1    inet 10.2.0." + last + "/24 brd 10.2.0.255 scope global eth1\\\n", nil, true
 			case strings.HasPrefix(cmd, "stat -c '%n %G %a' "):
 				return keyStat("libvirt-qemu"), nil, true
+			case strings.Contains(cmd, "/v1/operator/raft/configuration"):
+				// All servers vote, with the addresses of the plan and of the cards.
+				var servers []string
+				for i := range c.plan.Inventory.Masters {
+					servers = append(servers, fmt.Sprintf(`{"Address":"%s:4647","Voter":true}`, c.plan.Inventory.Masters[i].Address()))
+				}
+				return answer200 + `{"Servers":[` + strings.Join(servers, ",") + `]}`, nil, true
 			case strings.Contains(cmd, "/v1/status/peers"):
 				return answer200 + `["10.0.0.1:4647","10.0.0.2:4647","10.0.0.3:4647"]`, nil, true
 			}
