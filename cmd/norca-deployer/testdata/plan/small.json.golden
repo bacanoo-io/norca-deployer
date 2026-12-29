@@ -1,0 +1,26 @@
+{
+  "cluster": "norca-cluster",
+  "region": "eu",
+  "datacenter": "dc1",
+  "release": {
+    "version": "v0.1.0",
+    "source": "official"
+  },
+  "masters": [
+    {
+      "hostname": "",
+      "host": "10.0.0.1",
+      "platform": "linux",
+      "mode": "ssh"
+    }
+  ],
+  "clients": [],
+  "nodes": [
+    {
+      "key": "10.0.0.1",
+      "host": "10.0.0.1",
+      "role": "master",
+      "status": "new"
+    }
+  ]
+}

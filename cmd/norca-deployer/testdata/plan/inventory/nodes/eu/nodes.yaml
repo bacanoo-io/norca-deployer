@@ -1,0 +1,4 @@
+masters: [{host: 10.0.0.1, hostname: s1}]
+clients: [{host: 10.0.0.2, hostname: w1, platform: windows}]
+decommission:
+  - {host: 10.0.0.9, hostname: w9, role: client, connection: {ssh_user: root}}

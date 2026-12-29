@@ -237,7 +237,7 @@ func TestValidateWarnsOfAnUnsignedBinding(t *testing.T) {
 }
 
 func TestPlanPrintsToStdout(t *testing.T) {
-	code, stdout, stderr := execute(t, "plan", "-c", exampleSingleNode)
+	code, stdout, stderr := execute(t, "plan", "--offline", "-c", exampleSingleNode)
 	if code != exitOK {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
@@ -335,7 +335,7 @@ func TestValidateJSONOfAnInvalidPlan(t *testing.T) {
 }
 
 func TestPlanJSON(t *testing.T) {
-	code, stdout, stderr := execute(t, "plan", "-c", exampleSingleNode, "--output", "json")
+	code, stdout, stderr := execute(t, "plan", "--offline", "-c", exampleSingleNode, "--output", "json")
 	if code != exitOK {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}

@@ -1,0 +1,14 @@
+{
+  "region": "eu",
+  "nodes": {
+    "s1": {"role": "master", "release": "v0.2.0", "state": "installed", "installed_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+      "facts": {"platform": "linux", "os_id": "debian", "os_version": "12", "family": "debian", "arch": "amd64", "init": "systemd", "package_manager": "apt"},
+      "node": {"Host": "10.1.0.1", "Hostname": "s1"}},
+    "w1": {"role": "client", "release": "v0.3.0", "state": "installing", "installed_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+      "node": {"Host": "10.1.0.4", "Hostname": "w1"}},
+    "w7": {"role": "client", "release": "v0.2.0", "installed_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+      "node": {"Host": "10.1.0.7", "Hostname": "w7"}},
+    "w9": {"role": "client", "release": "v0.2.0", "installed_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z",
+      "node": {"Host": "10.1.0.9", "Hostname": "w9"}}
+  }
+}

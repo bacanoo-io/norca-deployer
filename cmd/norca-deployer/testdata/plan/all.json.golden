@@ -1,0 +1,69 @@
+{
+  "cluster": "prod",
+  "region": "eu",
+  "datacenter": "dc1",
+  "release": {
+    "version": "v0.3.0",
+    "source": "official"
+  },
+  "masters": [
+    {
+      "hostname": "s1",
+      "host": "10.1.0.1",
+      "platform": "linux",
+      "mode": "ssh"
+    }
+  ],
+  "clients": [
+    {
+      "hostname": "w1",
+      "host": "10.1.0.4",
+      "platform": "linux",
+      "mode": "ssh"
+    },
+    {
+      "hostname": "w2",
+      "host": "10.1.0.5",
+      "platform": "linux",
+      "mode": "ssh"
+    }
+  ],
+  "nodes": [
+    {
+      "key": "s1",
+      "host": "10.1.0.1",
+      "role": "master",
+      "status": "installed v0.2.0 on debian 12 (debian family), amd64, systemd, apt"
+    },
+    {
+      "key": "w1",
+      "host": "10.1.0.4",
+      "role": "client",
+      "status": "installing v0.3.0 (its agent was never healthy)"
+    },
+    {
+      "key": "w2",
+      "host": "10.1.0.5",
+      "role": "client",
+      "status": "new"
+    },
+    {
+      "key": "w9",
+      "host": "10.1.0.9",
+      "role": "client",
+      "status": "decommission"
+    },
+    {
+      "key": "w8",
+      "host": "",
+      "role": "",
+      "status": "decommissioned earlier (entry can be removed)"
+    },
+    {
+      "key": "w7",
+      "host": "10.1.0.7",
+      "role": "client",
+      "status": "MISSING from the plan (apply refuses; decommission it or add it back)"
+    }
+  ]
+}

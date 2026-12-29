@@ -1,0 +1,50 @@
+{
+  "cluster": "norca-cluster",
+  "region": "eu",
+  "datacenter": "dc1",
+  "release": {
+    "version": "v0.1.0",
+    "source": "official"
+  },
+  "masters": [
+    {
+      "hostname": "s1",
+      "host": "10.0.0.1",
+      "platform": "linux",
+      "mode": "ssh",
+      "source": "../nodes/eu/nodes.yaml: masters[0]"
+    }
+  ],
+  "clients": [
+    {
+      "hostname": "w1",
+      "host": "10.0.0.2",
+      "platform": "windows",
+      "mode": "ssh",
+      "source": "../nodes/eu/nodes.yaml: clients[0]"
+    }
+  ],
+  "nodes": [
+    {
+      "key": "s1",
+      "host": "10.0.0.1",
+      "role": "master",
+      "status": "new",
+      "source": "../nodes/eu/nodes.yaml: masters[0]"
+    },
+    {
+      "key": "w1",
+      "host": "10.0.0.2",
+      "role": "client",
+      "status": "new",
+      "source": "../nodes/eu/nodes.yaml: clients[0]"
+    },
+    {
+      "key": "w9",
+      "host": "10.0.0.9",
+      "role": "client",
+      "status": "decommission (not in the installed nodes)",
+      "source": "../nodes/eu/nodes.yaml: decommission[0]"
+    }
+  ]
+}

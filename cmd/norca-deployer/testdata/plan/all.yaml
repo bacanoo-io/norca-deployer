@@ -1,0 +1,101 @@
+# Every part that the text of plan prints. `plan --offline` must print of it what the files
+# all.*.golden have, byte for byte.
+metadata: {name: prod, region: eu, datacenter: dc1}
+release: {version: v0.3.0, source: official}
+cni: {install: true, version: v1.9.1, source: official}
+upgrade: {max_parallel_clients: 3, health_timeout: 120}
+security:
+  tls_enabled: true
+  gossip_encryption_key: AUTO_GENERATE
+  pki:
+    spiffe: {enabled: true, trust_domain: prod.example.com}
+  acl:
+    enabled: true
+    auto_bootstrap: true
+    policies:
+      - {name: ops, rules: "node { policy = \"read\" }"}
+      - {name: web, rules: "node { policy = \"read\" }", job: {namespace: shop, job_id: web}}
+tuning:
+  apply_firewall_rules: true
+  open_ephemeral_ports: true
+  firewall: {api_cidrs: [10.0.0.0/8], cluster_cidrs: [10.1.0.0/16], default_deny: true}
+network:
+  bind_address: 0.0.0.0
+  interface_prefix: wg
+  dynamic_ports: {min: 21000, max: 22000}
+host_packages:
+  apt:
+    repositories:
+      - name: docker
+        uri: https://download.docker.com/linux/debian
+        suite: bookworm
+        components: [stable]
+        key: &key |
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          mQINBFit2ioBEADhWpZ8/wvZ6hUTiXOwQHXMAlaFHcPH9hAtr4F1y2+OYdbtMuth
+          -----END PGP PUBLIC KEY BLOCK-----
+        roles: [client]
+    install:
+      - {name: jq}
+      - {name: docker-ce, version: "5:27.3.1", hold: true, roles: [client]}
+  dnf:
+    repositories:
+      - {name: docker, baseurl: "https://download.docker.com/linux/rhel/9", key: *key, priority: 10}
+      - {name: extra, metalink: "https://mirrors.example/metalink", key: *key}
+    install:
+      - {name: jq}
+      - {name: containerd.io, version: "1.7.27-3.1.el9", hold: true, hosts: [w2]}
+  apk:
+    repositories:
+      - name: edge
+        url: https://dl.example/edge
+        tagged: true
+        key_name: edge.rsa.pub
+        key: |
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArTjMGXAoBn1CZ+Mtmizg
+          rVsoH9oy7fP4zZENq6NnSgfJMfAh0OCl65HhUAlusJetafkzXLJyzDLlUfKiKTCF
+          xnx9mddh9/lVwuMlGMDK5cf9hoDG+docgK2zPhB5PSKTcOSlOdD4x4+QXW+5PcZY
+          lvwX97UyT4c4Ab/9kFoNWjNWFJGz2QmkvpzCPCchHdJjtX4pfY6wF1XrfYAAgztw
+          uF2vjaNWmk1lSbJYSxuyim58mxVHqGkTdmoLEyJ85/YviqlDsSnDG95Z9giHfgCe
+          ABpakB8CecZ6dmNt/YuNUboJ9tYYm9QA0hP+6uANAtOxEs2pAY7EZmQueWRGE/YL
+          JwIDAQAB
+          -----END PUBLIC KEY-----
+    install:
+      - {name: jq}
+      - {name: docker, repository: edge, roles: [client]}
+programs:
+  - {name: tool, url: "https://example.com/tool-{arch}?token=shown-by-nobody", checksum_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, roles: [client]}
+  - {name: local, file: all.yaml}
+scripts:
+  - {name: early, phase: pre_install, interpreter: sh, inline: 'true'}
+  - {name: each, phase: post_packages, interpreter: sh, inline: 'true', always: true, roles: [client]}
+node_pools:
+  - {name: gpu, description: with a GPU}
+namespaces:
+  - {name: shop, description: the shop}
+secrets:
+  store: external
+  bootstrap:
+    - {path: db/app, items: {password: "!generate:app", user: app}}
+    - {type: variable, path: jobs/app, items: {region: eu}, overwrite: true}
+    - {type: variable, path: jobs/once, items: {region: eu}}
+rigger:
+  gitops:
+    enabled: true
+    bindings:
+      - name: shop
+        namespace: shop
+        forgejo: {url: "https://git.example/acme/shop.git", branch: main, subpath: stack}
+        verify: {public_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"]}
+inventory:
+  masters:
+    - {host: 10.1.0.1, hostname: s1}
+  clients:
+    - host: 10.1.0.4
+      hostname: w1
+      client_settings: {node_pool: gpu, node_class: fast, meta: {rack: r1, zone: <a&b>}}
+    - {host: 10.1.0.5, hostname: w2}
+  decommission:
+    - {hostname: w9}
+    - {hostname: w8}

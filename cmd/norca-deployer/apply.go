@@ -17,7 +17,12 @@ func newApplyCmd() *cobra.Command {
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply configuration and provision cluster nodes idempotently",
-		Args:  usageArgs(cobra.NoArgs),
+		Long: `apply brings the nodes and the cluster to the state of the plan. It changes only what
+differs, and restarts an agent only when its program, configuration or service changed.
+
+The command plan shows before what an apply would change. What each apply does without a
+comparison, such as a script with always, runs again.`,
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			plan, err := config.LoadFromFile(configFile)
 			if err != nil {

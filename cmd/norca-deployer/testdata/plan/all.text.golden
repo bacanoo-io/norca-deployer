@@ -1,0 +1,64 @@
+=== Norca Deployment Plan (Dry-Run) ===
+Cluster Name:    prod (Region: eu, DC: dc1)
+Norca Release:   v0.3.0 (official)
+CNI Plugins:     v1.9.1 (official)
+Rolling Restart: servers one by one, clients 3 at a time (health timeout 120s)
+Gossip Encrypt:  true
+Interface Match: Prefix: "wg", Suffix: ""
+Listen Address:  0.0.0.0
+Firewall:        Linux nodes, default deny: true
+  HTTP API:      10.0.0.0/8
+  RPC, Serf:     10.1.0.0/16
+  Allocations:   10.1.0.0/16
+  Bridge mode:   the same sources, by the nftables table inet norca on nodes with nft (not filtered without nft)
+mTLS Security:   true (Dynamic Worker Pool cert: false)
+SPIFFE IDs:      spiffe://prod.example.com/norca/eu/<server|client>/<node>
+Master Nodes (1 nodes):
+  - s1 (10.1.0.1, linux, mode: ssh)
+Client Nodes (2 nodes):
+  - w1 (10.1.0.4, linux, mode: ssh) [dc=dc1 pool=gpu class=fast meta.rack=r1 meta.zone=<a&b>]
+  - w2 (10.1.0.5, linux, mode: ssh) [dc=dc1]
+Node Pools (1):
+  - gpu: with a GPU
+Namespaces (2):
+  - norca-system: Norca operators (always; created when missing)
+  - shop: the shop
+Dynamic Ports:   21000-22000
+APT Repositories (1):
+  - docker: https://download.docker.com/linux/debian bookworm [stable] (roles: client)
+Host Packages (2):
+  - jq=candidate hold=false (all nodes)
+  - docker-ce=5:27.3.1 hold=true (roles: client)
+dnf Repositories (2):
+  - docker: https://download.docker.com/linux/rhel/9 priority=10 (all nodes)
+  - extra: metalink https://mirrors.example/metalink priority=0 (all nodes)
+Host Packages of dnf (2):
+  - jq-any hold=false (all nodes)
+  - containerd.io-1.7.27-3.1.el9 hold=true (all nodes) (hosts: w2)
+apk Repositories (1):
+  - edge: @norca-edge https://dl.example/edge (all nodes)
+Host Packages of apk (2):
+  - jq=any hold=false (all nodes)
+  - docker@norca-edge=any hold=false (roles: client)
+Programs (2):
+  - tool: https://example.com/tool-{arch} (roles: client)
+  - local: all.yaml (all nodes)
+Scripts (2):
+  - early [pre_install] inline always=false (all nodes)
+  - each [post_packages] inline always=true (roles: client)
+ACL Policies (2):
+  - ops
+  - web (job shop/web)
+Bootstrap Secrets (3, store external):
+  - secret default/db/app [password, user] (skipped: external store)
+  - variable default/jobs/app [region] (overwrite on change)
+  - variable default/jobs/once [region] (create once)
+GitOps Bindings (1):
+  - shop: namespace=shop provider=forgejo url=https://git.example/acme/shop.git branch=main subpath=stack mode=apply prune=false
+Node Status (6):
+  - s1                   10.1.0.1        master installed v0.2.0 on debian 12 (debian family), amd64, systemd, apt
+  - w1                   10.1.0.4        client installing v0.3.0 (its agent was never healthy)
+  - w2                   10.1.0.5        client new
+  - w9                   10.1.0.9        client decommission
+  - w8                                          decommissioned earlier (entry can be removed)
+  - w7                   10.1.0.7        client MISSING from the plan (apply refuses; decommission it or add it back)

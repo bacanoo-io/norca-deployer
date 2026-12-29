@@ -28,6 +28,9 @@ import (
 // terraform plan -detailed-exitcode has it (a usage error prints its help,
 // a plan does not), 3 is a run that a guard blocked: blocked, not
 // failed, and 4 a rollback that failed after a failure.
+//
+// plan --detailed-exitcode has the same 2, and 3 for a plan that apply would
+// refuse.
 const (
 	exitOK          = 0
 	exitError       = 1
@@ -38,7 +41,7 @@ const (
 	exitInterrupted = 130
 )
 
-// errChangesPending ends tree plan --detailed-exitcode when the plan has
+// errChangesPending ends plan and tree plan --detailed-exitcode when the plan has
 // changes: exit code 2, and no error printed.
 var errChangesPending = errors.New("changes pending")
 

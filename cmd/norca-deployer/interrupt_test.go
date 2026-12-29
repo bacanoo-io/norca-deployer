@@ -82,3 +82,34 @@ func TestExitCodeOfAnInterruptedCommand(t *testing.T) {
 		}
 	}
 }
+
+// The first interrupt of a command that reads ends its context, and gives the signals back
+// to the process before that, so that the second one ends the process.
+func TestInterruptReading(t *testing.T) {
+	sig := make(chan os.Signal, 2)
+	released := 0
+	old := notifyInterrupts
+	t.Cleanup(func() { notifyInterrupts = old })
+	notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() { released++ } }
+
+	var stderr bytes.Buffer
+	ctx, stop := interruptReading(t.Context(), &stderr)
+	stillRunning(t, ctx, "the reading")
+	sig <- os.Interrupt
+	waitDone(t, ctx, "the reading")
+	if released != 1 {
+		t.Errorf("the signals were given back %d times", released)
+	}
+	stop()
+	if !strings.HasPrefix(stderr.String(), "Interrupted: ") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+
+	stderr.Reset()
+	ctx, stop = interruptReading(t.Context(), &stderr)
+	stop()
+	waitDone(t, ctx, "the reading that is done")
+	if released != 3 || stderr.Len() > 0 {
+		t.Errorf("given back %d times, stderr = %q", released, stderr.String())
+	}
+}

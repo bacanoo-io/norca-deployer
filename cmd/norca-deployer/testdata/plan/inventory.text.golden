@@ -1,0 +1,20 @@
+=== Norca Deployment Plan (Dry-Run) ===
+Cluster Name:    norca-cluster (Region: eu, DC: dc1)
+Norca Release:   v0.1.0 (official)
+CNI Plugins:     v1.9.1 (official)
+Rolling Restart: servers one by one, clients 1 at a time (health timeout 180s)
+Gossip Encrypt:  false
+Interface Match: Prefix: "", Suffix: ""
+Listen Address:  cluster address of each node (HTTP also on 127.0.0.1)
+Firewall:        not managed
+mTLS Security:   false (Dynamic Worker Pool cert: false)
+Master Nodes (1 nodes):
+  - s1 (10.0.0.1, linux, mode: ssh)
+Client Nodes (1 nodes):
+  - w1 (10.0.0.2, windows, mode: ssh) [dc=dc1]
+Namespaces (1):
+  - norca-system: Norca operators (always; created when missing)
+Node Status (3):
+  - s1                   10.0.0.1        master new (../nodes/eu/nodes.yaml: masters[0])
+  - w1                   10.0.0.2        client new (../nodes/eu/nodes.yaml: clients[0])
+  - w9                   10.0.0.9        client decommission (not in the installed nodes) (../nodes/eu/nodes.yaml: decommission[0])

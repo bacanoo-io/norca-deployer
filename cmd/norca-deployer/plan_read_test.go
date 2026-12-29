@@ -1,0 +1,607 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
+)
+
+const (
+	nodeHCL = "/etc/norca.d/norca.hcl"
+	unitOf  = "/etc/systemd/system/norca.service"
+)
+
+// readHead are the blocks of a plan for the fake nodes.
+const readHead = `
+metadata: {name: prod, region: eu}
+security: {tls_enabled: true, gossip_encryption_key: AUTO_GENERATE}
+tuning: {apply_sysctl: true}
+node_pools:
+  - {name: gpu, description: with a GPU}
+`
+
+// clientLines are settings of the client c1.
+const clientLines = `      client_settings:
+        gc_disk_usage_threshold: 80
+        meta: {rack: r1, db_password: old-Zq7Mark-meta}
+`
+
+// appliedPlan is a cluster of a server and clients that an apply set up.
+func appliedPlan(t *testing.T, clients int) *fakeCluster {
+	t.Helper()
+	c := newFakeCluster(t, readHead, clients, map[string]string{"c1": clientLines})
+	c.apply()
+	return c
+}
+
+// changedPlan is a cluster in which each part of the output has something to tell: c1
+// gets another configuration, c2 has a file that somebody changed, c3 does not answer, a
+// node pool changed, and a GitOps binding runs at each apply.
+func changedPlan(t *testing.T) *fakeCluster {
+	t.Helper()
+	c := appliedPlan(t, 3)
+	c.changePlan("gc_disk_usage_threshold: 80", "gc_disk_usage_threshold: 70")
+	c.changePlan("old-Zq7Mark-meta", "new-Zq7Mark-meta")
+	c.changePlan("with a GPU", "with two GPUs")
+	c.changePlan("inventory:\n", "rigger:\n  gitops:\n    enabled: true\n    bindings:\n      - {name: shop, namespace: shop, forgejo: {url: \"https://git.example/shop.git\"}}\ninventory:\n")
+	c.nodes["c2"].edit(t, "/etc/sysctl.d/99-norca-production.conf", "vm.swappiness = 1\n", "vm.swappiness = 60\n")
+	c.nodes["c3"].stop()
+	return c
+}
+
+// afterHead is what plan prints after the part that plan --offline has too.
+func afterHead(t *testing.T, stdout string) string {
+	t.Helper()
+	head, rest, ok := strings.Cut(stdout, "\n\nNodes (")
+	if !ok || !strings.Contains(head, "=== Norca Deployment Plan (Dry-Run) ===\n") || !strings.Contains(head, "\nNode Status (") {
+		t.Fatalf("no plan and nodes in:\n%s", stdout)
+	}
+	return "Nodes (" + rest
+}
+
+func TestPlan_Text(t *testing.T) {
+	c := changedPlan(t)
+	code, stdout, stderr := c.readPlan()
+	got := afterHead(t, stdout)
+	// The end of the line depends on the system of this machine.
+	const refused = "  c3   not reached: "
+	if i := strings.Index(got, refused); i >= 0 {
+		line, rest, _ := strings.Cut(got[i:], "\n")
+		if !strings.Contains(line, c.nodes["c3"].host) {
+			t.Errorf("the error of c3: %q", line)
+		}
+		got = got[:i] + refused + "...\n" + rest
+	}
+	const want = `Nodes (4):
+  s1   no change
+  c1   1 change, the agent restarts
+    ~ /etc/norca.d/norca.hcl
+        -    gc_disk_usage_threshold = 80
+        +    gc_disk_usage_threshold = 70
+        differs too, but is not shown: client.meta.db_password
+  c2   1 change
+    ~ /etc/sysctl.d/99-norca-production.conf
+        -  vm.swappiness = 60
+        +  vm.swappiness = 1
+  c3   not reached: ...
+  At every apply, without a comparison: kernel modules, sysctl
+
+Cluster:
+  ~ node pool gpu         changed since the last apply
+  - GitOps binding shop   not compared: it runs at every apply
+
+Plan: 2 nodes to change, 1 not reached. The agent of 1 node restarts. 1 change in the cluster.
+`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if code != exitOK || stderr != "" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+}
+
+// readDocument reads the document of plan -o json, which must be the only thing on the
+// standard output.
+func readDocument(t *testing.T, stdout string) readResult {
+	t.Helper()
+	var res readResult
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&res); err != nil {
+		t.Fatalf("no JSON: %v\n%s", err, stdout)
+	}
+	if dec.More() {
+		t.Fatalf("more than one document:\n%s", stdout)
+	}
+	return res
+}
+
+func TestPlan_JSON(t *testing.T) {
+	c := changedPlan(t)
+	code, stdout, stderr := c.readPlan("-o", "json")
+	if code != exitOK || stderr != "" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+	res := readDocument(t, stdout)
+	if res.Cluster != "prod" || len(res.Masters) != 1 || len(res.Clients) != 3 || len(res.Nodes) != 4 {
+		t.Errorf("the present keys: %+v", res)
+	}
+	for _, n := range res.Nodes {
+		if !strings.HasPrefix(n.Status, "installed v0.3.0") {
+			t.Errorf("%s: status %q", n.Key, n.Status)
+		}
+	}
+	s1, c1, c3 := res.Nodes[0], res.Nodes[1], res.Nodes[3]
+	if s1.Error != "" || s1.Restart || len(s1.Changes) != 2 || !s1.Changes[0].EveryTime {
+		t.Errorf("s1: %+v", s1)
+	}
+	if !c1.Restart || c1.Reason != "the configuration changes" || c1.Starts {
+		t.Errorf("c1: %+v", c1)
+	}
+	i := slices.IndexFunc(c1.Changes, func(c nodeChange) bool { return !c.EveryTime })
+	if i < 0 {
+		t.Fatalf("c1 has no change: %+v", c1)
+	}
+	ch := c1.Changes[i]
+	if ch.Kind != "update" || ch.What != nodeHCL || len(ch.Diff) != 2 || ch.Diff[0] != (diffLine{"-", "  gc_disk_usage_threshold = 80"}) ||
+		!ch.Secret || len(ch.Hidden) != 1 || ch.Hidden[0] != "client.meta.db_password" {
+		t.Errorf("the change of c1: %+v", ch)
+	}
+	if !strings.HasPrefix(c3.Error, "not reached: ") || c3.Changes == nil {
+		t.Errorf("c3: %+v", c3)
+	}
+	if len(res.ClusterChanges) != 2 || res.ClusterChanges[0] != (clusterChange{"update", "node pool gpu", "changed since the last apply"}) {
+		t.Errorf("the cluster: %+v", res.ClusterChanges)
+	}
+	want := planSummary{Result: resultChanges, Complete: true, NodesToChange: 2, NodesUnchanged: 1, NodesNotReached: 1, AgentsToRestart: 1, ClusterToChange: 1}
+	if res.Summary != want {
+		t.Errorf("summary %+v, want %+v", res.Summary, want)
+	}
+	if !strings.Contains(stdout, `"refusals": []`) || strings.Contains(stdout, `\u003c`) {
+		t.Errorf("refusals or the text:\n%s", stdout)
+	}
+}
+
+// What plan lists of a new cluster is what apply then does: after it nothing is left.
+func TestPlan_BeforeAndAfterApply(t *testing.T) {
+	c := newFakeCluster(t, readHead, 1, nil)
+	code, stdout, stderr := c.readPlan("--detailed-exitcode")
+	got := afterHead(t, stdout)
+	for _, want := range []string{
+		"  c1   20 changes, the agent starts\n", "\n    + /etc/norca.d/norca.hcl\n", "\n    + /etc/norca.d/tls/client.pem   issued\n", "\n    * systemd unit\n",
+		"\nNew host keys, which an apply records:\n  " + c.nodes["s1"].host + ":",
+		"\nMade by the first apply: the CA of the cluster, the gossip key\n",
+		"\n  ? node pools   not compared: ", "\n\nPlan: 2 nodes to change. The agents of 2 nodes start. 2 parts of the cluster were not compared.\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if code != exitChanges || stderr != "" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+
+	c.apply()
+	code, stdout, stderr = c.readPlan("--detailed-exitcode")
+	const nothing = `Nodes (2):
+  s1   no change
+  c1   no change
+  At every apply, without a comparison: kernel modules, sysctl
+
+Cluster:
+  no change
+
+Plan: nothing to change.
+`
+	if got := afterHead(t, stdout); got != nothing || code != exitOK || stderr != "" {
+		t.Errorf("after the apply: exit code %d, stderr %q\n%s", code, stderr, got)
+	}
+}
+
+// The exit codes with --detailed-exitcode, and 0 without it.
+func TestPlan_ExitCodes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, c *fakeCluster)
+		want int
+		text string
+	}{
+		{"nothing to change", func(*testing.T, *fakeCluster) {}, exitOK, "Plan: nothing to change."},
+		{"a file of a node", func(t *testing.T, c *fakeCluster) { c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#") }, exitChanges, "Plan: 1 node to change."},
+		{"an open restart", func(t *testing.T, c *fakeCluster) {
+			c.nodes["c1"].put("/var/lib/norca-deployer/restart-pending", "x")
+		}, exitChanges, "c1   no change, but the agent restarts: an earlier apply left a restart open\n"},
+		{"an agent that does not run", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].halt() }, exitChanges, "c1   no change, but the agent starts, as it does not run\n"},
+		{"the cluster only", func(_ *testing.T, c *fakeCluster) { c.changePlan("with a GPU", "x") }, exitChanges, "Plan: no node to change. 1 change in the cluster."},
+		{"a client that is not reached", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].stop() }, exitChanges, "Plan: no node to change, 1 not reached."},
+		{"a client that is not compared", func(_ *testing.T, c *fakeCluster) {
+			c.nodes["c1"].set(func(cmd string) (string, uint32, bool) { return "broken", 0, strings.Contains(cmd, "/etc/os-release") })
+		}, exitChanges, "Plan: no node to change, 1 not compared."},
+		{"a cluster that is not compared", func(_ *testing.T, c *fakeCluster) {
+			c.nodes["s1"].set(func(cmd string) (string, uint32, bool) { return "no answer", 1, strings.Contains(cmd, "/v1/regions") })
+			c.changePlan("with a GPU", "x")
+		}, exitChanges, "Plan: no node to change. 2 parts of the cluster were not compared."},
+		{"a server that is not reached", func(t *testing.T, c *fakeCluster) {
+			c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
+			c.nodes["s1"].stop()
+		}, exitBlocked, "\nAn apply stops before its first change:\n  ! master node provisioning failed (nothing was changed): \n"},
+		{"another CA", func(t *testing.T, c *fakeCluster) {
+			const ca = "/etc/norca.d/tls/ca.pem"
+			c.nodes["c1"].put(ca, appliedPlan(t, 0).nodes["s1"].content(ca))
+		}, exitBlocked, "An apply stops before its first change:\n"},
+		{"a node that the plan lost", func(_ *testing.T, c *fakeCluster) { c.changePlan("hostname: c1", "hostname: c9") }, exitBlocked, "An apply stops before its first change:\n"},
+		{"an entry that fits no node", func(_ *testing.T, c *fakeCluster) {
+			c.changePlan("  clients:\n", "  decommission:\n    - {host: 127.0.0.9, hostname: c9, connection: {ssh_user: root}}\n  clients:\n")
+		}, exitBlocked, "An apply stops before its first change:\n"},
+		{"an apply that stops in the cluster", func(_ *testing.T, c *fakeCluster) {
+			c.changePlan("node_pools:\n", "secrets:\n  bootstrap:\n    - {path: db/app, items: {password: \"!enc:v1:aes-gcm:xx\"}}\nnode_pools:\n")
+		}, exitBlocked, "\n  ! secret default/db/app   an apply stops here: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := appliedPlan(t, 1)
+			tt.set(t, c)
+			code, stdout, stderr := c.readPlan("--detailed-exitcode")
+			if code != tt.want || !strings.Contains(stdout, tt.text) || strings.Contains(stderr, "[ERROR]") {
+				t.Errorf("exit code %d, want %d, and %q\nstderr %q\n%s", code, tt.want, tt.text, stderr, stdout)
+			}
+			if tt.want != exitOK && strings.Contains(stdout, "nothing to change") {
+				t.Errorf("it looks like nothing to change:\n%s", stdout)
+			}
+			if code, _, stderr := c.readPlan(); code != exitOK {
+				t.Errorf("without the flag: exit code %d, stderr %q", code, stderr)
+			}
+			code, stdout, _ = c.readPlan("--detailed-exitcode", "-o", "json")
+			res := readDocument(t, stdout)
+			result := map[int]string{exitOK: resultUnchanged, exitChanges: resultChanges, exitBlocked: resultRefused}[tt.want]
+			if code != tt.want || res.Summary.Result != result || !res.Summary.Complete || (len(res.Refusals) > 0) != (tt.want == exitBlocked) || res.Summary.Refusals != len(res.Refusals) {
+				t.Errorf("JSON: exit code %d, summary %+v, refusals %q", code, res.Summary, res.Refusals)
+			}
+		})
+	}
+}
+
+// A command that fails itself ends with 1, and the document of -o json says so.
+func TestPlan_LocalError(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.write(".norca-deployer/nodes-eu.json", "damaged")
+	code, stdout, stderr := c.readPlan("--detailed-exitcode")
+	if code != exitError || !strings.Contains(stderr, "[ERROR] ") || strings.Contains(stdout, "Plan: ") {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	code, stdout, stderr = c.readPlan("--detailed-exitcode", "-o", "json")
+	res := readDocument(t, stdout)
+	if code != exitError || !strings.Contains(stderr, "[ERROR] ") || res.Error == "" || res.Summary.Complete || res.Summary.Result != resultIncomplete ||
+		len(res.Nodes) != 2 || res.Nodes[0].Error != "not compared" {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// The first interrupt ends the reading. What was read is printed, and nothing says that
+// there is nothing to change.
+func TestPlan_Interrupt(t *testing.T) {
+	c := appliedPlan(t, 2)
+	c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
+	for _, format := range []string{formatText, formatJSON} {
+		t.Run(format, func(t *testing.T) {
+			sig := make(chan os.Signal, 2)
+			old := notifyInterrupts
+			t.Cleanup(func() { notifyInterrupts = old })
+			notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
+
+			// c2 gives no answer, and the interrupt comes when the others are read.
+			hang := make(chan struct{})
+			c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
+				if strings.Contains(cmd, "/etc/os-release") {
+					time.AfterFunc(700*time.Millisecond, func() { sig <- syscall.SIGINT })
+					<-hang
+				}
+				return "", 0, false
+			})
+			time.AfterFunc(10*time.Second, func() { close(hang) })
+			start := time.Now()
+			code, stdout, stderr := c.readPlan("--detailed-exitcode", "-o", format)
+			if time.Since(start) > 8*time.Second {
+				t.Error("the reading waited for the node")
+			}
+			if code != exitInterrupted || !strings.HasPrefix(stderr, "Interrupted: ") || !strings.Contains(stderr, "\n[ERROR] ") {
+				t.Errorf("exit code %d, stderr %q", code, stderr)
+			}
+			if format == formatJSON {
+				res := readDocument(t, stdout)
+				if res.Error == "" || res.Summary.Complete || res.Summary.Result != resultIncomplete || len(res.Nodes) != 3 || res.Nodes[2].Error == "" {
+					t.Errorf("%s", stdout)
+				}
+				return
+			}
+			if !strings.Contains(stdout, "  c2   not compared") || !strings.Contains(stdout, "\nPlan: not complete, because it was interrupted. Until then: ") || strings.Contains(stdout, "nothing to change") {
+				t.Errorf("%s", stdout)
+			}
+		})
+	}
+}
+
+// No secret of the plan, of the state or of a node is printed, in no format, not with
+// --full, and not in an error. "Zq7Mark" is in each of them.
+func TestPlan_NoSecret(t *testing.T) {
+	const mark = "Zq7Mark"
+	head := `
+metadata: {name: prod, region: eu}
+security:
+  tls_enabled: true
+  gossip_encryption_key: AUTO_GENERATE
+  acl: {enabled: true, auto_bootstrap: false}
+tuning: {apply_sysctl: true}
+host_packages:
+  apt:
+    repositories:
+      - name: web
+        uri: https://repo.example/debian
+        auth: {username: bob, password: login-Zq7Mark}
+        suite: stable
+        components: [main]
+        key: |
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          mQINBFit2ioBEADhWpZ8/wvZ6hUTiXOwQHXMAlaFHcPH9hAtr4F1y2+OYdbtMuth
+          -----END PGP PUBLIC KEY BLOCK-----
+scripts:
+  - {name: tool, phase: post_packages, interpreter: sh, inline: "echo inline-Zq7Mark", env: {API_TOKEN: env-Zq7Mark}, roles: [client]}
+secrets:
+  bootstrap:
+    - {path: db/app, items: {password: item-Zq7Mark}, overwrite: true}
+node_pools:
+  - {name: gpu, description: its password is item-Zq7Mark}
+rigger:
+  gitops:
+    enabled: true
+    bindings:
+      - {name: shop, namespace: shop, forgejo: {url: "https://bob:git-Zq7Mark@git.example/shop.git"}}
+`
+	c := newFakeCluster(t, head, 3, map[string]string{"c1": clientLines})
+	c.changePlan("ssh_password: fake-login", "ssh_password: ssh-Zq7Mark")
+	// The nodes have other secrets, of which the deployer knows nothing.
+	const old = "client {\n  meta {\n    db_password = \"node-Zq7Mark\"\n  }\n}\nserver {\n  encrypt = \"gossip-Zq7Mark\"\n}\nconsul {\n  token = \"consul-Zq7Mark\"\n}\n"
+	for _, h := range c.nodes {
+		h.installed = true
+		h.files["/var/lib/norca-deployer"] = &fakeFile{mode: os.ModeDir | 0o700}
+		h.put(nodeHCL, old)
+		h.put(unitOf, "[Service]\nEnvironment=API_TOKEN=unit-Zq7Mark\n")
+		h.put("/etc/norca.d/tls/server-key.pem", "key-Zq7Mark")
+	}
+	t.Setenv("NORCA_TOKEN", "api-Zq7Mark")
+	c.nodes["c3"].set(func(cmd string) (string, uint32, bool) {
+		return "PASSWORD=probe-Zq7Mark https://bob:out-Zq7Mark@host/", 1, strings.Contains(cmd, "/etc/os-release")
+	})
+	run := func(t *testing.T, name, shown string) {
+		t.Helper()
+		for _, args := range [][]string{nil, {"--full"}, {"-o", "json"}, {"-o", "json", "--full"}, {"--detailed-exitcode"}} {
+			code, stdout, stderr := c.readPlan(args...)
+			if len(stdout) < 1000 || !strings.Contains(stdout, "db_password") || !strings.Contains(stdout, shown) {
+				t.Errorf("%s %q: the plan is missing, exit code %d, stderr %q\n%s", name, args, code, stderr, stdout)
+			}
+			for _, text := range []string{stdout, stderr} {
+				if i := strings.Index(text, mark); i >= 0 {
+					t.Errorf("%s %q: a secret: ...%s", name, args, text[max(0, i-200):i+len(mark)])
+				}
+			}
+		}
+	}
+	run(t, "as it is", "PASSWORD=<not shown>")
+	c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+		return "< HTTP/1.1 500 Internal\ntoken=answer-Zq7Mark api-Zq7Mark item-Zq7Mark", 1, strings.Contains(cmd, "'operator' 'api'")
+	})
+	run(t, "the servers fail", "HTTP 500")
+	c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
+		return "ssh-Zq7Mark: env-Zq7Mark", 1, strings.HasPrefix(cmd, "# check:") || strings.HasPrefix(cmd, "if {")
+	})
+	run(t, "a node fails", "the condition could not be checked")
+}
+
+// The nodes without a change do not fill the text of a large cluster.
+func TestPlanText_ManyNodes(t *testing.T) {
+	reading := func(unchanged int) *planReading {
+		r := &planReading{}
+		for i := range unchanged {
+			r.Nodes = append(r.Nodes, engine.NodePlan{Key: fmt.Sprintf("client-%05d", i)})
+		}
+		r.Nodes = append(r.Nodes, engine.NodePlan{Key: "x", Changes: []engine.PlanChange{{Kind: "create", What: "/a"}}}, engine.NodePlan{Key: "y", Error: "not reached: z", NotReached: true})
+		return r
+	}
+	text := func(r *planReading) string {
+		var b strings.Builder
+		planText{w: &b}.write(r)
+		return b.String()
+	}
+	if got := text(reading(20)); strings.Count(got, "   no change\n") != 20 {
+		t.Errorf("20 nodes have a line each:\n%s", got)
+	}
+	stopped := &planReading{err: context.Canceled}
+	for i := range 21 {
+		stopped.Nodes = append(stopped.Nodes, engine.NodePlan{Key: fmt.Sprintf("client-%d", i), Error: "not compared: interrupted"})
+	}
+	const cut = "\nNodes (21):\n  21 nodes   not compared: interrupted (-o json names them)\n\nCluster:\n  not compared\n\nPlan: not complete, because it was interrupted. Until then: no node to change, 21 not compared.\n"
+	if got := text(stopped); got != cut {
+		t.Errorf("got\n%s\nwant\n%s", got, cut)
+	}
+	const want = "\nNodes (10002):\n  x   1 change\n    + /a\n  y   not reached: z\n  10000 nodes   no change (-o json names them)\n\nCluster:\n  no change\n\nPlan: 1 node to change, 1 not reached.\n"
+	if got := text(reading(10000)); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// What a change says beside its lines.
+func TestPlanText_Changes(t *testing.T) {
+	names := make([]string, 25)
+	for i := range names {
+		names[i] = fmt.Sprintf("k%d", i)
+	}
+	r := &planReading{Nodes: []engine.NodePlan{
+		{Key: "a", Restart: true, Reason: "the configuration changes", Changes: []engine.PlanChange{
+			{Kind: "update", What: "/secret", Secret: true},
+			{Kind: "update", What: "/env", Secret: true, Hidden: names},
+			{Kind: "update", What: "/conf", Secret: true, DiffCut: true, Diff: []engine.DiffLine{{Op: "-", Text: "x"}}},
+			{Kind: "mode", What: "/dir", Detail: "mode 0700, it was 0755"},
+			{Kind: "delete", What: "/gone"},
+			{Kind: "run", What: "firewall rules", DependsOn: "package nftables"},
+			{Kind: "run", What: "sysctl", EveryTime: true},
+		}},
+		{Key: "a-very-long-name-of-a-node-that-has-more-than-forty-characters", Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}}},
+		{Key: "c", Error: "not compared: one\ntwo", Changes: []engine.PlanChange{{Kind: "create", What: "/new"}}},
+	}, Cluster: []engine.ClusterChange{{Kind: engine.ClusterRefused, Name: "Rigger stack", Detail: "an apply stops here: x"}, {Kind: "delete", Name: "node old"}}}
+	var b strings.Builder
+	planText{w: &b}.write(r)
+	pad := strings.Repeat(" ", 39)
+	want := `
+Nodes (3):
+  a` + pad + `   6 changes, the agent restarts
+    ~ /secret   content differs
+    ~ /env   content differs in ` + strings.Join(names[:20], ", ") + ` and 5 more (--full shows them)
+    ~ /conf
+        -  x
+        ... more lines change (--full shows them)
+        something that is not shown differs
+    ~ /dir   mode 0700, it was 0755
+    - /gone
+    * firewall rules   depends on: package nftables
+  a-very-long-name-of-a-node-that-has-more-than-forty-characters   no change, 1 part not compared
+    ? x   not compared
+  c` + pad + `   1 change found, then not compared: one
+    two
+    + /new
+  At every apply, without a comparison: sysctl
+
+Cluster:
+  ! Rigger stack   an apply stops here: x
+  - node old
+
+Plan: 1 node to change, 2 not compared. The agent of 1 node restarts. 1 change in the cluster. An apply stops: see ! above.
+`
+	if got := b.String(); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The servers plan a Rigger stack, as the output has what changes of it, and the warnings
+// go to the standard error, beside the document of -o json too.
+func TestPlan_StackAndWarnings(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.write("stack/stack.hcl", "rigger {\n  name      = \"platform\"\n  namespace = \"platform\"\n}\n")
+	c.changePlan("inventory:\n", "rigger: {stack_dir: stack}\ninventory:\n")
+	c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+		if strings.Contains(cmd, "'/v1/rigger/stack/check") {
+			return httpOK + `{"Results":[{"Namespace":"platform","Stack":"platform","Answer":"send","Reason":"values"}]}`, 0, true
+		}
+		return httpOK + `{"Plan":{"stack":"platform","region":"eu","releases":[{"release":{"namespace":"platform","name":"cache"},"action":"upgrade","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]}}`,
+			0, strings.Contains(cmd, "'/v1/rigger/stack/plan")
+	})
+	c.nodes["c1"].set(func(cmd string) (string, uint32, bool) {
+		return strings.Replace(fakeProbe, "ss\n--\n--\n", "ss\n--\nEnforcing\n--\n", 1), 0, strings.Contains(cmd, "/etc/os-release")
+	})
+	for _, format := range []string{formatText, formatJSON} {
+		_, stdout, stderr := c.readPlan("-o", format)
+		if !strings.Contains(stdout, "Rigger stack platform") || !strings.Contains(stdout, "1 release to upgrade") {
+			t.Errorf("%s: no plan of the stack:\n%s", format, stdout)
+		}
+		if strings.Contains(stdout, "SELinux") || !strings.HasPrefix(stderr, "[WARN] ") || !strings.Contains(stderr, "SELinux is enforcing") {
+			t.Errorf("%s: stderr %q\n%s", format, stderr, stdout)
+		}
+		if format == formatJSON {
+			readDocument(t, stdout)
+		}
+	}
+}
+
+// Without --full a difference has 40 lines.
+func TestPlan_Full(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.nodes["c1"].put("/etc/sysctl.d/99-norca-production.conf", strings.Repeat("vm.swappiness = 7\n", 100))
+	_, stdout, _ := c.readPlan()
+	const more = "\n        ... more lines change (--full shows them)\n"
+	if n := strings.Count(stdout, "        -  vm.swappiness = 7\n"); n != 40 || !strings.Contains(stdout, more) {
+		t.Errorf("%d lines:\n%s", n, stdout)
+	}
+	_, stdout, _ = c.readPlan("--full")
+	if n := strings.Count(stdout, "        -  vm.swappiness = 7\n"); n < 99 || strings.Contains(stdout, more) {
+		t.Errorf("--full: %d lines", n)
+	}
+	_, stdout, _ = c.readPlan("-o", "json")
+	if !strings.Contains(stdout, `"diff_cut": true`) {
+		t.Error("the JSON does not say that the difference is cut")
+	}
+}
+
+// The token of the requests: --token-file, NORCA_TOKEN, and else the stored one.
+func TestPlan_Token(t *testing.T) {
+	c := newFakeCluster(t, strings.Replace(readHead, "security: {", "security: {acl: {enabled: true, auto_bootstrap: false},", 1), 0, nil)
+	c.apply()
+	token := func(args ...string) string {
+		t.Helper()
+		var used []string
+		c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+			if strings.Contains(cmd, "/v1/acl/token/self") {
+				_, name, _ := strings.Cut(cmd, "/cli-")
+				env := c.nodes["s1"].content("/var/lib/norca-deployer/cli-" + name[:len("0123456789abcdef.env")])
+				_, env, _ = strings.Cut(env, "NORCA_TOKEN='")
+				env, _, _ = strings.Cut(env, "'")
+				used = append(used, env)
+				return httpOK + `{"Type":"management"}`, 0, true
+			}
+			return "", 0, false
+		})
+		code, stdout, stderr := c.readPlan(args...)
+		if code != exitOK || stderr != "" || strings.Contains(stdout, "-token-") {
+			t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+		}
+		return strings.Join(used, ",")
+	}
+	if got := token(); got != "" {
+		t.Errorf("without a token %q was used", got)
+	}
+	c.write(".norca-deployer/management-token-eu", "the-token-stored")
+	if got := token(); got != "the-token-stored" {
+		t.Errorf("the stored token: %q", got)
+	}
+	t.Setenv("NORCA_TOKEN", "the-token-env")
+	if got := token(); got != "the-token-env" {
+		t.Errorf("NORCA_TOKEN: %q", got)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("the-token-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := token("--token-file", file); got != "the-token-file" {
+		t.Errorf("--token-file: %q", got)
+	}
+
+	if err := os.WriteFile(file, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, file + "-missing"} {
+		if code, stdout, stderr := c.readPlan("--token-file", path); code != exitError || !strings.Contains(stderr, "--token-file") || stdout != "" {
+			t.Errorf("%s: exit code %d, stderr %q\n%s", path, code, stderr, stdout)
+		}
+	}
+}
+
+// --offline reads no node, so the flags about the nodes do not go with it. An exit code of
+// 0 for "nothing to change" would be a lie.
+func TestPlanOffline_Flags(t *testing.T) {
+	for _, flag := range []string{"--full", "--detailed-exitcode", "--token-file=x"} {
+		code, stdout, stderr := execute(t, "plan", "--offline", flag, "-c", exampleSingleNode)
+		name, _, _ := strings.Cut(flag, "=")
+		if code != exitUsage || stdout != "" || !strings.Contains(stderr, name+" ") {
+			t.Errorf("%s: exit code %d, stdout %q, stderr %q", flag, code, stdout, stderr)
+		}
+	}
+}

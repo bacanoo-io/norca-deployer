@@ -82,7 +82,7 @@ func TestPlanShowsTheSourceOfTheNodes(t *testing.T) {
 	plan := filepath.Join(root, "us-east", "cluster.hcl")
 	const file = "../inventory/us-east/nodes.yaml: "
 
-	code, out, stderr := execute(t, "plan", "-c", plan)
+	code, out, stderr := execute(t, "plan", "--offline", "-c", plan)
 	if code != exitOK {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -97,7 +97,7 @@ func TestPlanShowsTheSourceOfTheNodes(t *testing.T) {
 		}
 	}
 
-	code, out, stderr = execute(t, "plan", "-c", plan, "-o", "json")
+	code, out, stderr = execute(t, "plan", "--offline", "-c", plan, "-o", "json")
 	if code != exitOK {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}
@@ -117,7 +117,7 @@ func TestPlanShowsTheSourceOfTheNodes(t *testing.T) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 
-	code, out, stderr = execute(t, "plan", "-c", exampleSingleNode, "-o", "json")
+	code, out, stderr = execute(t, "plan", "--offline", "-c", exampleSingleNode, "-o", "json")
 	if code != exitOK || strings.Contains(out, `"source": ""`) || strings.Count(out, `"source"`) != 1 { // the one of the release
 		t.Errorf("a plan with its nodes in it (exit code %d, %s):\n%s", code, stderr, out)
 	}
@@ -138,7 +138,7 @@ inventory:
 	if err := os.WriteFile(plan, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, stderr := execute(t, "plan", "-c", plan)
+	code, out, stderr := execute(t, "plan", "--offline", "-c", plan)
 	if code != exitOK {
 		t.Fatalf("exit code %d: %s", code, stderr)
 	}

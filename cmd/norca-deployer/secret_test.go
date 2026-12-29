@@ -127,7 +127,7 @@ func TestNoMasterKeyIsNotAnError(t *testing.T) {
 	}
 	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
 	t.Chdir(t.TempDir())
-	if code, _, stderr := execute(t, "plan", "-c", plan); code != exitOK {
+	if code, _, stderr := execute(t, "plan", "--offline", "-c", plan); code != exitOK {
 		t.Fatalf("exit code = %d (stderr: %q)", code, stderr)
 	}
 }

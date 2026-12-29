@@ -49,9 +49,34 @@ func interruptContexts(parent context.Context, sig <-chan os.Signal, stderr io.W
 	}
 }
 
+// interruptReading gives a command that only reads the context that the first interrupt
+// ends: no step is worth finishing. The second interrupt ends the process, as if nobody
+// handled it. When stop returns, nothing is written to stderr anymore.
+func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Context, stop func()) {
+	sig, release := notifyInterrupts()
+	ctx, cancel := context.WithCancel(parent)
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case <-sig:
+			release()
+			fmt.Fprintln(stderr, "Interrupted: the reading ends, and what was read is printed. Press Ctrl-C again to end at once.")
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		<-ended
+		release()
+		cancel()
+	}
+}
+
 // notifyInterrupts returns a channel of the interrupts of the process and the
-// function that stops the delivery.
-func notifyInterrupts() (<-chan os.Signal, func()) {
+// function that stops the delivery. It is a variable for the tests.
+var notifyInterrupts = func() (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 2)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	return ch, func() { signal.Stop(ch) }
