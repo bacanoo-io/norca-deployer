@@ -1040,13 +1040,13 @@ func (r *Runner) needsRestart(t *target) bool {
 // masters are all servers of the plan, also those that a limited run leaves out:
 // they count for the state of the cluster, and are not started or restarted.
 func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
-	bootstrap := true
+	running := 0
 	for _, t := range masters {
 		if t.wasRunning {
-			bootstrap = false
+			running++
 		}
 	}
-	expectPeers := len(masters)
+	bootstrap := running == 0
 
 	if bootstrap || startsVoterAlone(masters) {
 		if err := r.refuseNewCluster(masters, "no agent was started"); err != nil {
@@ -1072,7 +1072,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 		}
 		for _, t := range masters {
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			if err := r.waitHealthy(t, len(masters)); err != nil {
 				return err
 			}
 			r.restartDone(t)
@@ -1101,18 +1101,12 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			started = append(started, t)
 		}
-		startedPeers := expectPeers
-		if stopped != nil {
-			// The servers not started are no peers yet.
-			startedPeers = len(started)
-			for _, t := range masters {
-				if t.wasRunning {
-					startedPeers++
-				}
-			}
-		}
+		// These are all servers of the plan, unless an interrupt stopped the starts
+		// or a limited run leaves out one that does not run. Such a server is no
+		// peer yet, or autopilot took it out of them.
+		expectPeers := running + len(started)
 		for _, t := range started {
-			if err := r.waitHealthy(t, startedPeers); err != nil {
+			if err := r.waitHealthy(t, expectPeers); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)

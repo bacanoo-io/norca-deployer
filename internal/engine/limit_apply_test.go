@@ -260,6 +260,39 @@ func TestApplyLimit_StoppedServerJoins(t *testing.T) {
 	}
 }
 
+// Two of five servers are lost, and autopilot took both out of the peers. The run repairs one of
+// them: it waits for the servers that run and that it starts, and not for the other lost one.
+func TestApplyLimit_OneOfTwoLostServers(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		peers int
+		runs  bool // the selected server runs, and only restarts
+		err   string
+	}{
+		{"it is a peer again", 4, false, ""},
+		{"it is no peer yet", 3, false, "3 of 4 raft peers"},
+		{"it restarts", 4, true, ""},
+		{"it is no peer after its restart", 3, true, "3 of 4 raft peers"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, masters, _, cluster := testRunner(t, 5, 0)
+			r.Selection = selected(t, r.plan, "10.0.0.4")
+			cluster.peers = tt.peers
+			for i, m := range masters {
+				m.wasRunning, m.leftOut = i < 3 || i == 3 && tt.runs, i != 3
+			}
+			masters[3].changed = true
+			err := r.restartMasters(t.Context(), masters)
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Errorf("err %v, want %q", err, tt.err)
+			}
+			if masters[3].settled != (tt.err == "") {
+				t.Errorf("settled %t", masters[3].settled)
+			}
+		})
+	}
+}
+
 // A server restarts only when the two others are healthy, although the run is not about them,
 // and it must see all three afterwards.
 func TestApplyLimit_OneServer(t *testing.T) {
