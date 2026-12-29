@@ -538,6 +538,7 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		// The addresses on the network cards that the plan names: the checks after
 		// this one, and all files, need them.
 		func() error { return r.resolveAddresses(masters, all) },
+		func() error { return r.checkKeptAddresses(masters) },
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is
 		// prepared: a node prepared early must know its peers prepared later.

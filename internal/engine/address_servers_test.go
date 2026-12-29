@@ -592,6 +592,131 @@ func TestApply_ClusterAddressMoved(t *testing.T) {
 	}
 }
 
+// addressPlan are servers with their addresses in the plan, and agents that listen on all addresses.
+func addressPlan(servers int) string {
+	plan := strings.Replace(serversPlan(servers), "inventory:", "network: {bind_address: 0.0.0.0}\ninventory:", 1)
+	for i := range servers {
+		plan = strings.Replace(plan, "cluster_interface: wg0", fmt.Sprintf("cluster_address: 10.8.0.%d", i+1), 1)
+	}
+	return plan
+}
+
+// The agents listen on all addresses. So the old address of a server works after its restart, and
+// the others keep it. An apply and a plan say so before anything changes. Without bind_address the
+// change works, and bind_address can come back after it.
+func TestApply_AddressMovedOnAllAddresses(t *testing.T) {
+	c, f := appliedRaftServers(t, addressPlan(3))
+	c.plan.Inventory.Masters[1].ClusterAddress = "10.8.0.72"
+	f.next["10.0.0.2"] = "10.8.0.72"
+	before := map[string]map[string][]byte{}
+	for host, h := range c.hosts {
+		before[host] = filesOf(h)
+	}
+	const want = "the others would keep the old address of a server after its restart (nothing was changed): s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72.\n" +
+		"  network.bind_address 0.0.0.0 lets the agents listen on all addresses, so the old one still answers, and the next restart could cost the cluster its leader.\n" +
+		"  Take network.bind_address out of the plan and apply. Then put it back and apply again"
+	run := c.limitedApply(t, nil)
+	if run.err == nil || run.err.Error() != want {
+		t.Errorf("err = %v\nwant  %s", run.err, want)
+	}
+	for host, h := range c.hosts {
+		if len(f.events) != 0 || !maps.EqualFunc(before[host], filesOf(h), slices.Equal[[]byte]) {
+			t.Errorf("%s was changed, events %q", host, f.events)
+		}
+	}
+	if _, notes, _ := c.limitedPreview(t); len(notes.Refusals) != 1 || notes.Refusals[0].Reason != want {
+		t.Errorf("the plan says %v", notes.Refusals)
+	}
+
+	bind := c.plan.Network.BindAddress
+	for _, c.plan.Network.BindAddress = range []string{"", bind} {
+		f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	}
+	if e := f.entry("10.0.0.2"); e.addr != "10.8.0.72" || !e.voter {
+		t.Errorf("the server is in Raft as %+v", e)
+	}
+}
+
+// Which plans the check for an old address that still answers stops.
+func TestCheckKeptAddresses(t *testing.T) {
+	const token = "the-management-token"
+	acl := func(plan string) string {
+		return strings.Replace(plan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+	}
+	second := func(address string) func(c *readCluster, f *raftServers) {
+		return func(c *readCluster, _ *raftServers) { c.plan.Inventory.Masters[1].ClusterAddress = address }
+	}
+	moved := second("10.8.0.72")
+	for _, tt := range []struct {
+		name, plan string
+		change     func(c *readCluster, f *raftServers)
+		limit      []string
+		stored     string
+		want       []string // servers that the error names
+	}{
+		{name: "another address", plan: addressPlan(3), change: moved, want: []string{"s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72"}},
+		{name: "two servers", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
+			moved(c, f)
+			c.plan.Inventory.Masters[2].ClusterAddress = "10.8.0.73"
+		}, want: []string{"s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72", "s3 has 10.8.0.3 in Raft, and the plan gives it 10.8.0.73"}},
+		{name: "all IPv6 addresses", plan: strings.Replace(addressPlan(3), "0.0.0.0", "'::'", 1), change: moved, want: []string{"s2 has 10.8.0.2"}},
+		{name: "the first server does not run", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
+			moved(c, f)
+			stopAgent(c.hosts["10.0.0.1"])
+			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+				return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "'operator' 'api'")
+			})
+		}, want: []string{"s2 has 10.8.0.2"}},
+		{name: "with the stored token", plan: acl(addressPlan(3)), change: moved, stored: token, want: []string{"s2 has 10.8.0.2"}},
+		{name: "a run about the server", plan: addressPlan(3), change: moved, limit: []string{"s2"}, want: []string{"s2 has 10.8.0.2"}},
+
+		{name: "a run about another one", plan: addressPlan(3), change: moved, limit: []string{"s1"}},
+		{name: "no token", plan: acl(addressPlan(3)), change: moved},
+		{name: "a token that the servers refuse", plan: acl(addressPlan(3)), change: moved, stored: "another-token"},
+		{name: "one listen address", plan: strings.Replace(addressPlan(3), "0.0.0.0", "'{{ GetPrivateIP }}'", 1), change: moved},
+		{name: "the same address in another form", plan: addressPlan(3), change: second("::ffff:10.8.0.2")},
+		{name: "a name", plan: addressPlan(3), change: second("server-2.example.com")},
+		{name: "a network card", plan: strings.Replace(serversPlan(3), "inventory:", "network: {bind_address: 0.0.0.0}\ninventory:", 1),
+			change: func(_ *readCluster, f *raftServers) {
+				f.startedAgain("10.0.0.2", "10.8.0.72")
+				f.entry("10.0.0.2").addr, f.entry("10.0.0.2").keeps = "10.8.0.2", 1000
+			}},
+		{name: "nobody reaches it", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
+			moved(c, f)
+			f.cards["10.0.0.2"] = "10.8.0.72"
+		}},
+		{name: "a new server in its place", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
+			moved(c, f)
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
+		}},
+		{name: "the only server", plan: addressPlan(1), change: func(c *readCluster, _ *raftServers) {
+			c.plan.Inventory.Masters[0].ClusterAddress = "10.8.0.71"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, tt.plan)
+			if c.plan.Security.ACL != nil {
+				f.token = token
+				c.storeToken(t, tt.stored)
+			}
+			tt.change(c, f)
+			_, notes, _ := c.limitedPreview(t, tt.limit...)
+			got := fmt.Sprint(notes.Refusals)
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("want %q in %s", want, got)
+				}
+			}
+			if n := strings.Count(got, " in Raft, and the plan gives it "); n != len(tt.want) {
+				t.Errorf("%d servers, want %d: %s", n, len(tt.want), got)
+			}
+			if strings.Contains(got, token) {
+				t.Error("the plan has the token")
+			}
+		})
+	}
+}
+
 // storeToken stores the management token of a cluster, "" for none. The end of an apply does not make
 // one then.
 func (c *readCluster) storeToken(t *testing.T, token string) {

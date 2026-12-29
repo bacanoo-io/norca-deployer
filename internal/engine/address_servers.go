@@ -18,6 +18,51 @@ import (
 // others do not reach it. After the restart the leader takes it out of Raft and adds it again with the
 // new address and without a vote, and autopilot gives it the vote when it was healthy for a while.
 
+// checkKeptAddresses stops a run before its first change when a server that runs would get another
+// address, and network.bind_address lets its agent listen on all of them. The others reach it at its old
+// address after the restart too, so they keep that one and refuse the new one, and the restart of the next
+// server can cost the leader. This is no case of a network card, as Serf listens only at the address of
+// the card then. A run that cannot read the addresses in Raft goes on, and waits for each vote.
+func (r *Runner) checkKeptAddresses(masters []*target) error {
+	if !bindsAll(r.plan.Network.BindAddress) || len(masters) < 2 {
+		return nil
+	}
+	ts := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool {
+		_, card := r.plan.AddressCard(t.node)
+		_, known := plainAddr(t.node.Address())
+		return t.leftOut || t.err != nil || card || !known || !r.isInstalled(t.node)
+	})
+	token, unread := r.voteToken()
+	if unread != "" {
+		return nil
+	}
+	var servers []raftServer
+	for _, t := range ts { // one that does not run has no answer
+		if servers, _, _ = raftConfiguration(t.cli(r, token)); len(servers) > 0 {
+			break
+		}
+	}
+	var kept []string
+	for _, t := range ts {
+		now, _ := plainAddr(t.node.Address())
+		for _, s := range servers {
+			before, known := s.address()
+			if !known || before == now || !r.isRaftServer(s, t.node) {
+				continue
+			}
+			if ok, _ := t.cli(r, "").healthy(0); ok { // else the others gave up its old address
+				kept = append(kept, fmt.Sprintf("%s has %s in Raft, and the plan gives it %s", config.NodeKey(t.node), before, now))
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the others would keep the old address of a server after its restart (nothing was changed): %s.\n"+
+		"  network.bind_address %s lets the agents listen on all addresses, so the old one still answers, and the next restart could cost the cluster its leader.\n"+
+		"  Take network.bind_address out of the plan and apply. Then put it back and apply again", strings.Join(kept, ", "), r.plan.Network.BindAddress)
+}
+
 // movedTimeout is how long a run waits at least for a server that comes back with another address.
 // The others have to find out that nobody is at the old address any more, and to forget it. Only then
 // they take the new one: that needs two to three minutes with the default times of Norca. A server
