@@ -704,9 +704,9 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 		{`"${var.x y}"`, `"${var.x y}" ` + wrong},
 		{`"${var.}"`, `"${var.}" ` + wrong},
 		{`"${var.1x}"`, `"${var.1x}" ` + wrong},
-		{`"a ${var.x:-b}"`, `"${var.x:-b}" ` + wrong},
+		{`"a ${var.x:-b}"`, `"${var.x" ` + wrong},
 		{`"$${var.a b} ${var.x} ${var.x y}"`, `"${var.x y}" ` + wrong},
-		{`"${var.x"`, `"${var." ` + wrong},
+		{`"${var.x"`, `"${var.x" ` + wrong},
 		{`["a", "${var.x y}"]`, `"${var.x y}" ` + wrong},
 		{`${var.x}`, `a value without quotes: a text needs them, also "${var.name}"`},
 		{`["a", ${var.x y}]`, `a value without quotes: a text needs them, also "${var.name}"`},
@@ -735,6 +735,42 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 	_, err := LoadFromFile(planFile(t, "p.hcl", before+stack+"metadata {\n  name = \"${var.x y}\"\n}\n"))
 	if err == nil || !strings.Contains(err.Error(), "p.hcl:12: \"${var.x y}\" "+wrong) {
 		t.Errorf("after another mistake: %v", err)
+	}
+}
+
+// The error of a broken reference shows the reference and nothing that is beside
+// it: there it is another text of the file, which can be a secret.
+func TestParse_BrokenReferenceShowsNoSecret(t *testing.T) {
+	const (
+		secret = "hunter2"
+		env    = "scripts: [{name: a, phase: post_install, inline: b, env: {U: %s, P: \"hunter2\"}}]\n"
+		envHCL = "scripts {\n  name = \"a\"\n  phase = \"post_install\"\n  inline = \"b\"\n  env = { U = %s, P = \"hunter2\" }\n}\n"
+		json   = `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, "scripts": [{"name": "a", "phase": "post_install", "inline": "b", "env": {"U": %s, "P": "hunter2"}}]}`
+	)
+	references := []string{
+		// The } is missing, and one comes later.
+		`"${var.app"`, `"${var.app hunter2"`, `"${var.app -p hunter2 | awk '{print}'"`, `"${ var.app hunter2\"`,
+		// The quote is missing, or one is there too much.
+		`"${var.app}`, `${var.app}"`, `${var.app`, `"${var.app\"}"`, `"${var.app"}"`,
+		// Another form of a reference, with a text after it.
+		`"${var.app:-hunter2}"`, `"${var.app,hunter2}"`, `"${var.app/hunter2}"`, `"${var.app='hunter2'}"`, `"${var.app@hunter2}"`,
+		`"${var.a b} hunter2"`, `"${var.} hunter2"`, `"${var.1x} hunter2 }"`, `"hunter2 ${var.a b}"`, `"${var.a b}hunter2}"`,
+	}
+	for _, ref := range references {
+		for name, src := range map[string]struct {
+			format Format
+			src    string
+		}{
+			"hcl":             {FormatHCL, planHeadHCL + fmt.Sprintf(envHCL, ref)},
+			"hcl and a stack": {FormatHCL, planHeadHCL + "rigger {\n  stack {\n    a = b.c\n  }\n}\n" + fmt.Sprintf(envHCL, ref)},
+			"yaml":            {FormatYAML, keysPlanHead + fmt.Sprintf(env, ref)},
+			"json":            {FormatJSON, fmt.Sprintf(json, ref)},
+		} {
+			_, err := Parse([]byte(src.src), src.format, "")
+			if err != nil && strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: %s shows the secret: %v", name, ref, err)
+			}
+		}
 	}
 }
 

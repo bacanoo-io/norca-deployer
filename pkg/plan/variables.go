@@ -55,6 +55,11 @@ var (
 	// unquotedReferenceRe is such a place at the start of a value of HCL that
 	// has no quotes.
 	unquotedReferenceRe = regexp.MustCompile(`^\$\{\s*var\s*\.`)
+
+	// closedReferenceRe and openReferenceRe are what an error shows of a wrong
+	// reference (shownReference).
+	closedReferenceRe = regexp.MustCompile(`^\$\{[A-Za-z0-9_.\[\] \t-]{0,40}\}`)
+	openReferenceRe   = regexp.MustCompile(`^\$\{[ \t]*var[ \t]*\.[A-Za-z0-9_.\[\]-]{0,40}`)
 )
 
 // variables are the values of the variables block of a plan. A nil *variables
@@ -530,8 +535,13 @@ func firstWrongReference(text string) string {
 
 // notReference is the error of a text that begins with a wrong reference.
 func notReference(text string) error {
-	return fmt.Errorf("%q is not a reference to a variable: the form is ${var.name}, without spaces, "+
-		"and a name has only letters, digits, _ and -. For a text that stays as it is, write $${ in place of ${", shownReference(text))
+	what := "this"
+	if shown := shownReference(text); shown != "" {
+		what = fmt.Sprintf("%q", shown)
+	}
+
+	return fmt.Errorf("%s is not a reference to a variable: the form is ${var.name}, without spaces, "+
+		"and a name has only letters, digits, _ and -. For a text that stays as it is, write $${ in place of ${", what)
 }
 
 // fits reports whether a key of the type t takes a value.
@@ -842,17 +852,16 @@ func formOfType(t reflect.Type) string {
 	return formNumber
 }
 
-// shownReference is a wrong reference for an error: up to its end, or only its
-// beginning when the end is on another line or far away. There it is more
-// likely a text of another kind, which can be a secret.
+// shownReference is a wrong reference for an error, "" when there is nothing to
+// show. It has only characters that a reference can have. At another one it
+// ends, and without a } at the first space already: what comes after it is
+// another text of the file, which can be a secret.
 func shownReference(text string) string {
-	const limit = 40
-
-	if end := strings.IndexAny(text, "}\n"); end > 0 && end < limit && text[end] == '}' {
-		return text[:end+1]
+	if shown := closedReferenceRe.FindString(text); shown != "" {
+		return shown
 	}
 
-	return "${var."
+	return openReferenceRe.FindString(text)
 }
 
 // atLine names a key in an error, with its line where the format tells it.
