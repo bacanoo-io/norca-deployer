@@ -530,18 +530,7 @@ func (s *statusRun) serverLines() []StatusLine {
 		line("acl_token", "ACL token", LevelWarn, "%v", c.tokenErr)
 	}
 	s.leaderLine(line)
-	switch want := len(s.servers); {
-	case c.peersErr != nil:
-		line("peers", "peers", levelOf(c.peersErr), "%v", c.peersErr)
-	case len(c.peers) != want:
-		servers := "servers"
-		if want == 1 {
-			servers = "server"
-		}
-		line("peers", "peers", LevelWarn, "%d, the plan has %d %s", len(c.peers), want, servers)
-	default:
-		line("peers", "peers", LevelOK, "%d, as in the plan", want)
-	}
+	res = append(res, s.peersLine())
 	tolerance := fmt.Sprintf("%d servers can fail", c.health.FailureTolerance)
 	if c.health.FailureTolerance == 1 {
 		tolerance = "1 server can fail"
@@ -574,6 +563,68 @@ func (s *statusRun) serverLines() []StatusLine {
 		}
 	}
 	return res
+}
+
+// peersLine compares the servers of Raft with those of the plan.
+func (s *statusRun) peersLine() StatusLine {
+	c := &s.cluster
+	d := lineDraft{Kind: "peers", Name: "peers"}
+	if c.peersErr != nil {
+		d.say(levelOf(c.peersErr), "%v", c.peersErr)
+		return d.line()
+	}
+	var strangers []string
+	allKnown := true
+	for _, address := range c.peers {
+		known, certain := s.inPlan(address)
+		if !known && certain {
+			strangers = append(strangers, s.serverName(address))
+		}
+		allKnown = allKnown && known
+	}
+	text := strings.Join(strangers, ", ") + " is not in the plan"
+	if len(strangers) > 1 {
+		text = strings.Join(strangers, ", ") + " are not in the plan"
+	}
+	switch want := len(s.servers); {
+	case len(c.peers) != want:
+		servers := "servers"
+		if want == 1 {
+			servers = "server"
+		}
+		d.say(LevelWarn, "%d, the plan has %d %s", len(c.peers), want, servers)
+		if len(strangers) > 0 {
+			d.say(LevelWarn, "%s", text)
+		}
+	case len(strangers) > 0:
+		d.say(LevelWarn, "%d, but %s", want, text)
+	case !allKnown:
+		d.say(LevelOK, "%d, as many as in the plan", want)
+	default:
+		d.say(LevelOK, "%d, as in the plan", want)
+	}
+	return d.line()
+}
+
+// inPlan says whether the plan has the server with an address in Raft. That is certain when
+// the plan tells the addresses, or when the servers name it.
+func (s *statusRun) inPlan(address string) (known, certain bool) {
+	addresses, names := true, true
+	for _, n := range s.servers {
+		addr := s.address(n)
+		if addr.IsValid() && addr == ipOf(address) {
+			return true, true
+		}
+		addresses = addresses && addr.IsValid()
+		names = names && s.canBeFound(n)
+	}
+	for i := range s.cluster.members {
+		m := &s.cluster.members[i]
+		if m.address() == address {
+			return slices.ContainsFunc(s.servers, func(n *nodeState) bool { return s.isServer(n, m.Name, address) }), names
+		}
+	}
+	return false, addresses
 }
 
 func (s *statusRun) leaderLine(line func(kind, name, level, format string, args ...any)) {

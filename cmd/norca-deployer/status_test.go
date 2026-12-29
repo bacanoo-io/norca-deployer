@@ -304,7 +304,7 @@ func TestStatus_Attention(t *testing.T) {
 			[]string{"  ok        last backup   not asked: the plan has the backups off"}},
 		{"another number of peers", func(_ *testing.T, c *statusCluster) {
 			c.api["/v1/status/peers"] = `["127.0.0.1:4647","127.0.0.9:4647"]`
-		}, exitChanges, []string{"  warn      peers       2, the plan has 1 server"}},
+		}, exitChanges, []string{"  warn      peers       2, the plan has 1 server; 127.0.0.9:4647 is not in the plan"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newStatusCluster(t, 2)

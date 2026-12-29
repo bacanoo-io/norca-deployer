@@ -491,7 +491,7 @@ func TestStatus_Servers(t *testing.T) {
 	f.answers[sealPath] = `{"Servers":[{"Name":"s1","Sealed":true,"Threshold":3,"Progress":1},{"Name":"s2","SecretCoreRecovery":true},{"Name":"s3","SecretCoreInitialized":true,"SecretCoreSealed":true}]}`
 	f.answers[healthPath] = `{"Healthy":true,"FailureTolerance":1,"Servers":[{"Name":"s1.eu","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true},` +
 		`{"Name":"s2.eu","SerfStatus":"alive","Healthy":true,"Voter":true,"ClockDiffers":true,"ClockAhead":"7s"},{"Name":"s9.eu","SerfStatus":"left","Healthy":false,"Voter":true}]}`
-	f.answers[peersPath] = `["a","b"]`
+	f.answers[peersPath] = `["10.0.0.1:4647","10.0.0.3:4647"]`
 	res := c.status(t, c.runner())
 	sameLines(t, linesOf(res.Servers), []string{"ok leader: s1", "warn peers: 2, the plan has 3 servers", "ok autopilot: healthy, 1 server can fail",
 		"error s1: sealed (1 of 3 shares entered); leader, voter",
@@ -634,6 +634,40 @@ func TestStatus_ServerWithoutName(t *testing.T) {
 	// The plan does not tell the addresses, so it can be a server of the plan.
 	c.plan.Network.InterfacePrefix = "wg"
 	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[6:], []string{"warn 10.0.0.9:4647: the other servers do not know its name; the other servers do not reach it (none); voter"})
+}
+
+// The number of the Raft peers can be right with one of them wrong.
+func TestStatus_Peers(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	line := func() string { return linesOf(c.status(t, c.runner()).Servers)[1] }
+	for answer, want := range map[string]string{
+		`["10.0.0.1:4647","10.0.0.2:4647","10.0.0.9:4647"]`:                  "warn peers: 3, but 10.0.0.9:4647 is not in the plan",
+		`["10.0.0.1:4647","10.0.0.2:4647","10.0.0.3:4647","[fd00::9]:4647"]`: "warn peers: 4, the plan has 3 servers; [fd00::9]:4647 is not in the plan",
+		`["10.0.0.1:4647","10.0.0.8:4647","10.0.0.9:4647"]`:                  "warn peers: 3, but 10.0.0.8:4647, 10.0.0.9:4647 are not in the plan",
+	} {
+		f.answers[peersPath] = answer
+		if got := line(); got != want {
+			t.Errorf("%s: got %q, want %q", answer, got, want)
+		}
+	}
+	// A server of the plan with another address, and one that the servers name.
+	f.answers[peersPath] = `["10.0.0.1:4647","10.0.0.2:4647","10.8.0.3:4647"]`
+	member := func(name string) {
+		f.answers[membersPath] = `{"Members":[{"Name":"` + name + `.eu","Tags":{"rpc_addr":"10.8.0.3","port":"4647"}}]}`
+	}
+	member("s3")
+	if got := line(); got != "ok peers: 3, as in the plan" {
+		t.Errorf("got %q", got)
+	}
+	member("s7")
+	if got := line(); got != "warn peers: 3, but s7 is not in the plan" {
+		t.Errorf("got %q", got)
+	}
+	// The plan does not have the addresses, and nobody may see the names: the number is all.
+	c.plan.Network.InterfacePrefix, f.answers[membersPath] = "wg", "< HTTP/1.1 403 Forbidden\nPermission denied"
+	if got := line(); got != "ok peers: 3, as many as in the plan" {
+		t.Errorf("got %q", got)
+	}
 }
 
 // The addresses of the plan are not those of the cluster when an interface is matched. And an
