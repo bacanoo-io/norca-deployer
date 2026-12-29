@@ -146,14 +146,24 @@ apk_require() {
   apk_has "$1" "$2" || die "package $1${2:+ $2} is installed from the local file $3 on the deployer machine: install it into the image first"
 }
 
-# apk_plan NAME VERSION says in a plan what the install does with a package
-# that is not as it must be. The version comes from the indexes that the node
-# has: a plan loads none.
+# apk_offers NAME TAG prints the version that apk add NAME@TAG takes (TAG can be
+# ''), from the indexes that the node has. apk policy lists each version, the
+# newest last, with its repositories. One with a tag counts only for that tag, and
+# then before the others.
+apk_offers() {
+  apk policy --no-network "$1" 2>/dev/null | awk -v tag="$2" '
+    /^  [^ ]/ { version = $1; sub(/:$/, "", version); next }
+    /^    @/ { if ($1 == "@" tag) tagged = version; next }
+    /^    / && $1 != "lib/apk/db/installed" { plain = version }
+    END { print tagged != "" ? tagged : plain }'
+}
+
+# apk_plan NAME VERSION TAG says in a plan what the install does with a package
+# that is not as it must be.
 apk_plan() {
   apk_to=$2
   if [ -z "$apk_to" ] && [ -z "$plan_after" ]; then
-    apk_to=$(apk search --no-network -x "$1" 2>/dev/null | awk 'NF && !n++')
-    apk_to=${apk_to#"$1"-}
+    apk_to=$(apk_offers "$1" "${3:-}")
   fi
   plan_package "$1" "$(apk_version "$1")" "$apk_to"
 }
@@ -190,6 +200,8 @@ func (Apk) Arch(goarch string) string { return config.ApkArch(goarch) }
 // as apk add takes it, and the entry /etc/apk/world must have.
 type apkPackage struct {
 	name, version string
+	// tag is the tag of its repository, "" without one.
+	tag string
 	// spec is what the install asks for: name[@tag][=version].
 	spec string
 	// world is the entry of /etc/apk/world: the spec of a held package
@@ -204,11 +216,12 @@ type apkPackage struct {
 // apkPackageOf returns the world entries of a package of the repositories.
 func apkPackageOf(p *config.HostPackage) apkPackage {
 	q := connector.ShellQuote
-	name := p.Name
+	name, tag := p.Name, ""
 	if p.Repository != "" {
-		name += "@norca-" + p.Repository
+		tag = "norca-" + p.Repository
+		name += "@" + tag
 	}
-	ap := apkPackage{name: p.Name, version: p.Version, spec: name, world: q(name)}
+	ap := apkPackage{name: p.Name, version: p.Version, tag: tag, spec: name, world: q(name)}
 	if p.Version != "" {
 		ap.spec = name + "=" + p.Version
 	}
@@ -339,7 +352,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		var check, specs, fixups, plan []string
 		for _, p := range pkgs {
 			check = append(check, "apk_has "+q(p.name)+" "+q(p.version), "apk_world "+p.world)
-			plan = append(plan, "if ! apk_has "+q(p.name)+" "+q(p.version)+"; then\n  apk_plan "+q(p.name)+" "+q(p.version)+"\n"+
+			plan = append(plan, "if ! apk_has "+q(p.name)+" "+q(p.version)+"; then\n  apk_plan "+q(p.name)+" "+q(p.version)+" "+q(p.tag)+"\n"+
 				"elif ! apk_world "+p.world+"; then\n  log \"package "+p.name+": its entry in "+apkWorld+" becomes \""+p.world+"\nfi")
 			specs = append(specs, q(p.spec))
 			if p.fixup != "" {

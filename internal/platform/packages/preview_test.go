@@ -827,6 +827,17 @@ search)
   case " $* " in *' --no-network '*) ;; *) echo x >>"$DB/indexes" ;; esac
   for name in "$@"; do :; done
   if [ -f "$DB/candidate/$name" ]; then echo "$name-$(cat "$DB/candidate/$name")"; fi ;;
+policy)
+  case " $* " in *' --no-network '*) ;; *) echo x >>"$DB/indexes" ;; esac
+  for name in "$@"; do :; done
+  if [ -f "$DB/candidate/$name" ] || [ -n "$(version "$name")" ]; then echo "$name policy:"; fi
+  if [ -n "$(version "$name")" ]; then echo "  $(version "$name"):"; echo '    lib/apk/db/installed'; fi
+  if [ -f "$DB/candidate/$name" ]; then
+    printf '  0.1-r0:\n    https://apk.example.com/old\n  %s:\n    https://apk.example.com/main\n' "$(cat "$DB/candidate/$name")"
+  fi
+  for f in "$DB/candidate/$name"@*; do
+    if [ -f "$f" ]; then printf '  %s:\n    @%s https://apk.example.com/x\n' "$(cat "$f")" "${f#*@}"; fi
+  done ;;
 info) for f in "$@"; do :; done; [ -f "$DB/owned/${f##*/}" ] ;;
 add)
   case " $* " in *' --no-network '*) ;; *) echo x >>"$DB/indexes" ;; esac
@@ -840,7 +851,10 @@ add)
       case $a in
       /*) read -r name v <"$a"; install "$name" "$v" "$name><Q1=" ;;
       *=*) name=${a%%=*}; install "${name%%@*}" "${a#*=}" "$a" ;;
-      *) name=${a%%@*}; v=$(version "$name"); install "$name" "${v:-$(cat "$DB/candidate/$name")}" "$a" ;;
+      *)
+        name=${a%%@*}; v=$(version "$name"); c=$DB/candidate/$name
+        if [ -f "$DB/candidate/$a" ]; then c=$DB/candidate/$a; fi
+        install "$name" "${v:-$(cat "$c")}" "$a" ;;
       esac ;;
     esac
   done ;;
@@ -893,10 +907,18 @@ func TestApkPreview(t *testing.T) {
 		n.put("/db/next/late", "1-r0\n")
 		hp.Apk.Install[3].Hold = true
 		hp.Apk.Install = append(hp.Apk.Install, config.HostPackage{Name: "less"}, config.HostPackage{Name: "late"})
+		// A tagged repository is there only for the packages that name it.
+		n.put("/db/candidate/less@norca-mine", "700-r0\n")
+		n.put("/db/candidate/nmap", "8-r0\n")
+		n.put("/db/candidate/nmap@norca-mine", "7-r0\n")
+		n.put("/db/candidate/curl", "8.9-r0\n")
+		hp.Apk.Install = append(hp.Apk.Install, config.HostPackage{Name: "nmap", Repository: "mine"}, config.HostPackage{Name: "curl", Repository: "mine"})
 		n.check(apkSteps(t, hp, Context{}),
 			"run package tree: its entry in /etc/apk/world becomes tree=2.1-r0",
 			"run package less 643-r0 is installed",
-			"run package late is installed, version known after the indexes are read")
+			"run package late is installed, version known after the indexes are read",
+			"run package nmap 7-r0 is installed",
+			"run package curl 8.9-r0 is installed")
 
 		// One more repository in the same file.
 		hp.Apk.Repositories = append(hp.Apk.Repositories, config.ApkRepository{Name: "more", URL: "https://apk.example.com/more"})

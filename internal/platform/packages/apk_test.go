@@ -73,10 +73,10 @@ func TestApkPackageOf(t *testing.T) {
 		{"held at the installed version", config.HostPackage{Name: "jq", Hold: true},
 			apkPackage{name: "jq", spec: "jq", world: `"jq=$(apk_version 'jq')"`, fixup: `"jq=$(apk_version 'jq')"`}},
 		{"a version, not held", config.HostPackage{Name: "norca-agent", Version: "0.3.0-r1", Repository: "mine"},
-			apkPackage{name: "norca-agent", version: "0.3.0-r1", spec: "norca-agent@norca-mine=0.3.0-r1", world: "'norca-agent@norca-mine'", fixup: "'norca-agent@norca-mine'"}},
+			apkPackage{name: "norca-agent", version: "0.3.0-r1", tag: "norca-mine", spec: "norca-agent@norca-mine=0.3.0-r1", world: "'norca-agent@norca-mine'", fixup: "'norca-agent@norca-mine'"}},
 		{"any version", config.HostPackage{Name: "tree"}, apkPackage{name: "tree", spec: "tree", world: "'tree'"}},
 		{"tagged, held at the installed version", config.HostPackage{Name: "x", Repository: "mine", Hold: true},
-			apkPackage{name: "x", spec: "x@norca-mine", world: `"x@norca-mine=$(apk_version 'x')"`, fixup: `"x@norca-mine=$(apk_version 'x')"`}},
+			apkPackage{name: "x", tag: "norca-mine", spec: "x@norca-mine", world: `"x@norca-mine=$(apk_version 'x')"`, fixup: `"x@norca-mine=$(apk_version 'x')"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
