@@ -814,3 +814,227 @@ func TestFollow_APollAfterAnotherWriter(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// replan has a new process take a changed plan of the binding, as a reload does.
+func (f *follower) replan(t *testing.T, change func(*config.GitOpsBinding)) {
+	t.Helper()
+	f.Close()
+	repo, webhook := *f.b.Forgejo, config.WebhookConfig{}
+	if f.b.Webhook != nil {
+		webhook = *f.b.Webhook
+	}
+	f.b.Forgejo, f.b.Webhook = &repo, &webhook
+	change(&f.b)
+	f.start(t)
+}
+
+func (r *releaseRepo) branchAt(t *testing.T, name, commit string) {
+	t.Helper()
+	if err := r.repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(name), plumbing.NewHash(commit))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A tag that a push chose before the plan chose something else does not come back
+// when the plan lets a push choose again: the binding stays at the branch.
+func TestFollow_AnOldTagDoesNotComeBack(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		away, back func(*follower) func(*config.GitOpsBinding)
+		meanwhile  string
+	}{
+		{"a pin that goes", func(*follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Forgejo.Ref, b.Forgejo.Branch = "v2", "" }
+		}, func(f *follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Forgejo.Ref, b.Forgejo.Branch = "", f.repo.branch }
+		}, "v2"},
+		{"filters that come back", func(*follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil }
+		}, func(*follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Webhook.FilterTags = []string{"v*"} }
+		}, "the head of the branch"},
+		// The filters let in no tag any more, and still a branch.
+		{"filters of branches", func(*follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) {
+				b.Webhook.FilterTags, b.Webhook.FilterBranches = nil, []string{"release-*"}
+			}
+		}, func(*follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Webhook.FilterTags = []string{"v*"} }
+		}, "the head of the branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			f.replan(t, tc.away(f))
+			f.poll(t)
+			f.wantApplied(t, "the changed plan", "v1", tc.meanwhile)
+			if st := f.status(t); st.FollowedRef != "" || st.LastGoodRef != "" || st.FollowedRepo != "" {
+				t.Fatalf("the status still names what no longer counts: %+v", st)
+			}
+			f.replan(t, tc.back(f))
+			f.poll(t)
+			f.poll(t)
+			want := []string{"v1", tc.meanwhile}
+			if tc.meanwhile != "the head of the branch" {
+				want = append(want, "the head of the branch")
+			}
+			f.wantApplied(t, "the plan of before", want...)
+			f.push(t, "v1")
+			f.wantApplied(t, "a push", append(want, "v1")...)
+		})
+	}
+}
+
+// A branch that a push chose counts while the filters let it in, and only in the
+// repository of the push. After that the binding goes to the branch of the plan.
+func TestFollow_ABranchThatNoLongerCounts(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *follower) func(*config.GitOpsBinding){
+		"other filters": func(*testing.T, *follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) {
+				b.Forgejo.Branch, b.Webhook.FilterBranches = "production", []string{"production"}
+			}
+		},
+		"another repository": func(t *testing.T, f *follower) func(*config.GitOpsBinding) {
+			t.Helper()
+			return func(b *config.GitOpsBinding) { b.Forgejo.URL, b.Forgejo.Branch = f.repo.copy(t), "production" }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollower(t)
+			f.repo.branchAt(t, "release-1", f.repo.v1)
+			f.repo.branchAt(t, "production", f.repo.v2)
+			f.b.Webhook = &config.WebhookConfig{SecretKey: "s", FilterBranches: []string{"release-*"}}
+			f.RegisterBinding(f.b)
+			f.Schedule("b", &WebhookEvent{Event: "push", Branch: "release-1"})
+			f.settle(t)
+			f.poll(t)
+			f.wantApplied(t, "the pushed branch", "v1")
+
+			f.replan(t, change(t, f))
+			if opts := FollowOptions(&f.b, f.status(t)); opts.Branch != "production" {
+				t.Fatalf("apply takes the branch %q", opts.Branch)
+			}
+			f.ScheduleFollowed("b")
+			f.settle(t)
+			f.poll(t)
+			f.wantApplied(t, "the changed plan", "v1", "v2")
+			if st := f.status(t); st.FollowedRef != "" || st.FollowedRepo != "" {
+				t.Fatalf("status %+v", st)
+			}
+		})
+	}
+}
+
+// copy is the URL of a second repository with the same content.
+func (r *releaseRepo) copy(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(r.dir)); err != nil {
+		t.Fatal(err)
+	}
+	return "file://" + filepath.ToSlash(dir)
+}
+
+// A tag that the filters no longer let in, or that a push chose in another
+// repository: nobody knows which version is released, so nothing runs by itself,
+// and the status says what the binding waits for. A push that the filters let in
+// runs, and so does gitops sync.
+func TestFollow_ATagThatNoLongerCounts(t *testing.T) {
+	const ends = "; a push that its webhook filters let in, or gitops sync, ends that"
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *follower) func(*config.GitOpsBinding)
+		says   string
+		tag    string // of the push that runs again
+	}{
+		{"other filters", func(*testing.T, *follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) { b.Webhook.FilterTags = []string{"rel-*"} }
+		}, "it follows the tag v1, which its webhook filters no longer let in" + ends, "rel-2"},
+		{"another repository", func(t *testing.T, f *follower) func(*config.GitOpsBinding) {
+			t.Helper()
+			return func(b *config.GitOpsBinding) { b.Forgejo.URL = f.repo.copy(t) }
+		}, "it follows the tag v1 of another repository than the one it names now" + ends, "v2"},
+	} {
+		for _, goesOn := range []string{"a push", "gitops sync"} {
+			t.Run(tc.name+", "+goesOn, func(t *testing.T) {
+				f := newFollower(t)
+				f.repo.tag(t, "rel-2", f.repo.v2)
+				f.b.Policy.Window = "Mon-Fri 07:00-19:00 UTC"
+				f.RegisterBinding(f.b)
+				f.push(t, "v1")
+				f.replan(t, tc.change(t, f))
+
+				f.ScheduleFollowed("b")
+				f.settle(t)
+				f.poll(t)
+				f.ScheduleTrigger("b", triggerWindow, nil)
+				f.settle(t)
+				f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Tag: "v1", CommitSHA: f.repo.v1})
+				f.settle(t)
+				f.wantApplied(t, "after the change", "v1")
+				st := f.status(t)
+				if st.FollowedRef != "refs/tags/v1" || !strings.HasSuffix(st.LastPollError, tc.says) || st.Phase != PhaseInSync {
+					t.Fatalf("status %+v, want %s", st, tc.says)
+				}
+				for _, named := range []bool{false, true} {
+					held, err := st.Held(&f.b, f.now(), named, nil)
+					if want := map[bool]string{false: tc.says}[named]; err != nil || held != want {
+						t.Fatalf("held %q, %v, want %q", held, err, want)
+					}
+				}
+				if left, err := st.LeftOut(&f.b, f.now(), nil); err != nil || left != tc.says {
+					t.Fatalf("left out %q, %v", left, err)
+				}
+				// --force runs the tag.
+				if opts := FollowOptions(&f.b, st); opts.Tag != "v1" || opts.Branch != "" {
+					t.Fatalf("options %+v", opts)
+				}
+
+				want := "the head of the branch"
+				if goesOn == "a push" {
+					want = "v2"
+					f.push(t, tc.tag)
+				} else {
+					f.sync(t)
+				}
+				if st := f.status(t); st.LastPollError != "" {
+					t.Fatalf("after %s, without a poll: %+v", goesOn, st)
+				}
+				f.poll(t)
+				f.wantApplied(t, goesOn, "v1", want)
+				if st := f.status(t); st.LastPollError != "" || st.Phase != PhaseInSync {
+					t.Fatalf("after %s: %+v", goesOn, st)
+				}
+			})
+		}
+	}
+}
+
+// The status names the repository without its credentials, and the same one by
+// another URL is not another one.
+func TestFollow_TheRepositoryOfAPush(t *testing.T) {
+	st := &BindingStatus{}
+	b := &config.GitOpsBinding{Name: "b", Webhook: &config.WebhookConfig{FilterTags: []string{"v*"}},
+		Forgejo: &config.RepoConfig{URL: "https://user:s3cr3t@Git.example.com:3000/Acme/Platform.git"}}
+	st.follow(chosenAt(b, "refs/tags/v1"))
+	if st.FollowedRepo == "" || strings.Contains(st.FollowedRepo, "s3cr3t") {
+		t.Fatalf("repository %q", st.FollowedRepo)
+	}
+	for url, same := range map[string]bool{
+		"https://git.example.com:3000/acme/platform": true,
+		"git@git.example.com:acme/platform.git":      true,
+		"https://git.example.com/acme/other.git":     false,
+		"https://other.example.com/acme/platform":    false,
+	} {
+		b.Forgejo.URL = url
+		if f := followsOf(b, st); f.ref != "refs/tags/v1" || (f.waits == "") != same {
+			t.Errorf("%s: %+v", url, f)
+		}
+	}
+	local := &config.GitOpsBinding{Name: "b", Webhook: b.Webhook, Forgejo: &config.RepoConfig{URL: "/srv/one"}}
+	st.follow(chosenAt(local, "refs/tags/v1"))
+	local.Forgejo.URL = "/srv/two"
+	if f := followsOf(local, st); f.waits == "" {
+		t.Errorf("a local path: %+v", f)
+	}
+}

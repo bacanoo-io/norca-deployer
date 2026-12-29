@@ -42,16 +42,17 @@ func StatusRight(b *config.GitOpsBinding) string {
 // commit and one that a newer version replaced: a person may run them again. head
 // gives the commit that the run is about to apply. It is asked only for a pause
 // that a new commit ends and for a rejected version, because it needs the Git host
-// and the secrets of the binding.
-func (st *BindingStatus) Held(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (string, error) {
-	held, _, err := st.held(b, now, head)
+// and the secrets of the binding. named says that a person named the version: what
+// the binding follows does not matter then.
+func (st *BindingStatus) Held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (string, error) {
+	held, _, err := st.held(b, now, named, head)
 	return held, err
 }
 
 // LeftOut says why an apply leaves the binding out, as Held does. For a rejected
 // version it also names the commands that run it again.
 func (st *BindingStatus) LeftOut(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (string, error) {
-	held, rejected, err := st.held(b, now, head)
+	held, rejected, err := st.held(b, now, false, head)
 	if rejected {
 		held += ", and " + RunsAgain(b, st)
 	}
@@ -71,13 +72,16 @@ func RunsAgain(b *config.GitOpsBinding, st *BindingStatus) string {
 }
 
 // held is Held, and reports whether a rejected version is the reason.
-func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, head func() (string, error)) (why string, rejected bool, err error) {
+func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (why string, rejected bool, err error) {
 	paused := "it is paused" + reason(st.PauseReason)
 	if st.hardPaused() {
 		return paused + "; gitops resume ends the pause", false, nil
 	}
 	if at, closed := windowOpens(b, now); closed {
 		return "it is outside its change window " + b.Policy.Window + ", which opens at " + at.UTC().Format(time.RFC3339), false, nil
+	}
+	if waits := followsOf(b, st).waits; waits != "" && !named {
+		return waits, false, nil
 	}
 	refused := st.RejectedCommit != "" && !st.Replaced()
 	if !st.Paused && !refused {

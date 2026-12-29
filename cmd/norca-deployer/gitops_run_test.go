@@ -537,3 +537,35 @@ func TestGitOpsRun_AHeldWorkbookBinding(t *testing.T) {
 		})
 	}
 }
+
+// A binding whose followed tag the filters no longer let in does not run by
+// itself: gitops run says why, and --force runs the tag. A flag that names the
+// version, and a run that only plans, are not stopped.
+func TestGitOpsRun_ATagThatNoLongerCounts(t *testing.T) {
+	repo := newBoundRepo(t)
+	v2 := repo.commit(t, "v2", nil)
+	head := repo.commit(t, "", nil)
+	plan := repo.plan(t, "", "        webhook:\n          secret_key: s\n          filter_tags: ['rel-*']\n")
+	const says = "it follows the tag v2, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"
+	for name, tc := range map[string]struct {
+		flags []string
+		code  int
+		ran   []string
+		warns string
+	}{
+		"no flag":          {nil, exitBlocked, nil, "[ERROR] gitops binding platform: blocked: " + says + ", and --force runs the binding anyway\n"},
+		"--force":          {[]string{"--force"}, exitOK, []string{v2}, "[WARN] --force runs the binding platform, but " + says + "\n"},
+		"--branch":         {[]string{"--branch", "main"}, exitOK, []string{head}, ""},
+		"--tag":            {[]string{"--tag", "v2"}, exitOK, []string{v2}, ""},
+		"--mode plan-only": {[]string{"--mode", "plan-only"}, exitOK, []string{v2}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" })
+			code, stdout, stderr := execute(t, append([]string{"gitops", "run", "-c", plan, "--server", server}, tc.flags...)...)
+			if code != tc.code || stderr != tc.warns || !slices.Equal(c.plans(), tc.ran) {
+				t.Fatalf("code %d, ran %v\nstdout %s\nstderr %s", code, c.plans(), stdout, stderr)
+			}
+		})
+	}
+}

@@ -56,9 +56,12 @@ type BindingStatus struct {
 	LastGoodCommit string `json:"lastGoodCommit,omitempty"`
 	// FollowedRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
 	// that the binding follows, when a push that its webhook filters let in
-	// chose another one than its plan names (follow.go). LastGoodRef is what
-	// the status of an earlier version has in its place.
+	// chose another one than its plan names (follow.go), and FollowedRepo the
+	// repository of that push, without credentials: a tag of the same name in
+	// another repository is another version. LastGoodRef is what the status of
+	// an earlier version has in place of FollowedRef.
 	FollowedRef      string    `json:"followedRef,omitempty"`
+	FollowedRepo     string    `json:"followedRepo,omitempty"`
 	LastGoodRef      string    `json:"lastGoodRef,omitempty"`
 	LastOperation    string    `json:"lastOperation,omitempty"`
 	LastRun          time.Time `json:"lastRun,omitzero"`

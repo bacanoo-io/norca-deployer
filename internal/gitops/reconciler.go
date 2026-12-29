@@ -42,7 +42,7 @@ type Reconciler struct {
 	head func(ctx context.Context, opts *FetchOptions) (string, error)
 	// chosen are the tags and branches that pushes and gitops sync chose for
 	// the bindings and that the status does not have yet (choose).
-	chosen map[string]string
+	chosen map[string]choice
 	// tree runs the tree bindings.
 	tree TreeApplier
 	// noPoll turns the polls off; the drift checks go on.
@@ -109,7 +109,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		statusLocks:  make(map[string]*sync.Mutex),
 		now:          time.Now,
 		head:         HeadCommit,
-		chosen:       make(map[string]string),
+		chosen:       make(map[string]choice),
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
 		loops:        make(map[string]*loopSet),
@@ -232,27 +232,32 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		r.statusLocks[b.Name] = lock
 	}
 	store, metrics := r.store, r.metrics
+	// A run that started before a change of the plan has the binding of then.
+	present, registered := r.bindings[b.Name]
 	r.mu.Unlock()
 
 	lock.Lock()
 	defer lock.Unlock()
 
-	ref, chosen := r.chosenFor(b.Name)
+	pick, chosen := r.chosenFor(b.Name)
 	if change == nil {
 		st, err := store.Load(ctx, b)
 		if err != nil {
 			return nil, err
 		}
-		if chosen && !st.follow(ref) {
+		if chosen && !st.follow(pick) {
 			// The status has it already.
-			r.recorded(b.Name, ref)
+			r.recorded(b.Name, pick)
 		}
 		metrics.observe(b.Name, st)
 		return st, nil
 	}
 	st, err := store.Change(ctx, b, func(st *BindingStatus) {
 		if chosen {
-			st.follow(ref)
+			st.follow(pick)
+		}
+		if registered {
+			st.keepFollowed(&present)
 		}
 		change(st)
 		st.Updated = r.now()
@@ -261,7 +266,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		return st, err
 	}
 	if chosen {
-		r.recorded(b.Name, ref)
+		r.recorded(b.Name, pick)
 	}
 	metrics.observe(b.Name, st)
 	return st, nil
@@ -542,7 +547,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	}
 	b := r.bindings[name]
 	if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
-		r.choose(name, ref)
+		r.choose(name, chosenAt(&b, ref))
 		d.pushed = true
 	}
 	if d.pending != nil && triggerWeight(trigger) < triggerWeight(d.trigger) {
@@ -710,10 +715,17 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	// branch: the run takes the one that the binding follows.
 	if trigger == triggerWindow || (event != nil && event.Event == eventFollowed) {
 		event = followedEvent(&binding, st)
+		if waits := followsOf(&binding, st).waits; waits != "" {
+			log("SKIPPED", "Nothing runs by itself: "+waits, nil)
+			metrics.ran(binding.Name, "skipped", 0)
+			// Without polls nothing else tells the status.
+			r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.LastPollError = errWaits(waits).Error() })
+			return nil
+		}
 	}
 	// A poll looks at the tag or branch that the binding followed then. When
 	// a push chose another one since, a run would bring the older one back.
-	if ref, ok := chosenRef(&binding, event); ok && trigger == triggerPoll && ref != followedRef(&binding, st) {
+	if ref, ok := chosenRef(&binding, event); ok && trigger == triggerPoll && (ref != followedRef(&binding, st) || followsOf(&binding, st).waits != "") {
 		log("SKIPPED", "The binding follows another tag or branch since the poll looked", nil)
 		metrics.ran(binding.Name, "skipped", 0)
 		return nil
@@ -1243,7 +1255,10 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The binding status was not read: the poll does not look", Error: serr.Error()})
 			return
 		}
-		ref = followedRef(&env.binding, st)
+		f := followsOf(&env.binding, st)
+		if ref = f.ref; f.waits != "" {
+			err = errWaits(f.waits)
+		}
 		pointAt(opts, ref)
 	}
 	switch {

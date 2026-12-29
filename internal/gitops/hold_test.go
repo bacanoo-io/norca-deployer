@@ -99,7 +99,7 @@ func TestBindingStatus_Held(t *testing.T) {
 			if tc.asked {
 				wantAsked = 1
 			}
-			got, err := st.Held(b, tc.now, func() (string, error) {
+			got, err := st.Held(b, tc.now, false, func() (string, error) {
 				asked++
 				return tc.head, tc.err
 			})
@@ -137,7 +137,7 @@ func TestBindingStatus_HeldAsTheDaemon(t *testing.T) {
 		set(st)
 		for _, commit := range []string{"a1a1a1", "b2b2b2", "c3c3c3"} {
 			runs, why := st.ShouldRun(commit, 3, now)
-			held, err := st.Held(b, now, func() (string, error) { return commit, nil })
+			held, err := st.Held(b, now, false, func() (string, error) { return commit, nil })
 			if err != nil || (held == "") != runs {
 				t.Errorf("%s, %s: the daemon runs it %t (%s), held %q, %v", name, commit, runs, why, held, err)
 			}

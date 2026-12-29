@@ -436,10 +436,11 @@ func TestDeployGitOpsLeavesOutAHeldBinding(t *testing.T) {
 	}
 	const notHere = "          auth_secret: \"!file:not-on-this-machine\"\n"
 	for name, tc := range map[string]struct {
-		st     gitops.BindingStatus
-		secret string
-		window string
-		says   string // "" when the binding runs
+		st      gitops.BindingStatus
+		secret  string
+		window  string
+		says    string // "" when the binding runs
+		webhook bool
 	}{
 		"paused": {st: status(func(st *gitops.BindingStatus) { st.Pause("incident") }), secret: notHere,
 			says: "it is paused: incident; gitops resume ends the pause"},
@@ -455,11 +456,16 @@ func TestDeployGitOpsLeavesOutAHeldBinding(t *testing.T) {
 		"outside the window": {window: closedWindow(), secret: notHere,
 			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z"},
 		"inside the window": {window: openWindow},
+		"a tag that the filters no longer let in": {st: status(func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" }), secret: notHere, webhook: true,
+			says: "it follows the tag v2, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			policy := ""
 			if tc.window != "" {
 				policy = "        policy:\n          window: \"" + tc.window + "\"\n"
+			}
+			if tc.webhook {
+				policy = "        webhook:\n          secret_key: s\n          filter_tags: ['rel-*']\n"
 			}
 			after := "      - name: after\n        namespace: platform\n        region: eu\n" +
 				"        forgejo:\n          url: " + url + "\n          subpath: stacks/platform\n" +

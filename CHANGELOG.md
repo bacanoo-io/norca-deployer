@@ -485,6 +485,13 @@ GitHub release.
 
 ### Fixed
 
+- A GitOps binding follows the tag or branch of a push only while its present webhook filters let it in, and only in the
+  repository of that push, which the status names in the new field `followedRepo`. Until now an old tag came back when
+  a `ref` or a change of the filters was taken back, and a branch that the filters no longer let in still ran. A branch
+  that no longer counts gives way to the branch of the plan, and so does a tag when the plan has no `filter_tags` any
+  more. While there are tag filters that do not let the followed tag in, the binding runs nothing by itself. The status
+  says so in `lastPollError`, `apply` leaves the binding out, and `gitops run` ends with the exit code 3 and runs the tag
+  with `--force`. A push that the filters let in, or `gitops sync`, ends that.
 - The status of a GitOps binding is written with check-and-set, by the daemon, the operator and the commands. Two
   writers at the same time lost one of the two changes: a `gitops pause` could take back the tag that the daemon had
   just recorded, and the binding then went to the head of its branch. A write that other writers come before five times

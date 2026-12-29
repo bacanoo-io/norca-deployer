@@ -274,6 +274,8 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 			want: name + "a deployment of the version 1.0.2 was rejected; it runs when the registry has another version, and " + sync},
 		"a pushed tag": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" },
 			want: runs + ", with the tag v2, which a push chose"},
+		"a tag that the filters no longer let in": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/rel-1" },
+			want: leftOut + "it follows the tag rel-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
 		"no right": {binding: git(url, notHere), answer: "< HTTP/1.1 403 Forbidden\nPermission denied",
 			want: "unknown GitOps binding web: not compared: the token has no right to read the Variable gitops/web/status in the namespace web"},
 		"a broken server": {binding: git(url, notHere), answer: "< HTTP/1.1 500 Internal Server Error\nno leader",

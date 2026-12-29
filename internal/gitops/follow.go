@@ -21,7 +21,11 @@ import (
 // follows is a part of its status (BindingStatus.FollowedRef), whatever
 // became of the runs of it, so the poll, the retry of a failed run, the run
 // at the opening of the change window and gitops rollback all look at the
-// same tag or branch.
+// same tag or branch (followsOf).
+//
+// By itself a binding runs only what its present plan and filters let in, or
+// what a person asked for. When nobody can tell which version that is, it runs
+// nothing and says so.
 
 // filtersChoose tells whether a push may choose another tag or branch for a
 // binding than the one it names.
@@ -32,14 +36,26 @@ func filtersChoose(b *config.GitOpsBinding) bool {
 	return len(b.Webhook.FilterTags) > 0 || len(b.Webhook.FilterBranches) > 0
 }
 
-// follow records the tag or branch that the binding follows from now on
-// (refs/tags/<name>, refs/heads/<name>; "" is the one that the plan names),
-// and reports whether it is another one than before.
-func (st *BindingStatus) follow(ref string) bool {
-	if st.followed() == ref {
+// choice is a tag or branch (refs/tags/<name>, refs/heads/<name>) that a push
+// chose for a binding, and the repository of the push. The zero choice is the
+// branch that the plan names, which gitops sync goes back to.
+type choice struct{ ref, repo string }
+
+// chosenAt is the choice of a ref in the repository that the binding names now.
+func chosenAt(b *config.GitOpsBinding, ref string) choice {
+	if ref == "" {
+		return choice{}
+	}
+	return choice{ref: ref, repo: SanitizeURL(b.EffectiveRepo().URL)}
+}
+
+// follow records what the binding follows from now on, and reports whether the
+// status changed.
+func (st *BindingStatus) follow(c choice) bool {
+	if st.followed() == c.ref && st.FollowedRepo == c.repo {
 		return false
 	}
-	st.FollowedRef, st.LastGoodRef = ref, ""
+	st.FollowedRef, st.FollowedRepo, st.LastGoodRef = c.ref, c.repo, ""
 	return true
 }
 
@@ -47,13 +63,92 @@ func (st *BindingStatus) follow(ref string) bool {
 // version has only the one that its good commit came from.
 func (st *BindingStatus) followed() string { return cmp.Or(st.FollowedRef, st.LastGoodRef) }
 
+// follows is what a binding follows now.
+type follows struct {
+	// ref is the tag or branch, "" for the one that the plan names.
+	ref string
+	// waits says why nothing runs by itself, and what ends that.
+	waits string
+	// past says that the status names a tag or branch that no longer counts.
+	past bool
+}
+
+// followsOf says what a binding follows, by its status and its present plan. A
+// tag or branch that a push chose counts while the filters let it in, and only
+// in the repository of the push. A branch that no longer counts gives way to
+// the one of the plan, which moves on by itself too. So does each one when
+// the filters choose nothing of its kind any more. But the head of a branch does
+// not take the place of a tag while tags are what the filters let in: nobody
+// released it.
+func followsOf(b *config.GitOpsBinding, st *BindingStatus) follows {
+	ref := st.followed()
+	if ref == "" {
+		return follows{}
+	}
+	if !filtersChoose(b) || ref == planRef(b) {
+		return follows{past: true}
+	}
+
+	here := st.FollowedRepo == "" || sameRepo(st.FollowedRepo, b.EffectiveRepo().URL)
+	if here && letsIn(b, ref) {
+		return follows{ref: ref}
+	}
+
+	tag, isTag := strings.CutPrefix(ref, "refs/tags/")
+	if !isTag || len(b.Webhook.FilterTags) == 0 {
+		return follows{past: true}
+	}
+	why := "it follows the tag " + tag + ", which its webhook filters no longer let in"
+	if !here {
+		why = "it follows the tag " + tag + " of another repository than the one it names now"
+	}
+
+	return follows{ref: ref, waits: why + "; a push that its webhook filters let in, or gitops sync, ends that"}
+}
+
+// letsIn tells whether the filters of a binding let a push choose the tag or
+// branch, "" for the one that the plan names.
+func letsIn(b *config.GitOpsBinding, ref string) bool {
+	if ref == "" || ref == planRef(b) {
+		return true
+	}
+	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return matchAny(b.Webhook.FilterTags, tag)
+	}
+	return matchAny(b.Webhook.FilterBranches, strings.TrimPrefix(ref, "refs/heads/"))
+}
+
+// sameRepo tells whether two URLs name the same repository, whatever their
+// protocol and credentials are.
+func sameRepo(a, b string) bool {
+	hostA, _ := repoHostPath(a)
+	hostB, _ := repoHostPath(b)
+	if path := repoPath(a); path != "" {
+		return hostA == hostB && path == repoPath(b)
+	}
+	return SanitizeURL(a) == SanitizeURL(b)
+}
+
+// keepFollowed takes a tag or branch out of the status that no longer counts, so
+// that it does not come back with a later plan. The status of an earlier version
+// names no repository: it is the one of now. The error of a binding that waited
+// goes with the wait.
+func (st *BindingStatus) keepFollowed(b *config.GitOpsBinding) {
+	f := followsOf(b, st)
+	if f.waits == "" && strings.HasPrefix(st.LastPollError, waitsPrefix) {
+		st.LastPollError = ""
+	}
+	if f.past {
+		st.follow(choice{})
+	} else if ref := st.followed(); ref != "" && st.FollowedRepo == "" {
+		st.follow(chosenAt(b, ref))
+	}
+}
+
 // followedRef is the tag or branch that a binding follows, "" for the one
 // that its plan names.
 func followedRef(b *config.GitOpsBinding, st *BindingStatus) string {
-	if !filtersChoose(b) || st.followed() == planRef(b) {
-		return ""
-	}
-	return st.followed()
+	return followsOf(b, st).ref
 }
 
 // planRef is the full name of the branch that the plan of a binding names.
@@ -101,6 +196,11 @@ func followedEvent(b *config.GitOpsBinding, st *BindingStatus) *WebhookEvent {
 	return event
 }
 
+// errWaits is the poll error of a binding that runs nothing by itself.
+func errWaits(waits string) error { return errors.New(waitsPrefix + waits) }
+
+const waitsPrefix = "nothing runs by itself: "
+
 // eventFollowed is the kind of an event that asks for the tag or branch that
 // the binding follows when the run starts.
 const eventFollowed = "followed"
@@ -136,7 +236,7 @@ func RollbackHead(ctx context.Context, b *config.GitOpsBinding, st *BindingStatu
 // binding, until the status has it (updateStatus): a push that comes while
 // the servers do not answer, or in whose place another run starts, is not
 // lost. r.mu is held.
-func (r *Reconciler) choose(name, ref string) { r.chosen[name] = ref }
+func (r *Reconciler) choose(name string, c choice) { r.chosen[name] = c }
 
 // chooseForRun is choose for a run that starts. A push that arrived after the
 // event of the run is newer than it and keeps its choice.
@@ -149,22 +249,22 @@ func (r *Reconciler) chooseForRun(b *config.GitOpsBinding, ref string) {
 	if d, ok := r.debouncers[b.Name]; ok && d.pushed {
 		return
 	}
-	r.choose(b.Name, ref)
+	r.choose(b.Name, chosenAt(b, ref))
 }
 
 // chosenFor is the choice that the status of a binding does not have yet.
-func (r *Reconciler) chosenFor(name string) (string, bool) {
+func (r *Reconciler) chosenFor(name string) (choice, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	ref, ok := r.chosen[name]
-	return ref, ok
+	c, ok := r.chosen[name]
+	return c, ok
 }
 
-// recorded drops the choice ref, which the status has now; a newer one stays.
-func (r *Reconciler) recorded(name, ref string) {
+// recorded drops the choice c, which the status has now; a newer one stays.
+func (r *Reconciler) recorded(name string, c choice) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.chosen[name] == ref {
+	if r.chosen[name] == c {
 		delete(r.chosen, name)
 	}
 }

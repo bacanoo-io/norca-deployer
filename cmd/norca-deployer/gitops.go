@@ -453,7 +453,7 @@ func (f *runFlags) state(ctx context.Context, cmd *cobra.Command, runner *gitops
 		return st, nil
 	}
 
-	held, err := st.Held(b, time.Now(), func() (string, error) { return head(st) })
+	held, err := st.Held(b, time.Now(), !follows, func() (string, error) { return head(st) })
 	switch {
 	case err != nil:
 		return nil, err
