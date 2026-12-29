@@ -6,9 +6,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca-pki"
 
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 )
 
@@ -404,11 +407,30 @@ func TestStatus_NoServer(t *testing.T) {
 func TestStatus_LocalErrors(t *testing.T) {
 	c := newStatusCluster(t, 1)
 	c.write("empty", " \n")
-	for _, args := range [][]string{{"--token-file", c.dir + "/missing"}, {"--token-file", c.dir + "/empty"}} {
-		if code, stdout, stderr := c.status(args...); code != exitError || stdout != "" || !strings.HasPrefix(stderr, "[ERROR] --token-file: ") {
-			t.Errorf("%q: exit code %d, stderr %q\n%s", args, code, stderr, stdout)
+	c.write("damaged.yaml", "metadata: {name: prod, region: eu, colour: red}\n")
+	for _, tt := range []struct {
+		args        []string
+		key, stderr string
+	}{
+		{[]string{"--token-file", c.dir + "/missing"}, "", "--token-file: "},
+		{[]string{"--token-file", c.dir + "/empty"}, "", "--token-file: "},
+		{[]string{"--token-file="}, "", "--token-file names no file"},
+		{nil, "no-key", ""},
+		{[]string{"-c", c.dir + "/missing.yaml"}, "", ""},
+		{[]string{"-c", c.dir + "/damaged.yaml"}, "", ""},
+	} {
+		t.Setenv("NORCA_DEPLOYER_SECRET_KEY", tt.key)
+		if code, stdout, stderr := c.status(tt.args...); code != exitError || stdout != "" || !strings.HasPrefix(stderr, "[ERROR] "+tt.stderr) {
+			t.Errorf("%q: exit code %d, stderr %q\n%s", tt.args, code, stderr, stdout)
+		}
+		// The document of a monitoring check never looks well.
+		code, stdout, stderr := c.status(append([]string{"-o", "json"}, tt.args...)...)
+		res := readStatus(t, stdout)
+		if code != exitError || res.Error == "" || stderr != "[ERROR] "+res.Error+"\n" || res.Level != engine.LevelUnknown || res.Summary != (statusSummary{}) {
+			t.Errorf("%q: exit code %d, stderr %q\n%s", tt.args, code, stderr, stdout)
 		}
 	}
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
 	for _, args := range [][]string{{"-o", "yaml"}, {"x"}, {"--full"}} {
 		if code, stdout, stderr := c.status(args...); code != exitUsage || stdout != "" || stderr == "" {
 			t.Errorf("%q: exit code %d, stderr %q\n%s", args, code, stderr, stdout)
@@ -421,6 +443,68 @@ func TestStatus_LocalErrors(t *testing.T) {
 	code, stdout, stderr := c.status()
 	if code != exitOK || !strings.HasPrefix(stderr, "[WARN] installed nodes: ") || !strings.Contains(stdout, "Status: all is well.") {
 		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// The token comes from the flag, then NORCA_TOKEN, then the stored one. An encrypted file is
+// decrypted.
+func TestStatus_Token(t *testing.T) {
+	c := newStatusCluster(t, 0)
+	used := func(args ...string) string {
+		t.Helper()
+		tokens := map[string]bool{}
+		c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+			if _, name, ok := strings.Cut(cmd, "/cli-"); ok {
+				env := c.nodes["s1"].content("/var/lib/norca-deployer/cli-" + name[:len("0123456789abcdef.env")])
+				_, env, _ = strings.Cut(env, "NORCA_TOKEN='")
+				env, _, _ = strings.Cut(env, "'")
+				tokens[env] = true
+			}
+			return c.answer("s1", cmd)
+		})
+		if code, stdout, stderr := c.status(args...); code != exitOK || stderr != "" {
+			t.Errorf("%q: exit code %d, stderr %q\n%s", args, code, stderr, stdout)
+		}
+		return strings.Join(slices.Sorted(maps.Keys(tokens)), ",")
+	}
+	key, raw, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVault(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := vault.Encrypt("the-token-encrypted\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.write("encrypted", encrypted)
+	if got := used(); got != "the-token-stored" {
+		t.Errorf("the stored token: %q", got)
+	}
+	t.Setenv("NORCA_TOKEN", "the-token-env")
+	if got := used(); got != "the-token-env" {
+		t.Errorf("NORCA_TOKEN: %q", got)
+	}
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", key)
+	if got := used("--token-file", c.dir+"/encrypted"); got != "the-token-encrypted" {
+		t.Errorf("an encrypted file: %q", got)
+	}
+}
+
+// A text that is cut looks like a whole one, so an error of the write is an error.
+func TestStatus_OutputNotWritten(t *testing.T) {
+	c := newStatusCluster(t, 1)
+	for _, args := range [][]string{nil, {"-o", "json"}} {
+		_, whole, _ := c.status(args...)
+		for _, n := range []int{0, len(whole) / 2, len(whole) - 1} {
+			var stderr strings.Builder
+			code := run(append([]string{"status", "-c", c.plan}, args...), &fullDisk{n}, &stderr)
+			if code != exitError || !strings.Contains(stderr.String(), "no space left on device") {
+				t.Errorf("%q after %d bytes: exit code %d, stderr %q", args, n, code, stderr.String())
+			}
+		}
 	}
 }
 

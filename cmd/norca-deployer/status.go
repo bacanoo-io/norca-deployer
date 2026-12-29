@@ -5,7 +5,7 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -20,7 +20,6 @@ import (
 
 // newStatusCmd builds the `status` command.
 func newStatusCmd() *cobra.Command {
-	var tokenFile string
 	var format *string // set below, read when the command runs
 	statusCmd := &cobra.Command{
 		Use:   "status",
@@ -47,61 +46,66 @@ The requests to the servers use the token of --token-file, else NORCA_TOKEN, els
 management token that apply stored. A smaller token needs node:read, operator:read, and
 backup:read with a backup in the plan. For the machines of norca-join it also needs the
 right to list the Variables of the namespace of node scaling. What the token may not read
-is unknown.
+is unknown. For the moment of a request the token is in a private file on a server.
 
 Exit codes:
   0  all is well, or only unknown
   1  the command failed
   2  a line has the level warn or error; also a command line that status cannot use,
      which prints an error
-An interrupt prints what was read until then and ends with 130.`,
+An interrupt prints what was read until then and ends with 130.
+
+With -o json an error has a document too, which has the key error.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormat(*format); err != nil {
 				return err
 			}
-			return runStatus(cmd, *format, tokenFile)
+			return runStatus(cmd, *format)
 		},
 	}
 	format = addOutputFlag(statusCmd)
-	statusCmd.Flags().StringVar(&tokenFile, "token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
+	statusCmd.Flags().String("token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
 	return statusCmd
 }
 
-func runStatus(cmd *cobra.Command, format, tokenFile string) error {
-	plan, err := config.LoadFromFile(configFile)
-	if err != nil {
-		return err
-	}
-	vault, err := vaultIfAvailable()
-	if err != nil {
-		return err
-	}
-	token, err := planToken(tokenFile)
-	if err != nil {
-		return err
-	}
+func runStatus(cmd *cobra.Command, format string) error {
 	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	// With JSON an error that ends the command has a document too.
+	failed := func(plan *config.DeploymentPlan, err error) error {
+		if format != formatJSON {
+			return err
+		}
+		reading := &statusReading{metadata: plan.Metadata, report: &engine.StatusReport{Level: engine.LevelUnknown}, err: err}
+		return errors.Join(err, writeReadJSON(out, reading.result()))
+	}
+	plan, vault, token, err := loadPlan(cmd)
+	if err != nil {
+		return failed(plan, err)
+	}
 	runner := engine.NewRunner(plan, vault)
 	ctx, stop := interruptReading(cmd.Context(), stderr)
 	report, err := runner.Status(ctx, token)
 	stop()
 	if report == nil {
-		return err
+		return failed(plan, err)
 	}
 	for _, w := range report.Warnings {
 		fmt.Fprintf(stderr, "[WARN] %s\n", w)
 	}
 	reading := &statusReading{metadata: plan.Metadata, report: report, hostKeys: sortedHostKeys(runner.Notes().NewHostKeys), err: err}
+	hide := runner.HideSecrets()
+	for _, name := range []*string{&reading.metadata.Name, &reading.metadata.Region, &reading.metadata.Datacenter} {
+		*name = hide(*name)
+	}
+	var writeErr error
 	if format == formatJSON {
-		enc := json.NewEncoder(out)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(reading.result()); err != nil {
-			return err
-		}
+		writeErr = writeReadJSON(out, reading.result())
 	} else {
-		statusText{out}.write(reading)
+		writeErr = writeText(out, func(w io.Writer) { statusText{w}.write(reading) })
+	}
+	if writeErr != nil {
+		return errors.Join(err, writeErr)
 	}
 	if err == nil && (report.Level == engine.LevelWarn || report.Level == engine.LevelError) {
 		return errNeedsAttention
@@ -114,7 +118,7 @@ type statusReading struct {
 	metadata config.MetadataConfig
 	report   *engine.StatusReport
 	hostKeys []engine.NewHostKey
-	// err ended the reading: an interrupt.
+	// err ended the command before its end.
 	err error
 }
 

@@ -329,8 +329,9 @@ func changeOf(c *engine.PlanChange) nodeChange {
 	return res
 }
 
-// writeReadJSON writes the document with "<not shown>" as it is.
-func writeReadJSON(w io.Writer, res readResult) error {
+// writeReadJSON writes the document of a command that reads the nodes, with "<not shown>" as
+// it is.
+func writeReadJSON(w io.Writer, res any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
