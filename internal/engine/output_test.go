@@ -5,11 +5,9 @@ package engine
 
 import (
 	"bytes"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,22 +56,40 @@ scripts:
 }
 
 // A print past Runner.Out reaches the user of a command that only reads, and
-// spoils an output in JSON. The places that name the standard output are those
-// that use it when nobody gave another writer.
+// spoils an output in JSON. So no package that an apply uses prints by itself: the
+// test follows the imports of this one. The places that name the standard output
+// or error are those that use it when nobody gave another writer.
 func TestNoDirectPrint(t *testing.T) {
 	allowed := map[string]bool{
-		"engine/output.go: os.Stdout": true, "state/state.go: os.Stdout": true, "platform/step/exec.go: os.Stdout": true,
-		"platform/scripts/scripts.go: os.Stdout": true,
+		"internal/engine/output.go: os.Stdout": true, "internal/state/state.go: os.Stdout": true, "internal/platform/step/exec.go: os.Stdout": true,
+		"internal/platform/scripts/scripts.go: os.Stdout": true,
+		"internal/artifacts/artifacts.go: os.Stdout":      true, // Resolver.SetLog
+		"internal/connector/hostkeys.go: os.Stderr":       true, // HostKeys.OnNew
 	}
-	for _, dir := range []string{"engine", "platform", "state"} {
-		err := filepath.WalkDir(filepath.Join("..", dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
+	const module = "github.com/bacanoo-io/norca-deployer/"
+	root, seen, fset := filepath.Join("..", ".."), map[string]bool{}, token.NewFileSet()
+	var look func(dir string)
+	look = func(dir string) {
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: %d files, %v", dir, len(files), err)
+		}
+		for _, name := range files {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
 			}
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
 			if err != nil {
-				return err
+				t.Fatal(err)
+			}
+			for _, imp := range file.Imports {
+				if pkg, ok := strings.CutPrefix(strings.Trim(imp.Path.Value, `"`), module); ok {
+					look(pkg)
+				}
 			}
 			ast.Inspect(file, func(n ast.Node) bool {
 				s, ok := n.(*ast.SelectorExpr)
@@ -84,22 +100,23 @@ func TestNoDirectPrint(t *testing.T) {
 				if !ok {
 					return true
 				}
-				name := x.Name + "." + s.Sel.Name
-				switch name {
-				case "fmt.Print", "fmt.Printf", "fmt.Println", "os.Stdout", "os.Stderr":
+				used := x.Name + "." + s.Sel.Name
+				switch used {
+				case "fmt.Print", "fmt.Printf", "fmt.Println", "os.Stdout", "os.Stderr", "log.Print", "log.Printf", "log.Println":
 				default:
 					return true
 				}
-				rel, _ := filepath.Rel("..", path)
-				if !allowed[fmt.Sprintf("%s: %s", filepath.ToSlash(rel), name)] {
-					t.Errorf("%s: %s", fset.Position(n.Pos()), name)
+				if !allowed[dir+"/"+filepath.Base(name)+": "+used] {
+					t.Errorf("%s: %s", fset.Position(n.Pos()), used)
 				}
 				return true
 			})
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+		}
+	}
+	look("internal/engine")
+	for _, dir := range []string{"internal/artifacts", "internal/connector", "internal/gitops", "internal/host", "internal/state", "internal/platform/step"} {
+		if !seen[dir] {
+			t.Errorf("%s was not looked at", dir)
 		}
 	}
 }
