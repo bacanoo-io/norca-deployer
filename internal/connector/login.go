@@ -225,8 +225,9 @@ type attempt struct {
 	certificates []offeredCertificate
 	// offers are the signers that the library got the last time, in their order.
 	offers []offer
-	// empty says that there was no signer at all.
-	empty bool
+	// asked says that the library asked for the signers: it does so after the check of the host
+	// key. empty says that there was none.
+	asked, empty bool
 }
 
 // offer is a signer of an attempt. byAgent is its part that asks the agent, nil when it has
@@ -336,7 +337,8 @@ func (a *attempt) signers() ([]ssh.Signer, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.faults, a.inAgent, a.certificates, a.offers, a.empty = faults, inAgent, certificates, offers, len(offers) == 0
+	a.faults, a.inAgent, a.certificates, a.offers = faults, inAgent, certificates, offers
+	a.asked, a.empty = true, len(offers) == 0
 
 	if len(offers) == 0 {
 		return nil, joinFaults(faults)
@@ -426,12 +428,13 @@ func (a *attempt) offeredNothing() bool {
 	return a.empty && a.Password == ""
 }
 
-// hasCertificate tells whether a new certificate can change the answer of the other side.
+// hasCertificate tells whether a new certificate can change the answer of the other side. It
+// cannot when that did not come to the question for a key, as with a host key that was refused.
 func (a *attempt) hasCertificate() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	return a.CertificatePath != "" || len(a.certificates) > 0
+	return a.asked && (a.CertificatePath != "" || len(a.certificates) > 0)
 }
 
 func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }

@@ -531,6 +531,18 @@ func TestSSHTunnel_RefusedCertificate(t *testing.T) {
 			t.Errorf("got %v", err)
 		}
 	})
+	t.Run("the host key was refused", func(t *testing.T) {
+		srv := sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()})
+		login, tun := open(t, srv, Login{KeyData: []byte(key), CertificatePath: testFile(t, valid), Password: "x"}, true)
+		tun.config.HostKeyCallback = func(string, net.Addr, ssh.PublicKey) error { return errors.New("the host key changed") }
+		first := login()
+		if first == nil || !strings.Contains(first.Error(), "the host key changed") || strings.Contains(first.Error(), "certificate") {
+			t.Errorf("got %v", first)
+		}
+		if err := login(); err == nil || err.Error() != first.Error() || srv.Accepted.Load() != 1 {
+			t.Errorf("the bastion was asked again: %v", err)
+		}
+	})
 	t.Run("a login that can be tried again", func(t *testing.T) {
 		login, _ := open(t, sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}),
 			Login{KeyData: []byte(key), CertificatePath: testFile(t, sshtest.PublicKeyFile(old))}, false)
@@ -565,6 +577,19 @@ func TestSSHTunnel_RefusedCertificate(t *testing.T) {
 		agent.Add(t, key, nil)
 		if err := login(); err != nil {
 			t.Errorf("the agent has the key now: %v", err)
+		}
+	})
+	t.Run("the password was refused, and the agent was away", func(t *testing.T) {
+		srv := sshtest.Start(t, sshtest.Options{Password: "right"})
+		t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
+		login, _ := open(t, srv, Login{Agent: true, Password: "wrong"}, true)
+		for range 2 {
+			if err := login(); err == nil {
+				t.Fatal("logged in with a wrong password")
+			}
+		}
+		if n := srv.Logins.Load(); n != 1 {
+			t.Errorf("the bastion saw the password %d times", n)
 		}
 	})
 	t.Run("the certificate was being written", func(t *testing.T) {
