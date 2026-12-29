@@ -230,7 +230,15 @@ func (g *gate) Close() error {
 }
 
 func (s *Server) config() *ssh.ServerConfig {
-	cfg := &ssh.ServerConfig{}
+	cfg := &ssh.ServerConfig{
+		// This runs before the server tells the client that it is logged in. A
+		// count after the handshake can come later than what the client does next.
+		AuthLogCallback: func(_ ssh.ConnMetadata, _ string, err error) {
+			if err == nil {
+				s.Sessions.Add(1)
+			}
+		},
+	}
 	if s.opts.Password != "" || s.opts.Key == nil {
 		cfg.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			s.Logins.Add(1)
@@ -281,8 +289,6 @@ func (s *Server) serve(c *gate) {
 		return
 	}
 	defer conn.Close()
-
-	s.Sessions.Add(1)
 
 	go func() {
 		// A keepalive of a client wants an answer.
