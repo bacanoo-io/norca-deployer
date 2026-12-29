@@ -268,7 +268,7 @@ type cliNode struct {
 	// failCopy is the extension of the file whose copy breaks off.
 	failCopy string
 	// aborted: the context of the connection is done, so that it runs no
-	// command but a Cleanup.
+	// command but a CleanupNode.
 	aborted bool
 }
 
@@ -286,7 +286,7 @@ func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
 	return "", nil
 }
 
-func (n *cliNode) Cleanup(cmd string) error {
+func (n *cliNode) CleanupNode(cmd string) error {
 	n.remove(cmd)
 	return nil
 }

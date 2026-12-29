@@ -25,14 +25,10 @@ var unmarkedIn = map[string][]string{
 	// These run over a preview too: the probe of the facts reads, and the
 	// others are for the private files of a call of the norca program.
 	"ExecuteAsUser": {"internal/connector/", "internal/host/probe.go"},
-	"Cleanup":       {"internal/connector/", "internal/engine/cli.go"},
+	"CleanupNode":   {"internal/connector/", "internal/engine/cli.go"},
 	"Cleaner":       {"internal/connector/"},
 	"BelowPreview":  {"internal/connector/", "internal/engine/cli.go"},
 }
-
-// onlyOfThePackage are the names that mean something else in other packages,
-// such as Cleanup of a test: they count only as connector.Cleanup.
-var onlyOfThePackage = []string{"Cleanup", "Cleaner"}
 
 // unmarked returns the uses of a name of unmarkedIn in a file, where the file
 // may not use it. It goes by the name and not by the type of the receiver. So
@@ -43,32 +39,22 @@ func unmarked(fset *token.FileSet, file *ast.File, path string) []string {
 	report := func(n ast.Node, format string, args ...any) {
 		res = append(res, fmt.Sprintf("%s:%d: %s", path, fset.Position(n.Pos()).Line, fmt.Sprintf(format, args...)))
 	}
-	pkg := ""
 	for _, i := range file.Imports {
 		if p, err := strconv.Unquote(i.Path.Value); err != nil || !strings.HasSuffix(p, "/internal/connector") {
 			continue
 		}
-		pkg = "connector"
-		if i.Name != nil {
-			pkg = i.Name.Name
-		}
-		if pkg == "." {
+		if i.Name != nil && i.Name.Name == "." {
 			report(i, "the package connector is imported with a dot, so its functions cannot be found")
 		}
 	}
 	declared := map[*ast.Ident]bool{} // methods that implement a connection
-	ofThePackage := map[*ast.Ident]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
 			declared[n.Name] = true
-		case *ast.SelectorExpr:
-			if x, ok := n.X.(*ast.Ident); ok && pkg != "" && x.Name == pkg {
-				ofThePackage[n.Sel] = true
-			}
 		case *ast.Ident:
 			allowed, known := unmarkedIn[n.Name]
-			if !known || declared[n] || slices.Contains(onlyOfThePackage, n.Name) && !ofThePackage[n] {
+			if !known || declared[n] {
 				return true
 			}
 			if !slices.ContainsFunc(allowed, func(a string) bool {
@@ -149,14 +135,20 @@ func (x *t) f() { _, _ = x.conn.ExecuteCommand("id") }`},
 
 func f(c runner) { _, _ = c.ExecuteCommand("id") }`},
 		"another name of the package": {want: 1, text: "package engine\n\nimport conn \"example.com/x/internal/connector\"\n\n" +
-			`func f(c conn.Connector) { _ = conn.Cleanup(c, "rm x") }`},
+			`func f(c conn.Connector) { _ = conn.CleanupNode(c, "rm x") }`},
 		"a dot import": {want: 2, text: "package engine\n\nimport . \"example.com/x/internal/connector\"\n\n" +
 			`func f(c Connector) { _, _ = ExecuteStdout(c, "id") }`},
 		"the login user outside the probe": {want: 1, text: head + `func f(c connector.Connector) { _, _ = connector.ExecuteAsUser(c, "id") }`},
 		"the login user in the probe": {path: "internal/host/probe.go",
 			text: head + `func f(c connector.Connector) { _, _ = connector.ExecuteAsUser(c, "id") }`},
-		"the wrapped connection":         {want: 1, text: head + `func f(c connector.Connector) { _ = connector.BelowPreview(c) }`},
-		"a cleanup of the package's own": {text: head + `func f(t interface{ Cleanup(func()) }) { t.Cleanup(func() {}) }`},
+		"the wrapped connection":   {want: 1, text: head + `func f(c connector.Connector) { _ = connector.BelowPreview(c) }`},
+		"a cleanup of a test":      {text: head + `func f(t interface{ Cleanup(func()) }) { t.Cleanup(func() {}) }`},
+		"the cleanup of a preview": {want: 1, text: head + `func f(p *connector.PreviewConn) { _ = p.CleanupNode("rm -rf /x") }`},
+		"a cleanup through an interface of its own": {want: 2, text: head + `func f(c connector.Connector) {
+	if x, ok := c.(interface{ CleanupNode(string) error }); ok {
+		_ = x.CleanupNode("rm -rf /x")
+	}
+}`},
 		"a connection": {text: head + `type fake struct{}
 
 func (fake) ExecuteCommand(string) (string, error) { return "", nil }`},

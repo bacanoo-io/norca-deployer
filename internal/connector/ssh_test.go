@@ -74,6 +74,16 @@ func TestFileModeWithBecomeFollowsALink(t *testing.T) {
 	}
 }
 
+// The mode has the setuid, setgid and sticky bits, however the node is reached.
+func TestFileModeWithBecome_SpecialBits(t *testing.T) {
+	for out, want := range map[string]os.FileMode{"1777": 0o777 | os.ModeSticky, "2755": 0o755 | os.ModeSetgid, "4711": 0o711 | os.ModeSetuid, "750": 0o750} {
+		srv := startSSHServer(t, []ssh.Signer{hostKey(t, "ed25519")}, func(string, []byte) (string, string, uint32) { return out + "\n", "", 0 })
+		if m, err := srv.connect(t, true, nil).FileMode("/srv/x"); err != nil || m != want {
+			t.Errorf("%s: mode %v, %v; want %v", out, m, err, want)
+		}
+	}
+}
+
 // With become a mode with the sticky bit keeps it, whether given with the
 // flags of os.FileMode or in its octal places (review of
 // fix/review-2026-12-01, B4).
@@ -94,6 +104,9 @@ func TestMkdirAllWithBecomeKeepsTheSpecialBits(t *testing.T) {
 		}
 		if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o755 {
 			t.Fatalf("case %d: mode %v, want the sticky bit and 755", i, fi.Mode())
+		}
+		if m, err := conn.FileMode(dir); err != nil || m != 0o755|os.ModeSticky {
+			t.Fatalf("case %d: FileMode %v, %v", i, m, err)
 		}
 	}
 }

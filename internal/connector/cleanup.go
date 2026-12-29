@@ -11,17 +11,18 @@ import (
 // Cleaner is a connector whose context ends its commands (an abort), and that
 // can still run a short one that takes back what was begun.
 type Cleaner interface {
-	// Cleanup runs cmd as ExecuteCommand does, but it goes on for abortGrace
-	// after the context is done.
-	Cleanup(cmd string) error
+	// CleanupNode runs cmd as ExecuteCommand does, but it goes on for
+	// abortGrace after the context is done. It runs over a preview too, so its
+	// name is one that a test can find (TestNoUnmarkedCommand).
+	CleanupNode(cmd string) error
 }
 
-// Cleanup runs a command that removes what must not stay on the node, such as
+// CleanupNode runs a command that removes what must not stay on the node, such as
 // a file with a secret, also after an abort. It holds up the end of the program
 // for abortGrace at most. A connector that is no Cleaner runs it as any command.
-func Cleanup(conn Connector, cmd string) error {
+func CleanupNode(conn Connector, cmd string) error {
 	if c, ok := conn.(Cleaner); ok {
-		return c.Cleanup(cmd)
+		return c.CleanupNode(cmd)
 	}
 	_, err := conn.ExecuteCommand(cmd)
 	return err
@@ -32,16 +33,16 @@ var (
 	_ Cleaner = (*LocalConnector)(nil)
 )
 
-// Cleanup implements Cleaner.
-func (s *SSHConnector) Cleanup(cmd string) error {
+// CleanupNode implements Cleaner.
+func (s *SSHConnector) CleanupNode(cmd string) error {
 	return withGrace(s.ctx, func(ctx context.Context) error {
 		_, _, err := s.execContext(ctx, cmd, s.become)
 		return err
 	})
 }
 
-// Cleanup implements Cleaner.
-func (l *LocalConnector) Cleanup(cmd string) error {
+// CleanupNode implements Cleaner.
+func (l *LocalConnector) CleanupNode(cmd string) error {
 	return withGrace(l.ctx, func(ctx context.Context) error {
 		_, _, err := l.run(ctx, cmd)
 		return err

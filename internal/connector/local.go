@@ -141,7 +141,7 @@ func (l *LocalConnector) FileMode(path string) (os.FileMode, error) {
 	if err != nil {
 		return 0, err
 	}
-	return fi.Mode().Perm(), nil
+	return chmodMode(fi.Mode()), nil
 }
 
 // Chmod implements Chmoder.

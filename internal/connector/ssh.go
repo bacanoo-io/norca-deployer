@@ -634,13 +634,13 @@ func (s *SSHConnector) FileMode(path string) (mode os.FileMode, err error) {
 		if err != nil {
 			return 0, fmt.Errorf("unexpected mode of remote file (%s): %q", path, stdout)
 		}
-		return os.FileMode(m).Perm(), nil
+		return chmodMode(os.FileMode(m)), nil
 	}
 	fi, err := s.sftpClient.Stat(path)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read the mode of remote file (%s): %w", path, err)
 	}
-	return fi.Mode().Perm(), nil
+	return chmodMode(fi.Mode()), nil
 }
 
 // Chmod implements Chmoder.

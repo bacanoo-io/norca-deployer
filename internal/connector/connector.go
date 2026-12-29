@@ -54,7 +54,8 @@ func ExecuteStdout(conn Connector, cmd string) (string, error) {
 // is right already. A node without POSIX modes (Windows) answers
 // errors.ErrUnsupported.
 type Chmoder interface {
-	// FileMode returns the permission bits of a file.
+	// FileMode returns the permission bits of a file or a directory, with the
+	// setuid, setgid and sticky bits as the flags of os.FileMode.
 	FileMode(path string) (os.FileMode, error)
 	// Chmod sets the permission bits of a file.
 	Chmod(path string, mode os.FileMode) error

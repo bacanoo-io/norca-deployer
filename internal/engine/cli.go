@@ -208,7 +208,7 @@ func (c *remoteCLI) runUnix(command func(string) (string, error), args []string,
 // later call removes what is left.
 func (c *remoteCLI) removeAfter(err error, cleanup string) {
 	if err != nil {
-		_ = connector.Cleanup(c.conn, cleanup)
+		_ = connector.CleanupNode(c.conn, cleanup)
 	}
 }
 

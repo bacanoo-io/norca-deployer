@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 type countingNode struct {
 	*FakeConnector
 	writes int
+	reads  []string // the files whose content was read
 	closed bool
 }
 
@@ -43,6 +45,11 @@ func newCountingNode(t *testing.T) *countingNode {
 
 func (n *countingNode) put(path, content string, mode os.FileMode) {
 	n.Files[path], n.Modes[path] = []byte(content), mode
+}
+
+func (n *countingNode) ReadFile(p string) ([]byte, error) {
+	n.reads = append(n.reads, p)
+	return n.FakeConnector.ReadFile(p)
 }
 
 func (n *countingNode) CopyFile(r io.Reader, p string, mode os.FileMode) error {
@@ -317,6 +324,43 @@ func TestPreview_MkdirAll(t *testing.T) {
 	}
 }
 
+// The setuid, setgid and sticky bits belong to the mode of a directory, in both
+// forms that a mode has them.
+func TestPreview_MkdirAllSpecialBits(t *testing.T) {
+	for name, tt := range map[string]struct {
+		has, mode os.FileMode
+		want      bool
+	}{
+		"sticky is missing":       {0o777, 0o1777, true},
+		"sticky as a flag":        {0o777, 0o777 | os.ModeSticky, true},
+		"sticky is there":         {0o777 | os.ModeSticky, 0o1777, false},
+		"setgid is missing":       {0o755, 0o2755, true},
+		"sticky is not wanted":    {0o777 | os.ModeSticky, 0o777, true},
+		"setgid by hand stays":    {0o755 | os.ModeSetgid, 0o755, false}, // chmod keeps it
+		"setgid beside the bits":  {0o755 | os.ModeSetgid, 0o750, true},
+		"no mode leaves the bits": {0o777 | os.ModeSticky, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newCountingNode(t)
+			n.Dirs["/srv/v"] = tt.has
+			p := Preview(n)
+			for range 2 {
+				if err := p.MkdirAll("/srv/v", tt.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tt.want {
+				none(t, p)
+				return
+			}
+			c := only(t, p)
+			if c.Kind != ChangeMode || ChmodBits(c.BeforeMode) != ChmodBits(tt.has) || ChmodBits(c.AfterMode)&ChmodBits(tt.mode) != ChmodBits(tt.mode) {
+				t.Fatalf("change %+v", c)
+			}
+		})
+	}
+}
+
 func TestPreview_SyncLocalFile(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "norca")
 	if err := os.WriteFile(local, []byte("v2"), 0o600); err != nil {
@@ -377,6 +421,9 @@ func TestPreview_StagedWindowsBinary(t *testing.T) {
 	if c := only(t, p); c.Kind != ChangeDelete || c.What != exe+PendingSuffix {
 		t.Fatalf("change %+v", c)
 	}
+	if len(n.reads) != 0 {
+		t.Errorf("read %q: a program is not loaded to say that it goes", n.reads)
+	}
 	for _, cmd := range n.Commands {
 		if strings.Contains(cmd, "Remove-Item") {
 			t.Errorf("ran %q", cmd)
@@ -422,6 +469,66 @@ func TestPreview_RecordOfADeletion(t *testing.T) {
 	p.Record(NodeChange{Kind: ChangeDelete, What: "/etc/old.conf"})
 	if c := only(t, p); c.Kind != ChangeDelete || c.What != "/etc/old.conf" {
 		t.Fatalf("change %+v", c)
+	}
+}
+
+// The later steps see a deletion that the caller found out, and a path is one
+// change.
+func TestPreview_RecordedDeletionIsSeen(t *testing.T) {
+	for _, path := range []string{"/etc/x", `C:\norca\x`} {
+		n := newCountingNode(t)
+		n.put(path, "a\n", 0o644)
+		p := Preview(n)
+		p.Record(NodeChange{Kind: ChangeDelete, What: path})
+		if ok, err := p.FileExists(path); err != nil || ok {
+			t.Errorf("%s: exists=%t err=%v after its deletion", path, ok, err)
+		}
+		if _, err := p.ReadFile(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: read after its deletion: %v", path, err)
+		}
+		if changed, err := SyncFile(p, path, []byte("b\n"), 0o644); err != nil || !changed {
+			t.Errorf("%s: changed=%t err=%v", path, changed, err)
+		}
+		if c := only(t, p); c.Kind != ChangeUpdate || string(c.After) != "b\n" {
+			t.Errorf("change %+v", c)
+		}
+	}
+	p := Preview(newCountingNode(t))
+	p.Record(NodeChange{Kind: ChangeDelete, What: "/opt/norca", Dir: true})
+	if c := only(t, p); c.Kind != ChangeDelete || !c.Dir {
+		t.Errorf("change %+v", c)
+	}
+}
+
+// One path is one change, and what is recorded twice is there once.
+func TestPreview_RecordsOnce(t *testing.T) {
+	n := newCountingNode(t)
+	n.put("/etc/x", "a\n", 0o644)
+	p := Preview(n)
+	p.Record(NodeChange{Kind: ChangeUpdate, What: "/etc/x"})
+	if err := p.CopyFile(strings.NewReader("b\n"), "/etc/x", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.Record(NodeChange{Kind: ChangeUpdate, What: "/etc/x"})
+	if c := only(t, p); string(c.After) != "b\n" {
+		t.Errorf("change %+v", c)
+	}
+
+	p = Preview(n)
+	rights := NodeChange{Kind: ChangeUpdate, What: `rights: C:\data\scripts`}
+	test := NodeChange{Kind: ChangeRun, What: "tests", EveryTime: true}
+	for range 2 {
+		p.Record(rights)
+		p.Record(test)
+	}
+	p.Record(NodeChange{Kind: ChangeRun, What: "tests"}) // another one: it counts
+	p.Record(NodeChange{Kind: ChangeRun, What: "tests", DependsOn: "a script"})
+	var got []string
+	for _, c := range p.Changes() {
+		got = append(got, fmt.Sprintf("%s %s %t %s", c.Kind, c.What, c.EveryTime, c.DependsOn))
+	}
+	if want := []string{`update rights: C:\data\scripts false `, "run tests true ", "run tests false ", "run tests false a script"}; !slices.Equal(got, want) {
+		t.Errorf("changes %q, want %q", got, want)
 	}
 }
 
@@ -499,11 +606,11 @@ func TestPreview_CloseLeavesTheConnectionOpen(t *testing.T) {
 func TestPreview_CleanupRuns(t *testing.T) {
 	n := &cleaningNode{countingNode: newCountingNode(t)}
 	p := Preview(n)
-	if err := Cleanup(p, "rm -f /var/lib/norca-deployer/cli-1.env"); err != nil {
+	if err := CleanupNode(p, "rm -f /var/lib/norca-deployer/cli-1.env"); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"rm -f /var/lib/norca-deployer/cli-1.env"}; !slices.Equal(n.cleanups, want) || len(n.Commands) != 0 {
-		t.Fatalf("cleanups %q commands %q: want the Cleanup of the connection, which goes on after an abort", n.cleanups, n.Commands)
+		t.Fatalf("cleanups %q commands %q: want the CleanupNode of the connection, which goes on after an abort", n.cleanups, n.Commands)
 	}
 	none(t, p)
 }
@@ -513,7 +620,7 @@ type cleaningNode struct {
 	cleanups []string
 }
 
-func (n *cleaningNode) Cleanup(cmd string) error {
+func (n *cleaningNode) CleanupNode(cmd string) error {
 	n.cleanups = append(n.cleanups, cmd)
 	return nil
 }

@@ -122,7 +122,7 @@ var _ Chmoder = (*FakeConnector)(nil)
 // without one has no modes (errors.ErrUnsupported).
 func (f *FakeConnector) FileMode(p string) (os.FileMode, error) {
 	if m, ok := f.Dirs[p]; ok {
-		return m, nil
+		return chmodMode(m), nil
 	}
 	if _, ok := f.Files[p]; !ok {
 		return 0, os.ErrNotExist

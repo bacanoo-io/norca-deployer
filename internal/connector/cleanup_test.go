@@ -80,7 +80,7 @@ func TestLocalCleanup_AfterAbort(t *testing.T) {
 	if _, err := conn.ExecuteCommand(cmd); err == nil {
 		t.Fatal("a command runs after the abort, so the test shows nothing")
 	}
-	if err := Cleanup(conn, cmd); err != nil {
+	if err := CleanupNode(conn, cmd); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
@@ -117,7 +117,7 @@ func TestSSHCleanup_AfterAbort(t *testing.T) {
 	}
 	abort()
 
-	if err := Cleanup(conn, "rm -f 'secret'"); err != nil {
+	if err := CleanupNode(conn, "rm -f 'secret'"); err != nil {
 		t.Error(err)
 	}
 	mu.Lock()
@@ -128,7 +128,7 @@ func TestSSHCleanup_AfterAbort(t *testing.T) {
 	}
 
 	start := time.Now()
-	if err := Cleanup(conn, "hang"); err == nil {
+	if err := CleanupNode(conn, "hang"); err == nil {
 		t.Error("no error of a node that does not answer")
 	}
 	if took := time.Since(start); took < abortGrace/2 || took > 2*abortGrace {
@@ -137,7 +137,7 @@ func TestSSHCleanup_AfterAbort(t *testing.T) {
 
 	_ = conn.Close()
 	start = time.Now()
-	if err := Cleanup(conn, "rm -f 'secret'"); err == nil {
+	if err := CleanupNode(conn, "rm -f 'secret'"); err == nil {
 		t.Error("no error of a closed connection")
 	}
 	if took := time.Since(start); took > time.Second {
@@ -148,7 +148,7 @@ func TestSSHCleanup_AfterAbort(t *testing.T) {
 // A connector without a way of its own runs the command as any other.
 func TestCleanup_OtherConnector(t *testing.T) {
 	conn := NewFakeConnector()
-	if err := Cleanup(conn, "rm -f 'x'"); err != nil {
+	if err := CleanupNode(conn, "rm -f 'x'"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(conn.Commands, []string{"rm -f 'x'"}) {

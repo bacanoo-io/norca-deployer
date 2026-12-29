@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -110,12 +111,13 @@ type NodeChange struct {
 	Dir bool
 	// Before is the content that the node has, nil when it has no such file;
 	// After is the content that it gets, nil when the file goes. A large file
-	// has neither.
+	// has neither, nor has a file that a script of a step deletes.
 	Before []byte
 	After  []byte
-	// BeforeMode and AfterMode are the permission bits, without the setuid,
-	// setgid and sticky bits, which FileMode does not tell. They are 0 where
-	// there is no file and for a file of a node without POSIX modes (Windows).
+	// BeforeMode and AfterMode are the permission bits with the setuid, setgid
+	// and sticky bits as the flags of os.FileMode; ChmodBits gives the octal
+	// form. They are 0 where there is no file and for a file of a node without
+	// POSIX modes (Windows).
 	BeforeMode, AfterMode os.FileMode
 	// Digest is the SHA256 that a large file gets; its content is not kept.
 	Digest string
@@ -200,12 +202,25 @@ func (p *PreviewConn) Changes() []NodeChange {
 	var res []NodeChange
 	for _, it := range p.items {
 		if it.path == nil {
-			res = append(res, it.change)
+			if !p.listed(it.change) {
+				res = append(res, it.change)
+			}
 		} else if c, ok := it.path.change(); ok && !p.unlisted[it.path.path] {
 			res = append(res, c)
 		}
 	}
 	return res
+}
+
+// listed says whether a change that a caller recorded is told already by the
+// change of its path.
+func (p *PreviewConn) listed(c NodeChange) bool {
+	known, ok := p.paths[c.What]
+	if !ok || c.Kind == ChangeRun || c.Kind == ChangeUnknown {
+		return false
+	}
+	_, changed := known.change()
+	return changed
 }
 
 // Unlist keeps the changes of files out of Changes: notes that the deployer
@@ -219,17 +234,36 @@ func (p *PreviewConn) Unlist(paths ...string) {
 	}
 }
 
-// Record adds a change that the caller found out by itself. The deletion of a
-// path that has a change already is the end of that one.
+// Record adds a change that the caller found out by itself. What is there
+// already is not added again: apply makes such a change once. The deletion of a
+// path is a change of that path, which the later reads see.
 func (p *PreviewConn) Record(c NodeChange) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if known, ok := p.paths[c.What]; ok && c.Kind == ChangeDelete {
-		known.now = fileState{}
+	if c.Kind == ChangeDelete && isPath(c.What) {
+		if known, ok := p.paths[c.What]; ok {
+			known.now = fileState{}
+			return
+		}
+		known := &pathChange{path: c.What, before: fileState{exists: true, dir: c.Dir, large: !c.Dir, content: c.Before,
+			mode: c.BeforeMode, noModes: windowsPathRe.MatchString(c.What)}}
+		p.paths[c.What] = known
+		p.items = append(p.items, item{path: known})
+		return
+	}
+	if slices.ContainsFunc(p.items, func(it item) bool {
+		return it.path == nil && it.change.Kind == c.Kind && it.change.What == c.What &&
+			it.change.EveryTime == c.EveryTime && it.change.DependsOn == c.DependsOn
+	}) {
 		return
 	}
 	p.items = append(p.items, item{change: c})
 }
+
+var windowsPathRe = regexp.MustCompile(`^[A-Za-z]:\\`)
+
+// isPath tells the path of a file from the description of something else.
+func isPath(what string) bool { return strings.HasPrefix(what, "/") || windowsPathRe.MatchString(what) }
 
 // change is the difference between before and now; false when there is none.
 func (c *pathChange) change() (NodeChange, bool) {
@@ -330,7 +364,7 @@ func (p *PreviewConn) nodeMode(path string) (os.FileMode, error) {
 		return 0, errors.ErrUnsupported
 	}
 	m, err := c.FileMode(path)
-	return m.Perm(), err
+	return chmodMode(m), err
 }
 
 // firstLine is what an error or a change shows of a command.
@@ -362,9 +396,9 @@ func (p *PreviewConn) ExecuteAsUser(cmd string) (string, error) { return Execute
 // SetEscalation implements Escalator, for the queries that follow.
 func (p *PreviewConn) SetEscalation(esc Escalation) error { return SetEscalation(p.conn, esc) }
 
-// Cleanup implements Cleaner. The command runs: it removes private files that
-// a call which reads left on the node, and those are really there.
-func (p *PreviewConn) Cleanup(cmd string) error { return Cleanup(p.conn, cmd) }
+// CleanupNode implements Cleaner. The command runs: it removes private files
+// that a call which reads left on the node, and those are really there.
+func (p *PreviewConn) CleanupNode(cmd string) error { return CleanupNode(p.conn, cmd) }
 
 // Close leaves the connection open, which belongs to the caller of Preview.
 func (p *PreviewConn) Close() error { return nil }
@@ -496,7 +530,9 @@ func (p *PreviewConn) Remove(path string, onNode bool) (bool, error) {
 	if !onNode {
 		return false, nil
 	}
-	before, err := p.state(path, true)
+	// A program that waits for a restart is large, and to load it would only
+	// show that.
+	before, err := p.state(path, !strings.HasSuffix(path, PendingSuffix))
 	if err != nil {
 		return false, err
 	}
@@ -518,7 +554,8 @@ func (p *PreviewConn) RemoveFile(path string) error {
 }
 
 // MkdirAll implements Connector: a directory that the node has with the mode
-// is no change.
+// is no change. The chmod of many nodes leaves a setuid and a setgid bit that a
+// mode does not name on a directory, so these are no difference.
 func (p *PreviewConn) MkdirAll(dir string, mode os.FileMode) error {
 	before, err := p.state(dir, false)
 	if err != nil {
@@ -528,7 +565,7 @@ func (p *PreviewConn) MkdirAll(dir string, mode os.FileMode) error {
 	now := before
 	now.exists, now.dir = true, true
 	if mode != 0 {
-		now.mode = mode.Perm()
+		now.mode = chmodMode(mode) | before.mode&(os.ModeSetuid|os.ModeSetgid)
 	}
 	if !before.exists || (!before.noModes && now.mode != before.mode) {
 		p.set(dir, before, now)

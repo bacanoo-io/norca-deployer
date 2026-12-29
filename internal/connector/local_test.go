@@ -112,6 +112,9 @@ func TestLocalMkdirAllKeepsTheSpecialBits(t *testing.T) {
 		if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o755 {
 			t.Fatalf("case %d: mode %v, want the sticky bit and 755", i, fi.Mode())
 		}
+		if m, err := conn.FileMode(dir); err != nil || m != 0o755|os.ModeSticky {
+			t.Fatalf("case %d: FileMode %v, %v", i, m, err)
+		}
 	}
 }
 
