@@ -280,11 +280,12 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 	for _, tt := range []struct {
 		platform, unit string
 		driver         service.Manager
-		service, files string // the first command that deletes each
+		// The commands that delete each, in this order.
+		service, files, own, config string
 	}{
-		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'"},
-		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'"},
-		{"windows", "", service.Windows{}, "sc.exe delete norca", `Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath 'C:\Program Files\norca\bin\norca.exe'`},
+		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/norca.hcl'"},
+		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/norca.hcl'"},
+		{"windows", "", service.Windows{}, "sc.exe delete norca", `Remove-All (@('C:\Program Files\norca\bin\norca.exe'`, `'C:\ProgramData\norca-deployer'`, `Remove-All @('C:\ProgramData\norca\config\norca.hcl')`},
 	} {
 		for _, stays := range []bool{false, true} {
 			d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2", PurgeData: true}
@@ -299,14 +300,14 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 			all := strings.Join(conn.Commands, "\n")
 			gone, files := strings.Index(all, tt.service), strings.Index(all, tt.files)
 			if stays {
-				if err == nil || err.Error() != "the service norca is still there" || gone < 0 || files >= 0 || strings.Contains(all, "norca.hcl'") {
+				if err == nil || err.Error() != "the service norca is still there" || gone < 0 || files >= 0 || strings.Contains(all, tt.config) {
 					t.Errorf("%T: err %v, the machine got\n%s", tt.driver, err, all)
 				}
 				continue
 			}
-			last := strings.LastIndex(all, "norca.hcl'")
-			if err != nil || gone < 0 || files < gone || last < files || last < strings.LastIndex(all, n.paths.AppsDir) || last < strings.LastIndex(all, "norca-deployer") {
-				t.Errorf("%T: err %v, the service at %d, the files at %d, the configuration at %d of\n%s", tt.driver, err, gone, files, last, all)
+			own, last := strings.LastIndex(all, tt.own), strings.Index(all, tt.config)
+			if err != nil || gone < 0 || files < gone || own < files || last < own || last < strings.LastIndex(all, n.paths.AppsDir) {
+				t.Errorf("%T: err %v, the service at %d, the files at %d, the directory of the deployer at %d, the configuration at %d of\n%s", tt.driver, err, gone, files, own, last, all)
 			}
 		}
 	}

@@ -138,6 +138,62 @@ func TestLinuxUninstall_FirewalldRecord(t *testing.T) {
 	})
 }
 
+// What could not be deleted is named, and the configuration stays, so that the next apply goes on.
+func TestLinuxUninstall_WhatStays(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for name, tt := range map[string]struct {
+			keeps string // patterns of what rm cannot delete
+			purge bool
+			want  string
+			hcl   bool // the configuration stays
+		}{
+			"only the place of a mount": {keeps: "*/mount", purge: true},
+			"the program and the scripts": {keeps: "*/bin/norca | */tls/ca.pem | */admission-x.pem | */deployer/scripts | */data",
+				want: "ROOT/bin/norca, ROOT/etc/tls/ca.pem, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
+			"the data":          {keeps: "*/data | */link", purge: true, want: "ROOT/data, ROOT/link", hcl: true},
+			"the configuration": {keeps: "*/data | */norca.hcl", want: "ROOT/etc/norca.hcl", hcl: true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				for _, f := range []string{"bin/norca", "etc/norca.hcl", "etc/tls/ca.pem", "etc/tls/admission-x.pem", "deployer/scripts/a.sh", "deployer/firewalld", "data/a", "apps/c"} {
+					if err := os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o750); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(root, f), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				posix := shelltest.Path(root)
+				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
+					DataDir: posix + "/data", LogDir: posix + "/link", AppsDir: posix + "/apps"}
+				if strings.HasPrefix(name, "only") {
+					p.DataDir = posix + "/mount"
+					if err := os.Mkdir(filepath.Join(root, "mount"), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// A link to what is gone. A user of Windows cannot always make one.
+				if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "link")); err != nil {
+					if err := os.MkdirAll(filepath.Join(root, "link", "x"), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
+					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
+				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "")))
+				_, after, there := strings.Cut(out, "still there: ")
+				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {
+					t.Errorf("%v, %q, want %q", err, out, want)
+				}
+				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
+					t.Errorf("the configuration: %v", err)
+				}
+			})
+		}
+	})
+}
+
 // The preview of a Windows node looks for each path that the script removes.
 func TestWindowsUninstallPreview(t *testing.T) {
 	p := &storage.ResolvedPaths{Platform: "windows", BinDir: `C:\n\bin`, ConfigDir: `C:\n\config`, TLSDir: `C:\n\config\tls`, DataDir: `C:\n\data`, LogDir: `C:\n\log`, AppsDir: `C:\n\apps`}

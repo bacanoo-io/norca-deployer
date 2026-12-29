@@ -494,6 +494,10 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- The uninstall of a decommissioned Linux node looks whether the program, the certificates, the directory of the
+  deployer and, with `purge_data`, the directories are gone. If something stays, for example behind a mount that is in
+  use, the `apply` fails and names it, and the next `apply` tries again. It said that all was removed, and forgot the
+  node. The uninstall of a Windows node did this for directories, and does it now for the files too.
 - If an entry of `inventory.decommission` has a `hostname`, only the name decides which node leaves. An entry whose
   `host` was the old address of another installed node took this other node out of the cluster, also a node of the
   plan. An entry with only a `host` stops the `apply` when the node with this address is still in the plan, and when

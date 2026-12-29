@@ -795,7 +795,8 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // their record. purge removes the
 // Norca data, log and application directories completely. The service is
 // gone before (the RemoveSteps of the init system). Every part is tried:
-// the script does not stop at a failed one. libvirt is the libvirt removal
+// the script does not stop at a failed one. At the end it names what is still
+// there and fails, and the next apply tries again. libvirt is the libvirt removal
 // of the node (libvirtUninstallFragment, "" for none): it runs before the
 // record under /var/lib/norca-deployer goes. The configuration goes last: it
 // tells the next apply that there is still something to remove (checkMachine).
@@ -813,15 +814,31 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup)
+	gone := linuxAgentFiles(p) + " /var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"
 	if purge {
+		gone += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
 		// Allocation directories can hold mounts (secrets, volumes).
 		sb.WriteString("awk -v d=" + q(p.DataDir+"/") + " 'index($2, d) == 1 {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l 2>/dev/null\n")
 		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
 	}
+	sb.WriteString(failIfLeft(gone))
 	sb.WriteString("rm -f " + q(p.ConfigDir+"/norca.hcl") + "\n")
+	sb.WriteString(failIfLeft(q(p.ConfigDir + "/norca.hcl")))
 	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
 	return sb.String()
+}
+
+// failIfLeft names what is still there of paths, words of the shell, and ends the script. The
+// place of a mount cannot be removed: such a directory is gone when it is empty.
+func failIfLeft(paths string) string {
+	return "left=\n" +
+		"for f in " + paths + "; do\n" +
+		"  if [ ! -e \"$f\" ] && [ ! -L \"$f\" ] || [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
+		"  if [ -d \"$f\" ] && [ ! -L \"$f\" ] && rest=$(ls -A \"$f\" 2>/dev/null) && [ -z \"$rest\" ]; then continue; fi\n" +
+		"  left=\"$left, $f\"\n" +
+		"done\n" +
+		"if [ -n \"$left\" ]; then echo \"still there: ${left#, }\"; exit 1; fi\n"
 }
 
 // agentContainers sets ids to the containers that the agent started.
@@ -894,32 +911,27 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 }
 
 // windowsUninstallScript removes what the deployer wrote on a Windows node, with
-// purge also the data, log and application directories. The status of the script
-// is that of its last command, and Remove-Item fails for a path that is not
-// there. So the script asks which of its directories are still there,
-// names them and fails: an open file can keep any of them. The configuration goes
-// after them, as on Linux.
+// purge also the data, log and application directories. Remove-Item fails for a
+// path that is not there, so the script asks what is still there, names it and
+// fails: an open file stays, and a program for a moment after it ended. The
+// configuration goes after all else, as on Linux.
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
-	var sb strings.Builder
-	for _, f := range windowsAgentFiles(p) {
-		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + q(f) + "; ")
-	}
-	sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + "; ")
 	// The scripts of the plan and their markers, as /var/lib/norca-deployer
 	// on Linux.
-	dirs := []string{scripts.WindowsDeployerDir}
+	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
 	if purge {
-		dirs = append(dirs, dataDirs(p)...)
+		paths = append(paths, dataDirs(p)...)
 	}
-	for i, dir := range dirs {
-		dirs[i] = q(dir)
+	for i, path := range paths {
+		paths[i] = q(path)
 	}
 	// Each path is written once: a command of Windows has at most 8191 characters.
-	sb.WriteString("$dirs = " + strings.Join(dirs, ", ") + "; " +
-		"$dirs | ForEach-Object { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $_ }; " +
-		"$left = @($dirs | Where-Object { [IO.Directory]::Exists($_) }); " +
-		"if ($left) { 'still there: ' + ($left -join ', '); exit 1 }; " +
-		"Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + q(p.ConfigDir+`\norca.hcl`) + "; exit 0")
-	return sb.String()
+	return "function Remove-All($paths) { for ($i = 0; $i -lt 5; $i++) { if ($i) { Start-Sleep -Milliseconds 500 }; " +
+		"$paths | ForEach-Object { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $_ }; " +
+		"$left = @($paths | Where-Object { [IO.File]::Exists($_) -or [IO.Directory]::Exists($_) }); if (-not $left) { return } }; " +
+		"'still there: ' + ($left -join ', '); exit 1 }; " +
+		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
+		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { $_.FullName })); " +
+		"Remove-All @(" + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }
