@@ -459,6 +459,21 @@ func TestApply_ServerMoved(t *testing.T) {
 	if out := c.applyKeep(t); strings.Contains(out, "had the address") {
 		t.Errorf("the next apply says it again:\n%s", out)
 	}
+
+	// A node that no apply finished had no address that the others use.
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+		nodes["s1"].State, nodes["s1"].ClusterAddress = state.StateInstalling, "10.8.0.1"
+	})
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	r = c.runner()
+	if nodes, err = c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.Notes(); strings.Contains(strings.Join(n.Warnings, "\n"), "had the address") || nodes[0].AddressBefore != "" {
+		t.Errorf("a node that was never installed: %q, %+v", n.Warnings, nodes[0])
+	}
 }
 
 // What stops a run before its first change. A plan shows the same as a refusal. All nodes are in
@@ -524,6 +539,29 @@ func TestApply_CardRefused(t *testing.T) {
 	}
 }
 
+func TestStopsWithoutCard(t *testing.T) {
+	names := &config.HostsConfig{Servers: true}
+	for _, tt := range []struct {
+		name     string
+		host     string
+		isMaster bool
+		hosts    *config.HostsConfig
+		card     config.Card
+		want     bool
+	}{
+		{name: "the plan names the card of the node", host: "10.0.0.1", card: config.Card{Name: "wg0", Required: true}, want: true},
+		{name: "a server with a name", host: "s1", isMaster: true, hosts: names, card: config.Card{Prefix: "wg"}, want: true},
+		{name: "a server with an address", host: "10.0.0.1", isMaster: true, hosts: names, card: config.Card{Prefix: "wg"}},
+		{name: "a client with a name", host: "c1", hosts: names, card: config.Card{Prefix: "wg"}},
+		{name: "only names of the plan", host: "s1", isMaster: true, hosts: &config.HostsConfig{}, card: config.Card{Prefix: "wg"}},
+		{name: "no names", host: "s1", isMaster: true, card: config.Card{Prefix: "wg"}},
+	} {
+		if got := stopsWithoutCard(&config.DeploymentPlan{Hosts: tt.hosts}, &config.NodeConfig{Host: tt.host}, tt.isMaster, tt.card); got != tt.want {
+			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}
+
 // A card of the keys of network may come with the first apply, from a script of the plan. Until
 // then the nodes use the address of the plan, and the run says so.
 func TestApply_CardOfNetworkMissing(t *testing.T) {
@@ -562,6 +600,12 @@ func TestApply_CardOfNetworkMissing(t *testing.T) {
 	}) {
 		t.Errorf("the plan does not tell of the new address: %+v", n)
 	}
+
+	// The card is away again. The warning about the card says it all.
+	c.applyKeep(t)
+	hasCards(c.hosts["10.0.0.1"], "10.0.0.1 eth0")
+	out = c.applyKeep(t)
+	has(t, "the output", out, []string{"[10.0.0.1] it has no network card *g0"}, []string{"had the address"})
 }
 
 // A node whose cards cannot be read has an error of its own. A server stops the run.
@@ -602,6 +646,22 @@ func TestApply_CardsNotRead(t *testing.T) {
 				t.Errorf("%d refusals: %v", got, r.Notes().Refusals)
 			}
 		})
+	}
+}
+
+// A plan without a card has no new reason to stop a run. The validation compares the addresses as
+// they are written.
+func TestFillAddresses_NoCard(t *testing.T) {
+	plan := &config.DeploymentPlan{Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "fd00::1"}, {Host: "fd00:0::1"}}}}
+	r := NewRunner(plan, nil)
+	if got := r.fillAddresses(); len(got) != 0 {
+		t.Errorf("refused: %q", got)
+	}
+	plan.Inventory.Masters[0].ClusterInterface = "wg0"
+	r.addrs.found = map[string]string{"fd00::1": "10.8.0.1"}
+	plan.Inventory.Masters[1].ClusterAddress = "10.8.0.1"
+	if got := r.fillAddresses(); len(got) != 1 {
+		t.Errorf("%d problems, want one: %q", len(got), got)
 	}
 }
 
@@ -669,6 +729,9 @@ func TestApply_ClientNotReached(t *testing.T) {
 			if strings.Contains(rules, "10.0.0.5/32") {
 				t.Errorf("a rule for the address of the login:\n%s", rules)
 			}
+			if inst, err := state.New(c.plan, nil).LoadInstalled("eu"); err != nil || inst.Nodes["c2"].Moved {
+				t.Errorf("the list marks c2 with another address, but nobody read it: %v", err)
+			}
 		})
 	}
 }
@@ -695,7 +758,7 @@ func TestRiggerNodes_AddressUnknown(t *testing.T) {
 // that server from the list. Without one the files of the clients would lack the server.
 func TestApplyLimit_SilentServerOnCard(t *testing.T) {
 	plan := strings.NewReplacer("libvirt: {migration: {enabled: true}}\n", "",
-		"  clients:\n", "    - {host: 10.0.0.3, hostname: s3, cluster_interface: wg0}\n  clients:\n").Replace(cardPlanYAML)
+		"  clients:\n", "    - {host: 10.0.0.3, hostname: s3, cluster_interface: wg0, client_settings: {}}\n  clients:\n").Replace(cardPlanYAML)
 	c := appliedCardCluster(t, plan)
 	c.hosts["10.0.0.3"] = nil
 	run := c.limitedApply(t, nil, "c1")
@@ -711,6 +774,7 @@ func TestApplyLimit_SilentServerOnCard(t *testing.T) {
 	if run.err == nil || run.err.Error() != want {
 		t.Errorf("error %v\nwant %s", run.err, want)
 	}
+	has(t, "the output", run.out, nil, []string{"[WARN] firewall"}) // the run ends here
 	if got := run.logs["10.0.0.4"].changes(); len(got) > 0 {
 		t.Errorf("c1 was changed: %q", got)
 	}
@@ -826,6 +890,16 @@ func TestNodeCheck_CardsAgain(t *testing.T) {
 	hasCards(c.hosts["10.0.0.2"], "10.8.0.2 wg0")
 	changed()
 
+	// A client that stops answering has the address of the last check, and not that of the list.
+	hasCards(c.hosts["10.0.0.5"], "10.8.0.55 wg0")
+	changed("s2", "c1", "c2")
+	away := c.hosts["10.0.0.5"]
+	delete(c.hosts, "10.0.0.5")
+	changed("s2", "c1")
+	c.hosts["10.0.0.5"] = away
+	hasCards(away, "10.8.0.5 wg0")
+	changed()
+
 	for _, n := range planNodes(c.plan) {
 		if n.FoundAddress != "" {
 			t.Errorf("the check wrote %s into the plan of the daemon", n.FoundAddress)
@@ -879,24 +953,47 @@ func TestApply_LeavingNodeHasTheAddress(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		plan        string // of the node with the new name
+		olderList   bool
 		unreachable bool
+		limit       []string
 		refused     bool
 	}{
 		{name: "read on the card", plan: "cluster_interface: wg0", refused: true},
 		{name: "told by the plan", plan: "cluster_address: 10.8.0.5", refused: true},
 		{name: "a machine that is gone", plan: "cluster_interface: wg0", unreachable: true},
+		{name: "only its host is known", plan: "cluster_interface: eth0", olderList: true, refused: true},
+		{name: "a run that decommissions nothing", plan: "cluster_interface: wg0", limit: []string{"c1"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := appliedCardCluster(t, cardPlanYAML)
 			c.hosts["client-5"] = c.hosts["10.0.0.5"]
+			hasCards(c.hosts["client-5"], "10.0.0.5 eth0", "10.8.0.5 wg0")
+			if tt.olderList {
+				c.changeList(t, olderList)
+			}
 			next := loadPlan(t, strings.Replace(cardPlanYAML, "host: 10.0.0.5, hostname: c2, cluster_interface: wg0", "host: client-5, hostname: new, "+tt.plan, 1)+
 				fmt.Sprintf("  decommission:\n    - {hostname: c2, unreachable: %t}\n", tt.unreachable))
 			c.plan.Inventory = next.Inventory
-			run := c.limitedApply(t, nil)
+			run := c.limitedApply(t, nil, tt.limit...)
+			if tt.limit != nil && run.err != nil {
+				t.Errorf("the limited apply ends with %v", run.err)
+			}
 			if refused := run.err != nil && strings.Contains(run.err.Error(), "the decommission would uninstall Norca from it"); refused != tt.refused {
 				t.Errorf("refused %t, want %t: %v", refused, tt.refused, run.err)
 			}
 		})
+	}
+}
+
+// An installed node under another name is found by the address that its last apply read.
+func TestCheckInventory_AddressOfCard(t *testing.T) {
+	c := appliedCardCluster(t, cardPlanYAML)
+	c.plan.Inventory = loadPlan(t, strings.Replace(cardPlanYAML, "host: 10.0.0.5, hostname: c2, cluster_interface: wg0",
+		"host: client-5, hostname: new, cluster_address: 10.8.0.5", 1)).Inventory
+	run := c.limitedApply(t, nil)
+	const want = "installed nodes renamed on the same host: c2 (10.0.0.5, now new in the plan)"
+	if run.err == nil || !strings.Contains(run.err.Error(), want) {
+		t.Errorf("error %v, want %s", run.err, want)
 	}
 }
 
@@ -970,6 +1067,11 @@ func TestPreview_Addresses(t *testing.T) {
 			want: map[string]seen{"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"", "wg0, but it has no address there", ""}, "c2": {"10.8.0.5", "wg0", ""}}},
 		{name: "a card of network that is not there", plan: byPrefix, change: func(c *readCluster) { hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0") },
 			want: map[string]seen{"s1": {"10.8.0.1", "wg*", ""}, "s2": {"10.8.0.2", "wg*", ""}, "c1": {"10.0.0.4", "host, as it has no address on wg*", "10.8.0.4"}, "c2": {"10.8.0.5", "wg*", ""}}},
+		{name: "a node that leaves", plan: byPrefix, change: func(c *readCluster) {
+			inv := &c.plan.Inventory
+			inv.Decommission = []config.DecommissionNode{{NodeConfig: inv.Clients[1], Role: config.RoleClient}}
+			inv.Clients = inv.Clients[:1:1]
+		}, want: map[string]seen{"s1": {"10.8.0.1", "wg*", ""}, "s2": {"10.8.0.2", "wg*", ""}, "c1": {"10.8.0.4", "wg*", ""}, "c2": {}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := appliedCardCluster(t, noVMs(tt.plan))
@@ -977,9 +1079,13 @@ func TestPreview_Addresses(t *testing.T) {
 				tt.change(c)
 			}
 			got := map[string]seen{}
-			nodes, err := c.previewWith(t, c.runner())
+			r := c.runner()
+			nodes, err := c.previewWith(t, r)
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, leaving := range r.leavingTargets() {
+				nodes = append(nodes, r.nodePlan(leaving).NodePlan)
 			}
 			for _, n := range nodes {
 				got[n.Key] = seen{n.Address, n.AddressFrom, n.AddressBefore}
@@ -997,6 +1103,15 @@ func TestStatus_Cards(t *testing.T) {
 	c, f := newStatusCluster(t, dnsServers)
 	f.dnsAnswers() // m1, m2 and m3 with 10.0.0.1 to 10.0.0.3, and w1
 	f.clients[0].Address = "10.8.0.9"
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if cmd == linuxCards {
+				t.Errorf("%s is asked for its cards, and the plan names none", host)
+			}
+			return "", nil, false
+		})
+	}
+	c.status(t, c.runner())
 	for i, name := range []string{"srv1", "srv2", "srv3", "work1"} {
 		n := planNodes(c.plan)[i]
 		n.ClusterInterface = "wg0"
@@ -1044,5 +1159,23 @@ func TestStatus_SameAddress(t *testing.T) {
 		"Set cluster_interface to the card of the cluster, or cluster_address"
 	if got := linesOf(res.Nodes); !slices.Contains(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The name of a card is a text of the plan, so it goes through the redaction as the others do.
+func TestCleanPlans_AddressFrom(t *testing.T) {
+	r := NewRunner(loadPlan(t, strings.Replace(cardPlanYAML, "hostname: c1,", "hostname: c1, connection: {ssh_password: "+planSecretMark+"-card},", 1)), nil)
+	got := r.cleanPlans([]nodeDraft{{AddressFrom: planSecretMark + "-card*"}})
+	if strings.Contains(got[0].AddressFrom, planSecretMark) {
+		t.Errorf("the plan shows %q", got[0].AddressFrom)
+	}
+}
+
+// The certificate of a VM host is for its address in the cluster, also when the migration has a
+// card of its own.
+func TestLibvirtIdentity_AddressOfCard(t *testing.T) {
+	n := &config.NodeConfig{Host: "10.0.0.4", FoundAddress: "10.8.0.4"}
+	if got := fmt.Sprint(libvirtIdentity(&config.DeploymentPlan{}, n, "10.2.0.4").IPs); got != "[10.0.0.4 10.8.0.4 10.2.0.4 127.0.0.1]" {
+		t.Errorf("the certificate is for %s", got)
 	}
 }

@@ -339,16 +339,13 @@ func cardAddressBefore(e *state.InstalledNode) string {
 	return addr.Unmap().String()
 }
 
-// leavingAddress is the address that a node had in the cluster before it leaves, "" when nobody
-// knows it.
+// leavingAddress is the address that a node had in the cluster before it leaves: the one that its
+// last apply read, else that of the plan.
 func (r *Runner) leavingAddress(d *config.DecommissionNode) string {
 	if r.installed != nil {
 		if _, e := r.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil && e.ClusterAddress != "" {
 			return e.ClusterAddress
 		}
-	}
-	if _, ok := r.plan.AddressCard(&d.NodeConfig); ok {
-		return ""
 	}
 	return d.Address()
 }

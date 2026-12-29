@@ -155,11 +155,7 @@ func buildPlanResult(plan *config.DeploymentPlan, report []engine.NodeStatus) pl
 		from[n.Key] = n.AddressFrom
 	}
 	for _, n := range report {
-		s := nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status, Source: n.Source}
-		if !n.Remove {
-			s.AddressFrom = from[n.Key]
-		}
-		res.Nodes = append(res.Nodes, s)
+		res.Nodes = append(res.Nodes, nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status, Source: n.Source, AddressFrom: from[n.Key]})
 	}
 	return res
 }

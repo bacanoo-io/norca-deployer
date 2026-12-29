@@ -50,8 +50,8 @@ func TestPlan_Addresses(t *testing.T) {
 	c := cardCluster(t, 2)
 	code, stdout, stderr := c.readPlan("--detailed-exitcode")
 	const same = "\nAddresses in the cluster:\n  s1   10.8.0.1 (wg0)\n  c1   10.8.0.11 (wg0)\n  c2   10.8.0.12 (wg0)\n\nNodes (3):\n"
-	if code != exitOK || stderr != "" || !strings.Contains(stdout, same) {
-		t.Errorf("after an apply: exit code %d, stderr %q, no %q in\n%s", code, stderr, same, stdout)
+	if code != exitOK || stderr != "" || !strings.Contains(stdout, same) || strings.Contains(stdout, "read at apply") {
+		t.Errorf("after an apply: exit code %d, stderr %q, want %q in\n%s", code, stderr, same, stdout)
 	}
 
 	c.nodes["s1"].onCard("10.8.0.2")

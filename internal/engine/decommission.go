@@ -403,18 +403,14 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
-	// The address it advertised, when somebody knows it.
-	var rpc string
-	if addr := r.leavingAddress(d); addr != "" {
-		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
-	}
+	rpc := net.JoinHostPort(r.leavingAddress(d), strconv.Itoa(r.plan.Network.Ports.RPC))
 	var res []raftServer
 	for _, s := range cfg.Servers {
 		// By its address only an entry Serf no longer names: a server
 		// Serf names is another one, though it took the address (the
 		// replacement on the same machine).
 		unnamed := s.Node == "" || s.Node == unknownRaftNode
-		if s.Node == member || s.Node == d.Hostname || (unnamed && rpc != "" && s.Address == rpc) {
+		if s.Node == member || s.Node == d.Hostname || (unnamed && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}

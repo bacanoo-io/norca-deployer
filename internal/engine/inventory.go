@@ -424,10 +424,10 @@ func (r *Runner) addressesKnown(all []*target, told []string) error {
 	return r.saveInstalled()
 }
 
-// addressOnCard is the address that the other nodes get for a node whose plan names a network
-// card, "" for another node. It is host while the card is not there.
+// addressOnCard is the address that the other nodes get for a node that was read and whose plan
+// names a network card, "" for another node. It is host while the card is not there.
 func (r *Runner) addressOnCard(n *config.NodeConfig) string {
-	if _, ok := r.plan.AddressCard(n); !ok || r.addrs.unknown[config.NodeKey(n)] {
+	if _, ok := r.plan.AddressCard(n); !ok {
 		return ""
 	}
 	return n.Address()
