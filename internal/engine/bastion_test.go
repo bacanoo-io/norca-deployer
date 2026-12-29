@@ -667,6 +667,15 @@ func TestDecommission_WrittenConnectionKeys(t *testing.T) {
 		{"the agent over a stored key", "{ssh_agent: true}", nil, func(c *config.ConnectionConfig) {
 			c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHAgent = "", "", true
 		}},
+		// A password of before does not go to a node that only the agent logs in to.
+		{"the agent over a stored password", "{ssh_agent: true}", func(c *config.ConnectionConfig) {
+			c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHPassword = "", "", "old-secret"
+		},
+			func(c *config.ConnectionConfig) { c.SSHPassword, c.SSHAgent = "", true }},
+		{"the agent over a stored key of the plan", "{ssh_agent: true, ssh_key_path: new.pub}", func(c *config.ConnectionConfig) { c.SSHKeyPath, c.SSHPrivateKey = "", "PEM" },
+			func(c *config.ConnectionConfig) {
+				c.SSHPrivateKey, c.SSHKeyPassphrase, c.SSHAgent, c.SSHKeyPath = "", "", true, "new.pub"
+			}},
 		{"only a certificate, the stored key", "{ssh_certificate_path: new-cert}", nil, func(c *config.ConnectionConfig) { c.SSHCertificatePath = "new-cert" }},
 		{"only a certificate, the stored agent", "{ssh_certificate_path: new-cert}", agentLogin, func(c *config.ConnectionConfig) { c.SSHCertificatePath = "new-cert" }},
 		// The escalation belongs to the user, and so does its password.

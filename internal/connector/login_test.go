@@ -303,7 +303,7 @@ func TestLogin_AgentIsGone(t *testing.T) {
 		for name, l := range map[string]Login{"nothing": {}, "a wrong password": {Password: "wrong-secret"}, "a wrong key": {KeyData: []byte(sshtest.NewPrivateKey(t))}} {
 			l.User, l.Agent = "deploy", true
 			err := login(sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key), Password: "right"}), l)
-			if err == nil || strings.Count(err.Error(), "SSH_AUTH_SOCK") != 1 || !strings.Contains(err.Error(), none) || strings.Contains(err.Error(), "wrong-secret") {
+			if err == nil || strings.Count(err.Error(), "SSH_AUTH_SOCK") != 1 || !strings.Contains(err.Error(), "no SSH agent at SSH_AUTH_SOCK ("+none+")") || strings.Contains(err.Error(), "wrong-secret") {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -443,6 +443,8 @@ func TestLogin_GoesOnAfterARefusal(t *testing.T) {
 		}{
 			{"a certificate, and then a key", keys[:2], public[:1], sshtest.Options{UserCA: ca.PublicKey(), Key: public[1]},
 				Login{CertificatePath: certFile}, []string{certID, ids[0], ids[1]}, nil},
+			{"a certificate, and later another key", keys[:2], public[:2], sshtest.Options{UserCA: ca.PublicKey(), Key: public[1]},
+				Login{CertificatePath: certFile}, []string{certID, ids[0], ids[1]}, []string{refusal + ids[0], refusal + ids[1]}},
 			{"two keys, and then a password", keys[:2], public[:2], sshtest.Options{Keys: public[:2], Password: "right"},
 				Login{Password: "right"}, []string{ids[0], ids[1], "password"}, nil},
 			{"the keys before are not offered again", keys, public[2:3], sshtest.Options{Keys: public[2:4]},
@@ -580,7 +582,7 @@ func TestSSHTunnel_RefusedCertificate(t *testing.T) {
 		}
 	})
 	t.Run("the password was refused, and the agent was away", func(t *testing.T) {
-		srv := sshtest.Start(t, sshtest.Options{Password: "right"})
+		srv := sshtest.Start(t, sshtest.Options{Password: "right", Key: public}) // it asks for a key first
 		t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
 		login, _ := open(t, srv, Login{Agent: true, Password: "wrong"}, true)
 		for range 2 {

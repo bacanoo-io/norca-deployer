@@ -26,9 +26,8 @@ type Agent struct {
 	// Addr is its address, as SSH_AUTH_SOCK has it: a named pipe on Windows, and a Unix
 	// socket elsewhere.
 	Addr string
-	// Accepted counts the connections, Open those that are open now, and Most is how many
-	// were open at the same time.
-	Accepted, Open, Most atomic.Int32
+	// Accepted counts the connections, and Open those that are open now.
+	Accepted, Open atomic.Int32
 
 	keys agent.ExtendedAgent
 	// touch is closed when the agent signs again, and nil when it does not wait.
@@ -236,7 +235,7 @@ func (a *Agent) serve(t testing.TB, ln net.Listener, answer func(net.Conn)) {
 			}
 
 			a.Accepted.Add(1)
-			a.Most.Store(max(a.Most.Load(), a.Open.Add(1)))
+			a.Open.Add(1)
 
 			go func() {
 				defer a.Open.Add(-1)

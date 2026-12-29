@@ -13,10 +13,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 )
@@ -46,20 +48,73 @@ func loginAtOnce(t *testing.T, limit time.Duration, keys []string) {
 	wg.Wait()
 }
 
-// Many logins at the same time each get the answers of the agent that are theirs. They ask it
-// over few connections, as its queue is short and other programs use it too, and leave none
-// behind while the sessions of the nodes are open.
+// Many logins at the same time each get the answers of the agent that are theirs, and leave no
+// connection to it behind while the sessions of the nodes are open.
 func TestLogin_ManyAtOnce(t *testing.T) {
 	noGoroutinesLeft(t)
 	keys := newKeys(t, 100)
 	a := useAgent(t, keys...)
-	a.Delay(20 * time.Millisecond)
 	loginAtOnce(t, time.Minute, keys)
 	waitClosed(t, a)
 	if n := a.Accepted.Load(); n != 200 {
 		t.Errorf("%d connections to the agent, want two for each login: the list of the keys and a signature", n)
 	}
-	if n := a.Most.Load(); n > 32 {
+}
+
+// queue puts a queue of some places before the agent behind SSH_AUTH_SOCK. A place is taken
+// until the deployer closes the connection. most is how many were taken at the same time, and
+// failed how many connections found none and got errno.
+func queue(t *testing.T, places int, errno syscall.Errno) (most, failed func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	var open, highest, none int
+	dial := dialUnix
+	t.Cleanup(func() { dialUnix = dial })
+	leave := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		open--
+	}
+	dialUnix = func(ctx context.Context, path string) (net.Conn, error) {
+		mu.Lock()
+		full := open == places
+		if full {
+			none++
+		} else {
+			open++
+			highest = max(highest, open)
+		}
+		mu.Unlock()
+		if full {
+			return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errno)}
+		}
+		c, err := dial(ctx, path)
+		if err != nil {
+			leave()
+			return nil, err
+		}
+		return &closingConn{Conn: c, closed: sync.OnceFunc(leave)}, nil
+	}
+	value := func(n *int) func() int {
+		return func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return *n
+		}
+	}
+	return value(&highest), value(&none)
+}
+
+// The logins of a run ask the agent over few connections, as its queue is short and other
+// programs use it too.
+func TestLogin_FewConnectionsToTheAgent(t *testing.T) {
+	keys := newKeys(t, 100)
+	a := sshtest.StartSocketAgent(t, keys...)
+	a.Delay(150 * time.Millisecond) // so that the logins come together, also on a slow machine
+	t.Setenv("SSH_AUTH_SOCK", a.Addr)
+	most, _ := queue(t, len(keys)*2, errnoFull)
+	loginAtOnce(t, time.Minute, keys)
+	if n := most(); n > 32 {
 		t.Errorf("%d connections to the agent at the same time", n)
 	}
 }
@@ -67,31 +122,15 @@ func TestLogin_ManyAtOnce(t *testing.T) {
 // Other programs ask the agent too, so its queue can be full: the login tries again. On macOS a
 // full queue refuses the connection.
 func TestLogin_QueueIsFull(t *testing.T) {
-	const places = 4
-	dial := dialUnix
-	t.Cleanup(func() { dialUnix = dial })
 	for name, errno := range map[string]syscall.Errno{"full": errnoFull, "refused": errnoRefused} {
 		t.Run(name, func(t *testing.T) {
 			keys := newKeys(t, 100)
 			a := sshtest.StartSocketAgent(t, keys...)
 			a.Delay(5 * time.Millisecond)
 			t.Setenv("SSH_AUTH_SOCK", a.Addr)
-			var open, failed atomic.Int32
-			dialUnix = func(ctx context.Context, path string) (net.Conn, error) {
-				if open.Add(1) > places {
-					open.Add(-1)
-					failed.Add(1)
-					return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errno)}
-				}
-				c, err := dial(ctx, path)
-				if err != nil {
-					open.Add(-1)
-					return nil, err
-				}
-				return &closingConn{Conn: c, closed: sync.OnceFunc(func() { open.Add(-1) })}, nil
-			}
+			_, failed := queue(t, 4, errno)
 			loginAtOnce(t, time.Minute, keys)
-			if failed.Load() == 0 {
+			if failed() == 0 {
 				t.Error("the queue was never full")
 			}
 		})
@@ -172,6 +211,30 @@ func TestLogin_WaitsForItsTurn(t *testing.T) {
 	}
 }
 
+// The limit of a login has the time after a wait that it had before.
+func TestLimitLogin_StandsStill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, limit := limitLogin(t.Context(), 10*time.Second)
+		defer limit.end()
+		for range 2 {
+			time.Sleep(4 * time.Second)
+			limit.pause()
+			time.Sleep(time.Minute)
+			limit.resume()
+		}
+		time.Sleep(2*time.Second - time.Millisecond)
+		synctest.Wait()
+		if err := ctx.Err(); err != nil {
+			t.Errorf("it ended early: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if err := context.Cause(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("after ten seconds of its own: %v", err)
+		}
+	})
+}
+
 // An agent whose queue is full is there: its error is not that of an agent that is away.
 func TestLogin_FullAgent(t *testing.T) {
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()})
@@ -236,6 +299,43 @@ func TestLogin_SocketAgent(t *testing.T) {
 	key := newRSAKey(t)
 	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSocketAgent(t, key).Addr)
 	loginAtOnce(t, time.Minute, []string{key})
+}
+
+// A key of a type that nobody knows does not hide the others.
+func TestLogin_UnknownKeyInTheAgent(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	useAgent(t, key).AddUnknown()
+	l := Login{User: "deploy", Agent: true}
+	if _, err := l.Check(t.Context(), time.Now()); err != nil {
+		t.Errorf("check: %v", err)
+	}
+	conn, err := NewSSHConnector(nodeOptions(sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)}), l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+}
+
+// An RSA key signs with the algorithm that the login asks for. Without a flag an agent takes
+// SHA-1, which servers of today refuse.
+func TestAgentSigner_Algorithms(t *testing.T) {
+	useAgent(t, newRSAKey(t))
+	keys, err := (&agentLine{ctx: t.Context()}).keys()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("%d keys, %v", len(keys), err)
+	}
+	for _, algorithm := range []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512} {
+		signature, err := keys[0].SignWithAlgorithm(rand.Reader, []byte("data"), algorithm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if signature.Format != algorithm {
+			t.Errorf("asked for %s, got %s", algorithm, signature.Format)
+		}
+		if err := keys[0].key.Verify([]byte("data"), signature); err != nil {
+			t.Errorf("%s: %v", algorithm, err)
+		}
+	}
 }
 
 // An agent that closes the connection without an answer owes nothing any more: when the node is

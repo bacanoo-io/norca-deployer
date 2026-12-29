@@ -489,6 +489,15 @@ func TestCheckLogins_EachPartOfALogin(t *testing.T) {
 			if _, err := r.checkLogins(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "node c2: "+tt.want) {
 				t.Errorf("got %v, want %q", err, tt.want)
 			}
+
+			// The user makes no login a fault, but a certificate for another one gives a warning.
+			second = tt.first
+			second.SSHUser = "admin"
+			c.plan.Inventory.Clients[1].Connection = second
+			warnings, err := r.checkLogins(t.Context())
+			if err != nil || (second.SSHCertificatePath == "") != (len(warnings) == 0) || len(warnings) > 0 && !strings.HasPrefix(warnings[0], "node c2: ssh_certificate_path (") {
+				t.Errorf("another user: %q, %v", warnings, err)
+			}
 		})
 	}
 }

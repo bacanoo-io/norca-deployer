@@ -5,10 +5,17 @@ package connector
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/Microsoft/go-winio"
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
@@ -43,6 +50,85 @@ func TestDialAgent_Pipe(t *testing.T) {
 }
 
 // SSH_AUTH_SOCK wins, and it is a pipe in both ways to write one, or a Unix socket.
+// Whoever owns the pipe cannot act as the user of the deployer: a program can make a pipe with
+// the name of the agent when that does not run. Windows gives the server of a pipe the identity
+// of its client, up to the level that the client allows.
+func TestDialAgent_PipeCannotImpersonate(t *testing.T) {
+	const errCannotOpenAnonymous = syscall.Errno(1347) // ERROR_CANT_OPEN_ANONYMOUS
+	advapi := syscall.NewLazyDLL("advapi32.dll")
+	impersonate, revert := advapi.NewProc("ImpersonateNamedPipeClient"), advapi.NewProc("RevertToSelf")
+	openThreadToken := advapi.NewProc("OpenThreadToken")
+	currentThread := syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentThread")
+
+	// identity is what the server of a pipe can learn of the client that dial connects.
+	identity := func(name string, dial func() (net.Conn, error)) error {
+		t.Helper()
+		ln, err := winio.ListenPipe(name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		got := make(chan error, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				got <- err
+				return
+			}
+			defer c.Close()
+			if _, err := io.ReadFull(c, make([]byte, 1)); err != nil { // Windows wants that first
+				got <- err
+				return
+			}
+			runtime.LockOSThread() // the identity belongs to the thread
+			defer runtime.UnlockOSThread()
+			if ok, _, err := impersonate.Call(c.(interface{ Fd() uintptr }).Fd()); ok == 0 {
+				got <- fmt.Errorf("ImpersonateNamedPipeClient: %w", err)
+				return
+			}
+			defer revert.Call()
+			thread, _, _ := currentThread.Call()
+			var token syscall.Token
+			if ok, _, err := openThreadToken.Call(thread, syscall.TOKEN_QUERY, 1, uintptr(unsafe.Pointer(&token))); ok == 0 {
+				got <- err
+				return
+			}
+			_ = token.Close()
+			got <- nil
+		}()
+		c, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if _, err := c.Write([]byte{0}); err != nil {
+			t.Fatal(err)
+		}
+		return <-got
+	}
+
+	name := sshtest.NewPipeName()
+	if err := identity(name, func() (net.Conn, error) {
+		return winio.DialPipeAccessImpLevel(t.Context(), name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, winio.PipeImpLevelImpersonation)
+	}); err != nil {
+		t.Fatalf("this test cannot see an identity: %v", err)
+	}
+
+	standard := agentPipe
+	t.Cleanup(func() { agentPipe = standard })
+	agentPipe = sshtest.NewPipeName()
+	t.Setenv("SSH_AUTH_SOCK", "")
+	dial := func() (net.Conn, error) { return dialAgent(t.Context()) }
+	if err := identity(agentPipe, dial); !errors.Is(err, errCannotOpenAnonymous) {
+		t.Errorf("the pipe of OpenSSH: %v", err)
+	}
+	name = sshtest.NewPipeName()
+	t.Setenv("SSH_AUTH_SOCK", name)
+	if err := identity(name, dial); !errors.Is(err, errCannotOpenAnonymous) {
+		t.Errorf("a pipe in SSH_AUTH_SOCK: %v", err)
+	}
+}
+
 func TestDialAgent_Variable(t *testing.T) {
 	standard := agentPipe
 	t.Cleanup(func() { agentPipe = standard })
