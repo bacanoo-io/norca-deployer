@@ -6,11 +6,13 @@ package plan
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 
+	hclparser "github.com/hashicorp/hcl/hcl/parser"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
@@ -38,6 +40,53 @@ type cutPlan struct {
 	// notHCL2 is why the plan does not parse as HCL2 syntax. src is then the
 	// plan as it is, and a content block in it is no text.
 	notHCL2 error
+}
+
+// stopsElsewhere reports whether HCL2 stops at other lines of the file than HCL
+// v1 with its error err.
+func (cut *cutPlan) stopsElsewhere(err error) bool {
+	at, ok := errors.AsType[*hclparser.PosError](err)
+	diags, _ := errors.AsType[hcl.Diagnostics](cut.notHCL2)
+
+	return ok && len(diags) > 0 && !slices.ContainsFunc(diags, func(d *hcl.Diagnostic) bool { return d.Subject != nil && d.Subject.Start.Line == at.Pos.Line })
+}
+
+// missingQuotes is the error of a value that HCL reads as a word of its own.
+const missingQuotes = "a value without quotes: a text needs them, also \"${var.name}\""
+
+// wrongReference is the error of a mistyped reference to a variable at a place
+// where HCL2 stops, nil when there is none. HCL v1 does not read the file, so
+// the variables never see the reference.
+func (cut *cutPlan) wrongReference() error {
+	diags, _ := errors.AsType[hcl.Diagnostics](cut.notHCL2)
+	seen := 0 // a line can have many errors
+
+	for _, d := range diags {
+		if d.Subject == nil {
+			continue
+		}
+
+		at := d.Subject.Start
+		place := fmt.Sprintf("%s:%d", d.Subject.Filename, at.Line)
+
+		// Without the quotes it stops at the $ itself, and in a text behind it.
+		if unquotedReferenceRe.Match(cut.src[at.Byte:]) {
+			return fmt.Errorf("%s: %s", place, missingQuotes)
+		}
+
+		if at.Line == seen {
+			continue
+		}
+
+		seen = at.Line
+		line, _, _ := bytes.Cut(cut.src[bytes.LastIndexByte(cut.src[:at.Byte], '\n')+1:], []byte("\n"))
+
+		if ref := firstWrongReference(string(line)); ref != "" {
+			return fmt.Errorf("%s: %w", place, notReference(ref))
+		}
+	}
+
+	return nil
 }
 
 // cutContentBlocks takes the content blocks out of an HCL plan. The HCL v1

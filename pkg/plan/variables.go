@@ -51,6 +51,10 @@ var (
 	// wrong one. With a second $ before it, it is a text: that $ goes away,
 	// and the rest stays.
 	referenceStartRe = regexp.MustCompile(`\$?\$\{\s*var\s*\.`)
+
+	// unquotedReferenceRe is such a place at the start of a value of HCL that
+	// has no quotes.
+	unquotedReferenceRe = regexp.MustCompile(`^\$\{\s*var\s*\.`)
 )
 
 // variables are the values of the variables block of a plan. A nil *variables
@@ -405,8 +409,7 @@ func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, e
 
 		ref := referenceRe.FindStringSubmatch(rest)
 		if ref == nil {
-			return nil, false, fmt.Errorf("%s: %q is not a reference to a variable: the form is ${var.name}, without spaces, "+
-				"and a name has only letters, digits, _ and -. For a text that stays as it is, write $${ in place of ${", path, shownReference(rest))
+			return nil, false, fmt.Errorf("%s: %w", path, notReference(rest))
 		}
 
 		value, err := v.value(ref[1])
@@ -506,6 +509,29 @@ func firstReference(text string) string {
 
 		text = text[at[1]:]
 	}
+}
+
+// firstWrongReference is a text from the first place on where somebody meant a
+// reference and wrote another form, "" when it has none.
+func firstWrongReference(text string) string {
+	for {
+		at := referenceStartRe.FindStringIndex(text)
+		if at == nil {
+			return ""
+		}
+
+		if ref := text[at[0]:]; !strings.HasPrefix(ref, "$$") && !referenceRe.MatchString(ref) {
+			return ref
+		}
+
+		text = text[at[1]:]
+	}
+}
+
+// notReference is the error of a text that begins with a wrong reference.
+func notReference(text string) error {
+	return fmt.Errorf("%q is not a reference to a variable: the form is ${var.name}, without spaces, "+
+		"and a name has only letters, digits, _ and -. For a text that stays as it is, write $${ in place of ${", shownReference(text))
 }
 
 // fits reports whether a key of the type t takes a value.

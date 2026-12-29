@@ -86,20 +86,25 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 // variables.
 func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
 	file, err := hcl.ParseBytes(cut.src)
-	if err != nil {
-		if inPlan {
-			err = withoutToken(err)
-		}
 
+	switch {
+	case err == nil:
+		return file, nil
+	case !inPlan:
 		return nil, cut.syntaxError(err)
 	}
 
-	return file, nil
+	if wrong := cut.wrongReference(); wrong != nil {
+		return nil, wrong
+	}
+
+	return nil, cut.syntaxError(withoutToken(err, !cut.stopsElsewhere(err)))
 }
 
 // withoutToken takes the word that HCL does not know out of its error. It is a
 // password when only its quotes are missing, or a reference to a variable.
-func withoutToken(err error) error {
+// advise is true where the missing quotes are the likely reason.
+func withoutToken(err error, advise bool) error {
 	at, ok := errors.AsType[*hclparser.PosError](err)
 	if !ok {
 		return err
@@ -117,11 +122,11 @@ func withoutToken(err error) error {
 		msg = "unknown token: " + fields[1]
 	}
 
-	if msg == "unknown token: IDENT" || msg == "unexpected token while parsing list: IDENT" {
-		msg = "a value without quotes: a text needs them, also \"${var.name}\""
+	if advise && (msg == "unknown token: IDENT" || msg == "unexpected token while parsing list: IDENT") {
+		msg = missingQuotes
 	}
 
-	return fmt.Errorf("At %s: %s", at.Pos, msg)
+	return &hclparser.PosError{Pos: at.Pos, Err: errors.New(msg)}
 }
 
 // decode reads the values of what parse has read, and puts the texts back.
@@ -136,9 +141,15 @@ func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
 	return raw, nil
 }
 
+// syntaxError is the error of HCL v1 with the reason of HCL2, when the file is
+// not HCL2 syntax either. Where they stop at different places, the one of HCL v1
+// is often a right line of a block of text, so the reason of HCL2 comes first.
 func (cut *cutPlan) syntaxError(err error) error {
-	if cut.notHCL2 == nil {
+	switch {
+	case cut.notHCL2 == nil:
 		return err
+	case cut.stopsElsewhere(err):
+		return fmt.Errorf("as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w; as HCL v1 syntax: %w", cut.notHCL2, err)
 	}
 
 	return fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)

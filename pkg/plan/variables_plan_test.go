@@ -653,6 +653,89 @@ func TestParse_UnquotedValueIsNotShown(t *testing.T) {
 	}
 }
 
+// A mistyped reference makes a plan that no parser reads, and HCL v1 stops at
+// the first block of text, which it never can read. The error names the place
+// of the reference and its form, and not a right line of the block.
+func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
+	const (
+		stack = "rigger {\n  stack {\n    module \"a\" {\n      url = module.net.outputs.url\n    }\n  }\n}\n"
+		extra = "masters {\n  host = \"10.0.0.1\"\n  server_settings {\n    extra {\n      a = server.b\n    }\n  }\n}\n"
+		wrong = "is not a reference to a variable: the form is ${var.name}"
+	)
+	tests := []struct{ value, want string }{
+		{`"${var.x y}"`, `"${var.x y}" ` + wrong},
+		{`"${var.}"`, `"${var.}" ` + wrong},
+		{`"${var.1x}"`, `"${var.1x}" ` + wrong},
+		{`"a ${var.x:-b}"`, `"${var.x:-b}" ` + wrong},
+		{`"$${var.a b} ${var.x} ${var.x y}"`, `"${var.x y}" ` + wrong},
+		{`"${var.x"`, `"${var." ` + wrong},
+		{`["a", "${var.x y}"]`, `"${var.x y}" ` + wrong},
+		{`${var.x}`, `a value without quotes: a text needs them, also "${var.name}"`},
+		{`["a", ${var.x y}]`, `a value without quotes: a text needs them, also "${var.name}"`},
+	}
+	for _, tt := range tests {
+		bad := "metadata {\n  name = " + tt.value + "\n}\n"
+		for src, line := range map[string]string{bad + stack: "2", stack + bad: "9"} {
+			_, err := LoadFromFile(planFile(t, "p.hcl", src))
+			if err == nil || !strings.HasPrefix(err.Error(), "invalid HCL syntax: ") || !strings.Contains(err.Error(), "p.hcl:"+line+": "+tt.want) {
+				t.Errorf("%s in line %s: %v", tt.value, line, err)
+				continue
+			}
+			if strings.Contains(err.Error(), "At ") {
+				t.Errorf("%s in line %s: the error has the place of HCL v1: %v", tt.value, line, err)
+			}
+		}
+
+		_, err := loadDir(t, map[string]string{"inventory/us-east/a.hcl": extra + "clients {\n  host = " + tt.value + "\n}\n"})
+		if err == nil || !strings.Contains(err.Error(), "a.hcl:10: "+tt.want) {
+			t.Errorf("%s in a file of the inventory: %v", tt.value, err)
+		}
+	}
+}
+
+// Another mistake beside a block of text has the reason of HCL2 first, and no
+// advice for the right line of the block. A place that both parsers find has it.
+func TestParse_MistakeBesideBlock(t *testing.T) {
+	const stack = "rigger {\n  stack {\n    module \"a\" {\n      url = module.net.outputs.url\n    }\n  }\n}\n"
+	tests := []struct {
+		name, src string
+		has       []string // in this order
+		hasNo     string
+	}{
+		{
+			"after the block", stack + "metadata {\n  name = \"a\" \"b\"\n}\n",
+			[]string{"need: ", "p.hcl:9,", "as HCL v1 syntax: At 4:13: unknown token: IDENT"}, "without quotes",
+		},
+		{
+			"before the block", "metadata {\n  name = \"${HOME:-x}\"\n}\n" + stack,
+			[]string{"need: ", "p.hcl:2,", "as HCL v1 syntax: At 7:13: unknown token: IDENT"}, "without quotes",
+		},
+		{
+			"found by both", "metadata {\n  name = hunter2 x\n}\n" + stack,
+			[]string{"syntax: At 2:10: a value without quotes", "p.hcl:2,"}, "hunter2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadFromFile(planFile(t, "p.hcl", tt.src))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			rest := err.Error()
+			for _, want := range tt.has {
+				_, after, ok := strings.Cut(rest, want)
+				if !ok {
+					t.Fatalf("the error %q does not have %q in its place", err, want)
+				}
+				rest = after
+			}
+			if strings.Contains(err.Error(), tt.hasNo) {
+				t.Errorf("the error %q has %q", err, tt.hasNo)
+			}
+		})
+	}
+}
+
 // DecodeInto reads files whose var. is another one, such as the manifests of a
 // workbook: every text stays as it is.
 func TestDecodeInto_NoVariables(t *testing.T) {
