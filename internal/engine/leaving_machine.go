@@ -26,8 +26,13 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell to which cluster the machine %s belongs (nothing was changed for it): %s: %w", d.Host, caPath, err)
 	}
-	ours := len(certs) > 0 && r.sharesCA(certs)
-	if len(certs) > 0 && r.hasCA() && !ours {
+	var unsure []string
+	switch ofNode := len(certs) > 0; {
+	case ofNode && !r.hasCA():
+		unsure = append(unsure, "the plan has no CA to compare with that of the machine ("+caPath+")")
+	case !ofNode && r.hasCA():
+		unsure = append(unsure, "there is no CA in "+caPath)
+	case ofNode && !r.sharesCA(certs):
 		own := "does not exist yet"
 		if r.ca != nil {
 			own = "is " + describeCA(r.ca.Certificate)
@@ -38,10 +43,9 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	// The clusters of several regions can have one CA.
 	path := joinPath(n.paths, n.paths.ConfigDir, "norca.hcl")
 	hcl, there, err := readNodeFile(n.conn, path)
-	unsure := ""
 	switch {
 	case err != nil:
-		unsure = fmt.Sprintf("%s cannot be read: %v", path, err)
+		unsure = append(unsure, fmt.Sprintf("%s cannot be read: %v", path, err))
 	case !there:
 		found, err := elsewhere(n)
 		if err == nil && len(found) == 0 && len(certs) == 0 {
@@ -59,7 +63,7 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 		if n.noNorca {
 			return nil
 		}
-		unsure = path + " does not exist"
+		unsure = append(unsure, path+" does not exist")
 	default:
 		region, name := textIn(hcl, agentRegionRe), textIn(hcl, agentNameRe)
 		if region != "" && region != r.plan.Metadata.Region || name != "" && name != d.Hostname {
@@ -67,11 +71,12 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 				d.Host, d.Hostname, r.plan.Metadata.Region, path, name, region)
 		}
 		if region == "" || name == "" {
-			unsure = path + " does not have both its region and its name"
+			unsure = append(unsure, path+" does not have both its region and its name")
 		}
 	}
-	if unsure != "" && !ours {
-		r.printf("    [WARN] %s: nothing on the machine says to which cluster it belongs (%s). Norca is uninstalled from it all the same\n", d.Host, unsure)
+	if len(unsure) > 0 {
+		r.printf("    [WARN] %s: the deployer could not fully check that the machine is still the node %s of the region %s: %s. Norca is uninstalled from it all the same\n",
+			d.Host, d.Hostname, r.plan.Metadata.Region, strings.Join(unsure, ", and "))
 	}
 	return nil
 }

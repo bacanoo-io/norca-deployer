@@ -22,7 +22,7 @@ import (
 const (
 	leavingCA      = "/etc/norca.d/tls/ca.pem"
 	leavingProgram = "/usr/local/bin/norca"
-	notSure        = "[WARN] 10.9.0.2: nothing on the machine says to which cluster it belongs"
+	notSure        = "[WARN] 10.9.0.2: the deployer could not fully check that the machine is still the node w2 of the region global: "
 	otherDirs      = "\n  If the node has other directories, set path_overrides on its inventory.decommission entry. If the old node is gone for good, " +
 		"set unreachable: true on it, which only takes it out of this cluster"
 	onlyIfGone = "\n  If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster"
@@ -88,6 +88,8 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 	const (
 		isAnother = "the machine 10.9.0.2 is not the node w2 of the region global: " + fakeHCL + " has "
 		notHere   = "the machine 10.9.0.2 has Norca, but not in the directories of the node w2: there is "
+		noCA      = "there is no CA in " + leavingCA
+		planNoCA  = "the plan has no CA to compare with that of the machine (" + leavingCA + ")"
 		looked    = ", and " + fakeHCL + " does not exist (the program was looked for in /usr/local/bin)"
 		agent     = "/srv/norca/bin/norca agent -config=/srv/norca/etc -encrypt=c2VjcmV0 \n"
 	)
@@ -100,37 +102,41 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 		stops  string // the reason, "" when the node is decommissioned
 		unsure string // the reason of the warning, "" for none
 	}{
-		{name: "our CA", files: map[string]string{leavingCA: string(ours.CertPEM)}},
-		{name: "our CA and our node", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}},
+		{name: "our CA", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}},
 		{name: "another CA", files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")},
 			stops: "the machine 10.9.0.2 belongs to another cluster: " + leavingCA + " holds " + describeCA(other.Certificate) + ", and the CA of this plan is " + describeCA(ours.Certificate)},
-		{name: "two CAs, one of them ours", files: map[string]string{leavingCA: string(other.CertPEM) + string(ours.CertPEM)}},
+		{name: "two CAs, one of them ours", files: map[string]string{leavingCA: string(other.CertPEM) + string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}},
 		{name: "our CA and another region", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("us", "w2")},
 			stops: isAnother + `the name "w2" and the region "us"`},
 		{name: "our CA and another name", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w5")},
 			stops: isAnother + `the name "w5" and the region "global"`},
-		{name: "our CA and no configuration", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: ""}},
+		{name: "our CA and no configuration", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: ""}, unsure: fakeHCL + " does not exist"},
+		{name: "our CA, a configuration that cannot be read", files: map[string]string{leavingCA: string(ours.CertPEM)}, noRead: fakeHCL,
+			unsure: fakeHCL + " cannot be read: permission denied"},
+		{name: "our CA, no name", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: "region = \"global\"\n"},
+			unsure: fakeHCL + " does not have both its region and its name"},
 		{name: "a CA that cannot be read", files: map[string]string{leavingCA: string(ours.CertPEM)}, noRead: leavingCA,
 			stops: "cannot tell to which cluster the machine 10.9.0.2 belongs (nothing was changed for it): " + leavingCA + ": permission denied"},
-		{name: "no CA, our node", files: map[string]string{fakeHCL: agentHCL("global", "w2")}},
+		{name: "no CA, our node", files: map[string]string{fakeHCL: agentHCL("global", "w2")}, unsure: noCA},
+		{name: "a plan without TLS, no CA, our node", noTLS: true, files: map[string]string{fakeHCL: agentHCL("global", "w2")}},
 		{name: "no CA, another region", files: map[string]string{fakeHCL: agentHCL("us", "w2")}, stops: isAnother + `the name "w2" and the region "us"`},
 		{name: "no CA, another name", files: map[string]string{fakeHCL: agentHCL("global", "w5")}, stops: isAnother + `the name "w5" and the region "global"`},
 		{name: "no CA, only another region", files: map[string]string{fakeHCL: "region = \"us\"\n"}, stops: isAnother + `the name "" and the region "us"`},
-		{name: "no CA, no name", files: map[string]string{fakeHCL: "region = \"global\"\n"}, unsure: fakeHCL + " does not have both its region and its name"},
-		{name: "no CA, only the names of blocks", files: map[string]string{fakeHCL: "meta {\n  region = \"us\"\n  name = \"w5\"\n}\n"}, unsure: fakeHCL + " does not have both its region and its name"},
-		{name: "no CA, a configuration that cannot be read", noRead: fakeHCL, unsure: fakeHCL + " cannot be read: permission denied"},
-		{name: "only the program", files: map[string]string{fakeHCL: ""}, unsure: fakeHCL + " does not exist"},
-		{name: "only processes of tasks", files: map[string]string{fakeHCL: ""}, runs: "/usr/local/bin/norca executor {\"LogFile\":\"a\"} \n\n", unsure: fakeHCL + " does not exist"},
+		{name: "no CA, no name", files: map[string]string{fakeHCL: "region = \"global\"\n"}, unsure: noCA + ", and " + fakeHCL + " does not have both its region and its name"},
+		{name: "no CA, only the names of blocks", files: map[string]string{fakeHCL: "meta {\n  region = \"us\"\n  name = \"w5\"\n}\n"}, unsure: noCA + ", and " + fakeHCL + " does not have both its region and its name"},
+		{name: "no CA, a configuration that cannot be read", noRead: fakeHCL, unsure: noCA + ", and " + fakeHCL + " cannot be read: permission denied"},
+		{name: "only the program", files: map[string]string{fakeHCL: ""}, unsure: noCA + ", and " + fakeHCL + " does not exist"},
+		{name: "only processes of tasks", files: map[string]string{fakeHCL: ""}, runs: "/usr/local/bin/norca executor {\"LogFile\":\"a\"} \n\n", unsure: noCA + ", and " + fakeHCL + " does not exist"},
 		{name: "only the service", files: map[string]string{fakeHCL: "", leavingProgram: "", service.UnitPath: "x"}, stops: notHere + "the service norca" + looked},
 		{name: "a service and our CA", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: "", service.UnitPath: "x"}, stops: notHere + "the service norca" + looked},
 		{name: "only an agent", files: map[string]string{fakeHCL: "", leavingProgram: ""}, runs: agent, stops: notHere + "a running agent with the configuration /srv/norca/etc" + looked},
 		{name: "a service and an agent", files: map[string]string{fakeHCL: "", service.UnitPath: "x"}, runs: agent,
 			stops: notHere + "the service norca and a running agent with the configuration /srv/norca/etc" + looked},
 		{name: "our node with a service", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: "x"}, runs: agent},
-		{name: "a plan without TLS, our node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")}},
+		{name: "a plan without TLS, our node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")}, unsure: planNoCA},
 		{name: "a plan without TLS, another node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("us", "w2")},
 			stops: isAnother + `the name "w2" and the region "us"`},
-		{name: "a plan without TLS, only a CA", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: "", leavingProgram: ""}, unsure: fakeHCL + " does not exist"},
+		{name: "a plan without TLS, only a CA", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: "", leavingProgram: ""}, unsure: planNoCA + ", and " + fakeHCL + " does not exist"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ca := ours
@@ -142,7 +148,7 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 			r, first, nodes := machineRunner(t, plan, config.RoleClient, api, ca, tt.files, tt.noRead)
 			var err error
 			out := captureStdout(t, func() { err = r.decommission(first, "") })
-			if got := strings.Contains(out, notSure+" ("+tt.unsure+")"); got != (tt.unsure != "") || strings.Contains(out, notSure) != got {
+			if got := strings.Contains(out, notSure+tt.unsure+". Norca is uninstalled from it all the same\n"); got != (tt.unsure != "") || strings.Contains(out, notSure) != got {
 				t.Errorf("printed\n%s", out)
 			}
 			if tt.stops == "" {
