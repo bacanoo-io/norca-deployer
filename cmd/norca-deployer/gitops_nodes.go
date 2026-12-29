@@ -23,18 +23,21 @@ import (
 // nodeCheck is the check of the nodes of gitops daemon for a plan with
 // node_drift_interval: what the command plan finds on the installed nodes. It is nil
 // without the setting. The daemon does not start when a key that the check needs is
-// missing: who turns the check on hears of it at once, and not after hours in a log.
-func nodeCheck(plan *config.DeploymentPlan) (func(context.Context) (gitops.NodeCheckResult, error), error) {
+// missing: who turns the check on hears of it at once, and not after hours in a log. The
+// warnings are about SSH logins, such as one that cannot work now and can later: the daemon
+// starts with it, as the bindings do not need it.
+func nodeCheck(plan *config.DeploymentPlan) (check func(context.Context) (gitops.NodeCheckResult, error), warnings []string, err error) {
 	if plan.NodeDriftInterval() == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	vault, err := vaultIfAvailable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	checker := engine.NewNodeChecker(plan, vault)
-	if err := checker.Ready(); err != nil {
-		return nil, fmt.Errorf("gitops: node_drift_interval: the daemon cannot compare the nodes with the plan: %w", err)
+	warnings, err = checker.Ready()
+	if err != nil {
+		return nil, nil, fmt.Errorf("gitops: node_drift_interval: the daemon cannot compare the nodes with the plan: %w", err)
 	}
 	return func(ctx context.Context) (gitops.NodeCheckResult, error) {
 		var changed string
@@ -59,7 +62,7 @@ func nodeCheck(plan *config.DeploymentPlan) (func(context.Context) (gitops.NodeC
 			changed = strings.Join(found.ChangedFiles, ", ")
 		}
 		return gitops.NodeCheckResult{Void: "files that the plan names changed while they were compared, and again the second time: " + changed}, nil
-	}, nil
+	}, warnings, nil
 }
 
 // planUnchanged is an error when the files of the plan are not those that the daemon

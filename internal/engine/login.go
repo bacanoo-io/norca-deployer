@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func (r *Runner) newLogins(ctx context.Context) error {
 	if r.check != nil {
 		warnings = r.noteLogins(ctx)
 	} else {
-		warnings, err = r.checkLogins(ctx, false)
+		warnings, err = r.checkLogins(ctx)
 	}
 
 	for _, w := range warnings {
@@ -98,22 +99,52 @@ func (r *Runner) loginFault(n *config.NodeConfig) error {
 	return r.faults.nodes[n]
 }
 
-// checkLogins says why a login to a node of the run, or to a bastion in front of it, cannot
-// work: a file that is not there, a certificate that ended, an SSH agent without the key. It
-// connects no machine, and asks only the agent. The error is the first fault. Without all it
-// checks only the logins with the agent or a certificate.
-func (r *Runner) checkLogins(ctx context.Context, all bool) (warnings []string, err error) {
-	warnings = r.eachLogin(ctx, all, func(n *config.NodeConfig, b *config.BastionConfig, fault error) bool {
-		if b != nil {
-			err = fmt.Errorf("bastion %s: %w", b.Name, fault)
-		} else {
-			err = fmt.Errorf("node %s: %w", config.NodeKey(n), fault)
-		}
+// checkLogins says why a login with the agent or a certificate, to a node of the run or to a
+// bastion in front of it, cannot work: a file that is not there, a certificate that ended, an
+// SSH agent without the key. It connects no machine, and asks only the agent. The error is the
+// first fault.
+func (r *Runner) checkLogins(ctx context.Context) (warnings []string, err error) {
+	warnings = r.eachLogin(ctx, false, func(n *config.NodeConfig, b *config.BastionConfig, fault error) bool {
+		err = atLogin(n, b, fault)
 
 		return false
 	})
 
 	return warnings, err
+}
+
+// readyLogins is checkLogins for all logins, at the start of a daemon that checks the nodes for
+// a long time. A fault that can go away meanwhile is a warning.
+func (r *Runner) readyLogins(ctx context.Context) (warnings []string, err error) {
+	var passing []string
+
+	told := map[string]bool{}
+
+	warnings = r.eachLogin(ctx, true, func(n *config.NodeConfig, b *config.BastionConfig, fault error) bool {
+		if _, ok := errors.AsType[*connector.PassingError](fault); !ok {
+			err = atLogin(n, b, fault)
+
+			return false
+		}
+
+		if !told[fault.Error()] {
+			told[fault.Error()] = true
+			passing = append(passing, atLogin(n, b, fault).Error()+": until that changes, the check does not reach the nodes with this login")
+		}
+
+		return true
+	})
+
+	return append(passing, warnings...), err
+}
+
+// atLogin names the node or the bastion in the fault of its login.
+func atLogin(n *config.NodeConfig, b *config.BastionConfig, fault error) error {
+	if b != nil {
+		return fmt.Errorf("bastion %s: %w", b.Name, fault)
+	}
+
+	return fmt.Errorf("node %s: %w", config.NodeKey(n), fault)
 }
 
 // eachLogin checks the logins to the nodes of the run and to the bastions in front of them.

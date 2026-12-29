@@ -14,10 +14,10 @@ import (
 )
 
 // PhaseNodes is the phase of the log entry of a check of the nodes (DaemonConfig.NodeCheck),
-// and triggerNodes the trigger of all its entries.
+// and TriggerNodes the trigger of all entries about it.
 const (
 	PhaseNodes   = "NODES"
-	triggerNodes = "node-check"
+	TriggerNodes = "node-check"
 )
 
 // The limits of what an entry and an event of the nodes say: a region can have ten
@@ -148,13 +148,13 @@ func (w *nodeWatch) pass(ctx context.Context) {
 	took := time.Since(start).Milliseconds()
 	if err != nil {
 		w.metrics.nodeCheckFailed()
-		w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: "FAILED", Details: "The nodes were not compared with the plan",
+		w.logger.Log(LogEntry{Trigger: TriggerNodes, Phase: "FAILED", Details: "The nodes were not compared with the plan",
 			DurationMs: took, Error: clip(redact(err.Error()), maxMessageBytes)})
 		return
 	}
 
 	if res.Void != "" {
-		w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: "The nodes were not compared with the plan: " + oneLine(res.Void, maxReasonBytes), DurationMs: took})
+		w.logger.Log(LogEntry{Trigger: TriggerNodes, Phase: PhaseNodes, Details: "The nodes were not compared with the plan: " + oneLine(res.Void, maxReasonBytes), DurationMs: took})
 		return
 	}
 
@@ -176,7 +176,7 @@ func (w *nodeWatch) pass(ctx context.Context) {
 		}
 	}
 	w.metrics.nodesChecked(count, w.certificateEnds(res.Certificates))
-	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: w.entry(&res, count), DurationMs: took})
+	w.logger.Log(LogEntry{Trigger: TriggerNodes, Phase: PhaseNodes, Details: w.entry(&res, count), DurationMs: took})
 	w.tell(res.Nodes, count)
 }
 

@@ -526,15 +526,21 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	checkNodes, err := nodeCheck(plan)
+	checkNodes, nodeWarnings, err := nodeCheck(plan)
 	if err != nil {
 		return err
+	}
+	logger := gitops.NewRingLogger(plan.GitOpsLogBufferSize())
+	for _, w := range nodeWarnings {
+		w = "node_drift_interval: " + w
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
+		logger.Log(gitops.LogEntry{Trigger: gitops.TriggerNodes, Phase: "WARN", Details: w})
 	}
 
 	d := newDaemon(gitops.DaemonConfig{
 		ListenAddr:    f.addr,
 		Bindings:      bindings,
-		Logger:        gitops.NewRingLogger(plan.GitOpsLogBufferSize()),
+		Logger:        logger,
 		Client:        client,
 		Debounce:      plan.GitOpsDebounce(),
 		APIToken:      os.Getenv(f.apiTokenEnv),

@@ -87,11 +87,12 @@ func (c *NodeChecker) runner() *Runner {
 
 // Ready says what the checks lack on this machine: the master key, the key of an SSH
 // login, a file of the state. It connects no node. The key of the CA is not needed, and
-// nothing looks for it.
-func (c *NodeChecker) Ready() error {
+// nothing looks for it. The warnings are about SSH logins: one that cannot work now, and can
+// later, as with a certificate that ended or an SSH agent that is away, is no error.
+func (c *NodeChecker) Ready() (warnings []string, err error) {
 	r := c.runner()
 	defer r.closeReadOnly()
-	err := r.openReadOnly(context.Background())
+	err = r.openReadOnly(context.Background())
 	if err == nil {
 		err = r.loadLocal()
 	}
@@ -99,9 +100,12 @@ func (c *NodeChecker) Ready() error {
 		err = r.loadGossipKey()
 	}
 	if err == nil {
-		_, err = r.checkLogins(context.Background(), true)
+		warnings, err = r.readyLogins(context.Background())
 	}
-	return r.redactor().err(err)
+	for i, w := range warnings {
+		warnings[i] = r.redactor().text(w)
+	}
+	return warnings, r.redactor().err(err)
 }
 
 // Check compares the installed nodes, over connections of its own that are closed when

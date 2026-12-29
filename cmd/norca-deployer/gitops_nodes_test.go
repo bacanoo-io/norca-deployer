@@ -439,7 +439,7 @@ func TestNodeCheck_ManyChecks(t *testing.T) {
 		return "broken", 1, n.Load()%2 == 0
 	})
 	goroutines := runtime.NumGoroutine()
-	check, err := nodeCheck(plan)
+	check, _, err := nodeCheck(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +494,7 @@ func TestNodeCheck_PlanChanged(t *testing.T) {
 		}
 		return "", 0, false
 	})
-	check, err := nodeCheck(plan)
+	check, _, err := nodeCheck(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestNodeCheck_NamedFileChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check, err := nodeCheck(plan)
+	check, _, err := nodeCheck(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +652,7 @@ func TestNodeCheck_RestartOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check, err := nodeCheck(plan)
+	check, _, err := nodeCheck(plan)
 	if err != nil {
 		t.Fatal(err)
 	}

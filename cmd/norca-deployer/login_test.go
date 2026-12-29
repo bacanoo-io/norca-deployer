@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 )
@@ -101,6 +102,33 @@ func statusWithoutLogin(t *testing.T, c *fakeCluster, what, want string) {
 	}
 	if !slices.Contains(res.Servers, line{Name: "s1", Level: "unknown", Detail: "the node was not reached"}) {
 		t.Errorf("%s: servers %+v", what, res.Servers)
+	}
+}
+
+// The daemon starts when a login cannot work now, as its bindings need none: it warns in its log
+// and on the standard error. The check of the nodes says which one it does not reach.
+func TestGitOpsDaemon_LoginThatCanComeBack(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.watchNodes(startHooks(t))
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	ended := time.Now().Add(-time.Minute)
+	c.write("key", key)
+	c.write("cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "root", sshtest.ValidFor(ended.Add(-time.Hour), ended))))
+	c.changePlan("ssh_password: fake-login", "ssh_password: fake-login, ssh_key_path: key, ssh_certificate_path: cert.pub")
+	d := startDaemon(t, c)
+	waitFor(t, "check", func() bool { return len(d.entries()) > 1 })
+	entries := d.entries()
+	d.stop()
+	why := "ssh_certificate_path (" + filepath.Join(c.dir, "cert.pub") + "): it ended at " + ended.UTC().Format(time.RFC3339)
+	warning := "node s1: " + why + ": until that changes, the check does not reach the nodes with this login"
+	if entries[0].Phase != "WARN" || entries[0].Details != "node_drift_interval: "+warning {
+		t.Errorf("the first entry is %+v", entries[0])
+	}
+	if got := d.stderr.String(); strings.Count(got, "[WARN] node_drift_interval: "+warning+"\n") != 1 {
+		t.Errorf("stderr %q", got)
+	}
+	if e := entries[1]; e.Phase != gitops.PhaseNodes || !strings.Contains(e.Details, "1 not reached") || !strings.Contains(e.Details, "Not reached: s1 (connection error: "+why) {
+		t.Errorf("the check: %+v", e)
 	}
 }
 

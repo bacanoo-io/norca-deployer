@@ -701,7 +701,7 @@ func TestNodeChecker_Ready(t *testing.T) {
 				tt.change(p)
 			})()
 			before := dirTree(t, c.plan.BaseDir())
-			err := c.checker(func(host string) { t.Errorf("connected %s", host) }).Ready()
+			_, err := c.checker(func(host string) { t.Errorf("connected %s", host) }).Ready()
 			sameTree(t, before, dirTree(t, c.plan.BaseDir()))
 			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("got %v, want %q", err, tt.want)
@@ -724,7 +724,7 @@ func TestNodeChecker_ReadyState(t *testing.T) {
 	if err := os.Remove(key); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.checker(nil).Ready(); err != nil {
+	if _, err := c.checker(nil).Ready(); err != nil {
 		t.Errorf("without the key of the CA: %v", err)
 	}
 	for _, n := range c.check(t, c.checker(nil)).Nodes {
@@ -745,7 +745,7 @@ func TestNodeChecker_ReadyState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.checker(nil).Ready(); err == nil || !strings.Contains(err.Error(), "installed nodes: ") || !strings.Contains(err.Error(), "master key") {
+	if _, err := c.checker(nil).Ready(); err == nil || !strings.Contains(err.Error(), "installed nodes: ") || !strings.Contains(err.Error(), "master key") {
 		t.Errorf("without the master key: %v", err)
 	}
 }

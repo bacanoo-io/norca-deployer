@@ -477,7 +477,7 @@ func TestCheckLogins_EachPartOfALogin(t *testing.T) {
 			r := NewRunner(c.plan, vault)
 			c.plan.Inventory.Clients[0].Connection = tt.first
 			c.plan.Inventory.Clients[1].Connection = config.ConnectionConfig{Mode: "local"}
-			if warnings, err := r.checkLogins(t.Context(), false); err != nil || len(warnings) > 0 {
+			if warnings, err := r.checkLogins(t.Context()); err != nil || len(warnings) > 0 {
 				t.Fatalf("one node: %q, %v", warnings, err)
 			}
 			if tt.change == nil {
@@ -486,7 +486,7 @@ func TestCheckLogins_EachPartOfALogin(t *testing.T) {
 			second := tt.first
 			tt.change(&second)
 			c.plan.Inventory.Clients[1].Connection = second
-			if _, err := r.checkLogins(t.Context(), false); err == nil || !strings.HasPrefix(err.Error(), "node c2: "+tt.want) {
+			if _, err := r.checkLogins(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "node c2: "+tt.want) {
 				t.Errorf("got %v, want %q", err, tt.want)
 			}
 		})
@@ -507,7 +507,7 @@ func TestCheckLogins_BastionCertificate(t *testing.T) {
 		c.plan.Inventory.Clients[i].Connection = login
 		c.plan.Inventory.Clients[i].Connection.Bastion = new("edge")
 	}
-	warnings, err := c.runner().checkLogins(t.Context(), false)
+	warnings, err := c.runner().checkLogins(t.Context())
 	at := "ssh_certificate_path (" + filepath.Join(c.plan.BaseDir(), "cert.pub") + "): "
 	if err != nil || len(warnings) != 2 || !strings.HasPrefix(warnings[0], "node c1: "+at+`it is for "ops-team"`) || !strings.HasPrefix(warnings[1], "bastion edge: "+at+"it has no extension permit-port-forwarding") {
 		t.Errorf("got %q, %v", warnings, err)
@@ -643,36 +643,99 @@ func TestCheckLogins_CertificateEndsSoon(t *testing.T) {
 	}
 }
 
+// The daemon starts with a login that can work again later, and warns: a certificate that ended,
+// and an agent that is away or lacks the key. What only a change of the plan or of a file
+// repairs still stops it.
 func TestNodeChecker_ReadyAgentAndCertificate(t *testing.T) {
-	c := appliedCluster(t, twoClientsPlan)
-	key := sshtest.NewPrivateKey(t)
-	writeBeside(t, c.plan, "key", key)
-	writeBeside(t, c.plan, "key.pub", sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, key)))
-	for _, nodes := range [][]config.NodeConfig{c.plan.Inventory.Masters, c.plan.Inventory.Clients} {
-		for i := range nodes {
-			nodes[i].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPassword: "x"}
-		}
-	}
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	public, ended := sshtest.PublicKeyOf(t, key), time.Now().Add(-time.Minute)
+	password := config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPassword: "x"}
+	agentLogin := config.ConnectionConfig{SSHUser: "root", SSHAgent: true}
+	endedLogin := config.ConnectionConfig{SSHUser: "root", SSHKeyPath: "key", SSHCertificatePath: "ended"}
+	const until = ": until that changes, the check does not reach the nodes with this login"
 	for _, tt := range []struct {
-		name  string
-		login config.ConnectionConfig
-		want  string
+		name    string
+		agent   []string // nil without an agent
+		clients [2]config.ConnectionConfig
+		bastion *config.BastionConfig // of the first client
+		want    string                // of the error
+		warn    []string              // the start and the end of each warning
 	}{
-		{"no agent", config.ConnectionConfig{SSHAgent: true}, "node c1: no SSH agent"},
-		{"no certificate", config.ConnectionConfig{SSHKeyPath: "key", SSHCertificatePath: "none"}, "node c1: ssh_certificate_path ("},
-		{"a public key without the agent", config.ConnectionConfig{SSHKeyPath: "key.pub"}, "is a public key"},
+		{"an agent", []string{key}, [2]config.ConnectionConfig{{SSHUser: "root", SSHAgent: true, SSHKeyPath: "key.pub"}, password}, nil, "", nil},
+		{"no agent, for two logins", nil, [2]config.ConnectionConfig{agentLogin, {SSHUser: "admin", SSHAgent: true}}, nil, "", []string{"node c1: no SSH agent", until}},
+		{"an agent without a key", []string{}, [2]config.ConnectionConfig{password, agentLogin}, nil, "", []string{"node c2: the SSH agent has no key", until}},
+		{"an ended certificate, and an agent without the key", []string{sshtest.NewPrivateKey(t)}, [2]config.ConnectionConfig{endedLogin, {SSHUser: "root", SSHAgent: true, SSHKeyPath: "key.pub"}}, nil, "",
+			[]string{"node c1: ssh_certificate_path (", ": it ended at " + ended.UTC().Format(time.RFC3339) + until, "node c2: the SSH agent does not have the key of ssh_key_path (", until}},
+		{"a bastion with an ended certificate", nil, [2]config.ConnectionConfig{password, password},
+			&config.BastionConfig{SSHUser: "jump", SSHKeyPath: "key", SSHCertificatePath: "ended"}, "", []string{"bastion edge: ssh_certificate_path (", until}},
+		{"a certificate for another user", nil, [2]config.ConnectionConfig{{SSHUser: "admin", SSHKeyPath: "key", SSHCertificatePath: "good"}, password}, nil, "",
+			[]string{"node c1: ssh_certificate_path (", "unless it maps a name to this user"}},
+
+		{"no certificate", nil, [2]config.ConnectionConfig{{SSHUser: "root", SSHKeyPath: "key", SSHCertificatePath: "none"}, password}, nil, "node c1: ssh_certificate_path (", nil},
+		{"a public key without the agent", nil, [2]config.ConnectionConfig{{SSHUser: "root", SSHKeyPath: "key.pub"}, password}, nil, "is a public key", nil},
+		{"no key file, after an ended certificate", nil, [2]config.ConnectionConfig{endedLogin, {SSHUser: "root", SSHKeyPath: "none"}}, nil, "node c2: failed to read private key file (", nil},
 	} {
-		noAgent(t)
-		tt.login.SSHUser = "root"
-		c.plan.Inventory.Clients[0].Connection = tt.login
-		if err := c.checker(func(host string) { t.Errorf("connected %s", host) }).Ready(); err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("%s: %v, want %q", tt.name, err, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			noAgent(t)
+			if tt.agent != nil {
+				useAgent(t, tt.agent...)
+			}
+			c := appliedCluster(t, twoClientsPlan)
+			for name, text := range map[string]string{
+				"key": key, "key.pub": sshtest.PublicKeyFile(public),
+				"good":  sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "root")),
+				"ended": sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "root", sshtest.ValidFor(ended.Add(-time.Hour), ended))),
+			} {
+				writeBeside(t, c.plan, name, text)
+			}
+			c.plan.Inventory.Masters[0].Connection = password
+			for i, login := range tt.clients {
+				c.plan.Inventory.Clients[i].Connection = login
+			}
+			if tt.bastion != nil {
+				tt.bastion.Name, tt.bastion.Host = "edge", "10.0.0.9"
+				c.plan.Inventory.Bastions = []config.BastionConfig{*tt.bastion}
+				c.plan.Inventory.Clients[0].Connection.Bastion = new("edge")
+			}
+			warnings, err := c.checker(func(host string) { t.Errorf("connected %s", host) }).Ready()
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+			if err != nil {
+				return
+			}
+			if len(warnings) != len(tt.warn)/2 {
+				t.Fatalf("warnings %q", warnings)
+			}
+			for i, w := range warnings {
+				if !strings.HasPrefix(w, tt.warn[2*i]) || !strings.HasSuffix(w, tt.warn[2*i+1]) {
+					t.Errorf("warning %q, want %q", w, tt.warn[2*i:2*i+2])
+				}
+			}
+		})
 	}
-	useAgent(t, key)
-	c.plan.Inventory.Clients[0].Connection = config.ConnectionConfig{SSHUser: "root", SSHAgent: true, SSHKeyPath: "key.pub"}
-	if err := c.checker(nil).Ready(); err != nil {
-		t.Errorf("an agent: %v", err)
+}
+
+// The next check of the daemon reaches a node again when a tool has renewed its certificate.
+func TestNodeChecker_RenewedCertificate(t *testing.T) {
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	c := appliedCluster(t, twoClientsPlan)
+	write := func(end time.Time) {
+		writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "root", sshtest.ValidFor(end.Add(-time.Hour), end))))
+	}
+	writeBeside(t, c.plan, "key", key)
+	c.plan.Inventory.Clients[0].Connection = config.ConnectionConfig{SSHUser: "root", SSHKeyPath: "key", SSHCertificatePath: "cert.pub"}
+	checker := c.checker(nil)
+	for _, ended := range []bool{true, false} {
+		write(time.Now().Add(-time.Minute))
+		if !ended {
+			write(time.Now().Add(30 * time.Minute))
+		}
+		for _, n := range c.check(t, checker).Nodes {
+			if n.NotReached != (ended && n.Key == "c1") {
+				t.Errorf("ended %t: %+v", ended, n)
+			}
+		}
 	}
 }
 
