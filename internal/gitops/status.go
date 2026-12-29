@@ -249,9 +249,10 @@ func (st *BindingStatus) RollbackCommit() string {
 // Pause stops the runs of the binding (gitops pause, tree pause); it is
 // still watched. The requests of a person that are pending end with it, as
 // those that come while it is paused do: no run after the pause carries what
-// was asked before it.
+// was asked before it. The pause lasts until gitops resume, also when a
+// rollback had paused the binding until a new commit.
 func (st *BindingStatus) Pause(why string) {
-	st.Paused, st.PauseReason = true, why
+	st.Paused, st.PauseReason, st.PausedHead = true, why, ""
 	st.endRequest(st.pendingRequest())
 }
 

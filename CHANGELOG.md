@@ -462,6 +462,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops pause` after a `gitops rollback` holds the binding until `gitops resume`. The next commit ended the pause, as
+  it ends the pause of a rollback.
 - `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in
   the middle of a change of the link root, it finished this change, although it says that it only plans. Now it reports
   the open change, which the next `apply` finishes.
