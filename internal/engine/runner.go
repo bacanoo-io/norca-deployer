@@ -1441,6 +1441,11 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		Windows:         isWin,
 		MaxAnswer:       r.maxAnswer(node),
 	}
+	if r.reading != nil && c.SSHAgent {
+		// The run gives the node up at its limit. The login ends a little before that, and
+		// says when it waited for the agent, and not for the node.
+		opts.Deadline = time.Now().Add(r.reading.limit - r.reading.limit/10)
+	}
 	if err := r.throughBastion(&c, &opts); err != nil {
 		return nil, err
 	}

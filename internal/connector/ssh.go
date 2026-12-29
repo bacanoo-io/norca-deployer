@@ -57,6 +57,10 @@ type SSHOptions struct {
 	Agent           bool
 	CertificatePath string
 	Timeout         time.Duration
+	// Deadline ends the handshake before Timeout is over, for a caller that gives up then: the
+	// error of the handshake knows what it waited for. The zero time is none, and so is one that
+	// was over before the handshake.
+	Deadline time.Time
 
 	// Become runs commands and privileged file writes through sudo or doas
 	// (BecomeMethod, default sudo; SetEscalation changes it) when the SSH
@@ -173,7 +177,11 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		way = newWayConn(conn)
 		conn = way
 	}
-	client, err := handshake(opts.Context, conn, addr, config, login.attempt(), opts.Timeout)
+	limit := opts.Timeout
+	if left := time.Until(opts.Deadline); left > 0 {
+		limit = min(limit, left)
+	}
+	client, err := handshake(opts.Context, conn, addr, config, login.attempt(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
@@ -260,7 +268,7 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 		if login != nil {
 			err = login.waited(err)
 		}
-		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout, err)
+		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout.Round(100*time.Millisecond), err)
 	case login != nil:
 		return nil, login.explain(err)
 	}

@@ -543,6 +543,45 @@ func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// A token that nobody touches is the reason why a status does not reach a node, and it says so
+// within its limit. A node that is slow itself has the error that it had before.
+func TestStatus_NobodyTouchesTheToken(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	useAgent(t, key).WaitForTouch(t)
+	setStatusLimit(t, 2*time.Second)
+	node := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	silent := sshtest.Start(t, sshtest.Options{Silent: true})
+	c, _ := newStatusCluster(t, twoClientsPlan)
+	for i, srv := range []*sshtest.Server{node, silent} {
+		n := &c.plan.Inventory.Clients[i]
+		n.Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPort: srv.Port, SSHAgent: true, HostKeyChecking: config.HostKeyOff}
+	}
+	r := c.runner()
+	inner := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == "10.0.0.1" {
+			return inner(n)
+		}
+		real := *n
+		real.Host = node.Host // both servers are on this machine
+		return r.createConnector(&real)
+	}
+	start := time.Now()
+	report, err := r.Status(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("the status took %s", took)
+	}
+	for _, l := range report.Nodes {
+		touch := strings.HasPrefix(l.Detail, "not reached: connection error: ") && strings.Contains(l.Detail, "the SSH agent did not answer (a key on a token waits for a touch)")
+		if touch != (l.Name == "c1") || l.Name == "c2" && (*l.Reached || strings.Contains(l.Detail, "agent")) {
+			t.Errorf("%+v", l)
+		}
+	}
+}
+
 // The end of the run while an agent is asked is no fault of a login.
 func TestCheckLogins_Interrupted(t *testing.T) {
 	c := appliedCluster(t, twoClientsPlan)
