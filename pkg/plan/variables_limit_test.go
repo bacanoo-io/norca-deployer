@@ -45,8 +45,19 @@ func limitPlan(format Format, value, block, use string, refs int) string {
 	return b.String()
 }
 
-// itemsInError is the limit of the items as an error has it.
-var itemsInError = fmt.Sprintf("%d items", maxVariableItems)
+// smallLimit makes the limit about a sixteenth for a test, which cannot be a
+// parallel one. TestParse_VariablesAtLimit has the real one.
+func smallLimit(t *testing.T) {
+	t.Helper()
+	was := maxVariables
+	maxVariables = variableLimit{items: 18_000, text: 1 << 20}
+	t.Cleanup(func() { maxVariables = was })
+}
+
+// limitInError is the limit as an error has it.
+func limitInError() string {
+	return fmt.Sprintf("%d items of lists and %d MiB of text", maxVariables.items, maxVariables.text>>20)
+}
 
 // listOf is a list of n numbers, which every format reads.
 func listOf(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("7, ", n), ", ") + "]" }
@@ -71,10 +82,30 @@ func TestVariables_LimitFitsRegion(t *testing.T) {
 	}
 }
 
+// A plan at the real limit loads. HCL needs the most time for its size.
+func TestParse_VariablesAtLimit(t *testing.T) {
+	lists, text := listOf(maxVariables.items/20), `"`+strings.Repeat("a", maxVariables.text/16)+`"`
+	for _, tt := range []struct {
+		name   string
+		format Format
+		value  string
+		refs   int
+	}{
+		{"lists, hcl", FormatHCL, lists, 19},
+		{"lists, yaml", FormatYAML, lists, 19},
+		{"texts, yaml", FormatYAML, text, 15},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mustParse(t, tt.format, limitPlan(tt.format, tt.value, "", `"${var.v}"`, tt.refs))
+		})
+	}
+}
+
 // What the variables bring into a plan has a limit, in every format. The plan
 // at the limit loads, and one more reference is an error with its key.
 func TestParse_VariablesLimit(t *testing.T) {
-	items, text := listOf(maxVariableItems/20), `"`+strings.Repeat("a", maxVariableText/16)+`"`
+	smallLimit(t)
+	items, text := listOf(maxVariables.items/20), `"`+strings.Repeat("a", maxVariables.text/16)+`"`
 	tests := []struct {
 		name       string
 		value, use string
@@ -99,7 +130,7 @@ func TestParse_VariablesLimit(t *testing.T) {
 				if format == FormatHCL && tt.fit > 9 {
 					key = "values.k9"
 				}
-				for _, want := range []string{key, `the variable "v"`, itemsInError, "16 MiB"} {
+				for _, want := range []string{key, `the variable "v"`, limitInError()} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("the error %.300q does not have %q", err, want)
 					}
@@ -111,6 +142,7 @@ func TestParse_VariablesLimit(t *testing.T) {
 
 // The variables block counts too: an alias is short, as a reference is.
 func TestParse_VariablesLimitOfAliases(t *testing.T) {
+	smallLimit(t)
 	block := func(n int) string {
 		var b strings.Builder
 		for i := range n {
@@ -119,21 +151,21 @@ func TestParse_VariablesLimitOfAliases(t *testing.T) {
 		return b.String()
 	}
 	for name, value := range map[string]string{
-		"list": "&v " + listOf(maxVariableItems/10),
-		"text": "&v " + strings.Repeat("a", maxVariableText/10),
+		"list": "&v " + listOf(maxVariables.items/10),
+		"text": "&v " + strings.Repeat("a", maxVariables.text/10),
 	} {
 		t.Run(name, func(t *testing.T) {
 			mustParse(t, FormatYAML, limitPlan(FormatYAML, value, block(9), "", 0))
 
 			_, err := Parse([]byte(limitPlan(FormatYAML, value, block(10), "", 0)), FormatYAML, "")
-			if err == nil || !strings.Contains(err.Error(), "variables.a9 (line 12): ") || !strings.Contains(err.Error(), itemsInError) {
+			if err == nil || !strings.Contains(err.Error(), "variables.a9 (line 12): ") || !strings.Contains(err.Error(), limitInError()) {
 				t.Errorf("got %.300v", err)
 			}
 		})
 	}
 
 	// An alias in a list is short too.
-	list := "&v " + strings.Repeat("a", maxVariableText/10)
+	list := "&v " + strings.Repeat("a", maxVariables.text/10)
 	_, err := Parse([]byte(limitPlan(FormatYAML, list, "  l: [*v, *v, *v, *v, *v, *v, *v, *v, *v, *v]\n", "", 0)), FormatYAML, "")
 	if err == nil || !strings.Contains(err.Error(), "variables.l (line 3): ") {
 		t.Errorf("aliases in a list: %.300v", err)
@@ -142,6 +174,7 @@ func TestParse_VariablesLimitOfAliases(t *testing.T) {
 
 // The limit is the one of the plan with all files of its inventory.
 func TestLoadFromFile_VariablesLimitOfInventory(t *testing.T) {
+	smallLimit(t)
 	for _, ext := range []string{"yaml", "hcl"} {
 		t.Run(ext, func(t *testing.T) {
 			file := func(first, n int) string {
@@ -160,7 +193,7 @@ func TestLoadFromFile_VariablesLimitOfInventory(t *testing.T) {
 			}
 			load := func(n int) error {
 				_, err := loadDir(t, map[string]string{
-					"us-east/cluster.hcl":        "variables {\n  l = [\"docker\"" + strings.Repeat(`, "docker"`, maxVariableItems/10-1) + "]\n}\n" + dirPlan,
+					"us-east/cluster.hcl":        "variables {\n  l = [\"docker\"" + strings.Repeat(`, "docker"`, maxVariables.items/10-1) + "]\n}\n" + dirPlan,
 					"inventory/us-east/m.yaml":   "masters: [{host: 10.0.0.1}]\n",
 					"inventory/us-east/a." + ext: file(1, 4),
 					"inventory/us-east/b." + ext: file(5, n),
@@ -168,14 +201,14 @@ func TestLoadFromFile_VariablesLimitOfInventory(t *testing.T) {
 				return err
 			}
 			// Four in the first file, five in the second one, and the variable.
-			if err := load(5); err != nil && strings.Contains(err.Error(), itemsInError) {
+			if err := load(5); err != nil && strings.Contains(err.Error(), limitInError()) {
 				t.Errorf("at the limit: %.300v", err)
 			}
 			err := load(6)
 			if err == nil {
 				t.Fatal("no error above the limit")
 			}
-			for _, want := range []string{"us-east/b." + ext + ": ", "clients[5].client_settings.drivers", itemsInError} {
+			for _, want := range []string{"us-east/b." + ext + ": ", "clients[5].client_settings.drivers", limitInError()} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the error %.300q does not have %q", err, want)
 				}
@@ -195,11 +228,11 @@ func TestVariables_LimitUsesNoMemory(t *testing.T) {
 	}
 
 	list := &yaml.Node{Kind: yaml.SequenceNode}
-	for range maxVariableItems + 1 {
+	for range maxVariables.items + 1 {
 		list.Content = append(list.Content, textNode("a"))
 	}
-	text := textNode(strings.Repeat("a", maxVariableText+1))
-	long := textNode(strings.Repeat("a", maxVariableText/2+1))
+	text := textNode(strings.Repeat("a", maxVariables.text+1))
+	long := textNode(strings.Repeat("a", maxVariables.text/2+1))
 
 	for name, f := range map[string]func(v *variables) error{
 		"list":        func(v *variables) error { _, _, err := v.replace("${var.list}", "k", false); return err },
@@ -216,7 +249,7 @@ func TestVariables_LimitUsesNoMemory(t *testing.T) {
 	// The first of two texts fits, and the second does not.
 	v := &variables{values: map[string]*yaml.Node{"long": long}, used: map[string]bool{}}
 	var err error
-	if n := allocated(func() { _, _, err = v.replace("${var.long}${var.long}", "k", false) }); err == nil || n > maxVariableText {
+	if n := allocated(func() { _, _, err = v.replace("${var.long}${var.long}", "k", false) }); err == nil || n > maxVariables.text {
 		t.Errorf("two texts: %d bytes before the error %v", n, err)
 	}
 }

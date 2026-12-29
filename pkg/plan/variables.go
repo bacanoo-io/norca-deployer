@@ -34,10 +34,12 @@ const variableForms = "a variable is a text, a number, true, false, or a list of
 // needed gigabytes of memory. A region of 10,000 clients can have lists of 29
 // items and 1.6 KiB of text for each client. Its plan in HCL needs less than 1 GB
 // of memory then, and about half of that without a variable. YAML needs a quarter.
-const (
-	maxVariableItems = 300_000
-	maxVariableText  = 16 << 20
-)
+//
+// The tests of the limit make it smaller, as a plan of this size needs seconds.
+var maxVariables = variableLimit{items: 300_000, text: 16 << 20}
+
+// variableLimit is a number of items of lists, and one of bytes of text.
+type variableLimit struct{ items, text int }
 
 // variableName is what the name of a variable looks like.
 const variableName = `[A-Za-z_][A-Za-z0-9_-]*`
@@ -341,12 +343,12 @@ func (v *variables) take(name string, value *yaml.Node, at string) error {
 		}
 	}
 
-	if v.items <= maxVariableItems && v.text <= maxVariableText {
+	if v.items <= maxVariables.items && v.text <= maxVariables.text {
 		return nil
 	}
 
 	return fmt.Errorf("%s: with the variable %q here the plan is too large: in all places together, the variables can give %d items of lists and %d MiB of text",
-		at, name, maxVariableItems, maxVariableText>>20)
+		at, name, maxVariables.items, maxVariables.text>>20)
 }
 
 // variableScalar is a value of a variable, or an item of its list, in a form
