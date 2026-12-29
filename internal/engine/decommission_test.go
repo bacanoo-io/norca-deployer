@@ -312,6 +312,64 @@ func TestUnreachableEntryOfAReusedAddress(t *testing.T) {
 	}
 }
 
+// A node of the plan can have moved, and its old address is that of an entry. The entry is not
+// about this node, whatever else it says.
+func TestDecommission_OldAddressOfAnotherNode(t *testing.T) {
+	for name, tt := range map[string]struct {
+		entry string
+		err   string // "" for an apply that leaves w2 as it is
+		names string // what the apply says of old
+	}{
+		"gone":        {entry: "{hostname: old, host: 10.9.0.2, unreachable: true}", names: "The cluster has no node old"},
+		"no login":    {entry: "{hostname: old, host: 10.9.0.2}", names: "old was decommissioned earlier"},
+		"only a host": {entry: "{host: 10.9.0.2}", err: "decommission 10.9.0.2: the installed node w2 has this address, and it is in masters or clients of the plan (10.9.0.77). If another node leaves, set its hostname"},
+		"host, gone":  {entry: "{host: 10.9.0.2, unreachable: true}", err: "decommission 10.9.0.2: the installed node w2 has this address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := loadPlan(t, `metadata: {name: prod, region: global}
+inventory:
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  clients: [{host: 10.9.0.77, hostname: w2}]
+  decommission: [`+tt.entry+`]
+`)
+			api := &fakeAPI{servers: []string{"s1"}}
+			r, first, _ := decomRunner(t, planWith([]string{"s1"}, nil), installedWith(map[string]string{"s1": "master", "w2": "client"}), api)
+			r.plan = plan
+			var err error
+			if r.decom, r.unlisted, err = resolveDecommission(plan, r.installed); err == nil {
+				err = checkInventory(plan, r.installed, r.decom)
+			}
+			if tt.err != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tt.err) {
+					t.Errorf("got %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := captureStdout(t, func() { err = r.decommission(first, "") })
+			if err != nil || len(api.events) > 0 || r.installed.Nodes["w2"] == nil || !strings.Contains(out, tt.names) {
+				t.Errorf("err %v, events %q, the list has %+v, printed\n%s", err, api.events, r.installed.Nodes, out)
+			}
+		})
+	}
+}
+
+// Two nodes of the list can have one address, after a run that stopped half way. An entry with
+// nothing else does not say which one leaves.
+func TestDecommission_AddressOfTwoNodes(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client", "x2": "client"})
+	_, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Host: "10.9.0.2"}), inst)
+	if err == nil || err.Error() != "decommission 10.9.0.2: the installed nodes w2 and x2 have this address. Set the hostname of the one that leaves" {
+		t.Errorf("got %v", err)
+	}
+	decom, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Host: "10.9.0.2", Hostname: "x2"}), inst)
+	if err != nil || len(decom) != 1 || decom[0].Hostname != "x2" {
+		t.Errorf("with a hostname: %+v, %v", decom, err)
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
@@ -636,7 +694,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 			t.Errorf("uninstall script lacks %q:\n%s", want, script)
 		}
 	}
-	if _, e := inst.Lookup("w2"); e != nil {
+	if inst.Nodes["w2"] != nil {
 		t.Fatal("the decommissioned node is still in the installed list")
 	}
 }
@@ -794,7 +852,7 @@ func TestDecommissionThreeServersToOne(t *testing.T) {
 		t.Fatalf("raft peers: %s (events %v)", got, api.events)
 	}
 	for _, name := range []string{"s2", "s3"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}
@@ -817,7 +875,7 @@ func TestDecommissionTwoServersInOneApply(t *testing.T) {
 		t.Fatalf("raft peers after the apply: %s", got)
 	}
 	for _, name := range []string{"s4", "s5"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}
@@ -847,7 +905,7 @@ func TestDecommissionServerKeepsTheQuorumOfTheRemainingServers(t *testing.T) {
 	if got := strings.Join(api.servers, ","); got != "s1,s2,s3" {
 		t.Fatalf("raft peers: %s", got)
 	}
-	if _, e := inst.Lookup("s3"); e == nil {
+	if inst.Nodes["s3"] == nil {
 		t.Fatal("the server was forgotten")
 	}
 }
@@ -872,7 +930,7 @@ func TestDecommissionServerIsNotStoppedWithoutAQuorumLeft(t *testing.T) {
 			t.Fatalf("the leaving server was stopped: %v", nodes["s3"].Commands)
 		}
 	}
-	if _, e := inst.Lookup("s3"); e == nil {
+	if inst.Nodes["s3"] == nil {
 		t.Fatal("the server was forgotten")
 	}
 }
@@ -922,7 +980,7 @@ func TestFailedUninstallKeepsTheNode(t *testing.T) {
 	if slices.Contains(api.events, "purge") {
 		t.Fatalf("purged after a failed uninstall: %v", api.events)
 	}
-	if _, e := inst.Lookup("w2"); e == nil {
+	if inst.Nodes["w2"] == nil {
 		t.Fatal("the node was forgotten after a failed uninstall")
 	}
 }
@@ -951,7 +1009,7 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 					t.Fatalf("taken out of the cluster although it may still run: %v", api.events)
 				}
 			}
-			if _, e := inst.Lookup(leaving); e == nil {
+			if inst.Nodes[leaving] == nil {
 				t.Fatal("the node was forgotten")
 			}
 		})
@@ -1011,7 +1069,7 @@ func TestUnreachableKeySkipsTheUninstall(t *testing.T) {
 		t.Fatalf("events: %s", got)
 	}
 	for _, name := range []string{"w2", "s3"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}

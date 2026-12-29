@@ -142,8 +142,8 @@ func (inst *Installed) RecordInstalling(node *config.NodeConfig, role, release s
 // dataLeft is for RemovedNode.DataLeft.
 func (inst *Installed) RecordRemoved(node *config.NodeConfig, role string, dataLeft []string) {
 	name := config.NodeKey(node)
-	if key, e := inst.Lookup(name); e != nil {
-		delete(inst.Nodes, key)
+	if keys := inst.KeysOf(node); len(keys) == 1 {
+		delete(inst.Nodes, keys[0])
 	}
 	inst.dropRemoved(name)
 	inst.Removed = append(inst.Removed, RemovedNode{Name: name, Host: node.Host, Role: role, RemovedAt: time.Now().UTC(), DataLeft: dataLeft})
@@ -153,23 +153,15 @@ func (inst *Installed) dropRemoved(name string) {
 	inst.Removed = slices.DeleteFunc(inst.Removed, func(n RemovedNode) bool { return n.Name == name })
 }
 
-// RemovedAs is the removed node that an entry of inventory.decommission names, nil for none. An
-// entry with a name is only about the node of that name. The address of an entry without one
-// finds a node as Lookup does, of several at that address the last one that went.
+// RemovedAs is the removed node that an entry of inventory.decommission is about, nil for none. Of
+// several at the address of the entry it is the last one that went.
 func (inst *Installed) RemovedAs(entry *config.NodeConfig) *RemovedNode {
 	for i := range slices.Backward(inst.Removed) {
-		if inst.Removed[i].isNamedBy(entry) {
-			return &inst.Removed[i]
+		if n := &inst.Removed[i]; config.EntryMeans(entry, n.Name, n.Host) {
+			return n
 		}
 	}
 	return nil
-}
-
-func (n *RemovedNode) isNamedBy(entry *config.NodeConfig) bool {
-	if entry.Hostname != "" {
-		return entry.Hostname == n.Name
-	}
-	return entry.Host != "" && (entry.Host == n.Host || entry.Host == n.Name)
 }
 
 // KeepRemoved forgets the removed nodes that no entry of the plan names, or the list would only
@@ -177,22 +169,15 @@ func (n *RemovedNode) isNamedBy(entry *config.NodeConfig) bool {
 func (inst *Installed) KeepRemoved(entries []config.DecommissionNode) bool {
 	before := len(inst.Removed)
 	inst.Removed = slices.DeleteFunc(inst.Removed, func(n RemovedNode) bool {
-		return !slices.ContainsFunc(entries, func(d config.DecommissionNode) bool { return n.isNamedBy(&d.NodeConfig) })
+		return !slices.ContainsFunc(entries, func(d config.DecommissionNode) bool { return config.EntryMeans(&d.NodeConfig, n.Name, n.Host) })
 	})
 	return len(inst.Removed) != before
 }
 
-// Lookup finds an installed node by its key, host or hostname.
-func (inst *Installed) Lookup(hostOrName string) (string, *InstalledNode) {
-	if e, ok := inst.Nodes[hostOrName]; ok {
-		return hostOrName, e
-	}
-	for key, e := range inst.Nodes {
-		if e.Node.Host == hostOrName || e.Node.Hostname == hostOrName {
-			return key, e
-		}
-	}
-	return "", nil
+// KeysOf are the keys of the installed nodes that an entry of inventory.decommission can be about,
+// in order. There is more than one when the entry has only an address that several nodes have.
+func (inst *Installed) KeysOf(entry *config.NodeConfig) []string {
+	return slices.DeleteFunc(inst.Keys(), func(key string) bool { return !config.EntryMeans(entry, key, inst.Nodes[key].Node.Host) })
 }
 
 // Keys returns the node keys in order.

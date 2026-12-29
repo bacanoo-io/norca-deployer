@@ -448,9 +448,7 @@ func (s *statusRun) nodeLines() []StatusLine {
 	}
 	leaving := map[string]*config.NodeConfig{}
 	for _, d := range s.decom {
-		if key, e := s.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil {
-			leaving[key] = &d.NodeConfig
-		}
+		leaving[leavingKey(s.installed, d)] = &d.NodeConfig
 	}
 	for _, key := range s.installed.Keys() {
 		if inPlan[key] {

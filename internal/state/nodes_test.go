@@ -57,8 +57,8 @@ func TestInstalledRoundTripEncrypted(t *testing.T) {
 	if e.Role != "client" || e.Release != "v0.3.0" || !e.InstalledAt.Equal(first) || e.Node.Connection.SSHPassword != "secret" || e.Facts == nil {
 		t.Fatalf("entry after reload: %+v", e)
 	}
-	if key, found := again.Lookup("10.0.0.5"); key != "w5" || found == nil {
-		t.Fatal("lookup by host failed")
+	if keys := again.KeysOf(entryOf("", "10.0.0.5")); !slices.Equal(keys, []string{"w5"}) {
+		t.Fatalf("by the host: %q", keys)
 	}
 	if other, _ := s.LoadInstalled("us"); len(other.Nodes) != 0 {
 		t.Fatal("regions must not share the list")
@@ -190,6 +190,32 @@ func TestRemovedAs(t *testing.T) {
 			got = n.Name
 		}
 		if got != tt.want {
+			t.Errorf("hostname %q, host %q: got %q, want %q", tt.hostname, tt.host, got, tt.want)
+		}
+	}
+}
+
+// The name decides here too: the address of an entry with a name can be that of another node by now.
+func TestKeysOf(t *testing.T) {
+	inst := &Installed{Nodes: map[string]*InstalledNode{}}
+	for _, n := range []*config.NodeConfig{entryOf("w5", "10.0.0.5"), entryOf("w6", "fd00::6"), entryOf("w7", "10.0.0.8"), entryOf("w8", "10.0.0.8"), entryOf("w9", "w9.example")} {
+		inst.Record(n, config.RoleClient, "v0.3.0", nil)
+	}
+	for _, tt := range []struct{ hostname, host, want string }{
+		{"w5", "", "w5"},
+		{"w5", "10.0.0.6", "w5"},
+		{"w5", "fd00::6", "w5"},
+		{"old", "10.0.0.5", ""},
+		{"10.0.0.5", "", ""},
+		{"", "10.0.0.5", "w5"},
+		{"", "w5", "w5"},
+		{"", "FD00:0::6", "w6"},
+		{"", "W9.example", "w9"},
+		{"", "10.0.0.8", "w7 w8"},
+		{"", "10.0.0.7", ""},
+		{"", "", ""},
+	} {
+		if got := strings.Join(inst.KeysOf(entryOf(tt.hostname, tt.host)), " "); got != tt.want {
 			t.Errorf("hostname %q, host %q: got %q, want %q", tt.hostname, tt.host, got, tt.want)
 		}
 	}

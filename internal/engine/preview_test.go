@@ -199,7 +199,7 @@ func TestPrepareNode_Preview(t *testing.T) {
 			}
 			h.fresh = true
 			t2, p := previewNode(t, r, tg, h)
-			if _, e := inst.Lookup(tg.node.Host); e != nil {
+			if e := inst.Nodes[config.NodeKey(tg.node)]; e != nil {
 				t.Errorf("the preview put the node into the list of the installed ones: %+v", e)
 			}
 			got := changesOf(p)

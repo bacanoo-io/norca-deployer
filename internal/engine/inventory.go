@@ -48,18 +48,29 @@ func (r *Runner) loadInventory() error {
 // so that the entry can stay in the plan, unless the cluster still has one of
 // them (leavesByName).
 func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res, unlisted []*config.DecommissionNode, err error) {
+	inPlan := planNodes(plan)
 	leaving := map[string]string{} // the nodes by the way to them
 	listed := map[string]string{}  // the entries by the installed node
 	for i := range plan.Inventory.Decommission {
 		d := plan.Inventory.Decommission[i]
 		name := config.NodeKey(&d.NodeConfig)
-		key, e := inst.Lookup(name)
-		// Another node can have the address of a removed one by now.
-		removed := e == nil && inst.RemovedAs(&d.NodeConfig) != nil
-		if e == nil && !removed && d.Host != "" {
-			key, e = inst.Lookup(d.Host)
+		keys := inst.KeysOf(&d.NodeConfig)
+		if len(keys) > 1 {
+			return nil, nil, fmt.Errorf("%s: the installed nodes %s have this address. Set the hostname of the one that leaves",
+				entryName(&d, name), strings.Join(keys, " and "))
 		}
+		key, e := "", (*state.InstalledNode)(nil)
+		if len(keys) == 1 {
+			key, e = keys[0], inst.Nodes[keys[0]]
+		}
+		removed := e == nil && inst.RemovedAs(&d.NodeConfig) != nil
 		if e != nil {
+			// The validation of the plan compares the names, but it does not know that the node had
+			// this address.
+			if i := slices.IndexFunc(inPlan, func(n planNode) bool { return config.NodeKey(n.NodeConfig) == key }); i >= 0 && d.Hostname == "" {
+				return nil, nil, fmt.Errorf("%s: the installed node %s has this address, and it is in masters or clients of the plan (%s). "+
+					"If another node leaves, set its hostname", entryName(&d, name), key, inPlan[i].Host)
+			}
 			if other, ok := listed[key]; ok {
 				return nil, nil, fmt.Errorf("%s: it is the same installed node as %s (%s, %s). Remove one of the two entries",
 					entryName(&d, name), other, key, e.Node.Host)
@@ -316,9 +327,7 @@ func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []
 	}
 	leaving := map[string]bool{}
 	for _, d := range decom {
-		if key, _ := inst.Lookup(config.NodeKey(&d.NodeConfig)); key != "" {
-			leaving[key] = true
-		}
+		leaving[leavingKey(inst, d)] = true
 	}
 
 	var orphans, renamed, roleChanges []string
@@ -498,9 +507,10 @@ type NodeStatus struct {
 // leavingKey is the key of a node that the plan decommissions: that of the installed
 // node, or else of the entry.
 func leavingKey(inst *state.Installed, d *config.DecommissionNode) string {
-	name := config.NodeKey(&d.NodeConfig)
-	key, _ := inst.Lookup(name)
-	return cmp.Or(key, name)
+	if keys := inst.KeysOf(&d.NodeConfig); len(keys) == 1 {
+		return keys[0]
+	}
+	return config.NodeKey(&d.NodeConfig)
 }
 
 // InventoryReport compares the plan with the installed nodes for `plan`:
