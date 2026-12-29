@@ -166,7 +166,7 @@ func TestPreview_NodeThatLeavesDoesNotAnswer(t *testing.T) {
 // The order is that of an apply: the clients first. What was done before the stop is there.
 func TestPreview_NodesThatLeaveInOrder(t *testing.T) {
 	entry := func(name, role string) *config.DecommissionNode {
-		return &config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: name}, Role: role}
+		return &config.DecommissionNode{Hostname: name, Role: role}
 	}
 	mixed := &Runner{decom: []*config.DecommissionNode{entry("s2", config.RoleMaster), entry("c3", config.RoleClient), entry("c2", config.RoleClient)}}
 	var names []string

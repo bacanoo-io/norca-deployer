@@ -58,8 +58,10 @@ func (l *NFTLines) read(line string) (string, bool) {
 	if l == nil {
 		return nftRule(line)
 	}
-	if text, ok := l.rules.Load(line); ok {
-		return text.(string), true
+	if v, there := l.rules.Load(line); there {
+		if text, ok := v.(string); ok {
+			return text, true
+		}
 	}
 	text, ok := nftRule(line)
 	if ok {

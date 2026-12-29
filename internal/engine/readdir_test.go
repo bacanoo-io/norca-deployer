@@ -19,7 +19,7 @@ func TestOpenReadOnly_DirectoriesOfKilledRuns(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, temp)
 	}
-	ended := exec.Command(os.Args[0], "-test.run=^$") //nolint:gosec,noctx // G204: this program
+	ended := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
 	if err := ended.Run(); err != nil {
 		t.Fatal(err)
 	}
