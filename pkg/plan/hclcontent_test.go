@@ -6,6 +6,8 @@ package plan
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -552,5 +554,40 @@ func TestBlockTextIndentation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The names of the content keys in the errors and the ones of the types are the
+// same, and no other key has such a name.
+func TestContentKeys(t *testing.T) {
+	seen := map[reflect.Type]bool{}
+	names := map[string]bool{}
+
+	var walk func(typ reflect.Type)
+	walk = func(typ reflect.Type) {
+		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Map {
+			typ = typ.Elem()
+		}
+		if typ.Kind() != reflect.Struct || seen[typ] {
+			return
+		}
+		seen[typ] = true
+		for f := range typ.Fields() {
+			name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			if isContent(f) {
+				names[name] = true
+			}
+			if isContent(f) != slices.Contains(contentKeys, name) {
+				t.Errorf("%s.%s (%s): the key is a text of another language: %v, contentKeys says %v", typ, f.Name, name, isContent(f), !isContent(f))
+			}
+			walk(f.Type)
+		}
+	}
+	walk(reflect.TypeFor[DeploymentPlan]())
+
+	for _, name := range contentKeys {
+		if !names[name] || !strings.Contains(needsHCL2, name) {
+			t.Errorf("%s: a key of a plan: %v, in the error: %v", name, names[name], strings.Contains(needsHCL2, name))
+		}
 	}
 }

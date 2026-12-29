@@ -6,6 +6,7 @@ package plan
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -722,6 +723,9 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 			if strings.Contains(err.Error(), "At ") {
 				t.Errorf("%s in line %s: the error has the place of HCL v1: %v", tt.value, line, err)
 			}
+			if !strings.Contains(err.Error(), "as HCL2 syntax, which the blocks of text (stack, extra, rules) need: ") || !strings.Contains(err.Error(), "p.hcl:"+line+",") {
+				t.Errorf("%s in line %s: the error does not have the reason of HCL2: %v", tt.value, line, err)
+			}
 		}
 
 		_, err := loadDir(t, map[string]string{"inventory/us-east/a.hcl": extra + "clients {\n  host = " + tt.value + "\n}\n"})
@@ -730,11 +734,79 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 		}
 	}
 
-	// HCL2 can stop at other lines before it.
-	const before = "network {\n  bind_address = \"\\q\"\n}\n"
-	_, err := LoadFromFile(planFile(t, "p.hcl", before+stack+"metadata {\n  name = \"${var.x y}\"\n}\n"))
-	if err == nil || !strings.Contains(err.Error(), "p.hcl:12: \"${var.x y}\" "+wrong) {
-		t.Errorf("after another mistake: %v", err)
+	// With two mistakes the first one of the file counts, also where the library
+	// names the second one first.
+	for _, first := range []string{`"\q"`, `"${HOME:-x}"`, `["a" "b"]`} {
+		for _, second := range []string{`"${var.x y}"`, `'a'`} {
+			_, err := LoadFromFile(planFile(t, "p.hcl", "network {\n  bind_address = "+first+"\n}\n"+stack+"metadata {\n  name = "+second+"\n}\n"))
+			if err == nil || !strings.Contains(err.Error(), "p.hcl:2,") || strings.Contains(err.Error(), "p.hcl:12") {
+				t.Errorf("%s before %s: %v", first, second, err)
+			}
+		}
+	}
+}
+
+// A mistake is named at its own line. The references after it are right, and
+// so are the ones of a stack, whose language has other forms.
+func TestParse_MistakeNamesItsLine(t *testing.T) {
+	const (
+		head = "variables {\n  net = \"a\"\n}\n"
+		tail = "inventory {\n  masters {\n    host = \"${var.net}\"\n  }\n}\n"
+	)
+	line := func(value string) string { return head + "metadata {\n  name = " + value + "\n}\n" + tail } // line 5
+	inStack := func(text string) string {
+		return head + "rigger {\n  stack {\n    a = " + text + "\n  }\n}\n" + tail // line 6
+	}
+	tests := []struct {
+		name, src, at string
+		reason        string
+	}{
+		{"no quote at the end", line(`"x`), "5", "literal not terminated"},
+		{"no quote at the beginning", line(`x"`), "5", ""},
+		{"no quote after a reference", line(`"${var.net}`), "5", "literal not terminated"},
+		{"no quote before a reference", line(`${var.net}"`), "5", "without quotes"},
+		{"no quote in a list", line(`["x, "${var.net}"]`), "5", ""},
+		{"no quote in a map", line(`{ a = "x, b = "${var.net}" }`), "5", ""},
+		{"no end of another ${", line(`"${x"`), "5", "Unclosed template interpolation"},
+		{"no end of the block", head + "metadata {\n  name = \"x\"\n" + tail, "4", "Unclosed configuration block"},
+		{"no quote in a stack", inStack(`"x`), "6", "Invalid multi-line string"},
+		{"escape beside a reference with spaces", inStack(`"${ var.host } \q"`), "6", "Invalid escape sequence"},
+		{"escape beside an index", inStack(`"${var.ports[0]} \q"`), "6", "Invalid escape sequence"},
+		{"escape beside a longer name", inStack(`"${var.net.name} \q"`), "6", "Invalid escape sequence"},
+		{"escape before a reference", inStack(`"\q ${var.net.name}"`), "6", "Invalid escape sequence"},
+		{"second value", inStack(`"${ var.host }" "${var.ports[0]}"`), "6", "Missing newline after argument"},
+		{"operator beside a reference", inStack(`"${var.net.name}" & 1`), "6", "Unsupported operator"},
+		{"operator in a reference", inStack(`"${var.net.name + }"`), "6", "Invalid expression"},
+		{"two names in a reference", inStack(`"${var.net name}"`), "6", "Extra characters after interpolation"},
+		{"reference without quotes", inStack(`${var.net}`), "6", "Invalid character"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadFromFile(planFile(t, "p.hcl", tt.src))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if !strings.Contains(err.Error(), "p.hcl:"+tt.at+",") || !strings.Contains(err.Error(), tt.reason) {
+				t.Errorf("the error %q does not have line %s and %q", err, tt.at, tt.reason)
+			}
+			for _, m := range regexp.MustCompile(`p\.hcl:(\d+)`).FindAllStringSubmatch(err.Error(), -1) {
+				if m[1] != tt.at {
+					t.Errorf("the error names line %s, and the mistake is in line %s: %v", m[1], tt.at, err)
+				}
+			}
+			if strings.Contains(err.Error(), "is not a reference") {
+				t.Errorf("the error is about a reference: %v", err)
+			}
+			if strings.Contains(tt.src, "stack") && strings.Contains(err.Error(), "without quotes") {
+				t.Errorf("the error has the advice for a value of the plan: %v", err)
+			}
+		})
+	}
+
+	// The same mistake far before the reference.
+	_, err := LoadFromFile(planFile(t, "p.hcl", head+"metadata {\n  name = \"x\n}\n"+strings.Repeat("# a\n", 60)+tail))
+	if err == nil || !strings.Contains(err.Error(), "At 5:") || !strings.Contains(err.Error(), "p.hcl:5,") {
+		t.Errorf("far before a reference: %v", err)
 	}
 }
 

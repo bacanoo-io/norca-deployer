@@ -52,9 +52,8 @@ var (
 	// and the rest stays.
 	referenceStartRe = regexp.MustCompile(`\$?\$\{\s*var\s*\.`)
 
-	// unquotedReferenceRe is such a place at the start of a value of HCL that
-	// has no quotes.
-	unquotedReferenceRe = regexp.MustCompile(`^\$\{\s*var\s*\.`)
+	// startOfReferenceRe is such a place at the start of a text.
+	startOfReferenceRe = regexp.MustCompile(`^\$\{\s*var\s*\.`)
 
 	// closedReferenceRe and openReferenceRe are what an error shows of a wrong
 	// reference (shownReference).
@@ -509,23 +508,6 @@ func firstReference(text string) string {
 		}
 
 		if ref := referenceRe.FindString(text[at[0]:]); ref != "" {
-			return ref
-		}
-
-		text = text[at[1]:]
-	}
-}
-
-// firstWrongReference is a text from the first place on where somebody meant a
-// reference and wrote another form, "" when it has none.
-func firstWrongReference(text string) string {
-	for {
-		at := referenceStartRe.FindStringIndex(text)
-		if at == nil {
-			return ""
-		}
-
-		if ref := text[at[0]:]; !strings.HasPrefix(ref, "$$") && !referenceRe.MatchString(ref) {
 			return ref
 		}
 

@@ -5,6 +5,7 @@ package plan
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -26,6 +27,9 @@ const (
 	contentValue = "content"
 )
 
+// contentKeys are the names of the content keys of a plan.
+var contentKeys = []string{"stack", "extra", "rules"}
+
 // isContent reports whether the field holds the text of a content key.
 func isContent(f reflect.StructField) bool { return f.Tag.Get(contentTag) == contentValue }
 
@@ -37,56 +41,126 @@ type cutPlan struct {
 	src []byte
 	// texts are the bodies of the content blocks, by their placeholder.
 	texts map[string]string
-	// notHCL2 is why the plan does not parse as HCL2 syntax. src is then the
-	// plan as it is, and a content block in it is no text.
-	notHCL2 error
+	// notHCL2 is why the plan does not parse as HCL2 syntax, nil when it does.
+	// src is then the plan as it is, and a content block in it is no text.
+	notHCL2 *hcl2Error
 }
 
-// stopsElsewhere reports whether HCL2 stops at other lines of the file than HCL
-// v1 with its error err.
+// hcl2Error is the first place of a file where it is no HCL2 syntax.
+type hcl2Error struct{ first *hcl.Diagnostic }
+
+func (e *hcl2Error) Error() string { return e.first.Error() }
+
+// start is where the error is.
+func (e *hcl2Error) start() hcl.Pos { return e.first.Subject.Start }
+
+// firstOfHCL2 is the first error in a file. The ones after it are often no
+// mistakes: after a forgotten quote, texts and code change places in the rest
+// of the file. The library has the errors of single characters before the ones
+// of the syntax, so its first one can be a later one of the file.
+func firstOfHCL2(diags hcl.Diagnostics) *hcl2Error {
+	first := diags[0]
+
+	for _, d := range diags[1:] {
+		if namesOpening(d) == namesOpening(first) && d.Subject.Start.Byte < first.Subject.Start.Byte ||
+			namesOpening(first) && !namesOpening(d) {
+			first = d
+		}
+	}
+
+	return &hcl2Error{first}
+}
+
+// namesOpening reports whether an error is at the beginning of a block or a
+// list, because its end is missing. Any other error is the better one: the
+// reason can be a forgotten quote behind the beginning.
+func namesOpening(d *hcl.Diagnostic) bool {
+	return slices.Contains([]string{
+		"Unclosed configuration block", "Unterminated tuple constructor expression",
+		"Unterminated object constructor expression", "Unterminated function call",
+	}, d.Summary)
+}
+
+// stopsElsewhere reports whether HCL2 stops at another line of the file than
+// HCL v1 with its error err.
 func (cut *cutPlan) stopsElsewhere(err error) bool {
 	at, ok := errors.AsType[*hclparser.PosError](err)
-	diags, _ := errors.AsType[hcl.Diagnostics](cut.notHCL2)
 
-	return ok && len(diags) > 0 && !slices.ContainsFunc(diags, func(d *hcl.Diagnostic) bool { return d.Subject != nil && d.Subject.Start.Line == at.Pos.Line })
+	return ok && cut.notHCL2 != nil && cut.notHCL2.start().Line != at.Pos.Line
 }
 
 // missingQuotes is the error of a value that HCL reads as a word of its own.
 const missingQuotes = "a value without quotes: a text needs them, also \"${var.name}\""
 
-// wrongReference is the error of a mistyped reference to a variable at a place
-// where HCL2 stops, nil when there is none. HCL v1 does not read the file, so
-// the variables never see the reference.
+// wrongReference is the error of a mistyped reference to a variable, nil when
+// HCL2 does not stop in one. HCL v1 does not read the file, so the variables
+// never see the reference.
 func (cut *cutPlan) wrongReference() error {
-	diags, _ := errors.AsType[hcl.Diagnostics](cut.notHCL2)
-	seen := 0 // a line can have many errors
+	if cut.notHCL2 == nil {
+		return nil
+	}
 
-	for _, d := range diags {
-		if d.Subject == nil {
-			continue
-		}
+	at := cut.notHCL2.start()
+	place := func(line int) string { return fmt.Sprintf("%s:%d", cut.notHCL2.first.Subject.Filename, line) }
 
-		at := d.Subject.Start
-		place := fmt.Sprintf("%s:%d", d.Subject.Filename, at.Line)
+	switch open, inText := cut.openAt(at.Byte); {
+	case inText:
+		return nil // a stack has other references than a plan
+	case open >= 0 && startOfReferenceRe.Match(cut.src[open:]):
+		line := bytes.Count(cut.src[:open], []byte("\n")) + 1
 
-		// Without the quotes it stops at the $ itself, and in a text behind it.
-		if unquotedReferenceRe.Match(cut.src[at.Byte:]) {
-			return fmt.Errorf("%s: %s", place, missingQuotes)
-		}
-
-		if at.Line == seen {
-			continue
-		}
-
-		seen = at.Line
-		line, _, _ := bytes.Cut(cut.src[bytes.LastIndexByte(cut.src[:at.Byte], '\n')+1:], []byte("\n"))
-
-		if ref := firstWrongReference(string(line)); ref != "" {
-			return fmt.Errorf("%s: %w", place, notReference(ref))
-		}
+		return fmt.Errorf("%s: %w", place(line), notReference(string(cut.src[open:])))
+	case open < 0 && startOfReferenceRe.Match(cut.src[at.Byte:]):
+		return fmt.Errorf("%s: %s", place(at.Line), missingQuotes)
 	}
 
 	return nil
+}
+
+// openAt says what is open at an offset of the file, where a } still belongs to
+// what it closes: the offset of the innermost ${, -1 without one, and whether
+// the place is in a text of another language (contentKeys).
+func (cut *cutPlan) openAt(offset int) (interpolation int, inText bool) {
+	type opened struct {
+		key   string // the first word of the line
+		start int    // of a ${, -1 of a {
+	}
+
+	var open []opened
+
+	key := ""
+	tokens, _ := hclsyntax.LexConfig(cut.src, "", hcl.InitialPos)
+
+	for _, tok := range tokens {
+		if tok.Range.Start.Byte > offset {
+			break
+		}
+
+		switch tok.Type {
+		case hclsyntax.TokenNewline:
+			key = ""
+		case hclsyntax.TokenIdent:
+			key = cmp.Or(key, string(tok.Bytes))
+		case hclsyntax.TokenOBrace:
+			open, key = append(open, opened{key: key, start: -1}), ""
+		case hclsyntax.TokenTemplateInterp, hclsyntax.TokenTemplateControl:
+			open = append(open, opened{key: key, start: tok.Range.Start.Byte})
+		case hclsyntax.TokenCBrace, hclsyntax.TokenTemplateSeqEnd:
+			if tok.Range.Start.Byte < offset {
+				open = open[:max(len(open)-1, 0)]
+			}
+		}
+	}
+
+	interpolation = -1
+	inText = slices.Contains(contentKeys, key)
+
+	for _, o := range open {
+		interpolation = o.start
+		inText = inText || slices.Contains(contentKeys, o.key)
+	}
+
+	return interpolation, inText
 }
 
 // cutContentBlocks takes the content blocks out of an HCL plan. The HCL v1
@@ -114,7 +188,7 @@ func cutContentBlocksOf(data []byte, filename string, t reflect.Type) (cutPlan, 
 
 	file, diags := hclsyntax.ParseConfig(data, filename, hcl.InitialPos)
 	if diags.HasErrors() {
-		return cutPlan{src: data, notHCL2: diags}, nil
+		return cutPlan{src: data, notHCL2: firstOfHCL2(diags)}, nil
 	}
 
 	body, ok := file.Body.(*hclsyntax.Body)

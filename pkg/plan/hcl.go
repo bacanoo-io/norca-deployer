@@ -95,7 +95,7 @@ func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
 	}
 
 	if wrong := cut.wrongReference(); wrong != nil {
-		return nil, wrong
+		return nil, fmt.Errorf("%w; %s: %w", wrong, needsHCL2, cut.notHCL2)
 	}
 
 	return nil, cut.syntaxError(withoutToken(err, !cut.stopsElsewhere(err)))
@@ -141,6 +141,9 @@ func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
 	return raw, nil
 }
 
+// needsHCL2 is what an error says before the reason of HCL2.
+const needsHCL2 = "as HCL2 syntax, which the blocks of text (stack, extra, rules) need"
+
 // syntaxError is the error of HCL v1 with the reason of HCL2, when the file is
 // not HCL2 syntax either. Where they stop at different places, the one of HCL v1
 // is often a right line of a block of text, so the reason of HCL2 comes first.
@@ -149,10 +152,10 @@ func (cut *cutPlan) syntaxError(err error) error {
 	case cut.notHCL2 == nil:
 		return err
 	case cut.stopsElsewhere(err):
-		return fmt.Errorf("as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w; as HCL v1 syntax: %w", cut.notHCL2, err)
+		return fmt.Errorf("%s: %w; as HCL v1 syntax: %w", needsHCL2, cut.notHCL2, err)
 	}
 
-	return fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)
+	return fmt.Errorf("%w; %s: %w", err, needsHCL2, cut.notHCL2)
 }
 
 // toYAML shapes what decode has read after the type t, with the values of
