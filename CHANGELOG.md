@@ -487,6 +487,8 @@ GitHub release.
 
 - `gitops resume` runs a failed commit again also when an earlier run of the same commit had succeeded. The binding
   stayed `OutOfSync` until a new commit or `gitops sync`.
+- A GitOps binding with `verify` accepts a signed tag only under the name that was signed. A signed tag that was pushed
+  again under another name counted as the signature of its commit, so it could pass `filter_tags`.
 - `gitops rollback` of a binding that `gitops pause` or `gitops destroy` had paused leaves this pause: only
   `gitops resume` ends it, and the command says so. The pause became one that the next commit ended.
 - The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded

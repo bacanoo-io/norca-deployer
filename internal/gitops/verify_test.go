@@ -62,8 +62,9 @@ type signedRepo struct {
 }
 
 // newSignedRepo has a commit signed by release (tags signed-tag, plain-tag and
-// tag-of-signed), an unsigned one (tags unsigned-tag and annotated-signed), and
-// a commit signed by another key at the head of the branch.
+// tag-of-signed), an unsigned one (tags unsigned-tag and annotated-signed, whose
+// tag object v9 names too), and a commit signed by another key at the head of the
+// branch.
 func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo {
 	t.Helper()
 	dir := t.TempDir()
@@ -109,6 +110,13 @@ func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo 
 	tag("unsigned-tag", unsigned, nil)
 	tag("annotated-signed", unsigned, release)
 	tag("annotated-stranger", unsigned, stranger)
+	ref, err := repo.Tag("annotated-signed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Storer.SetReference(plumbing.NewHashReference("refs/tags/v9", ref.Hash())); err != nil {
+		t.Fatal(err)
+	}
 	other := commit("3.0.0", stranger)
 	return &signedRepo{dir: dir, signed: signed.String(), unsigned: unsigned.String(), other: other.String()}
 }
@@ -131,9 +139,14 @@ func TestVerify(t *testing.T) {
 		"commit of another key":    {FetchOptions{Branch: branch}, ""},
 		"signed annotated tag":     {FetchOptions{Tag: "annotated-signed"}, "tag annotated-signed signed by release"},
 		"annotated tag by another": {FetchOptions{Tag: "annotated-stranger"}, ""},
-		"light tag, signed commit": {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
-		"light tag, unsigned":      {FetchOptions{Tag: "unsigned-tag"}, ""},
-		"ref to a signed tag":      {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
+		// The key signed the name too: under another name the tag says nothing.
+		"signed tag, another name":               {FetchOptions{Tag: "v9"}, ""},
+		"signed tag, another name, by a ref":     {FetchOptions{Ref: "refs/tags/v9", CommitSHA: r.unsigned}, ""},
+		"signed tag, another name, of a pattern": {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"v*"}}, ""},
+		"signed tag, both names, of a pattern":   {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"*"}}, "tag annotated-signed signed by release"},
+		"light tag, signed commit":               {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
+		"light tag, unsigned":                    {FetchOptions{Tag: "unsigned-tag"}, ""},
+		"ref to a signed tag":                    {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
 		// The ref by its full name is the same tag.
 		"full ref to a signed tag": {FetchOptions{Ref: "refs/tags/annotated-signed"}, "tag annotated-signed signed by release"},
 		// The poll, a heal and a rollback pin the commit the ref has: the
@@ -157,6 +170,9 @@ func TestVerify(t *testing.T) {
 					t.Fatalf("must be refused, got %s", res.Signature())
 				}
 				if !strings.Contains(err.Error(), "signature") {
+					t.Fatalf("got %v", err)
+				}
+				if strings.Contains(name, "another name") && !strings.Contains(err.Error(), `the tag v9 is a signed tag with the name "annotated-signed"`) {
 					t.Fatalf("got %v", err)
 				}
 				// What the log and the status keep of it reads as written.
