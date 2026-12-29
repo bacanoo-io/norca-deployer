@@ -31,10 +31,11 @@ const variableForms = "a variable is a text, a number, true, false, or a list of
 // What the variables may bring into a plan and the files of its inventory, in
 // all places together. A reference is short, and so is an alias, but the list
 // or the text behind it can be long: without a limit a plan of a few kilobytes
-// needed gigabytes of memory. The limits are 10 items of lists and 1.6 KiB of
-// text for each node of a region with 10,000 nodes.
+// needed gigabytes of memory. A region of 10,000 clients can have lists of 29
+// items and 1.6 KiB of text for each client. Its plan in HCL needs less than 1 GB
+// of memory then, and about half of that without a variable. YAML needs a quarter.
 const (
-	maxVariableItems = 100_000
+	maxVariableItems = 300_000
 	maxVariableText  = 16 << 20
 )
 

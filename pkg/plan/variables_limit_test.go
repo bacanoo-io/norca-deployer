@@ -45,8 +45,31 @@ func limitPlan(format Format, value, block, use string, refs int) string {
 	return b.String()
 }
 
+// itemsInError is the limit of the items as an error has it.
+var itemsInError = fmt.Sprintf("%d items", maxVariableItems)
+
 // listOf is a list of n numbers, which every format reads.
 func listOf(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("7, ", n), ", ") + "]" }
+
+// A region of 10,000 clients is the size that a plan has to load, and each of
+// them can have a few lists from variables.
+func TestVariables_LimitFitsRegion(t *testing.T) {
+	const clients, items = 10_000, 29
+
+	v := &variables{values: map[string]*yaml.Node{}, used: map[string]bool{}}
+	list := &yaml.Node{Kind: yaml.SequenceNode}
+	for range items {
+		list.Content = append(list.Content, textNode(strings.Repeat("a", 50)))
+	}
+	if err := v.add("l", list, 1); err != nil {
+		t.Fatal(err)
+	}
+	for i := range clients {
+		if _, _, err := v.replace("${var.l}", "k", false); err != nil {
+			t.Fatalf("client %d: %v", i, err)
+		}
+	}
+}
 
 // What the variables bring into a plan has a limit, in every format. The plan
 // at the limit loads, and one more reference is an error with its key.
@@ -76,7 +99,7 @@ func TestParse_VariablesLimit(t *testing.T) {
 				if format == FormatHCL && tt.fit > 9 {
 					key = "values.k9"
 				}
-				for _, want := range []string{key, `the variable "v"`, "100000 items", "16 MiB"} {
+				for _, want := range []string{key, `the variable "v"`, itemsInError, "16 MiB"} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("the error %.300q does not have %q", err, want)
 					}
@@ -103,7 +126,7 @@ func TestParse_VariablesLimitOfAliases(t *testing.T) {
 			mustParse(t, FormatYAML, limitPlan(FormatYAML, value, block(9), "", 0))
 
 			_, err := Parse([]byte(limitPlan(FormatYAML, value, block(10), "", 0)), FormatYAML, "")
-			if err == nil || !strings.Contains(err.Error(), "variables.a9 (line 12): ") || !strings.Contains(err.Error(), "100000 items") {
+			if err == nil || !strings.Contains(err.Error(), "variables.a9 (line 12): ") || !strings.Contains(err.Error(), itemsInError) {
 				t.Errorf("got %.300v", err)
 			}
 		})
@@ -145,14 +168,14 @@ func TestLoadFromFile_VariablesLimitOfInventory(t *testing.T) {
 				return err
 			}
 			// Four in the first file, five in the second one, and the variable.
-			if err := load(5); err != nil && strings.Contains(err.Error(), "100000 items") {
+			if err := load(5); err != nil && strings.Contains(err.Error(), itemsInError) {
 				t.Errorf("at the limit: %.300v", err)
 			}
 			err := load(6)
 			if err == nil {
 				t.Fatal("no error above the limit")
 			}
-			for _, want := range []string{"us-east/b." + ext + ": ", "clients[5].client_settings.drivers", "100000 items"} {
+			for _, want := range []string{"us-east/b." + ext + ": ", "clients[5].client_settings.drivers", itemsInError} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the error %.300q does not have %q", err, want)
 				}
