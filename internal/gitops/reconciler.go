@@ -623,7 +623,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer cancel(nil)
 		// The outcome is in the log and the status.
 		if (!recheck || r.stillNeeded(runCtx, name, event)) && (trigger != triggerWebhook || r.stillPushed(runCtx, name, event, chose)) {
-			_ = r.ReconcileBinding(runCtx, name, trigger, event)
+			_ = r.reconcile(runCtx, name, trigger, event)
 		}
 
 		r.mu.Lock()
@@ -662,6 +662,17 @@ func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *Webhoo
 // and when the binding is paused; a failure that is retried and a run that
 // is stopped leave them pending for the next run.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
+	if b, ok := r.binding(bindingName); ok && trigger == triggerWebhook {
+		if ref, chooses := chosenRef(&b, event); chooses {
+			r.chooseForRun(&b, ref)
+		}
+	}
+	return r.reconcile(ctx, bindingName, trigger, event)
+}
+
+// reconcile is ReconcileBinding for an event of the debouncer: Schedule has recorded
+// already what its push chose.
+func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	r.mu.Lock()
 	binding, ok := r.bindings[bindingName]
 	r.mu.Unlock()

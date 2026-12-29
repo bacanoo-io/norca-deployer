@@ -909,9 +909,7 @@ func TestPoll_FollowsTheRefTheFiltersDeployed(t *testing.T) {
 	rec.RegisterBinding(b)
 	ctx := t.Context()
 
-	event := &WebhookEvent{Event: "push", Tag: "plain-tag", CommitSHA: repo.signed}
-	waitTried(t, rec.Schedule("b", event))
-	if err := rec.ReconcileBinding(ctx, "b", triggerWebhook, event); err != nil {
+	if err := rec.ReconcileBinding(ctx, "b", triggerWebhook, &WebhookEvent{Event: "push", Tag: "plain-tag", CommitSHA: repo.signed}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := rec.Status(ctx, "b")
