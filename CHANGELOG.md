@@ -462,6 +462,10 @@ GitHub release.
 
 ### Fixed
 
+- `workbook apply PLAN_FILE` with other prune flags than the saved plan was made with is a usage error (exit code 2),
+  which names the flags of the plan. Without `--prune` it left out a release that the approved plan removes, said that
+  there is nothing to do and ended with 0, and `--replan` said that the plan still holds. A flag that the plan did not
+  have was a stale plan (exit code 3) before.
 - A run of a workbook binding with `prune = true`, and of the `workbook` block of a plan with `prune: true`, fails when
   it cannot look for the releases of removed namespace directories, as `workbook apply --prune` does. It only warned, so
   the commit counted as applied and the releases stayed. A run that failed because the servers answered with an error of

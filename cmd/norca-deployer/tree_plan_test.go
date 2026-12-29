@@ -242,6 +242,83 @@ func TestTreePlanCommand(t *testing.T) {
 	}
 }
 
+// The apply of a saved plan needs the prune flags that the plan was made with.
+// Without them a release that the plan removes would stay, and the command would
+// end with 0 and say that there is nothing to do.
+func TestWorkbookApply_PruneFlagsOfTheSavedPlan(t *testing.T) {
+	t.Setenv("T_DEFAULT", "token-default")
+
+	srv := &treeServer{releases: "[]", members: membersOf("0.3.0"), tokens: map[string]string{}, plans: map[string]string{
+		"default": stackPlanOf("workbook-shared", "default", "remove", `{"kind":"acl-policy","name":"old","action":"delete"}`),
+	}}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"workbook/workbook.hcl":                         "workbook {\n  name    = \"acme\"\n  version = \"norca.io/workbook/v1alpha1\"\n}\n",
+		"workbook/shared/namespaces/apps.namespace.hcl": "namespace \"apps\" {}\n",
+		"norca-workbook.hcl":                            "region \"global\" {\n  address   = \"" + ts.URL + "\"\n  token_env = \"T_DEFAULT\"\n}\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := filepath.Join(dir, "plan.json")
+	run := func(t *testing.T, more ...string) (int, string, string) {
+		t.Helper()
+		return execute(t, append(more, "--config", filepath.Join(dir, "norca-workbook.hcl"), "-d", filepath.Join(dir, "workbook"))...)
+	}
+
+	for name, tc := range map[string]struct {
+		made, given []string
+		says        string // "" is a plan that holds
+	}{
+		"the same flags":        {made: []string{"--prune", "--prune-jobs"}, given: []string{"--prune-jobs", "--prune"}},
+		"no flags":              {},
+		"no flags, said so":     {given: []string{"--prune=false"}},
+		"none of them":          {made: []string{"--prune"}, says: "was made with --prune, and this command line has no prune flag"},
+		"none of all":           {made: []string{"--prune", "--prune-jobs", "--prune-data"}, says: "was made with --prune --prune-jobs --prune-data, and this command line has no prune flag"},
+		"without --prune":       {made: []string{"--prune", "--prune-jobs"}, given: []string{"--prune-jobs"}, says: "was made with --prune --prune-jobs, and this command line has --prune-jobs"},
+		"without --prune-jobs":  {made: []string{"--prune", "--prune-jobs"}, given: []string{"--prune"}, says: "was made with --prune --prune-jobs, and this command line has --prune"},
+		"without --prune-data":  {made: []string{"--prune", "--prune-data"}, given: []string{"--prune"}, says: "was made with --prune --prune-data, and this command line has --prune"},
+		"one that it had not":   {made: []string{"--prune"}, given: []string{"--prune", "--prune-data"}, says: "was made with --prune, and this command line has --prune --prune-data"},
+		"a plan without a flag": {given: []string{"--prune"}, says: "was made with no prune flag, and this command line has --prune"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, _, stderr := run(t, append([]string{"workbook", "plan", "--out", saved}, tc.made...)...); code != exitOK {
+				t.Fatalf("plan --out = %d, stderr %q", code, stderr)
+			}
+
+			for _, replan := range []bool{true, false} {
+				command := append([]string{"workbook", "apply", saved}, tc.given...)
+				if replan {
+					command = append(command, "--replan")
+				}
+
+				code, stdout, stderr := run(t, command...)
+
+				switch {
+				case tc.says != "":
+					if code != exitUsage || !strings.Contains(stderr, "the plan "+saved+" "+tc.says) || stdout != "" {
+						t.Errorf("%q = %d, stdout %q, stderr %q", command, code, stdout, stderr)
+					}
+				case replan:
+					if code != exitOK || !strings.Contains(stdout, "still holds") {
+						t.Errorf("%q = %d, stdout %q, stderr %q", command, code, stdout, stderr)
+					}
+				case !strings.Contains(stderr, "applying the saved plan"):
+					t.Errorf("%q = %d, stdout %q, stderr %q", command, code, stdout, stderr)
+				}
+			}
+		})
+	}
+}
+
 // A search for the releases of removed namespace directories that fails
 // is a warning of a plan, but stops a run with --prune: their removal is
 // what it was asked for, and it would end with 0 and leave them running

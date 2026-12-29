@@ -65,6 +65,26 @@ type Guards struct {
 	Kinds map[string]bool
 }
 
+// PruneFlags names the prune flags of the command line that are set.
+func (g Guards) PruneFlags() string {
+	var set []string
+
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{{"--prune", g.Prune}, {"--prune-jobs", g.PruneJobs}, {"--prune-data", g.PruneData}} {
+		if f.set {
+			set = append(set, f.name)
+		}
+	}
+
+	if len(set) == 0 {
+		return "no prune flag"
+	}
+
+	return strings.Join(set, " ")
+}
+
 // Check returns why a plan may not be applied, wrapped in ErrBlocked; nil
 // when it may.
 func (g Guards) Check(p *gitops.StackPlan) error {

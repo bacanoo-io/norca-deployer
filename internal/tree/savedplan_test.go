@@ -64,7 +64,7 @@ func TestSavedPlan(t *testing.T) {
 		{name: "too old", fresh: savedOf(t, update, Guards{}, "v0.9.1", now), at: now.Add(25 * time.Hour), want: "more than --max-plan-age"},
 		{name: "another change", fresh: savedOf(t, planWith("upgrade", gitops.ResourceChange{Kind: "job", Name: "api", Action: "delete"}), Guards{}, "v0.9.1", now), at: now,
 			want: "stack workbook-ns-apps: delete of job api in apps/workbook-apps was not in the plan"},
-		{name: "wider flags", fresh: savedOf(t, update, Guards{Prune: true}, "v0.9.1", now), at: now, want: "the plan was made without --prune"},
+		{name: "wider flags", fresh: savedOf(t, update, Guards{Prune: true}, "v0.9.1", now), at: now, want: "the plan was made with no prune flag, this run with --prune"},
 		{name: "another program", fresh: savedOf(t, update, Guards{}, "v0.10.0", now), at: now, want: "made by norca-deployer v0.9.1, this is v0.10.0"},
 	}
 
@@ -81,6 +81,27 @@ func TestSavedPlan(t *testing.T) {
 				t.Fatalf("CheckApply = %v, want a stale plan with %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// A plan that removes a release does not hold for a run without its prune flags,
+// which would leave the release and plan nothing else.
+func TestSavedPlan_NarrowerFlags(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	removed := planWith("remove")
+	saved := savedOf(t, removed, Guards{Prune: true, PruneData: true}, "v0.9.1", now)
+
+	if err := CheckApply(saved, savedOf(t, removed, Guards{Prune: true, PruneData: true}, "v0.9.1", now), DefaultMaxPlanAge, now); err != nil {
+		t.Errorf("the same flags: %v", err)
+	}
+
+	for _, g := range []Guards{{}, {Prune: true}, {PruneData: true}, {Prune: true, PruneJobs: true}} {
+		err := CheckApply(saved, savedOf(t, removed, g, "v0.9.1", now), DefaultMaxPlanAge, now)
+		if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "the plan was made with --prune --prune-data, this run with ") {
+			t.Errorf("%+v: %v", g, err)
+		}
 	}
 }
 
