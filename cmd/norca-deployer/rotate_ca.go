@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// newRotateCACmd builds pki rotate-ca.
+func newRotateCACmd() *cobra.Command {
+	var o engine.RotateCAOptions
+	var show bool
+	cmd := &cobra.Command{
+		Use:   "rotate-ca",
+		Args:  usageArgs(cobra.NoArgs),
+		Short: "Prepare, show or cancel a rotation of the cluster CA",
+		Long: "Prepares the rotation of the cluster CA. It makes the next CA in certs/ next to the plan and\n" +
+			"connects no node. The CA of today stays in use. The files of the next CA and the state of the\n" +
+			"rotation (ca-rotation.json) are only in this directory, so keep a backup of it.\n\n" +
+			"This version of norca-deployer cannot do the steps of a rotation yet. While one is prepared,\n" +
+			"apply stops before it connects a node. --cancel ends that.\n\n" +
+			"If the plan names the CA with security.pki.ca_cert_path, the next CA is yours too: name its\n" +
+			"files with --ca-cert and --ca-key. They are copied, and the files that the plan names are\n" +
+			"never changed.\n\n" +
+			"--lost-key is for a CA whose key nobody has any more. --immediately is for a stolen key: one\n" +
+			"apply is to do all steps, and it waits for no machine that is not in the plan.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if show && (o != engine.RotateCAOptions{}) {
+				return usageError{errors.New("--show goes with no other option")}
+			}
+			if err := o.Check(); err != nil {
+				return usageError{err}
+			}
+			out := cmd.OutOrStdout()
+			plan, err := config.LoadFromFile(configFile)
+			if err != nil {
+				return err
+			}
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
+			if show {
+				res, err := engine.ShowCARotation(plan, vault)
+				switch {
+				case err != nil:
+					return err
+				case res == nil:
+					fmt.Fprintln(out, "There is no rotation of the cluster CA.")
+				default:
+					fmt.Fprintf(out, "A rotation of the cluster CA has begun on %s and is at the step %q.\n",
+						res.StartedAt.Local().Format(time.DateTime), res.Step)
+					printCARotation(out, res)
+				}
+				return nil
+			}
+			if o.Immediately && !o.Yes {
+				if !confirmWith(cmd, immediatelyQuestion(plan)) {
+					return errors.New("nothing was prepared")
+				}
+				o.Yes = true
+			}
+			res, err := engine.RotateCA(plan, vault, o, time.Now())
+			if err != nil {
+				return err
+			}
+			switch {
+			case res.Ended:
+				fmt.Fprintf(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA (%q), and its files are removed.\n",
+					res.Next.Name)
+				return nil
+			case o.Cancel:
+				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is given up. The next apply takes the next CA from the nodes.")
+			default:
+				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
+			}
+			printCARotation(out, res)
+			if !o.Cancel {
+				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
+				fmt.Fprintln(out, "[WARN] This version of norca-deployer cannot do the steps of a rotation yet: apply stops until "+
+					"`norca-deployer pki rotate-ca --cancel`")
+			}
+			return nil
+		},
+	}
+	fl := cmd.Flags()
+	fl.BoolVar(&show, "show", false, "Show the rotation and change nothing")
+	fl.BoolVar(&o.Cancel, "cancel", false, "Give up the rotation")
+	fl.StringVar(&o.CACert, "ca-cert", "", "Certificate file of the next CA, for a CA that the plan names")
+	fl.StringVar(&o.CAKey, "ca-key", "", "Key file of the next CA, for a CA that the plan names")
+	fl.BoolVar(&o.LostKey, "lost-key", false, "Nobody has the key of the CA of today")
+	fl.BoolVar(&o.Immediately, "immediately", false, "All steps in one apply, for a stolen key: machines that are not in the plan lose the cluster")
+	fl.BoolVar(&o.Yes, "yes", false, "Do not ask before --immediately")
+	return cmd
+}
+
+// immediatelyQuestion says what a rotation without waiting costs.
+func immediatelyQuestion(plan *config.DeploymentPlan) string {
+	q := "One apply does all steps of the rotation, with three rolling restarts of the agents.\n" +
+		"Machines that are not in the plan lose the cluster: those of node scaling, and clients that joined by themselves.\n"
+	if k := plan.Keyring; k != nil && k.Seal == config.KeyringSealShares {
+		q += fmt.Sprintf("The servers need %d unseals, one for each server after each restart.\n", 3*len(plan.Inventory.Masters))
+	}
+	return q + "Prepare it?"
+}
+
+func printCARotation(out io.Writer, res *engine.CARotationReport) {
+	for _, ca := range []struct {
+		name string
+		info engine.CAInfo
+	}{{"old CA: ", res.Old}, {"next CA:", res.Next}} {
+		fmt.Fprintf(out, "  %s %q, valid until %s\n           SHA-256 fingerprint %s\n",
+			ca.name, ca.info.Name, ca.info.NotAfter.Format(time.DateOnly), ca.info.Fingerprint)
+	}
+	fmt.Fprintf(out, "  regions: %s\n", strings.Join(res.Regions, ", "))
+	if res.Immediately {
+		fmt.Fprintln(out, "  all steps in one apply (--immediately)")
+	}
+	if res.LostKey {
+		fmt.Fprintln(out, "  the key of the old CA is lost (--lost-key): no node can be added until the next CA signs")
+	}
+	if res.Configured {
+		fmt.Fprintln(out, "  the plan names the old CA (security.pki.ca_cert_path), and its files are never changed")
+	}
+	for _, f := range res.Files {
+		fmt.Fprintf(out, "  %s\n", f)
+	}
+	if res.PlainKey {
+		fmt.Fprintln(out, "[WARN] The key of the next CA is stored UNENCRYPTED (create a master key with 'secret create-key')")
+	}
+}

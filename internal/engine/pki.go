@@ -63,6 +63,9 @@ func (r *Runner) loadPKI() error {
 		return err
 	}
 	r.trustDomain = td
+	if done, err := r.loadRotatingCA(); done || err != nil {
+		return err
+	}
 
 	caCert, caKey, configured := caPaths(r.plan)
 
@@ -215,7 +218,7 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	if len(due) == 0 {
 		return nil
 	}
-	caCert, caKey, _ := caPaths(r.plan)
+	caCert, caKey := r.signerPaths()
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
 		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again",
 		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey)
@@ -229,6 +232,9 @@ func (r *Runner) checkCAKey(ts []*target) error {
 // would cut the cluster apart one node at a time. It runs after the probe of
 // the nodes and before the first change on any of them.
 func (r *Runner) checkClusterCA(ts []*target) error {
+	if r.caSet != nil {
+		return r.checkRotatingCA(ts)
+	}
 	if r.ca == nil && !r.newCA {
 		return nil
 	}
@@ -283,6 +289,10 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 			" - use the CA of the cluster: security.pki.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the cluster;\n" +
 			" - decommission the nodes, or reset them (stop Norca and remove its configuration and data), to set up a new cluster with this CA.")
 	}
+	if r.rotation != nil {
+		fmt.Fprintf(&b, "\nThe rotation in %s is of another CA than the one of this plan.",
+			filepath.Join(r.plan.BaseDir(), "certs", caRotationFile))
+	}
 	return errors.New(b.String())
 }
 
@@ -321,13 +331,17 @@ func nodeCA(conn connector.Connector, path string) (*x509.Certificate, error) {
 // describeCA names a CA certificate by its subject and its SHA-256
 // fingerprint, as openssl x509 -fingerprint -sha256 prints it.
 func describeCA(cert *x509.Certificate) string {
+	return fmt.Sprintf("%q, SHA-256 fingerprint %s", cert.Subject.CommonName, colonFingerprint(cert))
+}
+
+func colonFingerprint(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.Raw)
 	hexSum := strings.ToUpper(hex.EncodeToString(sum[:]))
 	pairs := make([]string, 0, len(sum))
 	for i := 0; i < len(hexSum); i += 2 {
 		pairs = append(pairs, hexSum[i:i+2])
 	}
-	return fmt.Sprintf("%q, SHA-256 fingerprint %s", cert.Subject.CommonName, strings.Join(pairs, ":"))
+	return strings.Join(pairs, ":")
 }
 
 // checkCATrustDomain reports a CA whose SPIFFE ID does not fit the plan. A
@@ -428,7 +442,7 @@ const caExpiryWarning = 180 * 24 * time.Hour
 // or the file in the error of a CA without its key.
 func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBundle, error) {
 	if r.ca.PrivateKey == nil {
-		caCert, _, _ := caPaths(r.plan)
+		caCert, _ := r.signerPaths()
 		return nil, fmt.Errorf("no new certificate for %s: %w (CA %s)", holder, errNoCAKey, caCert)
 	}
 	return r.ca.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
@@ -617,7 +631,7 @@ func (t *target) nodeCertPaths() (cert, key string) {
 func (r *Runner) provisionCertificates(t *target) (bool, error) {
 	conn, paths := t.conn, t.paths
 	caPath := joinPath(paths, paths.TLSDir, "ca.pem")
-	changed, err := connector.SyncFile(conn, caPath, certPEMOf(r.ca), 0644)
+	changed, err := connector.SyncFile(conn, caPath, r.trustedCAs(), 0644)
 	if err != nil {
 		return false, err
 	}
@@ -671,8 +685,18 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 // clusterCA loads the cluster CA with its key, for a command that issues with
 // it.
 func clusterCA(plan *config.DeploymentPlan, vault *crypto.Vault) (*pki.CertificateAuthority, error) {
+	store := state.OpenReadOnly(plan, vault)
+	set, err := rotatingSet(plan, store)
+	switch {
+	case err != nil:
+		return nil, err
+	case set != nil && set.NoKey:
+		return nil, fmt.Errorf("cluster CA (%s): %w: %s does not exist", set.CertPath, errNoCAKey, set.KeyPath)
+	case set != nil:
+		return set.Signer, nil
+	}
 	caCert, caKey, _ := caPaths(plan)
-	ca, err := loadCA(state.OpenReadOnly(plan, vault), caCert, caKey)
+	ca, err := loadCA(store, caCert, caKey)
 	switch {
 	case errors.Is(err, errNoCAKey):
 		return nil, fmt.Errorf("cluster CA (%s): %w", caCert, err)

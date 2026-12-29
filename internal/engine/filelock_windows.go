@@ -19,8 +19,10 @@ func lockFile(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
+	// The lock is on a byte far behind the end of the file. A program that reads the file, such
+	// as a backup, would fail at a byte that is locked.
 	err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
-		0, 1, 0, &windows.Overlapped{})
+		0, 1, 0, &windows.Overlapped{OffsetHigh: 1})
 	if err != nil {
 		_ = f.Close()
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {

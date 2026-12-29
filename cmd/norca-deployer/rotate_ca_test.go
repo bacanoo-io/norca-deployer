@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bacanoo-io/norca-pki"
+)
+
+const rotatePlan = "metadata: {name: prod, region: eu}\nrelease: {version: v0.2.0}\nsecurity: {tls_enabled: true}\n" +
+	"keyring: {seal: shares}\ninventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n    - {host: 10.0.0.2, hostname: s2}\n" +
+	"    - {host: 10.0.0.3, hostname: s3}\n"
+
+// rotateDir is a directory with a plan and the CA of an earlier apply.
+func rotateDir(t *testing.T, text string) (dir, plan string) {
+	t.Helper()
+	dir = t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
+	plan = filepath.Join(dir, "plan.yaml")
+	writeCA(t, filepath.Join(dir, "certs", "norca-ca"), "prod")
+	if err := os.WriteFile(plan, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, plan
+}
+
+// writeCA writes a CA to PREFIX.pem and PREFIX-key.pem.
+func writeCA(t *testing.T, prefix, name string) *pki.CertificateAuthority {
+	t.Helper()
+	ca, err := pki.NewCA(name, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(prefix), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{prefix + ".pem": ca.CertPEM, prefix + "-key.pem": ca.KeyPEM} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ca
+}
+
+func wantText(t *testing.T, what, got string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(got, w) {
+			t.Errorf("%s has no %q:\n%s", what, w, got)
+		}
+	}
+	if strings.Contains(got, "PRIVATE KEY") {
+		t.Errorf("%s shows a key:\n%s", what, got)
+	}
+}
+
+func TestPkiRotateCA(t *testing.T) {
+	dir, plan := rotateDir(t, rotatePlan)
+	if code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--show"); code != exitOK || !strings.Contains(stdout, "no rotation") {
+		t.Fatalf("show without one: exit %d, %q, %q", code, stdout, stderr)
+	}
+	code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel")
+	if code != exitError || !strings.Contains(stderr, "no rotation") {
+		t.Fatalf("cancel without one: exit %d, %q", code, stderr)
+	}
+
+	next := "prod Root CA " + time.Now().UTC().Format("2006")
+	end := time.Now().AddDate(10, 0, 0).Format("2006-")
+	facts := []string{`"prod Root CA"`, `"` + next + `"`, "SHA-256 fingerprint", "valid until " + end, "regions: eu", "norca-ca-next-key.pem", "ca-rotation.json"}
+	code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan)
+	if code != exitOK {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	wantText(t, "stdout", stdout, append(facts, "[OK]", "prepared", "No node knows", "backup", "UNENCRYPTED", "cannot do the steps", "--cancel")...)
+
+	code, stdout, _ = execute(t, "pki", "rotate-ca", "-c", plan, "--show")
+	if code != exitOK {
+		t.Fatalf("show: exit %d", code)
+	}
+	wantText(t, "show", stdout, append(facts, "prepared", time.Now().Format(time.DateOnly), "UNENCRYPTED")...)
+
+	code, _, stderr = execute(t, "pki", "rotate-ca", "-c", plan)
+	if code != exitError {
+		t.Fatalf("a second one: exit %d", code)
+	}
+	wantText(t, "stderr", stderr, "begun already", next)
+
+	code, stdout, stderr = execute(t, "pki", "rotate-ca", "-c", plan, "--cancel")
+	if code != exitOK {
+		t.Fatalf("cancel: exit %d, %q", code, stderr)
+	}
+	wantText(t, "cancel", stdout, "[OK]", "cancelled", next, "removed")
+	if _, err := os.Stat(filepath.Join(dir, "certs", "norca-ca-next-key.pem")); !os.IsNotExist(err) {
+		t.Errorf("the key of the next CA is still there: %v", err)
+	}
+}
+
+func TestPkiRotateCA_Configured(t *testing.T) {
+	dir, plan := rotateDir(t, strings.Replace(rotatePlan, "tls_enabled: true", "tls_enabled: true, pki: {ca_cert_path: own.pem, ca_key_path: own-key.pem}", 1))
+	writeCA(t, filepath.Join(dir, "own"), "own")
+	writeCA(t, filepath.Join(dir, "sub", "new"), "new")
+	t.Chdir(filepath.Join(dir, "sub")) // the options are paths from the directory of the user
+	code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--ca-cert", "new.pem", "--ca-key", "new-key.pem")
+	if code != exitOK {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	wantText(t, "stdout", stdout, `"own Root CA"`, `"new Root CA"`, "security.pki.ca_cert_path")
+}
+
+func TestPkiRotateCA_Usage(t *testing.T) {
+	_, plan := rotateDir(t, rotatePlan)
+	key, err := os.ReadFile(filepath.Join("certs", "norca-ca-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"x"}, {"--show", "--cancel"}, {"--show", "--yes"}, {"--show", "--lost-key"}, {"--show", "--immediately"}, {"--show", "--ca-cert", "a", "--ca-key", "b"},
+		{"--cancel", "--lost-key"}, {"--cancel", "--immediately"}, {"--ca-cert", "a"}, {"--ca-key", "a"},
+		{"--ca-cert", "a", "--ca-key", string(key)},
+	} {
+		code, stdout, stderr := execute(t, append([]string{"pki", "rotate-ca", "-c", plan}, args...)...)
+		if code != exitUsage || strings.Contains(stdout+stderr, "PRIVATE") {
+			t.Errorf("%.20q: exit %d, %q", args, code, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("certs", "ca-rotation.json")); !os.IsNotExist(err) {
+		t.Errorf("a rotation has begun: %v", err)
+	}
+}
+
+// --immediately says what it costs and asks.
+func TestPkiRotateCA_Immediately(t *testing.T) {
+	_, plan := rotateDir(t, rotatePlan)
+	run := func(answer string, args ...string) (stdout, stderr string, err error) {
+		t.Helper()
+		var out, errOut strings.Builder
+		cmd := newRotateCACmd()
+		configFile = plan
+		root := &cobra.Command{Use: "x", SilenceUsage: true, SilenceErrors: true}
+		root.AddCommand(cmd)
+		root.SetIn(strings.NewReader(answer))
+		root.SetOut(&out)
+		root.SetErr(&errOut)
+		root.SetArgs(append([]string{"rotate-ca", "--immediately"}, args...))
+		err = root.Execute()
+		return out.String(), errOut.String(), err
+	}
+	for _, answer := range []string{"", "no\n"} {
+		stdout, stderr, err := run(answer)
+		if err == nil || stdout != "" {
+			t.Errorf("answer %q: %v, %q", answer, err, stdout)
+		}
+		wantText(t, "the question", stderr, "three rolling restarts", "lose the cluster", "9 unseals")
+	}
+	if _, err := os.Stat(filepath.Join("certs", "ca-rotation.json")); !os.IsNotExist(err) {
+		t.Fatalf("a rotation has begun: %v", err)
+	}
+	stdout, stderr, err := run("yes\n")
+	if err != nil || stderr == "" {
+		t.Fatalf("yes: %v, %q", err, stderr)
+	}
+	wantText(t, "stdout", stdout, "all steps in one apply")
+	if _, _, err := run("", "--cancel"); err == nil {
+		t.Error("--cancel with --immediately is accepted")
+	}
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	if _, stderr, err = run("", "--yes"); err != nil || stderr != "" {
+		t.Errorf("--yes: %v, %q", err, stderr)
+	}
+}
+
+func TestPkiRotateCA_LostKey(t *testing.T) {
+	_, plan := rotateDir(t, rotatePlan)
+	if err := os.Remove(filepath.Join("certs", "norca-ca-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan)
+	if code != exitError || !strings.Contains(stderr, "--lost-key") {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--lost-key")
+	if code != exitOK {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	wantText(t, "stdout", stdout, "the key of the old CA is lost")
+}

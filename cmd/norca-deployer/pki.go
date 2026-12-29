@@ -93,7 +93,7 @@ func newPkiCmd() *cobra.Command {
 	nodeCACmd.Flags().IntVar(&nodeCA.Years, "years", 0, "Validity in years (instead of --days)")
 	nodeCACmd.Flags().BoolVar(&force, "force", false, "Replace an existing node CA of the region")
 	pkiCmd.AddCommand(nodeCACmd)
-	pkiCmd.AddCommand(newRotateLinkRootCmd())
+	pkiCmd.AddCommand(newRotateCACmd(), newRotateLinkRootCmd())
 
 	return pkiCmd
 }

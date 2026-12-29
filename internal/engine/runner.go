@@ -64,6 +64,10 @@ type Runner struct {
 	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
 	// that only reads makes none: ca is nil then.
 	newCA bool
+	// rotation is the rotation of the CA in certs/, nil without one. caSet is what its step
+	// gives the nodes, nil also when the plan uses another CA (loadRotatingCA).
+	rotation *caRotation
+	caSet    *caSet
 	// certsCheckedAt is when checkCAKey looked at the certificates because
 	// the CA has no key. Zero with the key. Read-only while the nodes are
 	// prepared in parallel.
@@ -468,6 +472,12 @@ func (r *Runner) loadLocal() error {
 	}
 	if err := r.loadPKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
+	}
+	if err := r.rotationNotReady(); err != nil {
+		if r.reading == nil {
+			return err
+		}
+		r.reading.refuse(err)
 	}
 	if err := r.loadLibvirtCA(); err != nil {
 		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)

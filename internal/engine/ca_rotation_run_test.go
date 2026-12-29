@@ -1,0 +1,580 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
+)
+
+const nodeCAFile = "/etc/norca.d/tls/ca.pem"
+
+var allCASteps = []caStep{caPrepared, caTrust, caIssue, caDrop, caCancel}
+
+// loaded is a runner that read the CA of the case, as an apply does it.
+func (c *rotationCase) loaded(t *testing.T) *Runner {
+	t.Helper()
+	r := storeRunner(c.plan, c.vault)
+	r.Out = io.Discard
+	if err := r.loadPKI(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// nodes are the targets of the plan, with an empty disk.
+func (c *rotationCase) nodes() []*target {
+	var res []*target
+	add := func(n *config.NodeConfig, isMaster bool) {
+		res = append(res, &target{node: n, isMaster: isMaster, paths: storage.ResolveNodePaths(n, c.plan), conn: connector.NewFakeConnector()})
+	}
+	add(&c.plan.Inventory.Masters[0], true)
+	add(&c.plan.Inventory.Clients[0], false)
+	return res
+}
+
+func diskOf(t *target) map[string][]byte { return t.conn.(*connector.FakeConnector).Files }
+
+// A run loads what the step of the rotation gives the nodes.
+func TestLoadPKI_Rotation(t *testing.T) {
+	trusted := map[caStep]string{caPrepared: "old", caTrust: "old next", caIssue: "next old", caDrop: "next", caCancel: "old"}
+	for _, configured := range []bool{false, true} {
+		for _, step := range allCASteps {
+			t.Run(fmt.Sprintf("%s, configured %t", step, configured), func(t *testing.T) {
+				c := newRotationCase(t, testVault(t), configured).at(t, step)
+				signer := c.old
+				if step == caIssue || step == caDrop {
+					signer = c.next
+				}
+				r := c.loaded(t)
+				if !r.ca.Certificate.Equal(signer.Certificate) || r.ca.PrivateKey == nil || r.newCA || c.names(r.trustedCAs()) != trusted[step] {
+					t.Errorf("signed by %s, trusted %q", r.ca.Certificate.Subject, c.names(r.trustedCAs()))
+				}
+				// A run that only reads opens no key and changes no file.
+				before := dirTree(t, c.plan.BaseDir())
+				r = NewRunner(c.plan, nil)
+				if err := r.openReadOnly(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				defer r.closeReadOnly()
+				if err := r.loadPKI(); err != nil {
+					t.Fatal(err)
+				}
+				if !r.ca.Certificate.Equal(signer.Certificate) || r.ca.PrivateKey != nil || r.reading.noCAKey || c.names(r.trustedCAs()) != trusted[step] {
+					t.Errorf("plan: signed by %s, trusted %q, no key %t", r.ca.Certificate.Subject, c.names(r.trustedCAs()), r.reading.noCAKey)
+				}
+				sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+			})
+		}
+	}
+}
+
+func TestLoadPKI_RotationWithoutTheOldKey(t *testing.T) {
+	c := newRotationCase(t, testVault(t), false)
+	c.rot.LostKey = true
+	if err := os.Remove(caKeyFile(c.plan)); err != nil {
+		t.Fatal(err)
+	}
+	c.at(t, caTrust)
+	r := storeRunner(c.plan, c.vault)
+	var out strings.Builder
+	r.Out = &out
+	if err := r.loadPKI(); err != nil || r.ca.PrivateKey != nil {
+		t.Fatalf("%v, %+v", err, r.ca)
+	}
+	if !strings.Contains(out.String(), "The key of the CA is missing ("+caKeyFile(c.plan)) {
+		t.Errorf("no warning:\n%s", out.String())
+	}
+	// A server that needs a certificate cannot get one. The message names the files of the signer.
+	err := r.checkCAKey(c.nodes())
+	for _, want := range []string{"10.0.0.1", c.path("certs/norca-ca.pem"), c.path("certs/norca-ca-key.pem")} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v\nwants %q", err, want)
+		}
+	}
+	if err := c.files().advance(c.rot, caIssue); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.loaded(t).checkCAKey(c.nodes()); err != nil {
+		t.Errorf("issue: %v", err)
+	}
+}
+
+// The message about a key that is missing names the files of the CA that signs at this step.
+func TestCheckCAKey_NamesTheSigner(t *testing.T) {
+	c := newRotationCase(t, nil, true).at(t, caIssue)
+	if err := os.Remove(c.path("certs/norca-ca-next-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	r := c.loaded(t)
+	err := r.checkCAKey(c.nodes())
+	if err == nil || !strings.Contains(err.Error(), "norca-ca-next-key.pem") || strings.Contains(err.Error(), filepath.FromSlash(ownCAKey)) {
+		t.Errorf("got %v", err)
+	}
+	if _, err := r.issueLeaf(pki.ClientIdentity("eu"), "x"); err == nil || !strings.Contains(err.Error(), "norca-ca-next.pem") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Keys in plain text are encrypted when there is a master key, at each step and in each place.
+func TestLoadPKI_RotationProtectsTheKeys(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		for _, step := range allCASteps {
+			c := newRotationCase(t, nil, configured).at(t, step)
+			own := onlyBelow(dirTree(t, c.plan.BaseDir()), c.path("own"))
+			c.vault = testVault(t)
+			c.loaded(t)
+			c.settled(t, step, false) // finds a plain key too
+			sameTree(t, own, onlyBelow(dirTree(t, c.plan.BaseDir()), c.path("own")))
+		}
+	}
+}
+
+// A plan can name the CA in certs/ too. Then its key is a file of the user, in whatever step.
+func TestLoadPKI_RotationLeavesTheUsersKey(t *testing.T) {
+	c := newRotationCase(t, nil, true)
+	names := []string{"certs/norca-ca.pem", "certs/norca-ca-key.pem"}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{names[0]: string(c.old.CertPEM), names[1]: string(c.old.KeyPEM)})
+	c.nameCA(names[0], names[1])
+	before := dirTree(t, c.plan.BaseDir())
+	c.vault = testVault(t)
+	for i, step := range []caStep{caPrepared, caTrust, caIssue} {
+		if i == 0 {
+			c.at(t, step)
+		} else if err := c.files().advance(c.rot, step); err != nil {
+			t.Fatal(err)
+		}
+		c.loaded(t)
+		after := dirTree(t, c.plan.BaseDir())
+		for _, name := range names {
+			if path := c.path(name); after[path] != before[path] {
+				t.Errorf("%s: %s was changed", step, name)
+			}
+		}
+	}
+}
+
+func TestLoadPKI_RotationRefuses(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caPrepared)
+	c.plan.Security.PKI.DistrustedCAFiles = []string{"certs/norca-ca.pem"}
+	if err := storeRunner(c.plan, nil).loadPKI(); err == nil || !strings.Contains(err.Error(), "distrusted_ca_files") {
+		t.Errorf("the old CA is distrusted: %v", err)
+	}
+	c.plan.Security.PKI.DistrustedCAFiles = nil
+	unlock, err := c.files().lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeRunner(c.plan, nil).loadPKI(); !errors.Is(err, errFileLocked) {
+		t.Errorf("another run has the lock: %v", err)
+	}
+	unlock()
+	c.loaded(t)
+	c.loaded(t) // the first one gave the lock back
+}
+
+// The nodes get the CAs of the step, and a new certificate only when another CA signs.
+func TestProvisionCertificates_Rotation(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured %t", configured), func(t *testing.T) {
+			c := newRotationCase(t, testVault(t), configured)
+			c.plan.Security.VerifyHTTPSClient = true // cli.pem
+			nodes := c.nodes()
+			provision := func(name string, wantCA string, wantChanged, wantNew bool) {
+				t.Helper()
+				r := c.loaded(t)
+				for _, n := range nodes {
+					certPath, _ := n.nodeCertPaths()
+					before := string(diskOf(n)[certPath])
+					changed, err := r.provisionCertificates(n)
+					if err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					if got := c.names(diskOf(n)[nodeCAFile]); got != wantCA || changed != wantChanged {
+						t.Errorf("%s: %s has the CAs %q and changed %t, want %q and %t", name, n.node.Host, got, changed, wantCA, wantChanged)
+					}
+					if isNew := string(diskOf(n)[certPath]) != before; isNew != wantNew {
+						t.Errorf("%s: %s has a new certificate: %t", name, n.node.Host, isNew)
+					}
+					leaf, err := parseCertificatePEM(diskOf(n)[certPath])
+					if err != nil || leaf.CheckSignatureFrom(r.ca.Certificate) != nil {
+						t.Errorf("%s: %s has a certificate of another CA (%v)", name, n.node.Host, err)
+					}
+				}
+				if err := r.savePKI(); err != nil {
+					t.Fatal(err)
+				}
+				cli, err := parseCertificatePEM([]byte(readFile(t, c.path("certs/cli.pem"))))
+				if err != nil || cli.CheckSignatureFrom(r.ca.Certificate) != nil {
+					t.Errorf("%s: cli.pem is of another CA (%v)", name, err)
+				}
+			}
+			provision("before", "old", true, true)
+			c.at(t, caPrepared)
+			provision("prepared", "old", false, false)
+			for _, tt := range []struct {
+				step   caStep
+				ca     string
+				newOne bool
+			}{{caTrust, "old next", false}, {caIssue, "next old", true}, {caDrop, "next", false}} {
+				if tt.step == caDrop && configured {
+					c.nameCA(nextCACert, nextCAKey)
+				}
+				if err := c.files().advance(c.rot, tt.step); err != nil {
+					t.Fatal(err)
+				}
+				provision(string(tt.step), tt.ca, true, tt.newOne)
+				provision(string(tt.step)+" again", tt.ca, false, false)
+			}
+			if err := c.files().end(c.rot); err != nil {
+				t.Fatal(err)
+			}
+			provision("after it", "next", false, false)
+		})
+	}
+	t.Run("cancel", func(t *testing.T) {
+		c := newRotationCase(t, nil, false)
+		n := c.nodes()[0]
+		for _, step := range []caStep{"", caPrepared, caTrust, caCancel} {
+			switch step {
+			case "":
+			case caPrepared:
+				c.at(t, caPrepared)
+			default:
+				if err := c.files().advance(c.rot, step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := c.loaded(t).provisionCertificates(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := string(diskOf(n)[nodeCAFile]); got != string(c.old.CertPEM) {
+			t.Errorf("the node has %q", c.names([]byte(got)))
+		}
+	})
+}
+
+// During a rotation a node has the CAs of its step or of the one before. An apply changes no
+// node when another one has neither.
+func TestCheckClusterCA_Rotation(t *testing.T) {
+	other, err := pki.NewCA("other", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := map[caStep][]string{
+		caPrepared: {"old"}, caTrust: {"old", "old next", "next old"}, caIssue: {"old next", "next old"},
+		caDrop: {"old next", "next old", "next"}, caCancel: {"old next", "next old", "old"},
+	}
+	for _, step := range allCASteps {
+		c := newRotationCase(t, nil, false).at(t, step)
+		pems := map[string][]byte{
+			"old": c.old.CertPEM, "next": c.next.CertPEM, "old next": joinPEM(c.old.CertPEM, c.next.CertPEM),
+			"next old": joinPEM(c.next.CertPEM, c.old.CertPEM), "other": other.CertPEM, "old other": joinPEM(c.old.CertPEM, other.CertPEM),
+			"nothing": []byte("no certificate"),
+		}
+		r := c.loaded(t)
+		for name, data := range pems {
+			ts := c.nodes()
+			diskOf(ts[1])[nodeCAFile] = data
+			err := r.checkClusterCA(ts)
+			if name == "nothing" || slices.Contains(fits[step], name) {
+				if err != nil {
+					t.Errorf("%s: a node with %q: %v", step, name, err)
+				}
+				continue
+			}
+			for _, want := range []string{"nothing was changed", "10.0.0.2", nodeCAFile, string(step), describeCA(c.old.Certificate), describeCA(c.next.Certificate), "ca-rotation.json"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: a node with %q: %v\nwants %q", step, name, err, want)
+				}
+			}
+		}
+		// A node that cannot tell, and one that nobody reached.
+		ts := c.nodes()
+		diskOf(ts[0])[nodeCAFile] = pems["other"]
+		ts[0].err = errors.New("not reached")
+		if err := r.checkClusterCA(ts); err != nil {
+			t.Errorf("%s: %v", step, err)
+		}
+		ts = c.nodes()
+		ts[0].conn = brokenExists{ts[0].conn}
+		if err := r.checkClusterCA(ts); err == nil || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Errorf("%s: %v", step, err)
+		}
+	}
+}
+
+type brokenExists struct{ connector.Connector }
+
+func (brokenExists) FileExists(string) (bool, error) { return false, errors.New("permission denied") }
+
+// A plan with another CA is told about the rotation of the directory when its nodes have one
+// of its CAs.
+func TestCheckClusterCA_AnotherRotation(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caTrust)
+	cert, key := testCA(t, func(*x509.Certificate) {})
+	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+	c.nameCA(ownCACert, ownCAKey)
+	r := c.loaded(t)
+	if string(r.trustedCAs()) != cert {
+		t.Errorf("the nodes would get %q", c.names(r.trustedCAs()))
+	}
+	ts := c.nodes()
+	if err := r.checkClusterCA(ts); err != nil {
+		t.Error(err)
+	}
+	diskOf(ts[0])[nodeCAFile] = c.old.CertPEM
+	if err := r.checkClusterCA(ts); err == nil || !strings.Contains(err.Error(), "ca-rotation.json") || !strings.Contains(err.Error(), "set up with another CA") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// This version prepares a rotation and cannot do its steps, so an apply stops before the first
+// connection. A plan says it, and compares the nodes with the CA of today.
+func TestApply_StopsDuringARotation(t *testing.T) {
+	c := newReadCluster(t, spiffePlan)
+	c.apply(t)
+	if _, err := RotateCA(c.plan, nil, RotateCAOptions{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := c.runner()
+	connected := 0
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		connected++
+		return c.hosts[n.Host], nil
+	}
+	var err error
+	captureStdout(t, func() { err = r.Apply(t.Context()) })
+	for _, want := range []string{"no node was changed", "prepared", "ca-rotation.json", "pki rotate-ca --cancel", "cannot do the steps"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("apply: %v\nwants %q", err, want)
+		}
+	}
+	if connected > 0 {
+		t.Errorf("%d nodes were connected", connected)
+	}
+
+	r = c.runner()
+	nodes, err := c.previewWith(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "pki rotate-ca --cancel") {
+		t.Errorf("plan: %+v", got)
+	}
+	for _, n := range nodes {
+		if len(n.Changes) > 0 || n.Error != "" {
+			t.Errorf("plan: %s would be changed: %+v, %s", n.Host, n.Changes, n.Error)
+		}
+	}
+
+	if _, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]map[string][]byte{}
+	for host, h := range c.hosts {
+		before[host] = maps.Clone(h.files)
+	}
+	c.applyKeep(t)
+	for host, h := range c.hosts {
+		if !maps.EqualFunc(before[host], h.files, slices.Equal[[]byte]) {
+			t.Errorf("%s was changed after the cancel", host)
+		}
+	}
+}
+
+// A plan of the directory with a CA of its own is not held up.
+func TestApply_AnotherCADuringARotation(t *testing.T) {
+	c := newReadCluster(t, spiffePlan)
+	cert, key := testCA(t, func(*x509.Certificate) {})
+	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+	managed := loadPlanFile(t, filepath.Join(c.plan.BaseDir(), "plan.yaml"))
+	r := storeRunner(managed, nil)
+	r.Out = io.Discard
+	if err := r.initPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RotateCA(managed, nil, RotateCAOptions{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.plan.Security.PKI.CACertPath, c.plan.Security.PKI.CAKeyPath = ownCACert, ownCAKey
+	c.apply(t)
+}
+
+// An intermediate CA is signed by the CA that signs at the step, and its chain has no other
+// one.
+func TestIssueNodeCA_Rotation(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		for _, step := range allCASteps {
+			c := newRotationCase(t, testVault(t), configured).at(t, step)
+			signer := "old"
+			if step == caIssue || step == caDrop {
+				signer = "next"
+			}
+			node, err := IssueNodeCA(c.plan, NodeCAOptions{Vault: c.vault})
+			if err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+			inter, err := IssueIntermediate(c.plan, IntermediateOptions{Vault: c.vault, Name: "mesh", Years: 1})
+			if err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+			for _, files := range [][]string{node, inter} {
+				chain := []byte(readFile(t, files[2]))
+				if got := c.names(chain); got != "another "+signer {
+					t.Errorf("%s: the chain of %s has %q", step, files[0], got)
+				}
+				if certs := pemCertificates(chain); certs[0].CheckSignatureFrom(certs[1]) != nil {
+					t.Errorf("%s: %s is not signed by its chain", step, files[0])
+				}
+			}
+		}
+	}
+	// A plan with another CA issues with that one.
+	c := newRotationCase(t, nil, false).at(t, caIssue)
+	cert, key := testCA(t, func(*x509.Certificate) {})
+	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+	c.nameCA(ownCACert, ownCAKey)
+	if files, err := IssueNodeCA(c.plan, NodeCAOptions{}); err != nil || !strings.HasSuffix(readFile(t, files[2]), cert) {
+		t.Errorf("another CA: %v", err)
+	}
+	c = newRotationCase(t, nil, false).at(t, caIssue)
+	if err := os.Remove(c.path("certs/norca-ca-next-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueNodeCA(c.plan, NodeCAOptions{}); !errors.Is(err, errNoCAKey) || !strings.Contains(err.Error(), "norca-ca-next-key.pem") {
+		t.Errorf("without the key: %v", err)
+	}
+	c = newRotationCase(t, nil, false).at(t, caIssue)
+	writeFiles(t, c.plan.BaseDir(), map[string]string{rotationState: "{"})
+	if _, err := IssueNodeCA(c.plan, NodeCAOptions{}); err == nil || !strings.Contains(err.Error(), "ca-rotation.json") {
+		t.Errorf("with a broken state: %v", err)
+	}
+}
+
+// agent is what an agent has on its disk at a step.
+type agent struct {
+	pool *x509.CertPool
+	cert tls.Certificate
+}
+
+func newAgent(t *testing.T, c *rotationCase, step caStep, server bool) agent {
+	t.Helper()
+	rot := *c.rot
+	rot.Step = step
+	signer := c.old
+	if step.nextSigns() {
+		signer = c.next
+	}
+	id := pki.ClientIdentity("eu")
+	if server {
+		id = pki.ServerIdentity("eu", []string{"10.0.0.1"}, nil)
+	}
+	bundle, err := signer.IssueFor(id, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := agent{pool: x509.NewCertPool()}
+	if a.cert, err = tls.X509KeyPair(bundle.CertPEM, bundle.KeyPEM); err != nil || !a.pool.AppendCertsFromPEM(rot.trusted()) {
+		t.Fatalf("the agent of %s: %v", step, err)
+	}
+	return a
+}
+
+// connect makes a TLS connection between two agents, and returns the error of it. It uses no
+// socket: a program that looks into TLS connections could change the certificates there.
+func connect(client, server agent, clientCert tls.ClientAuthType) error {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	done := make(chan error, 1)
+	go func() {
+		s := tls.Server(b, &tls.Config{Certificates: []tls.Certificate{server.cert}, ClientCAs: server.pool, ClientAuth: clientCert, MinVersion: tls.VersionTLS12})
+		err := s.Handshake()
+		if err == nil {
+			_, err = s.Write([]byte("x"))
+		}
+		if err != nil {
+			_ = b.Close()
+		}
+		done <- err
+	}()
+	conf := &tls.Config{RootCAs: client.pool, ServerName: "server.eu.norca", MinVersion: tls.VersionTLS12}
+	if clientCert != tls.NoClientCert {
+		conf.Certificates = []tls.Certificate{client.cert}
+	}
+	conn := tls.Client(a, conf)
+	err := conn.Handshake()
+	if err == nil { // TLS 1.3 tells a client only now that the server refused its certificate
+		_, err = conn.Read(make([]byte, 1))
+	}
+	if err != nil {
+		_ = a.Close()
+	}
+	return errors.Join(err, <-done)
+}
+
+// Agents of two steps that follow each other connect both ways, so a rolling restart cuts
+// nobody off. Those of trust and drop do not: this is why there is a step between them.
+func TestTLS_NeighbouringSteps(t *testing.T) {
+	c := newRotationCase(t, nil, true)
+	servers, clients := map[caStep]agent{}, map[caStep]agent{}
+	for _, step := range allCASteps {
+		servers[step], clients[step] = newAgent(t, c, step, true), newAgent(t, c, step, false)
+	}
+	for _, tt := range []struct {
+		a, b caStep
+		want bool
+	}{
+		{caPrepared, caPrepared, true}, {caPrepared, caTrust, true}, {caTrust, caTrust, true}, {caTrust, caIssue, true},
+		{caIssue, caIssue, true}, {caIssue, caDrop, true}, {caDrop, caDrop, true}, {caTrust, caCancel, true},
+		{caTrust, caDrop, false}, {caPrepared, caIssue, false}, {caPrepared, caDrop, false}, {caIssue, caCancel, false},
+	} {
+		for _, pair := range [][2]caStep{{tt.a, tt.b}, {tt.b, tt.a}} {
+			for from, client := range map[string]agent{"server": servers[pair[0]], "client": clients[pair[0]]} {
+				if err := connect(client, servers[pair[1]], tls.RequireAndVerifyClientCert); (err == nil) != tt.want {
+					t.Errorf("RPC from a %s at %s to a server at %s: %v", from, pair[0], pair[1], err)
+				}
+			}
+			if err := connect(clients[pair[0]], servers[pair[1]], tls.NoClientCert); tt.want && err != nil {
+				t.Errorf("HTTP from %s to %s: %v", pair[0], pair[1], err)
+			}
+		}
+	}
+	// The API without client certificates is cut off in one direction.
+	if err := connect(clients[caDrop], servers[caTrust], tls.NoClientCert); err == nil {
+		t.Error("HTTP from drop to trust connects")
+	}
+}
+
+// The steps give an agent that the plan says what fits says about it.
+func TestTLS_FitsFollowsTheSteps(t *testing.T) {
+	c := newRotationCase(t, nil, true)
+	for step, next := range caStepsAfter {
+		for _, to := range next {
+			from, after := *c.rot, *c.rot
+			from.Step, after.Step = step, to
+			if !after.fits(pemCertificates(from.trusted())) || !after.fits(pemCertificates(after.trusted())) {
+				t.Errorf("a node of %s cannot go on to %s", step, to)
+			}
+		}
+	}
+}

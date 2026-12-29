@@ -27,6 +27,8 @@ import (
 // files of their own. A change writes the state first and then the files. When it stops in
 // between, the next run finishes it.
 
+const caRotationFile = "ca-rotation.json"
+
 // caStep is a step of the rotation. Nodes of two steps that follow each other trust each
 // other, and those of trust and drop do not.
 type caStep string
@@ -184,7 +186,7 @@ func newCARotationFiles(plan *config.DeploymentPlan, store *state.Store, readOnl
 	dir := filepath.Join(plan.BaseDir(), "certs")
 	f := caRotationFiles{
 		dir:      dir,
-		state:    filepath.Join(dir, "ca-rotation.json"),
+		state:    filepath.Join(dir, caRotationFile),
 		nextCert: filepath.Join(dir, "norca-ca-next.pem"),
 		nextKey:  filepath.Join(dir, "norca-ca-next-key.pem"),
 		newKey:   filepath.Join(dir, "norca-ca-new-key.pem"),
@@ -337,7 +339,9 @@ func (f caRotationFiles) ofAnotherCA(rot *caRotation) (bool, error) {
 }
 
 func (rot *caRotation) describe() string {
-	return "from " + describeCA(rot.old) + " to " + describeCA(rot.next)
+	const until = ", valid until "
+	return "from " + describeCA(rot.old) + until + rot.old.NotAfter.Format(time.DateOnly) +
+		" to " + describeCA(rot.next) + until + rot.next.NotAfter.Format(time.DateOnly)
 }
 
 // set returns what the step gives the nodes, also when a change stopped before it moved the
@@ -435,19 +439,16 @@ func sameLocalFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// prepare writes a new rotation and the key of its next CA. plain says that the key is stored
-// in plain text.
-func (f caRotationFiles) prepare(rot *caRotation, nextKey []byte) (plain bool, err error) {
-	if err := f.disk.remove(f.newKey); err != nil { // of a run that stopped before its state
-		return false, fmt.Errorf("failed to remove an unused key: %w", err)
-	}
-	if plain, err = f.disk.writeKey(f.newKey, nextKey); err != nil {
-		return false, fmt.Errorf("failed to save the key of the next CA: %w", err)
+// prepare writes a new rotation and the key of its next CA.
+func (f caRotationFiles) prepare(rot *caRotation, nextKey []byte) error {
+	// It replaces the key of a run that stopped before its state.
+	if err := f.disk.writeKey(f.newKey, nextKey); err != nil {
+		return fmt.Errorf("failed to save the key of the next CA: %w", err)
 	}
 	if err := f.write(rot); err != nil {
-		return false, errors.Join(err, f.disk.remove(f.newKey))
+		return errors.Join(err, f.disk.remove(f.newKey))
 	}
-	return plain, f.settle(rot)
+	return f.settle(rot)
 }
 
 // write writes the state.
@@ -535,18 +536,23 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 // retire keeps the old CA in certs/retired/ and puts the key of the next one in its place. As
 // long as the key of the next CA has its first place, the key of the CA is the old one.
 func (f caRotationFiles) retire(rot *caRotation) error {
-	name := filepath.Join(f.retired, "norca-ca-"+rot.Old[:16])
-	if err := f.writeCert(name+".pem", rot.OldPEM); err != nil {
+	if err := f.writeCert(f.retiredName(rot)+".pem", rot.OldPEM); err != nil {
 		return err
 	}
 	if noLocalFile(f.nextKey) {
 		return nil // it is in its place
 	}
-	if err := f.moveOver(f.key, name+"-key.pem"); err != nil {
+	if err := f.moveOver(f.key, f.retiredKey(rot)); err != nil {
 		return err
 	}
 	return f.moveOver(f.nextKey, f.key)
 }
+
+func (f caRotationFiles) retiredName(rot *caRotation) string {
+	return filepath.Join(f.retired, "norca-ca-"+rot.Old[:16])
+}
+
+func (f caRotationFiles) retiredKey(rot *caRotation) string { return f.retiredName(rot) + "-key.pem" }
 
 func (f caRotationFiles) moveOver(from, to string) error {
 	if noLocalFile(from) {
@@ -590,7 +596,7 @@ func (f caRotationFiles) end(rot *caRotation) error {
 type caDisk interface {
 	write(path string, data []byte, perm os.FileMode) error
 	// writeKey writes a private file, encrypted when there is a master key.
-	writeKey(path string, key []byte) (plain bool, err error)
+	writeKey(path string, key []byte) error
 	rename(from, to string) error
 	// remove removes a file if it is there.
 	remove(path string) error
@@ -615,10 +621,10 @@ func (localCADisk) write(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-func (d localCADisk) writeKey(path string, key []byte) (plain bool, err error) {
-	plain, err = d.store.WriteSecret(path, string(key))
+func (d localCADisk) writeKey(path string, key []byte) error {
+	_, err := d.store.WriteSecret(path, string(key))
 	syncDir(filepath.Dir(path))
-	return plain, err
+	return err
 }
 
 func (localCADisk) rename(from, to string) error {

@@ -1,0 +1,433 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
+)
+
+// The command pki rotate-ca. It changes files on this machine only, and connects no node.
+
+// RotateCAOptions are the settings of pki rotate-ca.
+type RotateCAOptions struct {
+	// CACert and CAKey are the files of the next CA when the plan names the CA of today. In
+	// every other cluster the deployer makes the next CA.
+	CACert, CAKey string
+	// Immediately: one apply does all steps, for a CA whose key was stolen. It waits for no
+	// machine that it cannot see, so somebody must have said yes (Yes).
+	Immediately, Yes bool
+	// LostKey: nobody has the key of the CA any more.
+	LostKey bool
+	// Cancel gives up the rotation that was prepared.
+	Cancel bool
+}
+
+// CARotationReport is a rotation of the cluster CA for a user.
+type CARotationReport struct {
+	// Step is prepared, trust, issue, drop or cancel.
+	Step      string
+	Old, Next CAInfo
+	StartedAt time.Time
+	// Configured: the plan names the files of the CA.
+	Configured, Immediately, LostKey bool
+	// Regions are those that use the CA, as far as this directory knows.
+	Regions []string
+	// Files are the files of the rotation. PlainKey: the key of the next CA is not encrypted.
+	Files    []string
+	PlainKey bool
+	// Ended: the rotation was given up, and no node knows about it. It has no files any more.
+	Ended bool
+}
+
+// CAInfo names a CA. Fingerprint is that of openssl x509 -fingerprint -sha256.
+type CAInfo struct {
+	Name, Fingerprint string
+	NotAfter          time.Time
+}
+
+func caInfo(cert *x509.Certificate) CAInfo {
+	return CAInfo{Name: cert.Subject.CommonName, Fingerprint: colonFingerprint(cert), NotAfter: cert.NotAfter}
+}
+
+func (f caRotationFiles) report(rot *caRotation) *CARotationReport {
+	res := &CARotationReport{
+		Step: string(rot.Step), Old: caInfo(rot.old), Next: caInfo(rot.next), StartedAt: rot.StartedAt,
+		Configured: rot.Configured, Immediately: rot.Immediately, LostKey: rot.LostKey,
+		Regions: slices.Sorted(maps.Keys(rot.Regions)),
+	}
+	for _, path := range []string{f.state, f.nextCert, f.nextKey} {
+		if !noLocalFile(path) {
+			res.Files = append(res.Files, path)
+		}
+	}
+	if !noLocalFile(f.nextKey) {
+		encrypted, err := beginsEncrypted(f.nextKey)
+		res.PlainKey = err == nil && !encrypted
+	}
+	return res
+}
+
+// ShowCARotation returns the rotation of the cluster CA, nil when there is none. It changes
+// nothing.
+func ShowCARotation(plan *config.DeploymentPlan, vault *crypto.Vault) (*CARotationReport, error) {
+	files := newCARotationFiles(plan, state.OpenReadOnly(plan, vault), true)
+	rot, err := files.read()
+	if rot == nil || err != nil {
+		return nil, err
+	}
+	return files.report(rot), nil
+}
+
+// RotateCA prepares the rotation of the cluster CA: it makes the next CA, or takes the one of
+// the options, and writes the state. The CA of today stays the one of the cluster. With Cancel
+// it gives up a rotation. A rotation that could not end well is refused here, before a node
+// knows about it.
+func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOptions, now time.Time) (*CARotationReport, error) {
+	if err := o.Check(); err != nil {
+		return nil, err
+	}
+	if o.Immediately && !o.Yes {
+		return nil, errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: answer the question with yes, or give --yes")
+	}
+	files := newCARotationFiles(plan, state.New(plan, vault), false)
+	certPath, _, _ := caPaths(plan)
+	switch {
+	case !plan.Security.TLSEnabled:
+		return nil, errors.New("the cluster has no CA to rotate: security.tls_enabled is not set in the plan")
+	case o.Cancel && files.none():
+		return nil, errNoCARotation
+	case files.none() && noLocalFile(certPath):
+		return nil, fmt.Errorf("there is no CA to rotate: %s does not exist, and the first apply makes it", certPath)
+	}
+	unlock, err := files.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	rot, err := files.read()
+	switch {
+	case err != nil:
+		return nil, err
+	case rot != nil && rot.other:
+		return nil, fmt.Errorf("the plan has another CA (%s) than the rotation in %s, which goes %s", certPath, files.state, rot.describe())
+	case o.Cancel:
+		return files.giveUp(rot)
+	case rot != nil:
+		return nil, errCARotationRuns(rot, files.state)
+	}
+
+	old, err := files.caOfToday(plan, o.LostKey)
+	if err != nil {
+		return nil, err
+	}
+	next, err := files.nextCAOf(plan, old, o, now)
+	if err != nil {
+		return nil, err
+	}
+	rot = newCARotation(old, next, now)
+	_, _, rot.Configured = caPaths(plan)
+	rot.Immediately, rot.LostKey = o.Immediately, o.LostKey
+	if err := rot.notDistrusted(plan); err != nil {
+		return nil, err
+	}
+	regions, err := regionsOfTheCA(plan, vault)
+	if err != nil {
+		return nil, err
+	}
+	for _, region := range regions {
+		rot.Regions[region] = &caRegion{}
+	}
+	if err := files.prepare(rot, next.KeyPEM); err != nil {
+		return nil, err
+	}
+	return files.report(rot), nil
+}
+
+var errNoCARotation = errors.New("there is no rotation of the cluster CA")
+
+func errCARotationRuns(rot *caRotation, path string) error {
+	res := fmt.Sprintf("a rotation of the cluster CA has begun already on %s and is at the step %q (%s): %s",
+		rot.StartedAt.Format(time.DateOnly), rot.Step, path, rot.describe())
+	if slices.Contains(caStepsAfter[rot.Step], caCancel) {
+		res += ". `norca-deployer pki rotate-ca --cancel` gives it up"
+	}
+	return errors.New(res)
+}
+
+// Check is the error of options that do not go together.
+func (o RotateCAOptions) Check() error {
+	for _, f := range []struct{ flag, path string }{{"--ca-cert", o.CACert}, {"--ca-key", o.CAKey}} {
+		// The value is not shown: it can be a key.
+		if strings.Contains(f.path, "-----BEGIN") || strings.ContainsAny(f.path, "\r\n") {
+			return fmt.Errorf("%s takes the path of a file, not its content", f.flag)
+		}
+	}
+	switch {
+	case o.Cancel && (o.CACert != "" || o.CAKey != "" || o.Immediately || o.LostKey):
+		return errors.New("--cancel gives up a rotation and goes with no option of a new one")
+	case (o.CACert == "") != (o.CAKey == ""):
+		return errors.New("--ca-cert and --ca-key name the two files of the next CA, and one of them is missing")
+	}
+	return nil
+}
+
+// giveUp ends a rotation that no node knows about, or lets the next apply take the next CA from
+// the nodes.
+func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
+	switch {
+	case rot == nil:
+		return nil, errNoCARotation
+	case rot.Step == caCancel:
+		return nil, fmt.Errorf("the rotation of the cluster CA is given up already (%s), and the next apply ends it: it went %s",
+			f.state, rot.describe())
+	case !slices.Contains(caStepsAfter[rot.Step], caCancel):
+		return nil, fmt.Errorf("the rotation of the cluster CA cannot be cancelled any more: at the step %q the agents have "+
+			"certificates of the next CA. It goes %s", rot.Step, rot.describe())
+	}
+	if err := f.cancel(rot); err != nil {
+		return nil, err
+	}
+	res := f.report(rot)
+	res.Ended = rot.NotBegun
+	return res, nil
+}
+
+// caOfToday is the CA that the rotation replaces, with its key unless that is lost.
+func (f caRotationFiles) caOfToday(plan *config.DeploymentPlan, lostKey bool) (*pki.CertificateAuthority, error) {
+	certPath, keyPath, _ := caPaths(plan)
+	ca, err := caOfFile(f.store, certPath)
+	if err != nil {
+		return nil, fmt.Errorf("the CA of the cluster %s: %w", certPath, err)
+	}
+	if why := notValidNow(ca.Certificate); why != "" {
+		return nil, fmt.Errorf("the CA of the cluster %s %s: no agent trusts its certificates now, so there is nothing that a rotation can keep up",
+			certPath, why)
+	}
+	withKey, err := f.withKey(ca, keyPath)
+	switch {
+	case err == nil && lostKey:
+		return nil, fmt.Errorf("the key of the CA of the cluster is not lost, it is in %s: leave --lost-key out", keyPath)
+	case errors.Is(err, state.ErrNoMasterKey): // it can be good
+		return nil, fmt.Errorf("the key of the CA of the cluster: %w", err)
+	case err != nil && lostKey:
+		return ca, nil
+	case errors.Is(err, errNoCAKey):
+		return nil, fmt.Errorf("the CA of the cluster: %w. Put it there, for example from a backup. If nobody has it any more, "+
+			"--lost-key replaces the CA without it", err)
+	case err != nil:
+		return nil, fmt.Errorf("the key of the CA of the cluster %s: %w", keyPath, err)
+	}
+	return withKey, nil
+}
+
+// caOfFile reads the certificate of a CA. The nodes get the file as it is, so it must have
+// nothing else.
+func caOfFile(store *state.Store, path string) (*pki.CertificateAuthority, error) {
+	data, err := store.ReadUserFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Contains(data, []byte("PRIVATE KEY")) {
+		return nil, errors.New("it has a private key too, and every node gets this file: it must have the certificate alone")
+	}
+	switch certs := pemCertificates(data); len(certs) {
+	case 0:
+		return nil, errors.New("it has no certificate")
+	case 1:
+		return &pki.CertificateAuthority{Certificate: certs[0], CertPEM: data}, nil
+	default:
+		return nil, fmt.Errorf("it has %d certificates, and a rotation replaces one CA by one other", len(certs))
+	}
+}
+
+// nextCAOf returns the next CA: the one of the options for a CA that the plan names, and a new
+// one otherwise.
+func (f caRotationFiles) nextCAOf(plan *config.DeploymentPlan, old *pki.CertificateAuthority, o RotateCAOptions, now time.Time) (*pki.CertificateAuthority, error) {
+	td, err := plan.SPIFFETrustDomain()
+	if err != nil {
+		return nil, err
+	}
+	certPath, _, configured := caPaths(plan)
+	switch {
+	case configured && o.CACert == "":
+		return nil, fmt.Errorf("the plan names the CA of the cluster (security.pki.ca_cert_path, %s), so the next one is yours too: "+
+			"give its files with --ca-cert and --ca-key", certPath)
+	case !configured && o.CACert != "":
+		return nil, errors.New("--ca-cert and --ca-key are for a CA that the plan names with security.pki.ca_cert_path: " +
+			"the deployer made the CA of this cluster, and it makes the next one")
+	case !configured:
+		next, err := makeNextCA(plan.Metadata.Name, old.Certificate, td, now)
+		if err == nil {
+			err = checkNextCA(plan, td, old.Certificate, next)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the next CA: %w", err)
+		}
+		return next, nil
+	}
+	next, err := caOfFile(f.store, o.CACert)
+	if err != nil {
+		return nil, fmt.Errorf("--ca-cert %s: %w", o.CACert, err)
+	}
+	if next, err = f.withKey(next, o.CAKey); err != nil {
+		return nil, fmt.Errorf("--ca-key %s: %w", o.CAKey, err)
+	}
+	if err := checkNextCA(plan, td, old.Certificate, next); err != nil {
+		return nil, fmt.Errorf("--ca-cert %s: %w", o.CACert, err)
+	}
+	return next, nil
+}
+
+// makeNextCA makes a CA for the rotation. Its name has the year, as both CAs would have the
+// same name otherwise.
+func makeNextCA(cluster string, old *x509.Certificate, td *url.URL, now time.Time) (*pki.CertificateAuthority, error) {
+	ca, err := pki.NewCA(cluster, 10, td)
+	if err != nil {
+		return nil, err
+	}
+	template := *ca.Certificate
+	template.RawSubject = nil // the new name counts
+	template.Subject.CommonName += fmt.Sprintf(" %d", now.UTC().Year())
+	if template.Subject.CommonName == old.Subject.CommonName {
+		template.Subject.CommonName += "-2"
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, ca.PrivateKey.Public(), ca.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	return pki.ParseCA(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), ca.KeyPEM)
+}
+
+// checkNextCA is the error of a CA that cannot follow the old one, or whose certificates the
+// agents of the plan would not accept.
+func checkNextCA(plan *config.DeploymentPlan, td *url.URL, old *x509.Certificate, next *pki.CertificateAuthority) error {
+	cert := next.Certificate
+	switch {
+	case cert.Equal(old):
+		return errors.New("it is the CA of today")
+	case next.PrivateKey.PublicKey.Equal(old.PublicKey):
+		return errors.New("it has the key of the CA of today: who has the old key could sign for it too")
+	case !cert.BasicConstraintsValid || !cert.IsCA || cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0:
+		return errors.New("it is no CA that can sign certificates")
+	}
+	if why := notValidNow(cert); why != "" {
+		return errors.New("it " + why)
+	}
+	return tryCA(plan, td, next)
+}
+
+// tryCA issues the certificates of the plan with a CA and verifies them as an agent does it. A
+// CA of a user can have limits that no other look at it finds.
+func tryCA(plan *config.DeploymentPlan, td *url.URL, ca *pki.CertificateAuthority) error {
+	r := &Runner{plan: plan, trustDomain: td}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.Certificate)
+	try := func(what string, signer *pki.CertificateAuthority, id pki.Identity, below *x509.CertPool) error {
+		bundle, err := signer.IssueFor(id, time.Hour)
+		if err != nil {
+			return fmt.Errorf("it cannot issue a certificate for %s: %w", what, err)
+		}
+		leaf, err := parseCertificatePEM(bundle.CertPEM)
+		if err == nil {
+			_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: below, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+		}
+		if err != nil {
+			return fmt.Errorf("an agent does not trust the certificate that it issues for %s: %w", what, err)
+		}
+		return nil
+	}
+	for i := range plan.Inventory.Masters {
+		n := &plan.Inventory.Masters[i]
+		id, err := r.nodeIdentity(&target{node: n, isMaster: true})
+		if err == nil {
+			err = try("the server "+config.NodeKey(n), ca, id, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	client, err := r.localClientIdentity(localClientCert{spiffeName: "operator"})
+	if err == nil {
+		err = try("a client", ca, client, nil)
+	}
+	if err != nil || plan.NodeScaling == nil || !plan.NodeScaling.Enabled {
+		return err
+	}
+	const nodeCA = "a machine with the node CA of node scaling"
+	bundle, err := ca.IssueNodeCA("test", plan.Metadata.Region, 2*time.Hour, td)
+	if err != nil {
+		return fmt.Errorf("it cannot issue a certificate for %s: %w", nodeCA, err)
+	}
+	below, err := pki.ParseCA(bundle.CertPEM, bundle.KeyPEM)
+	if err != nil {
+		return err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(below.Certificate)
+	return try(nodeCA, below, client, pool)
+}
+
+// notDistrusted is the error of a plan that tells the servers to refuse a CA that the step of
+// the rotation needs.
+func (rot *caRotation) notDistrusted(plan *config.DeploymentPlan) error {
+	if !plan.HasDistrustedCAs() {
+		return nil
+	}
+	bundle, err := distrustedBundle(plan)
+	if err != nil {
+		return err
+	}
+	for _, cert := range pemCertificates(bundle) {
+		switch {
+		case cert.Equal(rot.old) && rot.Step != caDrop:
+			return fmt.Errorf("security.pki.distrusted_ca_files has the old CA (%s): the servers would refuse the agents that still have "+
+				"its certificates. Take it out of the plan until the rotation has ended", describeCA(cert))
+		case cert.Equal(rot.next) && rot.Step != caCancel:
+			return fmt.Errorf("security.pki.distrusted_ca_files has the next CA (%s)", describeCA(cert))
+		}
+	}
+	return nil
+}
+
+// regionsOfTheCA are the region of the plan and those with a node in the lists of installed
+// nodes beside it.
+func regionsOfTheCA(plan *config.DeploymentPlan, vault *crypto.Vault) ([]string, error) {
+	store := state.OpenReadOnly(plan, vault)
+	regions := map[string]bool{plan.Metadata.Region: true}
+	entries, err := os.ReadDir(store.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the lists of installed nodes: %w", err)
+	}
+	for _, e := range entries {
+		region, isJSON := strings.CutSuffix(e.Name(), ".json")
+		region, isNodes := strings.CutPrefix(region, "nodes-")
+		if !isJSON || !isNodes {
+			continue
+		}
+		installed, err := store.LoadInstalled(region)
+		if err != nil {
+			return nil, fmt.Errorf("the installed nodes of the region %q, which can use this CA too: %w", region, err)
+		}
+		if len(installed.Nodes) > 0 {
+			regions[region] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(regions)), nil
+}

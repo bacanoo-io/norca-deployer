@@ -91,7 +91,7 @@ func (c *rotationCase) reader() caRotationFiles {
 func (c *rotationCase) at(t *testing.T, step caStep) *rotationCase {
 	t.Helper()
 	f := c.files()
-	if _, err := f.prepare(c.rot, c.next.KeyPEM); err != nil {
+	if err := f.prepare(c.rot, c.next.KeyPEM); err != nil {
 		t.Fatal(err)
 	}
 	way := map[caStep][]caStep{caTrust: {caTrust}, caIssue: {caTrust, caIssue}, caDrop: {caTrust, caIssue, caDrop}, caCancel: {caTrust, caCancel}}
@@ -321,9 +321,9 @@ func (d *stoppingDisk) write(path string, data []byte, perm os.FileMode) error {
 	return d.caDisk.write(path, data, perm)
 }
 
-func (d *stoppingDisk) writeKey(path string, key []byte) (bool, error) {
+func (d *stoppingDisk) writeKey(path string, key []byte) error {
 	if d.stop() {
-		return false, errStopped
+		return errStopped
 	}
 	return d.caDisk.writeKey(path, key)
 }
@@ -388,7 +388,7 @@ func TestCARotationFiles_StopAtEveryPoint(t *testing.T) {
 					var err error
 					switch {
 					case move.from == "":
-						_, err = f.prepare(now.rot, c.next.KeyPEM)
+						err = f.prepare(now.rot, c.next.KeyPEM)
 					case move.to == caCancel:
 						err = f.cancel(now.rot)
 					default:
@@ -599,6 +599,56 @@ func TestCARotationFiles_AdvanceFullDisk(t *testing.T) {
 	f.disk = &stoppingDisk{f.disk, 0}
 	if err := f.advance(c.rot, caTrust); !errors.Is(err, errStopped) || c.rot.Step != caPrepared {
 		t.Errorf("step %s, %v", c.rot.Step, err)
+	}
+}
+
+// failingDisk cannot write certificates and the state, as one that is full.
+type failingDisk struct{ caDisk }
+
+func (failingDisk) write(string, []byte, os.FileMode) error { return errStopped }
+
+// A rotation that could not begin leaves no key behind, and a run after it can begin one.
+func TestCARotationFiles_PrepareFullDisk(t *testing.T) {
+	c := newRotationCase(t, nil, false)
+	f := c.files()
+	f.disk = failingDisk{f.disk}
+	if err := f.prepare(c.rot, c.next.KeyPEM); !errors.Is(err, errStopped) {
+		t.Fatalf("got %v", err)
+	}
+	c.settled(t, "", false)
+	// A run that was killed there leaves the key. It is replaced.
+	if err := f.disk.writeKey(f.newKey, c.old.KeyPEM); err != nil {
+		t.Fatal(err)
+	}
+	c.at(t, caTrust)
+	c.settled(t, caTrust, false)
+}
+
+// A step begins only when the files of the one before are complete, also when nobody read the
+// state in between: retire would take the wrong key otherwise.
+func TestCARotationFiles_AdvanceSettlesFirst(t *testing.T) {
+	c := newRotationCase(t, nil, false)
+	f := c.files()
+	f.disk = &stoppingDisk{f.disk, 2} // the key and the state
+	if err := f.prepare(c.rot, c.next.KeyPEM); !errors.Is(err, errStopped) {
+		t.Fatalf("got %v", err)
+	}
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		if err := c.files().advance(c.rot, step); err != nil {
+			t.Fatal(err)
+		}
+		c.settled(t, step, false)
+	}
+}
+
+// Only the old key can be lost. Without the next one no step can be done.
+func TestCASet_LostKeyIsTheOldOne(t *testing.T) {
+	c := newRotationCase(t, nil, false)
+	c.rot.LostKey = true
+	c.at(t, caIssue)
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca-next-key.pem": "broken"})
+	if set, err := c.files().set(c.rot, true); err == nil || !strings.Contains(err.Error(), "norca-ca-next-key.pem") {
+		t.Errorf("got %+v, %v", set, err)
 	}
 }
 
