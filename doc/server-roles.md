@@ -2,43 +2,49 @@
 
 <!-- description: The role of each server in the Raft cluster (voter, standby, observer) and the autopilot section that lets a standby take the vote of a failed voter. -->
 
-Every server of a region has a **role** in its Raft cluster, set per master in `server_settings.role`:
+Every server of a region has a role in the Raft cluster of the region. You set it in `server_settings.role` of each entry of `inventory.masters`:
 
-- **`voter`** (the default) votes and can become the leader.
-- **`standby`** replicates the state without a vote, and **takes the vote of a failed voter** when autopilot is told how many voters to keep (`autopilot.target_voters`).
-- **`observer`** replicates the state, answers stale reads, runs scheduler workers and can take the backups, but **never votes**.
+- `voter` is the default. It votes and can become the leader.
+- `standby` replicates the state without a vote. If you tell autopilot how many voters to keep (`autopilot.target_voters`), a standby takes the vote of a failed voter.
+- `observer` replicates the state, answers stale reads, runs scheduler workers and can take the backups, but it never votes.
 
-What the roles do in Norca is described in [Observers and hot standby servers](https://bacanoo-io.github.io/norca-doc/docs/features/server-roles/). This page is about the plan.
+[Observers and hot standby servers](https://bacanoo-io.github.io/norca-doc/docs/features/server-roles/) describes what the roles do in Norca. This page describes the plan.
 
 ## The roles in the plan
 
-`bootstrap_expect` counts only the masters with the role `voter`, and the deployer sets it to that number when the plan leaves it out. Only the voters get it in their configuration: a standby or an observer joins the cluster the voters elect (Norca refuses a non-voter that expects to bootstrap alone), so one voter with a standby or an observer works too. At least one master must be a voter.
+At least one master must be a voter. `bootstrap_expect` counts only the masters with the role `voter`. If the plan does not set it, the deployer sets it to that number.
 
-A standby is promoted only when the cluster has a target number of voters. **The plan sets it in the `autopilot` section:**
+Only the voters get `bootstrap_expect` in their configuration, because Norca refuses a server without a vote that expects to bootstrap alone. A standby or an observer joins the cluster that the voters elect. So a plan with one voter and a standby or an observer works too.
+
+A standby can get a vote only when the cluster has a target number of voters. Set the target in the `autopilot` section of the plan:
 
 | Key | Norca's default | Description |
 | --- | --- | --- |
-| `target_voters` | (none) | The number of voters autopilot keeps by promoting a standby: `1`, `3`, `5` or `7`, usually the number of masters with the role `voter`. Without it a standby never gets a vote |
+| `target_voters` | (none) | The number of voters that autopilot keeps: `1`, `3`, `5` or `7`. To keep it, autopilot promotes a standby. The number is usually the number of masters with the role `voter`. Without it, a standby never gets a vote |
 | `standby_failover_after` | `1m` | How long a voter is unhealthy before a standby takes its vote |
-| `standby_cooldown` | `5m` | The least time between two changes of a standby's vote |
+| `standby_cooldown` | `5m` | The shortest time between two changes of the vote of a standby |
 
-The section goes to two places:
+The deployer writes the section to two places:
 
-1. **The `autopilot` block of `norca.hcl` on every server.** A new cluster bootstraps with it. A change of it restarts the servers one by one, like every change of their configuration.
-2. **The autopilot configuration of the running cluster**, which is what counts once the cluster is up (the block of `norca.hcl` is read only at the bootstrap). After the cluster is up, `apply` reads it and writes the keys of the section that differ, with a check-and-set; the fields the section does not set keep their values. A configuration that matches is not written. It is the region's own: in a [multi-region](multi-region.md) setup every region's plan sets its own.
+1. The `autopilot` block of `norca.hcl` on every server. A new cluster reads it at the bootstrap, and only then. If you change the section, the servers restart one by one, as they do for every change of their configuration.
+2. The autopilot configuration of the running cluster, which is the one that counts after the bootstrap. When the cluster is up, `apply` reads this configuration and writes the keys of the section that differ, with a check-and-set. A field that the section does not set keeps its value. If nothing differs, `apply` writes nothing.
 
-The checks of the plan:
+Each region has its own autopilot configuration, so in a [multi-region](multi-region.md) setup the plan of each region sets its own.
 
-- `target_voters` must be `1`, `3`, `5` or `7`, and not more than the masters with the role `voter` or `standby`.
-- The durations must be Go durations (`90s`, `2m`, `1h`) and positive.
-- A master with the role `standby` and no `target_voters` in the plan gives a warning, as does a `target_voters` below the number of voters (no standby is promoted while they are healthy). The target can also come from elsewhere, so neither stops the apply.
-- **The autopilot configuration has one owner.** A [workbook](workbook.md) with an autopilot file (`operator/<name>.autopilot.hcl`) makes a release own the fields that file sets; a plan with both an `autopilot` section and such a file in its `workbook` is refused, since the two would write the fields back and forth. A [GitOps](gitops.md) binding or a release elsewhere that owns the autopilot configuration is not seen by the deployer: leave the section out of the plan then.
+The deployer checks these rules:
 
-To remove the target from a running cluster (stop promoting standbys), run `norca operator autopilot set-config -target-voters 0`; leaving the key out of the plan does not change the cluster.
+- `target_voters` must be `1`, `3`, `5` or `7`, and it must not be more than the number of masters with the role `voter` or `standby`.
+- The durations must be positive Go durations, for example `90s`, `2m` or `1h`.
+- If a master has the role `standby` and the plan has no `target_voters`, the deployer prints a warning. It also prints a warning if `target_voters` is less than the number of voters, because then no standby gets a vote while the voters are healthy. The target can also come from another place, so these warnings do not stop the apply.
+- The autopilot configuration has one owner. If a [workbook](workbook.md) has an autopilot file (`operator/<name>.autopilot.hcl`), a release owns the fields that this file sets. The deployer refuses a plan that has an `autopilot` section and also such a file in its `workbook`, because each of the two overwrites the fields of the other.
+
+The deployer does not see a [GitOps](gitops.md) binding or a release in another place that owns the autopilot configuration. If there is one, leave the section out of the plan.
+
+If you leave the key out of the plan, the cluster does not change. To remove the target from a running cluster, so that no standby is promoted any more, run `norca operator autopilot set-config -target-voters 0`.
 
 ## Example: three voters, a standby and an observer
 
-Three voters in three datacenters, a standby and an observer in a fourth site. The observer takes the backups (`prefer_observer`) and runs no scheduler workers.
+This plan has three voters in three datacenters, and a standby and an observer in a fourth site. The observer takes the backups (`prefer_observer`) and runs no scheduler workers.
 
 ```hcl
 autopilot {
@@ -131,8 +137,12 @@ inventory:
           num_schedulers = 0
 ```
 
-`bootstrap_expect` is 3 on every server, the voters. When a voter is unhealthy for a minute, autopilot promotes the standby (one in the datacenter of the failed voter first, here the only one) and removes the failed voter; when that server comes back it gets its vote again once it is stable, and the standby steps back after the cooldown. `norca operator raft promote-standby -id <standby> -replace <failed voter>` does the failover by hand without the wait.
+On each of the three voters, `bootstrap_expect` is 3.
+
+If a voter is unhealthy for a minute, autopilot promotes the standby and removes the failed voter. Autopilot takes a standby in the datacenter of the failed voter first, but here there is only one. When the failed server comes back and is stable, it gets its vote again, and the standby gives its vote back after the cooldown.
+
+To do the failover by hand without the wait, run `norca operator raft promote-standby -id <standby> -replace <failed voter>`.
 
 ## Removing a server
 
-The decommission of a standby or an observer does not touch the quorum: it has no vote. See [Adding and removing nodes](adding-and-removing-nodes.md).
+A standby and an observer have no vote, so their decommission does not change the quorum. See [Adding and removing nodes](adding-and-removing-nodes.md).
