@@ -125,7 +125,7 @@ func TestInterruptReading_Hangup(t *testing.T) {
 	sig := make(chan os.Signal, 2)
 	var asked []os.Signal
 	old := notifyInterrupts
-	t.Cleanup(func() { notifyInterrupts = old; signal.Reset(syscall.SIGHUP) })
+	t.Cleanup(func() { notifyInterrupts = old; takeHangup() })
 	notifyInterrupts = func(more ...os.Signal) (<-chan os.Signal, func()) {
 		asked = more
 		return sig, func() {
@@ -145,4 +145,12 @@ func TestInterruptReading_Hangup(t *testing.T) {
 	if stderr.Len() > 0 {
 		t.Errorf("stderr = %q", stderr.String())
 	}
+}
+
+// takeHangup makes the process take SIGHUP again after signal.Ignore. signal.Reset is not
+// enough: signal.Ignored says true after it, until somebody asks for the signal.
+func takeHangup() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGHUP)
+	signal.Stop(ch)
 }

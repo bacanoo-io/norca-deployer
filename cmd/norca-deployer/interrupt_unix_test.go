@@ -17,7 +17,7 @@ import (
 // With real signals: the first SIGHUP ends the reading and the second one does nothing.
 // Under nohup, which ignores the signal, the command goes on.
 func TestInterruptReading_RealHangup(t *testing.T) {
-	t.Cleanup(func() { signal.Reset(syscall.SIGHUP) })
+	t.Cleanup(takeHangup)
 	hangUp := func() {
 		t.Helper()
 		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
@@ -35,7 +35,7 @@ func TestInterruptReading_RealHangup(t *testing.T) {
 	}
 	stop()
 
-	signal.Reset(syscall.SIGHUP)
+	takeHangup()
 	ctx, stop = interruptReading(t.Context(), &stderr)
 	defer stop()
 	hangUp()
