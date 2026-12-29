@@ -343,6 +343,32 @@ func answerFirst(h *previewHost, f func(cmd string) (string, error, bool)) {
 	}
 }
 
+// The warnings of a plan are those of the apply, also the one about all nodes
+// together. That about the key of the CA is missing: a plan does not open it.
+func TestPreviewNodes_Warnings(t *testing.T) {
+	c := newReadCluster(t, readOnlyPlan+"    - {host: 10.0.0.5, hostname: vm-02, cluster_address: 10.1.0.5}\n")
+	for host, versions := range map[string][2]string{"10.0.0.4": {"9.0", "7.2"}, "10.0.0.5": {"11.10", "10.1"}} {
+		answerFirst(c.hosts[host], versionHost(versions[0], versions[1]).Handler)
+	}
+	c.apply(t)
+	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Notes().Warnings
+	var want []string
+	for line := range strings.Lines(c.applyKeep(t)) {
+		if w, ok := strings.CutPrefix(strings.TrimSpace(line), "[WARN] "); ok && !strings.HasPrefix(w, "The CA key is stored UNENCRYPTED") {
+			want = append(want, w)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, slices.Compact(want)) || !slices.ContainsFunc(got, func(w string) bool { return strings.HasPrefix(w, "libvirt: ") && strings.Contains(w, "can fail") }) {
+		t.Errorf("warnings of the plan\n%s\nof the apply\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // An apply replaces a certificate that it cannot read, or whose key it cannot
 // read. The plan says so, unless the key of the CA is missing: then nobody can
 // tell whether one is due.

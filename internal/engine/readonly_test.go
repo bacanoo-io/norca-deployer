@@ -174,14 +174,16 @@ func (c *readCluster) apply(t *testing.T) {
 	}
 }
 
-// applyKeep is apply that leaves what the hosts recorded.
-func (c *readCluster) applyKeep(t *testing.T) {
+// applyKeep is apply that leaves what the hosts recorded. It returns what the
+// apply printed.
+func (c *readCluster) applyKeep(t *testing.T) string {
 	t.Helper()
 	var err error
 	out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, out)
 	}
+	return out
 }
 
 // preview is PreviewNodes, which must leave the hosts and the directory of the

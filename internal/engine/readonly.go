@@ -62,7 +62,9 @@ type Notes struct {
 	Refusals    []Refusal
 	Pending     []Pending
 	NewHostKeys []NewHostKey
-	// Warnings are those that an apply prints.
+	// Warnings are those that an apply prints, without those about a file that it
+	// writes and the one about a key of a CA that is stored unencrypted, as this
+	// run does not open that key.
 	Warnings []string
 }
 
@@ -139,6 +141,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			t.compared = ctx.Err() == nil
 		}
 	})
+	r.warnLibvirtVersions(all)
 	if ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
 		if err := r.checkNoServerReplacement(); err != nil {
 			r.reading.refuse(err)
