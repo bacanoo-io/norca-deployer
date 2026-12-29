@@ -32,8 +32,14 @@ func caPaths(plan *config.DeploymentPlan) (cert, key string, configured bool) {
 	if p := plan.Security.PKI; p != nil && p.CACertPath != "" && p.CAKeyPath != "" {
 		return plan.ResolveLocalPath(p.CACertPath), plan.ResolveLocalPath(p.CAKeyPath), true
 	}
+	cert, key = ownCAPaths(plan)
+	return cert, key, false
+}
+
+// ownCAPaths returns where the CA is that the deployer keeps.
+func ownCAPaths(plan *config.DeploymentPlan) (cert, key string) {
 	dir := filepath.Join(plan.BaseDir(), "certs")
-	return filepath.Join(dir, "norca-ca.pem"), filepath.Join(dir, "norca-ca-key.pem"), false
+	return filepath.Join(dir, "norca-ca.pem"), filepath.Join(dir, "norca-ca-key.pem")
 }
 
 // initPKI loads or makes the CA and keeps it (loadPKI and savePKI).

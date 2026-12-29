@@ -45,6 +45,10 @@ var localWriters = map[string]string{
 	"createLinkRoot": "apply", "writeNewFile": "apply", "linkCADirFiles.moveNextToRoot": "apply",
 	"linkCADirFiles.prepareNext": "apply", "linkCADirFiles.replaceRoot": "apply", "linkCADirFiles.writeRotation": "apply",
 	"linkCADirFiles.moveNewKey": "apply", "linkCADirFiles.moveNewCert": "apply", "dropNextFile": "apply",
+	// caRotationFiles changes nothing when it is readOnly, see TestCARotationFiles_StopAtEveryPoint
+	// (readable).
+	"localCADisk.write": "refuses", "localCADisk.rename": "refuses", "localCADisk.remove": "refuses",
+	"caRotationFiles.lock": "refuses", "lockFile": "refuses",
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
 }
