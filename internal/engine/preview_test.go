@@ -88,6 +88,9 @@ func (h *previewHost) FileExists(p string) (bool, error) {
 	if h.before != nil {
 		h.before(p)
 	}
+	if p == h.unreadable {
+		return false, errors.New("sftp: permission denied")
+	}
 	h.mu.Lock()
 	dir := h.dirs[p]
 	h.mu.Unlock()

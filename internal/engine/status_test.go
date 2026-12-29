@@ -267,7 +267,7 @@ func TestStatus_AllWell(t *testing.T) {
 		"ok s1: leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"})
 	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
 	sameLines(t, linesOf(res.Certificates), []string{"ok cluster CA: ends on DATE", "ok node s1: ends on DATE", "ok node s2: ends on DATE", "ok node s3: ends on DATE", "ok node c1: ends on DATE"})
-	if len(res.OtherNodes)+len(res.Backup)+len(res.Warnings) != 0 {
+	if len(res.OtherNodes)+len(res.Backup) != 0 {
 		t.Errorf("got %+v", res)
 	}
 	// Each server says what it sees of the leader. Everything else is asked once.
@@ -664,13 +664,25 @@ func TestStatus_LocalCertificates(t *testing.T) {
 	write("certs/cli.pem", 29*day+time.Hour, true)
 	res := c.status(t, c.runner())
 	got := linesOf(res.Certificates)
-	sameLines(t, append(got[:4:4], got[8:]...), []string{"ok cluster CA: ends on DATE", "ok node CA: ends on DATE", "ok libvirt CA: ends on DATE", "unknown link root: links/link-root.pem has no certificate that can be read",
+	sameLines(t, append(got[:4:4], got[8:]...), []string{"ok cluster CA: ends on DATE", "ok node CA: ends on DATE", "ok libvirt CA: ends on DATE", "error link root: links/link-root.pem has no certificate that can be read",
 		"unknown client-pool.pem: certs/client-pool.pem: it does not exist on this machine", "warn cli.pem: ends on DATE, in 29 days"})
 	for _, l := range res.Certificates[:3] {
 		if l.End == nil || l.End.Before(time.Now()) {
 			t.Errorf("got %+v", l)
 		}
 	}
+
+	// A file that is there and cannot be read is not one that is not there.
+	if err := errors.Join(os.Remove(filepath.Join(dir, "links/link-root.pem")), os.Mkdir(filepath.Join(dir, "links/link-root.pem"), 0o750)); err != nil {
+		t.Fatal(err)
+	}
+	if l := linesOf(c.status(t, c.runner()).Certificates)[3]; !strings.HasPrefix(l, "warn link root: links/link-root.pem: ") {
+		t.Errorf("got %q", l)
+	}
+	if err := os.Remove(filepath.Join(dir, "links/link-root.pem")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{"links/link-root.pem": "garbage"})
 
 	// No key is opened: they are no files that can be read.
 	for _, key := range []string{"certs/norca-ca-key.pem", "certs/node-ca-eu-key.pem", "certs/libvirt-ca-eu-key.pem", "links/link-root.key", "certs/cli-key.pem"} {
@@ -687,9 +699,6 @@ func TestStatus_LocalCertificates(t *testing.T) {
 		}
 	}
 	sameLines(t, linesOf(c.status(t, c.runner()).Certificates), got)
-	if n := len(res.Warnings); n != 0 {
-		t.Errorf("warnings %q", res.Warnings)
-	}
 }
 
 // A CA is marked 180 days before its end, and one with a short life at its half.
@@ -865,6 +874,67 @@ func TestStatus_NodeHangs(t *testing.T) {
 	sameLines(t, linesOf(res.Certificates)[4:], []string{"unknown node c1: the node could not be read"})
 	if n := res.Nodes[3]; n.Reached == nil || !*n.Reached || n.Running != nil || n.RestartPending != nil {
 		t.Errorf("got %+v", n)
+	}
+}
+
+// What is broken on a node that runs: the next restart of its agent fails.
+func TestStatus_BrokenNode(t *testing.T) {
+	const cert, marker = "/etc/norca.d/tls/client.pem", "/var/lib/norca-deployer/restart-pending"
+	fine := []string{"ok c1: running, v0.2.0", "ok node c1: ends on DATE"}
+	for _, tt := range []struct {
+		name  string
+		cert  string
+		fails string // the part of a command or of a path that has an error
+		says  string // the answer to the question for the version
+		want  []string
+	}{
+		{"all is well", "", "", "", fine},
+		{"an empty certificate", " ", "", "", []string{fine[0], "error node c1: " + cert + " has no certificate that can be read"}},
+		{"a damaged certificate", "-----BEGIN CERTIFICATE-----\nx", "", "", []string{fine[0], "error node c1: " + cert + " has no certificate that can be read"}},
+		{"a certificate that cannot be read", "", cert, "", []string{fine[0], "warn node c1: sftp: permission denied"}},
+		{"a program that is gone", "", "norca' version", "", []string{"warn c1: version of the program: permission denied; running", fine[1]}},
+		{"a program that says no version", "", "", "Segmentation fault\n", []string{"warn c1: version of the program: the program does not say it; running", fine[1]}},
+		{"a marker that cannot be read", "", marker, "", []string{"warn c1: restart marker: sftp: permission denied; running, v0.2.0", fine[1]}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newStatusCluster(t, threeServers)
+			h := c.hosts["10.0.1.1"]
+			if h.files[cert] == nil {
+				t.Fatalf("no %s", cert)
+			}
+			if tt.cert != "" {
+				h.files[cert] = []byte(tt.cert)
+			}
+			answerFirst(h, func(cmd string) (string, error, bool) {
+				if strings.Contains(cmd, "norca' version") && tt.says != "" {
+					return tt.says, nil, true
+				}
+				return "", errors.New("permission denied"), tt.fails != "" && strings.Contains(cmd, tt.fails)
+			})
+			if strings.HasPrefix(tt.fails, "/") {
+				h.unreadable = tt.fails
+			}
+			res := c.status(t, c.runner())
+			got := append(linesOf(res.Nodes)[3:], linesOf(res.Certificates)[4:]...)
+			sameLines(t, got, tt.want)
+		})
+	}
+}
+
+// A list of the installed nodes that is damaged, and a decommission that does not fit it: the
+// next apply needs both.
+func TestStatus_DamagedList(t *testing.T) {
+	c, _ := newStatusCluster(t, threeServers)
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Role: "master", Hostname: "c1"}}
+	res := c.status(t, c.runner())
+	if l := res.Nodes[len(res.Nodes)-1]; l.Level != LevelWarn || l.Kind != "installed_nodes" || l.Name != "decommission" || !strings.Contains(l.Detail, "c1: role master") {
+		t.Errorf("got %+v", l)
+	}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{".norca-deployer/nodes-eu.json": "damaged"})
+	res = c.status(t, c.runner())
+	sameLines(t, linesOf(res.Nodes)[:4], []string{"ok s1: running, v0.2.0", "ok s2: running, v0.2.0", "ok s3: running, v0.2.0", "ok c1: running, v0.2.0"})
+	if l := res.Nodes[len(res.Nodes)-1]; len(res.Nodes) != 5 || l.Level != LevelWarn || l.Kind != "installed_nodes" || l.Name != "installed nodes" || !strings.Contains(l.Detail, "nodes-eu.json") {
+		t.Errorf("got %+v", l)
 	}
 }
 

@@ -88,16 +88,17 @@ func leafLimit(*x509.Certificate) time.Duration { return certMinValidity }
 func (s *statusRun) fileCertificate(kind, name, path string, limit func(*x509.Certificate) time.Duration) StatusLine {
 	d := lineDraft{Kind: kind, Name: name}
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			err = errors.New("it does not exist on this machine")
-		}
-		d.say(LevelUnknown, "%s: %v", s.shortPath(path), err)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		d.say(LevelUnknown, "%s: it does not exist on this machine", s.shortPath(path))
+		return d.line()
+	case err != nil:
+		d.say(LevelWarn, "%s: %v", s.shortPath(path), err)
 		return d.line()
 	}
 	cert, err := parseCertificatePEM(data)
 	if err != nil {
-		d.say(LevelUnknown, "%s has no certificate that can be read", s.shortPath(path))
+		d.say(LevelError, "%s %v", s.shortPath(path), errNoCertificate)
 		return d.line()
 	}
 	s.sayEnd(&d, cert, limit(cert))
@@ -148,8 +149,10 @@ func (s *statusRun) nodeCertificateLine(n *nodeState) StatusLine {
 		d.say(LevelUnknown, "no apply has installed Norca here")
 	case errors.Is(n.certErr, os.ErrNotExist):
 		d.say(LevelError, "the node has no certificate")
+	case errors.Is(n.certErr, errNoCertificate):
+		d.say(LevelError, "%v", n.certErr)
 	case n.certErr != nil:
-		d.say(LevelUnknown, "%v", n.certErr)
+		d.say(LevelWarn, "%v", n.certErr)
 	case n.pending:
 		s.sayEnd(&d, n.cert, certMinValidity, "the running agent may still use an older one, as its restart is open")
 	default:

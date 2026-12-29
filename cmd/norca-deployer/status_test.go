@@ -476,8 +476,8 @@ func TestStatus_NoServer(t *testing.T) {
 	}
 }
 
-// What fails in the command itself is 1. A damaged list of the installed nodes is none:
-// the nodes of the plan can be read.
+// What fails in the command itself is 1. A damaged list of the installed nodes is none: the
+// nodes of the plan can be read. But the next apply needs it, so it is a line.
 func TestStatus_LocalErrors(t *testing.T) {
 	c := newStatusCluster(t, 1)
 	c.write("empty", " \n")
@@ -515,7 +515,7 @@ func TestStatus_LocalErrors(t *testing.T) {
 	}
 	c.write(".norca-deployer/nodes-eu.json", "damaged")
 	code, stdout, stderr := c.status()
-	if code != exitOK || !strings.HasPrefix(stderr, "[WARN] installed nodes: ") || !strings.Contains(stdout, "Status: all is well.") {
+	if code != exitChanges || stderr != "" || !strings.Contains(stdout, "\n  warn      installed nodes   ") || !strings.Contains(stdout, "\nStatus: 1 warning.\n") {
 		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
 	}
 }

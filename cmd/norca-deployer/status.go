@@ -91,9 +91,6 @@ func runStatus(cmd *cobra.Command, format string) error {
 	if report == nil {
 		return failed(plan, err)
 	}
-	for _, w := range report.Warnings {
-		fmt.Fprintf(stderr, "[WARN] %s\n", w)
-	}
 	reading := &statusReading{metadata: plan.Metadata, report: report, hostKeys: sortedHostKeys(runner.Notes().NewHostKeys), err: err}
 	hide := runner.HideSecrets()
 	for _, name := range []*string{&reading.metadata.Name, &reading.metadata.Region, &reading.metadata.Datacenter} {

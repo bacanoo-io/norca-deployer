@@ -71,7 +71,8 @@ var statusLimit = 10 * time.Second
 // facts behind it, as far as they are known.
 type StatusLine struct {
 	Level string
-	// Kind says what the line is about: node; acl_token, leader, peers, autopilot,
+	// Kind says what the line is about: node, installed_nodes (the list of them on this
+	// machine); acl_token, leader, peers, autopilot,
 	// server; client; scaled_node, joined_node, other_node (when it cannot be told
 	// which of the two); cluster_ca, node_ca,
 	// libvirt_ca, link_root, node_certificate, local_certificate, scaled_certificate,
@@ -105,9 +106,6 @@ type StatusReport struct {
 	Level string
 
 	Nodes, Servers, Clients, OtherNodes, Certificates, Backup []StatusLine
-
-	// Warnings are about the files of this machine.
-	Warnings []string
 }
 
 func (s *StatusReport) sections() []*[]StatusLine {
@@ -177,6 +175,8 @@ type statusRun struct {
 	servers, clients []*nodeState
 	cluster          clusterState
 	report           *StatusReport
+	// listLine is there when the list of the installed nodes cannot be used.
+	listLine *StatusLine
 }
 
 // Status says how the nodes, the cluster and the certificates are. It changes nothing: not
@@ -231,23 +231,20 @@ func (s *statusRun) clean() {
 			s.report.Level = worse(s.report.Level, l.Level)
 		}
 	}
-	for i, w := range s.report.Warnings {
-		s.report.Warnings[i] = out.text(w)
-	}
 }
 
 // loadInstalled reads the list of the installed nodes. Without it the nodes of the plan can
-// still be read.
+// still be read, but the next apply does not run.
 func (s *statusRun) loadInstalled() {
 	inst, err := s.store.LoadInstalled(s.plan.Metadata.Region)
 	if err != nil {
-		s.report.Warnings = append(s.report.Warnings, fmt.Sprintf("installed nodes: %v", err))
+		s.listLine = &StatusLine{Level: LevelWarn, Kind: "installed_nodes", Name: "installed nodes", Detail: err.Error()}
 		return
 	}
 	s.installed = inst
 	if s.decom, _, err = resolveDecommission(s.plan, inst); err != nil {
 		s.decom = nil
-		s.report.Warnings = append(s.report.Warnings, err.Error())
+		s.listLine = &StatusLine{Level: LevelWarn, Kind: "installed_nodes", Name: "decommission", Detail: err.Error()}
 	}
 }
 
@@ -312,6 +309,9 @@ func programVersion(t *target) (string, error) {
 	return m[1], nil
 }
 
+// errNoCertificate says that a file was read and has no certificate.
+var errNoCertificate = errors.New("has no certificate that can be read")
+
 // nodeCertificate reads the certificate of a node, and not its key.
 func nodeCertificate(t *target) (*x509.Certificate, error) {
 	path, _ := t.nodeCertPaths()
@@ -321,7 +321,7 @@ func nodeCertificate(t *target) (*x509.Certificate, error) {
 	}
 	cert, err := parseCertificatePEM(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s has no certificate that can be read", path)
+		return nil, fmt.Errorf("%s %w", path, errNoCertificate)
 	}
 	return cert, nil
 }
@@ -345,6 +345,9 @@ func (s *statusRun) nodeLines() []StatusLine {
 	res := []StatusLine{}
 	for _, n := range slices.Concat(s.servers, s.clients) {
 		res = append(res, s.nodeLine(n))
+	}
+	if s.listLine != nil {
+		res = append(res, *s.listLine)
 	}
 	if s.installed == nil {
 		return res
@@ -407,7 +410,7 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	}
 	switch {
 	case n.versionErr != nil:
-		d.say(LevelUnknown, "version of the program: %v", n.versionErr)
+		d.say(LevelWarn, "version of the program: %v", n.versionErr)
 	case plan != "" && !sameVersion(n.version, plan):
 		d.say(LevelWarn, "the program is %s, the plan has %s", n.version, withV(plan))
 	default:
@@ -417,7 +420,7 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 		s.agentVersion(&d, n)
 	}
 	if n.pendingErr != nil {
-		d.say(LevelUnknown, "restart marker: %v", n.pendingErr)
+		d.say(LevelWarn, "restart marker: %v", n.pendingErr)
 	} else {
 		d.RestartPending = &n.pending
 		if n.pending {
