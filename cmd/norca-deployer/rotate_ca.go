@@ -86,6 +86,7 @@ func newRotateCACmd() *cobra.Command {
 			}
 			printCARotation(out, res)
 			if !o.Cancel {
+				fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
 				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
 				fmt.Fprintln(out, "[WARN] This version of norca-deployer cannot do the steps of a rotation yet: apply stops until "+
 					"`norca-deployer pki rotate-ca --cancel`")

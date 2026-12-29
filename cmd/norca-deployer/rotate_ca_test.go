@@ -80,7 +80,8 @@ func TestPkiRotateCA(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	wantText(t, "stdout", stdout, append(facts, "[OK]", "prepared", "No node knows", "backup", "UNENCRYPTED", "cannot do the steps", "--cancel")...)
+	wantText(t, "stdout", stdout, append(facts, "[OK]", "prepared", "No node knows", "backup", "UNENCRYPTED", "cannot do the steps", "--cancel",
+		"A plan in another directory that names this CA is not in this list of regions")...)
 
 	code, stdout, _ = execute(t, "pki", "rotate-ca", "-c", plan, "--show")
 	if code != exitOK {
