@@ -61,12 +61,12 @@ type LinkCAOptions struct {
 	MayCreateRoot bool
 	// ReportOnly has the step check and report only: it requests, signs
 	// and installs nothing, and says when an intermediate is due (gitops
-	// run in plan-only mode). It never creates or rewrites the root either.
+	// run in plan-only mode). It never creates or rewrites the root either, and it
+	// leaves ca_dir alone in every case.
 	ReportOnly bool
 	// Plan, with ReportOnly, has the step stop where an apply does: it reads the
-	// root key too. And it leaves ca_dir alone in every case: a switch of the root
-	// that an earlier run began is errUnfinishedSwitch, and a replacement
-	// errUnfinishedReplacement.
+	// root key too. A switch of the root that an earlier run began is the error
+	// errUnfinishedSwitch then, and a replacement errUnfinishedReplacement.
 	Plan bool
 	// Now is the time the step signs at; zero is time.Now.
 	Now time.Time
@@ -264,14 +264,23 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
 	}
 	files, _ := linkCADir(p)
-	files.readOnly = opts.Plan
+	files.readOnly = opts.ReportOnly
 	var (
 		rot  linkRotation
 		next *linkRoot
 	)
 	if auto {
 		was, hadNext := root.fingerprint, !noLocalFile(files.nextCert)
-		if rot, next, err = files.readRotation(root, opts.Vault); err != nil {
+		rot, next, err = files.readRotation(root, opts.Vault)
+		if opts.ReportOnly && !opts.Plan && (errors.Is(err, errUnfinishedSwitch) || errors.Is(err, errUnfinishedReplacement)) {
+			// What else is due shows after it, as the root is another one then.
+			res.RotationDue = []string{err.Error()}
+			if res.NotAfter = st.NotAfter; !st.Installed {
+				res.NotAfter, res.Due = time.Time{}, linkReasonFirst
+			}
+			return res, nil
+		}
+		if err != nil {
 			return res, err
 		}
 		if root.fingerprint != was || hadNext && next == nil {
@@ -303,9 +312,11 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		return res, fmt.Errorf("region %q uses the link root with SHA-256 fingerprint %s, but the link root of the plan (%s) has the "+
 			"fingerprint %s, and the region neither trusts it as its next root nor uses a root that this ca_dir rotated or "+
 			"replaced; nothing was changed.\nUse the link root of the region: the ca_dir that the plans of the other regions "+
-			"share (from the plan repository or a backup), or security.region_links.ca naming its files. To move the regions "+
-			"to another root, rotate it (norca-deployer pki rotate-link-root)",
-			region, servers, certPath, root.fingerprint)
+			"share (from the plan repository or a backup), or security.region_links.ca naming its files. If it is that one, and "+
+			"this region had no run while the root was rotated, its servers have to trust the new root first: run "+
+			"norca mtls link-ca trust %s against them, then apply again. To move the regions to another root, rotate it "+
+			"(norca-deployer pki rotate-link-root)",
+			region, servers, certPath, root.fingerprint, certPath)
 	}
 	var keyPEM []byte
 	switch {

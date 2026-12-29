@@ -201,6 +201,58 @@ func TestLinkRotation_TwoSteps(t *testing.T) {
 	wantRoots(t, us, newRoot, "", "")
 }
 
+// A region that had no run from the preparation of the next root until the previous one left ca_dir:
+// nothing on this machine proves its root any more, so the step refuses it and changes nothing. The
+// error has the way out, and with it the next run switches the region.
+func TestLinkRotation_RegionAfterThePreviousRootWent(t *testing.T) {
+	plans, caDir := rotationPlans(t, ", activation_delay: 1h, previous_root_grace: 30m", "eu", "us")
+	eu, us := newFakeLinkCA(t, "eu"), newFakeLinkCA(t, "us")
+	// In the past, as the fake servers check the intermediates against the clock.
+	now := time.Now().Add(-30 * time.Hour)
+	run := func(plan *config.DeploymentPlan, api *fakeLinkCA, at time.Time) (LinkCAResult, error) {
+		return EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: at})
+	}
+	must := func(_ LinkCAResult, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(run(plans[0], eu, now))
+	must(run(plans[1], us, now))
+	oldRoot, _, _ := us.roots()
+	prepared, err := RotateLinkRoot(plans[0], nil, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchAt := now.Add(2 * time.Hour)
+	must(run(plans[0], eu, switchAt))
+	dropped := switchAt.Add(linkca.MaxLeafLifetime + time.Hour)
+	must(run(plans[0], eu, dropped))
+
+	n := us.callCount()
+	_, err = run(plans[1], us, dropped)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{oldRoot, prepared.Fingerprint, "nothing was changed", "norca mtls link-ca trust " + filepath.Join(caDir, config.LinkRootCertFile)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error has no %q:\n%v", want, err)
+		}
+	}
+	sameCalls(t, us.callsSince(n), statusOnly)
+	wantRoots(t, us, oldRoot, "", "")
+
+	// The way out: norca mtls link-ca trust.
+	if err := (linkCAClient{api: us, region: "us"}).trust(t.Context(), linkCATrust{NextRootPEM: string(readBytes(t, filepath.Join(caDir, config.LinkRootCertFile)))}); err != nil {
+		t.Fatal(err)
+	}
+	must(run(plans[1], us, dropped))
+	if root, _, _ := us.roots(); root != prepared.Fingerprint {
+		t.Fatalf("root %s, want %s", root, prepared.Fingerprint)
+	}
+}
+
 // A root with less than a third of its lifetime left gets its next root on
 // a daemon pass, activated after the default delay of 30 days; a plan that
 // asks for less left waits.
