@@ -294,10 +294,30 @@ func (st *BindingStatus) Resume() {
 // commit stays, for gitops rollback and the status, and so does the tag or
 // branch that the binding follows, which the resume installs.
 func (st *BindingStatus) Destroyed() {
-	st.Paused, st.PauseReason, st.PausedHead = true, "destroyed by gitops destroy: gitops resume lets it install again", ""
+	st.Paused, st.PauseReason, st.PausedHead = true, destroyedReason, ""
 	st.LastGoodCommit = ""
 	st.Phase = PhaseOutOfSync
 }
+
+const destroyedReason = "destroyed by gitops destroy: gitops resume lets it install again"
+
+// RolledBack pauses the binding after gitops rollback applied commit: until a
+// commit other than head arrives. A pause that only gitops resume ends stays:
+// who paused the binding decides when a new commit may run.
+func (st *BindingStatus) RolledBack(commit, head string) {
+	why := "rolled back to " + commit + " by gitops rollback"
+	switch {
+	case !st.hardPaused():
+		st.Paused, st.PausedHead = true, head
+		st.PauseReason = why + ": paused until a commit other than " + head
+	case st.PauseReason == destroyedReason:
+		// It is installed again.
+		st.PauseReason = why + " after gitops destroy: paused until gitops resume"
+	}
+}
+
+// hardPaused reports whether only gitops resume ends the pause of the binding.
+func (st *BindingStatus) hardPaused() bool { return st.Paused && st.PausedHead == "" }
 
 // Unpause ends a pause and keeps the failures, unlike Resume.
 func (st *BindingStatus) Unpause() {

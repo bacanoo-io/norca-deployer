@@ -462,6 +462,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops rollback` of a binding that `gitops pause` or `gitops destroy` had paused leaves this pause: only
+  `gitops resume` ends it, and the command says so. The pause became one that the next commit ended.
 - The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded
   binding waits for a new commit or `gitops resume`. The texts said `gitops sync`, which runs the branch or ref that the
   binding names: for a binding that follows a pushed tag this is a version that nobody released. A commit whose

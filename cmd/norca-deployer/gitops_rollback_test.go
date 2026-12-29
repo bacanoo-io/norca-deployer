@@ -235,6 +235,80 @@ func TestGitOpsRollback_HoldsTheTagTheBindingFollows(t *testing.T) {
 	}
 }
 
+// A rollback of a binding that somebody paused says that it stays paused, and a
+// new commit does not run before gitops resume.
+func TestGitOpsRollback_APausedBindingStaysPaused(t *testing.T) {
+	c, server := newBindingCluster(t)
+	url, first := gitStackRepo(t)
+	repo, err := git.PlainOpen(filepath.FromSlash(strings.TrimPrefix(url, "file://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(message string) string {
+		h, err := w.Commit(message, &git.CommitOptions{AllowEmptyCommits: true, Author: &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+	commit("second")
+
+	plan := filepath.Join(t.TempDir(), "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + url + "\n"
+	if err := os.WriteFile(plan, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(says string, args ...string) {
+		t.Helper()
+		if code, stdout, stderr := execute(t, append(args, "-c", plan, "--server", server)...); code != exitOK || !strings.Contains(stdout, says) {
+			t.Fatalf("%q: code %d\nstdout %s\nstderr %s", args, code, stdout, stderr)
+		}
+	}
+	run("paused", "gitops", "pause", "platform", "--reason", "incident")
+	run("rolled back to "+first+"; it stays paused until gitops resume\n", "gitops", "rollback", "platform", "--commit", first)
+
+	client, err := (&clusterFlags{server: server}).client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.LoadFromFile(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := loaded.AllGitOpsBindings()[0]
+	store := &gitops.VariableStore{Client: client}
+	third := commit("third")
+	runs := func() (bool, *gitops.BindingStatus) {
+		t.Helper()
+		st, err := store.Load(t.Context(), &b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.NeedsRun(third, b.MaxFailures(), time.Now()), st
+	}
+	if ok, st := runs(); ok || !st.Paused || st.PauseReason != "incident" {
+		t.Fatalf("after the rollback: a new commit runs %t, status %+v", ok, st)
+	}
+	run("resumed", "gitops", "resume", "platform")
+	if ok, st := runs(); !ok {
+		t.Fatalf("after gitops resume: a new commit does not run, status %+v", st)
+	}
+
+	// Without a pause before it, a new commit runs.
+	run("rolled back to "+first+" and paused until a new commit\n", "gitops", "rollback", "platform", "--commit", first)
+	if ok, st := runs(); ok || st.PausedHead != third {
+		t.Fatalf("after the second rollback: the head runs %t, status %+v", ok, st)
+	}
+	if got := c.plans(); !slices.Equal(got, []string{first, first}) {
+		t.Fatalf("ran %v", got)
+	}
+}
+
 // pgpKey is a new PGP key that signs commits and tags.
 type pgpKey struct{ entity *openpgp.Entity }
 
