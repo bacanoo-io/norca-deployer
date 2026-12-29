@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -90,7 +93,7 @@ func TestInterruptReading(t *testing.T) {
 	released := 0
 	old := notifyInterrupts
 	t.Cleanup(func() { notifyInterrupts = old })
-	notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() { released++ } }
+	notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() { released++ } }
 
 	var stderr bytes.Buffer
 	ctx, stop := interruptReading(t.Context(), &stderr)
@@ -112,5 +115,34 @@ func TestInterruptReading(t *testing.T) {
 	waitDone(t, ctx, "the reading that is done")
 	if released != 3 || stderr.Len() > 0 {
 		t.Errorf("given back %d times, stderr = %q", released, stderr.String())
+	}
+}
+
+// The end of the terminal ends a command that reads too. It says nothing then, as nobody
+// reads it, and a write to a closed pipe ends the process before it has cleaned up. The
+// shell and the kernel can both send the signal, so a second one is ignored.
+func TestInterruptReading_Hangup(t *testing.T) {
+	sig := make(chan os.Signal, 2)
+	var asked []os.Signal
+	old := notifyInterrupts
+	t.Cleanup(func() { notifyInterrupts = old; signal.Reset(syscall.SIGHUP) })
+	notifyInterrupts = func(more ...os.Signal) (<-chan os.Signal, func()) {
+		asked = more
+		return sig, func() {
+			if !signal.Ignored(syscall.SIGHUP) {
+				t.Error("a second signal ends the process")
+			}
+		}
+	}
+	var stderr bytes.Buffer
+	ctx, stop := interruptReading(t.Context(), &stderr)
+	defer stop()
+	if !slices.Equal(asked, []os.Signal{syscall.SIGHUP}) {
+		t.Errorf("asked for %v", asked)
+	}
+	sig <- syscall.SIGHUP
+	waitDone(t, ctx, "the reading")
+	if stderr.Len() > 0 {
+		t.Errorf("stderr = %q", stderr.String())
 	}
 }

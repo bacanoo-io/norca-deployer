@@ -222,7 +222,7 @@ A `plan` that ran to its end exits with `0`, with or without changes. With `--de
 | `1` | The command failed |
 | `2` | There are changes, or something was not reached or not compared. A wrong command line has this code too, and prints an error |
 | `3` | An `apply` will stop at one of its checks, for example because a server was not reached, at a node that leaves and was not reached, or at an object of the cluster |
-| `130` | The command was interrupted. It prints what it compared until then |
+| `130` | The command was interrupted, by Ctrl-C, by `SIGTERM` or because its terminal was closed. It prints what it compared until then |
 
 The nodes are compared after all of them answered or failed to, so an early interrupt shows no change. A server that was reached and then gave an error counts as not compared and has the code `2`. An `apply` can stop there too.
 

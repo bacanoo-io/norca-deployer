@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -34,8 +37,45 @@ import (
 // have it.
 const firstApply = "<made by the first apply>"
 
-// readDirPrefix is the start of the name of the temporary directory of a run.
+// readDirPrefix is the start of the name of the temporary directory of a run. The number
+// of the process and a random one follow.
 const readDirPrefix = "norca-deployer-read-"
+
+var readDirRe = regexp.MustCompile("^" + readDirPrefix + "([0-9]+)-[0-9]+$")
+
+// removeOldReadDirs removes the directories in the temporary directory of the machine that
+// killed runs of this user left: those that are older than a day, and whose process is not
+// there. Another process can have the number by now, and then the directory stays.
+func removeOldReadDirs() {
+	temp := os.TempDir()
+	entries, err := os.ReadDir(temp)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		m := readDirRe.FindStringSubmatch(e.Name())
+		if m == nil || !e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) < 24*time.Hour || !ownedByUser(info) {
+			continue
+		}
+		if pid, err := strconv.Atoi(m[1]); err == nil && !processRuns(pid) {
+			_ = os.RemoveAll(filepath.Join(temp, e.Name()))
+		}
+	}
+}
+
+// processRuns says whether a process has this number. It is true when nobody can tell.
+func processRuns(pid int) bool {
+	p, err := os.FindProcess(pid) // fails on Windows without such a process
+	if err != nil {
+		return errors.Is(err, os.ErrPermission)
+	}
+	defer func() { _ = p.Release() }()
+	return !errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
 
 // defaultReadAtOnce is how many nodes are read at the same time.
 const defaultReadAtOnce = 20
@@ -114,7 +154,8 @@ func (r *Runner) openReadOnly(ctx context.Context) error {
 	if r.reading != nil {
 		return errors.New("this runner was used already")
 	}
-	dir, err := os.MkdirTemp("", readDirPrefix)
+	removeOldReadDirs()
+	dir, err := os.MkdirTemp("", fmt.Sprintf("%s%d-*", readDirPrefix, os.Getpid()))
 	if err != nil {
 		return fmt.Errorf("a temporary directory for this run: %w", err)
 	}

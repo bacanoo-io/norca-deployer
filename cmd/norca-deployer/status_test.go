@@ -601,7 +601,7 @@ func TestStatus_Interrupt(t *testing.T) {
 			sig := make(chan os.Signal, 2)
 			old := notifyInterrupts
 			t.Cleanup(func() { notifyInterrupts = old })
-			notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
+			notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() {} }
 			hang := make(chan struct{})
 			c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
 				if strings.Contains(cmd, "/etc/os-release") {

@@ -28,6 +28,7 @@ import (
 var localWriters = map[string]string{
 	"Runner.openReadOnly":   "own",
 	"Runner.closeReadOnly":  "own",
+	"removeOldReadDirs":     "own",
 	"syncRiggerLock":        "own",
 	"Runner.riggerStackDir": "own",
 

@@ -409,7 +409,7 @@ func TestPlan_Interrupt(t *testing.T) {
 			sig := make(chan os.Signal, 2)
 			old := notifyInterrupts
 			t.Cleanup(func() { notifyInterrupts = old })
-			notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
+			notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() {} }
 
 			// c2 hangs in the middle of its comparison. The interrupt comes after that, and
 			// after the last question to the others.

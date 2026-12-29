@@ -5,7 +5,17 @@
 
 package engine
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
+
+// ownedByUser says whether a file or a directory belongs to the user of this process. In
+// /tmp others can have one with the same name.
+func ownedByUser(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
 
 // mayAdd is the error of a user who may not make a file or a directory in dir. It asks
 // for the right and makes nothing. TestLocalWriters does not see it, as it is not of os.

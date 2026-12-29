@@ -52,16 +52,29 @@ func interruptContexts(parent context.Context, sig <-chan os.Signal, stderr io.W
 // interruptReading gives a command that only reads the context that the first interrupt
 // ends: no step is worth finishing. The second interrupt ends the process, as if nobody
 // handled it. When stop returns, nothing is written to stderr anymore.
+//
+// The end of the terminal (SIGHUP) is an interrupt too, but not under nohup. Nobody reads
+// a message then, and a write to a closed pipe would end the process before its cleanup.
+// The shell and the kernel can both send this signal, so a second one is ignored.
 func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Context, stop func()) {
-	sig, release := notifyInterrupts()
+	var hangup []os.Signal
+	if !signal.Ignored(syscall.SIGHUP) {
+		hangup = append(hangup, syscall.SIGHUP)
+	}
+	sig, release := notifyInterrupts(hangup...)
 	ctx, cancel := context.WithCancel(parent)
 	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
 		select {
-		case <-sig:
-			release()
-			fmt.Fprintln(stderr, "Interrupted: the command ends, and prints what was done until now. Press Ctrl-C again to end at once.")
+		case s := <-sig:
+			if s == syscall.SIGHUP {
+				signal.Ignore(syscall.SIGHUP)
+				release()
+			} else {
+				release()
+				fmt.Fprintln(stderr, "Interrupted: the command ends, and prints what was done until now. Press Ctrl-C again to end at once.")
+			}
 			cancel()
 		case <-done:
 		}
@@ -74,10 +87,10 @@ func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Con
 	}
 }
 
-// notifyInterrupts returns a channel of the interrupts of the process and the
-// function that stops the delivery. It is a variable for the tests.
-var notifyInterrupts = func() (<-chan os.Signal, func()) {
+// notifyInterrupts returns a channel of the interrupts of the process, and of more
+// signals, and the function that stops the delivery. It is a variable for the tests.
+var notifyInterrupts = func(more ...os.Signal) (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 2)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(ch, append([]os.Signal{os.Interrupt, syscall.SIGTERM}, more...)...)
 	return ch, func() { signal.Stop(ch) }
 }

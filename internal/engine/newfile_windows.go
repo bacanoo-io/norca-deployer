@@ -3,7 +3,13 @@
 
 package engine
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
+
+// ownedByUser is true: each user of Windows has a temporary directory of its own.
+func ownedByUser(os.FileInfo) bool { return true }
 
 // mayAdd is the error of a user who may not make a file (or a directory) in dir. It asks
 // for the right and makes nothing. TestLocalWriters does not see it, as it is not of os.
