@@ -57,26 +57,9 @@ func (e *hcl2Error) start() hcl.Pos { return e.first.Subject.Start }
 // of the file. The library has the errors of single characters before the ones
 // of the syntax, so its first one can be a later one of the file.
 func firstOfHCL2(diags hcl.Diagnostics) *hcl2Error {
-	first := diags[0]
-
-	for _, d := range diags[1:] {
-		if namesOpening(d) == namesOpening(first) && d.Subject.Start.Byte < first.Subject.Start.Byte ||
-			namesOpening(first) && !namesOpening(d) {
-			first = d
-		}
-	}
-
-	return &hcl2Error{first}
-}
-
-// namesOpening reports whether an error is at the beginning of a block or a
-// list, because its end is missing. Any other error is the better one: the
-// reason can be a forgotten quote behind the beginning.
-func namesOpening(d *hcl.Diagnostic) bool {
-	return slices.Contains([]string{
-		"Unclosed configuration block", "Unterminated tuple constructor expression",
-		"Unterminated object constructor expression", "Unterminated function call",
-	}, d.Summary)
+	return &hcl2Error{slices.MinFunc(diags, func(a, b *hcl.Diagnostic) int {
+		return cmp.Compare(a.Subject.Start.Byte, b.Subject.Start.Byte)
+	})}
 }
 
 // stopsElsewhere reports whether HCL2 stops at another line of the file than
@@ -151,7 +134,6 @@ func (cut *cutPlan) openAt(offset int) (interpolation int, inText bool) {
 	}
 
 	interpolation = -1
-	inText = slices.Contains(contentKeys, key)
 
 	for _, o := range open {
 		interpolation = o.start

@@ -734,6 +734,18 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 		}
 	}
 
+	// The line is the one of the reference, and not the one of the mistake in it.
+	_, err := LoadFromFile(planFile(t, "p.hcl", "metadata {\n  name = \"a ${\nvar.x y}\"\n}\n"+stack))
+	if err == nil || !strings.Contains(err.Error(), "p.hcl:2: this "+wrong) || !strings.Contains(err.Error(), "p.hcl:3,") {
+		t.Errorf("a reference over two lines: %v", err)
+	}
+
+	// A text of another language ends with its line.
+	_, err = LoadFromFile(planFile(t, "p.hcl", "client_defaults {\n  extra = \"a = 1\"\n  node_class = \"${var.x y}\"\n}\n"+stack))
+	if err == nil || !strings.Contains(err.Error(), `p.hcl:3: "${var.x y}" `+wrong) {
+		t.Errorf("a reference after a text of another language: %v", err)
+	}
+
 	// With two mistakes the first one of the file counts, also where the library
 	// names the second one first.
 	for _, first := range []string{`"\q"`, `"${HOME:-x}"`, `["a" "b"]`} {
@@ -779,6 +791,11 @@ func TestParse_MistakeNamesItsLine(t *testing.T) {
 		{"operator in a reference", inStack(`"${var.net.name + }"`), "6", "Invalid expression"},
 		{"two names in a reference", inStack(`"${var.net name}"`), "6", "Extra characters after interpolation"},
 		{"reference without quotes", inStack(`${var.net}`), "6", "Invalid character"},
+		{"operator in a block of a stack", head + "rigger {\n  stack {\n    a \"b\" {\n      c = \"${var.net.name + }\"\n      d = e.f\n    }\n  }\n}\n" + tail,
+			"7", "Invalid expression"},
+		{"operator in a stack that is a text", head + "client_defaults {\n  extra = \"${var.net.name + }\"\n}\n" + inStack("b.c")[len(head):],
+			"5", "Invalid expression"},
+		{"start of another reference", line(`"${x${var.net}"`), "5", "Invalid character"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -797,7 +814,7 @@ func TestParse_MistakeNamesItsLine(t *testing.T) {
 			if strings.Contains(err.Error(), "is not a reference") {
 				t.Errorf("the error is about a reference: %v", err)
 			}
-			if strings.Contains(tt.src, "stack") && strings.Contains(err.Error(), "without quotes") {
+			if (strings.Contains(tt.src, "stack") || strings.Contains(tt.name, "start of")) && strings.Contains(err.Error(), "without quotes") {
 				t.Errorf("the error has the advice for a value of the plan: %v", err)
 			}
 		})
