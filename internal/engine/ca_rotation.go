@@ -118,31 +118,63 @@ func joinPEM(a, b []byte) []byte {
 	return append(res, b...)
 }
 
-// fits says whether a node that trusts these CAs can take the files of the step: it has
-// those of the step, or of the one before it.
-func (rot *caRotation) fits(node []*x509.Certificate) bool {
-	hasOld, hasNext := false, false
-	for _, cert := range node {
-		switch {
-		case cert.Equal(rot.old):
-			hasOld = true
-		case cert.Equal(rot.next):
-			hasNext = true
-		default:
-			return false
-		}
-	}
-	switch rot.Step {
-	case caPrepared:
-		return hasOld && !hasNext
-	case caTrust, caCancel:
-		return hasOld
+// caLevel is how far the CA file of a node is in a rotation.
+type caLevel int
+
+const (
+	caUnread    caLevel = iota // nobody read it
+	caNoFile                   // a new node
+	caForeign                  // a CA that is not of the rotation
+	caHasOld                   // the old CA
+	caHasBoth                  // both, and the old one signs
+	caNextSigns                // both, and the next one signs
+	caHasNext                  // the next CA
+)
+
+// level is the CA file that a step gives the nodes.
+func (s caStep) level() caLevel {
+	switch s {
+	case caTrust:
+		return caHasBoth
 	case caIssue:
-		return hasOld && hasNext
+		return caNextSigns
 	case caDrop:
-		return hasNext
+		return caHasNext
+	default:
+		return caHasOld
 	}
-	return false
+}
+
+// levelOf is the level of a node with these CAs. The one that signs is first (trusted).
+func (rot *caRotation) levelOf(node []*x509.Certificate) caLevel {
+	is := func(want ...*x509.Certificate) bool { return slices.EqualFunc(node, want, (*x509.Certificate).Equal) }
+	switch {
+	case len(node) == 0:
+		return caNoFile
+	case is(rot.old):
+		return caHasOld
+	case is(rot.old, rot.next):
+		return caHasBoth
+	case is(rot.next, rot.old):
+		return caNextSigns
+	case is(rot.next):
+		return caHasNext
+	}
+	return caForeign
+}
+
+// fits says whether the step can give a node of this level its files: it is new, or it has those
+// of the step or of the one before. A cancel takes back what the step trust gave. behind says that
+// the node has older ones.
+func (s caStep) fits(node caLevel) (fits, behind bool) {
+	last := s.level()
+	if s == caCancel {
+		last = caHasBoth
+	}
+	if node <= caForeign || node > last {
+		return node == caNoFile, false
+	}
+	return true, node < s.level()-1
 }
 
 // caSet is what a step gives the nodes.

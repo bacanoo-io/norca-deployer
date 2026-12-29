@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,9 @@ type Runner struct {
 	// gives the nodes, nil also when the plan uses another CA (loadRotatingCA).
 	rotation *caRotation
 	caSet    *caSet
+	// caProgress is how far the nodes of this region are, and caJoined says that its file is there.
+	caProgress *caRegion
+	caJoined   bool
 	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
 	caUnlock func()
 	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
@@ -251,6 +255,11 @@ type target struct {
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
+	// cas are the certificates of the CA file, caLevel is how far they are in a rotation, and
+	// behind says that they are older than the step can use (compareCAs).
+	cas     []*x509.Certificate
+	caLevel caLevel
+	behind  bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool

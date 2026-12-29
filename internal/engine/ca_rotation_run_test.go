@@ -314,9 +314,10 @@ func TestCheckClusterCA_Rotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	fits := map[caStep][]string{
-		caPrepared: {"old"}, caTrust: {"old", "old next", "next old"}, caIssue: {"old next", "next old"},
-		caDrop: {"old next", "next old", "next"}, caCancel: {"old next", "next old", "old"},
+		caPrepared: {"old"}, caTrust: {"old", "old next"}, caIssue: {"old next", "next old"},
+		caDrop: {"next old", "next"}, caCancel: {"old next", "old"},
 	}
+	behind := map[caStep][]string{caIssue: {"old"}, caDrop: {"old", "old next"}}
 	for _, step := range allCASteps {
 		c := newRotationCase(t, nil, false).at(t, step)
 		pems := map[string][]byte{
@@ -329,9 +330,9 @@ func TestCheckClusterCA_Rotation(t *testing.T) {
 			ts := c.nodes()
 			diskOf(ts[1])[nodeCAFile] = data
 			err := r.checkClusterCA(ts)
-			if name == "nothing" || slices.Contains(fits[step], name) {
-				if err != nil {
-					t.Errorf("%s: a node with %q: %v", step, name, err)
+			if name == "nothing" || slices.Contains(fits[step], name) || slices.Contains(behind[step], name) {
+				if err != nil || ts[1].behind != slices.Contains(behind[step], name) {
+					t.Errorf("%s: a node with %q: behind %t, %v", step, name, ts[1].behind, err)
 				}
 				continue
 			}
@@ -727,11 +728,68 @@ func TestTLS_FitsFollowsTheSteps(t *testing.T) {
 	c := newRotationCase(t, nil, true)
 	for step, next := range caStepsAfter {
 		for _, to := range next {
-			from, after := *c.rot, *c.rot
-			from.Step, after.Step = step, to
-			if !after.fits(pemCertificates(from.trusted())) || !after.fits(pemCertificates(after.trusted())) {
-				t.Errorf("a node of %s cannot go on to %s", step, to)
+			for _, node := range []caStep{step, to} {
+				rot := *c.rot
+				rot.Step = node
+				if fits, behind := to.fits(rot.levelOf(pemCertificates(rot.trusted()))); !fits || behind {
+					t.Errorf("a node of %s cannot go on to %s", node, to)
+				}
 			}
+		}
+	}
+}
+
+// With one or two nodes there is no majority of nodes, so the record of the region decides.
+func TestCompareCAs_FewNodes(t *testing.T) {
+	const old, both, next = caHasOld, caHasBoth, caNextSigns
+	for _, tt := range []struct {
+		name    string
+		servers []caLevel
+		clients []caLevel
+		done    string // the nodes that finished the step before, by the record
+		refused string
+	}{
+		{"a server that was away", []caLevel{old}, nil, "", ""},
+		{"a server that was restored", []caLevel{old}, nil, "s0", "no majority of the servers"},
+		{"a client that was away", []caLevel{both}, []caLevel{old}, "s0", ""},
+		{"a client that was restored", []caLevel{both}, []caLevel{old}, "s0 c0", ""},
+		{"both were restored", []caLevel{old}, []caLevel{old}, "s0 c0", "no majority of the servers"},
+		{"a server and its client", []caLevel{old}, []caLevel{next}, "s0", "no majority of the servers"},
+		{"two servers, one was restored", []caLevel{old, next}, nil, "s0 s1", "no majority of the servers"},
+		{"two servers, one was away", []caLevel{old, next}, nil, "s1", ""},
+		{"two of three servers answer", []caLevel{old, next, caUnread}, nil, "s0 s1", "no majority of the servers"},
+		{"three servers, one was restored", []caLevel{old, next, both}, nil, "s0 s1 s2", ""},
+		{"three servers, two were restored", []caLevel{old, old, both}, nil, "", "2 of 3 nodes are behind"},
+		{"two of three servers, and many clients", []caLevel{old, old, both}, []caLevel{both, both}, "", ""},
+		{"three of three servers, and many clients", []caLevel{old, old, old}, []caLevel{both, both, both, both}, "", "only 0 of 3 servers"},
+		{"four of five servers, and many clients", []caLevel{old, old, old, old, both}, []caLevel{both, both, both, both, both}, "", "only 1 of 5 servers"},
+		{"new nodes do not count", []caLevel{both, both, old, caNoFile, caNoFile}, []caLevel{caNoFile, caNoFile}, "", ""},
+		{"new servers do not count", []caLevel{both, old, caNoFile, caNoFile}, []caLevel{both}, "", ""},
+		{"half of the nodes", []caLevel{both}, []caLevel{both, old, old}, "", ""},
+		{"more than half", []caLevel{both}, []caLevel{old, old}, "", "2 of 3 nodes are behind"},
+	} {
+		c := newRotationCase(t, nil, false).at(t, caIssue)
+		r := c.loaded(t)
+		var out strings.Builder
+		r.Out = &out
+		var ts []*target
+		add := func(isMaster bool, prefix string, levels []caLevel) {
+			for i, level := range levels {
+				n := &config.NodeConfig{Host: fmt.Sprintf("%s%d", prefix, i), Hostname: fmt.Sprintf("%s%d", prefix, i)}
+				ts = append(ts, &target{node: n, isMaster: isMaster, caLevel: level, paths: storage.ResolveNodePaths(n, c.plan)})
+			}
+		}
+		add(true, "s", tt.servers)
+		add(false, "c", tt.clients)
+		for name := range strings.FieldsSeq(tt.done) {
+			r.caProgress.Nodes[name] = caTrust
+		}
+		err := r.compareCAs(ts)
+		if (err != nil) != (tt.refused != "") || err != nil && !strings.Contains(err.Error(), tt.refused) {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+		if err == nil && !strings.Contains(out.String(), "[WARN] Nodes have older CAs") {
+			t.Errorf("%s: no warning", tt.name)
 		}
 	}
 }

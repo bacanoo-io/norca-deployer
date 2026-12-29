@@ -42,6 +42,9 @@ func (r *Runner) loadRotatingCA() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := r.loadProgress(files); err != nil {
+		return false, err
+	}
 	r.caSet, r.ca = set, set.Signer
 	if reading {
 		r.reading.noCAKey = set.NoKey
@@ -58,6 +61,23 @@ func (r *Runner) loadRotatingCA() (bool, error) {
 	r.checkCATrustDomain()
 	r.warnCAExpiry(r.ca)
 	return true, nil
+}
+
+// loadProgress reads how far the nodes of this region are. If the file is broken, the region
+// begins its step again, which costs nothing: a node with the files of the step does not restart.
+func (r *Runner) loadProgress(files caRotationFiles) error {
+	reg, err := files.readRegion(r.rotation, files.region)
+	if errors.Is(err, errNewerCARotation) {
+		return err
+	}
+	if err != nil {
+		r.printf("    [WARN] This region begins its step of the rotation again: %v\n", err)
+	}
+	if r.caJoined = reg != nil; !r.caJoined {
+		reg = r.rotation.newRegion()
+	}
+	r.caProgress = reg
+	return nil
 }
 
 // rotatingSet is what the step of a rotation gives the nodes, with the key of the CA that
@@ -144,39 +164,108 @@ func nodeCAs(conn connector.Connector, path string) ([]*x509.Certificate, error)
 	return pemCertificates(data), err
 }
 
-// checkRotatingCA is checkClusterCA during a rotation: a node has the CAs of the step or of the
-// one before. An agent with others would be cut off from the cluster, or cut others off.
+// checkRotatingCA is checkClusterCA during a rotation. It reads the CA files of the nodes, also
+// those of nodes that a limited run leaves out.
 func (r *Runner) checkRotatingCA(ts []*target) error {
-	var others, unknown []string
+	var unknown []string
 	for _, t := range ts {
+		t.cas, t.caLevel = nil, caUnread
 		if t.conn == nil || t.err != nil {
 			continue // not reached: this apply does not change it either
 		}
-		path := joinPath(t.paths, t.paths.TLSDir, "ca.pem")
+		path := caPath(t)
 		certs, err := nodeCAs(t.conn, path)
 		if err != nil {
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, path, err))
 			continue
 		}
-		if len(certs) == 0 || r.rotation.fits(certs) {
-			continue // a node without a CA is a new one
-		}
-		names := make([]string, 0, len(certs))
-		for _, cert := range certs {
-			names = append(names, describeCA(cert))
-		}
-		others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, strings.Join(names, " and ")))
+		t.cas, t.caLevel = certs, r.rotation.levelOf(certs)
 	}
 	if len(unknown) > 0 {
 		return fmt.Errorf("cannot tell which CA the nodes were set up with (nothing was changed):\n - %s", strings.Join(unknown, "\n - "))
 	}
-	if len(others) == 0 {
+	return r.compareCAs(ts)
+}
+
+func caPath(t *target) string { return joinPath(t.paths, t.paths.TLSDir, "ca.pem") }
+
+// compareCAs refuses nodes whose CAs the step cannot follow: an agent with others would be cut off
+// from the cluster, or cut others off. A few nodes with older ones can have been away, and get
+// the files of the step as all others.
+func (r *Runner) compareCAs(ts []*target) error {
+	step := r.rotation.Step
+	var others, behind []string
+	for _, t := range ts {
+		var fits bool
+		fits, t.behind = step.fits(t.caLevel)
+		if t.caLevel == caUnread || fits && !t.behind {
+			continue
+		}
+		names := make([]string, 0, len(t.cas))
+		for _, cert := range t.cas {
+			names = append(names, describeCA(cert))
+		}
+		text := fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, caPath(t), strings.Join(names, " and "))
+		if t.behind {
+			behind = append(behind, text)
+		} else {
+			others = append(others, text)
+		}
+	}
+	if len(others) > 0 {
+		return r.wrongCAs("the nodes have other CAs than", others)
+	}
+	if len(behind) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the nodes have other CAs than the step %q of the rotation of the cluster CA can follow (nothing was changed):\n - %s\n"+
+	if why := r.tooFarBehind(ts); why != "" {
+		return r.wrongCAs(why+", and the nodes have older CAs than", behind)
+	}
+	r.printf("    [WARN] Nodes have older CAs than the step %q of the rotation of the cluster CA needs, as after a restore of a machine. "+
+		"They have lost the cluster, and this apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
+	return nil
+}
+
+func (r *Runner) wrongCAs(what string, nodes []string) error {
+	return fmt.Errorf("%s the step %q of the rotation of the cluster CA can follow (nothing was changed):\n - %s\n"+
 		"The rotation goes %s. Its state is %s.\nDo one of these:\n"+
 		" - use the directory of the plan that did the last apply, with its certs/: this one can be an old copy\n"+
 		" - decommission the nodes, or reset them (stop Norca and remove its configuration and data), to add them again",
-		r.rotation.Step, strings.Join(others, "\n - "), r.rotation.describe(),
-		newCARotationFiles(r.plan, r.secretStore(), true).state)
+		what, r.rotation.Step, strings.Join(nodes, "\n - "), r.rotation.describe(), r.caRotationFiles().state)
+}
+
+// tooFarBehind says why the nodes that are behind are no single machines that were away, "" when
+// they can be. If most nodes are behind, the state is not the one of this cluster. One or two
+// nodes are no majority of anything, so there the progress of the region decides: a node that
+// finished a step and has not its files is a machine that was restored, or the state is wrong. And
+// the servers that are not behind must have a leader again after the restart of one more.
+func (r *Runner) tooFarBehind(ts []*target) string {
+	var reached, behind, doubtful, servers, current int
+	for _, t := range ts {
+		if t.isMaster && t.caLevel != caNoFile {
+			servers++
+			if t.caLevel > caForeign && !t.behind {
+				current++
+			}
+		}
+		if t.caLevel < caHasOld {
+			continue
+		}
+		reached++
+		if t.behind {
+			behind++
+			if r.caProgress.Nodes[config.NodeKey(t.node)].level() > t.caLevel {
+				doubtful++
+			}
+		}
+	}
+	switch {
+	case reached > 2 && 2*behind > reached:
+		return fmt.Sprintf("%d of %d nodes are behind", behind, reached)
+	case reached <= 2 && doubtful > 0 && 2*current <= servers:
+		return "a node is behind that had finished a later step, and no majority of the servers can confirm that step"
+	case servers > 1 && current < servers/2:
+		return fmt.Sprintf("only %d of %d servers can have a leader with the CA of the step", current, servers)
+	}
+	return ""
 }

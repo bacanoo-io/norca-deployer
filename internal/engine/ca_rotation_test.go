@@ -542,31 +542,38 @@ func TestCARotation_KeepsTheBytesOfTheCA(t *testing.T) {
 }
 
 // A node can take the files of a step when it has those of the step or of the one before.
-func TestCARotation_Fits(t *testing.T) {
+func TestCAStep_Fits(t *testing.T) {
 	c := newRotationCase(t, nil, true)
 	other, err := pki.NewCA("other", 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byName := map[string]*x509.Certificate{"old": c.old.Certificate, "next": c.next.Certificate, "other": other.Certificate}
-	for step, fits := range map[caStep][]string{
-		caPrepared: {"old"},
-		caTrust:    {"old", "old next", "next old"},
-		caIssue:    {"old next", "next old"},
-		caDrop:     {"old next", "next old", "next"},
-		caCancel:   {"old next", "next old", "old"},
-		"unknown":  nil,
+	const behind = "behind"
+	for step, nodes := range map[caStep]map[string]string{
+		caPrepared: {"old": "fits"},
+		caTrust:    {"old": "fits", "old next": "fits"},
+		caIssue:    {"old": behind, "old next": "fits", "next old": "fits"},
+		caDrop:     {"old": behind, "old next": behind, "next old": "fits", "next": "fits"},
+		caCancel:   {"old": "fits", "old next": "fits"},
 	} {
-		for _, node := range []string{"old", "next", "old next", "next old", "other", "old other", "old next other", "other next"} {
+		for _, node := range []string{"", "old", "next", "old next", "next old", "other", "old other", "old next other", "other next", "old old"} {
 			var certs []*x509.Certificate
 			for name := range strings.FieldsSeq(node) {
 				certs = append(certs, byName[name])
 			}
-			rot := *c.rot
-			rot.Step = step
-			if got := rot.fits(certs); got != slices.Contains(fits, node) {
-				t.Errorf("%s: a node with %q: %t", step, node, got)
+			got := ""
+			if fits, isBehind := step.fits(c.rot.levelOf(certs)); isBehind {
+				got = behind
+			} else if fits {
+				got = "fits"
 			}
+			if want := nodes[node]; got != want && node != "" || node == "" && got != "fits" {
+				t.Errorf("%s: a node with %q: %q", step, node, got)
+			}
+		}
+		if fits, _ := step.fits(caUnread); fits {
+			t.Errorf("%s: a node that nobody read fits", step)
 		}
 	}
 }
