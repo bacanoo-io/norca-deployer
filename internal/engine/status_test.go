@@ -1,0 +1,893 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-pki"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// threeServers has servers of which one can be down.
+const threeServers = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security: {tls_enabled: true}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+    - {host: 10.0.0.2, hostname: s2}
+    - {host: 10.0.0.3, hostname: s3}
+  clients:
+    - {host: 10.0.1.1, hostname: c1}
+`
+
+// fakeClient is a client in the node list. Its meta is only there for a filter and for a
+// request for the one client.
+type fakeClient struct {
+	ID, Name, Address, Status, SchedulingEligibility string
+	Drain                                            bool
+	Attributes                                       map[string]string
+	ModifyIndex                                      uint64
+	meta                                             map[string]string
+}
+
+// statusAPI is a cluster that answers the requests of a status on each of its servers.
+type statusAPI struct {
+	mu sync.Mutex
+	// answers are those that are not the default, by "host path" or path without the
+	// query.
+	answers map[string]string
+	clients []fakeClient
+	records map[string]time.Time // the join records
+	version string               // what the program says of itself
+	// calls are the requests, each "host path?query".
+	calls []string
+}
+
+// newStatusCluster is a cluster after an apply. Its agents run and are well.
+func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
+	t.Helper()
+	c := newReadCluster(t, text)
+	for _, h := range c.hosts {
+		agreeHost(h)
+		var peers []string
+		for _, n := range c.plan.Inventory.Masters {
+			peers = append(peers, `"`+n.Host+`:4647"`)
+		}
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			return answer200 + "[" + strings.Join(peers, ",") + "]", nil, strings.Contains(cmd, peersPath)
+		})
+	}
+	c.apply(t)
+	f := &statusAPI{answers: map[string]string{}, records: map[string]time.Time{}, version: "v0.2.0"}
+	for _, n := range c.plan.Inventory.Clients {
+		f.clients = append(f.clients, client(n.Hostname))
+	}
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.HasSuffix(cmd, "norca' version") || strings.HasSuffix(cmd, "norca.exe' version") {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				return "Norca " + f.version + "\nBuildDate x\n", nil, true
+			}
+			m := apiCallRe.FindStringSubmatch(cmd)
+			if m == nil {
+				return "", nil, false
+			}
+			for _, ext := range []string{"env", "body", "token"} {
+				h.remove(callFile(cmd, ext))
+			}
+			if m[1] != "GET" {
+				t.Errorf("status sends %s %s", m[1], m[2])
+			}
+			return f.answer(c.plan, host, m[2])
+		})
+	}
+	return c, f
+}
+
+func client(name string) fakeClient {
+	return fakeClient{ID: "id-" + name, Name: name, Address: "10.9.9.9", Status: "ready", SchedulingEligibility: "eligible", Attributes: map[string]string{"norca.version": "0.2.0"}}
+}
+
+// scaled is a client of node scaling whose certificate ends after left.
+func scaledClient(name string, left time.Duration) fakeClient {
+	c := client(name)
+	c.meta = map[string]string{"norca.node_group": "edge", "norca.cert_expires": time.Now().Add(left).UTC().Format(time.RFC3339)}
+	return c
+}
+
+var expiresRe = regexp.MustCompile(`matches "([^"]+)"$`)
+
+func (f *statusAPI) answer(plan *config.DeploymentPlan, host, call string) (string, error, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, host+" "+call)
+	path, query, _ := strings.Cut(call, "?")
+	q, _ := url.ParseQuery(query)
+	for _, key := range []string{host + " " + path, path} {
+		if out, ok := f.answers[key]; ok {
+			if strings.HasPrefix(out, "< HTTP/") {
+				return out, errors.New("exit status 1"), true
+			}
+			return answer200 + out, nil, true
+		}
+	}
+	reply := func(v any) (string, error, bool) {
+		data, err := json.Marshal(v)
+		return answer200 + string(data), err, true
+	}
+	type object = map[string]any
+	leader := plan.Inventory.Masters[0].Host + ":4647"
+	var servers []object
+	var peers []string
+	for i, n := range plan.Inventory.Masters {
+		peers = append(peers, n.Host+":4647")
+		servers = append(servers, object{"Name": n.Hostname + ".eu", "Address": n.Host + ":4647", "SerfStatus": "alive", "Leader": i == 0, "Voter": true, "Healthy": true, "Role": "voter", "Initialized": true,
+			"Status": "alive", "Tags": map[string]string{"norca_vsn": "0.2.0", "rpc_addr": n.Host, "port": "4647"}})
+	}
+	switch path {
+	case leaderPath:
+		return reply(leader)
+	case peersPath:
+		return reply(peers)
+	case membersPath:
+		return reply(object{"Members": servers})
+	case healthPath:
+		return reply(object{"Healthy": true, "FailureTolerance": 1, "Servers": servers})
+	case sealPath:
+		return reply(object{"Servers": servers})
+	case varsPath:
+		records := []object{}
+		for name, at := range f.records {
+			records = append(records, object{"Path": "nodescaler/join/eu/" + name, "ModifyTime": at.UnixNano()})
+		}
+		if q.Get("namespace") != "norca-system" || q.Get("prefix") != "nodescaler/join/eu/" {
+			records = nil
+		}
+		return reply(records)
+	case nodesPath:
+		var list []fakeClient
+		for _, c := range f.clients {
+			if filter := q.Get("filter"); filter != "" {
+				re := expiresRe.FindStringSubmatch(filter)
+				switch {
+				case c.meta["norca.node_group"] == "",
+					strings.Contains(filter, `"norca.identity"] == "join"`) && c.meta["norca.identity"] != "join",
+					re != nil && !regexp.MustCompile(re[1]).MatchString(c.meta["norca.cert_expires"]):
+					continue
+				}
+			}
+			if c.ID >= q.Get("next_token") {
+				list = append(list, c)
+			}
+		}
+		slices.SortFunc(list, func(a, b fakeClient) int { return strings.Compare(a.ID, b.ID) })
+		if n, _ := strconv.Atoi(q.Get("per_page")); n > 0 && len(list) > n {
+			list = list[:n]
+		}
+		return reply(list)
+	}
+	if id, ok := strings.CutPrefix(path, "/v1/node/"); ok {
+		for _, c := range f.clients {
+			if c.ID == id {
+				return reply(object{"ID": id, "Meta": c.meta})
+			}
+		}
+	}
+	return "< HTTP/1.1 404 Not Found\nno " + path, errors.New("exit status 1"), true
+}
+
+// status is Status, which must leave the hosts and the directory of the plan alone, print
+// nothing and tell no secret.
+func (c *readCluster) status(t *testing.T, r *Runner) *StatusReport {
+	t.Helper()
+	before := dirTree(t, c.plan.BaseDir())
+	files := map[string]map[string][]byte{}
+	for host, h := range c.hosts {
+		files[host] = maps.Clone(h.files)
+	}
+	var res *StatusReport
+	var err error
+	if out := captureStdout(t, func() { res, err = r.Status(t.Context(), "") }); out != "" || err != nil {
+		t.Fatalf("error %v, printed %q", err, out)
+	}
+	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	for host, h := range c.hosts {
+		h.mu.Lock()
+		if !maps.EqualFunc(files[host], h.files, slices.Equal[[]byte]) {
+			t.Errorf("%s was written", host)
+		}
+		h.mu.Unlock()
+	}
+	return res
+}
+
+// linesOf are the lines of a section, each "level name: detail".
+func linesOf(section []StatusLine) []string {
+	var res []string
+	for _, l := range section {
+		res = append(res, dayRe.ReplaceAllString(l.Level+" "+l.Name+": "+l.Detail, "DATE"))
+	}
+	return res
+}
+
+var dayRe = regexp.MustCompile(`20\d\d-\d\d-\d\d`)
+
+func setStatusLimit(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := statusLimit
+	statusLimit = d
+	t.Cleanup(func() { statusLimit = old })
+}
+
+func count(calls []string, part string) int {
+	n := 0
+	for _, c := range calls {
+		if strings.Contains(c, part) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestStatus_AllWell(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	res := c.status(t, c.runner())
+	if res.Level != LevelOK {
+		t.Errorf("level %s", res.Level)
+	}
+	sameLines(t, linesOf(res.Nodes), []string{"ok s1: running, v0.2.0", "ok s2: running, v0.2.0", "ok s3: running, v0.2.0", "ok c1: running, v0.2.0"})
+	sameLines(t, linesOf(res.Servers), []string{"ok leader: s1", "ok peers: 3, as in the plan", "ok autopilot: healthy, 1 server can fail",
+		"ok s1: leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	sameLines(t, linesOf(res.Certificates), []string{"ok cluster CA: ends on DATE", "ok node s1: ends on DATE", "ok node s2: ends on DATE", "ok node s3: ends on DATE", "ok node c1: ends on DATE"})
+	if len(res.OtherNodes)+len(res.Backup)+len(res.Warnings) != 0 {
+		t.Errorf("got %+v", res)
+	}
+	// Each server says what it sees of the leader. Everything else is asked once.
+	if n := count(f.calls, leaderPath); n != 3 || len(f.calls) != 3+5 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+// A first server that is down, one whose agent is, and one that stops to answer in the
+// middle: another server is asked.
+func TestStatus_AnotherServer(t *testing.T) {
+	t.Run("down", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		r := c.runner()
+		connect := r.connect
+		r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+			if n.Hostname == "s1" {
+				return nil, errors.New("no route to host")
+			}
+			return connect(n)
+		}
+		f.answers[leaderPath], f.answers[sealPath] = `"10.0.0.2:4647"`, `{"Servers":[{"Name":"s1","Error":"no answer"},{"Name":"s2"},{"Name":"s3"}]}`
+		f.answers[healthPath] = "< HTTP/1.1 429 Too Many Requests\n" + `{"Healthy":false,"Servers":[{"Name":"s1.eu","SerfStatus":"failed","Voter":true},{"Name":"s2.eu","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true},{"Name":"s3.eu","SerfStatus":"alive","Healthy":true,"Role":"standby"}]}`
+		res := c.status(t, r)
+		sameLines(t, linesOf(res.Nodes)[:2], []string{"error s1: not reached: connection error: no route to host", "ok s2: running, v0.2.0"})
+		sameLines(t, linesOf(res.Servers), []string{"ok leader: s2", "ok peers: 3, as in the plan", "warn autopilot: not healthy, 0 servers can fail",
+			"error s1: the other servers do not reach it (failed); the node was not reached; seal: no answer; voter", "ok s2: leader, voter, not sealed", "ok s3: no voter (standby), not sealed"})
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	})
+	t.Run("sees no leader", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		f.answers["10.0.0.1 "+leaderPath] = `""`
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Servers)[:4], []string{"ok leader: s1", "ok peers: 3, as in the plan", "ok autopilot: healthy, 1 server can fail", "error s1: sees no leader; leader, voter, not sealed"})
+		if n := count(f.calls, "10.0.0.1 "); n != 1 {
+			t.Errorf("s1 was asked %d times: %q", n, f.calls)
+		}
+	})
+	t.Run("do not agree", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		f.answers["10.0.0.3 "+leaderPath] = `"10.0.0.3:4647"`
+		sameLines(t, linesOf(c.status(t, c.runner()).Servers)[:1], []string{"warn leader: the servers do not agree: s1 sees s1, s2 sees s1, s3 sees s3"})
+	})
+	t.Run("hangs", func(t *testing.T) {
+		setStatusLimit(t, 400*time.Millisecond)
+		c, f := newStatusCluster(t, threeServers)
+		end := make(chan struct{})
+		t.Cleanup(func() { close(end) })
+		answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, membersPath) {
+				<-end
+			}
+			return "", nil, false
+		})
+		r := c.runner()
+		start := time.Now()
+		res, err := r.Status(t.Context(), "")
+		if err != nil || time.Since(start) > 3*time.Second {
+			t.Fatalf("error %v after %s", err, time.Since(start))
+		}
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+		if count(f.calls, "10.0.0.2 "+membersPath) != 1 || count(f.calls, "10.0.0.1 "+healthPath) != 0 {
+			t.Errorf("calls %q", f.calls)
+		}
+	})
+}
+
+// No server answers: each fact says why it is unknown, and what the nodes know is there.
+func TestStatus_NoServerAnswers(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	f.answers[leaderPath] = "< HTTP/1.1 500 Internal Server Error\nbroken"
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers), []string{"unknown leader: no server answers", "unknown peers: no server answers", "unknown autopilot: no server answers",
+		"error s1: its agent does not answer: HTTP 500: broken; health and seal: no server answers", "error s2: its agent does not answer: HTTP 500: broken; health and seal: no server answers",
+		"error s3: its agent does not answer: HTTP 500: broken; health and seal: no server answers"})
+	sameLines(t, linesOf(res.Clients), []string{"unknown : no server answers"})
+	sameLines(t, linesOf(res.Nodes)[3:], []string{"unknown c1: version of the running agent: no server answers; running, v0.2.0"})
+}
+
+// Without a leader the servers are asked for what each of them has.
+func TestStatus_NoLeader(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	f.answers[leaderPath] = `""`
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers)[:4], []string{"error leader: the servers have no leader", "ok peers: 3, as in the plan", "unknown autopilot: not asked: no leader", "error s1: sees no leader; not sealed"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	for _, call := range f.calls {
+		if !strings.Contains(call, "stale") {
+			t.Errorf("%s waits for a leader", call)
+		}
+	}
+	if count(f.calls, healthPath) != 0 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+// The seal, the health and the clocks of the servers.
+func TestStatus_Servers(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	f.answers[sealPath] = `{"Servers":[{"Name":"s1","Sealed":true,"Threshold":3,"Progress":1},{"Name":"s2","SecretCoreRecovery":true},{"Name":"s3","SecretCoreInitialized":true,"SecretCoreSealed":true}]}`
+	f.answers[healthPath] = `{"Healthy":true,"FailureTolerance":1,"Servers":[{"Name":"s1.eu","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true},` +
+		`{"Name":"s2.eu","SerfStatus":"alive","Healthy":true,"Voter":true,"ClockDiffers":true,"ClockAhead":"7s"},{"Name":"s9.eu","SerfStatus":"left","Healthy":false,"Voter":true}]}`
+	f.answers[peersPath] = `["a","b"]`
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers), []string{"ok leader: s1", "warn peers: 2, the plan has 3 servers", "ok autopilot: healthy, 1 server can fail",
+		"error s1: sealed (1 of 3 shares entered); leader, voter",
+		"warn s2: its clock differs from that of the leader by 7s; the secret store needs a recovery; voter, not sealed",
+		"error s3: the servers do not know it; the secret store is sealed; not sealed",
+		"warn s9: it is not in the plan; the other servers do not reach it (left); voter"})
+	if s := res.Servers[3]; s.Sealed == nil || !*s.Sealed || s.Leader == nil || !*s.Leader || s.Healthy == nil || !*s.Healthy {
+		t.Errorf("got %+v", s)
+	}
+
+	f.answers[healthPath] = "< HTTP/1.1 429 Too Many Requests\n" + `{"Healthy":false,"FailureTolerance":0}`
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[2:3], []string{"unknown autopilot: the leader has not looked at the servers yet"})
+}
+
+// The status of a client, and one that has more than one entry in the node list.
+func TestStatus_Clients(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Inventory.Masters[1].ClientSettings = &config.ClientSettings{}
+	old, drains := client("c1"), client("s2")
+	old.ID, old.Status, old.ModifyIndex, old.Attributes = "id-0", "down", 99, map[string]string{"norca.version": "0.1.0"}
+	drains.Drain, drains.SchedulingEligibility = true, "ineligible"
+	f.clients = append(f.clients, old, drains)
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Clients), []string{"warn s2: ready, draining", "ok c1: ready, eligible"})
+	sameLines(t, linesOf(res.OtherNodes), nil)
+	sameLines(t, linesOf(res.Nodes)[3:], []string{"ok c1: running, v0.2.0"})
+	for status, want := range map[string]string{"down": "error c1: down, eligible", "disconnected": "error c1: disconnected, eligible", "initializing": "warn c1: initializing, eligible"} {
+		f.clients = []fakeClient{client("c1"), drains}
+		f.clients[0].Status = status
+		sameLines(t, linesOf(c.status(t, c.runner()).Clients)[1:], []string{want})
+	}
+	if l := res.Clients[1]; l.ID != "id-c1" || l.Status != "ready" || l.Eligibility != "eligible" {
+		t.Errorf("got %+v", l)
+	}
+}
+
+// A node without a hostname in the plan has the name of its machine, so its address tells.
+func TestStatus_NoHostname(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Inventory.Clients[0].Hostname, c.plan.Inventory.Masters[0].Hostname = "", ""
+	f.clients[0].Name, f.clients[0].Address = "machine", "10.0.1.1"
+	f.answers[healthPath] = `{"Healthy":true,"Servers":[{"Name":"other.eu","Address":"10.0.0.1:4647","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true}]}`
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Clients), []string{"ok 10.0.1.1: ready, eligible"})
+	sameLines(t, linesOf(res.Servers)[3:4], []string{"ok 10.0.0.1: leader, voter, not sealed"})
+	f.clients[0].Address = "10.0.1.7"
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"unknown 10.0.1.1: the plan has no hostname for it, and no client has its address"})
+}
+
+// The node list comes in pages, each once.
+func TestStatus_Pages(t *testing.T) {
+	old := nodesPerPage
+	nodesPerPage = 3
+	t.Cleanup(func() { nodesPerPage = old })
+	c, f := newStatusCluster(t, threeServers)
+	for i := range 6 {
+		f.clients = append(f.clients, client(fmt.Sprintf("x%d", i)))
+	}
+	res := c.status(t, c.runner())
+	if len(res.OtherNodes) != 6 || res.Level != LevelOK {
+		t.Errorf("got %+v", res.OtherNodes)
+	}
+	if n := count(f.calls, nodesPath) - count(f.calls, "filter="); n != 3 {
+		t.Errorf("%d pages: %q", n, f.calls)
+	}
+	// Servers that do not know pages would answer for ever.
+	f.answers[nodesPath] = `[{"ID":"a","Name":"a"},{"ID":"b","Name":"b"},{"ID":"c","Name":"c"}]`
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"unknown : the servers sent the same page of the node list again"})
+}
+
+const day = 24 * time.Hour
+
+// The machines of node scaling, and those that somebody joined by hand.
+func TestStatus_Scaled(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	down, join, old, lost, none := scaledClient("down", 40*day), scaledClient("join", 0), scaledClient("old-join", 0), scaledClient("lost-join", 0), scaledClient("none", 0)
+	down.Status = "down"
+	delete(none.meta, "norca.cert_expires")
+	for _, m := range []fakeClient{join, old, lost} {
+		delete(m.meta, "norca.cert_expires")
+		m.meta["norca.identity"] = "join"
+	}
+	f.clients = append(f.clients, client("hand"), scaledClient("fine", 6*day+time.Hour), scaledClient("ends", 4*day+time.Hour), scaledClient("ended", -time.Hour), down, join, old, lost, none)
+	f.records["join"], f.records["old-join"] = time.Now().Add(-50*time.Hour), time.Now().Add(-8*day)
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.OtherNodes), []string{"warn down: node scaling, down, eligible", "ok ended: node scaling, ready, eligible", "ok ends: node scaling, ready, eligible", "ok fine: node scaling, ready, eligible",
+		"ok hand: joined by hand, ready, eligible", "ok join: node scaling, ready, eligible", "ok lost-join: node scaling, ready, eligible", "ok none: node scaling, ready, eligible", "ok old-join: node scaling, ready, eligible"})
+	sameLines(t, linesOf(res.Certificates)[1:2], []string{"unknown node CA: certs/node-ca-eu.pem: it does not exist on this machine"})
+	sameLines(t, linesOf(res.Certificates)[6:], []string{
+		"ok scaled machines: 2 with a certificate that ends after DATE",
+		"error scaled machine ended: ended on DATE",
+		"warn scaled machine ends: ends on DATE, in 4 days",
+		"unknown scaled machine none: the machine does not say when its certificate ends",
+		"ok scaled machine join: norca-join renewed the certificate 2 days ago",
+		"unknown scaled machine lost-join: no join record, or the token has no right to list the Variables of the namespace norca-system",
+		"unknown scaled machine old-join: norca-join renewed the certificate 8 days ago, and it lives 7 days unless the operator was told otherwise",
+	})
+	if l := res.Certificates[8]; l.End == nil || l.ID != "id-ends" {
+		t.Errorf("got %+v", l)
+	}
+	// One request each for the machines, those of norca-join and the ends, and one for
+	// each machine that is near its end.
+	if count(f.calls, "filter=") != 3 || count(f.calls, "/v1/node/") != 3 || count(f.calls, varsPath) != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+
+	// Many machines at their end do not take a request each.
+	f.clients, f.calls = f.clients[:1], nil
+	for i := range 50 {
+		f.clients = append(f.clients, scaledClient(fmt.Sprintf("x%02d", i), time.Hour))
+	}
+	certs := linesOf(c.status(t, c.runner()).Certificates)[6:]
+	if len(certs) != 21 || certs[20] != "warn scaled machines: 30 more with a certificate that does not end after DATE" || count(f.calls, "/v1/node/") != 20 {
+		t.Errorf("%d requests, got %q", count(f.calls, "/v1/node/"), certs)
+	}
+	f.answers[nodesPath] = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	certs = linesOf(c.status(t, c.runner()).Certificates)[6:]
+	sameLines(t, certs, []string{"unknown scaled machines: the token has no right node:read"})
+}
+
+func TestScaledLimit(t *testing.T) {
+	for validity, want := range map[string]time.Duration{"": 5 * day, "60d": 5 * day, "24h": 2 * time.Hour, "3650d": 30 * day} {
+		s := &statusRun{Runner: &Runner{plan: &config.DeploymentPlan{NodeScaling: &config.NodeScalingConfig{Validity: validity}}}}
+		if got := s.scaledLimit(); got != want {
+			t.Errorf("%q: %s, want %s", validity, got, want)
+		}
+	}
+}
+
+// laterThan matches as the order of the days does.
+func TestLaterThan(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	start := time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC)
+	for range 3000 {
+		limit := start.Add(time.Duration(rng.IntN(12000)) * day).Format(time.DateOnly)
+		near := start.Add(time.Duration(rng.IntN(12000)) * day)
+		if rng.IntN(2) == 0 {
+			d, _ := time.Parse(time.DateOnly, limit)
+			near = d.Add(time.Duration(rng.IntN(80)-40) * day)
+		}
+		at := near.Format(time.RFC3339)
+		if got, want := regexp.MustCompile(laterThan(limit)).MatchString(at), at[:10] > limit; got != want {
+			t.Fatalf("%s after %s: %t, want %t", at, limit, got, want)
+		}
+	}
+}
+
+// The certificates of this machine: their ends, those that are not there, and no key.
+func TestStatus_LocalCertificates(t *testing.T) {
+	c, _ := newStatusCluster(t, threeServers)
+	dir := c.plan.BaseDir()
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	c.plan.Libvirt = &config.LibvirtConfig{Migration: &config.LibvirtMigration{Enabled: true}}
+	c.plan.Security.RegionLinks = &config.RegionLinksConfig{CA: config.LinkCAAutoGenerate, CADir: "links"}
+	c.plan.Security.VerifyHTTPSClient = true
+	c.plan.Security.PKI = &config.PKIConfig{GenerateWorkerPoolCert: true}
+	root, err := pki.NewCA("prod", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, left time.Duration, leaf bool) {
+		t.Helper()
+		b, err := root.IssueNodeCA("x", "eu", left, nil)
+		if leaf {
+			b, err = root.IssueFor(pki.ClientIdentity("eu"), left)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, dir, map[string]string{path: string(b.CertPEM)})
+	}
+	write("certs/norca-ca.pem", 1000*day, false)
+	write("certs/node-ca-eu.pem", 180*day, false)
+	write("certs/libvirt-ca-eu.pem", 400*day, false)
+	writeFiles(t, dir, map[string]string{"links/link-root.pem": "garbage"})
+	write("certs/cli.pem", 29*day+time.Hour, true)
+	res := c.status(t, c.runner())
+	got := linesOf(res.Certificates)
+	sameLines(t, append(got[:4:4], got[8:]...), []string{"ok cluster CA: ends on DATE", "ok node CA: ends on DATE", "ok libvirt CA: ends on DATE", "unknown link root: links/link-root.pem has no certificate that can be read",
+		"unknown client-pool.pem: certs/client-pool.pem: it does not exist on this machine", "warn cli.pem: ends on DATE, in 29 days"})
+	for _, l := range res.Certificates[:3] {
+		if l.End == nil || l.End.Before(time.Now()) {
+			t.Errorf("got %+v", l)
+		}
+	}
+
+	// No key is opened: they are no files that can be read.
+	for _, key := range []string{"certs/norca-ca-key.pem", "certs/node-ca-eu-key.pem", "certs/libvirt-ca-eu-key.pem", "links/link-root.key", "certs/cli-key.pem"} {
+		p := filepath.Join(dir, key)
+		if err := errors.Join(os.RemoveAll(p), os.MkdirAll(p, 0o750)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for host, h := range c.hosts {
+		h.before = func(what string) {
+			if strings.HasSuffix(what, "-key.pem") {
+				t.Errorf("%s: %s is read", host, what)
+			}
+		}
+	}
+	sameLines(t, linesOf(c.status(t, c.runner()).Certificates), got)
+	if n := len(res.Warnings); n != 0 {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+}
+
+// A CA is marked 180 days before its end, and one with a short life at its half.
+func TestStatus_CALimit(t *testing.T) {
+	now := time.Now()
+	s := &statusRun{now: now}
+	for _, tt := range []struct {
+		life, left time.Duration
+		want       string
+	}{
+		{3650 * day, 181 * day, LevelOK}, {3650 * day, 179 * day, LevelWarn}, {3650 * day, 0, LevelError}, {180 * day, 91 * day, LevelOK}, {180 * day, 89 * day, LevelWarn}, {365 * day, 181 * day, LevelOK},
+	} {
+		cert := issuedCert(now.Add(tt.left-tt.life), now.Add(tt.left))
+		d := lineDraft{}
+		s.sayEnd(&d, cert, caLimit(cert))
+		if got := d.line(); got.Level != tt.want {
+			t.Errorf("%s of %s: %s %s, want %s", tt.left, tt.life, got.Level, got.Detail, tt.want)
+		}
+	}
+	d := lineDraft{}
+	s.sayEnd(&d, issuedCert(now.Add(time.Hour), now.Add(1000*day)), certMinValidity)
+	if got := d.line(); got.Level != LevelError || !strings.HasPrefix(got.Detail, "is not valid before ") {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// Windows and OpenRC have their own service, paths and shell.
+func TestStatus_OtherSystems(t *testing.T) {
+	const windows = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security: {tls_enabled: true}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1, platform: windows, arch: amd64}
+  clients:
+    - {host: 10.0.0.2, hostname: c1, platform: windows, arch: amd64}
+`
+	c, f := newStatusCluster(t, windows)
+	c.hosts["10.0.0.2"].files[`C:\ProgramData\norca-deployer\restart-pending`] = []byte("x")
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Nodes), []string{"ok s1: running, v0.2.0", "warn c1: an apply left the restart of the agent open; running, v0.2.0"})
+	sameLines(t, linesOf(res.Certificates)[1:], []string{"ok node s1: ends on DATE", "ok node c1: ends on DATE; the running agent may still use an older one, as its restart is open"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	if count(f.calls, sealPath) != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+
+	c, _ = newStatusCluster(t, strings.Replace(threeServers, "security: {tls_enabled: true}", "security: {}", 1))
+	for _, h := range c.hosts {
+		h.probe = alpineProbe
+	}
+	answerFirst(c.hosts["10.0.1.1"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 3"), strings.HasPrefix(cmd, "rc-service norca status")
+	})
+	for _, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.HasPrefix(cmd, "systemctl") {
+				t.Errorf("an OpenRC node was sent %q", cmd)
+			}
+			return "", nil, false
+		})
+	}
+	res = c.status(t, c.runner())
+	sameLines(t, linesOf(res.Nodes)[2:], []string{"ok s3: running, v0.2.0", "error c1: the service does not run; v0.2.0"})
+	if len(res.Certificates) != 0 {
+		t.Errorf("without TLS there are no certificates: %+v", res.Certificates)
+	}
+}
+
+// The nodes are asked side by side, 20 at a time, each for as long as the limit. A node that
+// hangs after its login costs the limit once more.
+func TestStatus_ManyDeadNodes(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	setStatusLimit(t, limit)
+	c, _ := newStatusCluster(t, threeServers)
+	for i := range 60 {
+		c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, config.NodeConfig{Host: fmt.Sprintf("10.0.2.%d", i), Hostname: fmt.Sprintf("x%d", i)})
+	}
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	r := c.runner()
+	connect := r.connect
+	var mu sync.Mutex
+	now, most := 0, 0
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if !strings.HasPrefix(n.Hostname, "x") {
+			return connect(n)
+		}
+		mu.Lock()
+		now++
+		most = max(most, now)
+		mu.Unlock()
+		time.AfterFunc(limit*3/4, func() { mu.Lock(); now--; mu.Unlock() })
+		<-end
+		return nil, errors.New("late")
+	}
+	start := time.Now()
+	res, err := r.Status(t.Context(), "")
+	if took := time.Since(start); err != nil || took > 6*limit {
+		t.Errorf("error %v after %s", err, took)
+	}
+	if most > 20 || most < 10 {
+		t.Errorf("%d nodes at a time", most)
+	}
+	if got := linesOf(res.Nodes)[63]; len(res.Nodes) != 64 || got != "error x59: not reached: connection error: the node gave no answer within 300ms" {
+		t.Errorf("%d nodes, got %q", len(res.Nodes), got)
+	}
+	sameLines(t, linesOf(res.Clients)[:1], []string{"ok c1: ready, eligible"})
+}
+
+// A bastion that takes the connection and says nothing costs the limit, and not the longer
+// wait of an apply. The nodes behind it are lines.
+func TestStatus_DeadBastion(t *testing.T) {
+	setStatusLimit(t, 300*time.Millisecond)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	plan := loadPlan(t, `metadata: {name: prod, region: eu}
+inventory:
+  bastions: [{name: door, host: 127.0.0.1, ssh_port: `+port+`, ssh_user: jump, ssh_password: b, host_key_checking: "off"}]
+  masters:
+    - {host: 10.9.0.1, hostname: s1, connection: {bastion: door, ssh_user: root, ssh_password: b}}
+    - {host: 10.9.0.2, hostname: s2, connection: {bastion: door, ssh_user: root, ssh_password: b}}
+    - {host: 10.9.0.3, hostname: s3, connection: {bastion: door, ssh_user: root, ssh_password: b}}
+`)
+	start := time.Now()
+	res, err := NewRunner(plan, nil).Status(t.Context(), "")
+	if took := time.Since(start); err != nil || took > 3*time.Second {
+		t.Fatalf("error %v after %s", err, took)
+	}
+	for _, n := range res.Nodes {
+		if n.Level != LevelError || !strings.Contains(n.Detail, "bastion door") {
+			t.Errorf("got %+v", n)
+		}
+	}
+}
+
+// Of the servers that see the leader one with Windows is asked last.
+func TestStatus_WindowsServerLast(t *testing.T) {
+	c, f := newStatusCluster(t, strings.Replace(threeServers, "hostname: s1}", "hostname: s1, platform: windows, arch: amd64}", 1))
+	if res := c.status(t, c.runner()); res.Level != LevelOK {
+		t.Errorf("got %+v", res)
+	}
+	if count(f.calls, "10.0.0.1 ") != 1 || count(f.calls, "10.0.0.2 "+nodesPath) != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+// A node that stops to answer after its login.
+func TestStatus_NodeHangs(t *testing.T) {
+	setStatusLimit(t, 200*time.Millisecond)
+	c, _ := newStatusCluster(t, threeServers)
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	answerFirst(c.hosts["10.0.1.1"], func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "systemctl is-active") {
+			<-end
+		}
+		return "", nil, false
+	})
+	start := time.Now()
+	res, err := c.runner().Status(t.Context(), "")
+	if err != nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("error %v after %s", err, time.Since(start))
+	}
+	if got := linesOf(res.Nodes)[3]; !strings.HasPrefix(got, "error c1: reached, but it could not be read: ") || !strings.Contains(got, "no answer within 200ms") {
+		t.Errorf("got %q", got)
+	}
+	sameLines(t, linesOf(res.Certificates)[4:], []string{"unknown node c1: the node could not be read"})
+	if n := res.Nodes[3]; n.Reached == nil || !*n.Reached || n.Running != nil || n.RestartPending != nil {
+		t.Errorf("got %+v", n)
+	}
+}
+
+// Nodes that no apply was on, and those that the plan does not have any more.
+func TestStatus_PlanAndInstalled(t *testing.T) {
+	c, f := newStatusCluster(t, twoClientsPlan+"    - {host: 10.0.0.4, hostname: c3}\n")
+	clients := c.plan.Inventory.Clients
+	fresh := newPreviewHost(c.plan, "", debianProbe)
+	fresh.fresh, fresh.answer = true, func(cmd string) (string, error, bool) {
+		switch {
+		case strings.HasPrefix(cmd, "systemctl is-active"), strings.HasSuffix(cmd, "norca' version"):
+			return "", errors.New("exit status 127"), true
+		}
+		return "", nil, false
+	}
+	c.hosts["10.0.0.9"] = fresh
+	c.plan.Inventory.Clients = []config.NodeConfig{clients[0], {Host: "10.0.0.9", Hostname: "c9", Connection: clients[0].Connection}}
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c3"}}
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Nodes)[1:], []string{"ok c1: running, v0.2.0", "warn c9: no apply has installed Norca here", "warn c2: an apply installed it, and it is not in the plan", "unknown c3: not read: the next apply decommissions it"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible", "unknown c9: no apply has installed Norca here"})
+	sameLines(t, linesOf(res.OtherNodes), []string{"ok c2: installed by an apply, ready, eligible", "ok c3: installed by an apply, ready, eligible"})
+	sameLines(t, linesOf(res.Certificates)[3:], []string{"unknown node c9: no apply has installed Norca here"})
+	if count(f.calls, "filter=") != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+// The last backup, and what its schedule says.
+func TestStatus_Backup(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Backup = &config.BackupConfig{Enabled: true}
+	at := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339) }
+	for _, tt := range []struct{ answer, want string }{
+		{`{"Backups":[{"ID":"d","Status":"deleting"},{"ID":"b","Status":"complete","CompletedAt":"` + at(61*time.Minute) + `"}]}`, "ok last backup: complete, 1 hour ago"},
+		{`{"Backups":[{"ID":"b","Status":"complete","CompletedAt":"` + at(3*day) + `"}],"Schedule":{"Overdue":true}}`, "warn last backup: the next one is overdue; complete, 3 days ago"},
+		{`{"Backups":[{"ID":"b","Status":"partial","StatusDescription":"one file","StartedAt":"` + at(10*time.Second) + `"}],"Schedule":{"LastSuccess":"` + at(2*time.Hour) + `"}}`,
+			"warn last backup: partial, less than a minute ago: one file; the last good one is from 2 hours ago"},
+		{`{"Backups":[{"ID":"b","Status":"failed","CompletedAt":"` + at(5*time.Minute) + `"}]}`, "error last backup: failed, 5 minutes ago; no backup of the schedule was good until now"},
+		{`{"Backups":[{"ID":"b","Status":"complete","CompletedAt":"` + at(5*time.Minute) + `"}],"Schedule":{"MissingKeys":[{}],"SigningKeyMissing":true}}`,
+			"warn last backup: it lacks keys that its state needs; the servers have no key to sign backups, and signed them before; complete, 5 minutes ago"},
+		{`{}`, "warn last backup: there is no backup yet"},
+	} {
+		f.answers[backupsPath] = tt.answer
+		sameLines(t, linesOf(c.status(t, c.runner()).Backup), []string{tt.want})
+	}
+}
+
+// Every server stops to answer in the middle: what they said stays, and the rest says why it
+// is unknown. Each of them costs the limit once.
+func TestStatus_ServersStop(t *testing.T) {
+	setStatusLimit(t, 200*time.Millisecond)
+	c, _ := newStatusCluster(t, threeServers)
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	for _, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, healthPath) {
+				<-end
+			}
+			return "", nil, false
+		})
+	}
+	start := time.Now()
+	res, err := c.runner().Status(t.Context(), "")
+	if err != nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("error %v after %s", err, time.Since(start))
+	}
+	sameLines(t, linesOf(res.Servers)[:2], []string{"ok leader: s1", "ok peers: 3, as in the plan"})
+	sameLines(t, linesOf(res.Nodes)[:1], []string{"ok s1: running, v0.2.0"})
+	for _, l := range append(res.Servers[2:], res.Clients...) {
+		if l.Level != LevelUnknown || !strings.Contains(l.Detail, "no server answers any more: ") {
+			t.Errorf("got %+v", l)
+		}
+	}
+}
+
+// The end of the context while the servers are asked for the leader is no fault of theirs.
+func TestStatus_InterruptedAtTheLeader(t *testing.T) {
+	c, _ := newStatusCluster(t, threeServers)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, leaderPath) {
+				cancel()
+			}
+			return "", nil, false
+		})
+	}
+	res, err := c.runner().Status(ctx, "")
+	if !errors.Is(err, context.Canceled) || res == nil {
+		t.Fatalf("error %v", err)
+	}
+	for _, l := range append(res.Servers, res.Clients...) {
+		if l.Level != LevelUnknown || l.Detail != "interrupted" {
+			t.Errorf("got %+v", l)
+		}
+	}
+}
+
+// The end of the context ends the reading, with what was read until then.
+func TestStatus_Interrupted(t *testing.T) {
+	c, _ := newStatusCluster(t, threeServers)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, healthPath) {
+				cancel()
+			}
+			return "", nil, false
+		})
+	}
+	res, err := c.runner().Status(ctx, "")
+	if !errors.Is(err, context.Canceled) || res == nil {
+		t.Fatalf("error %v", err)
+	}
+	sameLines(t, linesOf(res.Servers)[:3], []string{"ok leader: s1", "ok peers: 3, as in the plan", "unknown autopilot: interrupted"})
+	sameLines(t, linesOf(res.Clients), []string{"unknown : interrupted"})
+	sameLines(t, linesOf(res.Nodes)[:1], []string{"ok s1: running, v0.2.0"})
+	if res.Level != LevelUnknown {
+		t.Errorf("level %s", res.Level)
+	}
+}
+
+func TestStatusReads(t *testing.T) {
+	for _, call := range []string{"GET /v1/status/leader?stale", "GET /v1/nodes?per_page=1", "GET /v1/node/abc", "GET /v1/operator/seal", "GET /v1/vars?prefix=x"} {
+		if method, path, _ := strings.Cut(call, " "); !statusReads(method, path) {
+			t.Errorf("%s is refused", call)
+		}
+	}
+	for _, call := range []string{"PUT /v1/nodes", "POST /v1/operator/seal", "GET /v1/node/abc/purge", "GET /v1/node/", "GET /v1/var/x", "GET /v1/client/gc", "PUT /v1/operator/backups", "GET /v1/agent/self", "GET /v1/operator/keyring"} {
+		if method, path, _ := strings.Cut(call, " "); statusReads(method, path) {
+			t.Errorf("%s is sent", call)
+		}
+	}
+}
+
+// issuedCert is a certificate with these dates and nothing else.
+func issuedCert(from, to time.Time) *x509.Certificate {
+	return &x509.Certificate{NotBefore: from, NotAfter: to}
+}

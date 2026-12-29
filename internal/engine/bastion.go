@@ -113,6 +113,11 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 
 	r.printf("    -> [bastion %s] Connecting (%s)...\n", b.Name, addr)
 
+	timeout := sshTimeout
+	if r.reading != nil {
+		timeout = min(timeout, r.reading.limit)
+	}
+
 	// The tunnel names the bastion in its errors.
 	tunnel, err := connector.NewSSHTunnel(connector.TunnelOptions{
 		Name:            b.Name,
@@ -124,7 +129,7 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 		KeyPassphrase:   passphrase,
 		Password:        password,
 		HostKeyCallback: check,
-		Timeout:         sshTimeout,
+		Timeout:         timeout,
 		KeepRefusal:     true,
 	})
 	if err != nil {

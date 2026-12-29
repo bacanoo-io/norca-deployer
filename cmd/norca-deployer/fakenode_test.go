@@ -454,9 +454,15 @@ func (c *fakeCluster) tree() map[string]string {
 	return res
 }
 
-// readPlan runs the command plan with more arguments. It must change nothing, neither on
-// a node nor beside the plan, and close its connections.
+// readPlan runs the command plan with more arguments.
 func (c *fakeCluster) readPlan(args ...string) (code int, stdout, stderr string) {
+	c.t.Helper()
+	return c.read("plan", args...)
+}
+
+// read runs a command that only reads, with more arguments. It must change nothing,
+// neither on a node nor beside the plan, and close its connections.
+func (c *fakeCluster) read(command string, args ...string) (code int, stdout, stderr string) {
 	c.t.Helper()
 	before := c.tree()
 	for _, h := range c.nodes {
@@ -464,7 +470,7 @@ func (c *fakeCluster) readPlan(args ...string) (code int, stdout, stderr string)
 		h.writes = nil
 		h.mu.Unlock()
 	}
-	code, stdout, stderr = execute(c.t, append([]string{"plan", "-c", c.plan}, args...)...)
+	code, stdout, stderr = execute(c.t, append([]string{command, "-c", c.plan}, args...)...)
 	if after := c.tree(); !maps.Equal(before, after) {
 		c.t.Errorf("the directory of the plan changed: %q, before it was %q", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 	}

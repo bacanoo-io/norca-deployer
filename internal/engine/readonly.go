@@ -76,6 +76,8 @@ type reading struct {
 	stop context.CancelFunc
 	// unhook takes the run from Runner.Abort, which may live longer.
 	unhook func() bool
+	// limit is how long the run waits for one answer of a node.
+	limit time.Duration
 	// dir is a temporary directory for the files of the run: new host keys, and
 	// downloads, of which a copy goes to the cache.
 	dir string
@@ -101,7 +103,7 @@ func (r *Runner) openReadOnly(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("a temporary directory for this run: %w", err)
 	}
-	rd := &reading{dir: dir, reached: map[*config.NodeConfig]bool{}}
+	rd := &reading{dir: dir, limit: readLimit, reached: map[*config.NodeConfig]bool{}}
 	rd.ctx, rd.stop = context.WithCancel(ctx)
 	rd.unhook = context.AfterFunc(r.abortCtx(), rd.stop)
 	r.reading = rd
@@ -257,17 +259,17 @@ func (rd *reading) Write(p []byte) (int, error) {
 
 // openConn connects a node. A run that only reads gets a connection that
 // records changes, and closes the one below it at its end. A node that stops to
-// answer holds it up for readLimit.
+// answer holds it up for the limit of the run.
 func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) {
 	rd := r.reading
 	if rd == nil {
 		return r.connect(node)
 	}
-	conn, err := connector.Limited(rd.ctx, readLimit, func() (connector.Connector, error) { return r.connect(node) })
+	conn, err := connector.Limited(rd.ctx, rd.limit, func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {
 		return nil, err
 	}
-	conn = connector.Limit(rd.ctx, conn, readLimit)
+	conn = connector.Limit(rd.ctx, conn, rd.limit)
 	rd.mu.Lock()
 	defer rd.mu.Unlock()
 	rd.conns = append(rd.conns, conn)

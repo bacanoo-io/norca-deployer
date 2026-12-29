@@ -86,21 +86,7 @@ func (r *Runner) openTarget(t *target) error {
 // lead to another node of the plan by mistake, and it has to be this node
 // that is refused then (ForwardedHostKeyCallback), not the one that is right.
 func (r *Runner) probeAll(ctx context.Context, ts []*target) {
-	var others, forwarded []*target
-	for _, t := range ts {
-		if t.node.Connection.ForwardPort != 0 {
-			forwarded = append(forwarded, t)
-		} else {
-			others = append(others, t)
-		}
-	}
-	r.probe(ctx, others)
-	r.probe(ctx, forwarded)
-}
-
-// probe is probeAll for nodes that are connected at the same time.
-func (r *Runner) probe(ctx context.Context, ts []*target) {
-	r.eachNode(ts, func(t *target) {
+	r.eachForwardedLast(ts, func(t *target) {
 		if ctx.Err() != nil {
 			t.err = interrupted(ctx, "the connection to the node")
 			return
@@ -109,6 +95,21 @@ func (r *Runner) probe(ctx context.Context, ts []*target) {
 			t.err = probeLibvirtRecord(t)
 		}
 	})
+}
+
+// eachForwardedLast is eachNode for the first connection of the nodes, in the order that
+// probeAll needs.
+func (r *Runner) eachForwardedLast(ts []*target, do func(*target)) {
+	var others, forwarded []*target
+	for _, t := range ts {
+		if t.node.Connection.ForwardPort != 0 {
+			forwarded = append(forwarded, t)
+		} else {
+			others = append(others, t)
+		}
+	}
+	r.eachNode(others, do)
+	r.eachNode(forwarded, do)
 }
 
 // probeLibvirtRecord reads the libvirt record of a Linux node, whatever
