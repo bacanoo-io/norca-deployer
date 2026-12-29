@@ -455,6 +455,8 @@ GitHub release.
 
 ### Removed
 
+- `backup.encryption.auto_generate_age_key`: nothing read this key, and Norca makes no age key. A plan that has it gets
+  the error of an unknown key. The recipients in `backup.encryption.recipients` are public keys that you make yourself.
 - `rigger.run_on`, `rigger.mode` and `rigger.binary`: every stack is evaluated by the servers. A plan with one of
   them is refused with `rigger.<key> is no longer supported: every stack is evaluated by the servers; remove it`.
   `norca rigger` on the first server, the `rigger` program of the operator machine and the local port the deployer

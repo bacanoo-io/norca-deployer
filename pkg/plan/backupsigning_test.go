@@ -69,3 +69,17 @@ func TestBackupSigningValidate(t *testing.T) {
 		}
 	}
 }
+
+// The recipients are the only key of the encryption: Norca makes no age key, so a plan that asks
+// for one must not load as if it had one.
+func TestBackupEncryptionMakesNoKey(t *testing.T) {
+	for format, text := range map[Format]string{
+		FormatYAML: "backup:\n  encryption:\n    auto_generate_age_key: true\n    recipients: [age1abc]\n",
+		FormatHCL:  "backup {\n  encryption {\n    auto_generate_age_key = true\n    recipients = [\"age1abc\"]\n  }\n}\n",
+	} {
+		_, err := Parse([]byte(text), format, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), `unknown key "auto_generate_age_key"`) {
+			t.Errorf("%s: got %v", format, err)
+		}
+	}
+}
