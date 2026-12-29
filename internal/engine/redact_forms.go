@@ -18,6 +18,10 @@ import (
 // it.
 var noSecretRe = regexp.MustCompile(`^(?i:true|false|yes|no|on|off|none|null|default|auto|enabled|disabled|required|optional|norca|rsa|ecdsa|ed25519|[0-9]{1,6}([smhd%]|ms|[KMGT]i?B?)?)$`)
 
+// windowsCalls are the functions of Windows that an error of Go begins with.
+const windowsCalls = `CreateFile|CreateProcess|DeleteFile|DeviceIoControl|DuplicateHandle|FindFirstFile|FindNextFile|FormatMessage|GetExitCodeProcess|` +
+	`GetFileAttributesEx|GetFileInformationByHandle(?:Ex)?|GetFileType|GetFinalPathNameByHandle|MoveFileEx|OpenProcess|RemoveDirectory|SetFileInformationByHandle|TerminateProcess|WaitForSingleObject`
+
 // maskedName is the name of a setting with a secret, as a message has it.
 const maskedName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|encrypt)[\w.-]*`
 
@@ -31,7 +35,7 @@ var (
 	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|"[^"\r\n]*|'[^'\r\n]*|[^\s"',;)]+)`)
 	// sentenceRe is how a sentence goes on: "token: open /a: no such file",
 	// "a bearer token is missing", "token: CreateFile a: Access is denied".
-	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|(?:[A-Z][a-z]+){2,}|HTTP|EOF):?[ \t]+[^\s]`)
+	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|` + windowsCalls + `|HTTP|EOF):?[ \t]+[^\s]`)
 	// noValueRe is what an error has after "NAME:" that is no secret: the path of a
 	// file, a status or a count. A password can begin with a slash too, so a path has
 	// two parts, and small letters or a colon after it.
@@ -84,9 +88,9 @@ func hideNamedValues(s string) string {
 		value := valueRe.FindString(rest)
 		if m[2] < 0 { // no "="
 			name := s[m[4]:m[5]]
-			isFlag := flagRe.MatchString(name)
+			isFlag := flagRe.MatchString(name) // no sentence goes on after a flag
 			afterColon := strings.HasSuffix(strings.TrimRight(name, " \t"), ":")
-			if sentenceRe.MatchString(rest) || afterColon && noValueRe.MatchString(value) || isFlag && (strings.HasPrefix(value, "-") || pathFlagRe.MatchString(name)) {
+			if !isFlag && sentenceRe.MatchString(rest) || afterColon && noValueRe.MatchString(value) || isFlag && (strings.HasPrefix(value, "-") || pathFlagRe.MatchString(name)) {
 				value = ""
 			}
 		}

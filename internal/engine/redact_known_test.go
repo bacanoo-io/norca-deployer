@@ -72,6 +72,21 @@ func TestShownDiff_SecretOverLines(t *testing.T) {
 	}
 }
 
+// After the name of a password a word of two parts is a value, unless Windows has a
+// function of that name, and a flag has no sentence.
+func TestRedactor_NoSentence(t *testing.T) {
+	const no = notShown
+	sameTexts(t, map[string]string{
+		"password: SecretHunter and more":   "password: " + no + " and more",
+		"--password HunterSecret --user b":  "--password " + no + " --user b",
+		"--password hunter and more":        "--password " + no + " and more",
+		"Bearer OpenHunter is bad":          "Bearer " + no + " is bad",
+		"token: CreateFile a: Access is no": "token: CreateFile a: Access is no",
+		"token: FindFirstFile a: not found": "token: FindFirstFile a: not found",
+		"password: permission denied":       "password: permission denied",
+	})
+}
+
 // A URL in a Variable gives its password, also when it is only a word in the text.
 func TestPlanSecrets_URLOfAVariable(t *testing.T) {
 	p := &config.DeploymentPlan{Secrets: &config.SecretsConfig{Bootstrap: []config.BootstrapSecret{
