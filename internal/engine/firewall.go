@@ -39,8 +39,20 @@ func (r *Runner) configureFirewall(t *target) error {
 		return nil
 	}
 	res, err := firewall.Configure(t.conn, spec)
-	if (errors.Is(err, firewall.ErrNoProgram) || err == nil && res.Backend == firewall.BackendNone) && t.leftOpen(firewallRules) {
-		return nil
+	switch {
+	case errors.Is(err, firewall.ErrNoProgram):
+		if t.leftOpen(firewallRules, err.Error()) {
+			return nil
+		}
+	case err == nil && res.Backend == firewall.BackendNone:
+		if t.leftOpen(firewallRules, res.Warnings[0]) {
+			return nil
+		}
+	case err == nil && p != nil && res.Backend == firewall.BackendIPTables:
+		// The package of a firewall program can come as a dependency.
+		if on := pendingAny(p); on != "" {
+			fmt.Printf("    [WARN] [%s] firewall: %s can bring nftables, ufw or firewalld, which apply then uses in place of iptables\n", t.node.Host, on)
+		}
 	}
 	if err == nil && t.hostDNSPending != "" {
 		dependsOn(p, "firewall: 53/udp and 53/tcp from the subnet of docker0", t.hostDNSPending)

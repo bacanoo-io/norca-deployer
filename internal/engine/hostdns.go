@@ -31,7 +31,7 @@ func (r *Runner) configureHostDNS(t *target) error {
 	// The steps print the warnings.
 	res, err := dns.Apply(r.abortCtx(), t.conn, t.node.Host, string(t.facts.Init), fwd)
 	if err != nil {
-		if t.leftOpen(dns.StepName) {
+		if res != nil && res.Missing() && t.leftOpen(dns.StepName, err.Error()) {
 			if enabled && fwd.Docker {
 				t.hostDNSPending = pendingAny(t.preview())
 			}

@@ -1128,11 +1128,11 @@ func (r *Runner) prepareHostVolumes(t *target) error {
 // it leads to, as for chown. "USER:" means the login group of the user, which
 // nobody asks for here, so it never fits.
 func hasOwner(conn connector.Connector, path, owner string) (bool, error) {
-	out, err := connector.Query(conn, "stat -L -c '%U %G %u %g' "+connector.ShellQuote(path)+" 2>/dev/null || true")
+	out, err := connector.QueryStdout(conn, "stat -L -c '%U:%G:%u:%g' "+connector.ShellQuote(path)+" 2>/dev/null || true")
 	if err != nil {
 		return false, fmt.Errorf("the owner of %s: %w (output: %s)", path, err, strings.TrimSpace(out))
 	}
-	f := strings.Fields(out)
+	f := strings.Split(strings.TrimSpace(out), ":") // a name can have a space, but no colon
 	user, group, both := strings.Cut(owner, ":")
 	if len(f) != 4 || both && group == "" {
 		return false, nil

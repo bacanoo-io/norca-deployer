@@ -62,10 +62,11 @@ func dependsOn(p *connector.PreviewConn, what, on string) {
 	p.Record(connector.NodeChange{Kind: connector.ChangeRun, What: what, DependsOn: on})
 }
 
-// leftOpen says whether an error in a preview can come from something that the
-// run brings to the node before. Then it is recorded as such and is no error. A
-// node that does not answer is one.
-func (t *target) leftOpen(what string) bool {
+// leftOpen says whether something that a node lacks can come with what the run
+// does before. Then a preview records it with now, what is wrong today, and it is
+// no error. The caller asks only for an error that this can cure. A node that
+// does not answer is one that stays.
+func (t *target) leftOpen(what, now string) bool {
 	p := t.preview()
 	if p == nil {
 		return false
@@ -77,6 +78,6 @@ func (t *target) leftOpen(what string) bool {
 	if _, err := connector.Holds(p, ":"); err != nil {
 		return false
 	}
-	dependsOn(p, what, on)
+	dependsOn(p, what+" (now: "+now+")", on)
 	return true
 }

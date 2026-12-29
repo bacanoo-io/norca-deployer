@@ -6,6 +6,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +31,16 @@ func TestLinuxUninstallPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		events := filepath.Join(root, "cgroup/nomad.slice/cgroup.events")
+		tasks := func(populated string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(events), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(events, []byte("populated "+populated+"\nfrozen 0\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		containers := filepath.Join(root, "containers")
 		if err := os.WriteFile(containers, []byte("c1\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -40,7 +51,7 @@ func TestLinuxUninstallPreview(t *testing.T) {
 		})
 		run := func(script string) string {
 			t.Helper()
-			script = "log() { printf 'log %s\\n' \"$*\"; }\n" + strings.ReplaceAll(script, "/var/lib/norca-deployer", posix+"/deployer")
+			script = "log() { printf 'log %s\\n' \"$*\"; }\n" + strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(script)
 			out, err := shelltest.Run(t, shell, bin, script)
 			if err != nil {
 				t.Fatalf("%v\n%s", err, out)
@@ -57,6 +68,10 @@ func TestLinuxUninstallPreview(t *testing.T) {
 			"removed ROOT/etc/norca/tls/ca.pem\n", "removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n"}
 		want(false, agent...)
 		want(true, append(agent, "removed ROOT/data\n", "removed ROOT/log\n")...)
+		tasks("1")
+		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
+		tasks("0") // as after the kill
+		want(false, agent...)
 		run(linuxUninstallScript(p, true, ""))
 		want(true)
 		if _, err := os.Stat(filepath.Join(root, "bin/mine")); err != nil {

@@ -12,10 +12,12 @@ package engine
 //	go test -tags pwshlocal -run TestLocal -v ./internal/engine/
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,7 +25,10 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 )
 
@@ -63,6 +68,15 @@ func TestLocalCLI(t *testing.T) {
 	}
 	cli := first.cli(r, "s3cret")
 	dir := filepath.Join(first.paths.DataDir, "deployer")
+	// A preview makes no directory for the private files.
+	planned := first.cli(r, "s3cret")
+	planned.conn = connector.Preview(first.conn)
+	if _, err := planned.run(reads, []string{"wanted"}, []byte("wanted line\r\n")); !errors.Is(err, connector.ErrNotCompared) {
+		t.Errorf("a preview without the directory: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the preview made the directory: %v", err)
+	}
 	for word, ok := range map[string]bool{"wanted": true, "missing": false} {
 		if err := windowsdir.Secure(first.conn, "", dir); err != nil {
 			t.Fatal(err)
@@ -83,6 +97,13 @@ func TestLocalCLI(t *testing.T) {
 		out, err := cli.run(reads, []string{word}, []byte("other\r\nwanted line\r\n"))
 		if ok && (err != nil || strings.TrimSpace(out) != "wanted line") || !ok && err == nil {
 			t.Errorf("%s: %q, %v", word, out, err)
+		}
+		if ok {
+			planned := first.cli(r, "s3cret")
+			planned.conn = connector.Preview(first.conn)
+			if out, err := planned.run(reads, []string{word}, []byte("wanted line\r\n")); err != nil || strings.TrimSpace(out) != "wanted line" {
+				t.Errorf("a preview: %q, %v", out, err)
+			}
 		}
 		left, err := os.ReadDir(dir)
 		if err != nil || len(left) != 2 || left[0].Name() != "cli-fedcba9876543210.token" || left[1].Name() != "client.txt" {
@@ -147,5 +168,59 @@ func TestLocalUninstall(t *testing.T) {
 	defer func() { _ = open.Close() }()
 	if out, err := run(windowsUninstallScript(p, true)); err == nil {
 		t.Errorf("a directory that stays is no error, output %q", out)
+	}
+}
+
+// The preview of the uninstall says what the script then removes, and ends well
+// on a node without its directories.
+func TestLocalUninstall_Preview(t *testing.T) {
+	all := []string{`bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `apps\a.txt`}
+	for name, tt := range map[string]struct{ has, want []string }{
+		"nothing":            {},
+		"an empty directory": {has: []string{`config\tls`}},
+		"everything":         {has: all, want: []string{`bin\norca.exe`, `config\tls\ca.pem`, `deployer`, `data`, `apps`, `config\tls\admission-a.pem`}},
+	} {
+		p, run := uninstallNode(t, tt.has...)
+		preview := func() (removed []string) {
+			t.Helper()
+			out, err := run(windowsUninstallPreview(p, true))
+			if err != nil {
+				t.Errorf("%s: %v, output %q", name, err, out)
+			}
+			for line := range strings.Lines(out) {
+				path, err := filepath.Rel(filepath.Dir(p.BinDir), strings.TrimPrefix(strings.TrimSpace(line), "removed "))
+				if err != nil {
+					t.Fatal(err)
+				}
+				removed = append(removed, path)
+			}
+			return removed
+		}
+		if got := preview(); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+		if out, err := run(windowsUninstallScript(p, true)); err != nil {
+			t.Errorf("%s: %v, output %q", name, err, out)
+		}
+		if got := preview(); len(got) != 0 {
+			t.Errorf("%s, after the uninstall: %q", name, got)
+		}
+	}
+}
+
+// Each other preview of a Windows node ends well on this machine, which has no
+// agent. They only read.
+func TestLocalPreviews(t *testing.T) {
+	p, _ := uninstallNode(t)
+	for name, steps := range map[string][]step.Step{"service": service.Windows{}.InstallSteps(p, service.Unit{}),
+		"service removed": service.Windows{}.RemoveSteps(p), "tuning": tuning.Windows{}.Steps()} {
+		for _, s := range steps {
+			if s.Preview == "" || strings.Contains(s.Preview, "Set-") || strings.Contains(s.Preview, "Remove-") || strings.Contains(s.Preview, "New-Service") {
+				t.Fatalf("%s: no preview, or one that changes this machine: %s", name, s.Preview)
+			}
+			if out, err := (localWindows{}).ExecuteCommand(s.Preview); err != nil {
+				t.Errorf("%s: %v, output %q", name, err, out)
+			}
+		}
 	}
 }

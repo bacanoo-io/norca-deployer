@@ -643,7 +643,7 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
-// the directories that the node has, and the containers of the agent.
+// the directories that the node has, and the containers and tasks of the agent.
 func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string {
 	q := connector.ShellQuote
 	paths := linuxAgentFiles(p) + " /var/lib/norca-deployer"
@@ -652,6 +652,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 	}
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
+		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
 		"done\n"
@@ -681,7 +682,8 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		quoted = append(quoted, connector.PSQuote(f))
 	}
 	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
-		"Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { \"removed $($_.FullName)\" }"
+		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) +
+		" | ForEach-Object { \"removed $($_.FullName)\" } }"
 }
 
 // windowsUninstallScript removes what the deployer wrote on a Windows node, with

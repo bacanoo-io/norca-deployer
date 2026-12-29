@@ -270,10 +270,15 @@ type cliNode struct {
 	// aborted: the context of the connection is done, so that it runs no
 	// command but a CleanupNode.
 	aborted bool
+	// rights is the answer of a Windows node about the directory of the files.
+	rights string
 }
 
 func (n *cliNode) ExecuteCommand(cmd string) (string, error) {
 	n.Commands = append(n.Commands, cmd)
+	if strings.Contains(cmd, "\nsecure_dir ") {
+		return n.rights, nil
+	}
 	if n.onCall != nil && (strings.Contains(cmd, "/norca'") || strings.Contains(cmd, `\norca.exe'`)) {
 		if err := n.onCall(cmd); err != nil {
 			return "", err
@@ -500,6 +505,7 @@ func TestRemoteCLI_ReadsOverAPreview(t *testing.T) {
 		c := cli("t0ken")
 		p := connector.Preview(node)
 		c.conn = p
+		node.Dirs[cliStateDir] = 0o700
 		var token, body string
 		node.onCall = func(cmd string) error {
 			token, body = string(node.Files[callFile(cmd, secret)]), string(node.Files[callFile(cmd, "body")])
@@ -520,6 +526,41 @@ func TestRemoteCLI_ReadsOverAPreview(t *testing.T) {
 		}
 		if ch := p.Changes(); len(ch) != 0 {
 			t.Errorf("changes %+v", ch)
+		}
+		if !maps.Equal(node.Dirs, map[string]os.FileMode{cliStateDir: 0o700}) {
+			t.Errorf("directories %v", node.Dirs)
+		}
+	})
+}
+
+// A preview makes no directory for the private files and gives none its rights.
+// Without a safe one the call says that it is not possible, and nothing of it is
+// on the node.
+func TestRemoteCLI_PreviewWithoutASafeDirectory(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, _ string) {
+		for name, dirs := range map[string]map[string]os.FileMode{"missing": {}, "open to others": {cliStateDir: 0o755}} {
+			before := maps.Clone(dirs)
+			node.Dirs, node.Commands, node.rights = dirs, nil, "changed "+cliStateDir+"\r\n"
+			p := connector.Preview(node)
+			// The run would make it before the call, which helps a preview little.
+			if err := p.MkdirAll(cliStateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c := cli("t0ken")
+			c.conn = p
+			_, err := c.run(reads, []string{"job", "plan", "-"}, []byte("a job"))
+			if !errors.Is(err, connector.ErrNotCompared) || !strings.Contains(err.Error(), "or others can open it") {
+				t.Errorf("%s: err %v", name, err)
+			}
+			if len(node.Files) != 0 || !maps.Equal(node.Dirs, before) || slices.ContainsFunc(node.Commands, func(cmd string) bool {
+				return strings.Contains(cmd, "norca") && !strings.Contains(cmd, "\nsecure_dir ")
+			}) {
+				t.Errorf("%s: files %v, directories %v, commands %q", name, node.Files, node.Dirs, node.Commands)
+			}
+			ch := p.Changes()
+			if last := ch[len(ch)-1]; len(ch) != 2 || last.Kind != connector.ChangeUnknown || last.What != "norca job plan -" {
+				t.Errorf("%s: changes %+v", name, ch)
+			}
 		}
 	})
 }
@@ -562,6 +603,7 @@ func TestRemoteAPI_ReadOfAStack(t *testing.T) {
 	_, node, cli := func() (*Runner, *cliNode, *remoteCLI) {
 		r, first, _ := bootstrapRunner(t, bootstrapPlan)
 		node := &cliNode{FakeConnector: connector.NewFakeConnector()}
+		node.Dirs[cliStateDir] = 0o700
 		first.conn = connector.Preview(node)
 		return r, node, first.cli(r, "")
 	}()

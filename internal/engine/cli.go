@@ -157,6 +157,26 @@ const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -nam
 // here in a preview.
 func (c *remoteCLI) files() connector.Connector { return connector.BelowPreview(c.conn) }
 
+// closeDir runs closing, which makes the directory of the private files one that
+// only the administrator can open. A preview changes neither: it looks whether
+// that is so on the node, and otherwise the call is not possible. The state of
+// the node counts, and not what the run would make of it before.
+func (c *remoteCLI) closeDir(args []string, dir string, closing func(connector.Connector) error) error {
+	p, ok := c.conn.(*connector.PreviewConn)
+	if !ok {
+		return closing(c.conn)
+	}
+	now := connector.Preview(c.files())
+	if err := closing(now); err != nil {
+		return err
+	}
+	if len(now.Changes()) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is not on the node, or others can open it, and only an apply makes it safe for the private files of a call: %w",
+		dir, p.Refuse("norca "+strings.Join(args, " ")))
+}
+
 func (c *remoteCLI) runUnix(command func(string) (string, error), args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	name := cliStateDir + "/cli-" + callName()
 	envFile, bodyFile := name+".env", name+".body"
@@ -171,7 +191,7 @@ func (c *remoteCLI) runUnix(command func(string) (string, error), args []string,
 	for _, k := range sortedKeys(env) {
 		sb.WriteString(k + "=" + connector.ShellQuote(env[k]) + "\n")
 	}
-	if err := c.files().MkdirAll(cliStateDir, 0700); err != nil {
+	if err := c.closeDir(args, cliStateDir, func(conn connector.Connector) error { return conn.MkdirAll(cliStateDir, 0700) }); err != nil {
 		return "", err
 	}
 	defer func() { c.removeAfter(err, cleanup) }()
@@ -233,7 +253,7 @@ func (c *remoteCLI) runWindows(command func(string) (string, error), args []stri
 	}
 	if !c.secured {
 		// SFTP cannot give a directory of Windows its rights.
-		if err := windowsdir.Secure(c.files(), "", stateDir); err != nil {
+		if err := c.closeDir(args, stateDir, func(conn connector.Connector) error { return windowsdir.Secure(conn, "", stateDir) }); err != nil {
 			return "", err
 		}
 		c.secured = true

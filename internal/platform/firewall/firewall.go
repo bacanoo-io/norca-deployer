@@ -249,8 +249,12 @@ type Result struct {
 	changed bool
 }
 
-// BackendNone is the Backend of a node without a firewall program.
-const BackendNone = "none"
+const (
+	// BackendIPTables is the Backend of a node that has only iptables.
+	BackendIPTables = "iptables"
+	// BackendNone is the Backend of a node without a firewall program.
+	BackendNone = "none"
+)
 
 // ErrNoProgram says that default_deny is wanted and the node has no program
 // that can do it. A preview can find a package before it that brings one.
@@ -892,7 +896,7 @@ func legacyIPTables(p Ports) []string {
 }
 
 func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
-	res := &Result{Backend: "iptables"}
+	res := &Result{Backend: BackendIPTables}
 	// IPv6 traffic goes through ip6tables: a rule with an IPv6 source is
 	// for ip6tables only, a rule for any source is for both. A kernel
 	// without IPv6 (ipv6.disable=1) has the binary but no table: ip6tables

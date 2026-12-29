@@ -1443,7 +1443,7 @@ func (w *libvirtRecorder) confPending(file string, err error) bool {
 	}
 	on := w.r.pendingLibvirtPackage(w.t, false)
 	if on == "" {
-		return w.t.leftOpen(file)
+		return w.t.leftOpen(file, err.Error())
 	}
 	dependsOn(w.t.preview(), file, on)
 	return true

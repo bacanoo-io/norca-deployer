@@ -28,6 +28,8 @@ type previewHost struct {
 	*equivHost
 	dirs   map[string]bool
 	writes int
+	// table is the table of nftables that nft -f loaded.
+	table string
 	// answer, when set, answers a command before the host does.
 	answer func(cmd string) (string, error, bool)
 }
@@ -51,7 +53,9 @@ func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
 		}
 		return "norca yes\n", nil
 	case strings.HasPrefix(cmd, "nft list table "):
-		return string(h.files[firewall.NFTRulesetPath]), nil
+		return h.table, nil
+	case cmd == "nft -f "+firewall.NFTRulesetPath:
+		h.table = string(h.files[firewall.NFTRulesetPath])
 	}
 	return h.equivHost.ExecuteCommand(cmd)
 }
@@ -152,7 +156,7 @@ func TestPrepareNode_Preview(t *testing.T) {
 			h := newPreviewHost(plan, tg.node.Arch, debianProbe)
 			h.answer = func(cmd string) (string, error, bool) {
 				if strings.HasPrefix(cmd, "stat -L ") && !h.fresh {
-					return "UNKNOWN UNKNOWN 1000 1000\n", nil, true
+					return "UNKNOWN:UNKNOWN:1000:1000\n", nil, true
 				}
 				return "", nil, false
 			}
@@ -292,24 +296,28 @@ func TestPrepareHostVolumes_Owner(t *testing.T) {
 		owner, stat string
 		fits        bool
 	}{
-		{"app", "app users 1000 100", true},
-		{"app", "root root 0 0", false},
-		{"1000", "app users 1000 100", true},
-		{"app:users", "app users 1000 100", true},
-		{"1000:100", "app users 1000 100", true},
-		{"1000:users", "app users 1000 100", true},
-		{"app:staff", "app users 1000 100", false},
-		{":users", "root users 0 100", true},
-		{":users", "root root 0 0", false},
-		{"app:", "app users 1000 100", false}, // the login group is not known
-		{"1000:1000", "UNKNOWN UNKNOWN 1000 1000", true},
+		{"app", "app:users:1000:100", true},
+		{"app", "root:root:0:0", false},
+		{"1000", "app:users:1000:100", true},
+		{"app:users", "app:users:1000:100", true},
+		{"1000:100", "app:users:1000:100", true},
+		{"1000:users", "app:users:1000:100", true},
+		{"app:staff", "app:users:1000:100", false},
+		{":users", "root:users:0:100", true},
+		{":users", "root:root:0:0", false},
+		{"app:", "app:users:1000:100", false}, // the login group is not known
+		{"1000:1000", "UNKNOWN:UNKNOWN:1000:1000", true},
 		{"app", "", false}, // no such directory, no stat
+		// A domain account can have a space in its names.
+		{`CORP\svc app`, `CORP\svc app:CORP\domain users:1000:100`, true},
+		{"1000:100", `CORP\svc app:CORP\domain users:1000:100`, true},
+		{"1001", `CORP\svc app:CORP\domain users:1000:100`, false},
 	} {
 		t.Run(tt.owner+" on "+tt.stat, func(t *testing.T) {
 			r := &Runner{}
 			tg := &target{node: &config.NodeConfig{Host: "10.0.0.4", Platform: "linux", ClientSettings: &config.ClientSettings{
 				CustomHostVolumes: []config.HostVolumeConfig{{Name: "shared", Path: "/srv/my data", Owner: tt.owner}}}}}
-			const query = "stat -L -c '%U %G %u %g' '/srv/my data' 2>/dev/null || true"
+			const query = "stat -L -c '%U:%G:%u:%g' '/srv/my data' 2>/dev/null || true"
 			chown := "chown '" + tt.owner + "' '/srv/my data'"
 			want, change := []string{query, chown}, []string{"run: the owner of /srv/my data becomes " + tt.owner}
 			if tt.fits {
@@ -318,6 +326,7 @@ func TestPrepareHostVolumes_Owner(t *testing.T) {
 			n := connector.NewFakeConnector()
 			n.Dirs["/srv/my data"] = 0o755
 			n.Responses["stat"] = tt.stat
+			n.Stderr = "sudo: unable to resolve host x"
 			tg.conn = n
 			if err := r.prepareHostVolumes(tg); err != nil || !slices.Equal(n.Commands, want) {
 				t.Errorf("err %v, commands %q, want %q", err, n.Commands, want)
@@ -422,7 +431,9 @@ func TestConfigureFirewall_PreviewDependsOn(t *testing.T) {
 		"nftables": {pending: connector.NodeChange{Kind: connector.ChangeRun, What: "package nftables 1.0.6 is installed"}, want: "run: firewall rules [depends on: package nftables 1.0.6 is installed]"},
 		"nftables beside iptables": {has: "iptables", pending: connector.NodeChange{Kind: connector.ChangeRun, What: "package nftables 1.0.6 is installed"},
 			want: "run: firewall rules [depends on: package nftables 1.0.6 is installed]"},
-		"a script":           {pending: connector.NodeChange{Kind: connector.ChangeRun, What: always}, want: "run: firewall rules [depends on: script tune runs]"},
+		"a script": {pending: connector.NodeChange{Kind: connector.ChangeRun, What: always}, want: "run: firewall rules (now: " + firewall.ErrNoProgram.Error() + ") [depends on: script tune runs]"},
+		"a script without default_deny": {has: "no program", pending: connector.NodeChange{Kind: connector.ChangeRun, What: always},
+			want: "run: firewall rules (now: no ufw, firewalld, nft or iptables found: no firewall rules applied) [depends on: script tune runs]"},
 		"a script as always": {pending: connector.NodeChange{Kind: connector.ChangeRun, What: always, EveryTime: true}, wantErr: true},
 		"a dead node":        {pending: connector.NodeChange{Kind: connector.ChangeRun, What: always}, dead: true, wantErr: true},
 	} {
@@ -481,11 +492,68 @@ func TestConfigureHostDNS_PreviewDependsOn(t *testing.T) {
 		}
 	})
 	got := changesOf(p)
-	for _, want := range []string{"run: consul.dns_forwarding [depends on: " + docker + "]",
+	const now = " (now: consul.dns_forwarding: 10.0.0.1 has no docker0 bridge with an IPv4 address)"
+	for _, want := range []string{"run: consul.dns_forwarding" + now + " [depends on: " + docker + "]",
 		"run: firewall: 53/udp and 53/tcp from the subnet of docker0 [depends on: " + docker + "]"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("no %q in %q", want, got)
 		}
+	}
+}
+
+// A fault that no package cures stays an error of the node, also when the run
+// brings one before.
+func TestConfigureHostDNS_PreviewFault(t *testing.T) {
+	r := NewRunner(loadPlan(t, previewPlan), nil)
+	r.plan.Consul = &config.ConsulConfig{DNSForwarding: &config.ConsulDNSForwarding{Enabled: true}}
+	tg := r.targets(r.plan.Inventory.Masters, true)[0]
+	tg.facts = libvirtFacts("debian", "12", "amd64")
+	const fault = "runs a dnsmasq that does not read /etc/dnsmasq.d"
+	n := newSimpleNFTNode()
+	inner := n.Handler
+	n.Handler = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "ncd_") {
+			return "error " + fault + "\n", errors.New("exit status 1"), true
+		}
+		return inner(cmd)
+	}
+	p := connector.Preview(n)
+	tg.conn = p
+	p.Record(connector.NodeChange{Kind: connector.ChangeRun, What: "package jq 1.6 is installed"})
+	if err := r.configureHostDNS(tg); err == nil || !strings.Contains(err.Error(), fault) {
+		t.Errorf("err %v, changes %q", err, changesOf(p))
+	}
+}
+
+// With iptables as the only program, something new before the rules can bring
+// another one, which apply then uses. The operator is told.
+func TestConfigureFirewall_PreviewOtherProgram(t *testing.T) {
+	for name, pending := range map[string]string{"a package": "package docker-ce 27 is installed", "a script": "script tune runs", "nothing": ""} {
+		t.Run(name, func(t *testing.T) {
+			r := NewRunner(loadPlan(t, previewPlan), nil)
+			tg := r.targets(r.plan.Inventory.Masters, true)[0]
+			n := connector.NewFakeConnector()
+			n.Handler = func(cmd string) (string, error, bool) {
+				if strings.HasPrefix(cmd, "if {\n") {
+					return "norca yes\n", nil, true
+				}
+				return "", errors.New("exit status 1"), strings.HasPrefix(cmd, "command -v") && !strings.Contains(cmd, "iptables")
+			}
+			p := connector.Preview(n)
+			tg.conn = p
+			if pending != "" {
+				p.Record(connector.NodeChange{Kind: connector.ChangeRun, What: pending})
+			}
+			out := captureStdout(t, func() {
+				if err := r.configureFirewall(tg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			note := "can bring nftables, ufw or firewalld, which apply then uses in place of iptables"
+			if got := strings.Contains(out, pending+" "+note); got != (pending != "") {
+				t.Errorf("the note is there: %t, in %q", got, out)
+			}
+		})
 	}
 }
 
