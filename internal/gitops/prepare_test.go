@@ -271,9 +271,9 @@ type countingStore struct {
 	saves atomic.Int32
 }
 
-func (c *countingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+func (c *countingStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
 	c.saves.Add(1)
-	return c.StatusStore.Save(ctx, b, st)
+	return c.StatusStore.Change(ctx, b, change)
 }
 
 // The wait of UnregisterBinding ends after the cancelled run has ended, and

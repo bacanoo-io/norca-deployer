@@ -892,18 +892,24 @@ type failingStore struct {
 	on     atomic.Bool
 }
 
-func (s *failingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+func (s *failingStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	st, err := s.Load(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	change(st)
 	if !s.on.Load() || !s.fail(st) {
-		return s.StatusStore.Save(ctx, b, st)
+		return s.StatusStore.Change(ctx, b, change)
 	}
 
 	if s.landed {
-		if err := s.StatusStore.Save(ctx, b, st); err != nil {
-			return err
+		if _, err := s.StatusStore.Change(ctx, b, change); err != nil {
+			return nil, err
 		}
 	}
 
-	return errors.New("the status store is unavailable")
+	return st, errors.New("the status store is unavailable")
 }
 
 // A sync that is not recorded as pending runs nothing: ScheduleRequest

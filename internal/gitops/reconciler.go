@@ -219,7 +219,8 @@ func (r *Reconciler) binding(name string) (config.GitOpsBinding, bool) {
 // updateStatus reads the status of a binding, lets change change it, and
 // writes it, holding the binding's status lock. A tag or branch that was
 // chosen for the binding is in every status that is read, and is written with
-// the next change of it.
+// the next change of it. change is called again when another writer came before
+// (StatusStore.Change), so it sets each variable outside it at every call.
 func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
 	if change != nil && unregistered(ctx) {
 		return nil, context.Cause(ctx)
@@ -236,23 +237,27 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	lock.Lock()
 	defer lock.Unlock()
 
-	st, err := store.Load(ctx, b)
-	if err != nil {
-		return nil, err
-	}
 	ref, chosen := r.chosenFor(b.Name)
-	if chosen && !st.follow(ref) {
-		// The status has it already.
-		r.recorded(b.Name, ref)
-		chosen = false
-	}
 	if change == nil {
+		st, err := store.Load(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+		if chosen && !st.follow(ref) {
+			// The status has it already.
+			r.recorded(b.Name, ref)
+		}
 		metrics.observe(b.Name, st)
 		return st, nil
 	}
-	change(st)
-	st.Updated = r.now()
-	if err := store.Save(ctx, b, st); err != nil {
+	st, err := store.Change(ctx, b, func(st *BindingStatus) {
+		if chosen {
+			st.follow(ref)
+		}
+		change(st)
+		st.Updated = r.now()
+	})
+	if err != nil {
 		return st, err
 	}
 	if chosen {
@@ -1258,6 +1263,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		gated *BindingStatus
 	)
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		run, gated = false, nil
 		if len(st.AwaitingApproval) > 0 {
 			cp := *st
 			gated = &cp

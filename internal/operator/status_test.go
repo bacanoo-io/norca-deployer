@@ -441,3 +441,58 @@ func TestObjectStatusStore_DeletedObject(t *testing.T) {
 		t.Errorf("Save of an unknown binding: %v", err)
 	}
 }
+
+// A change of the status of a binding is made on the status as the object holds
+// it when it is written: what another instance wrote meanwhile stays.
+func TestObjectStatusStore_ChangeKeepsAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+
+	_, other, _ := statusFixture(t)
+	other.objects = store.objects
+
+	calls := 0
+
+	st, err := gitops.UpdateStatus(t.Context(), store, b, func(st *gitops.BindingStatus) {
+		if calls++; calls == 1 {
+			if _, err := gitops.UpdateStatus(t.Context(), other, b, func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v1" }); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		st.Pause("incident")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s := storedStatus(t, backend); !s.Paused || s.FollowedRef != "refs/tags/v1" || st.FollowedRef != "refs/tags/v1" || calls != 2 {
+		t.Fatalf("after %d calls: status %+v, returned %+v", calls, s.BindingStatus, st)
+	}
+}
+
+// Save puts a status in the place of the one of a binding, as a run does.
+func (s *ObjectStatusStore) Save(ctx context.Context, b *config.GitOpsBinding, st *gitops.BindingStatus) error {
+	_, err := s.Change(ctx, b, func(cur *gitops.BindingStatus) { *cur = *st })
+	return err
+}
+
+// The status of a binding that can't be read is not written over by a run: it
+// may say that the binding is paused.
+func TestObjectStatusStore_AStatusThatIsNotReadable(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+	obj := backend.GetObject(Kind, "norca-system", "platform")
+
+	if _, err := backend.UpdateObjectStatus(t.Context(), Kind, "norca-system", "platform", map[string]any{"paused": "yes"}, obj.ModifyIndex); err != nil {
+		t.Fatal(err)
+	}
+
+	before := backend.Calls("UpdateObjectStatus")
+
+	if err := store.Save(t.Context(), b, &gitops.BindingStatus{Binding: b.Name}); err == nil || backend.Calls("UpdateObjectStatus") != before {
+		t.Fatalf("error %v, %d writes", err, backend.Calls("UpdateObjectStatus"))
+	}
+}

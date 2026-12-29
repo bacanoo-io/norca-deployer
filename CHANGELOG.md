@@ -485,6 +485,10 @@ GitHub release.
 
 ### Fixed
 
+- The status of a GitOps binding is written with check-and-set, by the daemon, the operator and the commands. Two
+  writers at the same time lost one of the two changes: a `gitops pause` could take back the tag that the daemon had
+  just recorded, and the binding then went to the head of its branch. A write that other writers come before five times
+  is an error.
 - `gitops resume` runs a failed commit again also when an earlier run of the same commit had succeeded. The binding
   stayed `OutOfSync` until a new commit or `gitops sync`.
 - A GitOps binding with `verify` accepts a signed tag only under the name that was signed. A signed tag that was pushed

@@ -324,7 +324,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	pending := st.HealPending
 	st, err = r.updateStatus(ctx, &b, func(st *BindingStatus) {
-		before = driftText(st.Drifted)
+		before, entered = driftText(st.Drifted), false
 		st.Drifted, st.LastDriftCheck = drifted, r.now()
 		if len(drifted) == 0 {
 			st.HealPending = false

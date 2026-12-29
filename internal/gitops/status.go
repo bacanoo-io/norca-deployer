@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,11 +130,21 @@ type BindingStatus struct {
 	Updated    time.Time `json:"updated,omitzero"`
 }
 
-// StatusStore keeps the status of the bindings.
+// StatusStore keeps the status of the bindings. The daemon, the operator and the
+// commands write it beside each other, so a write is always a change of what is
+// there: one that was computed from an older status would take back a pause, or
+// the tag that the binding follows.
 type StatusStore interface {
 	Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error)
-	Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error
+	// Change reads the status, lets change change it, writes it, and returns it.
+	// When somebody else wrote it in between, it reads it again and calls change
+	// again, some times, and then it fails. With the error of a write it returns
+	// the status that was not written.
+	Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error)
 }
+
+// changeAttempts bounds the attempts of a write that other writers come before.
+const changeAttempts = 5
 
 // What a binding that does not run by itself waits for, as the texts about it
 // say. gitops resume runs a failed commit again, at the tag or branch that the
@@ -664,39 +675,69 @@ func storeQuery(b *config.GitOpsBinding) string {
 // Load reads the status of a binding; a binding that has none starts with
 // an empty one.
 func (v *VariableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, error) {
+	st, _, err := v.read(ctx, b)
+
+	return st, err
+}
+
+// read is Load, with the index of the Variable for the check-and-set of a write:
+// 0 when there is none yet.
+func (v *VariableStore) read(ctx context.Context, b *config.GitOpsBinding) (*BindingStatus, uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	status, body, err := v.Client.API(ctx, http.MethodGet, "/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b), nil)
 	if err != nil {
-		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
+		return nil, 0, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
 	}
 
 	if status == http.StatusNotFound {
-		return &BindingStatus{Binding: b.Name}, nil
+		return &BindingStatus{Binding: b.Name}, 0, nil
 	}
 
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, &apiError{Status: status, Body: body})
+		return nil, 0, fmt.Errorf("reading the status of the binding %s: %w", b.Name, &apiError{Status: status, Body: body})
 	}
 
-	var variable struct{ Items map[string]string }
+	var variable struct {
+		ModifyIndex uint64
+		Items       map[string]string
+	}
 	if err := json.Unmarshal([]byte(body), &variable); err != nil {
-		return nil, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
+		return nil, 0, fmt.Errorf("reading the status of the binding %s: %w", b.Name, err)
 	}
 
 	st := &BindingStatus{Binding: b.Name}
 	if raw := variable.Items[statusItem]; raw != "" {
 		if err := json.Unmarshal([]byte(raw), st); err != nil {
-			return nil, fmt.Errorf("the status of the binding %s is not readable: %w", b.Name, err)
+			return nil, 0, fmt.Errorf("the status of the binding %s is not readable: %w", b.Name, err)
 		}
 	}
 
-	return st, nil
+	return st, variable.ModifyIndex, nil
 }
 
-// Save writes the status of a binding.
-func (v *VariableStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+// Change changes the status of a binding with check-and-set.
+func (v *VariableStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	for range changeAttempts {
+		st, index, err := v.read(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+
+		change(st)
+
+		err = v.write(ctx, b, st, index)
+		if StatusOf(err) != http.StatusConflict {
+			return st, err
+		}
+	}
+
+	return nil, fmt.Errorf("writing the status of the binding %s: other writers changed it before each of %d attempts: try again", b.Name, changeAttempts)
+}
+
+// write writes the status of a binding if the index of its Variable is still index.
+func (v *VariableStore) write(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus, index uint64) error {
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -712,7 +753,8 @@ func (v *VariableStore) Save(ctx context.Context, b *config.GitOpsBinding, st *B
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
-	status, answer, err := v.Client.API(ctx, http.MethodPut, "/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b), body)
+	status, answer, err := v.Client.API(ctx, http.MethodPut,
+		"/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b)+"&cas="+strconv.FormatUint(index, 10), body)
 	if err != nil {
 		return fmt.Errorf("writing the status of the binding %s: %w", b.Name, err)
 	}
@@ -743,30 +785,31 @@ func (m *MemoryStore) Load(_ context.Context, b *config.GitOpsBinding) (*Binding
 	return &BindingStatus{Binding: b.Name}, nil
 }
 
-// Save keeps the status of a binding.
-func (m *MemoryStore) Save(_ context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+// Change changes the status of a binding. Nobody else writes it, so one attempt
+// is enough.
+func (m *MemoryStore) Change(_ context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	st, ok := m.m[b.Name]
+	if !ok {
+		st.Binding = b.Name
+	}
+	change(&st)
 	if m.m == nil {
 		m.m = map[string]BindingStatus{}
 	}
+	m.m[b.Name] = st
 
-	m.m[b.Name] = *st
-
-	return nil
+	return &st, nil
 }
 
-// UpdateStatus reads the status of a binding again and writes it with
-// change made, stamped now: a command that ran for a while (a rollback, a
-// destroy) keeps what the daemon wrote meanwhile, instead of writing back
-// the status it read at its start.
+// UpdateStatus changes the status of a binding, stamped now, for a command: one
+// that ran for a while (a rollback, a destroy) keeps what the daemon wrote
+// meanwhile, instead of writing back the status it read at its start.
 func UpdateStatus(ctx context.Context, store StatusStore, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
-	st, err := store.Load(ctx, b)
-	if err != nil {
-		return nil, err
-	}
-	change(st)
-	st.Updated = time.Now()
-	return st, store.Save(ctx, b, st)
+	return store.Change(ctx, b, func(st *BindingStatus) {
+		change(st)
+		st.Updated = time.Now()
+	})
 }

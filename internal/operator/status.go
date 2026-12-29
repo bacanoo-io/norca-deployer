@@ -40,11 +40,11 @@ type Status struct {
 
 // ObjectStatusStore keeps the status of each binding in its Binding object
 // (gitops.StatusStore): the operator's runs write it with check-and-set.
-// Every write of the operator goes through Update, one at a time per
+// Every write of the operator goes through update, one at a time per
 // object, so that the runs (the binding's status) and the reconciles (the
 // common fields, the served requests) keep each other's fields. A write that
 // loses the check-and-set (to a writer of the spec, or to another instance)
-// is made again from the object as it is now, fenced again: Update runs the
+// is made again from the object as it is now, fenced again: update runs the
 // check-and-set loop itself, the SDK makes one attempt per write.
 type ObjectStatusStore struct {
 	// Keys gives the object of a binding by its name in the reconciler;
@@ -139,26 +139,39 @@ func (s *ObjectStatusStore) Load(ctx context.Context, b *config.GitOpsBinding) (
 	return &cur.BindingStatus, nil
 }
 
-// Save writes the status of a binding into its object, with the conditions
-// its phase gives; the fields another writer set (the observed generation,
-// the served requests) stay. A binding whose object is gone, or was created
-// anew since it was read, writes nothing and fails nothing: the run belongs
-// to a Binding that no longer exists.
-func (s *ObjectStatusStore) Save(ctx context.Context, b *config.GitOpsBinding, st *gitops.BindingStatus) error {
-	key, ok := s.Keys(b.Name)
-	if !ok {
-		return nil
+// Change changes the status of a binding in its object, with the conditions its
+// phase gives; the other fields (the observed generation, the served requests)
+// stay. A binding whose object is gone, or was created anew since it was read,
+// writes nothing and fails nothing: the run belongs to a Binding that no longer
+// exists. A status that can't be read is an error, as at Load: it may say that
+// the binding is paused.
+func (s *ObjectStatusStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*gitops.BindingStatus)) (*gitops.BindingStatus, error) {
+	var st *gitops.BindingStatus
+
+	apply := func(cur *Status) {
+		if cur.Binding == "" {
+			cur.Binding = b.Name
+		}
+
+		change(&cur.BindingStatus)
+		st = &cur.BindingStatus
 	}
 
-	err := s.Update(ctx, key, func(cur *Status) {
-		cur.BindingStatus = *st
-		cur.setConditions(time.Now())
-	})
-	if err != nil {
-		return fmt.Errorf("writing the status of the binding %s: %w", b.Name, err)
+	if key, ok := s.Keys(b.Name); ok {
+		err := s.update(ctx, key, true, func(cur *Status) {
+			apply(cur)
+			cur.setConditions(time.Now())
+		})
+		if err != nil {
+			return st, fmt.Errorf("writing the status of the binding %s: %w", b.Name, err)
+		}
 	}
 
-	return nil
+	if st == nil {
+		apply(&Status{})
+	}
+
+	return st, nil
 }
 
 // Update changes the status of the Binding key: change gets the status as
@@ -169,6 +182,11 @@ func (s *ObjectStatusStore) Save(ctx context.Context, b *config.GitOpsBinding, s
 // would block every later write otherwise. A Binding that is gone, or was
 // created anew meanwhile, is not written, and that is no error.
 func (s *ObjectStatusStore) Update(ctx context.Context, key controller.ObjectKey, change func(*Status)) error {
+	return s.update(ctx, key, false, change)
+}
+
+// update is Update; with readable, a status that can't be read is an error.
+func (s *ObjectStatusStore) update(ctx context.Context, key controller.ObjectKey, readable bool, change func(*Status)) error {
 	unlock := s.lock(key)
 	defer unlock()
 
@@ -177,7 +195,7 @@ func (s *ObjectStatusStore) Update(ctx context.Context, key controller.ObjectKey
 	var first *controller.Object
 
 	for range maxStatusAttempts {
-		done, err := s.attempt(ctx, key, &first, change)
+		done, err := s.attempt(ctx, key, &first, readable, change)
 		if done || err != nil {
 			return err
 		}
@@ -187,10 +205,10 @@ func (s *ObjectStatusStore) Update(ctx context.Context, key controller.ObjectKey
 		key, maxStatusAttempts, controller.ErrConflict)
 }
 
-// attempt is one attempt of Update: done is false when the write lost the
+// attempt is one attempt of update: done is false when the write lost the
 // check-and-set. first is the object of the first attempt, which the first
 // attempt sets.
-func (s *ObjectStatusStore) attempt(ctx context.Context, key controller.ObjectKey, first **controller.Object, change func(*Status)) (bool, error) {
+func (s *ObjectStatusStore) attempt(ctx context.Context, key controller.ObjectKey, first **controller.Object, readable bool, change func(*Status)) (bool, error) {
 	obj, err := s.objects.Get(ctx, key)
 	switch {
 	case errors.Is(err, controller.ErrNotFound):
@@ -205,7 +223,11 @@ func (s *ObjectStatusStore) attempt(ctx context.Context, key controller.ObjectKe
 	}
 
 	var cur Status
-	if obj.DecodeStatus(&cur) != nil {
+	if err := obj.DecodeStatus(&cur); err != nil {
+		if readable {
+			return true, fmt.Errorf("the status is not readable: %w", err)
+		}
+
 		cur = Status{}
 	}
 

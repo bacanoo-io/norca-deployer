@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -486,18 +485,14 @@ func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, s
 	if err != nil {
 		return err
 	}
-	store := &gitops.VariableStore{Client: client}
-	cur, err := store.Load(cmd.Context(), &b)
+	cur, err := gitops.UpdateStatus(cmd.Context(), &gitops.VariableStore{Client: client}, &b, func(st *gitops.BindingStatus) {
+		if pause {
+			st.Pause(why)
+		} else {
+			st.Resume()
+		}
+	})
 	if err != nil {
-		return err
-	}
-	if pause {
-		cur.Pause(why)
-	} else {
-		cur.Resume()
-	}
-	cur.Updated = time.Now()
-	if err := store.Save(cmd.Context(), &b, cur); err != nil {
 		return err
 	}
 	*st = *cur

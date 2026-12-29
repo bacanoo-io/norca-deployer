@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +109,21 @@ type bindingCluster struct {
 	refuses   int               // the HTTP status of each read of a Variable, when set
 	reads     []string          // the reads of Variables, with their query
 	changes   bool              // the stacks are not in sync
+	writes    int               // the index of the last write of a Variable
+	onRead    func()            // runs once, after the next read of a Variable
 }
+
+// answer is a Variable with its index, as the servers give it.
+func (c *bindingCluster) answer(name string) []byte {
+	var variable map[string]any
+	_ = json.Unmarshal([]byte(c.variables[name]), &variable)
+	variable["ModifyIndex"] = c.index()
+	body, _ := json.Marshal(variable)
+	return body
+}
+
+// index is the index of a Variable that is there. One index for all is enough.
+func (c *bindingCluster) index() int { return c.writes + 10 }
 
 func newBindingCluster(t *testing.T) (*bindingCluster, string) {
 	t.Helper()
@@ -125,15 +140,26 @@ func (c *bindingCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name, variable := strings.CutPrefix(r.URL.Path, "/v1/var/")
 	if variable && r.Method == http.MethodGet {
 		c.reads = append(c.reads, r.URL.RequestURI())
+		if c.onRead != nil {
+			defer c.onRead()
+			c.onRead = nil
+		}
+	}
+	index := 0
+	if c.variables[name] != "" {
+		index = c.index()
 	}
 	switch {
 	case variable && r.Method == http.MethodGet && c.refuses != 0:
 		http.Error(w, "refused", c.refuses)
+	case variable && r.Method == http.MethodPut && r.URL.Query().Get("cas") != strconv.Itoa(index):
+		http.Error(w, "written meanwhile", http.StatusConflict)
 	case variable && r.Method == http.MethodPut:
+		c.writes++
 		c.variables[name] = string(body)
 		_, _ = w.Write(body)
 	case variable && c.variables[name] != "":
-		_, _ = w.Write([]byte(c.variables[name]))
+		_, _ = w.Write(c.answer(name))
 	case r.URL.Path == "/v1/rigger/info":
 		_, _ = w.Write([]byte(`{"Version":"0.4.0","Evaluation":{"Mode":"process","MaxMemory":1073741824,"MemoryEnforced":true,"MaxTime":300000000000}}`))
 	case r.URL.Path == "/v1/rigger/stack/plan":
@@ -422,6 +448,52 @@ func TestGitOpsRollback_TheTagSignsTheCommit(t *testing.T) {
 			}
 			if code == exitOK || !strings.Contains(stderr, "signature verification failed") {
 				t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// A command that changes the status of a binding keeps what the daemon wrote
+// between the read and the write of the command: here the tag of a push.
+func TestStatusCommands_KeepAWriteOfTheDaemon(t *testing.T) {
+	repo := newBoundRepo(t)
+	plan := repo.plan(t, "", "")
+	for name, args := range map[string]func(server string) []string{
+		"gitops pause": func(server string) []string {
+			return []string{"gitops", "pause", "platform", "-c", plan, "--server", server}
+		},
+		"gitops resume": func(server string) []string {
+			return []string{"gitops", "resume", "platform", "-c", plan, "--server", server}
+		},
+		"workbook pause": func(server string) []string {
+			cfg := filepath.Join(t.TempDir(), "norca-workbook.hcl")
+			if err := os.WriteFile(cfg, []byte("region \"eu-1\" {\n  address = \""+server+"\"\n}\n\n"+
+				"watch {\n  binding \"platform\" {\n    region = \"eu-1\"\n\n"+
+				"    forgejo {\n      url    = \""+repo.url+"\"\n      branch = \"main\"\n    }\n  }\n}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"workbook", "pause", "--config", cfg}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.onRead = func() {
+				status := `{"binding":"platform","followedRef":"refs/tags/v1"}`
+				body, _ := json.Marshal(map[string]any{"Items": map[string]string{"status": status}})
+				c.variables["gitops/platform/status"] = string(body)
+				c.writes++
+			}
+			if code, stdout, stderr := execute(t, args(server)...); code != exitOK {
+				t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+			}
+			var variable struct{ Items map[string]string }
+			var st gitops.BindingStatus
+			_ = json.Unmarshal([]byte(c.variables["gitops/platform/status"]), &variable)
+			if err := json.Unmarshal([]byte(variable.Items["status"]), &st); err != nil {
+				t.Fatal(err)
+			}
+			if st.FollowedRef != "refs/tags/v1" || st.Paused != strings.Contains(name, "pause") {
+				t.Fatalf("status %+v", st)
 			}
 		})
 	}

@@ -800,6 +800,13 @@ func (s *unreadableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*B
 	return s.MemoryStore.Load(ctx, b)
 }
 
+func (s *unreadableStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	if _, err := s.Load(ctx, b); err != nil {
+		return nil, err
+	}
+	return s.MemoryStore.Change(ctx, b, change)
+}
+
 // A run whose status cannot be read does not start: the status says
 // whether it may (a paused binding, a failed commit before its retry), as
 // the poll stops too (doc/errors.md 2.14).

@@ -177,6 +177,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	}
 
 	r.saveStatus(ctx, b, log, func(cur *BindingStatus) {
+		applied, degraded, stale = false, false, false
 		if cur.ApprovalCommit != commit || len(cur.AwaitingApproval) == 0 {
 			// A run changed them meanwhile: it decided.
 			stale = true

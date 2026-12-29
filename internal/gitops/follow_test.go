@@ -107,11 +107,11 @@ func (s *faultyStore) Load(ctx context.Context, b *config.GitOpsBinding) (*Bindi
 	return s.MemoryStore.Load(ctx, b)
 }
 
-func (s *faultyStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
-	if s.failSave.Load() {
-		return errNoStore
+func (s *faultyStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	if s.failLoad.Load() || s.failSave.Load() {
+		return nil, errNoStore
 	}
-	return s.MemoryStore.Save(ctx, b, st)
+	return s.MemoryStore.Change(ctx, b, change)
 }
 
 // follower is a reconciler of the binding b, which filter_tags lets run the
@@ -763,4 +763,54 @@ func TestFollow_WhatRunsAStoppedTagAgain(t *testing.T) {
 		f.sync(t)
 		f.wantApplied(t, "after gitops sync", "v1", "v2", "the head of the branch")
 	})
+}
+
+// Save puts a status in the place of the one of a binding.
+func (m *MemoryStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	_, err := m.Change(ctx, b, func(cur *BindingStatus) { *cur = *st })
+	return err
+}
+
+// racingStore has another writer change the status before the first write of the
+// reconciler, which is then made again.
+type racingStore struct {
+	*MemoryStore
+	other func(*BindingStatus)
+	once  sync.Once
+}
+
+func (s *racingStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	var err error
+	s.once.Do(func() {
+		var st *BindingStatus
+		if st, err = s.Load(ctx, b); err != nil {
+			return
+		}
+		change(st)
+		_, err = s.MemoryStore.Change(ctx, b, s.other)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.MemoryStore.Change(ctx, b, change)
+}
+
+// A poll whose write came after the one of another writer decides on the status
+// of now: another daemon has recorded a newer tag, so the head of the older one
+// needs no run.
+func TestFollow_APollAfterAnotherWriter(t *testing.T) {
+	f := newFollower(t)
+	if err := f.store.Save(t.Context(), &f.b, &BindingStatus{Binding: "b", FollowedRef: "refs/tags/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.SetStore(&racingStore{MemoryStore: &f.store.MemoryStore, other: func(st *BindingStatus) { st.FollowedRef = "refs/tags/v2" }})
+	f.poll(t)
+	for _, e := range f.logger.Tail(10, "b") {
+		if e.Phase == "TRIGGER" {
+			t.Fatalf("the poll started a run: %+v", e)
+		}
+	}
+	if st := f.status(t); st.FollowedRef != "refs/tags/v2" || st.LastPoll.IsZero() || st.LastSeenCommit != "" {
+		t.Fatalf("status %+v", st)
+	}
 }

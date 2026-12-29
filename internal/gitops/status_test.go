@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,14 +155,26 @@ func TestBindingStatus_Runs(t *testing.T) {
 	}
 }
 
-// vars is a fake of the Variables API.
+// vars is a fake of the Variables API. afterRead runs between a read and its
+// answer, as another writer does.
 type vars struct {
-	mu    sync.Mutex
-	items map[string]map[string]string
-	puts  int
+	mu        sync.Mutex
+	items     map[string]map[string]string
+	index     map[string]uint64
+	puts      int
+	afterRead func()
 }
 
-func (v *vars) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+func (v *vars) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	status, answer, err := v.api(ctx, method, path, body)
+	if method == http.MethodGet && v.afterRead != nil {
+		v.afterRead()
+	}
+
+	return status, answer, err
+}
+
+func (v *vars) api(_ context.Context, method, path string, body []byte) (int, string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -179,7 +192,7 @@ func (v *vars) API(_ context.Context, method, path string, body []byte) (int, st
 			return http.StatusNotFound, "variable not found", nil
 		}
 
-		data, _ := json.Marshal(map[string]any{"Items": items})
+		data, _ := json.Marshal(map[string]any{"Items": items, "ModifyIndex": v.index[key]})
 
 		return http.StatusOK, string(data), nil
 	case http.MethodPut:
@@ -196,10 +209,15 @@ func (v *vars) API(_ context.Context, method, path string, body []byte) (int, st
 		}
 
 		if v.items == nil {
-			v.items = map[string]map[string]string{}
+			v.items, v.index = map[string]map[string]string{}, map[string]uint64{}
+		}
+
+		if cas := u.Query().Get("cas"); cas != "" && cas != strconv.FormatUint(v.index[key], 10) {
+			return http.StatusConflict, `{"ModifyIndex":` + strconv.FormatUint(v.index[key], 10) + `}`, nil
 		}
 
 		v.items[key] = in.Items
+		v.index[key] = uint64(v.puts) + 10
 		v.puts++
 
 		return http.StatusOK, "{}", nil
@@ -812,4 +830,68 @@ func TestCheckDriftWaitsForTheRun(t *testing.T) {
 	if st, _ := store.Load(t.Context(), &b); len(st.Drifted) != 0 || !st.LastDriftCheck.IsZero() {
 		t.Fatalf("checked during the run: %+v", st)
 	}
+}
+
+// Two writers of a status keep what each of them wrote: a write that comes
+// between the read and the write of another one is read again. A status that is
+// written again and again in between is an error, and not a loss.
+func TestUpdateStatus_TwoWriters(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop"}
+	for name, had := range map[string]bool{"the first status": false, "a status that is there": true} {
+		t.Run(name, func(t *testing.T) {
+			api := &vars{}
+			store := &VariableStore{Client: api}
+			if had {
+				if _, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.LastSeenCommit = "c1" }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The daemon records a pushed tag while gitops pause runs.
+			api.afterRead = func() {
+				api.afterRead = nil
+				if _, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.FollowedRef = "refs/tags/v1" }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.Pause("incident") })
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.Load(t.Context(), b)
+			st.Updated, saved.Updated = time.Time{}, time.Time{}
+			if err != nil || !reflect.DeepEqual(st, saved) {
+				t.Fatalf("returned %+v, saved %+v, %v", st, saved, err)
+			}
+			if !saved.Paused || saved.FollowedRef != "refs/tags/v1" || (saved.LastSeenCommit != "") != had {
+				t.Fatalf("a write is lost: %+v", saved)
+			}
+		})
+	}
+
+	t.Run("no end", func(t *testing.T) {
+		api := &vars{}
+		store := &VariableStore{Client: api}
+		reads := 0
+		api.afterRead = func() {
+			reads++
+			body := []byte(`{"Namespace":"default","Path":"gitops/shop/status","Items":{"status":"{\"lastSeenCommit\":\"other\"}"}}`)
+			if status, answer, _ := api.api(t.Context(), http.MethodPut, "/v1/var/gitops/shop/status?namespace=default", body); status != http.StatusOK {
+				t.Fatal(answer)
+			}
+		}
+		_, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.Pause("incident") })
+		if err == nil || !strings.Contains(err.Error(), "shop") || reads > 20 {
+			t.Fatalf("error %v after %d reads", err, reads)
+		}
+		api.afterRead = nil
+		if saved, err := store.Load(t.Context(), b); err != nil || saved.LastSeenCommit != "other" || saved.Paused {
+			t.Fatalf("saved %+v, %v", saved, err)
+		}
+	})
+}
+
+// Save puts a status in the place of the one of a binding.
+func (v *VariableStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	_, err := v.Change(ctx, b, func(cur *BindingStatus) { *cur = *st })
+	return err
 }
