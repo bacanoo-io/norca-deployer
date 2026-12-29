@@ -19,6 +19,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// MinNodeDriftInterval is the least node_drift_interval: a check runs many
+// commands on every node, and the certificates and files that it looks at do
+// not change by the minute.
+const MinNodeDriftInterval = 10 * time.Minute
+
 // FilePrefix makes a GitOps setting the content of a local file.
 const FilePrefix = "!file:"
 
@@ -186,6 +191,9 @@ func (p *DeploymentPlan) validateGitOps() error {
 				return fmt.Errorf("gitops: invalid debounce_duration %q", g.DebounceDuration)
 			}
 		}
+		if err := g.validateNodeDrift(); err != nil {
+			return err
+		}
 		for _, b := range g.AllBindings() {
 			if err := validateBinding(&b, seen); err != nil {
 				return err
@@ -205,11 +213,26 @@ func (p *DeploymentPlan) validateGitOps() error {
 	return p.validateDaemonSettings()
 }
 
+// validateNodeDrift refuses a node_drift_interval that is no duration or too
+// short, and one of a block that is not enabled: no daemon would run it.
+func (g *GitOpsConfig) validateNodeDrift() error {
+	if g.NodeDriftInterval == "" {
+		return nil
+	}
+	if d, err := time.ParseDuration(g.NodeDriftInterval); err != nil || d < MinNodeDriftInterval {
+		return fmt.Errorf(`gitops: node_drift_interval %q: a duration of at least 10m, such as "6h", or leave the key out to turn the check off`, g.NodeDriftInterval)
+	}
+	if !g.Enabled {
+		return errors.New("gitops: node_drift_interval needs enabled = true in the same block: the GitOps daemon compares the nodes")
+	}
+	return nil
+}
+
 // validateDaemonSettings refuses two enabled GitOps blocks that set a
 // setting of the daemon to different values, or a notification of one
 // name: the daemon has one of each.
 func (p *DeploymentPlan) validateDaemonSettings() error {
-	var debounce time.Duration
+	var debounce, nodeDrift time.Duration
 	var buffer int
 	notes := map[string]bool{}
 	for i, g := range p.enabledGitOpsConfigs() {
@@ -225,6 +248,13 @@ func (p *DeploymentPlan) validateDaemonSettings() error {
 				return fmt.Errorf("gitops: log_buffer_size is %d in rigger.gitops and %d in gitops: the daemon has one", buffer, g.LogBufferSize)
 			}
 			buffer = g.LogBufferSize
+		}
+		if g.NodeDriftInterval != "" {
+			d, _ := time.ParseDuration(g.NodeDriftInterval)
+			if i > 0 && nodeDrift != 0 && d != nodeDrift {
+				return fmt.Errorf("gitops: node_drift_interval is %s in rigger.gitops and %s in gitops: the daemon has one", nodeDrift, d)
+			}
+			nodeDrift = d
 		}
 		for _, n := range g.AllNotifications() {
 			if notes[n.Name] {
@@ -395,7 +425,8 @@ func GitOpsVerifyWarning(b *GitOpsBinding) string {
 // gitOpsWarnings warn of the bindings the servers are asked about when
 // they run (GitOpsVerifyWarning), and of a binding of another region than
 // the plan's, which its run refuses: the servers of the plan are of its
-// region only.
+// region only. They also warn of a notification that waits for the event of
+// a check that is off.
 func (p *DeploymentPlan) gitOpsWarnings() []string {
 	var res []string
 	for _, b := range p.AllGitOpsBindings() {
@@ -404,6 +435,15 @@ func (p *DeploymentPlan) gitOpsWarnings() []string {
 		}
 		if b.Region != "" && b.Region != p.Metadata.Region {
 			res = append(res, fmt.Sprintf("gitops binding %s: region %s is not the region of the plan (%s): every region is its own cluster, and the run refuses it", b.Name, b.Region, p.Metadata.Region))
+		}
+	}
+	if p.NodeDriftInterval() == 0 {
+		for _, g := range p.enabledGitOpsConfigs() {
+			for _, n := range g.AllNotifications() {
+				if slices.Contains(n.Events, NotifyNodeDrifted) {
+					res = append(res, fmt.Sprintf("gitops notification %s: the event %s is never sent: node_drift_interval is not set", n.Name, NotifyNodeDrifted))
+				}
+			}
 		}
 	}
 	return res
@@ -630,6 +670,18 @@ func (p *DeploymentPlan) GitOpsLogBufferSize() int {
 	for _, g := range p.enabledGitOpsConfigs() {
 		if g.LogBufferSize != 0 {
 			return g.LogBufferSize
+		}
+	}
+	return 0
+}
+
+// NodeDriftInterval returns how long the daemon waits between two checks of
+// the nodes, as GitOpsDebounce; 0 means that it does not check them.
+func (p *DeploymentPlan) NodeDriftInterval() time.Duration {
+	for _, g := range p.enabledGitOpsConfigs() {
+		if g.NodeDriftInterval != "" {
+			d, _ := time.ParseDuration(g.NodeDriftInterval)
+			return d
 		}
 	}
 	return 0

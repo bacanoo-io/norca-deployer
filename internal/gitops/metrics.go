@@ -38,6 +38,13 @@ type Metrics struct {
 	failures    map[string]float64
 	degraded    map[string]float64
 	paused      map[string]float64
+
+	// The nodes (DaemonConfig.NodeCheck). nodeChecks are the checks by their
+	// result, nil without the check. The rest is of the last one that did not
+	// fail, and certificates is nil before it.
+	nodeChecks                     map[string]float64
+	nodesDrifted, nodesUnreachable float64
+	certificates                   map[string]float64 // unix seconds
 }
 
 // labels are the two label values of a counter.
@@ -136,6 +143,27 @@ func boolValue(b bool) float64 {
 	return 0
 }
 
+// watchNodes makes the metrics have the nodes.
+func (m *Metrics) watchNodes() {
+	m.nodeChecks = map[string]float64{"ok": 0, "error": 0}
+}
+
+// nodesChecked records a check of the nodes: how many differ from the plan and how
+// many were not compared, and the ends of all certificates in place of the ones of the
+// check before.
+func (m *Metrics) nodesChecked(drifted, unreachable int, certificates map[string]float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nodeChecks["ok"]++
+	m.nodesDrifted, m.nodesUnreachable, m.certificates = float64(drifted), float64(unreachable), certificates
+}
+
+func (m *Metrics) nodeCheckFailed() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nodeChecks["error"]++
+}
+
 // ServeHTTP writes the metrics in the Prometheus text format.
 func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -174,6 +202,34 @@ func (m *Metrics) Write(w io.Writer) {
 	counter(w, "polls_total", "Polls of the head of a binding by result: ok or error.", "binding", "result", m.polls)
 	counter(w, "webhook_deliveries_total", "Webhook deliveries by provider and result: accepted, ignored, unauthorized or invalid.", "provider", "result", m.webhooks)
 	counter(w, "notifications_total", "Notifications by name and result: sent or failed.", "notification", "result", m.notifications)
+	m.writeNodes(w)
+}
+
+// writeNodes writes the metrics of the nodes, whose names have no gitops: they are not
+// about a binding. Without the check there is none, and before the first one that did not
+// fail no number of nodes.
+func (m *Metrics) writeNodes(w io.Writer) {
+	if m.nodeChecks == nil {
+		return
+	}
+	family := func(name, kind, help string) {
+		fmt.Fprintf(w, "# HELP norca_deployer_%s %s\n# TYPE norca_deployer_%s %s\n", name, help, name, kind)
+	}
+	family("node_checks_total", "counter", "Checks of the nodes by result: ok or error. The other metrics of the nodes are those of the last one that was ok.")
+	for _, result := range sortedKeys(m.nodeChecks) {
+		fmt.Fprintf(w, "norca_deployer_node_checks_total{result=%s} %s\n", quote(result), number(m.nodeChecks[result]))
+	}
+	if m.certificates == nil {
+		return
+	}
+	family("nodes_drifted", "gauge", "Installed nodes that differed from the plan at the last check.")
+	fmt.Fprintf(w, "norca_deployer_nodes_drifted %s\n", number(m.nodesDrifted))
+	family("nodes_unreachable", "gauge", "Installed nodes that the last check did not reach or could not compare to the end.")
+	fmt.Fprintf(w, "norca_deployer_nodes_unreachable %s\n", number(m.nodesUnreachable))
+	family("certificate_expiry_timestamp_seconds", "gauge", "When a certificate ends, in Unix seconds: of the CAs and clients on the machine of the daemon, and of each installed node.")
+	for _, c := range sortedKeys(m.certificates) {
+		fmt.Fprintf(w, "norca_deployer_certificate_expiry_timestamp_seconds{certificate=%s} %s\n", quote(c), number(m.certificates[c]))
+	}
 }
 
 func counter(w io.Writer, name, help, first, second string, values map[labels]float64) {

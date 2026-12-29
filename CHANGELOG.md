@@ -31,6 +31,15 @@ GitHub release.
   the plan no longer gives the node are deleted, a decommission deletes all, and a file of somebody else is never
   overwritten. The directory goes too when the deployer made it. A script that names a program in its new key
   `programs` runs again when the program changes. See [Programs](doc/host-packages-and-scripts.md#programs).
+- `node_drift_interval` in the `gitops` block: `gitops daemon` compares the installed nodes with the plan, as
+  `norca-deployer plan` does, when it starts and again this long after the end of each check. It is off without the key,
+  and at least `10m`. The daemon reports only, and changes nothing on a node. Each check is an entry with the phase
+  `NODES` in the log. The new event `node-drifted` is sent when other nodes than before differ, when a node differs in
+  another way, and once when none does any more. It belongs to no binding, so a notification with `bindings` does not
+  get it. The metrics are `norca_deployer_nodes_drifted`, `norca_deployer_nodes_unreachable`,
+  `norca_deployer_certificate_expiry_timestamp_seconds` and `norca_deployer_node_checks_total`. The daemon then needs the
+  SSH keys of the nodes, the master key and the state of `apply` (`.norca-deployer` and `certs` beside the plan), and
+  does not start without a key that it needs. It does not need the key of the CA.
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

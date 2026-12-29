@@ -509,6 +509,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	checkNodes, err := nodeCheck(plan)
+	if err != nil {
+		return err
+	}
 
 	d := gitops.NewDaemon(gitops.DaemonConfig{
 		ListenAddr:    f.addr,
@@ -526,6 +530,9 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		GitPath:       git,
 		Sources:       daemonSources(f.useLogin, f.allowLocal),
 		Maintain:      maintain,
+
+		NodeCheck:      checkNodes,
+		NodeCheckEvery: plan.NodeDriftInterval(),
 	})
 	fmt.Fprintf(out, "=== Norca Deployer GitOps Daemon ===\n")
 	fmt.Fprintf(out, "Listening for webhooks on: %s\n", f.addr)
@@ -533,6 +540,10 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if maintain != nil {
 		fmt.Fprintf(out, "Region links: the link CA of region %s is checked at the start and every %s\n",
 			plan.Metadata.Region, gitops.DefaultMaintainEvery)
+	}
+	if checkNodes != nil {
+		fmt.Fprintf(out, "Nodes: the installed nodes are compared with the plan at the start and %s after each check; nothing is changed on them\n",
+			plan.NodeDriftInterval())
 	}
 	fmt.Fprintf(out, "Notifications: %d\n", len(notifications))
 	fmt.Fprintf(out, "Bindings registered: %d\n", len(bindings))
@@ -589,10 +600,16 @@ func linkCAMaintenance(plan *config.DeploymentPlan, client gitops.APIClient) (fu
 	}, nil
 }
 
+// untilStopped is a context that ends when the process is told to stop. It is a
+// variable for the tests.
+var untilStopped = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 // serveDaemon runs a daemon until it fails or the process is told to stop;
 // then it shuts it down gracefully.
 func serveDaemon(out io.Writer, d *gitops.Daemon) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilStopped()
 	defer stop()
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Start() }()

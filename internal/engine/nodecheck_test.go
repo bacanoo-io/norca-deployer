@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -265,6 +266,58 @@ func TestNodeCheck_NewNeighbour(t *testing.T) {
 	}
 }
 
+// A bastion is asked when a node that is read needs it, and its session ends with the
+// check. One that only nodes need that no apply installed is left alone.
+func TestNodeCheck_Bastion(t *testing.T) {
+	nodes := map[string]*sshtest.Server{}
+	bastion := sshtest.Start(t, sshtest.Options{Password: "bastion-pw", Forward: forwardTo(nodes)})
+	var most atomic.Int64 // sessions with the bastion while a node is read
+	node := sshtest.Start(t, sshtest.Options{Password: "node-pw", Exec: func(string, []byte) (string, string, uint32) {
+		for n := int64(bastion.Open()); ; {
+			if old := most.Load(); n <= old || most.CompareAndSwap(old, n) {
+				return "", "", 0
+			}
+		}
+	}})
+	nodes["10.9.0.1:22"] = node
+	c := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: b, ssh_password: bastion-pw, host_key_checking: \"off\"",
+		fmt.Sprintf(`{host: %s, hostname: s1, connection: {ssh_port: %d, ssh_user: u, ssh_password: node-pw, host_key_checking: "off"}}`, node.Host, node.Port),
+		`{host: 10.9.0.1, hostname: s2, connection: {bastion: us-east, ssh_user: u, ssh_password: node-pw, host_key_checking: "off"}}`))
+	install := func(i int) {
+		inst, err := c.store.LoadInstalled("eu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst.Record(&c.plan.Inventory.Masters[i], config.RoleMaster, "v0.2.0", nil)
+		captureStdout(t, func() { err = c.store.SaveInstalled(inst) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	nc := NewNodeChecker(c.plan, nil)
+	for i, want := range []int64{0, 1} {
+		install(i)
+		most.Store(0)
+		res, err := nc.Check(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Nodes) != i+1 || most.Load() != want {
+			t.Errorf("%d nodes, %d sessions with the bastion, want %d and %d", len(res.Nodes), most.Load(), i+1, want)
+		}
+		for _, n := range res.Nodes {
+			if n.NotReached {
+				t.Errorf("%s: %s", n.Key, n.Error)
+			}
+		}
+		for end := time.Now().Add(30 * time.Second); bastion.Open()+node.Open() > 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("a session is open after the check")
+			}
+		}
+	}
+}
+
 // At most five nodes are asked at the same time.
 func TestNodeCheck_AtOnce(t *testing.T) {
 	text := twoClientsPlan
@@ -328,7 +381,7 @@ func TestNodeCheck_LeavesNothing(t *testing.T) {
 		}
 	}
 	close(hang)
-	closed := -int32(len(c.hosts)) //nolint:gosec // G115: three hosts, which the apply closed once
+	closed := -int32(len(c.hosts)) // the apply closed each once
 	for _, h := range c.hosts {
 		closed += h.closed.Load()
 	}

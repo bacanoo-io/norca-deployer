@@ -84,6 +84,14 @@ type DaemonConfig struct {
 	// with nothing to say, and an error is logged as a failure.
 	Maintain      func(ctx context.Context) (string, error)
 	MaintainEvery time.Duration
+	// NodeCheck, when set, compares the nodes with the plan, in a loop of its
+	// own beside Maintain: when the daemon starts and then NodeCheckEvery
+	// (DefaultMaintainEvery if zero) after the end of each check. The daemon
+	// logs what it found, sends node-drifted when that is something else than
+	// before, and has the metrics of the nodes. It must return soon after ctx
+	// ends, and close what it opened.
+	NodeCheck      func(ctx context.Context) (NodeCheckResult, error)
+	NodeCheckEvery time.Duration
 }
 
 // Daemon represents the active GitOps HTTP service.
@@ -111,10 +119,12 @@ type Daemon struct {
 	refusedLogged time.Time
 	refusedSince  int
 
-	// maintain and maintainEvery are those of the configuration; the
-	// loop that runs them ends with maintainCtx, which Shutdown cancels,
-	// and maintainWG waits for it. maintainMu orders the start of the loop
-	// and Shutdown: once maintainStopped is set, no loop starts.
+	// maintain and maintainEvery are those of the configuration, and nodes
+	// is the check of the nodes (nil: none). The loops that run them end with
+	// maintainCtx, which Shutdown cancels, and maintainWG waits for them.
+	// maintainMu orders the start of the loops and Shutdown: once
+	// maintainStopped is set, no loop starts.
+	nodes           *nodeWatch
 	maintain        func(ctx context.Context) (string, error)
 	maintainEvery   time.Duration
 	maintainCtx     context.Context
@@ -164,6 +174,11 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		maintainEvery: cmp.Or(cfg.MaintainEvery, DefaultMaintainEvery),
 	}
 	d.maintainCtx, d.maintainCancel = context.WithCancel(context.Background())
+	if cfg.NodeCheck != nil {
+		metrics.watchNodes()
+		d.nodes = &nodeWatch{check: cfg.NodeCheck, every: cmp.Or(cfg.NodeCheckEvery, DefaultMaintainEvery),
+			logger: cfg.Logger, notifier: notifier, metrics: metrics}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/gitops/webhook", d.handleWebhook)
@@ -209,8 +224,9 @@ func (d *Daemon) Start() error {
 	return d.server.Serve(ln)
 }
 
-// Shutdown gracefully stops the daemon. A pass of the maintenance under way
-// is cancelled and waited for, and none starts any more.
+// Shutdown gracefully stops the daemon. A pass of the maintenance and a check
+// of the nodes under way are cancelled and waited for, and none starts any
+// more.
 func (d *Daemon) Shutdown(ctx context.Context) error {
 	err := d.server.Shutdown(ctx)
 	d.maintainMu.Lock()
@@ -223,23 +239,42 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// startMaintenance starts the loop of the maintenance, if the daemon has
-// one and Shutdown has not run; Shutdown ends it.
+// startMaintenance starts the loops of the maintenance and of the check of the
+// nodes, those that the daemon has, unless Shutdown has run; Shutdown ends
+// them.
 func (d *Daemon) startMaintenance() {
-	if d.maintain == nil {
-		return
-	}
 	d.maintainMu.Lock()
 	defer d.maintainMu.Unlock()
 	if d.maintainStopped {
 		return
 	}
-	d.maintainWG.Go(func() { runMaintenance(d.maintainCtx, d.logger, d.maintain, d.maintainEvery) })
+	if d.maintain != nil {
+		d.maintainWG.Go(func() { runMaintenance(d.maintainCtx, d.logger, d.maintain, d.maintainEvery) })
+	}
+	if d.nodes != nil {
+		d.maintainWG.Go(func() { repeat(d.maintainCtx, d.nodes.every, d.nodes.pass) })
+	}
 }
 
 // runMaintenance runs maintain now and then every interval until ctx ends,
 // logging what each pass reports and its failure.
 func runMaintenance(ctx context.Context, logger *RingLogger, maintain func(context.Context) (string, error), every time.Duration) {
+	repeat(ctx, every, func(ctx context.Context) {
+		report, err := maintain(ctx)
+		switch {
+		case ctx.Err() != nil:
+			// a pass cut by the shutdown is no failure
+		case err != nil:
+			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: "FAILED", Details: "The maintenance of the daemon failed", Error: err.Error()})
+		case report != "":
+			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: PhaseMaintain, Details: report})
+		}
+	})
+}
+
+// repeat runs pass now and then every interval after the end of the one before,
+// until ctx ends.
+func repeat(ctx context.Context, every time.Duration, pass func(context.Context)) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -253,15 +288,7 @@ func runMaintenance(ctx context.Context, logger *RingLogger, maintain func(conte
 		if ctx.Err() != nil {
 			return
 		}
-		report, err := maintain(ctx)
-		switch {
-		case ctx.Err() != nil:
-			return // a pass cut by the shutdown is no failure
-		case err != nil:
-			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: "FAILED", Details: "The maintenance of the daemon failed", Error: err.Error()})
-		case report != "":
-			logger.Log(LogEntry{Trigger: triggerMaintenance, Phase: PhaseMaintain, Details: report})
-		}
+		pass(ctx)
 		timer.Reset(every)
 	}
 }

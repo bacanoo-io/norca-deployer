@@ -872,6 +872,12 @@ type GitOpsConfig struct {
 	DebounceDuration string          `yaml:"debounce_duration,omitempty" json:"debounce_duration,omitempty"`
 	Bindings         []GitOpsBinding `yaml:"bindings,omitempty" json:"bindings,omitempty"`
 	Binding          []GitOpsBinding `yaml:"binding,omitempty" json:"binding,omitempty"`
+	// NodeDriftInterval makes the daemon compare the installed nodes with
+	// the plan, as the command plan does, when it starts and again this long
+	// after the end of each check: a duration of at least 10m, such as "6h".
+	// It reports the nodes that differ, and changes nothing. The daemon then
+	// needs the SSH keys of the nodes and the master key. Empty is off.
+	NodeDriftInterval string `yaml:"node_drift_interval,omitempty" json:"node_drift_interval,omitempty"`
 	// Notifications (notification blocks in HCL) are the outgoing webhooks
 	// of the daemon.
 	Notifications []GitOpsNotification `yaml:"notifications,omitempty" json:"notifications,omitempty"`

@@ -16,7 +16,8 @@ import (
 
 // GitOpsNotification is an outgoing webhook of the GitOps daemon
 // (gitops-rigger-design.md 5.8): it is sent when a binding is applied,
-// fails, turns Degraded, drifts or is healed.
+// fails, turns Degraded, drifts or is healed, and when the nodes that differ
+// from the plan change.
 type GitOpsNotification struct {
 	Name string `yaml:"name" json:"name"`
 	// URL is where the notification is posted. It is a secret (a Slack or
@@ -27,7 +28,8 @@ type GitOpsNotification struct {
 	Format string `yaml:"format,omitempty" json:"format,omitempty"`
 	// Events are the events sent (default: all of them).
 	Events []string `yaml:"events,omitempty" json:"events,omitempty"`
-	// Bindings are the bindings whose events are sent (default: all).
+	// Bindings are the bindings whose events are sent (default: all). With
+	// it, the event of the nodes is not sent.
 	Bindings []string `yaml:"bindings,omitempty" json:"bindings,omitempty"`
 }
 
@@ -64,9 +66,14 @@ const (
 	// one that fails is failed.
 	NotifyAwaitingApproval = "awaiting-approval"
 	NotifyRejected         = "rejected"
+	// NotifyNodeDrifted says that the nodes that differ from the plan are
+	// others than before, or differ in another way, or that none does any
+	// more (node_drift_interval). It belongs to no binding.
+	NotifyNodeDrifted = "node-drifted"
 )
 
-// NotificationEvents are the events a notification can name.
+// NotificationEvents are the events of a binding a notification can name.
+// One of the GitOps daemon can also name NotifyNodeDrifted.
 var NotificationEvents = []string{NotifyApplied, NotifyFailed, NotifyDegraded, NotifyDrifted, NotifyHealed,
 	NotifyImageUpdated, NotifyImageFailed, NotifyAwaitingApproval, NotifyRejected}
 
@@ -116,8 +123,11 @@ func validateNotifications(g *GitOpsConfig, bindings map[string]bool) error {
 				NotificationFormatJSON, NotificationFormatSlack, NotificationFormatMattermost)
 		}
 		for _, e := range n.Events {
-			if !slices.Contains(NotificationEvents, e) {
-				return fmt.Errorf("gitops notification %s: event %q is not one of %s", n.Name, e, strings.Join(NotificationEvents, ", "))
+			if e == NotifyNodeDrifted && len(n.Bindings) > 0 {
+				return fmt.Errorf("gitops notification %s: the event %s belongs to no binding, so it is never sent with a filter of bindings: use a notification without bindings", n.Name, e)
+			}
+			if e != NotifyNodeDrifted && !slices.Contains(NotificationEvents, e) {
+				return fmt.Errorf("gitops notification %s: event %q is not one of %s, %s", n.Name, e, strings.Join(NotificationEvents, ", "), NotifyNodeDrifted)
 			}
 		}
 		for _, b := range n.Bindings {

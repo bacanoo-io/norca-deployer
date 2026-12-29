@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package gitops
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"strings"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// PhaseNodes is the phase of the log entry of a check of the nodes (DaemonConfig.NodeCheck),
+// and triggerNodes the trigger of all its entries.
+const (
+	PhaseNodes   = "NODES"
+	triggerNodes = "node-check"
+)
+
+// The limits of what an entry and an event of the nodes say: a region can have ten
+// thousand of them.
+const (
+	maxNodesNamed   = 20
+	maxChangesNamed = 5
+	maxChangeBytes  = 200
+	maxReasonBytes  = 500
+)
+
+// NodeCheckResult is what a check of the nodes found. It has no secret.
+type NodeCheckResult struct {
+	// Nodes are the nodes of the plan that are installed.
+	Nodes []CheckedNode
+	// Certificates are the ends of the certificates on the machine of the daemon, by
+	// what they are. Those of the nodes are in Nodes.
+	Certificates map[string]time.Time
+	// Notes are for the log only: a host key that nobody knew, why an apply would stop.
+	Notes []string
+}
+
+// CheckedNode is a node that was compared with the plan.
+type CheckedNode struct {
+	Name string
+	// Unknown says why it was not reached, or not compared to the end. Then Changes and
+	// Digest say nothing.
+	Unknown string
+	// Changes are the differences in words, and Digest stands for them with all that
+	// belongs to them. Both are empty when there is none.
+	Changes []string
+	Digest  string
+	// CertEnd is the end of the certificate of its agent. Zero: it has none, or, when it
+	// is Unknown, nobody read it.
+	CertEnd time.Time
+}
+
+// NodesNote is what the event node-drifted says of the nodes.
+type NodesNote struct {
+	// Checked is how many installed nodes the plan has.
+	Checked int `json:"checked"`
+	// Drifted are the first of the DriftedCount nodes that differ from the plan. One
+	// that is in Unreachable too differed when it was compared the last time.
+	DriftedCount int           `json:"drifted_count"`
+	Drifted      []DriftedNode `json:"drifted"`
+	// Unreachable are the first of the UnreachableCount nodes that were not reached, or
+	// not compared to the end.
+	UnreachableCount int      `json:"unreachable_count"`
+	Unreachable      []string `json:"unreachable"`
+}
+
+// DriftedNode is a node that differs from the plan, with the first of its changes.
+type DriftedNode struct {
+	Node        string   `json:"node"`
+	Changes     []string `json:"changes"`
+	MoreChanges int      `json:"more_changes,omitempty"`
+}
+
+// nodeWatch runs the checks of the nodes and tells what they found.
+type nodeWatch struct {
+	check    func(context.Context) (NodeCheckResult, error)
+	every    time.Duration
+	logger   *RingLogger
+	notifier *Notifier
+	metrics  *Metrics
+
+	// Only the loop of the checks uses the rest.
+
+	// known is what the last comparison of each node found.
+	known map[string]knownNode
+	// told are the nodes that differed at the last event, with their digests.
+	told map[string]string
+}
+
+type knownNode struct {
+	changes []string
+	digest  string
+	certEnd time.Time
+}
+
+// pass runs one check. One that the end of the daemon cuts says nothing.
+func (w *nodeWatch) pass(ctx context.Context) {
+	start := time.Now()
+	res, err := w.check(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	took := time.Since(start).Milliseconds()
+	if err != nil {
+		w.metrics.nodeCheckFailed()
+		w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: "FAILED", Details: "The nodes were not compared with the plan",
+			DurationMs: took, Error: clip(redact(err.Error()), maxMessageBytes)})
+		return
+	}
+
+	w.learn(res.Nodes)
+	var differ, unknown int
+	for i := range res.Nodes {
+		switch n := &res.Nodes[i]; {
+		case n.Unknown != "":
+			unknown++
+		case n.Digest != "":
+			differ++
+		}
+	}
+	w.metrics.nodesChecked(differ, unknown, w.certificateEnds(res.Certificates))
+	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: nodesEntry(&res, differ, unknown), DurationMs: took})
+	w.tell(res.Nodes, unknown)
+}
+
+// learn takes over what a check found. A node that it did not compare keeps what is known
+// of it, and one that is not installed any more is forgotten.
+func (w *nodeWatch) learn(nodes []CheckedNode) {
+	known := make(map[string]knownNode, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		k := w.known[n.Name]
+		if n.Unknown == "" {
+			k = knownNode{changes: n.Changes, digest: n.Digest, certEnd: n.CertEnd}
+		} else if !n.CertEnd.IsZero() {
+			k.certEnd = n.CertEnd
+		}
+		known[n.Name] = k
+	}
+	w.known = known
+}
+
+// tell sends an event when other nodes than at the last one differ, or in another way.
+func (w *nodeWatch) tell(nodes []CheckedNode, unknown int) {
+	note := &NodesNote{Checked: len(nodes), UnreachableCount: unknown, Drifted: []DriftedNode{}, Unreachable: []string{}}
+	differ := map[string]string{}
+	for i := range nodes {
+		name := nodes[i].Name
+		if nodes[i].Unknown != "" && len(note.Unreachable) < maxNodesNamed {
+			note.Unreachable = append(note.Unreachable, name)
+		}
+		k := w.known[name]
+		if k.digest == "" {
+			continue
+		}
+		differ[name] = k.digest
+		if len(note.Drifted) < maxNodesNamed {
+			shown, more := shownChanges(k.changes)
+			note.Drifted = append(note.Drifted, DriftedNode{Node: name, Changes: shown, MoreChanges: more})
+		}
+	}
+	if maps.Equal(differ, w.told) {
+		return
+	}
+	w.told = differ
+	note.DriftedCount = len(differ)
+
+	summary := "no node differs from the plan any more"
+	if n := len(differ); n > 0 {
+		summary = fmt.Sprintf("%d of %s %s from the plan", n, countOf(len(nodes), "node"), verb(n, "differs", "differ"))
+	}
+	if unknown > 0 {
+		summary += fmt.Sprintf(", %d of %d %s not reached or not compared", unknown, len(nodes), verb(unknown, "was", "were"))
+	}
+	w.notifier.Notify(Notification{Event: config.NotifyNodeDrifted, Summary: summary, Nodes: note})
+}
+
+// certificateEnds are the ends of all certificates by the label of their series. There is
+// one for each file on this machine and for each installed node, so their number is
+// bounded by the plan.
+func (w *nodeWatch) certificateEnds(local map[string]time.Time) map[string]float64 {
+	res := make(map[string]float64, len(local)+len(w.known))
+	for what, end := range local {
+		res[what] = float64(end.Unix())
+	}
+	for name, k := range w.known {
+		if !k.certEnd.IsZero() {
+			res["node/"+name] = float64(k.certEnd.Unix())
+		}
+	}
+	return res
+}
+
+// nodesEntry is the text of the entry of a check, on one line.
+func nodesEntry(res *NodeCheckResult, differ, unknown int) string {
+	var b strings.Builder
+	b.WriteString(countOf(len(res.Nodes), "node") + " compared with the plan: ")
+	switch {
+	case differ > 0:
+		fmt.Fprintf(&b, "%d %s", differ, verb(differ, "differs", "differ"))
+	case unknown > 0:
+		b.WriteString("none known to differ")
+	default:
+		b.WriteString("none differs")
+	}
+	if unknown > 0 {
+		fmt.Fprintf(&b, ", %d not reached or not compared", unknown)
+	}
+	list := func(title string, count int, say func(*CheckedNode) string) {
+		if count == 0 {
+			return
+		}
+		b.WriteString(". " + title + ": ")
+		named := 0
+		for i := range res.Nodes {
+			text := say(&res.Nodes[i])
+			if text == "" {
+				continue
+			}
+			if named == maxNodesNamed {
+				break
+			}
+			if named++; named > 1 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%s (%s)", res.Nodes[i].Name, text)
+		}
+		b.WriteString(andMore(count - named))
+	}
+	list(verb(differ, "Differs", "Differ"), differ, func(n *CheckedNode) string {
+		if n.Unknown != "" || n.Digest == "" {
+			return ""
+		}
+		shown, more := shownChanges(n.Changes)
+		return strings.Join(shown, "; ") + andMore(more)
+	})
+	list("Not reached or not compared", unknown, func(n *CheckedNode) string { return oneLine(n.Unknown, maxReasonBytes) })
+	for i, note := range res.Notes {
+		if i == maxNodesNamed {
+			fmt.Fprintf(&b, ". %d more notes", len(res.Notes)-i)
+			break
+		}
+		b.WriteString(". Note: " + oneLine(note, maxReasonBytes))
+	}
+	return b.String()
+}
+
+// shownChanges are the first changes of a node, and how many are left out.
+func shownChanges(changes []string) (shown []string, more int) {
+	shown = []string{}
+	for _, c := range changes[:min(len(changes), maxChangesNamed)] {
+		shown = append(shown, oneLine(c, maxChangeBytes))
+	}
+	return shown, len(changes) - len(shown)
+}
+
+// oneLine is a text for a list, without its line ends and not longer than n bytes. The
+// check took the secrets out that it knows; what only looks like one goes before the cut.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(redact(s)), " ")
+	if short := clip(s, n); short != s {
+		return short + "..."
+	}
+	return s
+}
+
+func andMore(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and %d more", n)
+}
+
+func countOf(n int, what string) string { return fmt.Sprintf("%d %s", n, verb(n, what, what+"s")) }
+
+func verb(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// nodesText are the lines of the event node-drifted in a text message.
+func nodesText(n *NodesNote) string {
+	var b strings.Builder
+	for _, d := range n.Drifted {
+		fmt.Fprintf(&b, "\n- %s: %s%s", d.Node, strings.Join(d.Changes, "; "), andMore(d.MoreChanges))
+	}
+	if more := n.DriftedCount - len(n.Drifted); more > 0 {
+		fmt.Fprintf(&b, "\n- and %d more", more)
+	}
+	return b.String()
+}

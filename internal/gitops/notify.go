@@ -20,8 +20,9 @@ import (
 )
 
 // Notification is what the daemon sends when a binding is applied, fails,
-// turns Degraded, drifts or is healed (gitops-rigger-design.md 5.8). The
-// json format posts it as it is.
+// turns Degraded, drifts or is healed (gitops-rigger-design.md 5.8), and when
+// the nodes that differ from the plan change: Binding is empty then, and Nodes
+// is set. The json format posts it as it is.
 type Notification struct {
 	Event     string           `json:"event"`
 	Binding   string           `json:"binding"`
@@ -30,6 +31,7 @@ type Notification struct {
 	Summary   string           `json:"summary"`
 	Error     string           `json:"error,omitempty"`
 	Drifted   []DriftedRelease `json:"drifted,omitempty"`
+	Nodes     *NodesNote       `json:"nodes,omitempty"`
 	Time      time.Time        `json:"time"`
 }
 
@@ -215,6 +217,10 @@ func notificationBody(format string, note Notification) ([]byte, error) {
 // notificationText is a notification as one message.
 func notificationText(note Notification) string {
 	var b strings.Builder
+	if note.Nodes != nil {
+		fmt.Fprintf(&b, "[%s] %s%s", note.Event, note.Summary, nodesText(note.Nodes))
+		return b.String()
+	}
 	fmt.Fprintf(&b, "[%s] gitops binding %s: %s", note.Event, note.Binding, note.Summary)
 	if note.Commit != "" {
 		fmt.Fprintf(&b, " (commit %s)", shortCommit(note.Commit))
