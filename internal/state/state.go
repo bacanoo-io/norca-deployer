@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,15 @@ type Store struct {
 	// writable is set by Open: ReadSecret may then encrypt a plain secret
 	// in place. A store of OpenReadOnly never changes a file by reading.
 	writable bool
+	// Out receives what the store says; nil is the standard output.
+	Out io.Writer
+}
+
+func (s *Store) out() io.Writer {
+	if s.Out == nil {
+		return os.Stdout
+	}
+	return s.Out
 }
 
 // Open returns the store of a plan and creates its directory.
@@ -65,7 +75,7 @@ func (s *Store) ReadSecret(path string) (string, bool, error) {
 	if _, err := s.WriteSecret(path, val); err != nil {
 		return "", false, fmt.Errorf("failed to encrypt %s with the master key: %w", path, err)
 	}
-	fmt.Printf("    %s encrypted with the master key\n", path)
+	fmt.Fprintf(s.out(), "    %s encrypted with the master key\n", path)
 	return val, true, nil
 }
 
@@ -180,7 +190,7 @@ func (s *Store) GossipKey(configured string) (string, error) {
 			return "", fmt.Errorf("failed to save the gossip key: %w", err)
 		}
 		if plain {
-			fmt.Printf("    [WARN] Gossip key stored unencrypted in %s (create a master key to encrypt it)\n", path)
+			fmt.Fprintf(s.out(), "    [WARN] Gossip key stored unencrypted in %s (create a master key to encrypt it)\n", path)
 		}
 		return key, nil
 	case strings.HasPrefix(configured, crypto.EncryptedPrefix):

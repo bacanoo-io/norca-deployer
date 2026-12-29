@@ -4,8 +4,6 @@
 package engine
 
 import (
-	"fmt"
-
 	"github.com/bacanoo-io/norca-deployer/internal/platform/hosts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 )
@@ -19,7 +17,7 @@ func (r *Runner) configureHosts(t *target) error {
 	lines := r.plan.HostsLines()
 	if t.isWindows() {
 		if len(lines) > 0 {
-			fmt.Printf("    [WARN] [%s] hosts skipped on a Windows node\n", t.node.Host)
+			r.printf("    [WARN] [%s] hosts skipped on a Windows node\n", t.node.Host)
 		}
 		return nil
 	}
@@ -28,9 +26,9 @@ func (r *Runner) configureHosts(t *target) error {
 	err := r.runSteps(t, "hosts", []step.Step{hosts.Step(lines)})
 	if t.wrote {
 		if len(lines) > 0 {
-			fmt.Printf("    [OK] [%s] /etc/hosts: %d line(s) of the plan\n", t.node.Host, len(lines))
+			r.printf("    [OK] [%s] /etc/hosts: %d line(s) of the plan\n", t.node.Host, len(lines))
 		} else {
-			fmt.Printf("    [OK] [%s] /etc/hosts: the section of the deployer removed\n", t.node.Host)
+			r.printf("    [OK] [%s] /etc/hosts: the section of the deployer removed\n", t.node.Host)
 		}
 	}
 	t.wrote = t.wrote || wrote

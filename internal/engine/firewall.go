@@ -31,7 +31,7 @@ var firewallPackages = []string{"nftables", "ufw", "firewalld", "iptables"}
 func (r *Runner) configureFirewall(t *target) error {
 	spec, planWarnings := r.firewallSpecWarnings(t)
 	for _, w := range planWarnings {
-		fmt.Printf("    [WARN] [%s] firewall: %s\n", t.node.Host, w)
+		r.printf("    [WARN] [%s] firewall: %s\n", t.node.Host, w)
 	}
 	p := t.preview()
 	if on := pendingPackage(p, false, firewallPackages...); on != "" {
@@ -51,7 +51,7 @@ func (r *Runner) configureFirewall(t *target) error {
 	case err == nil && p != nil && res.Backend == firewall.BackendIPTables:
 		// The package of a firewall program can come as a dependency.
 		if on := pendingAny(p); on != "" {
-			fmt.Printf("    [WARN] [%s] firewall: %s can bring nftables, ufw or firewalld, which apply then uses in place of iptables\n", t.node.Host, on)
+			r.printf("    [WARN] [%s] firewall: %s can bring nftables, ufw or firewalld, which apply then uses in place of iptables\n", t.node.Host, on)
 		}
 	}
 	if err == nil && t.hostDNSPending != "" {
@@ -61,7 +61,7 @@ func (r *Runner) configureFirewall(t *target) error {
 		return fmt.Errorf("firewall: %w", err)
 	}
 	for _, w := range res.Warnings {
-		fmt.Printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
+		r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
 	}
 	return nil
 }
@@ -196,7 +196,7 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 		}
 	}
 	if len(missed) > 0 {
-		fmt.Printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
+		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
 			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
 			strings.Join(missed, ", "))
 	}

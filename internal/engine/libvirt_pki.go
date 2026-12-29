@@ -73,13 +73,13 @@ func (r *Runner) loadLibvirtCA() error {
 			return fmt.Errorf("failed to load the libvirt CA (%s): %w", caCert, err)
 		}
 		if !configured {
-			if err := protectCAKey(store, caKey, ca); err != nil {
+			if err := r.protectCAKey(store, caKey, ca); err != nil {
 				return err
 			}
 		}
 		r.libvirtCA = ca
-		fmt.Printf("    Existing libvirt CA reused (%s)\n", caCert)
-		warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
+		r.printf("    Existing libvirt CA reused (%s)\n", caCert)
+		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
 		return nil
 	}
 	ca, err := pki.NewCA(fmt.Sprintf("%s libvirt %s", r.plan.Metadata.Name, r.plan.Metadata.Region), libvirtCAYears, nil)
@@ -111,9 +111,9 @@ func (r *Runner) saveLibvirtCA() error {
 	if err := os.WriteFile(caCert, r.libvirtCA.CertPEM, 0o644); err != nil { //nolint:gosec // G306: a certificate is public
 		return fmt.Errorf("failed to save the libvirt CA certificate: %w", err)
 	}
-	warnPlainCAKey(plain, caKey)
+	r.warnPlainCAKey(plain, caKey)
 	r.newLibvirtCA = false
-	fmt.Printf("    New libvirt CA of region %s generated (%s, valid for %d years)\n",
+	r.printf("    New libvirt CA of region %s generated (%s, valid for %d years)\n",
 		r.plan.Metadata.Region, caCert, libvirtCAYears)
 	return nil
 }

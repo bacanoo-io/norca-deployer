@@ -21,6 +21,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"io"
 	"net/netip"
 	"path"
 	"regexp"
@@ -260,18 +261,19 @@ func steps(f *config.ConsulDNSForwarding, initSystem, root string) ([]step.Step,
 // domain, nil or disabled removes what an earlier apply wrote. node names
 // the node in the errors; initSystem is its init system
 // (config.InitSystemd or config.InitOpenRC, from its facts). A node without
-// a suitable resolver is an error, found before anything is changed on it.
-func Apply(ctx context.Context, conn connector.Connector, node, initSystem string, f *config.ConsulDNSForwarding) (*Result, error) {
-	return apply(ctx, conn, node, initSystem, f, "")
+// a suitable resolver is an error, found before anything is changed on it. out
+// receives the log; nil is the standard output.
+func Apply(ctx context.Context, conn connector.Connector, out io.Writer, node, initSystem string, f *config.ConsulDNSForwarding) (*Result, error) {
+	return apply(ctx, conn, out, node, initSystem, f, "")
 }
 
 // apply is Apply with every path of the node below root (tests).
-func apply(ctx context.Context, conn connector.Connector, node, initSystem string, f *config.ConsulDNSForwarding, root string) (*Result, error) {
+func apply(ctx context.Context, conn connector.Connector, out io.Writer, node, initSystem string, f *config.ConsulDNSForwarding, root string) (*Result, error) {
 	steps, err := steps(f, initSystem, root)
 	if err != nil {
 		return nil, err
 	}
-	ex := &step.Executor{Conn: conn, Host: node}
+	ex := &step.Executor{Conn: conn, Host: node, Out: out}
 	res := &Result{}
 	for i := range steps {
 		r, err := ex.Run(ctx, &steps[i])

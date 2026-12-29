@@ -409,7 +409,7 @@ func (h *host) preview(f *config.ConsulDNSForwarding) (*connector.PreviewConn, *
 	defer func() { h.conn.Commands = commands }() // the tests look at those of apply
 	before := h.tree()
 	p := connector.Preview(h.conn)
-	res, err := apply(h.t.Context(), p, "10.0.0.1", h.init, f, h.root)
+	res, err := apply(h.t.Context(), p, nil, "10.0.0.1", h.init, f, h.root)
 	if after := h.tree(); after != before {
 		h.t.Errorf("the preview changed the host:\n%s\nbefore:\n%s", after, before)
 	}
@@ -421,7 +421,7 @@ func (h *host) preview(f *config.ConsulDNSForwarding) (*connector.PreviewConn, *
 func (h *host) apply(f *config.ConsulDNSForwarding) (*Result, error) {
 	h.t.Helper()
 	_, planned, planErr := h.preview(f)
-	res, err := apply(h.t.Context(), h.conn, "10.0.0.1", h.init, f, h.root)
+	res, err := apply(h.t.Context(), h.conn, nil, "10.0.0.1", h.init, f, h.root)
 	switch {
 	case err != nil && strings.Contains(err.Error(), "could not restart"):
 		// Nobody knows that before.

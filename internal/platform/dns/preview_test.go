@@ -104,7 +104,7 @@ func TestApplyPreview(t *testing.T) {
 			node.Responses["# when: "] = "norca-step yes"
 			node.Responses["# preview: "+StepName+"\n"] = tc.out
 			p := connector.Preview(node)
-			res, err := Apply(t.Context(), p, "10.0.0.1", config.InitSystemd, tc.f)
+			res, err := Apply(t.Context(), p, nil, "10.0.0.1", config.InitSystemd, tc.f)
 			if err != nil {
 				t.Fatal(err)
 			}

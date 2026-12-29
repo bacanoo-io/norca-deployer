@@ -135,7 +135,7 @@ func cannedNode(exists bool, out string, err error) *connector.FakeConnector {
 
 func TestApplyUploadsAndRuns(t *testing.T) {
 	conn := cannedNode(false, "method dnsmasq\nchanged "+DnsmasqConf+"\nrestarted dnsmasq\n", nil)
-	res, err := Apply(t.Context(), conn, "10.0.0.1", config.InitSystemd, &config.ConsulDNSForwarding{Enabled: true, Address: "127.0.0.1:8600", Domain: "consul", Method: "auto"})
+	res, err := Apply(t.Context(), conn, nil, "10.0.0.1", config.InitSystemd, &config.ConsulDNSForwarding{Enabled: true, Address: "127.0.0.1:8600", Domain: "consul", Method: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestApplyErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Apply(t.Context(), cannedNode(false, tt.out, tt.err), "10.0.0.1", config.InitSystemd, &config.ConsulDNSForwarding{Enabled: true})
+			_, err := Apply(t.Context(), cannedNode(false, tt.out, tt.err), nil, "10.0.0.1", config.InitSystemd, &config.ConsulDNSForwarding{Enabled: true})
 			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
 				t.Fatalf("Apply() = %v, want %q", err, tt.want)
 			}
@@ -218,7 +218,7 @@ func TestResult_Missing(t *testing.T) {
 func TestApplyDisabledWithoutFiles(t *testing.T) {
 	for _, f := range []*config.ConsulDNSForwarding{nil, {Enabled: false}} {
 		conn := cannedNode(false, "", nil)
-		res, err := Apply(t.Context(), conn, "10.0.0.1", config.InitOpenRC, f)
+		res, err := Apply(t.Context(), conn, nil, "10.0.0.1", config.InitOpenRC, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestApplyDisabledWithoutFiles(t *testing.T) {
 
 func TestApplyDisabledRemoves(t *testing.T) {
 	conn := cannedNode(true, "removed "+ResolvedDropIn+"\nrestarted systemd-resolved\n", nil)
-	res, err := Apply(t.Context(), conn, "10.0.0.1", config.InitSystemd, nil)
+	res, err := Apply(t.Context(), conn, nil, "10.0.0.1", config.InitSystemd, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

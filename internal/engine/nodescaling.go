@@ -248,7 +248,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Println("    [WARN] No management token: the node scaling Variables are not written")
+		r.printf("    [WARN] No management token: the node scaling Variables are not written\n")
 		return nil
 	}
 	namespace := ns.Namespace
@@ -263,7 +263,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 	items, err := r.nodeScalingBootstrapItems()
 	switch {
 	case errors.Is(err, errNoNodeCA):
-		fmt.Printf("    [WARN] node_scaling: the bootstrap is not written: %v\n", err)
+		r.printf("    [WARN] node_scaling: the bootstrap is not written: %v\n", err)
 	case err != nil:
 		return fmt.Errorf("node_scaling: the bootstrap Variable: %w", err)
 	default:
@@ -297,7 +297,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		d := digest(body)
 		prev, save := r.marker("nodescaler", namespace+"|"+v.path)
 		if prev == d {
-			fmt.Printf("    %s unchanged (skipped)\n", label)
+			r.printf("    %s unchanged (skipped)\n", label)
 			continue
 		}
 		data, err := json.Marshal(body)
@@ -312,7 +312,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, nodeScalingSecrets(v.items)))
 		}
 		save(d)
-		fmt.Printf("    [OK] %s written\n", label)
+		r.printf("    [OK] %s written\n", label)
 	}
 	return nil
 }

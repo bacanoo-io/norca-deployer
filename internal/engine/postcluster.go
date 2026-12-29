@@ -104,7 +104,7 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 		return nil
 	}
 	if token == "" {
-		fmt.Printf("    [WARN] No management token: %d ACL polic(ies) not applied\n", len(acl.Policies))
+		r.printf("    [WARN] No management token: %d ACL polic(ies) not applied\n", len(acl.Policies))
 		return nil
 	}
 	cli := first.cli(r, token)
@@ -121,7 +121,7 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 		d := digest(body)
 		prev, save := r.regionMarker("acl-policies", pol.Name)
 		if prev == d {
-			fmt.Printf("    ACL policy %s unchanged (skipped)\n", pol.Name)
+			r.printf("    ACL policy %s unchanged (skipped)\n", pol.Name)
 			continue
 		}
 		data, _ := json.Marshal(body)
@@ -129,7 +129,7 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 			return apiError(fmt.Sprintf("ACL policy %s", pol.Name), status, out, err)
 		}
 		save(d)
-		fmt.Printf("    [OK] ACL policy %s applied\n", pol.Name)
+		r.printf("    [OK] ACL policy %s applied\n", pol.Name)
 	}
 	return nil
 }
@@ -145,7 +145,7 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: %d bootstrap secret(s) not written\n", len(s.Bootstrap))
+		r.printf("    [WARN] No management token: %d bootstrap secret(s) not written\n", len(s.Bootstrap))
 		return nil
 	}
 	cli := first.cli(r, token)
@@ -178,7 +178,7 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 		// and so the deployer's state (doc/multi-region.md).
 		prev, save := r.marker("secrets", r.plan.Metadata.Region+"|"+b.Type+"|"+b.Namespace+"|"+b.Path)
 		if b.Overwrite && prev == d {
-			fmt.Printf("    %s unchanged (skipped)\n", label)
+			r.printf("    %s unchanged (skipped)\n", label)
 			continue
 		}
 		if !b.Overwrite {
@@ -190,16 +190,16 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 		case err != nil:
 			return fmt.Errorf("%s: %w", label, err)
 		case status == 409 && !b.Overwrite:
-			fmt.Printf("    %s exists (kept)\n", label)
+			r.printf("    %s exists (kept)\n", label)
 		case status != 200:
 			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, items))
 		default:
 			save(d)
-			fmt.Printf("    [OK] %s written\n", label)
+			r.printf("    [OK] %s written\n", label)
 		}
 	}
 	if skipped > 0 {
-		fmt.Printf("    secrets.store is external: %d secret(s) of the built-in store skipped (set them up in the external store)\n", skipped)
+		r.printf("    secrets.store is external: %d secret(s) of the built-in store skipped (set them up in the external store)\n", skipped)
 	}
 	return nil
 }
@@ -223,7 +223,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: %d node pool(s) not applied\n", len(pools))
+		r.printf("    [WARN] No management token: %d node pool(s) not applied\n", len(pools))
 		return nil
 	}
 	cli := first.cli(r, token)
@@ -232,7 +232,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 		d := digest(body)
 		prev, save := r.regionMarker("node-pools", np.Name)
 		if prev == d {
-			fmt.Printf("    Node pool %s unchanged (skipped)\n", np.Name)
+			r.printf("    Node pool %s unchanged (skipped)\n", np.Name)
 			continue
 		}
 		data, _ := json.Marshal(body)
@@ -240,7 +240,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 			return apiError(fmt.Sprintf("node pool %s", np.Name), status, out, err)
 		}
 		save(d)
-		fmt.Printf("    [OK] Node pool %s applied\n", np.Name)
+		r.printf("    [OK] Node pool %s applied\n", np.Name)
 	}
 	return nil
 }
@@ -256,7 +256,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 func (r *Runner) applyNamespaces(first *target, token string) error {
 	namespaces := r.plan.EnsuredNamespaces()
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: %d namespace(s) not applied\n", len(namespaces))
+		r.printf("    [WARN] No management token: %d namespace(s) not applied\n", len(namespaces))
 		return nil
 	}
 	// The reads and the writes go to the local agent of the first server,
@@ -267,18 +267,18 @@ func (r *Runner) applyNamespaces(first *target, token string) error {
 		d := digest(map[string]any{"Name": ns.Name, "Description": ns.Description, "Meta": ns.Meta, "Implicit": ns.Implicit})
 		prev, save := r.regionMarker("namespaces", ns.Name)
 		if prev == d {
-			fmt.Printf("    Namespace %s unchanged (skipped)\n", ns.Name)
+			r.printf("    Namespace %s unchanged (skipped)\n", ns.Name)
 			continue
 		}
-		result, err := applyNamespace(cli, &ns)
+		result, err := r.applyNamespace(cli, &ns)
 		if err != nil {
 			return err
 		}
 		save(d)
 		if result == "kept" {
-			fmt.Printf("    Namespace %s exists (kept)\n", ns.Name)
+			r.printf("    Namespace %s exists (kept)\n", ns.Name)
 		} else {
-			fmt.Printf("    [OK] Namespace %s %s\n", ns.Name, result)
+			r.printf("    [OK] Namespace %s %s\n", ns.Name, result)
 		}
 	}
 	return nil
@@ -294,7 +294,7 @@ const namespaceAttempts = 3
 // for an update): a namespace created or changed by somebody else between
 // the read and the write answers 409, and the namespace is read and decided
 // again instead of being overwritten.
-func applyNamespace(cli *remoteCLI, ns *config.EnsuredNamespace) (string, error) {
+func (r *Runner) applyNamespace(cli *remoteCLI, ns *config.EnsuredNamespace) (string, error) {
 	what := "namespace " + ns.Name
 	path := "/v1/namespace/" + url.PathEscape(ns.Name)
 	for attempt := 1; ; attempt++ {
@@ -340,7 +340,7 @@ func applyNamespace(cli *remoteCLI, ns *config.EnsuredNamespace) (string, error)
 			return "", fmt.Errorf("%s: still changed by another writer after %d check-and-set attempts, run apply again: %s",
 				what, namespaceAttempts, strings.TrimSpace(out))
 		case status == 409:
-			fmt.Printf("    Namespace %s changed since it was read (check-and-set conflict), reading it again\n", ns.Name)
+			r.printf("    Namespace %s changed since it was read (check-and-set conflict), reading it again\n", ns.Name)
 			continue
 		}
 		return verb, nil
@@ -378,7 +378,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		return err
 	}
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: %d GitOps binding(s) not run\n", len(bindings))
+		r.printf("    [WARN] No management token: %d GitOps binding(s) not run\n", len(bindings))
 		return nil
 	}
 	cli := first.cli(r, token)
@@ -386,7 +386,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		return fmt.Errorf("gitops: a stack can't be sent through a Windows server; run the first master on Linux or use gitops run")
 	}
 	runner := gitops.Runner{Client: remoteAPI{cli: cli}, Sources: r.riggerSources(), Report: func(e gitops.Event) {
-		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
+		r.printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 
 	for i := range bindings {
@@ -400,7 +400,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		if err := gitops.CheckBinding(b); err != nil {
 			return err
 		}
-		fmt.Printf("    Running the GitOps binding %s (%s, %s, mode %s)...\n",
+		r.printf("    Running the GitOps binding %s (%s, %s, mode %s)...\n",
 			b.Name, b.EffectiveProvider(), gitops.BindingSource(b), b.Mode())
 		// The errors of a run name the binding, the stack, the commit and
 		// the operation.
@@ -408,7 +408,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("    [OK] GitOps binding %s: %s\n", b.Name, res)
+		r.printf("    [OK] GitOps binding %s: %s\n", b.Name, res)
 	}
 
 	return nil

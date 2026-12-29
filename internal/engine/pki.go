@@ -73,17 +73,17 @@ func (r *Runner) loadPKI() error {
 			return fmt.Errorf("failed to load the CA (%s): %w", caCert, err)
 		}
 		r.ca = ca
-		fmt.Printf("    Existing CA reused (%s)\n", caCert)
+		r.printf("    Existing CA reused (%s)\n", caCert)
 		switch {
 		case noKey:
-			fmt.Printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
+			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
 		case !configured:
-			if err := protectCAKey(store, caKey, ca); err != nil {
+			if err := r.protectCAKey(store, caKey, ca); err != nil {
 				return err
 			}
 		}
 		r.checkCATrustDomain()
-		warnCAExpiry(ca)
+		r.warnCAExpiry(ca)
 		return nil
 	}
 	ca, err := pki.NewCA(r.plan.Metadata.Name, 10, td)
@@ -117,8 +117,8 @@ func (r *Runner) savePKI() error {
 		if err := os.WriteFile(caCert, r.ca.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
 			return fmt.Errorf("failed to save CA certificate: %w", err)
 		}
-		warnPlainCAKey(plain, caKey)
-		fmt.Printf("    New internal mTLS CA generated (valid for 10 years)\n")
+		r.warnPlainCAKey(plain, caKey)
+		r.printf("    New internal mTLS CA generated (valid for 10 years)\n")
 	}
 
 	for _, c := range r.localClientCerts() {
@@ -298,7 +298,7 @@ func (r *Runner) checkCATrustDomain() {
 	switch {
 	case r.trustDomain == nil || len(ids) == 0:
 	case ids[0] != r.trustDomain.String():
-		fmt.Printf("    [WARN] The CA carries %s, the plan's trust domain is %s; SPIFFE consumers may pick the CA's\n",
+		r.printf("    [WARN] The CA carries %s, the plan's trust domain is %s; SPIFFE consumers may pick the CA's\n",
 			ids[0], r.trustDomain)
 	}
 }
@@ -370,7 +370,7 @@ func (r *Runner) issueLocalClientCert(c localClientCert) error {
 	if err := os.WriteFile(c.certPath, bundle.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
 		return err
 	}
-	fmt.Printf("    Client certificate generated (%s)\n", c.certPath)
+	r.printf("    Client certificate generated (%s)\n", c.certPath)
 	return nil
 }
 
@@ -493,16 +493,16 @@ func (r *Runner) renewLeaf(read func(string) ([]byte, error), certPath, keyPath 
 }
 
 // warnCAExpiry warns when the cluster CA ends within caExpiryWarning.
-func warnCAExpiry(ca *pki.CertificateAuthority) {
-	warnExpiry(ca, "The CA", "the node certificates")
+func (r *Runner) warnCAExpiry(ca *pki.CertificateAuthority) {
+	r.warnExpiry(ca, "The CA", "the node certificates")
 }
 
 // warnExpiry warns when a CA ends within caExpiryWarning; leaves names the
 // certificates that end with it.
-func warnExpiry(ca *pki.CertificateAuthority, name, leaves string) {
+func (r *Runner) warnExpiry(ca *pki.CertificateAuthority, name, leaves string) {
 	end := ca.Certificate.NotAfter
 	if left := time.Until(end); left < caExpiryWarning {
-		fmt.Printf("    [WARN] %s expires on %s (in %d days); %s end with it and the deployer has no CA rotation\n",
+		r.printf("    [WARN] %s expires on %s (in %d days); %s end with it and the deployer has no CA rotation\n",
 			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves)
 	}
 }
@@ -600,7 +600,7 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 		return false, err
 	}
 	certName, _ := t.nodeCertNames()
-	fmt.Printf("    -> [%s] Certificate %s issued\n", t.node.Host, certName)
+	r.printf("    -> [%s] Certificate %s issued\n", t.node.Host, certName)
 	return true, nil
 }
 
@@ -820,7 +820,7 @@ func loadCACert(certPath string) (*pki.CertificateAuthority, error) {
 // protectCAKey encrypts the key of a CA that the deployer generated and that
 // is still in plain text, once a master key is available. A key file named in
 // the plan (ca_key_path) is the user's and is never rewritten.
-func protectCAKey(store *state.Store, keyPath string, ca *pki.CertificateAuthority) error {
+func (r *Runner) protectCAKey(store *state.Store, keyPath string, ca *pki.CertificateAuthority) error {
 	data, err := os.ReadFile(keyPath)
 	if err != nil {
 		return err
@@ -833,16 +833,16 @@ func protectCAKey(store *state.Store, keyPath string, ca *pki.CertificateAuthori
 		return fmt.Errorf("failed to encrypt the CA key: %w", err)
 	}
 	if plain {
-		warnPlainCAKey(true, keyPath)
+		r.warnPlainCAKey(true, keyPath)
 		return nil
 	}
-	fmt.Printf("    CA key %s encrypted with the master key\n", keyPath)
+	r.printf("    CA key %s encrypted with the master key\n", keyPath)
 	return nil
 }
 
-func warnPlainCAKey(plain bool, keyPath string) {
+func (r *Runner) warnPlainCAKey(plain bool, keyPath string) {
 	if plain {
-		fmt.Printf("    [WARN] The CA key is stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", keyPath)
+		r.printf("    [WARN] The CA key is stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", keyPath)
 	}
 }
 

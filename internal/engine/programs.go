@@ -47,6 +47,7 @@ func (r *Runner) syncPrograms(t *target) error {
 		Dir:      t.paths.ProgramsDir,
 		Others:   r.plan.DirsBesidePrograms(t.node),
 		Programs: t.programs,
+		Out:      r.out(),
 		Begin:    func() error { return r.recordInstalling(t) },
 	})
 	return err

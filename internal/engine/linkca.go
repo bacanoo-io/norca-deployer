@@ -813,7 +813,7 @@ func (r *Runner) applyLinkCA(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: the link CA of region links is not kept\n")
+		r.printf("    [WARN] No management token: the link CA of region links is not kept\n")
 		return nil
 	}
 	res, err := EnsureLinkCA(r.abortCtx(), r.plan, remoteAPI{cli: first.cli(r, token)},
@@ -822,7 +822,7 @@ func (r *Runner) applyLinkCA(first *target, token string) error {
 		return fmt.Errorf("region links: %w", err)
 	}
 	for line := range strings.SplitSeq(res.String(), "\n") {
-		fmt.Printf("    %s\n", line)
+		r.printf("    %s\n", line)
 	}
 	return nil
 }

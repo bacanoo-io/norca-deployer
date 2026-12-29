@@ -11,7 +11,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -215,6 +217,15 @@ type Target struct {
 	Family string
 	// Programs are the digests of the programs of the node, by their names.
 	Programs map[string]string
+	// Out receives the log; nil is os.Stdout.
+	Out io.Writer
+}
+
+func (t Target) out() io.Writer {
+	if t.Out == nil {
+		return os.Stdout
+	}
+	return t.Out
 }
 
 func (t Target) isWindows() bool { return strings.EqualFold(t.Node.Platform, "windows") }
@@ -277,7 +288,7 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 		if !s.Always {
 			if prev, err := conn.ReadFile(f.marker); err == nil && strings.TrimSpace(string(prev)) == p.Digest {
 				if preview == nil {
-					fmt.Printf("    -> [%s] Script %s unchanged (skipped)\n", node.Host, s.Name)
+					fmt.Fprintf(t.out(), "    -> [%s] Script %s unchanged (skipped)\n", node.Host, s.Name)
 				}
 				continue
 			}
@@ -312,7 +323,7 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 			}
 		}
 
-		fmt.Printf("    -> [%s] Running script %s (%s)...\n", node.Host, s.Name, phase)
+		fmt.Fprintf(t.out(), "    -> [%s] Running script %s (%s)...\n", node.Host, s.Name, phase)
 		out, runErr := connector.Change(conn, runs, command)
 		_, _ = connector.Change(conn, removed, cleanup)
 		if runErr != nil {
@@ -320,7 +331,7 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 		}
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
 			for line := range strings.SplitSeq(trimmed, "\n") {
-				fmt.Printf("       | %s\n", strings.TrimSuffix(line, "\r"))
+				fmt.Fprintf(t.out(), "       | %s\n", strings.TrimSuffix(line, "\r"))
 			}
 		}
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -103,6 +104,10 @@ type Runner struct {
 
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions
+
+	// Out receives what the runner says; nil is the standard output.
+	Out   io.Writer
+	outMu sync.Mutex
 
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
@@ -202,9 +207,10 @@ type target struct {
 
 func (t *target) isWindows() bool { return strings.ToLower(t.node.Platform) == "windows" }
 
-// scriptTarget is the node for the scripts of the plan.
-func (t *target) scriptTarget() scripts.Target {
-	st := scripts.Target{Node: t.node, IsMaster: t.isMaster}
+// scriptTarget is the node for the scripts of the plan, which say to out what
+// they do.
+func (t *target) scriptTarget(out io.Writer) scripts.Target {
+	st := scripts.Target{Node: t.node, IsMaster: t.isMaster, Out: out}
 	if t.facts != nil {
 		st.Family = string(t.facts.Family)
 	}
@@ -229,16 +235,18 @@ func (t *target) cli(r *Runner, token string) *remoteCLI {
 // stops between the steps: the node being restarted is finished (and its
 // health checked), the next one is not started.
 func (r *Runner) Apply(ctx context.Context) error {
-	fmt.Printf("==> [1/5] Preparing Security, PKI and artifacts...\n")
+	r.printf("==> [1/5] Preparing Security, PKI and artifacts...\n")
 	store, err := state.Open(r.plan, r.vault)
 	if err != nil {
 		return err
 	}
 	r.store = store
+	store.Out = r.out()
 	if err := r.loadInventory(); err != nil {
 		return err
 	}
 	r.artifacts = artifacts.NewResolver(r.plan, store.CacheDir())
+	r.artifacts.SetLog(r.out())
 	if err := r.loadPKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
@@ -267,7 +275,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 
 	// Every node is connected and probed before the first change: the
 	// checks of the plan that need the facts of the nodes run here.
-	fmt.Printf("    Connecting to the nodes and detecting their hosts (%d nodes)...\n", len(masters)+len(clients))
+	r.printf("    Connecting to the nodes and detecting their hosts (%d nodes)...\n", len(masters)+len(clients))
 	all := append(append([]*target{}, masters...), clients...)
 	r.openBastions(ctx)
 	r.probeAll(ctx, all)
@@ -309,7 +317,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return fmt.Errorf("gossip key: %w", err)
 	}
 
-	fmt.Printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
+	r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
 	r.prepareAll(ctx, masters)
 	if err := collect(masters); err != nil {
 		return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
@@ -318,7 +326,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 	}
-	fmt.Printf("==> [3/5] Rolling restart of Master nodes...\n")
+	r.printf("==> [3/5] Rolling restart of Master nodes...\n")
 	restartErr := r.restartMasters(ctx, masters)
 	// The servers that were healthy are recorded also when the rollout
 	// stopped at another one.
@@ -331,21 +339,21 @@ func (r *Runner) Apply(ctx context.Context) error {
 
 	var clientErr error
 	if len(clients) > 0 {
-		fmt.Printf("==> [4/5] Provisioning Client (Worker) nodes (%d nodes)...\n", len(clients))
+		r.printf("==> [4/5] Provisioning Client (Worker) nodes (%d nodes)...\n", len(clients))
 		r.prepareAll(ctx, clients)
 		clientErr = r.restartClients(ctx, clients)
 		if err := r.recordClients(clients, clientErr); err != nil {
 			return err
 		}
 	} else {
-		fmt.Printf("==> [4/5] No dedicated client nodes configured (skipped).\n")
+		r.printf("==> [4/5] No dedicated client nodes configured (skipped).\n")
 	}
 	r.warnLibvirtVersions(all)
 
 	if err := stopBeforePostCluster(ctx, clientErr); err != nil {
 		return err
 	}
-	fmt.Printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
+	r.printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
 	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
 		return postClusterFailed(err, clientErr)
 	}
@@ -353,7 +361,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
 	}
-	fmt.Printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
+	r.printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
 	return nil
 }
 
@@ -526,7 +534,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 0a. Scripts of phase pre_install
-	if err := scripts.Run(conn, r.plan, config.PhasePreInstall, t.scriptTarget(), r.resolveSecret); err != nil {
+	if err := scripts.Run(conn, r.plan, config.PhasePreInstall, t.scriptTarget(r.out()), r.resolveSecret); err != nil {
 		return err
 	}
 
@@ -537,7 +545,7 @@ func (r *Runner) prepareNode(t *target) error {
 	// first when libvirt-devel needs it.
 	switch sel := packageSelection(r.plan, t); {
 	case isWin && !sel.Empty():
-		fmt.Printf("    [WARN] [%s] host_packages skipped on a Windows node\n", node.Host)
+		r.printf("    [WARN] [%s] host_packages skipped on a Windows node\n", node.Host)
 	case !isWin:
 		if err := r.libvirtCRB(t); err != nil {
 			return err
@@ -568,7 +576,7 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.syncPrograms(t); err != nil {
 		return err
 	}
-	if err := scripts.Run(conn, r.plan, config.PhasePostPackages, t.scriptTarget(), r.resolveSecret); err != nil {
+	if err := scripts.Run(conn, r.plan, config.PhasePostPackages, t.scriptTarget(r.out()), r.resolveSecret); err != nil {
 		return err
 	}
 
@@ -615,14 +623,14 @@ func (r *Runner) prepareNode(t *target) error {
 		if err != nil {
 			return fmt.Errorf("norca binary: %w", err)
 		}
-		ex := &step.Executor{Conn: conn, Host: node.Host, Windows: isWin}
+		ex := &step.Executor{Conn: conn, Host: node.Host, Windows: isWin, Out: r.out()}
 		res, err := ex.Run(r.abortCtx(), &bin)
 		if err != nil {
 			return fmt.Errorf("norca binary: %w", err)
 		}
 		t.wrote = t.wrote || res.Changed
 		if res.Changed && len(bin.Files) > 0 {
-			fmt.Printf("    -> [%s] norca binary %s installed\n", node.Host, r.plan.Release.Version)
+			r.printf("    -> [%s] norca binary %s installed\n", node.Host, r.plan.Release.Version)
 		}
 		// A new binary needs the restart; on Windows it is staged as
 		// norca.exe.new and swapped in by the restart. A package that changed
@@ -726,7 +734,7 @@ func (r *Runner) prepareNode(t *target) error {
 	if t.changed {
 		status = "changed"
 	}
-	fmt.Printf("    [OK] [%s] Provisioned (%s)\n", node.Host, status)
+	r.printf("    [OK] [%s] Provisioned (%s)\n", node.Host, status)
 	return nil
 }
 
@@ -753,7 +761,7 @@ func (r *Runner) loadRestartMarker(t *target) error {
 		return fmt.Errorf("restart marker: %w", err)
 	}
 	if pending {
-		fmt.Printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
+		r.printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
 		t.changed, t.markerWritten = true, true
 	}
 	return nil
@@ -818,10 +826,10 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 func (r *Runner) restartDone(t *target) {
 	t.settled = true
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
-		fmt.Printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
+		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
 	if err := clearRestartMarker(t); err != nil {
-		fmt.Printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
+		r.printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
 	}
 }
 
@@ -856,7 +864,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		if err := r.forgetEarlierCluster(); err != nil {
 			return err
 		}
-		fmt.Printf("    New cluster: starting all %d servers\n", len(masters))
+		r.printf("    New cluster: starting all %d servers\n", len(masters))
 		for _, t := range masters {
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
@@ -886,7 +894,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				stopped = fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the start of "+t.node.Host))
 				break
 			}
-			fmt.Printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
+			r.printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 			}
@@ -919,14 +927,14 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the restart of "+t.node.Host))
 			}
 			if !r.needsRestart(t) {
-				fmt.Printf("    [%s] unchanged, not restarted\n", t.node.Host)
+				r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
 				t.settled = true
 				continue
 			}
 			if err := r.othersHealthy(t, masters); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
-			fmt.Printf("    [%s] restarting...\n", t.node.Host)
+			r.printf("    [%s] restarting...\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 			}
@@ -938,7 +946,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	}
 
 	for _, t := range masters {
-		if err := scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(), r.resolveSecret); err != nil {
+		if err := scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret); err != nil {
 			return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 		}
 	}
@@ -992,10 +1000,10 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 			go func(t *target) {
 				defer wg.Done()
 				if !r.needsRestart(t) {
-					fmt.Printf("    [%s] unchanged, not restarted\n", t.node.Host)
+					r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
 					t.settled = true
 				} else {
-					fmt.Printf("    [%s] restarting...\n", t.node.Host)
+					r.printf("    [%s] restarting...\n", t.node.Host)
 					if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 						t.err = err
 						return
@@ -1006,7 +1014,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 					}
 					r.restartDone(t)
 				}
-				t.err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(), r.resolveSecret)
+				t.err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
 			}(t)
 		}
 		wg.Wait()
@@ -1056,7 +1064,7 @@ func (r *Runner) waitHealthy(t *target, expectPeers int) error {
 	for {
 		ok, reason := cli.healthy(expectPeers)
 		if ok {
-			fmt.Printf("    [OK] [%s] healthy\n", t.node.Host)
+			r.printf("    [OK] [%s] healthy\n", t.node.Host)
 			return nil
 		}
 		last = reason
@@ -1336,7 +1344,7 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 		return r.useStoredToken(first, tokenPath, token)
 	}
 	if !acl.AutoBootstrap {
-		fmt.Printf("    ACL auto bootstrap disabled; no management token in %s\n", tokenPath)
+		r.printf("    ACL auto bootstrap disabled; no management token in %s\n", tokenPath)
 		return "", nil
 	}
 
@@ -1364,7 +1372,7 @@ func (r *Runner) aclBootstrap(first *target) (string, error) {
 	if accepted {
 		return r.storeManagementToken(tokenPath, secret)
 	}
-	fmt.Printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (the link CA, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
+	r.printf("    [WARN] ACLs were bootstrapped before, but %s has no token; the steps that need it are skipped (the link CA, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings)\n", tokenPath)
 	return "", nil
 }
 
@@ -1377,7 +1385,7 @@ func (r *Runner) useStoredToken(first *target, tokenPath, token string) (string,
 		return "", fmt.Errorf("ACL management token in %s: %w", tokenPath, err)
 	}
 	if accepted {
-		fmt.Printf("    ACL management token loaded from %s\n", tokenPath)
+		r.printf("    ACL management token loaded from %s\n", tokenPath)
 		return token, nil
 	}
 	if !r.plan.Security.ACL.AutoBootstrap {
@@ -1392,7 +1400,7 @@ func (r *Runner) useStoredToken(first *target, tokenPath, token string) (string,
 		return "", fmt.Errorf("the cluster does not accept the ACL management token in %s, and its ACLs were bootstrapped with another token: "+
 			"put the management token of this cluster there and apply again", tokenPath)
 	}
-	fmt.Printf("    New cluster: ACLs bootstrapped with the management token in %s\n", tokenPath)
+	r.printf("    New cluster: ACLs bootstrapped with the management token in %s\n", tokenPath)
 	return token, nil
 }
 
@@ -1452,7 +1460,7 @@ func (r *Runner) forgetEarlierCluster() error {
 		}
 	}
 	if len(moved) > 0 {
-		fmt.Printf("    New cluster: the records of what was written to an earlier one were set aside: %s\n", strings.Join(moved, ", "))
+		r.printf("    New cluster: the records of what was written to an earlier one were set aside: %s\n", strings.Join(moved, ", "))
 	}
 	return nil
 }
@@ -1498,9 +1506,9 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 		return "", fmt.Errorf("failed to save the management token: %w", err)
 	}
 	if plain {
-		fmt.Printf("    [WARN] ACL management token stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", tokenPath)
+		r.printf("    [WARN] ACL management token stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", tokenPath)
 	} else {
-		fmt.Printf("    ACL bootstrapped; management token stored encrypted in %s\n", tokenPath)
+		r.printf("    ACL bootstrapped; management token stored encrypted in %s\n", tokenPath)
 	}
 	return token, nil
 }

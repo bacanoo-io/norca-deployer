@@ -469,14 +469,16 @@ func TestDecommissionRemovesLibvirtBeforeStateDir(t *testing.T) {
 func TestDecommissionLibvirtFragment(t *testing.T) {
 	h := newMigHost(nil)
 	var err error
-	if frag, err := libvirtUninstallFragment(h, libvirtFacts("debian", "12", "amd64"), "10.0.0.20"); err != nil || frag != "" {
+	if frag, err := (&Runner{}).libvirtUninstallFragment(h, libvirtFacts("debian", "12", "amd64"), "10.0.0.20"); err != nil || frag != "" {
 		t.Fatalf("without a record: %q, %v", frag, err)
 	}
 	h.Files["/etc/libvirt/qemu.conf"] = []byte("migrate_tls_force = 1\n")
 	rec := &libvirt.Record{TLS: true, Keys: []libvirt.RecordedKey{{File: "/etc/libvirt/qemu.conf", Key: "migrate_tls_force", Written: "migrate_tls_force = 1"}}}
 	h.Files[libvirt.RecordPath] = rec.Step().Files[0].Content
 	var frag string
-	out := captureStdout(t, func() { frag, err = libvirtUninstallFragment(h, libvirtFacts("debian", "12", "amd64"), "10.0.0.20") })
+	out := captureStdout(t, func() {
+		frag, err = (&Runner{}).libvirtUninstallFragment(h, libvirtFacts("debian", "12", "amd64"), "10.0.0.20")
+	})
 	if err != nil || !strings.Contains(frag, "printf '%s' '' >'/etc/libvirt/qemu.conf'") {
 		t.Fatalf("fragment %q, %v, output %q", frag, err, out)
 	}

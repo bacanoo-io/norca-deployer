@@ -33,7 +33,7 @@ import (
 // after the machine was deleted) only reports the node as removed.
 func (r *Runner) decommission(first *target, token string) error {
 	for _, name := range r.decomDone {
-		fmt.Printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", name)
+		r.printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", name)
 	}
 	nodes := r.decom
 	if len(nodes) == 0 {
@@ -53,7 +53,7 @@ func (r *Runner) decommission(first *target, token string) error {
 		}
 	}
 	for _, d := range ordered {
-		fmt.Printf("    Decommissioning %s %s (%s)...\n", d.Role, d.Hostname, d.Host)
+		r.printf("    Decommissioning %s %s (%s)...\n", d.Role, d.Hostname, d.Host)
 		var err error
 		if d.Role == config.RoleClient {
 			err = r.decommissionClient(cli, d)
@@ -86,7 +86,7 @@ func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) 
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
-	return purgeClient(cli, d, ids)
+	return r.purgeClient(cli, d, ids)
 }
 
 // drainClient drains the client of node d and collects its allocations
@@ -105,16 +105,16 @@ func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode) ([]stri
 	// bridge mode) until the client garbage-collects them; collect them
 	// now, before the agent is stopped.
 	if status, out, err := cli.api(writes, "GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
-		fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
+		r.printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
 	}
 	return ids, nil
 }
 
 // purgeClient removes the client nodes ids from the cluster, after the
 // agent was stopped; none is a node that was not registered.
-func purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error {
+func (r *Runner) purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error {
 	if len(ids) == 0 {
-		fmt.Printf("    %s is not registered in the cluster\n", d.Hostname)
+		r.printf("    %s is not registered in the cluster\n", d.Hostname)
 		return nil
 	}
 	for _, id := range ids {
@@ -122,7 +122,7 @@ func purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error
 			return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
 		}
 	}
-	fmt.Printf("    [OK] %s purged from the cluster\n", d.Hostname)
+	r.printf("    [OK] %s purged from the cluster\n", d.Hostname)
 	return nil
 }
 
@@ -164,7 +164,7 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 	if status, out, err := cli.api(writes, "POST", "/v1/node/"+id+"/drain", body); err != nil || status != 200 {
 		return apiError("drain", status, out, err)
 	}
-	fmt.Printf("    Draining %s (deadline %s)...\n", d.Hostname, deadline)
+	r.printf("    Draining %s (deadline %s)...\n", d.Hostname, deadline)
 
 	// Allocations still running at the deadline are stopped by the drainer;
 	// allow it some time to finish after that.
@@ -177,7 +177,7 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 		}
 		if err == nil && status == 200 && json.Unmarshal([]byte(out), &node) == nil {
 			if node.DrainStrategy == nil || string(*node.DrainStrategy) == "null" {
-				fmt.Printf("    [OK] %s drained\n", d.Hostname)
+				r.printf("    [OK] %s drained\n", d.Hostname)
 				return nil
 			}
 		}
@@ -246,7 +246,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 			// The leader re-adds a server that still runs: it is stopped
 			// before its peer is removed (which needs the quorum of the
 			// others, which the check above found).
-			fmt.Printf("    [WARN] %s did not leave Raft by itself: %v; stopping it and removing it through the leader\n", d.Hostname, err)
+			r.printf("    [WARN] %s did not leave Raft by itself: %v; stopping it and removing it through the leader\n", d.Hostname, err)
 			if err := n.drivers.Service.Stop(n.conn); err != nil {
 				return fmt.Errorf("%s: %w", d.Host, err)
 			}
@@ -259,19 +259,19 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 		return err
 	}
 	if d.ClientSettings != nil {
-		if err := purgeClient(cli, d, clientIDs); err != nil {
+		if err := r.purgeClient(cli, d, clientIDs); err != nil {
 			return err
 		}
 	}
 	// Serf would otherwise list the server as failed (or left) for a long
 	// time.
 	if status, out, err := cli.api(writes, "POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
-		fmt.Printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
+		r.printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
 	}
 	if wasPeer {
-		fmt.Printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
+		r.printf("    [OK] %s removed from Raft and Serf\n", d.Hostname)
 	} else {
-		fmt.Printf("    %s is not a Raft peer\n", d.Hostname)
+		r.printf("    %s is not a Raft peer\n", d.Hostname)
 	}
 	return nil
 }
@@ -436,7 +436,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 	}
-	fmt.Printf("    [%s] restarting with leave_on_interrupt, to leave Raft...\n", d.Host)
+	r.printf("    [%s] restarting with leave_on_interrupt, to leave Raft...\n", d.Host)
 	if err := n.drivers.Service.Restart(n.conn, n.paths); err != nil {
 		return err
 	}
@@ -450,7 +450,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 	if err := r.waitRaftGone(cli, d, member); err != nil {
 		return err
 	}
-	fmt.Printf("    [OK] %s left Raft\n", d.Hostname)
+	r.printf("    [OK] %s left Raft\n", d.Hostname)
 	return nil
 }
 
@@ -523,7 +523,7 @@ func (n *decomNode) close() {
 // before anything is changed for it: its agent may still run.
 func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, error) {
 	if d.Unreachable {
-		fmt.Printf("    %s is marked unreachable: it is taken out of the cluster, and Norca is not uninstalled from it\n", d.Hostname)
+		r.printf("    %s is marked unreachable: it is taken out of the cluster, and Norca is not uninstalled from it\n", d.Hostname)
 		return nil, nil
 	}
 	conn, facts, err := r.openNode(&d.NodeConfig)
@@ -562,14 +562,14 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	} else {
 		// What the deployer added for libvirt goes first: its record is
 		// under /var/lib/norca-deployer, which the script removes.
-		frag, err := libvirtUninstallFragment(conn, n.facts, d.Host)
+		frag, err := r.libvirtUninstallFragment(conn, n.facts, d.Host)
 		if err != nil {
 			return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
 		}
 		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
 			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
 	}
-	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows")}
+	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows"), Out: r.out()}
 	if _, _, err := ex.RunAll(r.abortCtx(), steps); err != nil {
 		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
 	}
@@ -577,7 +577,7 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	if d.PurgeData {
 		what += ", data, logs and applications"
 	}
-	fmt.Printf("    [OK] %s: Norca stopped; %s removed\n", d.Host, what)
+	r.printf("    [OK] %s: Norca stopped; %s removed\n", d.Host, what)
 	return nil
 }
 

@@ -108,7 +108,7 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 	}
 	for _, w := range []string{libvirt.ArchWarning(f), libvirt.UntestedWarning(f)} {
 		if w != "" {
-			fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, w)
+			r.printf("    [WARN] [%s] %s\n", t.node.Host, w)
 		}
 	}
 	return nil
@@ -530,7 +530,7 @@ func (r *Runner) libvirtCRB(t *target) error {
 		t.facts.Family != host.FamilyRHEL || t.facts.OSID == "fedora" {
 		return nil
 	}
-	ex := &step.Executor{Conn: t.conn, Host: t.node.Host}
+	ex := &step.Executor{Conn: t.conn, Host: t.node.Host, Out: r.out()}
 	crb := libvirt.CRBStep(t.facts)
 	res, err := ex.Run(r.abortCtx(), &crb)
 	if err != nil {
@@ -584,7 +584,7 @@ func (r *Runner) libvirtStep(t *target) error {
 		return err
 	}
 	if p.Modular && !daemon.Modular {
-		fmt.Printf("    -> [%s] %s\n", t.node.Host, libvirt.MonolithicNote)
+		r.printf("    -> [%s] %s\n", t.node.Host, libvirt.MonolithicNote)
 	}
 	changed, wrote := t.changed, t.wrote
 	t.wrote = false
@@ -632,7 +632,7 @@ func (r *Runner) libvirtStep(t *target) error {
 		return err
 	}
 	if note := libvirt.DefaultNetworkNote(t.conn); setUp && note != "" {
-		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
+		r.printf("    -> [%s] %s\n", t.node.Host, note)
 	}
 	if on := r.pendingLibvirtPackage(t, true); on != "" {
 		t.preview().Record(connector.NodeChange{Kind: connector.ChangeRun, What: "libvirt: the checks of /dev/kvm and of the versions",
@@ -640,7 +640,7 @@ func (r *Runner) libvirtStep(t *target) error {
 		return nil
 	}
 	if w := libvirt.KVMWarning(t.conn); w != "" {
-		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
+		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
 	return r.libvirtVersions(t)
 }
@@ -667,7 +667,7 @@ func (r *Runner) libvirtSocketStart(t *target, p *libvirt.Profile) (*libvirtStar
 	}
 	stoppable, kept := libvirt.StoppableSockets(inactive)
 	if len(kept) > 0 {
-		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.KeptSocketsNote(kept))
+		r.printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.KeptSocketsNote(kept))
 	}
 	if len(stoppable) == 0 {
 		return nil, nil
@@ -713,7 +713,7 @@ func (r *Runner) libvirtVersions(t *target) error {
 	}
 	lv, q, err := libvirt.Versions(t.conn, p)
 	if err != nil {
-		fmt.Printf("    [WARN] [%s] libvirt: versions not read, not compared: %v\n", t.node.Host, err)
+		r.printf("    [WARN] [%s] libvirt: versions not read, not compared: %v\n", t.node.Host, err)
 		return nil
 	}
 	t.libvirtVer = [2]string{lv, q}
@@ -734,7 +734,7 @@ func (r *Runner) warnLibvirtVersions(ts []*target) {
 		}
 	}
 	if w := libvirt.VersionWarning(v); w != "" {
-		fmt.Printf("    [WARN] libvirt: %s\n", w)
+		r.printf("    [WARN] libvirt: %s\n", w)
 	}
 }
 
@@ -805,7 +805,7 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 	svc := strings.Join(units, " ")
 	busy, unknown := libvirt.MigrationsRunning(t.conn)
 	if len(busy) > 0 {
-		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
+		r.printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartMarkerNote(busy, svc))
 		return false, nil
 	}
 	// What before does may stop the daemon a migration runs through
@@ -816,7 +816,7 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 		down = libvirt.RestartUnits(p, true)
 	}
 	if unknown && !libvirtDaemonDown(t, p, down) {
-		fmt.Printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
+		r.printf("    [WARN] [%s] %s\n", t.node.Host, libvirt.RestartUnknownNote(svc))
 		return false, nil
 	}
 	if before != nil {
@@ -841,7 +841,7 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 	if out, err := connector.Change(t.conn, "libvirt: "+svc+" restarted", cmd); err != nil {
 		return false, fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
 	}
-	fmt.Printf("    -> [%s] libvirt: %s restarted (%s)\n", t.node.Host, svc, reason)
+	r.printf("    -> [%s] libvirt: %s restarted (%s)\n", t.node.Host, svc, reason)
 	if out, err := connector.Change(t.conn, "the libvirt restart marker is removed", "rm -f "+connector.ShellQuote(libvirt.RestartMarker)); err != nil {
 		return false, fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
 	}
@@ -946,15 +946,15 @@ func (r *Runner) resolveMigrationAddresses(ts []*target) error {
 		key := config.NodeKey(t.node)
 		if addr, ok, err := r.plannedMigrationAddress(t.node); err == nil && ok {
 			r.libvirtAddrs[key] = addr
-			fmt.Printf("    [WARN] libvirt: %s not reached; its plan address %s is kept in the peers' migration rules\n", t.node.Host, addr)
+			r.printf("    [WARN] libvirt: %s not reached; its plan address %s is kept in the peers' migration rules\n", t.node.Host, addr)
 			continue
 		}
 		if addr, ok := known[key]; ok {
 			r.libvirtAddrs[key] = addr
-			fmt.Printf("    [WARN] libvirt: %s not reached; its migration rules on the peers are kept\n", t.node.Host)
+			r.printf("    [WARN] libvirt: %s not reached; its migration rules on the peers are kept\n", t.node.Host)
 			continue
 		}
-		fmt.Printf("    [WARN] libvirt: %s not reached and its migration address is not known; the peers get no migration rules for it\n", t.node.Host)
+		r.printf("    [WARN] libvirt: %s not reached and its migration address is not known; the peers get no migration rules for it\n", t.node.Host)
 	}
 	return errors.Join(errs...)
 }
@@ -1228,7 +1228,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvir
 		tlsChanged = tlsChanged || changed
 	}
 	if reissued {
-		fmt.Printf("    -> [%s] libvirt: host certificate issued (migration address %s)\n", t.node.Host, addr)
+		r.printf("    -> [%s] libvirt: host certificate issued (migration address %s)\n", t.node.Host, addr)
 	}
 	if tlsChanged {
 		why = append(why, "TLS files")
@@ -1295,7 +1295,7 @@ func (w *libvirtRecorder) save() error {
 
 // run runs one step and reports whether it changed the node.
 func (w *libvirtRecorder) run(s step.Step) (bool, error) {
-	ex := &step.Executor{Conn: w.t.conn, Host: w.t.node.Host}
+	ex := &step.Executor{Conn: w.t.conn, Host: w.t.node.Host, Out: w.r.out()}
 	res, err := ex.Run(w.r.abortCtx(), &s)
 	if err != nil {
 		return false, fmt.Errorf("libvirt: %w", err)
@@ -1515,7 +1515,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 	}
 	restore, withRestart, notes := libvirt.RemovalSteps(rec, conf)
 	for _, n := range notes {
-		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, n)
+		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, n)
 	}
 	w := &libvirtRecorder{r: r, t: t, rec: rec}
 	changed := false
@@ -1525,7 +1525,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 			return false, err
 		}
 		if ch {
-			fmt.Printf("    -> [%s] libvirt: %s restored\n", t.node.Host, s.Files[0].Path)
+			r.printf("    -> [%s] libvirt: %s restored\n", t.node.Host, s.Files[0].Path)
 		}
 		changed = changed || ch
 	}
@@ -1568,7 +1568,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 		return restarts, err
 	}
 	t.libvirtRecord = nil
-	fmt.Printf("    -> [%s] libvirt: the migration setup removed (packages, daemon and domains kept)\n", t.node.Host)
+	r.printf("    -> [%s] libvirt: the migration setup removed (packages, daemon and domains kept)\n", t.node.Host)
 	return restarts, nil
 }
 
@@ -1614,7 +1614,7 @@ func confMode(conn connector.Connector, file string) os.FileMode {
 // the node has no record or one with nothing to remove. A node whose
 // distribution has no libvirt profile is warned about and keeps what the
 // record names.
-func libvirtUninstallFragment(conn connector.Connector, facts *host.Facts, nodeHost string) (string, error) {
+func (r *Runner) libvirtUninstallFragment(conn connector.Connector, facts *host.Facts, nodeHost string) (string, error) {
 	rec, ok, err := libvirt.ReadRecord(conn)
 	if err != nil || !ok || !rec.Removable() {
 		return "", err
@@ -1624,7 +1624,7 @@ func libvirtUninstallFragment(conn connector.Connector, facts *host.Facts, nodeH
 		p, err = libvirt.DetectMonolithic(conn, p)
 	}
 	if err != nil {
-		fmt.Printf("    [WARN] [%s] libvirt: the migration setup is not removed: %v\n", nodeHost, err)
+		r.printf("    [WARN] [%s] libvirt: the migration setup is not removed: %v\n", nodeHost, err)
 		return "", nil
 	}
 	conf, err := readLibvirtConf(conn, rec)
@@ -1633,7 +1633,7 @@ func libvirtUninstallFragment(conn connector.Connector, facts *host.Facts, nodeH
 	}
 	script, notes := libvirt.UninstallScript(p, rec, conf, nodeHost)
 	for _, n := range notes {
-		fmt.Printf("    [WARN] [%s] libvirt: %s\n", nodeHost, n)
+		r.printf("    [WARN] [%s] libvirt: %s\n", nodeHost, n)
 	}
 	return script, nil
 }

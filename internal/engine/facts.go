@@ -42,15 +42,15 @@ func (r *Runner) openNode(node *config.NodeConfig) (connector.Connector, *host.F
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	fmt.Printf("    -> [%s] Host: %s\n", node.Host, facts)
+	r.printf("    -> [%s] Host: %s\n", node.Host, facts)
 	for _, l := range overrides {
-		fmt.Printf("    -> [%s] %s\n", node.Host, l)
+		r.printf("    -> [%s] %s\n", node.Host, l)
 	}
 	for _, w := range facts.Warnings() {
-		fmt.Printf("    [WARN] [%s] %s\n", node.Host, w)
+		r.printf("    [WARN] [%s] %s\n", node.Host, w)
 	}
 	if facts.Arch != "" && node.Arch != "" && facts.Arch != node.Arch {
-		fmt.Printf("    [WARN] [%s] the node is %s, the plan says arch %s (the plan is used)\n", node.Host, facts.Arch, node.Arch)
+		r.printf("    [WARN] [%s] the node is %s, the plan says arch %s (the plan is used)\n", node.Host, facts.Arch, node.Arch)
 	}
 	if err := facts.Check(); err != nil {
 		_ = conn.Close()
@@ -64,7 +64,7 @@ func (r *Runner) openTarget(t *target) error {
 	if t.conn != nil {
 		return nil
 	}
-	fmt.Printf("    -> [%s] Connecting (%s mode)...\n", t.node.Host, t.node.Connection.Mode)
+	r.printf("    -> [%s] Connecting (%s mode)...\n", t.node.Host, t.node.Connection.Mode)
 	conn, facts, err := r.openNode(t.node)
 	if err != nil {
 		return err
@@ -209,7 +209,7 @@ func (r *Runner) checkNodeFacts(t *target) error {
 	errs = append(errs, r.checkLibvirtFacts(t)...)
 	if !f.HasBash {
 		for _, phase := range []string{config.PhasePreInstall, config.PhasePostPackages, config.PhasePostInstall} {
-			for _, s := range scripts.Select(r.plan.Scripts, phase, t.scriptTarget()) {
+			for _, s := range scripts.Select(r.plan.Scripts, phase, t.scriptTarget(r.out())) {
 				// bash installed by host_packages is there for the
 				// scripts after the packages.
 				installed := phase != config.PhasePreInstall && own.Installs("bash")

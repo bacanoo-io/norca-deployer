@@ -4,8 +4,6 @@
 package engine
 
 import (
-	"fmt"
-
 	"github.com/bacanoo-io/norca-deployer/internal/platform/dns"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -24,12 +22,12 @@ func (r *Runner) configureHostDNS(t *target) error {
 	enabled := r.plan.Consul.DNSForwardingEnabled()
 	if t.isWindows() {
 		if enabled {
-			fmt.Printf("    [WARN] [%s] consul.dns_forwarding skipped on a Windows node\n", t.node.Host)
+			r.printf("    [WARN] [%s] consul.dns_forwarding skipped on a Windows node\n", t.node.Host)
 		}
 		return nil
 	}
 	// The steps print the warnings.
-	res, err := dns.Apply(r.abortCtx(), t.conn, t.node.Host, string(t.facts.Init), fwd)
+	res, err := dns.Apply(r.abortCtx(), t.conn, r.out(), t.node.Host, string(t.facts.Init), fwd)
 	if err != nil {
 		if res != nil && res.Missing() && t.leftOpen(dns.StepName, err.Error()) {
 			if enabled && fwd.Docker {
@@ -44,7 +42,7 @@ func (r *Runner) configureHostDNS(t *target) error {
 		t.hostDNSSources = []string{res.Bridge.Masked().String()}
 	}
 	if enabled || len(res.Removed) > 0 {
-		fmt.Printf("    [OK] [%s] Consul DNS forwarding: %s\n", t.node.Host, res.Summary())
+		r.printf("    [OK] [%s] Consul DNS forwarding: %s\n", t.node.Host, res.Summary())
 	}
 	return nil
 }

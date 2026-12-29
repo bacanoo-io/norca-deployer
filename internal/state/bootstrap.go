@@ -34,7 +34,7 @@ func (s *Store) PendingBootstrapSecret(managementPath string) (string, error) {
 		return "", fmt.Errorf("failed to save the ACL bootstrap secret: %w", err)
 	}
 	if plain {
-		fmt.Printf("    [WARN] ACL bootstrap secret stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", path)
+		fmt.Fprintf(s.out(), "    [WARN] ACL bootstrap secret stored UNENCRYPTED in %s (create a master key with 'secret create-key')\n", path)
 	}
 	return secret, nil
 }

@@ -111,7 +111,7 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 		return nil, named(err)
 	}
 
-	fmt.Printf("    -> [bastion %s] Connecting (%s)...\n", b.Name, addr)
+	r.printf("    -> [bastion %s] Connecting (%s)...\n", b.Name, addr)
 
 	// The tunnel names the bastion in its errors.
 	tunnel, err := connector.NewSSHTunnel(connector.TunnelOptions{
@@ -199,7 +199,7 @@ func (r *Runner) openBastions(ctx context.Context) {
 
 	for _, n := range needed {
 		if n.err != nil && !n.server {
-			fmt.Printf("    [WARN] %v. No server needs this bastion, so the apply goes on. "+
+			r.printf("    [WARN] %v. No server needs this bastion, so the apply goes on. "+
 				"It cannot reach the nodes behind it (%d) and fails at the end\n", n.err, n.nodes)
 		}
 	}

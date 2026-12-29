@@ -261,7 +261,7 @@ func (t *target) serviceManager() service.Manager {
 // runSteps runs steps on a node and marks the node changed when a change
 // needs the agent restarted; what names the steps in the error.
 func (r *Runner) runSteps(t *target, what string, steps []step.Step) error {
-	ex := &step.Executor{Conn: t.conn, Host: t.node.Host, Windows: t.isWindows()}
+	ex := &step.Executor{Conn: t.conn, Host: t.node.Host, Windows: t.isWindows(), Out: r.out()}
 	changed, restart, err := ex.RunAll(r.abortCtx(), steps)
 	t.wrote = t.wrote || changed
 	if err != nil {

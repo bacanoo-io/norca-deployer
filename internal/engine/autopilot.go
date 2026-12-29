@@ -34,7 +34,7 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: the autopilot configuration is not applied\n")
+		r.printf("    [WARN] No management token: the autopilot configuration is not applied\n")
 		return nil
 	}
 	const what = "autopilot configuration"
@@ -51,7 +51,7 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 		}
 		changed := setAutopilot(live, a)
 		if len(changed) == 0 {
-			fmt.Printf("    Autopilot configuration unchanged (skipped)\n")
+			r.printf("    Autopilot configuration unchanged (skipped)\n")
 			return nil
 		}
 		index, ok := live["ModifyIndex"].(float64)
@@ -74,13 +74,13 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 			return apiError(what, status, out, err)
 		}
 		if strings.TrimSpace(out) == "true" {
-			fmt.Printf("    [OK] Autopilot configuration applied (%s)\n", strings.Join(changed, ", "))
+			r.printf("    [OK] Autopilot configuration applied (%s)\n", strings.Join(changed, ", "))
 			return nil
 		}
 		if attempt >= autopilotAttempts {
 			return fmt.Errorf("%s: still changed by another writer after %d check-and-set attempts, run apply again", what, autopilotAttempts)
 		}
-		fmt.Printf("    Autopilot configuration changed since it was read (check-and-set conflict), reading it again\n")
+		r.printf("    Autopilot configuration changed since it was read (check-and-set conflict), reading it again\n")
 	}
 }
 

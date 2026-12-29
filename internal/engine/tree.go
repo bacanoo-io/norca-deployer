@@ -24,7 +24,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 		return nil
 	}
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
-		fmt.Println("    [WARN] No management token: the workbook is not applied")
+		r.printf("    [WARN] No management token: the workbook is not applied\n")
 		return nil
 	}
 
@@ -62,7 +62,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 	b := &config.GitOpsBinding{Name: "workbook", Region: region, Tree: &config.GitOpsTree{},
 		Policy: &config.GitOpsPolicy{Mode: mode, Prune: ts.Prune, PruneData: ts.PruneData}}
 
-	fmt.Printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
+	r.printf("    Applying the workbook %s (mode %s)...\n", ts.Path, mode)
 	// The layers of the workbook stay in the directory of the plan, opened
 	// as an os.Root so that no link leads a read out of it.
 	base, dir, bound, err := tree.LocalRootIn(r.plan.BaseDir(), root)
@@ -82,11 +82,11 @@ func (r *Runner) deployTree(first *target, token string) error {
 		ctx = gitops.WithAdopt(ctx)
 	}
 	res, err := applier.ApplyFS(ctx, b, baseRoot.FS(), dir, "", nil, remoteAPI{cli: cli}, func(e gitops.Event) {
-		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
+		r.printf("    [%s] %s\n", e.Phase, e.Details)
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("workbook %s: %w", ts.Path, err)
 	}
-	fmt.Printf("    [OK] %s\n", res)
+	r.printf("    [OK] %s\n", res)
 	return nil
 }

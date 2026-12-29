@@ -43,7 +43,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	}
 
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
-		fmt.Printf("    [WARN] No management token: the Rigger stack is not applied\n")
+		r.printf("    [WARN] No management token: the Rigger stack is not applied\n")
 
 		return nil
 	}
@@ -75,7 +75,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	}
 
 	for _, w := range warnings {
-		fmt.Printf("    [WARN] %s\n", w)
+		r.printf("    [WARN] %s\n", w)
 	}
 
 	// The package as the servers load it: the name, the namespace, the
@@ -99,7 +99,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	// The servers fetch the modules of a registry only from what they
 	// synced of it.
 	for _, name := range rc.SyncRegistries {
-		fmt.Printf("    Syncing the Rigger registry %s...\n", name)
+		r.printf("    Syncing the Rigger registry %s...\n", name)
 
 		if err := gitops.SyncRegistry(ctx, client, name, stack.NamedRegion()); err != nil {
 			return fmt.Errorf("rigger: %w", err)
@@ -107,10 +107,10 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	}
 
 	runner := gitops.Runner{Client: client, Report: func(e gitops.Event) {
-		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
+		r.printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 
-	fmt.Printf("    Applying the Rigger stack %s (%s)...\n", stack.Name(), dir)
+	r.printf("    Applying the Rigger stack %s (%s)...\n", stack.Name(), dir)
 
 	res, err := runner.Sync(ctx, &gitops.StackRun{
 		Label:     "the Rigger stack " + stack.Name(),
@@ -127,7 +127,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		return err
 	}
 
-	fmt.Printf("    [OK] Rigger stack %s: %s\n", stack.Name(), res)
+	r.printf("    [OK] Rigger stack %s: %s\n", stack.Name(), res)
 
 	return nil
 }
