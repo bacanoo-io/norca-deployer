@@ -47,8 +47,20 @@ type Step struct {
 	// Apply is the change, a POSIX script that runs with set -eu and the
 	// helpers log, warn and die.
 	Apply string
-	// Functions are POSIX sh functions that Check and Apply call; a script
-	// holds each set of functions once.
+	// Preview is a script that only reads and prints the result lines that
+	// Apply would print now: changed, removed, restarted, log, warn and error.
+	// A plan runs it in place of Check and Apply. It must decide by the same
+	// conditions as Apply, so both share their text where they can.
+	//
+	// In a step without Lines each log line is one change in the plan. In a
+	// step with Lines it is a remark, as the log of Apply is.
+	Preview string
+	// EveryTime says that Apply runs at each apply and is no change: a test of
+	// the node, or a command that repeats what is there (the SELinux labels).
+	// A plan names the step and compares nothing.
+	EveryTime bool
+	// Functions are POSIX sh functions that Check, Preview and Apply call; a
+	// script holds each set of functions once.
 	Functions string
 	// Lines says that Apply reports its changes by result lines (changed,
 	// removed, restarted, warn, error, unchanged, each with its subject);
@@ -61,8 +73,8 @@ type Step struct {
 	// a scaled machine refuses it at boot (the user data is not a place for
 	// secrets).
 	Secret bool
-	// PowerShell marks a step of a Windows node: Apply is PowerShell, and
-	// When, Check, Remove and Inputs are not used.
+	// PowerShell marks a step of a Windows node: Apply and Preview are
+	// PowerShell, and When, Check, Remove and Inputs are not used.
 	PowerShell bool
 }
 
@@ -91,10 +103,16 @@ func (s *Step) validate() error {
 		return fmt.Errorf("a step without a name")
 	}
 	if s.PowerShell && (s.When != "" || s.Check != "" || len(s.Remove) > 0 || len(s.Inputs) > 0 || s.Functions != "") {
-		return fmt.Errorf("step %q: a PowerShell step has only directories, files and Apply", s.Name)
+		return fmt.Errorf("step %q: a PowerShell step has only directories, files, Apply and Preview", s.Name)
 	}
 	if s.Lines && s.Check != "" {
 		return fmt.Errorf("step %q: a step with result lines runs every time (no Check)", s.Name)
+	}
+	if s.Apply == "" && (s.Preview != "" || s.EveryTime) {
+		return fmt.Errorf("step %q: Preview or EveryTime without Apply", s.Name)
+	}
+	if s.EveryTime && (s.Check != "" || s.Preview != "") {
+		return fmt.Errorf("step %q: a step that runs every time has nothing to compare (no Check, no Preview)", s.Name)
 	}
 	if len(s.Inputs) > 0 && s.Apply == "" {
 		return fmt.Errorf("step %q: inputs without Apply", s.Name)

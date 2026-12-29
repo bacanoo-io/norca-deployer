@@ -120,6 +120,15 @@ func newMigHost(addrs map[string][]string) *migHost {
 			return "norca-step no\n", nil, true
 		case strings.HasPrefix(cmd, "ip -4 -o addr show"):
 			return h.ipOutput(cmd), nil, true
+		case strings.HasPrefix(cmd, "# find: "):
+			// step.FindCommand: the quoted paths that exist.
+			var b strings.Builder
+			for _, m := range quotedRe.FindAllStringSubmatch(cmd, -1) {
+				if _, ok := h.Files[m[1]]; ok {
+					b.WriteString("norca-found " + m[1] + "\n")
+				}
+			}
+			return b.String(), nil, true
 		case strings.HasPrefix(cmd, "# remove: "):
 			// step.RemoveCommand: the quoted paths that exist go.
 			var b strings.Builder

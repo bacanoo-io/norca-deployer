@@ -150,6 +150,7 @@ func (OpenRC) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 			"done\n" +
 			"rc-update del " + Name + " default >/dev/null 2>&1 || true\n" +
 			"rm -f " + runlevelLink + " " + InitScriptPath,
+		Preview: removePreview(runlevelLink, InitScriptPath),
 	}}
 }
 

@@ -17,6 +17,8 @@ type FakeConnector struct {
 	Commands []string
 	Files    map[string][]byte
 	Modes    map[string]os.FileMode
+	// Dirs are the directories of MkdirAll with their modes.
+	Dirs map[string]os.FileMode
 	// Responses maps a command prefix to its output; Failures maps a command
 	// prefix to an error.
 	Responses map[string]string
@@ -34,6 +36,7 @@ func NewFakeConnector() *FakeConnector {
 	return &FakeConnector{
 		Files:     map[string][]byte{},
 		Modes:     map[string]os.FileMode{},
+		Dirs:      map[string]os.FileMode{},
 		Responses: map[string]string{},
 		Failures:  map[string]error{},
 	}
@@ -95,17 +98,32 @@ func (f *FakeConnector) ReadFile(p string) ([]byte, error) {
 }
 
 func (f *FakeConnector) FileExists(p string) (bool, error) {
-	_, ok := f.Files[p]
-	return ok, nil
+	_, file := f.Files[p]
+	_, dir := f.Dirs[p]
+	return file || dir, nil
 }
 
-func (f *FakeConnector) MkdirAll(string, os.FileMode) error { return nil }
+func (f *FakeConnector) MkdirAll(p string, mode os.FileMode) error {
+	if f.Dirs == nil {
+		f.Dirs = map[string]os.FileMode{}
+	}
+	if _, ok := f.Dirs[p]; !ok {
+		f.Dirs[p] = 0o755
+	}
+	if mode != 0 {
+		f.Dirs[p] = mode
+	}
+	return nil
+}
 
 var _ Chmoder = (*FakeConnector)(nil)
 
 // FileMode implements Chmoder: the mode of the last write or Chmod; a file
 // without one has no modes (errors.ErrUnsupported).
 func (f *FakeConnector) FileMode(p string) (os.FileMode, error) {
+	if m, ok := f.Dirs[p]; ok {
+		return m, nil
+	}
 	if _, ok := f.Files[p]; !ok {
 		return 0, os.ErrNotExist
 	}

@@ -263,7 +263,7 @@ func SecureCommands(base, dir string) []string {
 func Secure(conn connector.Connector, base, dir string) error {
 	ex := &step.Executor{Conn: conn, Windows: true}
 	for _, cmd := range SecureCommands(base, dir) {
-		s := step.Step{Name: "directory " + dir, PowerShell: true, Apply: cmd}
+		s := step.Step{Name: "directory " + dir, PowerShell: true, Apply: cmd, EveryTime: true}
 		if _, err := ex.Run(context.Background(), &s); err != nil {
 			return Advise(err)
 		}

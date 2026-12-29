@@ -21,6 +21,11 @@ func TestExecutorRemovalRunsApply(t *testing.T) {
 			switch {
 			case strings.Contains(cmd, "# check:"):
 				return answerYes + "\n", nil, true
+			case strings.HasPrefix(cmd, "# find:"):
+				if gone {
+					return found + "/etc/x.conf\n", nil, true
+				}
+				return "", nil, true
 			case strings.Contains(cmd, "rm -f"):
 				if gone {
 					return removed + "/etc/x.conf\n", nil, true

@@ -204,7 +204,17 @@ func (Systemd) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 			"rm -f " + UnitPath + "\n" +
 			"systemctl daemon-reload >/dev/null 2>&1 || true\n" +
 			"systemctl reset-failed " + Name + " >/dev/null 2>&1 || true",
+		Preview: removePreview(UnitPath),
 	}}
+}
+
+// removePreview tells what RemoveSteps does on a Linux node that has a file of
+// the service: the agent stops, and the files go.
+func removePreview(files ...string) string {
+	return "for f in " + strings.Join(files, " ") + "; do\n" +
+		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; norca_there=1; fi\n" +
+		"done\n" +
+		"if [ -n \"${norca_there:-}\" ]; then log \"the norca service stops\"; fi"
 }
 
 // Restart implements Manager: the flag makes the stop send SIGTERM, which
@@ -256,20 +266,28 @@ func (Windows) InstallSteps(paths *storage.ResolvedPaths, _ Unit) []step.Step {
 		PowerShell: true,
 		Lines:      true,
 		Restart:    true,
-		Apply: `$svc = Get-Service -Name norca -ErrorAction SilentlyContinue
-if (-not $svc) {
-  New-Service -Name norca -DisplayName 'Norca Orchestration Agent' -BinaryPathName ` + image + ` -StartupType Automatic | Out-Null
+		Apply: windowsServiceScript(image, `
+  New-Service -Name norca -DisplayName 'Norca Orchestration Agent' -BinaryPathName `+image+` -StartupType Automatic | Out-Null`, `
+    Set-ItemProperty -Path $key -Name ImagePath -Value `+image, `
+  Set-Service -Name norca -StartupType Automatic`) + `
+sc.exe failure norca reset= 86400 actions= restart/5000/restart/10000// | Out-Null`,
+		Preview: windowsServiceScript(image, "", "", ""),
+	}}
+}
+
+// windowsServiceScript tells whether the service is missing or has another
+// command line. create, set and always are the changes, each with the line end
+// before it; Preview has none.
+func windowsServiceScript(image, create, set, always string) string {
+	return `$svc = Get-Service -Name norca -ErrorAction SilentlyContinue
+if (-not $svc) {` + create + `
   'changed norca service'
 } else {
   $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\norca'
-  if ((Get-ItemProperty -Path $key).ImagePath -ne ` + image + `) {
-    Set-ItemProperty -Path $key -Name ImagePath -Value ` + image + `
+  if ((Get-ItemProperty -Path $key).ImagePath -ne ` + image + `) {` + set + `
     'changed norca service'
-  }
-  Set-Service -Name norca -StartupType Automatic
-}
-sc.exe failure norca reset= 86400 actions= restart/5000/restart/10000// | Out-Null`,
-	}}
+  }` + always + `
+}`
 }
 
 // RemoveSteps implements Manager.
@@ -279,6 +297,7 @@ func (Windows) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 		PowerShell: true,
 		Apply: "Stop-Service -Name norca -ErrorAction SilentlyContinue; " +
 			"if (Get-Service -Name norca -ErrorAction SilentlyContinue) { sc.exe delete norca | Out-Null }",
+		Preview: "if (Get-Service -Name norca -ErrorAction SilentlyContinue) { 'log the norca service stops and is deleted' }",
 	}}
 }
 

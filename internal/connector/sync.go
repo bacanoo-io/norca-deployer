@@ -88,7 +88,10 @@ func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.Fi
 	preview, _ := conn.(*PreviewConn)
 	if RemoteSHA256(conn, remotePath, windows) == sha {
 		if windows && preview != nil {
-			_, err := preview.Remove(remotePath + PendingSuffix)
+			staged, err := preview.FileExists(remotePath + PendingSuffix)
+			if err == nil {
+				_, err = preview.Remove(remotePath+PendingSuffix, staged)
+			}
 			return false, err
 		}
 		if windows {

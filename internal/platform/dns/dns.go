@@ -227,6 +227,9 @@ func steps(f *config.ConsulDNSForwarding, initSystem, root string) ([]step.Step,
 		Files: []step.File{{Path: ScriptPath, Mode: 0o700, Content: []byte(Script())}},
 		Apply: Assignments(vs, " ") + " sh " + ScriptPath,
 		Lines: true,
+		// The script without its writes, inline: a preview uploads nothing. As
+		// the script it does not run with set -eu.
+		Preview: "set +eu\n" + Assignments(vs, "\n") + "\n" + previewScript(),
 	}
 	if f != nil && f.Enabled {
 		return []step.Step{run}, nil
@@ -234,6 +237,7 @@ func steps(f *config.ConsulDNSForwarding, initSystem, root string) ([]step.Step,
 	run.When = anyManagedFile(root)
 	// Nothing is managed any more: the script goes too.
 	run.Apply += "\nrm -f " + ScriptPath
+	run.Preview += " && printf 'removed %s\\n' " + ScriptPath
 	return []step.Step{run}, nil
 }
 

@@ -76,10 +76,15 @@ func programFile(t *testing.T, dir, name, content string) Program {
 // sync runs Sync and returns the changed programs and the uploads.
 func (h *host) sync(t *testing.T) (changed, uploads []string) {
 	t.Helper()
+	planned, _ := h.preview(t)
 	h.copies = nil
 	changed, err := Sync(t.Context(), h, h.spec)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Only the deletion shows that a program still runs.
+	if len(h.node.Running) == 0 && !slices.Equal(planned, changed) {
+		t.Errorf("the preview says %q, and %q changed", planned, changed)
 	}
 	for _, c := range h.copies {
 		if !strings.Contains(c, "programs.json") {
@@ -87,6 +92,41 @@ func (h *host) sync(t *testing.T) (changed, uploads []string) {
 		}
 	}
 	return changed, uploads
+}
+
+// preview runs Sync over a preview, which must change nothing on the node, and
+// returns the changed programs and the changes as "kind path". Every sync of
+// the tests compares itself with it.
+func (h *host) preview(t *testing.T) (changed, changes []string) {
+	t.Helper()
+	begin, calls, commands := h.spec.Begin, h.node.Calls, h.Commands
+	h.spec.Begin = func() error { t.Error("Begin of a preview"); return nil }
+	h.copies, h.node.Calls = nil, nil
+	before := map[string]string{}
+	for p, c := range h.Files {
+		before[p] = string(c)
+	}
+	p := connector.Preview(h)
+	changed, err := Sync(t.Context(), p, h.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.unchanged(t, before)
+	for _, c := range h.node.Calls {
+		switch name, _, _ := strings.Cut(c, " "); name {
+		case "real_dir", "system_dirs", "dir_state", "file_state", "check_record":
+		default:
+			t.Errorf("the preview called %s", c)
+		}
+	}
+	if len(h.copies) > 0 {
+		t.Errorf("the preview wrote %q", h.copies)
+	}
+	h.spec.Begin, h.node.Calls, h.Commands = begin, calls, commands
+	for _, c := range p.Changes() {
+		changes = append(changes, string(c.Kind)+" "+c.What)
+	}
+	return changed, changes
 }
 
 // refused runs Sync, which must fail with the text, and checks that no file
@@ -181,6 +221,34 @@ func TestSync(t *testing.T) {
 }
 
 // A new programs_dir takes the programs along.
+func TestSync_Preview(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		h := newHost(t, windows)
+		want := func(changes ...string) {
+			t.Helper()
+			if _, got := h.preview(t); !slices.Equal(got, changes) {
+				t.Errorf("changes %q, want %q", got, changes)
+			}
+		}
+		h.want(t, "one", "1", "two", "2")
+		want("create "+h.spec.Dir, "create "+h.path("one"), "create "+h.path("two"))
+		h.sync(t)
+		want()
+		h.want(t, "one", "1b", "three", "3")
+		want("update "+h.path("one"), "create "+h.path("three"), "delete "+h.path("two"))
+		h.sync(t)
+		want()
+
+		p := connector.Preview(h)
+		if err := Remove(t.Context(), p, windows); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Changes(); len(got) != 2 || got[0].Kind != connector.ChangeDelete || got[1].What != h.path("three") || len(h.Files) != 3 {
+			t.Errorf("the removal: %+v, files %d", got, len(h.Files))
+		}
+	})
+}
+
 func TestSync_OtherDirectory(t *testing.T) {
 	both(t, func(t *testing.T, windows bool) {
 		h := newHost(t, windows)

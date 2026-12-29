@@ -120,6 +120,9 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 		return nil, nil
 	}
 
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		return n.preview(p, dir, dirOK, states, want, place, clean, remove)
+	}
 	if spec.Begin != nil {
 		if err := spec.Begin(); err != nil {
 			return nil, err
@@ -179,6 +182,41 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 	return changed, n.writeRecord(final)
 }
 
+// preview records what Sync is about to do, and returns the names of the
+// programs that it would place or delete. The record of the node is not in the
+// plan: it says only what the programs say already. That Windows keeps a
+// program that still runs shows only when it is deleted.
+func (n *node) preview(p *connector.PreviewConn, dir string, dirOK bool, states map[entry]state, want map[entry]Program,
+	place, clean, remove []entry) (changed []string, err error) {
+	if !dirOK && len(want) > 0 {
+		kind := connector.ChangeCreate
+		if there, err := p.FileExists(dir); err != nil {
+			return nil, err
+		} else if there {
+			kind = connector.ChangeUpdate
+		}
+		p.Record(connector.NodeChange{Kind: kind, What: dir, Dir: true})
+	}
+	for _, e := range place {
+		kind := connector.ChangeCreate
+		if states[n.key(e)].kind != "none" {
+			kind = connector.ChangeUpdate
+		}
+		p.Record(connector.NodeChange{Kind: kind, What: n.join(e, ""), Digest: want[e].SHA256})
+		changed = append(changed, e.Name)
+	}
+	for _, e := range clean {
+		p.Record(connector.NodeChange{Kind: connector.ChangeRun, What: "the old file of the program " + e.Name + " is deleted"})
+	}
+	for _, e := range remove {
+		if s := states[n.key(e)]; s.kind != "none" || s.old {
+			p.Record(connector.NodeChange{Kind: connector.ChangeDelete, What: n.join(e, "")})
+			changed = append(changed, e.Name)
+		}
+	}
+	return changed, nil
+}
+
 // Remove deletes the programs of the record, and the record, from a node
 // that is decommissioned.
 func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
@@ -191,6 +229,18 @@ func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
 		return err
 	}
 	old := rec.Programs
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		for _, e := range old {
+			there, err := conn.FileExists(n.join(e, ""))
+			if err != nil {
+				return err
+			}
+			if there {
+				p.Record(connector.NodeChange{Kind: connector.ChangeDelete, What: n.join(e, "")})
+			}
+		}
+		return nil
+	}
 	kept, err := n.remove(old)
 	if err != nil {
 		return err
@@ -324,9 +374,19 @@ func (n *node) call(name string, args ...string) string {
 	return name
 }
 
-// run runs commands, each a call, in one step and returns the output, also
-// that of a command that failed.
+// run runs commands that change the node, each a call, in one step and returns
+// the output, also that of a command that failed. A preview does not come here:
+// Sync and Remove record what they would do before the first of them.
 func (n *node) run(name string, calls ...string) (string, error) {
+	return n.exec(name, false, calls)
+}
+
+// read is run for calls that only read. They run over a preview too.
+func (n *node) read(name string, calls ...string) (string, error) {
+	return n.exec(name, true, calls)
+}
+
+func (n *node) exec(name string, reads bool, calls []string) (string, error) {
 	s := step.Step{Name: name, Apply: strings.Join(calls, "\n"), Functions: posixFunctions}
 	if n.windows {
 		s.Functions, s.PowerShell = "", true
@@ -334,13 +394,18 @@ func (n *node) run(name string, calls ...string) (string, error) {
 		// The command line of Windows is short.
 		if len(calls) > 1 && len(connector.PowerShellCommand(s.Apply)) > maxWindowsCommand {
 			half := len(calls) / 2
-			first, err := n.run(name, calls[:half]...)
+			first, err := n.exec(name, reads, calls[:half])
 			if err != nil {
 				return first, err
 			}
-			second, err := n.run(name, calls[half:]...)
+			second, err := n.exec(name, reads, calls[half:])
 			return first + "\n" + second, err
 		}
+	}
+	if reads {
+		s.Preview = s.Apply
+	} else {
+		s.EveryTime = true
 	}
 	res, err := (&step.Executor{Conn: n.conn, Host: n.host, Windows: n.windows, Out: n.out}).Run(n.ctx, &s)
 	if res == nil {
@@ -375,7 +440,7 @@ func (n *node) readRecord() (rec record, found bool, err error) {
 		return record{}, false, nil
 	}
 	if n.windows {
-		if _, err := n.run("programs record", n.call("check_record", WindowsDir)); err != nil {
+		if _, err := n.read("programs record", n.call("check_record", WindowsDir)); err != nil {
 			return unreadable(fmt.Errorf("%w. Do not delete the record: the deployer would not know its programs on this node any more", windowsdir.Advise(err)))
 		}
 	}
@@ -481,7 +546,7 @@ func (n *node) resolve(spec Spec, rec *record) (string, error) {
 		return n.refusedDir(checked[i], i == 0 && len(spec.Programs) > 0,
 			slices.ContainsFunc(old, func(e entry) bool { return n.sameDir(e.Dir, checked[i]) }), link, err)
 	}
-	out, err := n.run("programs directory", calls...)
+	out, err := n.read("programs directory", calls...)
 	if err != nil {
 		// The directories before the refused one have their answers.
 		if i := len(answers(out, "checked")); i < len(checked) && len(answers(out, "error")) > 0 {
@@ -600,7 +665,7 @@ func (n *node) states(dir string, want map[entry]Program, old []entry) (res map[
 	if len(calls) == 0 {
 		return nil, false, nil
 	}
-	out, err := n.run("programs", calls...)
+	out, err := n.read("programs", calls...)
 	if err != nil {
 		return nil, false, err
 	}

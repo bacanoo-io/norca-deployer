@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -62,10 +63,17 @@ func portableScripts(t *testing.T) map[string]string {
 	res["consul-dns"] = dns.Script()
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, loadPlan(t, machinePlan(officialRelease, "")))
 	res["uninstall"] = linuxUninstallScript(paths, true, "")
+	res["uninstall-preview"] = linuxUninstallPreview(paths, true, true)
+	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res["consul-dns-preview"] = step.PreviewCommand(&steps[0])
 	// The removal of the service before the uninstall, on both init systems.
 	for name, m := range map[string]service.Manager{"systemd": service.Systemd{}, "openrc": service.OpenRC{}} {
 		for i, s := range m.RemoveSteps(paths) {
 			res[fmt.Sprintf("remove-%s-%d", name, i)] = s.Apply
+			res[fmt.Sprintf("remove-preview-%s-%d", name, i)] = step.PreviewCommand(&s)
 		}
 	}
 	res["script-command"] = scripts.Command(&scripts.Prepared{Config: &config.ScriptConfig{Name: "prep", Interpreter: "sh"}}, "/var/lib/norca-deployer/scripts/prep.env")

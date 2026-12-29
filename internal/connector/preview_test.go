@@ -22,18 +22,17 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 )
 
-// countingNode is a fake node that counts its writes and has directories. A
-// preview must leave the count at 0.
+// countingNode is a fake node that counts its writes. A preview must leave the
+// count at 0.
 type countingNode struct {
 	*FakeConnector
-	dirs   map[string]os.FileMode
 	writes int
 	closed bool
 }
 
 func newCountingNode(t *testing.T) *countingNode {
 	t.Helper()
-	n := &countingNode{FakeConnector: NewFakeConnector(), dirs: map[string]os.FileMode{}}
+	n := &countingNode{FakeConnector: NewFakeConnector()}
 	t.Cleanup(func() {
 		if n.writes != 0 {
 			t.Errorf("%d writes on the node, want none", n.writes)
@@ -59,20 +58,6 @@ func (n *countingNode) Chmod(p string, mode os.FileMode) error {
 func (n *countingNode) MkdirAll(p string, mode os.FileMode) error {
 	n.writes++
 	return n.FakeConnector.MkdirAll(p, mode)
-}
-
-func (n *countingNode) FileExists(p string) (bool, error) {
-	if _, ok := n.dirs[p]; ok {
-		return true, nil
-	}
-	return n.FakeConnector.FileExists(p)
-}
-
-func (n *countingNode) FileMode(p string) (os.FileMode, error) {
-	if m, ok := n.dirs[p]; ok {
-		return m, nil
-	}
-	return n.FakeConnector.FileMode(p)
 }
 
 func (n *countingNode) Close() error {
@@ -301,8 +286,8 @@ func TestPreview_LaterReadsSeeTheRecordedContent(t *testing.T) {
 
 func TestPreview_MkdirAll(t *testing.T) {
 	n := newCountingNode(t)
-	n.dirs["/opt/norca"] = 0o755
-	n.dirs["/etc/norca.d"] = 0o755
+	n.Dirs["/opt/norca"] = 0o755
+	n.Dirs["/etc/norca.d"] = 0o755
 	p := Preview(n)
 	for range 2 { // the steps call it every time
 		for dir, mode := range map[string]os.FileMode{"/opt/norca": 0o755, "/etc/norca.d": 0o750} {
@@ -406,18 +391,53 @@ func TestPreview_Remove(t *testing.T) {
 	if err := p.CopyFile(strings.NewReader("x"), "/etc/new.conf", 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]bool{"/etc/old.conf": true, "/etc/new.conf": true, "/etc/none": false} {
-		if had, err := p.Remove(path); err != nil || had != want {
+	for path, onNode := range map[string]bool{"/etc/old.conf": true, "/etc/new.conf": false, "/etc/none": false} {
+		if had, err := p.Remove(path, onNode); err != nil || had != (path != "/etc/none") {
 			t.Errorf("%s: had=%t err=%v", path, had, err)
 		}
-		if had, err := p.Remove(path); err != nil || had {
+		if had, err := p.Remove(path, onNode); err != nil || had {
 			t.Errorf("%s: there after the removal (err=%v)", path, err)
 		}
 		if _, err := p.ReadFile(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: read after the removal: %v", path, err)
 		}
 	}
-	// A file that this run wrote and removed is no change.
+	if had, err := p.Remove("/etc/link-to-nothing", true); err != nil || !had {
+		t.Errorf("a link that leads nowhere: had=%t err=%v", had, err)
+	}
+	if changes := p.Changes(); len(changes) != 2 || changes[1].What != "/etc/link-to-nothing" || changes[1].Kind != ChangeDelete {
+		t.Fatalf("changes %+v", changes)
+	}
+}
+
+// A deletion that the caller found out goes with what was recorded before.
+func TestPreview_RecordOfADeletion(t *testing.T) {
+	n := newCountingNode(t)
+	p := Preview(n)
+	if err := p.CopyFile(strings.NewReader("x"), "/etc/new.conf", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.Record(NodeChange{Kind: ChangeDelete, What: "/etc/new.conf"})
+	none(t, p)
+	p.Record(NodeChange{Kind: ChangeDelete, What: "/etc/old.conf"})
+	if c := only(t, p); c.Kind != ChangeDelete || c.What != "/etc/old.conf" {
+		t.Fatalf("change %+v", c)
+	}
+}
+
+// A file that this run wrote and removed is no change.
+func TestPreview_RemoveOfAWrittenFile(t *testing.T) {
+	n := newCountingNode(t)
+	n.put("/etc/old.conf", "old\n", 0o644)
+	p := Preview(n)
+	if err := p.CopyFile(strings.NewReader("x"), "/etc/new.conf", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/etc/new.conf", "/etc/old.conf"} {
+		if _, err := p.Remove(path, path == "/etc/old.conf"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if c := only(t, p); c.Kind != ChangeDelete || c.What != "/etc/old.conf" || string(c.Before) != "old\n" || c.After != nil {
 		t.Fatalf("change %+v", c)
 	}

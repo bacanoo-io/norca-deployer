@@ -5,9 +5,11 @@ package dns
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -336,21 +338,11 @@ func (h *host) handle(cmd string) (string, error, bool) {
 	switch {
 	case strings.HasPrefix(cmd, "# when: "+StepName+"\n"):
 		return h.run(cmd)
+	case strings.HasPrefix(cmd, "# preview: "+StepName+"\n"):
+		return h.runScript("", cmd)
 	case strings.Contains(cmd, " sh "+ScriptPath):
 		prefix, rest, _ := strings.Cut(cmd, " sh "+ScriptPath)
-		script := string(h.conn.Files[ScriptPath])
-		for stub := range stubs {
-			if slices.Contains(h.sh.applets, stub) {
-				script = stub + "() { " + connector.ShellQuote(filepath.Join(h.bin, stub)) + " \"$@\"; }\n" + script
-			}
-		}
-		p := filepath.Join(h.bin, "consul-dns.sh")
-		h.write(p, script, 0o600)
-		var argv []string
-		for _, a := range h.sh.argv {
-			argv = append(argv, connector.ShellQuote(a))
-		}
-		out, err, handled := h.run(prefix + " " + strings.Join(argv, " ") + " " + connector.ShellQuote(p))
+		out, err, handled := h.runScript(prefix, string(h.conn.Files[ScriptPath]))
 		if err == nil && strings.Contains(rest, "rm -f "+ScriptPath) {
 			delete(h.conn.Files, ScriptPath)
 		}
@@ -361,6 +353,22 @@ func (h *host) handle(cmd string) (string, error, bool) {
 	return "", errors.New("unexpected command"), true
 }
 
+// runScript runs a script in the shell of the host; prefix goes before it.
+func (h *host) runScript(prefix, script string) (string, error, bool) {
+	for stub := range stubs {
+		if slices.Contains(h.sh.applets, stub) {
+			script = stub + "() { " + connector.ShellQuote(filepath.Join(h.bin, stub)) + " \"$@\"; }\n" + script
+		}
+	}
+	p := filepath.Join(h.bin, "consul-dns.sh")
+	h.write(p, script, 0o600)
+	var argv []string
+	for _, a := range h.sh.argv {
+		argv = append(argv, connector.ShellQuote(a))
+	}
+	return h.run(prefix + " " + strings.Join(argv, " ") + " " + connector.ShellQuote(p))
+}
+
 func (h *host) run(cmd string) (string, error, bool) {
 	c := exec.Command("/bin/sh", "-c", cmd)
 	c.Env = []string{"PATH=" + h.bin + ":" + h.sh.path, "NCD_TEST_STATE=" + h.state, "TMPDIR=" + h.state, "LC_ALL=C"}
@@ -368,9 +376,72 @@ func (h *host) run(cmd string) (string, error, bool) {
 	return string(out), err, true
 }
 
+// tree lists the files of the host with their content.
+func (h *host) tree() string {
+	h.t.Helper()
+	var b strings.Builder
+	for _, dir := range []string{h.root, h.state} {
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.Name() == "rc-service" { // the calls of rc-service, also those that ask
+				return err
+			}
+			var content []byte
+			if d.Type().IsRegular() {
+				if content, err = os.ReadFile(p); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintf(&b, "%s %s %q\n", p, d.Type(), content)
+			return nil
+		})
+		if err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return b.String()
+}
+
+// preview runs the step over a preview of the host, which must leave the host
+// as it is.
+func (h *host) preview(f *config.ConsulDNSForwarding) (*connector.PreviewConn, *Result, error) {
+	h.t.Helper()
+	commands := h.conn.Commands
+	defer func() { h.conn.Commands = commands }() // the tests look at those of apply
+	before := h.tree()
+	p := connector.Preview(h.conn)
+	res, err := apply(h.t.Context(), p, "10.0.0.1", h.init, f, h.root)
+	if after := h.tree(); after != before {
+		h.t.Errorf("the preview changed the host:\n%s\nbefore:\n%s", after, before)
+	}
+	return p, res, err
+}
+
+// apply applies, and compares what a preview says before it with what the
+// script did: every test of this file tests the preview too.
 func (h *host) apply(f *config.ConsulDNSForwarding) (*Result, error) {
 	h.t.Helper()
+	_, planned, planErr := h.preview(f)
 	res, err := apply(h.t.Context(), h.conn, "10.0.0.1", h.init, f, h.root)
+	switch {
+	case err != nil && strings.Contains(err.Error(), "could not restart"):
+		// Nobody knows that before.
+	case (err == nil) != (planErr == nil) || err != nil && err.Error() != planErr.Error():
+		h.t.Errorf("the preview ended with %v, the script with %v", planErr, err)
+	default:
+		// The script itself goes at the end, which it does not report.
+		planned.Removed = slices.DeleteFunc(planned.Removed, func(p string) bool { return p == ScriptPath })
+		if len(planned.Removed) == 0 {
+			planned.Removed = nil
+		}
+		if !reflect.DeepEqual(planned, res) {
+			h.t.Errorf("the preview says %+v, the script did %+v", planned, res)
+		}
+	}
+	if err == nil {
+		if p, _, err := h.preview(f); err != nil || len(p.Changes()) != 0 {
+			h.t.Errorf("a preview after the script: %+v, %v", p.Changes(), err)
+		}
+	}
 	if res != nil {
 		for _, e := range res.Errors {
 			h.t.Logf("error line: %s", e)

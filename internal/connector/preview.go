@@ -81,6 +81,9 @@ type NodeChange struct {
 	BeforeMode, AfterMode os.FileMode
 	// Digest is the SHA256 that a large file gets; its content is not kept.
 	Digest string
+	// EveryTime marks a command that runs at each apply, whatever the node
+	// has: it is no difference.
+	EveryTime bool
 	// DependsOn names an earlier change whose effect decides about this one,
 	// so that it cannot be known before.
 	DependsOn string
@@ -166,10 +169,15 @@ func (p *PreviewConn) Changes() []NodeChange {
 	return res
 }
 
-// Record adds a change that the caller found out by itself.
+// Record adds a change that the caller found out by itself. The deletion of a
+// path that has a change already is the end of that one.
 func (p *PreviewConn) Record(c NodeChange) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if known, ok := p.paths[c.What]; ok && c.Kind == ChangeDelete {
+		known.now = fileState{}
+		return
+	}
 	p.items = append(p.items, item{change: c})
 }
 
@@ -425,16 +433,23 @@ func (p *PreviewConn) write(path string, now fileState) error {
 	return nil
 }
 
-// Remove records that a file goes, when there is one, and says whether there
-// is.
-func (p *PreviewConn) Remove(path string) (bool, error) {
-	exists, err := p.FileExists(path)
-	if err != nil || !exists {
-		return false, err
+// Remove records that a file goes and says whether there was one. onNode is
+// what a query found; the changes that are recorded already count more.
+func (p *PreviewConn) Remove(path string, onNode bool) (bool, error) {
+	s, ok := p.known(path)
+	if ok {
+		onNode = s.exists
+	}
+	if !onNode {
+		return false, nil
 	}
 	before, err := p.state(path, true)
 	if err != nil {
 		return false, err
+	}
+	if !before.exists {
+		// A link that leads nowhere: there is something, without a content.
+		before = fileState{exists: true, content: []byte{}}
 	}
 	p.set(path, before, fileState{})
 	return true, nil

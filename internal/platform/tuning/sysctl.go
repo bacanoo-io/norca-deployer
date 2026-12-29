@@ -70,13 +70,16 @@ func (Linux) Steps() []step.Step {
 			Name:  "kernel modules",
 			Dirs:  []step.Dir{{Path: "/etc/modules-load.d", Mode: 0o755}},
 			Files: []step.File{{Path: ModulesConfigPath, Mode: 0o644, Content: []byte(RecommendedModules)}},
+			// The files are what is compared. Loading them again changes nothing.
+			EveryTime: true,
 			Apply: "if ! { modprobe bridge && modprobe br_netfilter; } >/dev/null 2>&1; then\n" +
 				"  warn \"the modules bridge and br_netfilter could not be loaded now (they are loaded at boot)\"\nfi",
 		},
 		{
-			Name:  "sysctl",
-			Dirs:  []step.Dir{{Path: "/etc/sysctl.d", Mode: 0o755}},
-			Files: []step.File{{Path: SysctlConfigPath, Mode: 0o644, Content: []byte(RecommendedSysctl)}},
+			Name:      "sysctl",
+			Dirs:      []step.Dir{{Path: "/etc/sysctl.d", Mode: 0o755}},
+			Files:     []step.File{{Path: SysctlConfigPath, Mode: 0o644, Content: []byte(RecommendedSysctl)}},
+			EveryTime: true,
 			Apply: "if ! sysctl_out=$(sysctl --system 2>&1); then\n" +
 				"  if [ -w /proc/sys/net/ipv4/ip_forward ]; then\n" +
 				"    die \"sysctl --system failed: $(printf '%s\\n' \"$sysctl_out\" | tail -n 3 | tr '\\n' ' ')\"\n" +
@@ -175,7 +178,8 @@ func (OpenRC) Steps() []step.Step {
 func (OpenRC) InitSteps() []step.Step {
 	return []step.Step{
 		{
-			Name: "openrc dependencies",
+			Name:      "openrc dependencies",
+			EveryTime: true,
 			Apply: "if [ -d /run/openrc ] && command -v rc-update >/dev/null 2>&1; then\n" +
 				"  if ! openrc_out=$(rc-update -u 2>&1); then\n" +
 				"    openrc_out=$(printf '%s\\n' \"$openrc_out\" | tail -n 3 | tr '\\n' ' ')\n" +
@@ -223,6 +227,9 @@ func (Windows) Steps() []step.Step {
 			`Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1 -ErrorAction SilentlyContinue; ` +
 			`Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope LocalMachine -Force -ErrorAction SilentlyContinue ` +
 			`} catch { if ("$_" -notlike '*completed*') { throw } }`,
+		Preview: `if ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -ErrorAction SilentlyContinue).LongPathsEnabled -ne 1) ` +
+			`{ 'log long paths are switched on' }; ` +
+			`if ((Get-ExecutionPolicy -Scope LocalMachine) -ne 'RemoteSigned') { 'log the execution policy of the machine becomes RemoteSigned' }`,
 	}}
 }
 

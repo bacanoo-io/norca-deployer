@@ -114,7 +114,9 @@ func windowsDirs(t *target) windowsdir.NorcaDirs {
 func (r *Runner) runWindowsDirs(t *target, cmds []string) error {
 	steps := make([]step.Step, 0, len(cmds))
 	for _, cmd := range cmds {
-		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd})
+		// A command tests the rights and changes them in one, so a plan does not
+		// compare them.
+		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd, EveryTime: true})
 	}
 	return windowsdir.AdviseNorca(r.runSteps(t, "directories", steps))
 }

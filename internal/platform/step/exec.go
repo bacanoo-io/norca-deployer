@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -30,9 +31,12 @@ const (
 	answerYes = "norca-step yes"
 	answerNo  = "norca-step no"
 	removed   = "norca-removed "
+	found     = "norca-found "
 )
 
-// Executor runs steps on a node over a connector: the SSH path of apply.
+// Executor runs steps on a node over a connector: the SSH path of apply. Over
+// a connector.PreviewConn it changes nothing and records what the steps would
+// change.
 type Executor struct {
 	Conn connector.Connector
 	// Host names the node in the log and in the errors.
@@ -109,23 +113,24 @@ func (e *Executor) Run(ctx context.Context, s *Step) (*Result, error) {
 		}
 		res.Changed = res.Changed || changed
 	}
-	if len(s.Remove) > 0 {
-		out, err := e.Conn.ExecuteCommand(RemoveCommand(s))
-		if err != nil {
-			return nil, fmt.Errorf("%s: failed to remove %s: %w", s.Name, strings.Join(s.Remove, ", "), err)
-		}
-		for line := range strings.SplitSeq(out, "\n") {
-			if p, ok := strings.CutPrefix(strings.TrimSpace(line), removed); ok {
-				fmt.Fprintf(e.out(), "    -> [%s] %s removed\n", e.Host, p)
-				res.Changed = true
-			}
-		}
+	gone, err := e.remove(s)
+	if err != nil {
+		return nil, err
 	}
+	res.Changed = res.Changed || gone
 
 	// A removed file is a change of the files too, as in the install
 	// script.
 	filesChanged := res.Changed
 	if s.Apply == "" {
+		return e.finish(s, res), nil
+	}
+	preview, _ := e.Conn.(*connector.PreviewConn)
+	switch {
+	case preview != nil && s.Preview != "":
+		return e.preview(preview, s, res)
+	case preview != nil && s.EveryTime:
+		preview.Record(connector.NodeChange{Kind: connector.ChangeRun, What: s.Name, EveryTime: true})
 		return e.finish(s, res), nil
 	}
 	// Apply with a check runs when the check fails or a file changed, and
@@ -139,36 +144,150 @@ func (e *Executor) Run(ctx context.Context, s *Step) (*Result, error) {
 			return e.finish(s, res), nil
 		}
 	}
-	for _, f := range s.Inputs {
-		if _, err := e.sync(f); err != nil {
-			return nil, fmt.Errorf("%s: %w", s.Name, err)
+	if preview == nil { // the inputs are for Apply alone
+		for _, f := range s.Inputs {
+			if _, err := e.sync(f); err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Name, err)
+			}
 		}
 	}
 	cmd := s.Apply
 	if !s.PowerShell {
 		cmd = ApplyCommand(s)
 	}
-	out, runErr := e.Conn.ExecuteCommand(cmd)
+	out, runErr := connector.Change(e.Conn, s.Name, cmd)
 	res.Output = out
 	lines := parseLines(out)
 	for _, l := range lines.logs {
 		fmt.Fprintf(e.out(), "    -> [%s] %s\n", e.Host, l)
 	}
+	if err := e.failure(s, lines, out, runErr); err != nil {
+		return res, err
+	}
+	if s.Check != "" || (s.Lines && len(lines.changes) > 0) {
+		res.Changed = true
+	}
+	return e.finish(s, res), nil
+}
+
+// failure prints the warnings of a script and returns its error.
+func (e *Executor) failure(s *Step, lines lines, out string, runErr error) error {
 	for _, w := range lines.warnings {
 		fmt.Fprintf(e.out(), "    [WARN] [%s] %s: %s\n", e.Host, s.Name, w)
 	}
 	switch {
 	case s.Lines && len(lines.errors) > 0:
-		return res, fmt.Errorf("%s: %s %s", s.Name, e.Host, strings.Join(lines.errors, "; "))
+		return fmt.Errorf("%s: %s %s", s.Name, e.Host, strings.Join(lines.errors, "; "))
 	case runErr != nil && len(lines.errors) > 0:
-		return res, fmt.Errorf("%s: %s", s.Name, strings.Join(lines.errors, "; "))
+		return fmt.Errorf("%s: %s", s.Name, strings.Join(lines.errors, "; "))
 	case runErr != nil:
-		return res, fmt.Errorf("%s failed: %w (output: %s)", s.Name, runErr, lastLines(out, 30))
+		return fmt.Errorf("%s failed: %w (output: %s)", s.Name, runErr, lastLines(out, 30))
 	}
-	if s.Check != "" || (s.Lines && lines.changed) {
+	return nil
+}
+
+// preview runs the Preview of a step and records what it tells. filesChanged
+// of Run is res.Changed here: Apply runs then, whatever the check says.
+func (e *Executor) preview(p *connector.PreviewConn, s *Step, res *Result) (*Result, error) {
+	cmd := s.Preview
+	if !s.PowerShell {
+		cmd = PreviewCommand(s)
+	}
+	out, runErr := connector.Query(p, cmd)
+	res.Output = out
+	lines := parseLines(out)
+	if err := e.failure(s, lines, out, runErr); err != nil {
+		return res, err
+	}
+	changes := lines.changes
+	if !s.Lines {
+		for _, l := range lines.logs {
+			changes = append(changes, connector.NodeChange{Kind: connector.ChangeRun, What: l})
+		}
+	}
+	if len(changes) == 0 && s.Check != "" && res.Changed {
+		changes = append(changes, connector.NodeChange{Kind: connector.ChangeRun, What: s.Name})
+	}
+	for _, c := range changes {
+		if err := record(p, s, c); err != nil {
+			return res, fmt.Errorf("%s: %w", s.Name, err)
+		}
+	}
+	if len(changes) > 0 && (s.Lines || s.Check != "") {
 		res.Changed = true
 	}
 	return e.finish(s, res), nil
+}
+
+// record records a change that a Preview printed. A file that the node does not
+// have is new. A subject that is no path, such as a package, says little
+// without the name of the step.
+func record(p *connector.PreviewConn, s *Step, c connector.NodeChange) error {
+	switch {
+	case c.Kind != connector.ChangeUpdate:
+	case !strings.HasPrefix(c.What, "/"):
+		c.What = s.Name + ": " + c.What
+	default:
+		there, err := p.FileExists(c.What)
+		if err != nil {
+			return err
+		}
+		if !there {
+			c.Kind = connector.ChangeCreate
+		}
+	}
+	p.Record(c)
+	return nil
+}
+
+// remove removes the files of Remove that the node has and says whether there
+// was one. A query finds them first, so that a preview can tell.
+func (e *Executor) remove(s *Step) (bool, error) {
+	if len(s.Remove) == 0 {
+		return false, nil
+	}
+	fail := func(err error) error {
+		return fmt.Errorf("%s: failed to remove %s: %w", s.Name, strings.Join(s.Remove, ", "), err)
+	}
+	out, err := connector.Query(e.Conn, FindCommand(s))
+	if err != nil {
+		return false, fail(err)
+	}
+	there := markedLines(out, found)
+	if p, ok := e.Conn.(*connector.PreviewConn); ok {
+		gone := false
+		for _, path := range s.Remove {
+			had, err := p.Remove(path, slices.Contains(there, path))
+			if err != nil {
+				return false, fail(err)
+			}
+			gone = gone || had
+		}
+		return gone, nil
+	}
+	if len(there) == 0 {
+		return false, nil
+	}
+	out, err = connector.Change(e.Conn, s.Name, RemoveCommand(s))
+	if err != nil {
+		return false, fail(err)
+	}
+	gone := markedLines(out, removed)
+	for _, path := range gone {
+		fmt.Fprintf(e.out(), "    -> [%s] %s removed\n", e.Host, path)
+	}
+	return len(gone) > 0, nil
+}
+
+// markedLines returns what follows the mark in the lines that begin with it.
+func markedLines(out, mark string) []string {
+	var res []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), mark); ok {
+			res = append(res, rest)
+		}
+	}
+	return res
 }
 
 func (e *Executor) finish(s *Step, res *Result) *Result {
@@ -186,7 +305,7 @@ func (e *Executor) sync(f File) (bool, error) {
 
 // condition runs a When or a Check command and reads its answer.
 func (e *Executor) condition(cmd string) (bool, error) {
-	out, err := e.Conn.ExecuteCommand(cmd)
+	out, err := connector.Query(e.Conn, cmd)
 	if err != nil {
 		return false, fmt.Errorf("the condition could not be checked: %w", err)
 	}
@@ -217,27 +336,41 @@ func conditionCommand(kind string, s *Step, cond string) string {
 		"'; else echo '" + answerNo + "'; fi"
 }
 
+// FindCommand is the POSIX command that prints the files of Remove that exist,
+// also a link that leads nowhere.
+func FindCommand(s *Step) string { return removeLoop("find", s, `echo "`+found+`$f"`) }
+
 // RemoveCommand is the POSIX command that removes the files of Remove that
 // exist and prints each it removed.
 func RemoveCommand(s *Step) string {
+	return removeLoop("remove", s, `rm -f "$f" && echo "`+removed+`$f"`)
+}
+
+// removeLoop runs a command for each file of Remove that exists, in $f.
+func removeLoop(kind string, s *Step, do string) string {
 	quoted := make([]string, 0, len(s.Remove))
 	for _, p := range s.Remove {
 		quoted = append(quoted, connector.ShellQuote(p))
 	}
-	return header("remove", s) + "for f in " + strings.Join(quoted, " ") +
-		"; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then rm -f \"$f\" && echo \"" + removed + "$f\"; fi; done"
+	return header(kind, s) + "for f in " + strings.Join(quoted, " ") +
+		"; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then " + do + "; fi; done"
 }
 
 // ApplyCommand is the POSIX command of Apply over SSH: set -eu, the
 // helpers and the functions of the step that Apply calls, and Apply.
-func ApplyCommand(s *Step) string {
-	return header("apply", s) + "set -eu\n" + UsedFunctions(Prelude+s.Functions, s.Apply) + strings.TrimRight(s.Apply, "\n")
+func ApplyCommand(s *Step) string { return scriptCommand("apply", s, s.Apply) }
+
+// PreviewCommand is the POSIX command of Preview, made as that of Apply.
+func PreviewCommand(s *Step) string { return scriptCommand("preview", s, s.Preview) }
+
+func scriptCommand(kind string, s *Step, script string) string {
+	return header(kind, s) + "set -eu\n" + UsedFunctions(Prelude+s.Functions, script) + strings.TrimRight(script, "\n")
 }
 
-// lines are the result lines of an Apply.
+// lines are the result lines of an Apply or a Preview.
 type lines struct {
 	logs, warnings, errors []string
-	changed                bool
+	changes                []connector.NodeChange
 }
 
 func parseLines(out string) lines {
@@ -251,8 +384,12 @@ func parseLines(out string) lines {
 			res.warnings = append(res.warnings, rest)
 		case "error":
 			res.errors = append(res.errors, rest)
-		case "changed", "removed", "restarted":
-			res.changed = true
+		case "changed":
+			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeUpdate, What: rest})
+		case "removed":
+			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeDelete, What: rest})
+		case "restarted":
+			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeRun, What: rest + " restarts"})
 		}
 	}
 	return res

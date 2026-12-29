@@ -375,6 +375,7 @@ func hostVolumesStep(volumes []config.HostVolumeConfig) (step.Step, error) {
 		}
 	}
 	s.Apply = create.String() + chown.String()
+	s.EveryTime = s.Apply != ""
 	return s, nil
 }
 
@@ -402,7 +403,8 @@ func machineBinaryStep(ctx context.Context, plan *config.DeploymentPlan, res *ar
 			verify = "verify \"$NORCA_BINARY\" " + q(sum) + "\n"
 		}
 		return step.Step{
-			Name: "norca binary",
+			Name:      "norca binary",
+			EveryTime: true, // put_file compares
 			Apply: `[ -n "${NORCA_BINARY:-}" ] || die "release.source is local-path: set NORCA_BINARY to the norca binary or release archive (.tar.gz) for linux/` + arch + `"` + "\n" +
 				`[ -f "$NORCA_BINARY" ] || die "NORCA_BINARY: $NORCA_BINARY is not a file"` + "\n" +
 				verify +
@@ -454,7 +456,8 @@ func machineCNIStep(ctx context.Context, plan *config.DeploymentPlan, res *artif
 			verify = "verify \"$NORCA_CNI_ARCHIVE\" " + q(sum) + "\n"
 		}
 		return step.Step{
-			Name: name,
+			Name:      name,
+			EveryTime: true, // the script itself reads the marker
 			Apply: `[ -n "${NORCA_CNI_ARCHIVE:-}" ] || die "cni.source is local-path: set NORCA_CNI_ARCHIVE to the CNI plugin archive (.tgz) for linux/` + arch + `"` + "\n" +
 				`[ -f "$NORCA_CNI_ARCHIVE" ] || die "NORCA_CNI_ARCHIVE: $NORCA_CNI_ARCHIVE is not a file"` + "\n" +
 				verify +

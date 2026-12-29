@@ -5,6 +5,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -1013,6 +1015,34 @@ func machineScriptPlans() map[string]string {
 		"consul-dns": consulDNSMachinePlan(),
 		"alpine-consul-dns": strings.Replace(alpineMachinePlan(), "node_scaling:",
 			"consul:\n  dns_forwarding: {enabled: true}\nnode_scaling:", 1),
+	}
+}
+
+var update = flag.Bool("update", false, "rewrite the golden files of testdata")
+
+// The install scripts stay byte for byte as they are: a machine that is there
+// already must see no change, and what a step has for a plan (Preview) is no
+// part of them. testdata has their digests, which -update writes after a change
+// that is meant.
+func TestInstallScriptGolden(t *testing.T) {
+	plans := machineScriptPlans()
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(plans)) {
+		script := generate(t, loadPlan(t, plans[name]), MachineScriptOptions{})
+		fmt.Fprintf(&b, "%x %d %s\n", sha256.Sum256([]byte(script)), len(script), name)
+	}
+	file := filepath.Join("testdata", "install_scripts.golden")
+	if *update {
+		if err := os.WriteFile(file, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != string(want) {
+		t.Errorf("the install scripts changed. Digest, length and name:\n%s\nwant:\n%s", b.String(), want)
 	}
 }
 

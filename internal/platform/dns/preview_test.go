@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package dns
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// writes finds a command or a redirection that writes.
+var writes = regexp.MustCompile(`\b(mktemp|mkdir|rm|mv|cp|chmod|restart) -?["$a-z0-9]|\brestart "|>\s*"`)
+
+// The preview has every function of the script and no command that writes. That
+// it decides as the script does is tested where the script runs, in every
+// apply of consul_dns_script_test.go.
+func TestPreviewScript(t *testing.T) {
+	if !writes.MatchString(functions) {
+		t.Fatal("the script writes nothing: the pattern of this test is wrong")
+	}
+	script := previewScript()
+	for line := range strings.SplitSeq(script, "\n") {
+		if t2 := strings.TrimSpace(line); writes.MatchString(line) && !strings.HasPrefix(t2, "ncd_say ") && !strings.HasPrefix(t2, "ncd_error ") {
+			t.Errorf("the preview writes: %s", line)
+		}
+	}
+	// dash applies set -e in $(...), also in a condition: the script itself
+	// runs without it, and so must the preview.
+	for _, enabled := range []bool{true, false} {
+		steps, err := Steps(&config.ConsulDNSForwarding{Enabled: enabled}, config.InitSystemd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(steps[0].Preview, "set +eu\n") {
+			t.Errorf("enabled %t: the preview runs with set -eu", enabled)
+		}
+	}
+	name := regexp.MustCompile(`(?m)^[a-z_]+\(\) \{$`)
+	if got, want := name.FindAllString(script, -1), name.FindAllString(functions, -1); strings.Join(got, "") != strings.Join(want, "") {
+		t.Errorf("functions %q, want %q", got, want)
+	}
+}
+
+// Over a preview the lines of the script are changes, and nothing is uploaded.
+// The script itself is one of them: it stays on the node.
+func TestApplyPreview(t *testing.T) {
+	for name, tc := range map[string]struct {
+		f    *config.ConsulDNSForwarding
+		out  string
+		want []string
+	}{
+		"on": {&config.ConsulDNSForwarding{Enabled: true}, "method dnsmasq\nchanged " + DnsmasqConf + "\nrestarted dnsmasq\n",
+			[]string{"create /var/lib/norca-deployer", "create " + ScriptPath, "create " + DnsmasqConf, "run dnsmasq restarts"}},
+		"off": {nil, "removed " + ResolvedDropIn + "\nrestarted systemd-resolved\nremoved " + ScriptPath + "\n",
+			[]string{"create /var/lib/norca-deployer", "delete " + ResolvedDropIn, "run systemd-resolved restarts"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := connector.NewFakeConnector()
+			node.Files[ResolvedDropIn] = []byte("old\n")
+			node.Responses["# when: "] = "norca-step yes"
+			node.Responses["# preview: "+StepName+"\n"] = tc.out
+			p := connector.Preview(node)
+			res, err := Apply(t.Context(), p, "10.0.0.1", config.InitSystemd, tc.f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Restarted) != 1 {
+				t.Errorf("result %+v", res)
+			}
+			var got []string
+			for _, c := range p.Changes() {
+				got = append(got, string(c.Kind)+" "+c.What)
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("changes %q, want %q", got, tc.want)
+			}
+			if len(node.Files) != 1 {
+				t.Errorf("files %q", node.Files)
+			}
+		})
+	}
+}

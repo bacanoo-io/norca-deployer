@@ -557,7 +557,8 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	}
 	steps := n.drivers.Service.RemoveSteps(paths)
 	if strings.EqualFold(d.Platform, "windows") {
-		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true, Apply: windowsUninstallScript(paths, d.PurgeData)})
+		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true,
+			Apply: windowsUninstallScript(paths, d.PurgeData), Preview: windowsUninstallPreview(paths, d.PurgeData)})
 	} else {
 		// What the deployer added for libvirt goes first: its record is
 		// under /var/lib/norca-deployer, which the script removes.
@@ -565,7 +566,8 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 		if err != nil {
 			return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
 		}
-		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag)})
+		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
+			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
 	}
 	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows")}
 	if _, _, err := ex.RunAll(r.abortCtx(), steps); err != nil {
@@ -604,17 +606,12 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	sb.WriteString("set +e\n")
 	// Containers the agent did not clean up (e.g. the GC could not reach it)
 	// would keep running without an agent.
-	sb.WriteString(`if command -v docker >/dev/null 2>&1; then ids=$(docker ps -aq --filter label=com.hashicorp.nomad.alloc_id); ` +
+	sb.WriteString(`if command -v docker >/dev/null 2>&1; then ` + agentContainers + `; ` +
 		`if [ -n "$ids" ]; then printf '%s\n' "$ids" | xargs docker rm -f >/dev/null; fi; fi` + "\n")
 	// So would the tasks and executors in the cgroups the agent made for
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
-	sb.WriteString("rm -f " + q(p.BinDir+"/norca") + " " + q(p.ConfigDir+"/norca.hcl"))
-	for _, f := range []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile} {
-		sb.WriteString(" " + q(p.TLSDir+"/"+f))
-	}
-	// The files of the admission webhooks (syncAdmissionFiles).
-	sb.WriteString(" " + q(p.TLSDir) + "/admission-*.pem")
+	sb.WriteString("rm -f " + linuxAgentFiles(p))
 	sb.WriteString("\nrmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString(libvirt)
 	sb.WriteString("rm -rf /var/lib/norca-deployer\n")
@@ -627,14 +624,70 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	return sb.String()
 }
 
+// agentContainers sets ids to the containers that the agent started.
+const agentContainers = `ids=$(docker ps -aq --filter label=com.hashicorp.nomad.alloc_id)`
+
+// tlsFiles are the files of the deployer in the TLS directory of a node.
+var tlsFiles = []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
+
+// linuxAgentFiles are the files of the agent that the uninstall removes, as
+// words of the shell.
+func linuxAgentFiles(p *storage.ResolvedPaths) string {
+	q := connector.ShellQuote
+	words := []string{q(p.BinDir + "/norca"), q(p.ConfigDir + "/norca.hcl")}
+	for _, f := range tlsFiles {
+		words = append(words, q(p.TLSDir+"/"+f))
+	}
+	// The files of the admission webhooks (syncAdmissionFiles).
+	return strings.Join(append(words, q(p.TLSDir)+"/admission-*.pem"), " ")
+}
+
+// linuxUninstallPreview tells what linuxUninstallScript removes: the files and
+// the directories that the node has, and the containers of the agent.
+func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string {
+	q := connector.ShellQuote
+	paths := linuxAgentFiles(p) + " /var/lib/norca-deployer"
+	if purge {
+		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
+	}
+	res := "set +e\n" +
+		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
+		"for f in " + paths + "; do\n" +
+		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
+		"done\n"
+	if libvirt {
+		res += "log 'what the deployer added for libvirt is removed'\n"
+	}
+	return res + "true"
+}
+
+// windowsAgentFiles are the files of the agent that the uninstall removes.
+func windowsAgentFiles(p *storage.ResolvedPaths) []string {
+	files := []string{p.BinDir + `\norca.exe`, p.BinDir + `\norca.exe` + connector.PendingSuffix, p.ConfigDir + `\norca.hcl`}
+	for _, f := range tlsFiles {
+		files = append(files, p.TLSDir+`\`+f)
+	}
+	return files
+}
+
+// windowsUninstallPreview tells what windowsUninstallScript removes.
+func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
+	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
+	if purge {
+		paths = append(paths, p.DataDir, p.LogDir, p.AppsDir)
+	}
+	quoted := make([]string, 0, len(paths))
+	for _, f := range paths {
+		quoted = append(quoted, connector.PSQuote(f))
+	}
+	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
+		"Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { \"removed $($_.FullName)\" }"
+}
+
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
 	var sb strings.Builder
-	files := []string{p.BinDir + `\norca.exe`, p.BinDir + `\norca.exe` + connector.PendingSuffix, p.ConfigDir + `\norca.hcl`}
-	for _, f := range []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile} {
-		files = append(files, p.TLSDir+`\`+f)
-	}
-	for _, f := range files {
+	for _, f := range windowsAgentFiles(p) {
 		sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + q(f) + "; ")
 	}
 	sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + "; ")

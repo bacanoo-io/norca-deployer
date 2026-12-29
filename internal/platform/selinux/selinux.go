@@ -94,7 +94,7 @@ func RestoreStep(paths Paths, script bool) step.Step {
 	}
 	b.WriteString("  log \"SELinux labels restored\"\n")
 	b.WriteString("fi")
-	s := step.Step{Name: StepName, Apply: b.String()}
+	s := step.Step{Name: StepName, Apply: b.String(), EveryTime: true}
 	if script {
 		s.When = "[ \"$changed\" = 1 ] && command -v getenforce >/dev/null 2>&1 && [ \"$(getenforce)\" != Disabled ]"
 	}

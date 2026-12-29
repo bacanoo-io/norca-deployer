@@ -319,3 +319,16 @@ func TestOpenRCCgroupsStep(t *testing.T) {
 		})
 	}
 }
+
+// The preview of the Windows tuning only asks for the two settings.
+func TestWindowsPreview(t *testing.T) {
+	p := Windows{}.Steps()[0].Preview
+	for _, want := range []string{"LongPathsEnabled -ne 1", "(Get-ExecutionPolicy -Scope LocalMachine) -ne 'RemoteSigned'"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in the preview:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "Set-") {
+		t.Errorf("the preview changes the node:\n%s", p)
+	}
+}
