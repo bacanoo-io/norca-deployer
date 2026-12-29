@@ -171,7 +171,7 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 	ctx, stop := interruptReading(cmd.Context(), stderr)
 	preview, err := runner.Preview(ctx, token)
 	stop()
-	read := newPlanReading(plan, preview, runner.Notes(), err)
+	read := newPlanReading(plan, report, preview, runner.Notes(), err)
 	if read.err == nil && reportErr != nil && len(read.notes.Refusals) == 0 {
 		read.err = reportErr
 	}

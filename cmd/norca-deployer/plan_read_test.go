@@ -176,6 +176,40 @@ func TestPlan_JSON(t *testing.T) {
 	}
 }
 
+// A node that leaves the cluster is no node to change and no change of the cluster. The
+// last line and the entry of the node say what happens to it.
+func TestPlan_NodeToRemove(t *testing.T) {
+	c := appliedPlan(t, 2)
+	data, err := os.ReadFile(c.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, ok := strings.Cut(string(data), fmt.Sprintf("    - host: %s\n", c.nodes["c2"].Host))
+	if !ok {
+		t.Fatalf("no entry of c2 in:\n%s", data)
+	}
+	c.write("plan.yaml", strings.Replace(text, "  clients:\n", "  decommission:\n    - {hostname: c2}\n  clients:\n", 1))
+
+	code, stdout, stderr := c.readPlan("--detailed-exitcode")
+	if code != exitChanges || stderr != "" || !strings.HasSuffix(stdout, "\n\nCluster:\n  - node c2   the apply decommissions it; what it removes on the machine is not compared\n\nPlan: no node to change, 1 node to remove.\n") {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	code, stdout, stderr = c.readPlan("--detailed-exitcode", "-o", "json")
+	res := readDocument(t, stdout)
+	if want := (planSummary{Result: resultChanges, Complete: true, NodesUnchanged: 2, NodesToRemove: 1}); code != exitChanges || stderr != "" || res.Summary != want {
+		t.Errorf("exit code %d, stderr %q, summary %+v, want %+v", code, stderr, res.Summary, want)
+	}
+	for _, n := range res.Nodes {
+		if leaves := n.Key == "c2"; n.Remove != leaves || strings.HasPrefix(n.Status, "decommission") != leaves ||
+			leaves && (len(n.Changes) != 1 || n.Changes[0].Kind != "delete" || n.Changes[0].What != "node c2") {
+			t.Errorf("%+v", n)
+		}
+	}
+	if len(res.Nodes) != 3 || len(res.ClusterChanges) != 1 || res.ClusterChanges[0].Name != "node c2" || strings.Count(stdout, `"remove": `) != 1 {
+		t.Errorf("%s", stdout)
+	}
+}
+
 // What plan lists of a new cluster is what apply then does: after it nothing is left.
 func TestPlan_BeforeAndAfterApply(t *testing.T) {
 	c := newFakeCluster(t, readHead, 1, nil)
@@ -576,7 +610,8 @@ func TestPlanText_Changes(t *testing.T) {
 		}},
 		{Key: "a-very-long-name-of-a-node-that-has-more-than-forty-characters", Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}}},
 		{Key: "c", Error: "not compared: one\ntwo", Changes: []engine.PlanChange{{Kind: "create", What: "/new"}}},
-	}, Cluster: []engine.ClusterChange{{Kind: engine.ClusterRefused, Name: "Rigger stack", Detail: "an apply stops here: x"}, {Kind: "delete", Name: "node old"}}}
+	}, Cluster: []engine.ClusterChange{{Kind: engine.ClusterRefused, Name: "Rigger stack", Detail: "an apply stops here: x"}, {Kind: "delete", Name: "node old", Node: "old"}, {Kind: "delete", Name: "x"}, {Kind: "run", Name: "workbook"}},
+		remove: 2}
 	var b strings.Builder
 	planText{w: &b}.write(r)
 	pad := strings.Repeat(" ", 39)
@@ -602,8 +637,10 @@ Nodes (3):
 Cluster:
   ! Rigger stack   an apply stops here: x
   - node old
+  - x
+  * workbook
 
-Plan: 1 node to change, 2 not compared. The agent of 1 node restarts. 1 change in the cluster. An apply stops: see ! above.
+Plan: 1 node to change, 2 nodes to remove, 2 not compared. The agent of 1 node restarts. 1 change in the cluster. An apply stops: see ! above.
 `
 	if got := b.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

@@ -34,11 +34,13 @@ type planReading struct {
 	notes engine.Notes
 	// err ended the reading: an interrupt, or a fault of the local files.
 	err error
+	// remove is how many nodes the plan takes out of the cluster.
+	remove int
 }
 
 // newPlanReading completes what the engine read: a node of the plan that it says nothing
-// about was not compared.
-func newPlanReading(plan *config.DeploymentPlan, preview engine.Preview, notes engine.Notes, err error) *planReading {
+// about was not compared. report are the nodes with their state from earlier applies.
+func newPlanReading(plan *config.DeploymentPlan, report []engine.NodeStatus, preview engine.Preview, notes engine.Notes, err error) *planReading {
 	read := map[string]bool{}
 	for i := range preview.Nodes {
 		read[preview.Nodes[i].Key] = true
@@ -51,7 +53,13 @@ func newPlanReading(plan *config.DeploymentPlan, preview engine.Preview, notes e
 	// The nodes are connected side by side, so their keys come in any order.
 	notes.NewHostKeys = slices.Clone(notes.NewHostKeys)
 	slices.SortFunc(notes.NewHostKeys, func(a, b engine.NewHostKey) int { return cmp.Compare(a.Host, b.Host) })
-	return &planReading{preview, notes, err}
+	res := &planReading{Preview: preview, notes: notes, err: err}
+	for _, n := range report {
+		if n.Remove {
+			res.remove++
+		}
+	}
+	return res
 }
 
 // diffLine is a line of the difference of a file: Op is "-", "+" or " ".
@@ -83,6 +91,8 @@ type readNode struct {
 	nodeStatus
 
 	Error string `json:"error,omitempty"`
+	// Remove: an apply takes the node out of the cluster and removes Norca from it.
+	Remove bool `json:"remove,omitempty"`
 	// Restart: the agent restarts for Reason. Starts: it does not run now, so it
 	// starts.
 	Restart bool         `json:"restart"`
@@ -114,7 +124,8 @@ const (
 	resultIncomplete = "incomplete"
 )
 
-// planSummary counts what a plan found. Each node is in one of the first four numbers.
+// planSummary counts what a plan found. Each node of the plan is in one of the first four
+// numbers, and one that leaves the cluster is in the fifth.
 type planSummary struct {
 	Result string `json:"result"`
 	// Complete: the reading came to its end.
@@ -123,9 +134,11 @@ type planSummary struct {
 	NodesUnchanged   int  `json:"nodes_unchanged"`
 	NodesNotReached  int  `json:"nodes_not_reached"`
 	NodesNotCompared int  `json:"nodes_not_compared"`
+	NodesToRemove    int  `json:"nodes_to_remove"`
 	AgentsToRestart  int  `json:"agents_to_restart"`
 	AgentsToStart    int  `json:"agents_to_start"`
-	// ClusterToChange and ClusterNotCompared count the changes of the cluster.
+	// ClusterToChange and ClusterNotCompared count the changes of the cluster, without
+	// the nodes to remove.
 	ClusterToChange    int `json:"cluster_to_change"`
 	ClusterNotCompared int `json:"cluster_not_compared"`
 	Refusals           int `json:"refusals"`
@@ -204,7 +217,7 @@ func (r *planReading) refusals() []string {
 }
 
 func (r *planReading) summary() planSummary {
-	s := planSummary{Complete: r.err == nil, Refusals: len(r.refusals())}
+	s := planSummary{Complete: r.err == nil, NodesToRemove: r.remove, Refusals: len(r.refusals())}
 	partly := false
 	for i := range r.Nodes {
 		n := &r.Nodes[i]
@@ -227,6 +240,9 @@ func (r *planReading) summary() planSummary {
 		partly = partly || classOf(n) != nodeUnchanged
 	}
 	for _, c := range r.Cluster {
+		if c.Node != "" {
+			continue
+		}
 		switch connector.ChangeKind(c.Kind) {
 		case connector.ChangeRun, engine.ClusterRefused:
 		case connector.ChangeUnknown:
@@ -240,7 +256,7 @@ func (r *planReading) summary() planSummary {
 		s.Result = resultIncomplete
 	case s.Refusals > 0:
 		s.Result = resultRefused
-	case partly || s.ClusterToChange+s.ClusterNotCompared > 0:
+	case partly || s.NodesToRemove+s.ClusterToChange+s.ClusterNotCompared > 0:
 		s.Result = resultChanges
 	default:
 		s.Result = resultUnchanged
@@ -272,9 +288,18 @@ func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r 
 	for i := range r.Nodes {
 		read[r.Nodes[i].Key] = &r.Nodes[i]
 	}
-	for _, s := range res.planResult.Nodes {
-		n := readNode{nodeStatus: s, Changes: []nodeChange{}}
-		if p := read[s.Key]; p != nil {
+	for i, s := range res.planResult.Nodes {
+		n := readNode{nodeStatus: s, Remove: report[i].Remove, Changes: []nodeChange{}}
+		p := read[s.Key]
+		switch {
+		case n.Remove:
+			// Its changes are not empty either, as that says "no change" of other nodes.
+			for _, c := range r.Cluster {
+				if c.Node == s.Key {
+					n.Changes = append(n.Changes, nodeChange{Kind: c.Kind, What: c.Name, Detail: c.Detail})
+				}
+			}
+		case p != nil:
 			n.Error, n.Restart, n.Starts, n.Reason = p.Error, p.Restart, p.Restart && p.Starts, p.Reason
 			for i := range p.Changes {
 				n.Changes = append(n.Changes, changeOf(&p.Changes[i]))
@@ -284,7 +309,7 @@ func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r 
 	}
 	res.planResult.Nodes = nil
 	for _, c := range r.Cluster {
-		res.ClusterChanges = append(res.ClusterChanges, clusterChange(c))
+		res.ClusterChanges = append(res.ClusterChanges, clusterChange{c.Kind, c.Name, c.Detail})
 	}
 	for _, p := range r.notes.Pending {
 		res.Pending = append(res.Pending, p.What)
@@ -545,6 +570,9 @@ func summaryText(r *planReading) string {
 		nodes = counted(s.NodesToChange, "node") + " to change"
 	}
 	b.WriteString(nodes)
+	if s.NodesToRemove > 0 {
+		b.WriteString(", " + counted(s.NodesToRemove, "node") + " to remove")
+	}
 	if s.NodesNotReached > 0 {
 		fmt.Fprintf(&b, ", %d not reached", s.NodesNotReached)
 	}

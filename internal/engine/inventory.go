@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"sort"
@@ -406,6 +407,16 @@ type NodeStatus struct {
 	// Source is the file and entry of a node from inventory.dir
 	// (NodeConfig.Source).
 	Source string
+	// Remove: the plan decommissions the node.
+	Remove bool
+}
+
+// leavingKey is the key of a node that the plan decommissions: that of the installed
+// node, or else of the entry.
+func leavingKey(inst *state.Installed, d *config.DecommissionNode) string {
+	name := config.NodeKey(&d.NodeConfig)
+	key, _ := inst.Lookup(name)
+	return cmp.Or(key, name)
 }
 
 // InventoryReport compares the plan with the installed nodes for `plan`:
@@ -446,16 +457,13 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 		add(&plan.Inventory.Clients[i], config.RoleClient)
 	}
 	for _, d := range decom {
-		key, e := inst.Lookup(config.NodeKey(&d.NodeConfig))
-		if key == "" {
-			key = config.NodeKey(&d.NodeConfig)
-		}
+		key := leavingKey(inst, d)
 		seen[key] = true
 		status := "decommission"
-		if e == nil {
+		if inst.Nodes[key] == nil {
 			status = "decommission (not in the installed nodes)"
 		}
-		res = append(res, NodeStatus{Key: key, Host: d.Host, Role: d.Role, Status: status, Source: d.Source})
+		res = append(res, NodeStatus{Key: key, Host: d.Host, Role: d.Role, Status: status, Source: d.Source, Remove: true})
 	}
 	entries := map[string]string{} // where the entry of a node that is gone can be removed
 	for i := range plan.Inventory.Decommission {

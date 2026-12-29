@@ -42,6 +42,8 @@ type ClusterChange struct {
 	// Of what comes after that one it says at the end that an apply does not get
 	// there.
 	Name, Detail string
+	// Node is the key of the node that a decommission takes out of the cluster.
+	Node string
 }
 
 // ClusterRefused is the kind of what an apply stops at, with its reason. The nodes
@@ -152,7 +154,7 @@ func (c *clusterRead) add(kind connector.ChangeKind, name, detail string) {
 	if c.stopped != "" {
 		detail += "; an apply stops before it, at " + c.stopped
 	}
-	c.changes = append(c.changes, ClusterChange{string(kind), name, detail})
+	c.changes = append(c.changes, ClusterChange{Kind: string(kind), Name: name, Detail: detail})
 }
 
 // refused says that an apply stops at name, and why.
@@ -217,6 +219,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 
 	for _, d := range r.decom {
 		c.add(connector.ChangeDelete, "node "+cmp.Or(d.Hostname, d.Host), "the apply decommissions it; what it removes on the machine is not compared")
+		c.changes[len(c.changes)-1].Node = leavingKey(r.installed, d)
 	}
 	why := c.connect(first, token)
 	p := r.plan
@@ -281,7 +284,7 @@ func (c *clusterRead) localCerts() {
 		default:
 			detail = short.Replace(issued(cert.certPath, why))
 		}
-		c.changes = append(c.changes, ClusterChange{string(kind), "local certificate " + filepath.Base(cert.certPath), detail})
+		c.changes = append(c.changes, ClusterChange{Kind: string(kind), Name: "local certificate " + filepath.Base(cert.certPath), Detail: detail})
 	}
 }
 
