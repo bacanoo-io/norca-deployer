@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -63,6 +64,40 @@ func TestReadOnly_ClosesBastions(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("the session with the bastion is open after the run")
 		}
+	}
+}
+
+// A run that only reads does not say that it trusts a new key, of a node or of a
+// bastion, because it records none: its notes have the key. An apply says so.
+func TestReadOnly_NewHostKeysInSilence(t *testing.T) {
+	node := startNode(t, "n", "node-pw")
+	bastion := sshtest.Start(t, sshtest.Options{Password: "bastion-pw", Forward: forwardTo(map[string]*sshtest.Server{"10.9.0.1:22": node})})
+	plan := bastionPlan(bastion, ", ssh_user: b, ssh_password: bastion-pw, host_key_checking: tofu",
+		`{host: 10.9.0.1, hostname: s1, connection: {bastion: us-east, ssh_user: u, ssh_password: node-pw, host_key_checking: tofu}}`)
+	r := bastionRunner(t, nil, plan)
+	connect := func(ctx context.Context) string {
+		return captureFile(t, &os.Stderr, func() {
+			r.openBastions(ctx)
+			conn, err := r.openConn(&r.plan.Inventory.Masters[0])
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		})
+	}
+	if err := r.openReadOnly(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	said := connect(r.reading.ctx)
+	r.closeReadOnly()
+	if keys := r.Notes().NewHostKeys; said != "" || len(keys) != 2 {
+		t.Errorf("a run that only reads: standard error %q, new keys %+v", said, keys)
+	}
+
+	r = bastionRunner(t, nil, plan)
+	if said := connect(t.Context()); strings.Count(said, "[TOFU] Trusting host key of ") != 2 {
+		t.Errorf("an apply: standard error %q", said)
 	}
 }
 

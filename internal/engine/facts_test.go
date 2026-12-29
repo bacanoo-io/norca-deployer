@@ -75,18 +75,24 @@ cgroup2
 // captureStdout returns what f prints to the standard output.
 func captureStdout(t *testing.T, f func()) string {
 	t.Helper()
+	return captureFile(t, &os.Stdout, f)
+}
+
+// captureFile returns what f prints to a standard file of the process.
+func captureFile(t *testing.T, file **os.File, f func()) string {
+	t.Helper()
 	rd, wr, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := os.Stdout
-	os.Stdout = wr
+	old := *file
+	*file = wr
 	done := make(chan string)
 	go func() {
 		data, _ := io.ReadAll(rd)
 		done <- string(data)
 	}()
-	defer func() { os.Stdout = old }()
+	defer func() { *file = old }()
 	f()
 	_ = wr.Close()
 	return <-done
