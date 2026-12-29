@@ -481,7 +481,7 @@ func TestPreviewNodes_BadNodes(t *testing.T) {
 		{"10.0.0.3", "not reached: connection error: dial tcp 10.0.0.3:22: i/o timeout", nil},
 		{"10.0.0.4", "not compared: service installation error", []string{"update " + conf}},
 		{"10.0.0.5", "", []string{"update " + conf}},
-		{"10.0.0.6", "not compared: the node was asked", nil},
+		{"10.0.0.6", "not compared: the node does not answer: the connection is closed", nil},
 	} {
 		n := nodeOf(t, nodes, want.host)
 		if (n.Error == "") != (want.err == "") || !strings.HasPrefix(n.Error, want.err) || !slices.Equal(counted(n), want.changes) || n.Error != "" && n.Restart {

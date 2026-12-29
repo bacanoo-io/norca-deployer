@@ -241,3 +241,15 @@ func TestLocalPreviews(t *testing.T) {
 		}
 	}
 }
+
+// A node with PowerShell answers the question whether it is still there. It is one
+// that a POSIX shell understands too; Holds is not.
+func TestLocalAnswers(t *testing.T) {
+	conn := connector.Preview(localWindows{connector.NewLocalConnector(t.Context())})
+	if err := connector.Answers(conn); err != nil {
+		t.Error(err)
+	}
+	if _, err := connector.Holds(conn, ":"); err == nil {
+		t.Error("PowerShell understands a condition of the POSIX shell")
+	}
+}

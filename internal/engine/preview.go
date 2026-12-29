@@ -215,7 +215,7 @@ func (t *target) leftOpen(what, now string) bool {
 	if on == "" {
 		return false
 	}
-	if _, err := connector.Holds(p, ":"); err != nil {
+	if connector.Answers(p) != nil {
 		return false
 	}
 	dependsOn(p, what+" (now: "+now+")", on)

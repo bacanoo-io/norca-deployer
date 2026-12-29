@@ -151,6 +151,8 @@ func (n *simNode) run(cmd string) (string, bool) {
 		// A list has other words than the file in some places, but not in a
 		// comment.
 		return strings.NewReplacer("priority filter", "priority 0", "/32 ", " ", "{ icmp, icmpv6 }", "{ 1, 58 }").Replace(n.table), n.table != ""
+	case cmd == "echo 'norca yes'":
+		return "norca yes\n", true
 	case cmd == "echo 'norca none'":
 		return "norca none\n", true
 	}

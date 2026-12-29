@@ -152,7 +152,7 @@ func (r *Runner) readNode(t *target) error {
 	if err == nil {
 		err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
 	}
-	if _, lost := connector.Holds(t.conn, ":"); lost != nil {
+	if lost := connector.Answers(t.conn); lost != nil {
 		t.lost = true
 		if err == nil {
 			err = lost

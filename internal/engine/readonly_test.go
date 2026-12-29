@@ -115,7 +115,7 @@ func readClusterOf(t *testing.T, plan *config.DeploymentPlan) *readCluster {
 	c.plan.Upgrade.HealthTimeout = 1
 	for _, n := range slices.Concat(c.plan.Inventory.Masters, c.plan.Inventory.Clients) {
 		h := newPreviewHost(c.plan, n.Arch, debianProbe)
-		h.fresh, h.answer = true, healthyAgent
+		h.fresh, h.answer, h.windows = true, healthyAgent, n.Platform == "windows"
 		if c.plan.Libvirt != nil {
 			// The packages of libvirt are there.
 			h.files["/etc/libvirt/libvirtd.conf"], h.files["/etc/libvirt/qemu.conf"] = nil, nil

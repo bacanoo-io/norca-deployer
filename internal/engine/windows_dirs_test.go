@@ -42,7 +42,7 @@ func windowsClient(t *testing.T, text string) (*Runner, *target, *equivHost) {
 	equivArtifacts(t, plan)
 	r := NewRunner(plan, nil)
 	r.artifacts = artifacts.NewResolver(plan, t.TempDir())
-	h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+	h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true, windows: true}
 	r.connect = func(*config.NodeConfig) (connector.Connector, error) { return h, nil }
 	return r, r.targets(plan.Inventory.Clients, false)[0], h
 }

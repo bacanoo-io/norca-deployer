@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +47,8 @@ type equivHost struct {
 	// fresh fails the checks of the steps.
 	fresh bool
 	probe string
+	// windows: the node has PowerShell and no POSIX shell (refuses).
+	windows bool
 	// cmds are the commands as they were run.
 	cmds []string
 	// programs, when set, answers the commands of the programs.
@@ -99,7 +102,27 @@ func unquote(s string) []string {
 	return words
 }
 
+// windowsCommandRe finds the PowerShell texts that the deployer sends to a
+// Windows node. A test that needs another one adds it here.
+var windowsCommandRe = regexp.MustCompile(`^(\$ErrorActionPreference='Stop';|\$svc = Get-Service |\(Get-Service |(Stop|Start)-Service |Remove-Item |if \(Test-Path |\$env:NORCA_|echo '[\w ]+'$)`)
+
+// asked says whether a command is a question to which a node says "norca yes".
+func asked(cmd string) bool {
+	return strings.HasPrefix(cmd, "if {\n") || cmd == "echo 'norca yes'"
+}
+
+// refuses is the error of a Windows node for a command that is no PowerShell.
+func (h *equivHost) refuses(cmd string) error {
+	if !h.windows || windowsCommandRe.MatchString(cmd) {
+		return nil
+	}
+	return fmt.Errorf("exit status 1: ParserError: a Windows node was sent %q", cmd)
+}
+
 func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
+	if err := h.refuses(cmd); err != nil {
+		return err.Error(), err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.cmds = append(h.cmds, cmd)
@@ -113,6 +136,8 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 		}
 	}
 	switch {
+	case cmd == "echo 'norca yes'":
+		return "norca yes\n", nil
 	case strings.Contains(cmd, "\nservice_account '"):
 		return "service SYSTEM\r\n", nil
 	case strings.Contains(cmd, "\nown_dir '"):

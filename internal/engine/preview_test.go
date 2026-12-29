@@ -41,6 +41,9 @@ func newPreviewHost(plan *config.DeploymentPlan, arch, probe string) *previewHos
 }
 
 func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
+	if err := h.refuses(cmd); err != nil {
+		return err.Error(), err
+	}
 	if h.answer != nil {
 		if out, err, ok := h.answer(cmd); ok {
 			return out, err
@@ -48,7 +51,7 @@ func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
 	}
 	switch {
 	case strings.HasPrefix(cmd, "if {\n"):
-		if h.fresh && cmd != "if {\n:\n}; then echo 'norca yes'; else echo 'norca no'; fi" {
+		if h.fresh {
 			return "norca no\n", nil
 		}
 		return "norca yes\n", nil
@@ -446,7 +449,7 @@ func TestConfigureFirewall_PreviewDependsOn(t *testing.T) {
 				if tt.dead || strings.Contains(cmd, "command -v") && (tt.has == "" || !strings.Contains(cmd, tt.has)) {
 					return "", errors.New("exit status 1"), true
 				}
-				return "norca yes\n", nil, strings.HasPrefix(cmd, "if {\n")
+				return "norca yes\n", nil, asked(cmd)
 			}
 			p := connector.Preview(n)
 			tg.conn = p
@@ -534,7 +537,7 @@ func TestConfigureFirewall_PreviewOtherProgram(t *testing.T) {
 			tg := r.targets(r.plan.Inventory.Masters, true)[0]
 			n := connector.NewFakeConnector()
 			n.Handler = func(cmd string) (string, error, bool) {
-				if strings.HasPrefix(cmd, "if {\n") {
+				if asked(cmd) {
 					return "norca yes\n", nil, true
 				}
 				return "", errors.New("exit status 1"), strings.HasPrefix(cmd, "command -v") && !strings.Contains(cmd, "iptables")
@@ -564,7 +567,7 @@ func newSimpleNFTNode() *connector.FakeConnector {
 		switch {
 		case strings.Contains(cmd, "ncd_"):
 			return "error has no docker0 bridge with an IPv4 address\n", errors.New("exit status 1"), true
-		case strings.HasPrefix(cmd, "if {\n"):
+		case asked(cmd):
 			return "norca yes\n", nil, true
 		case strings.HasPrefix(cmd, "command -v ufw"), strings.HasPrefix(cmd, "command -v firewall-cmd"):
 			return "", errors.New("exit status 1"), true

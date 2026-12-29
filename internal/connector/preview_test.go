@@ -732,6 +732,32 @@ func TestHolds(t *testing.T) {
 	}
 }
 
+// A node that says something else than the word, or nothing, does not answer.
+func TestAnswers(t *testing.T) {
+	for name, tt := range map[string]struct {
+		out string
+		err error
+		ok  bool
+	}{
+		"Linux":                  {out: "norca yes\n", ok: true},
+		"Windows":                {out: "norca yes\r\n", ok: true},
+		"with a warning":         {out: "sudo: unable to resolve host x\nnorca yes\n", ok: true},
+		"nothing":                {},
+		"something else":         {out: "This account is not available.\n"},
+		"the connection is gone": {err: errors.New("EOF")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newCountingNode(t)
+			n.Handler = func(string) (string, error, bool) { return tt.out, tt.err, true }
+			p := Preview(n)
+			if err := Answers(p); (err == nil) != tt.ok || tt.err != nil && !errors.Is(err, tt.err) {
+				t.Errorf("got %v", err)
+			}
+			none(t, p)
+		})
+	}
+}
+
 // A note of the deployer is no change, but a later read sees it.
 func TestPreview_Unlist(t *testing.T) {
 	n := newCountingNode(t)

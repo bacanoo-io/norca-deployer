@@ -54,7 +54,7 @@ func ChangeStdout(conn Connector, what, cmd string) (string, error) {
 	return ExecuteStdout(conn, cmd)
 }
 
-// Holds asks the node whether a condition of the POSIX shell is true. The node
+// Holds asks a Linux node whether a condition of the POSIX shell is true. The node
 // answers in words, because the exit status of a condition that is false cannot
 // be told from a connection that broke.
 func Holds(conn Connector, cond string) (bool, error) {
@@ -71,6 +71,26 @@ func Holds(conn Connector, cond string) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("the node was asked %q and gave no answer (output: %s)", firstLine(cond), strings.TrimSpace(out))
+}
+
+// answersCommand is one that a POSIX shell and PowerShell read alike, so nobody has
+// to say which of them the node has.
+const answersCommand = "echo 'norca yes'"
+
+// Answers returns an error when the node does not answer any more. Many questions
+// take no answer for "no", so a caller that found nothing asks this before it
+// believes it. It is for a node of any system.
+func Answers(conn Connector) error {
+	out, err := Query(conn, answersCommand)
+	if err != nil {
+		return fmt.Errorf("the node does not answer: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.TrimSpace(line) == "norca yes" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the node gave no answer (output: %s)", strings.TrimSpace(out))
 }
 
 // BelowPreview is the connection that a preview wraps, and any other one

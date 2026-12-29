@@ -275,7 +275,7 @@ func Configure(conn connector.Connector, s Spec) (*Result, error) {
 			broken = res.err
 		}
 		if broken == nil {
-			_, broken = connector.Holds(conn, ":")
+			broken = connector.Answers(conn)
 		}
 		if broken != nil {
 			return nil, fmt.Errorf("the firewall rules of the node could not be read: %w", broken)
