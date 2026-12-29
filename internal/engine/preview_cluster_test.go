@@ -678,7 +678,12 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 			t.Helper()
 			remove(t, c.certPath)
 			writeFiles(t, c.certPath, map[string]string{"a": "a"})
-		}, []string{"unknown " + pool + "not compared: client-pool.pem: "}},
+		}, []string{"update " + pool + "issued again (cannot be read)"}},
+		{"nobody can read its key", func(t *testing.T, _ *Runner, c localClientCert) {
+			t.Helper()
+			remove(t, c.keyPath)
+			writeFiles(t, c.keyPath, map[string]string{"a": "a"})
+		}, []string{"update " + pool + "issued again (client-pool-key.pem cannot be read)"}},
 		{"the first apply makes the CA", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.certPath)
@@ -697,11 +702,16 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.set(t, r, c)
-			got := previewFirst(t, r, first, api, "local ")
-			if len(got) == 1 && len(tt.want) == 1 && strings.HasSuffix(tt.want[0], ": ") && strings.HasPrefix(got[0], tt.want[0]) {
-				return // the rest is an error of the system
+			sameLines(t, previewFirst(t, r, first, api, "local "), tt.want)
+			if tt.name != "nobody can read it" {
+				return
 			}
-			sameLines(t, got, tt.want)
+			// An apply needs the key of the CA to replace the file.
+			r.reading.noCAKey = true
+			cluster := &clusterRead{Runner: r, ctx: t.Context()}
+			if cluster.localCerts(); len(cluster.changes) != 1 || cluster.changes[0].Kind != "unknown" || !strings.HasPrefix(cluster.changes[0].Detail, "not compared: client-pool.pem: ") {
+				t.Errorf("without the key of the CA: %+v", cluster.changes)
+			}
 		})
 	}
 }

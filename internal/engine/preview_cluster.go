@@ -301,7 +301,12 @@ func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error)
 	if err != nil {
 		return "", err
 	}
-	return c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
+	why, err = c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
+	// With the key of the CA an apply replaces it (renewLeaf).
+	if unread, ok := errors.AsType[*unreadableError](err); ok && !c.reading.noCAKey {
+		return unread.path + " cannot be read", nil
+	}
+	return why, err
 }
 
 // connect finds out whether the cluster answers, and to the token. It does not
