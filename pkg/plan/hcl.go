@@ -480,11 +480,10 @@ type unknownKeyError struct {
 
 // unknownKey is a key of YAML that the type t does not have.
 func unknownKey(path string, kv keyPair, t reflect.Type) *unknownKeyError {
-	return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, noValue: isNull(kv.value), in: t}
+	return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, noValue: isLeftOut(kv.value), in: t}
 }
 
-// shown is the key for an error. One without a value can be the value of the
-// key before it, as in {password, abc}.
+// shown is the key for an error.
 func (e *unknownKeyError) shown() string {
 	if e.noValue {
 		return notShown

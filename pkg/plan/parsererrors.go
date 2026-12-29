@@ -248,6 +248,13 @@ func isPlainName(name string) bool {
 	return name != "" && len(name) <= 64
 }
 
+// isLeftOut reports whether a key of YAML has no value behind it, not even a
+// null. An error does not show such a key: it can be the value of the key before
+// it, as in {password, abc}, or a part of it, as in {password: a, bc}.
+func isLeftOut(value *yaml.Node) bool {
+	return value != nil && value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null" && value.Value == ""
+}
+
 // shownName is a name that the user gave, for an error.
 func shownName(name string) string {
 	if !isPlainName(name) {

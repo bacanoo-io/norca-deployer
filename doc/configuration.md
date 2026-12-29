@@ -195,7 +195,7 @@ A script in the plan (`scripts[].inline`) is an ordinary value, so `${var.name}`
 
 A variable can hold an `!enc:` value, which needs quotes in YAML. It stays encrypted until the key with the reference is read. Use such a variable only alone, as `"${var.name}"`: in a longer text it is an error, because the deployer reads `!enc:` only at the beginning of a value. Some texts have to keep the encrypted value, for example a script that writes a file for a program with a key of its own. Write the encrypted value itself into such a text, and not a reference. The error is the same for `!file:`, `!generate:`, `!nkey-seed:`, `!nkey-public:` and `!env:`. The `@path` of a secret item names a file only alone too, but there is no error, because `@` is also an ordinary character. A script gets an encrypted value with `env`. A secret without encryption is hidden in the outputs of the deployer where the key that uses it is a secret.
 
-An error about the syntax of a plan, about a key or about a variable names the place and the reason, and shows no value. A name with characters other than letters, digits, `_`, `-`, `.` and `/` is not in the error either, because a value is a part of the name when the sign between them is missing. Only a rule that refuses an ordinary value, such as a wrong `phase` of a script, shows this value.
+An error about the syntax of a plan, about a key or about a variable names the place and the reason, and shows no value. A name with characters other than letters, digits, `_`, `-`, `.` and `/` is not in the error, and neither is a name without a value in YAML. Such a name can be a value with a missing sign before it. Only a rule that refuses an ordinary value, such as a wrong `phase` of a script, shows this value.
 
 ## release
 

@@ -274,6 +274,10 @@ func (v *variables) add(name string, value *yaml.Node, line int) error {
 	}
 
 	path := join(variablesKey, name)
+	if isLeftOut(value) {
+		path = join(variablesKey, "")
+	}
+
 	from := resolveNode(value)
 
 	if err := v.take(name, from, atLine(path, line)); err != nil {
