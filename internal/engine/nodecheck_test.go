@@ -254,6 +254,55 @@ func TestNodeCheck_NeighbourNotReached(t *testing.T) {
 	}
 }
 
+// A node that answers the login and then not the question for the address of its interface
+// does not make the others differ: neither for the migration of allocation data nor for
+// that of VMs.
+func TestNodeCheck_NeighbourAddressFails(t *testing.T) {
+	for _, tt := range []struct {
+		name, plan, question, host string
+	}{
+		{"of allocation data", strings.Replace(twoClientsPlan, "security:", "network: {interface_prefix: eth}\ntuning: {apply_firewall_rules: true}\nsecurity:", 1) +
+			"    - {host: 10.0.0.4, hostname: c3}\n", interfaceAddresses, "10.0.0.3"},
+		{"of VMs", strings.NewReplacer("migration: {enabled: true}", "migration: {enabled: true, interface: eth0}", "libvirt:\n", "tuning: {apply_firewall_rules: true}\nlibvirt:\n").Replace(readOnlyPlan) +
+			"    - {host: 10.0.0.5, hostname: vm-02, cluster_address: 10.1.0.5}\n    - {host: 10.0.0.6, hostname: vm-03, cluster_address: 10.1.0.6}\n",
+			"ip -4 -o addr show dev ", "10.0.0.5"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newReadCluster(t, tt.plan)
+			var fails atomic.Bool
+			for host, h := range c.hosts {
+				agreeHost(h)
+				answerFirst(h, func(cmd string) (string, error, bool) {
+					if fails.Load() && host == tt.host && strings.HasPrefix(cmd, tt.question) {
+						return "", errors.New("the session broke"), true
+					}
+					if strings.HasPrefix(cmd, "stat -c '%n %G %a' ") {
+						return keyStat("libvirt-qemu"), nil, true
+					}
+					if strings.HasPrefix(cmd, "systemctl is-active --quiet ") && strings.HasSuffix(cmd, " && echo active || true") {
+						return "active\n", nil, true
+					}
+					return "2: eth0    inet " + host + "/24 brd 10.0.0.255 scope global eth0\\\n", nil, strings.HasPrefix(cmd, "ip -4 -o addr show")
+				})
+			}
+			c.apply(t)
+			nc := c.checker(nil)
+			for _, failing := range []bool{false, true, false} {
+				fails.Store(failing)
+				nodes := c.check(t, nc).Nodes
+				if len(nodes) != len(c.hosts) {
+					t.Fatalf("%d nodes", len(nodes))
+				}
+				for _, n := range nodes {
+					if got := counted(n); len(got) > 0 || n.Restart || n.Error != "" && n.Host != tt.host {
+						t.Errorf("failing %t: %s: %q, %q", failing, n.Key, got, n.Error)
+					}
+				}
+			}
+		})
+	}
+}
+
 // A node of the plan that no apply installed is no reason to leave the firewalls of the
 // others out.
 func TestNodeCheck_NewNeighbour(t *testing.T) {

@@ -928,6 +928,9 @@ func (r *Runner) resolveMigrationAddresses(ts []*target) error {
 		addr, err := r.migrationAddress(t)
 		if err != nil {
 			errs = append(errs, err)
+			if r.check != nil { // an apply ends here, a check of the daemon compares the others
+				unreached = append(unreached, t)
+			}
 			continue
 		}
 		r.libvirtAddrs[config.NodeKey(t.node)] = addr
