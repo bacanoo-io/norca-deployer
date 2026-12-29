@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,5 +127,16 @@ func TestPlanChange_PathOfAFile(t *testing.T) {
 		if got.What != tt.want || got.DependsOn != tt.onOK {
 			t.Errorf("%s: %q, depends on %q", tt.what, got.What, got.DependsOn)
 		}
+	}
+}
+
+// Whatever is in a secret of the plan is one, also under a name that says nothing.
+func TestPlanSecrets_BootstrapItems(t *testing.T) {
+	plan := &config.DeploymentPlan{Secrets: &config.SecretsConfig{}}
+	plan.Secrets.Bootstrap = []config.BootstrapSecret{{Path: "db", Items: map[string]string{"dsn": "app:opal@db", "user": "beryl", "tls": "true"}}}
+	got := planSecrets(plan)
+	slices.Sort(got)
+	if want := []string{"app:opal@db", "beryl", "true"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

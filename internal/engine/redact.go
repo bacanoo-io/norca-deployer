@@ -317,9 +317,9 @@ func planSecrets(v any) []string {
 			}
 		case reflect.Map:
 			for it := v.MapRange(); it.Next(); {
-				// The environment of a script and the items of a secret have names
-				// that the user gives.
-				if (key == "env" || key == "items") && secretNameRe.MatchString(it.Key().String()) {
+				// The items of a secret are secrets. The environment of a script has
+				// names that the user gives.
+				if key == "items" || key == "env" && secretNameRe.MatchString(it.Key().String()) {
 					add(it.Value().String())
 				}
 				walk(it.Value(), "")
