@@ -72,6 +72,16 @@ func TestShownDiff_SecretOverLines(t *testing.T) {
 	}
 }
 
+// A URL in a Variable gives its password, also when it is only a word in the text.
+func TestPlanSecrets_URLOfAVariable(t *testing.T) {
+	p := &config.DeploymentPlan{Secrets: &config.SecretsConfig{Bootstrap: []config.BootstrapSecret{
+		{Type: config.SecretTypeVariable, Path: "a", Items: map[string]string{"dsn": "postgres://app:hunter2xy@db:5432/x"}},
+	}}}
+	if got, want := newRedactor(planSecrets(p)).text("login failed for app with hunter2xy"), "login failed for app with "+notShown; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 var (
 	redactTexts = flag.Int("redact-texts", 400, "how many made-up texts TestRedactor_MadeUpTexts tries")
 	redactSeed  = flag.Uint64("redact-seed", 27, "the seed of the made-up texts")

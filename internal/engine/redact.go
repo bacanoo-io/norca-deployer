@@ -319,6 +319,7 @@ func planSecrets(v any) []string {
 					if !harmlessItem(item) && !clear()[item] {
 						add(item)
 					}
+					add(urlPassword(item))
 				}
 				return
 			}
