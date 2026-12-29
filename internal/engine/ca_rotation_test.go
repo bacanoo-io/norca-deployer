@@ -1009,6 +1009,11 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 			[]string{"ca-rotation.json, ", "norca-ca-next-key.pem", "restore", "move them away"}},
 		{"an empty file", func(t *testing.T, c *rotationCase) { writeFiles(t, c.plan.BaseDir(), map[string]string{stateFile: ""}) },
 			[]string{"ca-rotation.json, ", "norca-ca-next-key.pem", "restore", "move them away"}},
+		{"a state without a version", edit(func(rot *caRotation) { rot.Version = 0 }), []string{"ca-rotation.json, ", "version", "restore"}},
+		{"a newer version", edit(func(rot *caRotation) { rot.Version = 2 }), []string{"ca-rotation.json", "version 2", "newer", "!move them away"}},
+		{"a newer version with other fields", func(t *testing.T, c *rotationCase) {
+			writeFiles(t, c.plan.BaseDir(), map[string]string{stateFile: `{"version": 2, "step": 3}`})
+		}, []string{"ca-rotation.json", "version 2", "newer", "!move them away"}},
 		{"another step", edit(func(rot *caRotation) { rot.Step = "again" }), []string{"ca-rotation.json", "again", "newer", "!move them away"}},
 		{"another old CA", edit(func(rot *caRotation) { rot.OldPEM = other.CertPEM }), []string{"ca-rotation.json", "old CA", "restore"}},
 		{"another next CA", edit(func(rot *caRotation) { rot.Next = rot.Old }), []string{"ca-rotation.json", "next CA", "restore"}},
@@ -1163,8 +1168,12 @@ func TestCARotation_JSON(t *testing.T) {
 	if us := rot.Regions["us"]; us == nil || us.Nodes == nil {
 		t.Error("a region without nodes cannot take one")
 	}
-	if text := readFile(t, c.path("certs/ca-rotation.json")); strings.Contains(text, "PRIVATE") {
+	text := readFile(t, c.path("certs/ca-rotation.json"))
+	if strings.Contains(text, "PRIVATE") {
 		t.Error("the state has a key")
+	}
+	if !strings.HasPrefix(text, "{\n  \"version\": 1,\n") {
+		t.Errorf("the state does not begin with its version: %.40s", text)
 	}
 }
 

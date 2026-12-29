@@ -30,6 +30,10 @@ import (
 
 const caRotationFile = "ca-rotation.json"
 
+// caRotationVersion is the version of the state. A field that is added needs a new version: an
+// older norca-deployer would drop the field when it writes the state.
+const caRotationVersion = 1
+
 // caStep is a step of the rotation. Nodes of two steps that follow each other trust each
 // other, and those of trust and drop do not.
 type caStep string
@@ -58,7 +62,8 @@ func (s caStep) nextSigns() bool { return s == caIssue || s == caDrop }
 // caRotation is the state of a rotation. The plans of all regions in one directory share
 // the CA, and so they share the rotation.
 type caRotation struct {
-	Step caStep `json:"step"`
+	Version int    `json:"version"`
+	Step    caStep `json:"step"`
 	// Old and Next are the SHA-256 fingerprints of the CAs, and OldPEM and NextPEM their
 	// certificate files, byte for byte.
 	Old     string `json:"old"`
@@ -93,7 +98,7 @@ type caRegion struct {
 // newCARotation is a prepared rotation. The certificates of both CAs are kept as they are.
 func newCARotation(old, next *pki.CertificateAuthority, now time.Time) *caRotation {
 	return &caRotation{
-		Step: caPrepared, StartedAt: now.UTC(), Regions: map[string]*caRegion{},
+		Version: caRotationVersion, Step: caPrepared, StartedAt: now.UTC(), Regions: map[string]*caRegion{},
 		Old: fingerprint(old.Certificate), OldPEM: old.CertPEM, old: old.Certificate,
 		Next: fingerprint(next.Certificate), NextPEM: next.CertPEM, next: next.Certificate,
 	}
@@ -249,15 +254,11 @@ func (f caRotationFiles) read() (*caRotation, error) {
 	case err != nil:
 		return nil, fmt.Errorf("failed to read the rotation of the cluster CA: %w", err)
 	}
-	rot := &caRotation{}
-	if err = json.Unmarshal(data, rot); err == nil {
-		if _, ok := caStepsAfter[rot.Step]; !ok {
-			return nil, fmt.Errorf("the rotation of the cluster CA %s: the step %q is not known, a newer version of "+
-				"norca-deployer can have it", f.state, rot.Step)
-		}
-		err = rot.check()
-	}
-	if err != nil {
+	rot, err := parseCARotation(data)
+	switch {
+	case errors.Is(err, errNewerCARotation):
+		return nil, fmt.Errorf("the rotation of the cluster CA %s: %w", f.state, err)
+	case err != nil:
 		return nil, fmt.Errorf("the rotation of the cluster CA %s is broken: %w. %s", f.state, err, f.withoutState())
 	}
 	if rot.other, err = f.ofAnotherCA(rot); err != nil || rot.other || f.readOnly {
@@ -284,6 +285,33 @@ func (f caRotationFiles) withoutState() string {
 	return "To go on, restore the state from a backup of this directory. If no apply ran since `norca-deployer pki rotate-ca`, " +
 		"no node knows the next CA. And if the files are your own, they are of no rotation. In both cases move them away, and do " +
 		"not delete them: " + strings.Join(there, ", ")
+}
+
+// errNewerCARotation is the error of a state that is good, and not for this program.
+var errNewerCARotation = errors.New("a newer version of norca-deployer wrote it, use that one")
+
+func parseCARotation(data []byte) (*caRotation, error) {
+	// The version alone first: the other fields of a newer one can be of another type.
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, err
+	}
+	switch {
+	case head.Version > caRotationVersion:
+		return nil, fmt.Errorf("it has version %d: %w", head.Version, errNewerCARotation)
+	case head.Version < 1:
+		return nil, errors.New("it has no version")
+	}
+	rot := &caRotation{}
+	if err := json.Unmarshal(data, rot); err != nil {
+		return nil, err
+	}
+	if _, ok := caStepsAfter[rot.Step]; !ok {
+		return nil, fmt.Errorf("it has an unknown step %q: %w", rot.Step, errNewerCARotation)
+	}
+	return rot, rot.check()
 }
 
 // check finds a state that is not complete, and reads its certificates.
