@@ -496,14 +496,17 @@ func apkRepositoriesStep(c Context, repos []config.ApkRepository, apk string) (s
 // apkPlanDropped are the lines for planAfter that look for a repository which the
 // plan drops: a line of the file of the deployer that is none of the plan.
 func apkPlanDropped(keep []config.ApkRepository) string {
-	others := []string{"grep '^[^#]' " + ApkRepositoriesFile + " 2>/dev/null"}
+	var b strings.Builder
+	b.WriteString("if grep '^[^#]' " + ApkRepositoriesFile + " 2>/dev/null")
 	if len(keep) > 0 {
-		others = append(others, "| grep -vxF")
+		b.WriteString(" | grep -vxF")
 		for i := range keep {
-			others = append(others, "-e "+connector.ShellQuote(apkRepositoryLine(&keep[i])))
+			b.WriteString(" -e " + connector.ShellQuote(apkRepositoryLine(&keep[i])))
 		}
 	}
-	return "[ -z \"$(" + strings.Join(others, " ") + ")\" ] || " + planRemoved + "\n"
+	// No grep -q: the end of its pipe can end the first grep with an error.
+	b.WriteString(" >/dev/null; then " + planRemoved + "; fi\n")
+	return b.String()
 }
 
 // droppedKeysStep removes the keys that an earlier plan installed and this
