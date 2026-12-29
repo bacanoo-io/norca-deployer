@@ -400,3 +400,20 @@ func TestRunFlags_FetchFlags(t *testing.T) {
 		}
 	}
 }
+
+// A workbook binding of the plan waits as a stack binding does.
+func TestGitOpsRun_APausedWorkbookBinding(t *testing.T) {
+	repo := newBoundRepo(t)
+	plan := filepath.Join(t.TempDir(), "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        workbook: {}\n        forgejo:\n          url: " + repo.url + "\n"
+	if err := os.WriteFile(plan, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, server := newBindingCluster(t)
+	c.has(t, func(st *gitops.BindingStatus) { st.Pause("incident") })
+	code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server)
+	if code != exitBlocked || !strings.Contains(stderr, "it is paused: incident") || !slices.Equal(c.reads, []string{"/v1/var/gitops/platform/status?namespace=default"}) {
+		t.Fatalf("code %d, read %v\nstdout %s\nstderr %s", code, c.reads, stdout, stderr)
+	}
+}
