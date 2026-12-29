@@ -171,10 +171,7 @@ type caRotationFiles struct {
 	planCert, planKey string
 	planNames         bool
 	nextCert, nextKey string
-	// newKey has the key of the next CA until the state names that CA. So a nextKey without
-	// a state belongs to a rotation whose state was lost, and nobody removes it.
-	newKey  string
-	retired string
+	retired           string
 
 	store *state.Store
 	disk  caDisk
@@ -189,7 +186,6 @@ func newCARotationFiles(plan *config.DeploymentPlan, store *state.Store, readOnl
 		state:    filepath.Join(dir, caRotationFile),
 		nextCert: filepath.Join(dir, "norca-ca-next.pem"),
 		nextKey:  filepath.Join(dir, "norca-ca-next-key.pem"),
-		newKey:   filepath.Join(dir, "norca-ca-new-key.pem"),
 		retired:  filepath.Join(dir, "retired"),
 		store:    store,
 		disk:     localCADisk{store},
@@ -200,6 +196,13 @@ func newCARotationFiles(plan *config.DeploymentPlan, store *state.Store, readOnl
 		f.planCert, f.planKey, f.planNames = cert, key, true
 	}
 	return f
+}
+
+// newKey has the key of the next CA until the state names that CA. So a nextKey without a state
+// belongs to a rotation whose state was lost, and nobody removes it. The name has the
+// fingerprint of the CA: the file is of no other rotation, and none of the user.
+func (f caRotationFiles) newKey(rot *caRotation) string {
+	return filepath.Join(f.dir, "norca-ca-new-"+rot.Next[:16]+"-key.pem")
 }
 
 // ofTheCA returns the files that have the CA when no rotation runs.
@@ -424,7 +427,7 @@ func (f caRotationFiles) planHasNext(rot *caRotation) error {
 		return fmt.Errorf("the key of the next CA in the plan: %w", err)
 	}
 	for _, named := range []string{f.planCert, f.planKey} {
-		for _, own := range []string{f.nextCert, f.nextKey} {
+		for _, own := range []string{f.nextCert, f.nextKey, f.newKey(rot)} {
 			if sameLocalFile(named, own) {
 				return fmt.Errorf("the plan names %s, a copy that the rotation removes: set %s to files of your own", named, names)
 			}
@@ -441,12 +444,12 @@ func sameLocalFile(a, b string) bool {
 
 // prepare writes a new rotation and the key of its next CA.
 func (f caRotationFiles) prepare(rot *caRotation, nextKey []byte) error {
-	// It replaces the key of a run that stopped before its state.
-	if err := f.disk.writeKey(f.newKey, nextKey); err != nil {
+	newKey := f.newKey(rot)
+	if err := f.disk.writeKey(newKey, nextKey); err != nil {
 		return fmt.Errorf("failed to save the key of the next CA: %w", err)
 	}
 	if err := f.write(rot); err != nil {
-		return errors.Join(err, f.disk.remove(f.newKey))
+		return errors.Join(err, f.disk.remove(newKey))
 	}
 	return f.settle(rot)
 }
@@ -512,7 +515,10 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 	}
 	switch rot.Step {
 	case caPrepared, caTrust, caIssue:
-		do(func() error { return f.moveOver(f.newKey, f.nextKey) })
+		// A nextKey that is there is the key of this rotation already.
+		if noLocalFile(f.nextKey) {
+			do(func() error { return f.moveOver(f.newKey(rot), f.nextKey) })
+		}
 		do(func() error { return f.writeCert(f.nextCert, rot.NextPEM) })
 	case caDrop:
 		if !rot.Configured {
@@ -523,7 +529,7 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 		do(func() error { return f.writeCert(f.cert, rot.trusted()) })
 	}
 	if rot.Step == caDrop || rot.Step == caCancel {
-		for _, path := range []string{f.nextKey, f.newKey, f.nextCert} {
+		for _, path := range []string{f.nextKey, f.newKey(rot), f.nextCert} {
 			do(func() error { return f.removeOwn(path) })
 		}
 	}

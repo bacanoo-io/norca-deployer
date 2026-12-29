@@ -447,7 +447,7 @@ func (c *rotationCase) repairs(t *testing.T, stop int, from, to caStep, lostKey 
 		}
 		keys := next.privateKeys(t)
 		if step == "" && from == "" {
-			delete(keys, "certs/norca-ca-new-key.pem") // of a rotation that never began
+			delete(keys, "certs/norca-ca-new-"+fingerprint(c.next.Certificate)[:16]+"-key.pem") // of a rotation that never began
 			_, want := next.layout("", lostKey)
 			sameMap(t, "the keys", keys, want)
 		} else {
@@ -616,12 +616,111 @@ func TestCARotationFiles_PrepareFullDisk(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	c.settled(t, "", false)
-	// A run that was killed there leaves the key. It is replaced.
-	if err := f.disk.writeKey(f.newKey, c.old.KeyPEM); err != nil {
-		t.Fatal(err)
-	}
 	c.at(t, caTrust)
 	c.settled(t, caTrust, false)
+}
+
+// killedInPrepare leaves what a run leaves that was killed after it wrote the key of its next CA.
+func (c *rotationCase) killedInPrepare(t *testing.T) *pki.CertificateAuthority {
+	t.Helper()
+	next, err := pki.NewCA("killed", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := c.files()
+	f.disk = &stoppingDisk{f.disk, 1}
+	if err := f.prepare(newCARotation(c.old, next, time.Now()), next.KeyPEM); !errors.Is(err, errStopped) {
+		t.Fatalf("got %v", err)
+	}
+	return next
+}
+
+// The key of a run that was killed before it wrote its state is never taken for the key of
+// another rotation: not of the next one, and not of one that came back from a backup.
+func TestCARotationFiles_KeyOfAKilledRun(t *testing.T) {
+	c := newRotationCase(t, testVault(t), false)
+	c.killedInPrepare(t)
+	for _, step := range []caStep{caPrepared, caTrust, caIssue, caDrop} {
+		if step == caPrepared {
+			c.at(t, step)
+		} else if err := c.files().advance(c.rot, step); err != nil {
+			t.Fatal(err)
+		}
+		c.killedInPrepare(t)
+		if _, err := c.files().read(); err != nil {
+			t.Fatal(err)
+		}
+		set, err := c.files().set(c.rot, true)
+		if err != nil || set.Signer.PrivateKey == nil {
+			t.Fatalf("%s: %+v, %v", step, set, err)
+		}
+		if step != caDrop {
+			if _, err := c.files().nextCA(c.rot); err != nil {
+				t.Errorf("%s: %v", step, err)
+			}
+		}
+	}
+}
+
+// A part of a backup can bring back the file that had the new key. The key that the rotation uses
+// stays, and the end of the rotation removes both.
+func TestCARotationFiles_NewKeyComesBack(t *testing.T) {
+	for _, end := range []caStep{caCancel, caDrop} {
+		c := newRotationCase(t, testVault(t), false).at(t, caPrepared)
+		way := map[caStep][]caStep{caCancel: {caTrust, caCancel}, caDrop: {caTrust, caIssue, caDrop}}[end]
+		for _, step := range way {
+			if err := os.WriteFile(c.files().newKey(c.rot), []byte("broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.files().advance(c.rot, step); err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+		}
+		if !noLocalFile(c.files().newKey(c.rot)) {
+			t.Errorf("%s: the file is still there", end)
+		}
+		c.settled(t, end, false)
+	}
+}
+
+// Files of the user in certs/ are not those of the rotation, also under a name that looks like it.
+// A next CA of the user can be there, and the plan can name it for the drop.
+func TestCARotationFiles_LeavesTheUsersFiles(t *testing.T) {
+	const cert, key = "certs/norca-ca-new.pem", "certs/norca-ca-new-key.pem"
+	for _, configured := range []bool{false, true} {
+		for _, way := range [][]caStep{{caTrust, caIssue, caDrop}, {caCancel}, {caTrust, caCancel}} {
+			t.Run(fmt.Sprintf("configured %t, %s", configured, way), func(t *testing.T) {
+				vault := testVault(t)
+				c := newRotationCase(t, vault, configured)
+				writeFiles(t, c.plan.BaseDir(), map[string]string{cert: string(c.next.CertPEM), key: string(c.next.KeyPEM)})
+				files := func() map[string]string {
+					tree := dirTree(t, c.plan.BaseDir())
+					return map[string]string{cert: tree[c.path(cert)], key: tree[c.path(key)]}
+				}
+				before := files()
+				c.at(t, caPrepared)
+				sameMap(t, "prepared", files(), before)
+				for _, step := range way {
+					if step == caDrop && configured {
+						c.nameCA(cert, key)
+						if _, err := c.files().read(); err != nil {
+							t.Fatal(err)
+						}
+						sameMap(t, "the plan names them", files(), before)
+					}
+					f := c.files()
+					change := func() error { return f.advance(c.rot, step) }
+					if step == caCancel {
+						change = func() error { return f.cancel(c.rot) }
+					}
+					if err := change(); err != nil {
+						t.Fatal(err)
+					}
+					sameMap(t, string(step), files(), before)
+				}
+			})
+		}
+	}
 }
 
 // A step begins only when the files of the one before are complete, also when nobody read the
@@ -708,12 +807,23 @@ func TestCARotationFiles_DropNeedsThePlan(t *testing.T) {
 		{"the copy of the rotation", "certs/norca-ca-next.pem", "certs/norca-ca-next-key.pem", nil, "copy"},
 		{"the copy of the key", nextCACert, "certs/norca-ca-next-key.pem", nil, "copy"},
 		{"the certificate of the copy", "certs/norca-ca-next.pem", nextCAKey, nil, "copy"},
+		{"the first copy of the key", nextCACert, "", func(t *testing.T, c *rotationCase) {
+			t.Helper()
+			path := c.files().newKey(c.rot)
+			if err := os.WriteFile(path, c.next.KeyPEM, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.nameCA(nextCACert, path)
+		}, "copy"},
 		{"no files", "", "", nil, "security.pki.ca_cert_path"},
 		{"the next CA", nextCACert, nextCAKey, nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newRotationCase(t, testVault(t), true).at(t, caIssue)
 			c.nameCA(tt.cert, tt.key)
+			if tt.set != nil {
+				tt.set(t, c)
+			}
 			before := dirTree(t, c.plan.BaseDir())
 			err := c.files().advance(c.rot, caDrop)
 			if tt.want == "" {
