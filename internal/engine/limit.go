@@ -324,14 +324,16 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 		var lost []string
 		if n.needsCluster && n.cluster == "" {
 			r.allocMigrateUnreached[key] = true // so that no node warns of it again
-			lost = append(lost, "allocation data")
+			// The node that gets the allocation opens the connection.
+			lost = append(lost, "allocation data to it")
 		}
 		if n.needsMigration && n.migration == "" {
-			lost = append(lost, "VMs")
+			// Here the node that gives the VM away opens it.
+			lost = append(lost, "VMs from it")
 		}
 		if len(lost) > 0 {
-			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s from it\n",
-				key, n.unread, strings.Join(lost, " and "))
+			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s\n",
+				key, n.unread, strings.Join(lost, " and of "))
 		}
 	}
 }

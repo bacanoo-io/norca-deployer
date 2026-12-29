@@ -439,7 +439,7 @@ func TestLeftOutAddresses(t *testing.T) {
 	vms := map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4", "c2": "10.2.0.5"}
 	const (
 		c2Unknown = "firewall: the address of c2 is not known, as it was not read (connection error: no route to host): " +
-			"the nodes of this run get no rule for the migration of allocation data"
+			"the nodes of this run get no rule for the migration of allocation data to it"
 		c2Kept = "libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"
 	)
 	replaced := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(threeServersPlan) }
@@ -472,10 +472,10 @@ func TestLeftOutAddresses(t *testing.T) {
 		{name: "a node that does not answer", limit: "c1", gone: c2, connected: with("10.0.0.4", c2), cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"},
 			list: olderList,
 			// c1 has it in the record of its last apply.
-			migration: vms, warnings: []string{c2Kept, c2Unknown + " from it"}},
+			migration: vms, warnings: []string{c2Kept, c2Unknown}},
 		{name: "a node that does not answer, and that no record has", limit: "c1", gone: c2, connected: with("10.0.0.4", c2),
 			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, list: olderList, noRecords: true,
-			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4"}, warnings: []string{c2Unknown + " and VMs from it"}},
+			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4"}, warnings: []string{c2Unknown + " and of VMs from it"}},
 		{name: "a node that does not answer, and is in the list", limit: "c1", gone: c2, connected: with("10.0.0.4"), cluster: all, migration: vms},
 		{name: "a node of the run that does not answer", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2), cluster: all, migration: vms,
 			warnings: []string{c2Kept}},
@@ -497,7 +497,7 @@ func TestLeftOutAddresses(t *testing.T) {
 			plan: replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges), cluster: map[string]string{}, migration: vms},
 		{name: "ranges for the migration of VMs", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4", c2),
 			plan:    replaced("enabled: true,", vmRanges),
-			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms, warnings: []string{c2Unknown + " from it"}},
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms, warnings: []string{c2Unknown}},
 		{name: "ranges for all migrations, and a node that no record has", limit: "c1", gone: c2, list: olderList, noRecords: true, connected: with("10.0.0.4"),
 			plan:    replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges),
 			cluster: map[string]string{}, migration: map[string]string{"c1": "10.2.0.4"}},

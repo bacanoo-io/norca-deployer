@@ -204,7 +204,7 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	}
 	if len(missed) > 0 {
 		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
-			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
+			"and a migration to them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
 			strings.Join(missed, ", "))
 	}
 }

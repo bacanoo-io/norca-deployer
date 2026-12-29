@@ -475,6 +475,8 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- The warnings about a client whose address is not known name the right direction: the other nodes have no rule for it,
+  so a migration of allocation data to it uses the relay. They said "from it".
 - The error about another libvirt CA on the VM hosts says where the master key comes from. It named `.norca-deployer/`,
   which never has it.
 - The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With

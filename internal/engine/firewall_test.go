@@ -180,6 +180,10 @@ func TestAllocMigrateFirewallInterfaceAddresses(t *testing.T) {
 	if n := strings.Count(out, "[WARN]"); n != 1 || !strings.Contains(out, "10.1.0.13") {
 		t.Fatalf("pre-pass output (want one warning naming 10.1.0.13):\n%s", out)
 	}
+	// The node that gets the allocation opens the connection, and its peers have the rule.
+	if !strings.Contains(out, "a migration to them uses the relay") {
+		t.Errorf("the warning has the wrong direction:\n%s", out)
+	}
 	var warnings []string
 	for _, i := range []int{1, 2, 4} {
 		spec, w := r.firewallSpecWarnings(ts[i])
