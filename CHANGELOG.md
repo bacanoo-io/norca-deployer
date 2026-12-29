@@ -462,6 +462,19 @@ GitHub release.
 
 ### Fixed
 
+- `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in
+  the middle of a change of the link root, it finished this change, although it says that it only plans. Now it reports
+  the open change, which the next `apply` finishes.
+- The error of `apply` for a region that missed the whole rotation of the link root names the way out: the servers of the
+  region have to trust the new root first, with `norca mtls link-ca trust`. See
+  [Multi-region](doc/multi-region.md).
+- `workbook sync`, `pause`, `resume` and `status` with `--object` refuse `--addr` and `--api-token-env`, as `gitops sync`
+  does. They ignored them, so a command that was meant for a running watcher changed the Binding object.
+- The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With
+  `node_scaling.machine.install: boot`, the next `apply` writes the bootstrap Variable again, because the install script
+  has this text.
+- The example `examples/workbook/watch` gives the watcher `read-secret` in its namespaces. Each plan of a stack reads
+  the generated values of the stack, which are a secret.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.

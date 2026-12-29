@@ -215,12 +215,12 @@ type Minimum struct {
 }
 
 // minimums are the first versions of Debian, Ubuntu, Alpine and the RHEL
-// family. Debian and Ubuntu: the Linux release of Norca needs glibc 2.31,
-// and the deployer writes deb822 sources with Signed-By. RHEL and its
-// rebuilds: the release needs glibc 2.34, which RHEL 9 has and RHEL 8
-// (glibc 2.28) has not. Alpine: the musl build of Norca runs on older
-// branches too, but the deployer installs on the branches Alpine supports
-// (3.21 reached its end of support on 2026-11-01).
+// family. The glibc build of the Linux release of Norca needs glibc 2.31.
+// Debian and Ubuntu: the deployer also writes deb822 sources with
+// Signed-By. RHEL and its rebuilds: RHEL 9 has glibc 2.34, RHEL 8 has 2.28.
+// Alpine: the musl build of Norca runs on older branches too, but the
+// deployer installs on the branches Alpine supports (3.21 reached its end of
+// support on 2026-11-01).
 var minimums = []Minimum{
 	{ID: "debian", Family: FamilyDebian, Name: "Debian", Version: "11", Major: 11,
 		Reason: "the Norca binary needs glibc 2.31 and the deployer writes deb822 sources with Signed-By; Debian 10 has glibc 2.28"},
@@ -229,7 +229,7 @@ var minimums = []Minimum{
 	{ID: "alpine", Family: FamilyAlpine, Name: "Alpine", Version: "3.22", Major: 3, Minor: 22,
 		Reason: "older branches are no longer supported by Alpine (end of support), and the deployer installs on the supported ones"},
 	{Family: FamilyRHEL, Name: "RHEL (with its rebuilds)", Version: "9", Major: 9,
-		Reason: "the Norca binary needs glibc 2.34, which RHEL 9 has; RHEL 8 has glibc 2.28"},
+		Reason: "the Norca binary needs glibc 2.31; RHEL 8 has glibc 2.28"},
 }
 
 // Minimums returns the minimums of the distributions: those of an ID

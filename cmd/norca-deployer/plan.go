@@ -95,7 +95,7 @@ Without the flag, a plan that ran to its end has the exit code 0. An interrupt p
 the nodes that were compared until then and ends with 130. The nodes are compared after
 all of them answered or failed to, so an early interrupt shows no change.
 
-With -o json an error has a document too, which has the key error.
+With -o json an error has a document too, which has the key error. With --offline it has none.
 
 With --limit, plan shows what an apply with the same --limit would change, and stops where
 that apply stops. It compares the selected nodes, and reads the servers to know whether they
