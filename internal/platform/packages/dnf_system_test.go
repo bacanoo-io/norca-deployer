@@ -164,12 +164,13 @@ func TestDnfStepsOnThisSystem(t *testing.T) {
 }
 
 // buildRPM builds a noarch package with one file with rpmbuild and returns
-// its path.
-func buildRPM(t *testing.T, dir, name, version, release string) string {
+// its path. fields are further lines of its spec file.
+func buildRPM(t *testing.T, dir, name, version, release string, fields ...string) string {
 	t.Helper()
 	top := filepath.Join(dir, "rpmbuild-"+version)
 	spec := filepath.Join(dir, name+"-"+version+".spec")
-	body := fmt.Sprintf("Name: %[1]s\nVersion: %[2]s\nRelease: %[3]s\nSummary: test package\nLicense: MIT\nBuildArch: noarch\n\n"+
+	body := fmt.Sprintf("Name: %[1]s\nVersion: %[2]s\nRelease: %[3]s\nSummary: test package\nLicense: MIT\nBuildArch: noarch\n"+
+		strings.Join(append(fields, ""), "\n")+"\n"+
 		"%%description\ntest package\n\n%%install\nmkdir -p %%{buildroot}/opt/%[1]s\necho %[2]s >%%{buildroot}/opt/%[1]s/version\n\n"+
 		"%%files\n/opt/%[1]s/version\n", name, version, release)
 	if err := os.WriteFile(spec, []byte(body), 0o600); err != nil {

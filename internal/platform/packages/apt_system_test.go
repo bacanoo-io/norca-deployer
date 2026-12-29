@@ -84,8 +84,9 @@ func TestAptStepsOnThisSystem(t *testing.T) {
 }
 
 // buildDeb assembles a minimal binary package: an ar archive with
-// debian-binary, control.tar.gz and data.tar.gz.
-func buildDeb(t *testing.T, name, version string) []byte {
+// debian-binary, control.tar.gz and data.tar.gz. fields are further lines of
+// its control file.
+func buildDeb(t *testing.T, name, version string, fields ...string) []byte {
 	t.Helper()
 	tgz := func(entries ...[2]string) []byte {
 		var buf bytes.Buffer
@@ -103,7 +104,7 @@ func buildDeb(t *testing.T, name, version string) []byte {
 		_ = gz.Close()
 		return buf.Bytes()
 	}
-	control := fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: test <test@example.com>\nDescription: test package\n", name, version)
+	control := debControl(name, version, fields...) + "Description: test package\n"
 	members := []struct {
 		name string
 		data []byte
@@ -123,4 +124,14 @@ func buildDeb(t *testing.T, name, version string) []byte {
 		}
 	}
 	return ar.Bytes()
+}
+
+// debControl are the fields of a package that its control file and the index of
+// a repository have both.
+func debControl(name, version string, fields ...string) string {
+	c := fmt.Sprintf("Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: test <test@example.com>\n", name, version)
+	for _, f := range fields {
+		c += f + "\n"
+	}
+	return c
 }
