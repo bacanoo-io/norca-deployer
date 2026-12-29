@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -238,19 +239,33 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 	if r.ca == nil && !r.newCA {
 		return nil
 	}
-	var others, unknown []string
+	var others, unknown, more []string
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil {
 			continue // not reached: this apply does not change it either
 		}
 		path := joinPath(t.paths, t.paths.TLSDir, "ca.pem")
-		cert, err := nodeCA(t.conn, path)
+		data, err := readNodeCA(t.conn, path)
+		cert := firstCertificate(data)
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, path, err))
-		case cert != nil && (r.ca == nil || !bytes.Equal(cert.Raw, r.ca.Certificate.Raw)):
+		case cert == nil:
+		case r.ca == nil || !cert.Equal(r.ca.Certificate):
 			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCA(cert)))
+		default:
+			known := pemCertificates(r.ca.CertPEM)
+			for _, c := range pemCertificates(data) {
+				if !slices.ContainsFunc(known, c.Equal) {
+					more = append(more, fmt.Sprintf("node [%s]: %s holds %s too", t.node.Host, path, describeCA(c)))
+				}
+			}
 		}
+	}
+	if len(more) > 0 {
+		r.printf("    [WARN] Nodes trust a CA that this directory does not know, and an apply takes it from them. This directory can be "+
+			"an old copy: when a rotation of the cluster CA runs, use the one in which `norca-deployer pki rotate-ca` ran: %s\n",
+			strings.Join(more, "; "))
 	}
 	if len(unknown) > 0 {
 		return fmt.Errorf("cannot tell which CA the nodes were set up with (nothing was changed):\n - %s",
@@ -296,35 +311,41 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 	return errors.New(b.String())
 }
 
+// readNodeCA reads the CA file of a node, nil when it does not exist. It is an
+// error when the node cannot tell.
+func readNodeCA(conn connector.Connector, path string) ([]byte, error) {
+	exists, err := conn.FileExists(path)
+	if !exists || err != nil {
+		return nil, err
+	}
+	return conn.ReadFile(path)
+}
+
 // nodeCA returns the first certificate of the CA file of a node: nil when
 // the file does not exist or holds no certificate, an error when the node
 // cannot tell.
 func nodeCA(conn connector.Connector, path string) (*x509.Certificate, error) {
-	exists, err := conn.FileExists(path)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, nil
-	}
-	data, err := conn.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	for rest := data; ; {
+	data, err := readNodeCA(conn, path)
+	return firstCertificate(data), err
+}
+
+// firstCertificate is the first certificate of a PEM file, nil when there is
+// none or when it is broken: that is no CA a cluster could trust.
+func firstCertificate(data []byte) *x509.Certificate {
+	for {
 		var block *pem.Block
-		block, rest = pem.Decode(rest)
+		block, data = pem.Decode(data)
 		if block == nil {
-			return nil, nil
+			return nil
 		}
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, nil //nolint:nilerr // a file that is no CA certificate is no CA a cluster could trust
+			return nil
 		}
-		return cert, nil
+		return cert
 	}
 }
 

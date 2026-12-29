@@ -322,6 +322,63 @@ func TestCheckClusterCA_Rotation(t *testing.T) {
 	}
 }
 
+// A copy of the directory from before the rotation knows nothing about it. It would take the next
+// CA from the nodes again, so the run says that a node has a CA which the directory has not.
+func TestCheckClusterCA_OldCopy(t *testing.T) {
+	other, err := pki.NewCA("other", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newRotationCase(t, nil, true)
+	old, next := string(c.old.CertPEM), string(c.next.CertPEM)
+	for _, tt := range []struct {
+		name string
+		file string // the CA file of the directory
+		node string
+		want string // the CA in the warning, "" for no warning
+	}{
+		{"the same", old, old, ""},
+		{"a new node", old, "", ""},
+		{"no certificate", old, "nothing", ""},
+		{"a rotation that the directory does not know", old, old + next, describeCA(c.next.Certificate)},
+		{"a chain", old + string(other.CertPEM), old + string(other.CertPEM), ""},
+		{"a chain of the user that is shorter now", old, old + string(other.CertPEM), describeCA(other.Certificate)},
+		{"a chain and a rotation", old + string(other.CertPEM), old + string(other.CertPEM) + next, describeCA(c.next.Certificate)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: tt.file})
+			r := storeRunner(c.plan, nil)
+			var out strings.Builder
+			r.Out = &out
+			if err := r.loadPKI(); err != nil {
+				t.Fatal(err)
+			}
+			ts := c.nodes()
+			if tt.node != "" {
+				diskOf(ts[1])[nodeCAFile] = []byte(tt.node)
+			}
+			if err := r.checkClusterCA(ts); err != nil {
+				t.Fatal(err)
+			}
+			_, warning, warned := strings.Cut(out.String(), "    [WARN] ")
+			if warned != (tt.want != "") {
+				t.Fatalf("got %q", out.String())
+			}
+			if !warned {
+				return
+			}
+			for _, want := range []string{"10.0.0.2", nodeCAFile, tt.want, "old copy", "pki rotate-ca"} {
+				if !strings.Contains(warning, want) {
+					t.Errorf("%s\nwants %q", warning, want)
+				}
+			}
+			if strings.Contains(warning, "10.0.0.1") || strings.Contains(warning, describeCA(c.old.Certificate)) || strings.Count(warning, "\n") != 1 {
+				t.Errorf("it names a node or a CA that is right, or has more lines:\n%s", warning)
+			}
+		})
+	}
+}
+
 type brokenExists struct{ connector.Connector }
 
 func (brokenExists) FileExists(string) (bool, error) { return false, errors.New("permission denied") }

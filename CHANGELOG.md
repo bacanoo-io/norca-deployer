@@ -322,6 +322,8 @@ GitHub release.
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file
   that is there and cannot be read or decrypted still does.
+- `apply`, `plan` and the check of the nodes by `gitops daemon` warn when the CA file of a node has a CA that the
+  directory of the plan does not know. The directory can be an old copy, and an `apply` takes that CA from the node.
 - `apply` takes the items of an entry of `secrets.bootstrap` in the order of their names, and changes the owner of the
   directory of a host volume only when it differs. It looks for something to remove before it removes it, and the check
   of the directories on a Windows node leaves out a file that vanishes during the check. The result is the same as

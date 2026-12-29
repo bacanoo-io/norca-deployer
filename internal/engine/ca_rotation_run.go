@@ -134,11 +134,7 @@ func (r *Runner) rotationNotReady() error {
 
 // nodeCAs are all certificates of the CA file of a node, as nodeCA is the first one.
 func nodeCAs(conn connector.Connector, path string) ([]*x509.Certificate, error) {
-	exists, err := conn.FileExists(path)
-	if !exists || err != nil {
-		return nil, err
-	}
-	data, err := conn.ReadFile(path)
+	data, err := readNodeCA(conn, path)
 	return pemCertificates(data), err
 }
 
