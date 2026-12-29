@@ -27,6 +27,8 @@ func TestBindingStatus_Held(t *testing.T) {
 		bad    = "b2b2b2b2b2b2b2b2"
 	)
 	weekday, weekend := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	local := weekend.Local()
+	yesterday := time.Date(local.Year(), local.Month(), local.Day()-1, 0, 0, 0, 0, time.Local)
 	errGit := errors.New("the Git host does not answer")
 	byHand := func(st *BindingStatus) { st.Pause("incident") }
 	rollback := func(st *BindingStatus) { st.RolledBack("a1a1a1", "b2b2b2") }
@@ -87,9 +89,12 @@ func TestBindingStatus_Held(t *testing.T) {
 			want: "a deployment of the commit 1.2.10 was rejected; a new commit runs", asked: true},
 		"another version of a published stack": {set: func(st *BindingStatus) { rejects(st, "1.2.10", reasonRejected) }, source: true, now: weekday, head: "1.2.1", asked: true},
 		"outside the window":                   {window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: window},
-		"inside the window":                    {window: "Mon-Fri 07:00-19:00 UTC", now: weekday},
-		"the window opens":                     {window: "Mon-Fri 07:00-19:00 UTC", now: time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)},
-		"outside the window, only plans":       {window: "Mon-Fri 07:00-19:00 UTC", mode: config.GitOpsModePlanOnly, now: weekend},
+		"outside a window without a zone": {window: yesterday.Format("Mon") + " 00:00-00:01", now: weekend,
+			want: "it is outside its change window " + yesterday.Format("Mon") + " 00:00-00:01 (in the local time of this machine, " + weekend.Local().Format("MST -07:00") +
+				"), which opens at " + yesterday.AddDate(0, 0, 7).UTC().Format(time.RFC3339)},
+		"inside the window":              {window: "Mon-Fri 07:00-19:00 UTC", now: weekday},
+		"the window opens":               {window: "Mon-Fri 07:00-19:00 UTC", now: time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)},
+		"outside the window, only plans": {window: "Mon-Fri 07:00-19:00 UTC", mode: config.GitOpsModePlanOnly, now: weekend},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

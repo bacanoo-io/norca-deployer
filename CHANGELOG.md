@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- The messages that name a change window (`policy.window`) without a zone say which zone counted, with its offset.
+  Such a window is in the local time of the machine that asks, which can be another one for the daemon than for
+  `apply` and `gitops run`.
 - `gitops run`, its warning with `--force`, `apply` and `plan` name each reason that holds a GitOps binding. Until now
   they named the first one only, so a person who gave `--force` for a closed change window also ended up with a commit
   that was rolled back, and did not read about it.

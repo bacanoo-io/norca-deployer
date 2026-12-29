@@ -834,11 +834,11 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 	var windowWait time.Time
 	if at, closed := windowOpens(&binding, r.now()); closed && trigger != triggerHeal {
 		if trigger == TriggerManual {
-			log("TRIGGER", "gitops sync applies outside the change window "+binding.Policy.Window, nil)
+			log("TRIGGER", "gitops sync applies outside the change window "+binding.WindowText(r.now()), nil)
 		} else {
 			windowWait = at
 			log("TRIGGER", fmt.Sprintf("Outside the change window %s: the run only plans; a run applies when it opens at %s",
-				binding.Policy.Window, windowWait.Format(time.RFC3339)), nil)
+				binding.WindowText(r.now()), windowWait.Format(time.RFC3339)), nil)
 			binding = *binding.WithMode(config.GitOpsModePlanOnly)
 		}
 	}
@@ -1445,7 +1445,7 @@ func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string 
 	case st.Frozen != "":
 		return "the commit is frozen (" + st.Frozen + ")"
 	case !b.ChangeWindow().Open(now):
-		return "outside the change window " + b.Policy.Window
+		return "outside the change window " + b.WindowText(now)
 	}
 	return ""
 }

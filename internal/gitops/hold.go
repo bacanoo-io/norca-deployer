@@ -81,7 +81,7 @@ func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool
 		reasons = append(reasons, paused+"; gitops resume ends the pause")
 	}
 	if at, closed := windowOpens(b, now); closed {
-		reasons = append(reasons, "it is outside its change window "+b.Policy.Window+", which opens at "+at.UTC().Format(time.RFC3339))
+		reasons = append(reasons, "it is outside its change window "+b.WindowText(now)+", which opens at "+at.UTC().Format(time.RFC3339))
 	}
 	if waits := followsOf(b, st).waits; waits != "" && !named {
 		reasons = append(reasons, waits)
