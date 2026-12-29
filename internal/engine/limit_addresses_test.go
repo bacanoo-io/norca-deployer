@@ -89,7 +89,7 @@ func TestRecordInstalled_Addresses(t *testing.T) {
 	c, f := appliedThreeServers(t, threeServersPlan)
 	f.applies = true
 	want := map[string][2]string{
-		"s1": {}, "s2": {}, // no client and no VMs
+		"s1": {"10.0.0.1", ""}, "s2": {"10.0.0.2", ""}, // no VMs
 		"c1": {"", "10.2.0.4"}, // the plan tells the address of the cluster
 		"s3": {"10.0.0.3", "10.2.0.3"}, "c2": {"10.0.0.5", "10.2.0.5"},
 	}
@@ -108,9 +108,12 @@ func TestRecordInstalled_Addresses(t *testing.T) {
 	// An address that could not be read this time is still the one of the last apply.
 	fails := true
 	answerFirst(c.hosts["10.0.0.5"], func(cmd string) (string, error, bool) {
-		return "", errors.New("exit status 1"), fails && cmd == interfaceAddresses
+		return "", errors.New("exit status 1"), fails && cmd == linuxCards
 	})
-	c.applyKeep(t)
+	const why = "node [10.0.0.5]: the addresses of its network cards cannot be read: exit status 1"
+	if run := c.limitedApply(t, nil); run.err == nil || !strings.Contains(run.err.Error(), why) {
+		t.Errorf("the apply ends with %v, want %q", run.err, why)
+	}
 	check("an apply that could not read an address")
 	fails = false
 
@@ -482,26 +485,27 @@ func TestLeftOutAddresses(t *testing.T) {
 			warnings: []string{c2Kept}},
 		{name: "a node of the run that does not answer, and that no record has", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2),
 			noRecords: true, cluster: all, migration: vms, warnings: []string{c2Kept}},
-		{name: "a server without a client", limit: "s1", list: olderList, connected: servers, cluster: map[string]string{}, migration: map[string]string{}},
-		{name: "a datacenter with its own ranges", limit: "c1", list: olderList, connected: with("10.0.0.4"),
+		{name: "a server without a client", limit: "s1", list: olderList, connected: servers, cluster: map[string]string{"s3": "10.0.0.3"}, migration: map[string]string{}},
+		// The VMs migrate over the address in the cluster, which is on a card.
+		{name: "a datacenter with its own ranges", limit: "c1", list: olderList, connected: with("10.0.0.4", c2),
 			plan: strings.NewReplacer("apply_firewall_rules: true,", "apply_firewall_rules: true, firewall: {migrate_cidrs: {dc1: [10.0.0.0/24]}},",
 				", interface: eth1", "").Replace(threeServersPlan),
-			cluster: map[string]string{}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
 		{name: "without firewall rules", limit: "c1", list: olderList, connected: with("10.0.0.4"),
 			plan:    strings.NewReplacer("apply_firewall_rules: true, ", "", ", interface: eth1", "").Replace(threeServersPlan),
-			cluster: map[string]string{}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4"}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
 		// No rule needs the address of a VM host here, so nobody asks for it. The record of c1
 		// keeps the one that it has.
 		{name: "without firewall rules, and VMs that migrate over an interface", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4"),
-			plan: replaced("apply_firewall_rules: true, ", ""), cluster: map[string]string{"c1": "10.0.0.4"}, migration: vms},
+			plan: replaced("apply_firewall_rules: true, ", ""), cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms},
 		{name: "ranges for all migrations", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4"),
-			plan: replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges), cluster: map[string]string{}, migration: vms},
+			plan: replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges), cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms},
 		{name: "ranges for the migration of VMs", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4", c2),
 			plan:    replaced("enabled: true,", vmRanges),
 			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: vms, warnings: []string{c2Unknown + " from it"}},
 		{name: "ranges for all migrations, and a node that no record has", limit: "c1", gone: c2, list: olderList, noRecords: true, connected: with("10.0.0.4"),
 			plan:    replaced("apply_firewall_rules: true,", ownRanges, "enabled: true,", vmRanges),
-			cluster: map[string]string{}, migration: map[string]string{"c1": "10.2.0.4"}},
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, migration: map[string]string{"c1": "10.2.0.4"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			text := tt.plan
@@ -536,11 +540,12 @@ func TestLeftOutAddresses(t *testing.T) {
 					}
 				}
 				r.probeAll(t.Context(), ts)
-				if err := r.resolveMigrationAddresses(ts); err != nil {
+				if err := errors.Join(r.resolveAddresses(ts[:3], ts), r.resolveMigrationAddresses(ts)); err != nil {
 					t.Error(err)
 				}
-				r.resolveAllocMigrateAddresses(ts)
-				r.resolveLeftOutAddresses(ts)
+				if err := r.resolveLeftOutAddresses(ts); err != nil {
+					t.Error(err)
+				}
 				for _, tg := range ts {
 					if c.plan.Tuning.ApplyFirewallRules && !tg.leftOut && tg.err == nil { // what the files of the nodes of the run need
 						_, warnings := r.allocMigrateExtras(tg)
@@ -553,8 +558,14 @@ func TestLeftOutAddresses(t *testing.T) {
 			if !maps.Equal(connected, tt.connected) {
 				t.Errorf("connected %v, want %v", connected, tt.connected)
 			}
-			if !maps.Equal(r.allocMigrateAddrs, tt.cluster) {
-				t.Errorf("cluster addresses %v, want %v", r.allocMigrateAddrs, tt.cluster)
+			cluster := map[string]string{} // those that the run knows
+			for _, n := range planNodes(c.plan)[2:] {
+				if key := config.NodeKey(n.NodeConfig); !r.addrs.unknown[key] {
+					cluster[key] = n.Address()
+				}
+			}
+			if !maps.Equal(cluster, tt.cluster) {
+				t.Errorf("cluster addresses %v, want %v", cluster, tt.cluster)
 			}
 			if !maps.Equal(r.libvirtAddrs, tt.migration) {
 				t.Errorf("migration addresses %v, want %v", r.libvirtAddrs, tt.migration)

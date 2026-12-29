@@ -1,0 +1,440 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"cmp"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// A plan can name the network card of a node in place of its address (DeploymentPlan.AddressCard).
+// Each run reads the cards of its nodes once, after the login and before the checks that need an
+// address, and writes the addresses into NodeConfig.FoundAddress. All places that need the address
+// of a node take NodeConfig.Address then. Only the configuration of the agent itself has a
+// template (discovery.ResolveNodeAddress).
+
+const (
+	// linuxCards is the question for the IPv4 addresses of all network cards of a Linux machine.
+	linuxCards = "ip -4 -o addr show"
+	// windowsCards is that for Windows: each address with the name of its card in base64, as a name
+	// can have any letter. The .NET classes have the cards in the order in which the agent sees
+	// them. Get-NetIPAddress has another one.
+	windowsCards = `$ErrorActionPreference='Stop'; foreach ($c in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) { ` +
+		`foreach ($a in $c.GetIPProperties().UnicastAddresses) { if ($a.Address.AddressFamily -eq 'InterNetwork') { ` +
+		`"$($a.Address) $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Name)))" } } }`
+)
+
+// cardAddress is an address of a network card.
+type cardAddress struct {
+	card string
+	addr netip.Addr
+}
+
+// readCards reads the IPv4 addresses of a machine, in the order of its system.
+func readCards(conn connector.Connector, windows bool) ([]cardAddress, error) {
+	question, parse := linuxCards, parseCards
+	if windows {
+		question, parse = windowsCards, parseWindowsCards
+	}
+	out, err := connector.Query(conn, question)
+	if err != nil {
+		err = fmt.Errorf("the addresses of its network cards cannot be read: %w", err)
+		if out = strings.TrimSpace(out); out != "" {
+			err = fmt.Errorf("%w (output: %s)", err, out)
+		}
+		return nil, err
+	}
+	return parse(out), nil
+}
+
+// parseCards reads the output of `ip -o addr show`. Each line has the number of the card, its
+// name, the family and the address: "7: eth0@if5    inet 172.17.0.2/16 ...". The address of a
+// tunnel to one machine has no network: "inet 10.8.0.6 peer 10.8.0.5/32".
+func parseCards(out string) []cardAddress {
+	var res []cardAddress
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[2] != "inet" && f[2] != "inet6" {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimSuffix(f[1], ":"), "@")
+		text, _, _ := strings.Cut(f[3], "/")
+		if addr, err := netip.ParseAddr(text); err == nil {
+			res = append(res, cardAddress{name, addr.Unmap()})
+		}
+	}
+	return res
+}
+
+func parseWindowsCards(out string) []cardAddress {
+	var res []cardAddress
+	for line := range strings.Lines(out) {
+		text, encoded, _ := strings.Cut(strings.TrimSpace(line), " ")
+		addr, err := netip.ParseAddr(text)
+		if err != nil {
+			continue
+		}
+		if name, err := base64.StdEncoding.DecodeString(encoded); err == nil && len(name) > 0 {
+			res = append(res, cardAddress{string(name), addr})
+		}
+	}
+	return res
+}
+
+// addressOf is the address that the template of the agent takes for a card
+// (discovery.cardTemplate): the first one of a card with this name that other machines can use, ""
+// when there is none.
+func addressOf(card config.Card, have []cardAddress) string {
+	for _, a := range have {
+		if card.Matches(a.card) && !a.addr.IsLoopback() && !a.addr.IsLinkLocalUnicast() {
+			return a.addr.String()
+		}
+	}
+	return ""
+}
+
+// noAddress says what a machine has in place of the address that addressOf did not find.
+func noAddress(card config.Card, have []cardAddress) string {
+	var useless, names []string
+	addrs := map[string][]string{} // of the other cards
+	for _, a := range have {
+		switch {
+		case card.Matches(a.card):
+			useless = append(useless, a.addr.String())
+		case !a.addr.IsLoopback():
+			if addrs[a.card] == nil {
+				names = append(names, a.card)
+			}
+			addrs[a.card] = append(addrs[a.card], a.addr.String())
+		}
+	}
+	if len(useless) > 0 {
+		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, strings.Join(useless, ", "))
+	}
+	for i, name := range names {
+		names[i] = fmt.Sprintf("%s (%s)", name, strings.Join(addrs[name], ", "))
+	}
+	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(strings.Join(names, ", "), "no other one either"))
+}
+
+// foundAddresses is what a run knows of the addresses of the nodes whose plan names a card, by
+// config.NodeKey. It is written before the nodes are prepared in parallel, and only read then.
+type foundAddresses struct {
+	// found are the addresses that the run read.
+	found map[string]string
+	// absent are the nodes that were read and do not have the address, true for those that stop the
+	// run. The others use host.
+	absent map[string]bool
+	// unknown are the nodes whose address nobody knows: they were not read, and no earlier run knows
+	// it.
+	unknown map[string]bool
+}
+
+// stopsWithoutCard says whether a run needs the card of a node: the plan names it for this node, or
+// a file needs an IP address and host is a name. Another card of the keys of network can come
+// during the first apply, for example a tunnel that a script of the plan makes.
+func stopsWithoutCard(plan *config.DeploymentPlan, n *config.NodeConfig, isMaster bool, card config.Card) bool {
+	if card.Required {
+		return true
+	}
+	_, err := netip.ParseAddr(n.Host)
+	return err != nil && isMaster && plan.Hosts != nil && plan.Hosts.Servers
+}
+
+// resolveAddresses gives each node whose address is on a network card its address: the one that
+// the card has now, else that of an earlier run (fillAddresses). masters are the servers that must
+// answer. It can run again, after a server was found that does not answer.
+//
+// The nodes that a limited run leaves out and does not connect have their address from the list of
+// installed nodes. resolveLeftOutAddresses asks for one that is missing.
+func (r *Runner) resolveAddresses(masters, all []*target) error {
+	r.addrs = foundAddresses{found: map[string]string{}, absent: map[string]bool{}}
+	have := map[*target]*[]cardAddress{}
+	var ts, unread []*target
+	for _, t := range all {
+		if _, ok := r.plan.AddressCard(t.node); ok && t.err == nil && t.conn != nil {
+			ts, have[t] = append(ts, t), new([]cardAddress)
+		}
+	}
+	r.eachNode(ts, func(t *target) { *have[t], t.err = readCards(t.conn, t.isWindows()) })
+
+	var problems []string
+	for _, t := range ts {
+		if t.err != nil {
+			if slices.Contains(masters, t) {
+				unread = append(unread, t)
+			}
+			continue
+		}
+		if why := r.takeAddress(t, *have[t]); why != "" {
+			problems = append(problems, config.NodeKey(t.node)+": "+why)
+		}
+	}
+	problems = append(problems, r.fillAddresses()...)
+	for _, t := range all {
+		if card, _ := r.plan.AddressCard(t.node); t.silent && r.addrs.unknown[config.NodeKey(t.node)] {
+			problems = append(problems, fmt.Sprintf("%s: it does not answer, and no apply kept the address of its network card %s. "+
+				"The files of the selected nodes have the addresses of all servers. Set cluster_address", config.NodeKey(t.node), card))
+		}
+	}
+	r.warnNoRule(all)
+	r.warnMovedServers()
+	var err error
+	if unread != nil {
+		err = r.unreadServers(collect(unread))
+	}
+	return errors.Join(err, addressesRefused(problems))
+}
+
+func addressesRefused(problems []string) error {
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the addresses of these nodes in the cluster cannot be used (nothing was changed):\n - %s", strings.Join(problems, "\n - "))
+}
+
+// takeAddress notes the address of a node that was read. Without one it returns the reason, if
+// that stops the run, and else it warns.
+func (r *Runner) takeAddress(t *target, have []cardAddress) (problem string) {
+	key := config.NodeKey(t.node)
+	card, _ := r.plan.AddressCard(t.node)
+	addr := addressOf(card, have)
+	if addr != "" {
+		r.addrs.found[key] = addr
+		return ""
+	}
+	why := noAddress(card, have)
+	if r.addrs.absent[key] = stopsWithoutCard(r.plan, t.node, t.isMaster, card); r.addrs.absent[key] {
+		if slices.ContainsFunc(have, func(a cardAddress) bool { return card.Matches(a.card) }) {
+			return why + ". Set cluster_address"
+		}
+		return why + ". Set cluster_interface to the right card, or cluster_address"
+	}
+	if r.firstWarning("no card\x00" + key) {
+		r.printf("    [WARN] [%s] %s. The other nodes get its host %s for now. If a script of the plan makes the card, "+
+			"the next apply changes their files again; cluster_address avoids that\n", t.node.Host, why, t.node.Host)
+	}
+	return ""
+}
+
+// fillAddresses writes the addresses into the nodes of the plan. A node that was not read gets the
+// one that an earlier run knew, as long as no other node has it now. problems are the nodes that
+// were read with the address of another one, which finds a wrong name such as docker0.
+func (r *Runner) fillAddresses() (problems []string) {
+	r.addrs.unknown = map[string]bool{}
+	owners := map[string][]string{} // the nodes by their address, with the source
+	read := map[string]bool{}
+	var order []string // of the addresses, as the plan has the nodes
+	own := func(addr, name string) {
+		if owners[addr] == nil {
+			order = append(order, addr)
+		}
+		owners[addr] = append(owners[addr], name)
+	}
+	nodes := planNodes(r.plan)
+	for _, n := range nodes {
+		n.FoundAddress = ""
+		key := config.NodeKey(n.NodeConfig)
+		if card, ok := r.plan.AddressCard(n.NodeConfig); !ok {
+			source := "host"
+			if n.ClusterAddress != "" {
+				source = "cluster_address"
+			}
+			if addr, err := netip.ParseAddr(n.Address()); err == nil {
+				own(addr.Unmap().String(), fmt.Sprintf("%s (%s)", key, source))
+			}
+		} else if n.FoundAddress = r.addrs.found[key]; n.FoundAddress != "" {
+			own(n.FoundAddress, fmt.Sprintf("%s (%s)", key, card))
+			read[n.FoundAddress] = true
+		}
+	}
+	before := map[string][]planNode{} // the nodes that had an address
+	for _, n := range nodes {
+		key := config.NodeKey(n.NodeConfig)
+		stops, absent := r.addrs.absent[key]
+		if _, ok := r.plan.AddressCard(n.NodeConfig); !ok || n.FoundAddress != "" || absent && !stops {
+			continue
+		}
+		if addr := r.lastAddress(key); addr != "" && owners[addr] == nil {
+			before[addr] = append(before[addr], n)
+		} else if !absent {
+			r.addrs.unknown[key] = true
+		}
+	}
+	for addr, ns := range before {
+		for _, n := range ns {
+			if len(ns) == 1 {
+				n.FoundAddress = addr
+			} else {
+				r.addrs.unknown[config.NodeKey(n.NodeConfig)] = true
+			}
+		}
+	}
+	for _, addr := range order {
+		if names := owners[addr]; read[addr] && len(names) > 1 {
+			problems = append(problems, fmt.Sprintf("%s have the same address %s. Set cluster_interface to the card of the cluster, or cluster_address",
+				listNodes(names), addr))
+		}
+	}
+	return append(problems, r.leavingWithAddress(owners, read)...)
+}
+
+// listNodes joins the names of nodes, the first ones of many.
+func listNodes(names []string) string {
+	const most = 5
+	if n := len(names) - most; n > 1 {
+		names = append(slices.Clone(names[:most]), fmt.Sprintf("%d more", n))
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// leavingWithAddress finds the nodes that the run decommissions and whose address a node of the
+// plan was read with. Both can be one machine. For an address that the plan tells
+// resolveDecommission does it.
+func (r *Runner) leavingWithAddress(owners map[string][]string, read map[string]bool) (problems []string) {
+	if r.Selection != nil { // it decommissions no node
+		return nil
+	}
+	for _, d := range r.decom {
+		if addr := r.leavingAddress(d); !d.Unreachable && read[addr] {
+			problems = append(problems, fmt.Sprintf("%s: inventory.decommission removes it, and it had the address %s, which %s has now. "+
+				"If that is the same machine, the decommission would uninstall Norca from it. %s. If its machine is gone, set unreachable: true",
+				config.NodeKey(&d.NodeConfig), addr, owners[addr][0], renameHint))
+		}
+	}
+	return problems
+}
+
+// lastAddress is the address that a node had when it was read before: by an earlier check of the
+// daemon, or at its last apply. "" when nobody kept one.
+func (r *Runner) lastAddress(key string) string {
+	if r.check != nil && r.check.addresses[key] != "" {
+		return r.check.addresses[key]
+	}
+	if r.installed == nil || r.installed.Nodes[key] == nil {
+		return ""
+	}
+	return cardAddressBefore(r.installed.Nodes[key])
+}
+
+// cardAddressBefore is the address of the cluster that the entry of a node has beside its host. An
+// apply of a plan that told the address leaves it in the node.
+func cardAddressBefore(e *state.InstalledNode) string {
+	addr, err := netip.ParseAddr(cmp.Or(e.ClusterAddress, e.Node.ClusterAddress))
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().String()
+}
+
+// leavingAddress is the address that a node had in the cluster before it leaves, "" when nobody
+// knows it.
+func (r *Runner) leavingAddress(d *config.DecommissionNode) string {
+	if r.installed != nil {
+		if _, e := r.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil && e.ClusterAddress != "" {
+			return e.ClusterAddress
+		}
+	}
+	if _, ok := r.plan.AddressCard(&d.NodeConfig); ok {
+		return ""
+	}
+	return d.Address()
+}
+
+// addressBefore is the address that the other nodes got for a node by its last apply.
+func addressBefore(e *state.InstalledNode) string {
+	return cmp.Or(e.ClusterAddress, e.Node.ClusterAddress, e.Node.Host)
+}
+
+// moved says whether a node has another address than at its last apply, and which one that was.
+func (r *Runner) moved(n *config.NodeConfig) (before string, moved bool) {
+	key := config.NodeKey(n)
+	e := r.installed.Nodes[key]
+	if e == nil || !e.Installed() || r.addrs.unknown[key] {
+		return "", false
+	}
+	before = addressBefore(e)
+	return before, before != n.Address()
+}
+
+// warnMovedServers names the servers whose card has another address than at their last apply. The
+// card has it already, so the run does not stop: an apply is what brings it to the other nodes.
+func (r *Runner) warnMovedServers() {
+	if r.installed == nil {
+		return
+	}
+	for i := range r.plan.Inventory.Masters {
+		n := &r.plan.Inventory.Masters[i]
+		card, ok := r.plan.AddressCard(n)
+		if before, moved := r.moved(n); ok && moved && n.FoundAddress != "" && r.firstWarning("moved\x00"+config.NodeKey(n)) {
+			r.printf("    [WARN] the server %s had the address %s at its last apply and has %s (%s) now: "+
+				"the lists of the servers change on all nodes, and their agents restart\n", config.NodeKey(n), before, n.FoundAddress, card)
+		}
+	}
+}
+
+// warnNoRule names the clients of the run whose address nobody knows, so that the others get no
+// rule for the direct migration from them. A check of the daemon notes them for its comparison.
+func (r *Runner) warnNoRule(all []*target) {
+	var missed []string
+	for _, t := range all {
+		if t.leftOut || !r.addrs.unknown[config.NodeKey(t.node)] || !r.ruleHasAddress(t) {
+			continue
+		}
+		missed = append(missed, t.node.Host)
+		if r.check != nil && !errors.Is(t.err, errNotInstalled) {
+			r.check.notRead[r.plan.NodeDatacenter(t.node)] = config.NodeKey(t.node)
+		}
+	}
+	if len(missed) > 0 && r.firstWarning("no rule\x00"+strings.Join(missed, ",")) {
+		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
+			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
+			strings.Join(missed, ", "))
+	}
+}
+
+// ruleHasAddress says whether a rule for the direct migration has the address of a node: the plan
+// has firewall rules and no ranges for the datacenter of the node, and it runs a client on Linux.
+func (r *Runner) ruleHasAddress(t *target) bool {
+	fw := r.plan.Tuning.Firewall
+	return r.plan.Tuning.ApplyFirewallRules && !t.isWindows() && t.needsClient() && (fw == nil || len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) == 0)
+}
+
+// LoadAddresses gives the servers of a plan the addresses of the list of installed nodes, for a
+// command that connects to no node and writes their names (hosts.servers).
+func LoadAddresses(plan *config.DeploymentPlan, vault *crypto.Vault) error {
+	if plan.Hosts == nil || !plan.Hosts.Servers {
+		return nil
+	}
+	inst, err := state.OpenReadOnly(plan, vault).LoadInstalled(plan.Metadata.Region)
+	if err != nil {
+		return fmt.Errorf("installed nodes: %w", err)
+	}
+	for i := range plan.Inventory.Masters {
+		n := &plan.Inventory.Masters[i]
+		card, ok := plan.AddressCard(n)
+		if !ok {
+			continue
+		}
+		if e := inst.Nodes[config.NodeKey(n)]; e != nil {
+			n.FoundAddress = cardAddressBefore(e)
+		}
+		if n.FoundAddress == "" && stopsWithoutCard(plan, n, true, card) {
+			return fmt.Errorf("hosts.servers: the address of the server %s is on its network card %s, and no apply has read it on this machine: "+
+				"run apply first, or set cluster_address", config.NodeKey(n), card)
+		}
+	}
+	return nil
+}

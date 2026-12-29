@@ -256,16 +256,14 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	return masters, clients, nil
 }
 
-// askAhead asks a node what checksBeforeChange will ask it, and drops the answers. A
+// askAhead asks a node what checksBeforeChange will ask the nodes one after the other, and
+// drops the answers. (resolveAddresses asks them side by side itself.) A
 // node can answer one question and hang at the next, for example at a file on a disk
 // that is gone. TestPreviewNodes_HangInChecks has these questions.
 func (r *Runner) askAhead(t *target) {
 	if r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster) && t.facts != nil {
 		_, _ = r.migrationAddress(t)
 		_, _, _ = libvirt.ReadRecord(t.conn)
-	}
-	if _, ok := r.plan.AddressCard(t.node); ok && !t.isWindows() && t.needsClient() {
-		_, _ = connector.Query(t.conn, interfaceAddresses)
 	}
 	if r.ca != nil || r.newCA {
 		_, _ = nodeCA(t.conn, joinPath(t.paths, t.paths.TLSDir, "ca.pem"))

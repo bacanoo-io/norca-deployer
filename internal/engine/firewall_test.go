@@ -82,12 +82,15 @@ func TestAllocMigrateFirewall(t *testing.T) {
 	}
 }
 
-// Two nodes whose interfaces have one address are one source.
+// Two nodes with one address are one source.
 func TestAllocMigrateFirewallSameAddress(t *testing.T) {
-	plan := loadPlan(t, strings.Replace(allocMigratePlan, "      cluster_address: 10.1.1.12\n", "", 1))
-	plan.Network.InterfacePrefix = "eth"
+	plan := loadPlan(t, strings.Replace(allocMigratePlan, "cluster_address: 10.1.1.12", "cluster_interface: docker0", 1))
 	r := NewRunner(plan, nil)
-	r.allocMigrateAddrs = map[string]string{"c-01": "10.1.0.11", "c-02": "10.1.0.11"}
+	for i := range plan.Inventory.Clients {
+		if n := &plan.Inventory.Clients[i]; n.ClusterInterface != "" {
+			n.FoundAddress = "10.1.0.11" // an apply stops here, and a plan shows the rules all the same
+		}
+	}
 	got := migrateExtra(r.firewallSpec(migTargets(plan, nil)[1]), "4651")
 	if got == nil || !slices.Equal(got.Sources, []string{"10.1.0.11/32"}) {
 		t.Fatalf("got %+v", got)
@@ -120,13 +123,13 @@ func TestAllocMigrateFirewallMasterWithClient(t *testing.T) {
 }
 
 func TestAllocMigrateFirewallUnresolvedAddress(t *testing.T) {
-	plan := loadPlan(t, strings.Replace(allocMigratePlan, "      cluster_address: 10.1.1.12\n", "", 1))
-	plan.Network.InterfacePrefix = "eth"
+	plan := loadPlan(t, strings.NewReplacer("inventory:\n", "network: {bind_address: 0.0.0.0}\ninventory:\n",
+		"host: 10.1.0.11", "host: client-1", "cluster_address: 10.1.1.12", "cluster_address: client-2").Replace(allocMigratePlan))
 	r := NewRunner(plan, nil)
 	ts := migTargets(plan, nil)
 	spec, warnings := r.firewallSpecWarnings(ts[1])
-	// Addresses are interface templates: no source, so no rule (empty
-	// sources would mean any).
+	// Addresses are names: no source, so no rule (empty sources would mean
+	// any).
 	if got := migrateExtra(spec, "4651"); got != nil {
 		t.Fatalf("rule without sources: %+v", got)
 	}
@@ -148,6 +151,8 @@ security:
   tls_enabled: true
 network:
   interface_prefix: wg
+tuning:
+  apply_firewall_rules: true
 inventory:
   masters:
     - host: 10.0.0.1
@@ -175,8 +180,12 @@ func TestAllocMigrateFirewallInterfaceAddresses(t *testing.T) {
 	// c-03 is not reached.
 	ts[3].err = errors.New("ssh: no route to host")
 	ts[3].conn = nil
-	out := captureStdout(t, func() { r.resolveAllocMigrateAddresses(ts) })
-	if n := strings.Count(out, "[WARN]"); n != 1 || !strings.Contains(out, "10.1.0.13") {
+	out := captureStdout(t, func() {
+		if err := r.resolveAddresses(nil, ts); err != nil {
+			t.Error(err)
+		}
+	})
+	if n := strings.Count(out, "[WARN] firewall"); n != 1 || !strings.Contains(out, "[WARN] firewall: 10.1.0.13 not reached") {
 		t.Fatalf("pre-pass output (want one warning naming 10.1.0.13):\n%s", out)
 	}
 	var warnings []string
@@ -197,9 +206,9 @@ func TestAllocMigrateFirewallInterfaceAddresses(t *testing.T) {
 }
 
 func TestAllocMigrateFirewallWarnsOncePerDatacenter(t *testing.T) {
-	plan := loadPlan(t, allocMigrateVPNPlan)
+	plan := loadPlan(t, strings.NewReplacer("  interface_prefix: wg\n", "  bind_address: 0.0.0.0\n", "host: 10.", "host: node-10.").Replace(allocMigrateVPNPlan))
 	r := NewRunner(plan, nil)
-	ts := migTargets(plan, nil) // no interface answers: nothing is read
+	ts := migTargets(plan, nil) // no node has an IP address
 	var all []string
 	for _, i := range []int{1, 2, 3, 4} {
 		_, w := r.firewallSpecWarnings(ts[i])
@@ -211,43 +220,26 @@ func TestAllocMigrateFirewallWarnsOncePerDatacenter(t *testing.T) {
 	}
 }
 
-func TestPickInterfaceAddress(t *testing.T) {
-	line := func(dev, cidr string) string {
-		return "3: " + dev + "    inet " + cidr + " brd 10.255.255.255 scope global " + dev + "\\       valid_lft forever preferred_lft forever\n"
-	}
-	wg0 := config.Card{Name: "wg0"}
-	tests := []struct {
-		name string
-		out  string
-		card config.Card
-		want string
-	}{
-		// The order of the system counts, and not the size of the network.
-		{"two addresses", line("wg0", "10.8.0.5/32") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.5"},
-		{"link-local first is skipped", line("wg0", "169.254.3.4/16") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.2"},
-		{"only link-local", line("wg0", "169.254.3.4/16"), wg0, ""},
-		{"exact name: wg0 beside wg01", line("wg01", "10.9.0.2/24") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.2"},
-		{"other interface", line("eth0", "10.1.0.2/24"), wg0, ""},
-		{"prefix, first match", line("lo", "127.0.0.1/8") + line("wg1", "10.8.0.2/24") + line("wg2", "10.8.0.3/24"), config.Card{Prefix: "wg"}, "10.8.0.2"},
-		{"prefix, link-local is skipped", line("wg1", "169.254.3.4/16") + line("wg2", "10.8.0.3/24"), config.Card{Prefix: "wg"}, "10.8.0.3"},
-		{"suffix, without 127.0.0.0/8", line("l0", "127.0.0.1/8") + line("wg0", "10.8.0.3/24"), config.Card{Suffix: "0"}, "10.8.0.3"},
-	}
-	for _, tt := range tests {
-		got, ok := pickInterfaceAddress(tt.out, tt.card)
-		if tt.want == "" && ok || tt.want != "" && (!ok || got.String() != tt.want) {
-			t.Errorf("%s: got %v %t, want %q", tt.name, got, ok, tt.want)
+// Without a rule that needs the address nobody hears that a node was not read.
+func TestResolveAddresses_NoRuleNeedsThem(t *testing.T) {
+	for name, change := range map[string]func(*config.TuningConfig){
+		"migrate_cidrs": func(c *config.TuningConfig) {
+			c.Firewall = &config.FirewallConfig{MigrateCIDRs: map[string][]string{"dc1": {"10.8.0.0/24"}}}
+		},
+		"no firewall rules": func(c *config.TuningConfig) { c.ApplyFirewallRules = false },
+	} {
+		plan := loadPlan(t, allocMigrateVPNPlan)
+		change(&plan.Tuning)
+		r := NewRunner(plan, nil)
+		ts := migTargets(plan, nil)
+		ts[3].err = errors.New("ssh: no route to host")
+		out := captureStdout(t, func() {
+			if err := r.resolveAddresses(nil, ts[3:4]); err != nil {
+				t.Error(err)
+			}
+		})
+		if out != "" || !r.addrs.unknown["c-03"] {
+			t.Errorf("%s: %q, unknown %v", name, out, r.addrs.unknown)
 		}
-	}
-}
-
-func TestAllocMigrateSkipsReadWithMigrateCIDRs(t *testing.T) {
-	plan := loadPlan(t, allocMigrateVPNPlan)
-	plan.Tuning.Firewall = &config.FirewallConfig{MigrateCIDRs: map[string][]string{"dc1": {"10.8.0.0/24"}}}
-	r := NewRunner(plan, nil)
-	ts := migTargets(plan, nil)
-	ts[3].err = errors.New("ssh: no route to host")
-	out := captureStdout(t, func() { r.resolveAllocMigrateAddresses(ts) })
-	if out != "" || len(r.allocMigrateAddrs) != 0 || len(r.allocMigrateUnreached) != 0 {
-		t.Fatalf("dc1 has migrate_cidrs, nothing is read: %q %v %v", out, r.allocMigrateAddrs, r.allocMigrateUnreached)
 	}
 }

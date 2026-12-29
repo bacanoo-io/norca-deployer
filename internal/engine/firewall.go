@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -150,96 +149,6 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 	return spec, warnings
 }
 
-// interfaceAddresses shows the IPv4 addresses of each interface of a node.
-const interfaceAddresses = "ip -4 -o addr show 2>/dev/null || true"
-
-// resolveAllocMigrateAddresses reads, once after the preflight and before
-// any node is prepared, the real cluster address of every reachable client
-// node whose address in the plan is an interface template
-// (network.interface_prefix, interface_suffix or the VPN): the first IPv4
-// address of the first interface (not loopback) the template selects, as
-// the agent takes it. A node that runs a client and cannot be read is
-// left out of the sources of its datacenter's direct migration rule; one
-// warning names them all.
-//
-// The nodes that a limited run leaves out come later (resolveLeftOutAddresses).
-func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
-	r.allocMigrateAddrs = map[string]string{}
-	r.allocMigrateUnreached = map[string]bool{}
-	var missed []string
-	for _, t := range ts {
-		pick, ok := r.clusterInterface(t.node)
-		if !ok || t.isWindows() || !t.needsClient() || t.leftOut {
-			continue
-		}
-		// migrate_cidrs of its datacenter replace the addresses.
-		if fw := r.plan.Tuning.Firewall; fw != nil && len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) > 0 {
-			continue
-		}
-		key := config.NodeKey(t.node)
-		if t.err != nil || t.conn == nil {
-			if r.addressKnown(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		out, err := connector.Query(t.conn, interfaceAddresses)
-		if err != nil {
-			if r.addressKnown(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		if addr, ok := pick(out); ok {
-			r.allocMigrateAddrs[key] = addr.String()
-		}
-	}
-	if len(missed) > 0 {
-		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
-			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
-			strings.Join(missed, ", "))
-	}
-}
-
-// addressKnown takes the address of a node that cannot be read now from an earlier check of the
-// daemon, or for a limited run from the list of installed nodes, and says whether there is one.
-func (r *Runner) addressKnown(t *target) bool {
-	if addr := r.recorded(t.node).ClusterAddress; addr != "" {
-		r.allocMigrateAddrs[config.NodeKey(t.node)] = addr
-		return true
-	}
-	return r.addressReadBefore(t)
-}
-
-// clusterInterface picks the cluster address of a node from the answer to interfaceAddresses.
-// ok is false when the plan names no interface for it.
-func (r *Runner) clusterInterface(n *config.NodeConfig) (pick func(out string) (netip.Addr, bool), ok bool) {
-	card, ok := r.plan.AddressCard(n)
-	return func(out string) (netip.Addr, bool) { return pickInterfaceAddress(out, card) }, ok
-}
-
-// pickInterfaceAddress picks, from the output of `ip -4 -o addr show`, the address that the
-// agent's template takes: the first one of a card that fits, without the networks 127.0.0.0/8 and
-// 169.254.0.0/16.
-func pickInterfaceAddress(out string, card config.Card) (netip.Addr, bool) {
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		if len(f) < 4 || f[2] != "inet" {
-			continue
-		}
-		p, err := netip.ParsePrefix(f[3])
-		if err != nil || p.Addr().IsLoopback() || p.Addr().IsLinkLocalUnicast() || !card.Matches(strings.TrimSuffix(f[1], ":")) {
-			continue
-		}
-		return p.Addr(), true
-	}
-	return netip.Addr{}, false
-}
-
 // allocMigrateExtras is the rule of the direct migration port
 // (network.ports.alloc_migrate) on a node that runs a client: tcp, from
 // tuning.firewall.migrate_cidrs of the node's datacenter, or else from the
@@ -247,11 +156,9 @@ func pickInterfaceAddress(out string, card config.Card) (netip.Addr, bool) {
 // client in the same datacenter, the node itself included. There is never a
 // path between datacenters: their data goes through the servers.
 //
-// A cluster address that is an interface template is the address
-// resolveAllocMigrateAddresses read from the node. A node with no IP
-// address (not read, or a DNS name) is left out, with one warning per
-// datacenter and apply (a node that was not reached is named by the warning
-// of the pre-pass). With no source at all the rule is not added: empty
+// A node with no IP address (a DNS name) is left out, with one warning per
+// datacenter and apply, and so is one whose address nobody knows, which
+// resolveAddresses names. With no source at all the rule is not added: empty
 // sources would mean any.
 func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 	if t.isWindows() || !t.needsClient() {
@@ -273,15 +180,12 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 				return
 			}
 			key := config.NodeKey(n)
-			raw := discovery.ResolveNodeAddress(p, n)
-			addr, err := netip.ParseAddr(raw)
-			if err != nil {
-				addr, err = netip.ParseAddr(r.allocMigrateAddrs[key])
+			if r.addrs.unknown[key] {
+				return
 			}
+			addr, err := netip.ParseAddr(n.Address())
 			if err != nil {
-				if !r.allocMigrateUnreached[key] {
-					unresolved = append(unresolved, key)
-				}
+				unresolved = append(unresolved, key)
 				return
 			}
 			if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !known[src] {
@@ -314,17 +218,18 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 }
 
 // firstWarning is true once per key and apply: the unresolved-address
-// warnings are printed once per datacenter, not once per node, and the one
-// of warnStoppedServers once per server.
+// warnings are printed once per datacenter, not once per node, and those of a
+// check that can run again once per server (warnStoppedServers,
+// resolveAddresses).
 func (r *Runner) firstWarning(key string) bool {
-	r.allocMigrateMu.Lock()
-	defer r.allocMigrateMu.Unlock()
-	if r.allocMigrateWarned == nil {
-		r.allocMigrateWarned = map[string]bool{}
+	r.warnedMu.Lock()
+	defer r.warnedMu.Unlock()
+	if r.warned == nil {
+		r.warned = map[string]bool{}
 	}
-	if r.allocMigrateWarned[key] {
+	if r.warned[key] {
 		return false
 	}
-	r.allocMigrateWarned[key] = true
+	r.warned[key] = true
 	return true
 }

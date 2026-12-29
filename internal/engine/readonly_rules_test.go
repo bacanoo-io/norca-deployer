@@ -226,7 +226,7 @@ func TestPreviewNodes_Checks(t *testing.T) {
 // The addresses of an interface template are read before the nodes are prepared,
 // so the firewall of a client lets the others in.
 func TestApply_InterfaceAddresses(t *testing.T) {
-	c := newReadCluster(t, allocMigrateVPNPlan+"tuning: {apply_firewall_rules: true}\n")
+	c := newReadCluster(t, allocMigrateVPNPlan)
 	for host, h := range c.hosts {
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			last := host[strings.LastIndex(host, ".")+1:]

@@ -88,17 +88,12 @@ type Runner struct {
 	// be open, by config.NodeKey, with their address in the list of installed nodes. Only set
 	// if a rule of the run has their address.
 	libvirtLeaving map[string]string
-	// allocMigrateAddrs are the real cluster addresses, by config.NodeKey,
-	// of the client nodes whose address in the plan is an interface
-	// template, read once before the nodes are prepared
-	// (resolveAllocMigrateAddresses). allocMigrateUnreached are the keys of
-	// the template nodes that could not be read. Read-only while the nodes
-	// are prepared in parallel; allocMigrateWarned (by datacenter) is
-	// guarded by allocMigrateMu.
-	allocMigrateAddrs     map[string]string
-	allocMigrateUnreached map[string]bool
-	allocMigrateWarned    map[string]bool
-	allocMigrateMu        sync.Mutex
+	// addrs are the addresses of the nodes whose plan names a network card
+	// (resolveAddresses). Read-only while the nodes are prepared in parallel.
+	addrs foundAddresses
+	// warned are the warnings that firstWarning gave.
+	warned   map[string]bool
+	warnedMu sync.Mutex
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -538,14 +533,14 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 			return nil
 		},
 		func() error { return r.checkLimited(all) },
+		// The addresses on the network cards that the plan names: the checks after
+		// this one, and all files, need them.
+		func() error { return r.resolveAddresses(masters, all) },
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is
 		// prepared: a node prepared early must know its peers prepared later.
 		func() error { return r.resolveMigrationAddresses(all) },
-		// The real addresses of the clients whose cluster address is an
-		// interface template, for the direct migration port of the firewall.
-		func() error { r.resolveAllocMigrateAddresses(all); return nil },
-		func() error { r.resolveLeftOutAddresses(all); return nil },
+		func() error { return r.resolveLeftOutAddresses(all) },
 		// The CA, the gossip key and the bootstrap secret that a new cluster
 		// gets are kept only once no node was found set up with another CA.
 		func() error { return r.checkClusterCA(all) },

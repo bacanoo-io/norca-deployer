@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -559,8 +560,8 @@ func (r *Runner) nodeIdentity(t *target) (pki.Identity, error) {
 	if t.isMaster {
 		role = config.RoleMaster
 		ips := []string{t.node.Host}
-		if t.node.ClusterAddress != "" {
-			ips = append(ips, t.node.ClusterAddress)
+		if addr := cmp.Or(t.node.ClusterAddress, t.node.FoundAddress); addr != "" {
+			ips = append(ips, addr)
 		}
 		var extraDNS []string
 		if p := r.plan.Security.PKI; p != nil {

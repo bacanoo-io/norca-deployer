@@ -32,7 +32,7 @@ func TestPreviewNodes_HangInChecks(t *testing.T) {
 		"the key of a certificate":  {"/client-key.pem", true},
 		"the record of libvirt":     {libvirt.RecordPath, false},
 		"the CA of libvirt":         {libvirtHostCAPath, false},
-		"the addresses of the node": {"ip -4 -o addr show 2>", false},
+		"the addresses of the node": {linuxCards, false},
 		"the migration interface":   {"ip -4 -o addr show dev ", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -65,7 +65,7 @@ func TestPreviewNodes_HangInChecks(t *testing.T) {
 						asked.Store(true)
 						return
 					}
-					if !asked.Load() || !stopped.Load() && !strings.Contains(what, tt.what) {
+					if !asked.Load() || !stopped.Load() && (!strings.Contains(what, tt.what) || tt.what == linuxCards && what != linuxCards) {
 						return
 					}
 					stopped.Store(true)

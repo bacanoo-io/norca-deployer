@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
@@ -404,10 +403,9 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
-	// The address it advertised, when the plan names it (not an interface
-	// template, resolved on the node).
+	// The address it advertised, when somebody knows it.
 	var rpc string
-	if addr := discovery.ResolveNodeAddress(r.plan, &d.NodeConfig); addr != "" && !strings.Contains(addr, "{{") {
+	if addr := r.leavingAddress(d); addr != "" {
 		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
 	}
 	var res []raftServer
