@@ -38,9 +38,10 @@ type InstalledNode struct {
 	Moved bool `json:"moved,omitempty"`
 	// AgentAddress is the address on its network card with which the agent of the node last
 	// started, as far as an apply knows it. The agent keeps it until its next start, whatever
-	// the card has by then. Only an apply that found the agent healthy writes it, so it stays
-	// when an apply fails, which has the new address in ClusterAddress already. It is empty for
-	// a node whose plan names no card, and in the list of an older deployer.
+	// the card has by then. An apply writes that of a server when it has started it, and that of a
+	// client when its agent is healthy. So it stays when an apply fails before that, which has the
+	// new address in ClusterAddress already. It is empty for a node whose plan names no card, and
+	// in the list of an older deployer.
 	AgentAddress string `json:"agent_address,omitempty"`
 }
 

@@ -469,16 +469,37 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 				e.MigrationAddress = rec.Address
 			}
 			e.ClusterAddress = r.addressOnCard(t.node)
-			if _, ok := r.plan.AddressCard(t.node); !ok {
-				e.AgentAddress = ""
-			} else if addr := r.addrs.found[key]; addr != "" {
-				e.AgentAddress = addr
-			}
+			r.keepAgentAddress(t, e)
 			e.Moved = e.Moved || moved // until addressesKnown
 			changed = true
 		}
 	}
 	if !changed {
+		return nil
+	}
+	return r.saveInstalled()
+}
+
+// keepAgentAddress writes the address with which the agent of a node started into its entry of the
+// list, and says whether that changed it. A plan without a network card tells the address itself.
+func (r *Runner) keepAgentAddress(t *target, e *state.InstalledNode) (changed bool) {
+	before := e.AgentAddress
+	if _, card := r.plan.AddressCard(t.node); !card {
+		e.AgentAddress = ""
+	} else if addr := r.addrs.found[config.NodeKey(t.node)]; addr != "" {
+		e.AgentAddress = addr
+	}
+	return e.AgentAddress != before
+}
+
+// recordAgentAddress writes the address of a server whose agent has just started into the list.
+func (r *Runner) recordAgentAddress(t *target) error {
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	if r.installed == nil {
+		return nil
+	}
+	if e := r.installed.Nodes[config.NodeKey(t.node)]; e == nil || !r.keepAgentAddress(t, e) {
 		return nil
 	}
 	return r.saveInstalled()

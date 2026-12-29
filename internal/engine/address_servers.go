@@ -24,13 +24,19 @@ import (
 // that listens on all addresses sees a leader in the meantime, so its vote gets that time too.
 var movedTimeout = 5 * time.Minute
 
-// lostServers are the servers that run with an address that their network card no longer has, and
-// that see no leader, with their old address. Only their restart brings them back. One that sees a
-// leader started again by itself since the last apply.
+// lostServers are the servers that run and see no leader, because their agent has an address that
+// their network card no longer has, or because an earlier apply restarted them with another address
+// and did not see them healthy. Only their restart brings them back. Each has the address that the
+// others do not reach, "" for the second kind. A server that sees a leader started again by itself
+// since the last apply.
 func (r *Runner) lostServers(masters []*target) map[*target]string {
 	lost := map[*target]string{}
 	for _, t := range masters {
-		if before, moved := r.agentMoved(t.node); moved && t.wasRunning {
+		before, moved := r.agentMoved(t.node)
+		if !moved {
+			before = ""
+		}
+		if t.wasRunning && (moved || t.openRestart && r.addressPending(t.node)) {
 			if ok, _ := t.cli(r, "").healthy(0); !ok {
 				lost[t] = before
 			}
@@ -39,15 +45,40 @@ func (r *Runner) lostServers(masters []*target) map[*target]string {
 	return lost
 }
 
+// readOpenRestarts asks the servers that a limited run leaves out whether an earlier apply left their
+// restart open. The others were asked when they were prepared (loadRestartMarker).
+func readOpenRestarts(masters []*target) (err error) {
+	for _, t := range masters {
+		if t.leftOut {
+			if t.openRestart, err = t.conn.FileExists(restartMarker(t)); err != nil {
+				return fmt.Errorf("node [%s]: restart marker: %w", t.node.Host, err)
+			}
+		}
+	}
+	return nil
+}
+
+// addressPending says whether a node has another address than before, and no apply has brought that to
+// its end.
+func (r *Runner) addressPending(n *config.NodeConfig) bool {
+	if r.installed == nil {
+		return false
+	}
+	e := r.installed.Nodes[config.NodeKey(n)]
+	_, moved := r.moved(n)
+	return moved || e != nil && e.Moved
+}
+
 // restartOrder are the servers in the order of the rolling restart: first those that are lost, as
 // no other one may restart before all are healthy, then the others whose address changed, which can
-// still miss their vote, and then the rest as the plan has them.
+// still miss their vote, and then the rest as the plan has them. One that an earlier apply restarted
+// with another address, without seeing its vote, is among those whose address changed.
 func (r *Runner) restartOrder(masters []*target, lost map[*target]string) []*target {
 	rank := func(t *target) int {
-		if lost[t] != "" {
+		if _, away := lost[t]; away {
 			return 0
 		}
-		if _, moved := r.agentMoved(t.node); moved {
+		if _, moved := r.agentMoved(t.node); moved || t.openRestart && r.addressPending(t.node) {
 			return 1
 		}
 		return 2
@@ -59,18 +90,21 @@ func (r *Runner) restartOrder(masters []*target, lost map[*target]string) []*tar
 
 // lostHint says what the lost servers have to do with a server o that is not healthy.
 func lostHint(o *target, masters []*target, lost map[*target]string) string {
-	if len(lost) == 0 {
-		return ""
-	}
-	if lost[o] != "" { // the run leaves it out, as it restarts the others first
+	if before, away := lost[o]; away { // the run leaves it out, as it restarts the others first
+		if before == "" {
+			return "\n  An earlier apply left its restart open. An apply that selects it restarts it first"
+		}
 		return fmt.Sprintf("\n  Its agent still has the address %s, and its network card has %s now, so the others do not reach it. "+
-			"An apply that selects it restarts it first", lost[o], o.node.Address())
+			"An apply that selects it restarts it first", before, o.node.Address())
 	}
 	var names []string
 	for _, t := range masters {
 		if lost[t] != "" {
 			names = append(names, fmt.Sprintf("%s (%s, and %s now)", config.NodeKey(t.node), lost[t], t.node.Address()))
 		}
+	}
+	if len(names) == 0 {
+		return ""
 	}
 	return fmt.Sprintf("\n  The agents of these servers still have the addresses from before, so the others do not reach them: %s.\n"+
 		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. "+
@@ -94,7 +128,7 @@ func (c addressChange) says() string {
 }
 
 // addressChange tells what the next restart of a server does to its address. It has to be asked
-// before, as the list has the new address when the server is done. It is no change
+// before, as the restart writes the new address into the list (recordAgentAddress). It is no change
 // for a server that nobody knows yet, and when nobody knows the address that it gets: a script of the
 // plan can have made the card.
 func (r *Runner) addressChange(t *target) addressChange {
@@ -113,10 +147,28 @@ func (r *Runner) addressChange(t *target) addressChange {
 	a, known := plainAddr(before)
 	b, isAddr := plainAddr(now)
 	same := before == now || known && isAddr && a == b
-	if before != "" && !same {
+	switch {
+	case before != "" && !same:
 		return addressChange{changed: true, before: before}
+	case t.openRestart && r.addressPending(t.node): // it restarted already, and nobody saw its vote
+		return addressChange{changed: true}
 	}
 	return addressChange{changed: card && before == ""}
+}
+
+// restartServer starts the agent of a server, or restarts it. It has its address from the start on, so
+// that comes into the list at once: if the card gets the address from before back, the agent has
+// to restart again, also when this run stops before it is healthy.
+func (r *Runner) restartServer(t *target) (addressChange, error) {
+	change := r.addressChange(t)
+	err := t.serviceManager().Restart(t.conn, t.paths)
+	if err == nil {
+		err = r.recordAgentAddress(t)
+	}
+	if err != nil {
+		return change, fmt.Errorf("node [%s]: %w", t.node.Host, err)
+	}
+	return change, nil
 }
 
 // waitJoined waits after the start of the agent of a server until it is healthy and has its vote.

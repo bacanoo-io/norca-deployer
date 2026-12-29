@@ -235,6 +235,8 @@ type target struct {
 	reasons []string
 	// markerWritten: the restart marker is on the node (restartMarker).
 	markerWritten bool
+	// openRestart: the marker is from an earlier apply (loadRestartMarker, readOpenRestarts).
+	openRestart bool
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
@@ -996,7 +998,7 @@ func (r *Runner) loadRestartMarker(t *target) error {
 	if pending {
 		r.printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
 		t.restartFor(true, RestartLeftOpen)
-		t.markerWritten = true
+		t.markerWritten, t.openRestart = true, true
 	}
 	return nil
 }
@@ -1114,8 +1116,8 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.printf("    New cluster: starting all %d servers\n", len(masters))
 		}
 		for _, t := range masters {
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			if _, err := r.restartServer(t); err != nil {
+				return err
 			}
 		}
 		for _, t := range masters {
@@ -1125,6 +1127,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.restartDone(t)
 		}
 	} else {
+		if err := readOpenRestarts(masters); err != nil {
+			return fmt.Errorf("%w (no server was restarted)", err)
+		}
 		// Servers whose agent is not running (added to the plan, or
 		// stopped) start first: they join the running servers through
 		// their retry_join list and become Raft peers, so that the servers
@@ -1144,9 +1149,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				break
 			}
 			r.printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
-			change := r.addressChange(t)
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			change, err := r.restartServer(t)
+			if err != nil {
+				return err
 			}
 			started, changes[t] = append(started, t), change
 		}
@@ -1180,9 +1185,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
-			change := r.addressChange(t)
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			change, err := r.restartServer(t)
+			if err != nil {
+				return err
 			}
 			delete(lost, t)
 			if err := r.waitJoined(t, masters, change, expectPeers-len(lost)); err != nil {
@@ -1287,7 +1292,8 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 func (r *Runner) othersHealthy(t *target, masters []*target, lost map[*target]string) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	for _, o := range masters {
-		if o == t || lost[t] != "" && lost[o] != "" {
+		_, away := lost[o]
+		if _, bothAway := lost[t]; o == t || away && bothAway {
 			continue
 		}
 		cli := o.cli(r, "")

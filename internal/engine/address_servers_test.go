@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -386,7 +387,8 @@ func TestApply_MostServersMoved(t *testing.T) {
 	f.move("10.0.0.2", "10.8.0.2")
 	f.move("10.0.0.3", "10.8.0.3")
 	run = c.limitedApply(t, nil)
-	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	// The first run found other addresses and did not come to its end, so these two are first.
+	f.restartsOnly(t, run, "10.0.0.2", "10.0.0.3", "10.0.0.1")
 	if strings.Contains(run.out, "its vote") {
 		t.Errorf("it waits for a vote that nobody lost:\n%s", run.out)
 	}
@@ -428,6 +430,82 @@ func TestApply_VoteDoesNotCome(t *testing.T) {
 	f.events, f.votes = nil, votes
 	patience()
 	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.2", "10.0.0.1", "10.0.0.3")
+}
+
+// The agent of a server has the address with which it started, also when the run stopped before the
+// vote. So the server is cut off when its card gets the address from before back, and the next
+// apply restarts it first.
+func TestApply_CardGoesBack(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.move("10.0.0.2", "10.8.0.72")
+	patience := noPatience(t, c)
+	votes := f.votes
+	f.votes = func(*raftEntry) bool { return false }
+	if run := c.limitedApply(t, nil); run.err == nil || !strings.Contains(run.err.Error(), "not a voter again") {
+		t.Fatalf("err = %v", run.err)
+	}
+	want := map[string]string{"s1": "10.8.0.1", "s2": "10.8.0.72", "s3": "10.8.0.3", "c1": "10.8.0.9"}
+	if got := c.agentAddresses(t); !maps.Equal(got, want) {
+		t.Errorf("the list has the agents with %v, want %v", got, want)
+	}
+	if there, err := c.hosts["10.0.0.2"].FileExists("/var/lib/norca-deployer/restart-pending"); err != nil || !there {
+		t.Errorf("the restart marker is there: %t, %v", there, err)
+	}
+	f.events, f.votes = nil, votes
+	patience()
+	f.move("10.0.0.2", "10.8.0.2")
+	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.2", "10.0.0.1", "10.0.0.3")
+	if e := f.entry("10.0.0.2"); !e.voter || e.addr != "10.8.0.2" {
+		t.Errorf("the server is in Raft as %+v", e)
+	}
+}
+
+// The servers of a stopped cluster start at the same time. If none is healthy in time, the list has
+// the addresses with which they started all the same.
+func TestApply_StoppedClusterMoved(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	for _, m := range c.plan.Inventory.Masters {
+		stopAgent(c.hosts[m.Host])
+	}
+	f.move("10.0.0.2", "10.8.0.72")
+	noPatience(t, c)
+	f.slow = 1000
+	run := c.limitedApply(t, func(r *Runner) { r.StartStoppedCluster = true })
+	if run.err == nil || !strings.Contains(run.err.Error(), "node [10.0.0.1] not healthy after 0s") {
+		t.Fatalf("err = %v\n%s", run.err, run.out)
+	}
+	if got := c.agentAddresses(t); got["s2"] != "10.8.0.72" {
+		t.Errorf("the list has the agents with %v", got)
+	}
+}
+
+// Two of five servers have another address. An apply restarted the first one, and it was not healthy.
+// The next apply restarts it again, although the other one is not healthy either.
+func TestApply_MovedServerNotHealthy(t *testing.T) {
+	for _, limit := range [][]string{nil, {"s2"}, {"s3"}} {
+		t.Run(strings.Join(limit, ""), func(t *testing.T) {
+			c, f := appliedRaftServers(t, serversPlan(5))
+			f.move("10.0.0.2", "10.8.0.72")
+			f.move("10.0.0.3", "10.8.0.73")
+			patience := noPatience(t, c)
+			f.starting["10.0.0.2"], f.slow = 1000, 1000
+			if run := c.limitedApply(t, nil); run.err == nil || !strings.Contains(run.err.Error(), "node [10.0.0.2] not healthy after 0s: no leader elected yet") {
+				t.Fatalf("err = %v", run.err)
+			}
+			f.restartsOnly(t, &limitedRun{}, "10.0.0.2")
+			patience()
+			f.slow = 0
+			order := []string{"10.0.0.2", "10.0.0.3", "10.0.0.1", "10.0.0.4", "10.0.0.5"}
+			switch {
+			case limit == nil:
+			case limit[0] == "s2":
+				order = order[:1]
+			default:
+				order = order[1:2]
+			}
+			f.restartsOnly(t, c.limitedApply(t, nil, limit...), order...)
+		})
+	}
 }
 
 // A server with another address gets its time, however short health_timeout is: the others have to
@@ -627,6 +705,7 @@ func TestAddressChange(t *testing.T) {
 		node    config.NodeConfig // the others come from the plan
 		found   string            // on the card
 		stopped bool
+		pending bool // an earlier apply left the restart open
 		entry   *state.InstalledNode
 		want    addressChange
 		vote    string
@@ -636,6 +715,10 @@ func TestAddressChange(t *testing.T) {
 			want: addressChange{changed: true, before: "10.8.0.9"}, vote: "10.8.0.1"},
 		{name: "the first card", card: true, found: "10.8.0.1", entry: &state.InstalledNode{}, want: addressChange{changed: true}, vote: "10.8.0.1"},
 		{name: "a card that is not there yet", card: true, entry: &state.InstalledNode{AgentAddress: "10.8.0.9"}, vote: "10.0.0.1"},
+		{name: "restarted before, without its vote", card: true, found: "10.8.0.1", pending: true,
+			entry: &state.InstalledNode{AgentAddress: "10.8.0.1", Moved: true}, want: addressChange{changed: true}, vote: "10.8.0.1"},
+		{name: "not restarted before", card: true, found: "10.8.0.1", pending: true,
+			entry: &state.InstalledNode{AgentAddress: "10.8.0.1", ClusterAddress: "10.8.0.1"}, vote: "10.8.0.1"},
 		{name: "a new server", card: true, found: "10.8.0.1", stopped: true, vote: "10.8.0.1"},
 		{name: "one whose first apply failed", card: true, found: "10.8.0.1", stopped: true,
 			entry: &state.InstalledNode{State: state.StateInstalling}, vote: "10.8.0.1"},
@@ -675,7 +758,7 @@ func TestAddressChange(t *testing.T) {
 			}
 			r.addrs.found = map[string]string{"s1": tt.found}
 			masters := r.targets(plan.Inventory.Masters, true)
-			masters[0].wasRunning = !tt.stopped
+			masters[0].wasRunning, masters[0].openRestart = !tt.stopped, tt.pending
 			if got := r.addressChange(masters[0]); got != tt.want {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
