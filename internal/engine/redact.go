@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -30,6 +31,8 @@ type redactor struct {
 	// words are the short ones. They count only where they stand alone, because
 	// they can be a part of any other word.
 	words []string
+	// escaped finds the secrets that can be in an address.
+	escaped func() []*regexp.Regexp
 }
 
 const (
@@ -43,7 +46,7 @@ const (
 
 func newRedactor(secrets []string) *redactor {
 	res := &redactor{}
-	var long []string
+	var long, whole []string
 	add := func(s string) {
 		if n := utf8.RuneCountInString(s); n >= minSecretPart {
 			long = append(long, s)
@@ -53,6 +56,7 @@ func newRedactor(secrets []string) *redactor {
 	}
 	for _, s := range secrets {
 		s = strings.TrimSpace(s)
+		whole = append(whole, s)
 		add(s)
 		for _, e := range encodings(s) {
 			if len(e) >= minSecretPart {
@@ -76,6 +80,15 @@ func newRedactor(secrets []string) *redactor {
 	}
 	res.long = strings.NewReplacer(pairs...)
 	slices.SortFunc(res.words, func(a, b string) int { return len(b) - len(a) })
+	res.escaped = sync.OnceValue(func() []*regexp.Regexp {
+		var forms []*regexp.Regexp
+		for _, s := range whole {
+			if re := escapedForm(s); re != nil {
+				forms = append(forms, re)
+			}
+		}
+		return forms
+	})
 	return res
 }
 
@@ -140,9 +153,7 @@ func replaceWord(text, word string) string {
 
 // secretForms are secrets that nobody has to know to find them. $1 and $2 stay.
 var secretForms = []*regexp.Regexp{
-	// The login and the query of a URL.
-	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/"'<>@]*(@)`),
-	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/"'<>@:]*:[^\s"'<>@]*(@)`),
+	// The query of a URL. hideLogins has its login.
 	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>?]*\?)[^\s"'<>]+()`),
 	regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+()`),
 }
@@ -150,9 +161,7 @@ var secretForms = []*regexp.Regexp{
 // secretTexts are those that only a message can have.
 var secretTexts = []*regexp.Regexp{
 	regexp.MustCompile(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(-----END [A-Z0-9 ]*-----|$)`),
-	regexp.MustCompile(`(?i)(\bauthorization["']?\s*[:=]\s*)[^\r\n]+()`),
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key|credentials?|encrypt)[\w.-]*` +
-		`(?:["']?\s*=\s*|["']\s*:\s*))(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;)]+)()`),
+	regexp.MustCompile(`(?i)(\b(?:authorization|x-[\w-]*(?:token|key|secret|auth)[\w-]*)["']?\s*[:=]\s*)[^\r\n]+()`),
 }
 
 // line is a line of a file.
@@ -161,6 +170,7 @@ func (r *redactor) line(s string) string {
 	for _, w := range r.words {
 		s = replaceWord(s, w)
 	}
+	s = hideLogins(r.hideEscaped(s))
 	for _, re := range secretForms {
 		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
 	}
@@ -179,11 +189,11 @@ func (r *redactor) lines(s string) string {
 // text is a message: an error, a warning, what a step does. It is safe for a
 // terminal.
 func (r *redactor) text(s string) string {
-	s = r.line(strings.ReplaceAll(s, "\r\n", "\n"))
+	s = r.line(r.hideBase64Lines(strings.ReplaceAll(s, "\r\n", "\n")))
 	for _, re := range secretTexts {
 		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
 	}
-	return printable(s, "\n\t")
+	return printable(hideNamedValues(s), "\n\t")
 }
 
 // title is a message of one line.
