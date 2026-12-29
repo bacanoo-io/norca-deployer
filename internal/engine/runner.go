@@ -138,6 +138,13 @@ type Runner struct {
 	// differ, and not only the first ones.
 	FullDiff bool
 
+	// PlanStacks makes a run that only reads send a Rigger stack that changed to
+	// the servers, which plan it: so the user sees what happens to its releases.
+	// The servers do not run it, but they can store the kinds of the releases,
+	// and they publish an event and an audit record for each secret of the stack
+	// that they read. Without it a plan says that the stack changed, and why.
+	PlanStacks bool
+
 	// reading is set in a run that only reads (openReadOnly).
 	reading *reading
 }
@@ -1539,6 +1546,9 @@ var earlierClusterRecords = []string{"acl-policies", "secrets", "node-pools", "n
 // For a cluster that has them (one that was only stopped) everything is
 // written again, which changes nothing.
 func (r *Runner) forgetEarlierCluster() error {
+	if r.reading != nil {
+		return state.ErrReadOnly
+	}
 	var moved []string
 	for _, kind := range earlierClusterRecords {
 		aside, err := setAside(r.store.Path(kind))

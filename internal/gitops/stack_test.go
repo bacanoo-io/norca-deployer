@@ -1182,3 +1182,26 @@ func TestPlan_ConflictWait(t *testing.T) {
 		})
 	}
 }
+
+func TestStackPlan_Summary(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		plan  StackPlan
+		prune bool
+		want  string
+	}{
+		{"nothing", StackPlan{Releases: []ReleasePlan{{Action: actionUnchanged}, {Action: actionDisabled}}, Secrets: []SecretPlan{{Path: "a", Action: secretKeep}}}, true, ""},
+		{"one and more", StackPlan{Releases: []ReleasePlan{{Action: "upgrade"}, {Action: "install"}, {Action: "install"}}}, false, "2 releases to install, 1 release to upgrade"},
+		{"kept without prune", StackPlan{Releases: []ReleasePlan{{Action: actionRemove}}}, false, ""},
+		{"removed with prune", StackPlan{Releases: []ReleasePlan{{Action: actionRemove}}}, true, "1 release to remove"},
+		{"taken over, though unchanged", StackPlan{Releases: []ReleasePlan{{Action: actionUnchanged, TakesOver: "other"}}}, false, "1 release to take over"},
+		{"secrets and values", StackPlan{Generate: []string{"a", "b"}, Secrets: []SecretPlan{{Path: "a", Action: "create"}}}, false, "1 secret to write, 2 values to generate"},
+		{"not all seen", StackPlan{Releases: []ReleasePlan{{Action: "upgrade", Changes: []ResourceChange{{NotChecked: "no right"}}}}}, false, "1 release to upgrade, the token may not read all of it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.plan.Summary(tt.prune); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

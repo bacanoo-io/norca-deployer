@@ -1,0 +1,462 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// Preview is what an apply would do on the nodes and in the cluster.
+type Preview struct {
+	Nodes   []NodePlan
+	Cluster []ClusterChange
+}
+
+// ClusterChange is something that an apply would do after the nodes, over the API
+// of the cluster. It has no secret.
+type ClusterChange struct {
+	// Kind is a connector.ChangeKind: create, update, delete; run for what goes to
+	// the servers at each apply, which decide what changes; and unknown for what
+	// could not be compared.
+	Kind string
+	// Name is what changes, Detail says more. It starts with "not compared: "
+	// for the kinds run and unknown.
+	Name, Detail string
+}
+
+const (
+	notCompared  = "not compared: "
+	sinceApply   = "changed since the last apply"
+	noApplyYet   = "not written by an apply yet"
+	byFirstApply = "made by the first apply"
+)
+
+// stackConflictWait is how long a plan waits for another operation of a stack.
+var stackConflictWait = 30 * time.Second
+
+// Preview is PreviewNodes with the changes of the cluster, which it reads through
+// the first server of the plan. The nodes are there whatever the cluster answers.
+// token is that of the requests; "" is the management token of the deployer.
+func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
+	defer r.closeReadOnly()
+	masters, clients, err := r.readNodes(ctx)
+	if r.reading == nil {
+		return Preview{}, err
+	}
+	res := Preview{Nodes: r.nodePlans(slices.Concat(masters, clients))}
+	if err == nil && len(masters) > 0 {
+		res.Cluster = r.PreviewCluster(ctx, masters[0], token)
+	}
+	if err == nil && r.reading.ctx.Err() != nil {
+		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
+	}
+	return res, r.redactor().err(err)
+}
+
+// clusterReads names the requests of a plan that change nothing in the cluster.
+// The servers answer the plan of a stack without running it, but may store and
+// publish something on the way (Runner.PlanStacks).
+func clusterReads(planStacks bool) func(method, path string) bool {
+	return func(method, path string) bool {
+		path, _, _ = strings.Cut(path, "?")
+		switch method + " " + path {
+		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
+			"GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			return true
+		case "PUT /v1/rigger/stack/plan":
+			return planStacks
+		}
+		name, ok := strings.CutPrefix(path, "/v1/namespace/")
+		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
+	}
+}
+
+// rightError says which right the token of a plan lacks.
+type rightError struct{ right string }
+
+func (e *rightError) Error() string { return "the token has no right " + e.right }
+
+// rightAPI is the API of the cluster for a request that needs a right.
+type rightAPI struct {
+	gitops.APIClient
+
+	right string
+}
+
+func (a rightAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	status, out, err := a.APIClient.API(ctx, method, path, body)
+	if err == nil && status == http.StatusForbidden {
+		return status, "", &rightError{a.right}
+	}
+	return status, out, err
+}
+
+// clusterRead compares the cluster with the plan.
+type clusterRead struct {
+	*Runner
+
+	ctx     context.Context
+	client  gitops.APIClient
+	changes []ClusterChange
+}
+
+func (c *clusterRead) add(kind connector.ChangeKind, name, detail string) {
+	c.changes = append(c.changes, ClusterChange{string(kind), name, detail})
+}
+
+// unknown says that something was not compared, and why.
+func (c *clusterRead) unknown(name string, err error) {
+	why := err.Error()
+	if right, ok := errors.AsType[*rightError](err); ok {
+		why = right.Error()
+	}
+	if c.ctx.Err() != nil {
+		why = "interrupted"
+	}
+	c.add(connector.ChangeUnknown, name, notCompared+why)
+}
+
+func (c *clusterRead) api(right string) gitops.APIClient { return rightAPI{c.client, right} }
+
+// get reads path into v, and says whether it is there.
+func (c *clusterRead) get(path, right string, v any) (bool, error) {
+	status, out, err := c.api(right).API(c.ctx, http.MethodGet, path, nil)
+	switch {
+	case err != nil:
+		return false, err
+	case status == http.StatusNotFound:
+		return false, nil
+	case status != http.StatusOK:
+		return false, fmt.Errorf("HTTP %d: %s", status, out)
+	}
+	return true, json.Unmarshal([]byte(out), v)
+}
+
+// clusterPart is a step of postClusterTasks. Those with a run are compared over
+// the API.
+type clusterPart struct {
+	name string
+	has  bool
+	run  func(*clusterRead) error
+}
+
+// PreviewCluster says what the steps of an apply after the nodes would change,
+// over the open connection of the first server, in their order. It belongs to a
+// run that only reads. A part that cannot be compared says why and leaves the
+// others alone.
+func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string) []ClusterChange {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(r.reading.ctx, cancel)()
+	c := &clusterRead{Runner: r, ctx: ctx}
+
+	for _, d := range r.decom {
+		c.add(connector.ChangeDelete, "node "+cmp.Or(d.Hostname, d.Host), "the apply decommissions it; what it removes on the machine is not compared")
+	}
+	why := c.connect(first, token)
+	p := r.plan
+	for _, part := range []clusterPart{
+		{"autopilot configuration", p.Autopilot != nil, (*clusterRead).autopilot},
+		{"link CA", p.Security.RegionLinks != nil, (*clusterRead).linkCA},
+		{"ACL policies", p.Security.ACL != nil && p.Security.ACL.Enabled && len(p.Security.ACL.Policies) > 0, (*clusterRead).policies},
+		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
+		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
+		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
+		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
+		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
+	} {
+		if !part.has {
+			continue
+		}
+		err := why
+		if err == nil && ctx.Err() == nil {
+			err = part.run(c)
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			c.unknown(part.name, err)
+		}
+	}
+	const everyTime = notCompared + "it runs at every apply"
+	for _, b := range p.AllGitOpsBindings() {
+		c.add(connector.ChangeRun, "GitOps binding "+b.Name, everyTime)
+	}
+	if p.Tree != nil {
+		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
+	}
+	for _, cert := range r.localClientCerts() {
+		c.add(connector.ChangeUnknown, "local certificate "+filepath.Base(cert.certPath), notCompared+"the apply issues it when it is due")
+	}
+
+	out := r.redactor()
+	for i := range c.changes {
+		c.changes[i].Name, c.changes[i].Detail = out.title(c.changes[i].Name), out.title(c.changes[i].Detail)
+	}
+	return c.changes
+}
+
+// connect finds out whether the cluster answers, and to the token. It does not
+// wait for it: an apply starts servers, a plan does not.
+func (c *clusterRead) connect(first *target, token string) error {
+	name := config.NodeKey(first.node)
+	switch {
+	case !c.reading.reached[first.node] || first.conn == nil:
+		return fmt.Errorf("the first server %s was not reached", name)
+	case first.lost:
+		return fmt.Errorf("the connection to the first server %s broke", name)
+	case first.isWindows():
+		return fmt.Errorf("the first server %s runs Windows", name)
+	}
+	acl := c.plan.Security.ACL
+	withACL := acl != nil && acl.Enabled
+	if token == "" && withACL {
+		stored, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput))
+		if err != nil {
+			return fmt.Errorf("the management token: %w", err)
+		}
+		if ok {
+			token = stored
+		}
+	}
+	c.reading.keepSecret(token)
+	c.client = remoteAPI{cli: first.cli(c.Runner, token), reads: clusterReads(c.PlanStacks)}
+	if withACL && token == "" {
+		return errors.New("no ACL token: the deployer has no management token of this cluster, and none was given")
+	}
+	if _, err := gitops.ServersRegion(c.ctx, c.client); err != nil {
+		return fmt.Errorf("the servers do not answer: %w", err)
+	}
+	if !withACL {
+		return nil
+	}
+	switch status, out, err := c.client.API(c.ctx, http.MethodGet, "/v1/acl/token/self", nil); {
+	case err != nil:
+		return fmt.Errorf("the servers do not answer: %w", err)
+	case status == http.StatusForbidden || status == http.StatusNotFound:
+		return errors.New("the cluster does not accept the ACL token")
+	case status != http.StatusOK:
+		return fmt.Errorf("the servers do not answer: HTTP %d: %s", status, out)
+	}
+	return nil
+}
+
+func (c *clusterRead) autopilot() error {
+	var live map[string]any
+	ok, err := c.get(autopilotConfigPath, "operator:read", &live)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("the servers have none")
+	}
+	if changed := setAutopilot(live, c.plan.Autopilot); len(changed) > 0 {
+		c.add(connector.ChangeUpdate, "autopilot configuration", strings.Join(changed, ", "))
+	}
+	return nil
+}
+
+func (c *clusterRead) linkCA() error {
+	const name = "link CA"
+	res, err := EnsureLinkCA(c.ctx, c.plan, c.api("operator:read"), LinkCAOptions{ReportOnly: true, Vault: c.vault})
+	switch {
+	case errors.Is(err, errNoLinkRoot):
+		c.add(connector.ChangeCreate, name, byFirstApply)
+		return nil
+	case err != nil:
+		return err
+	}
+	if res.Due != "" {
+		c.add(connector.ChangeUpdate, name, "a new intermediate: "+res.Due)
+	}
+	for _, step := range res.RotationDue {
+		c.add(connector.ChangeUpdate, name, step)
+	}
+	return nil
+}
+
+// written compares what the plan writes with the digest of the last apply. Another
+// digest is a change, as an apply then writes without reading first.
+func (c *clusterRead) written(name, prev, now string) {
+	switch prev {
+	case now:
+	case "":
+		c.add(connector.ChangeCreate, name, noApplyYet)
+	default:
+		c.add(connector.ChangeUpdate, name, sinceApply)
+	}
+}
+
+func (c *clusterRead) policies() error {
+	for i := range c.plan.Security.ACL.Policies {
+		pol := &c.plan.Security.ACL.Policies[i]
+		name := "ACL policy " + pol.Name
+		body, err := c.aclPolicyBody(pol)
+		if err != nil {
+			c.unknown(name, err)
+			continue
+		}
+		prev, _ := c.regionMarker("acl-policies", pol.Name)
+		c.written(name, prev, digest(body))
+	}
+	return nil
+}
+
+func (c *clusterRead) nodePools() error {
+	for i := range c.plan.NodePools {
+		np := &c.plan.NodePools[i]
+		prev, _ := c.regionMarker("node-pools", np.Name)
+		c.written("node pool "+np.Name, prev, digest(nodePoolBody(np)))
+	}
+	return nil
+}
+
+func (c *clusterRead) namespaces() error {
+	for _, ns := range c.plan.EnsuredNamespaces() {
+		if prev, _ := c.regionMarker("namespaces", ns.Name); prev == namespaceDigest(&ns) {
+			continue
+		}
+		name := "namespace " + ns.Name
+		var live map[string]any
+		ok, err := c.get("/v1/namespace/"+url.PathEscape(ns.Name), "to read the namespace "+ns.Name, &live)
+		switch {
+		case err != nil:
+			c.unknown(name, err)
+		case !ok:
+			c.add(connector.ChangeCreate, name, "the cluster has none")
+		case !ns.Implicit && !namespaceMatches(live, &ns.NamespaceConfig):
+			c.add(connector.ChangeUpdate, name, "another description or meta")
+		}
+	}
+	return nil
+}
+
+func (c *clusterRead) secrets() error {
+	for i := range c.plan.Secrets.Bootstrap {
+		b := &c.plan.Secrets.Bootstrap[i]
+		if b.Type == config.SecretTypeSecret && c.plan.Secrets.Store == config.SecretStoreExternal {
+			continue
+		}
+		if err := c.secret(b); err != nil {
+			c.unknown(bootstrapLabel(b), err)
+		}
+	}
+	return nil
+}
+
+// secret compares a secret or a Variable. No value is read from the cluster.
+func (c *clusterRead) secret(b *config.BootstrapSecret) error {
+	name := bootstrapLabel(b)
+	body, _, err := c.bootstrapBody(b)
+	unmade := errors.Is(err, state.ErrReadOnly)
+	if err != nil && !unmade {
+		return err
+	}
+	if b.Overwrite {
+		prev, _ := c.bootstrapMarker(b)
+		if unmade && prev != "" {
+			c.add(connector.ChangeUpdate, name, "a value is "+byFirstApply)
+			return nil
+		}
+		c.written(name, prev, digest(body))
+		return nil
+	}
+	// It is written once, whatever the plan says now.
+	path, right := "/v1/secrets", "list-secrets"
+	if b.Type == config.SecretTypeVariable {
+		path, right = "/v1/vars", "to list variables"
+	}
+	var live []struct{ Path string }
+	query := url.Values{"namespace": {b.Namespace}, "prefix": {b.Path}}
+	ok, err := c.get(path+"?"+query.Encode(), right+" in the namespace "+b.Namespace, &live)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("the servers have no list of it")
+	}
+	if !slices.ContainsFunc(live, func(s struct{ Path string }) bool { return s.Path == b.Path }) {
+		c.add(connector.ChangeCreate, name, "the token sees none in the cluster")
+	}
+	return nil
+}
+
+func (c *clusterRead) nodeScaling() error {
+	vars, err := c.nodeScalingVariables()
+	if err != nil {
+		return err
+	}
+	for _, v := range vars {
+		prev, _ := c.nodeScalingMarker(v)
+		c.written(v.label(), prev, digest(v.body()))
+	}
+	return nil
+}
+
+func (c *clusterRead) stack() error {
+	stack, err := c.loadRiggerStack(c.ctx)
+	if err != nil {
+		return err
+	}
+	name := "Rigger stack " + stack.Name()
+	if err := c.compareStack(name, stack); err != nil {
+		c.unknown(name, err)
+	}
+	return nil
+}
+
+func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
+	run := stack.run(c.Runner)
+	run.ConflictWait = stackConflictWait
+	in := " releases in the namespace " + cmp.Or(stack.Namespace(), "default")
+	check, err := (&gitops.Runner{Client: c.api("to write" + in)}).CheckStack(c.ctx, run)
+	kind := connector.ChangeUpdate
+	switch {
+	case gitops.StatusOf(err) == http.StatusNotFound:
+		if !c.PlanStacks {
+			return errors.New("these servers can't say whether a stack changed")
+		}
+	case err != nil:
+		return err
+	case check.Unchanged:
+		return nil
+	case check.IsNew():
+		kind = connector.ChangeCreate
+	}
+	if !c.PlanStacks {
+		why := check.SendReason()
+		if why == "" {
+			return errors.New("the servers do not say whether it changed; the token needs the right to write" + in)
+		}
+		c.add(kind, name, why)
+		return nil
+	}
+	plan, _, err := (&gitops.Runner{Client: c.api("to read" + in)}).Plan(c.ctx, run)
+	if errors.Is(err, gitops.ErrOperationRuns) {
+		return errors.New("an operation runs")
+	}
+	if err != nil {
+		return err
+	}
+	if what := plan.Summary(run.Prune); what != "" {
+		c.add(kind, name, what)
+	}
+	return nil
+}

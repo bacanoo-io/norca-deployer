@@ -1863,6 +1863,48 @@ func (s *stackSync) ended(ctx context.Context, name string) (*operation, error) 
 	}
 }
 
+// Summary says in one line what an apply of the plan would do, "" for nothing. It
+// has counts and no names.
+func (p *StackPlan) Summary(prune bool) string {
+	counts := map[string]int{}
+	taken, hidden := 0, false
+	for _, rp := range p.Releases {
+		switch {
+		case rp.TakesOver != "":
+			taken++
+		case rp.Action == actionUnchanged, rp.Action == actionDisabled, rp.Action == actionRemove && !prune:
+		default:
+			counts[rp.Action]++
+			hidden = hidden || slices.ContainsFunc(rp.Changes, func(c ResourceChange) bool { return c.NotChecked != "" })
+		}
+	}
+	var parts []string
+	add := func(n int, one, what string) {
+		switch {
+		case n == 1:
+			parts = append(parts, "1 "+one+what)
+		case n > 1:
+			parts = append(parts, fmt.Sprintf("%d %ss%s", n, one, what))
+		}
+	}
+	for _, action := range slices.Sorted(maps.Keys(counts)) {
+		add(counts[action], "release", " to "+action)
+	}
+	add(taken, "release", " to take over")
+	changed := 0
+	for _, sp := range p.Secrets {
+		if sp.Action != secretKeep {
+			changed++
+		}
+	}
+	add(changed, "secret", " to write")
+	add(len(p.Generate), "value", " to generate")
+	if hidden {
+		parts = append(parts, "the token may not read all of it")
+	}
+	return strings.Join(parts, ", ")
+}
+
 // reportPlan reports a plan, once while it stays the same, and returns
 // whether an apply would change something: a release to install, upgrade
 // or, with prune, remove; a secret to write; a value to generate.

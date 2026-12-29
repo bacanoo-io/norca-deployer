@@ -501,6 +501,10 @@ func linkRenewal(st linkCAStatus, now time.Time) string {
 	return ""
 }
 
+// errNoLinkRoot marks the error of a link root that the next apply makes. It has
+// no text of its own.
+var errNoLinkRoot = errors.New("")
+
 // missingLinkRoot returns why the step may not create the link root that
 // is not on the deployer machine; nil when it may.
 func missingLinkRoot(st linkCAStatus, region, certPath, keyPath string, auto, mayCreate bool) error {
@@ -515,8 +519,8 @@ func missingLinkRoot(st linkCAStatus, region, certPath, keyPath string, auto, ma
 	case !auto:
 		return fmt.Errorf("security.region_links.ca: the link root %s and its key %s are not there", certPath, keyPath)
 	case !mayCreate:
-		return fmt.Errorf("%s holds no link root and region %q has no link intermediate yet: run norca-deployer apply with "+
-			"this plan to create the root (gitops run and gitops daemon never create one)", dir, region)
+		return fmt.Errorf("%w%s holds no link root and region %q has no link intermediate yet: run norca-deployer apply with "+
+			"this plan to create the root (gitops run and gitops daemon never create one)", errNoLinkRoot, dir, region)
 	}
 	return nil
 }

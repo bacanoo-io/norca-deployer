@@ -21,6 +21,8 @@ const autopilotAttempts = 3
 // the API takes as duration texts ("10s").
 var autopilotDurations = []string{"LastContactThreshold", "ServerStabilizationTime", "StandbyFailoverAfter", "StandbyCooldown"}
 
+const autopilotConfigPath = "/v1/operator/autopilot/configuration"
+
 // applyAutopilot writes the plan's autopilot section into the autopilot
 // configuration of the region, the one the running cluster follows (the
 // autopilot block of norca.hcl counts only when a cluster bootstraps). It
@@ -38,7 +40,7 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 		return nil
 	}
 	const what = "autopilot configuration"
-	const path = "/v1/operator/autopilot/configuration"
+	const path = autopilotConfigPath
 	cli := first.cli(r, token)
 	for attempt := 1; ; attempt++ {
 		status, out, err := cli.api(reads, "GET", path, nil)

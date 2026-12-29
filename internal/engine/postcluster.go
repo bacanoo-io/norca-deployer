@@ -22,6 +22,14 @@ import (
 // resolveValue resolves a value of a secret item or of a GitOps binding: an
 // encrypted value, a generated value or NKey, or (fileOK) "@path".
 func (r *Runner) resolveValue(v string, fileOK bool) (string, error) {
+	res, err := r.valueOf(v, fileOK)
+	if r.reading != nil && err == nil && res != v {
+		r.reading.keepSecret(res)
+	}
+	return res, err
+}
+
+func (r *Runner) valueOf(v string, fileOK bool) (string, error) {
 	// The generated forms by the one resolver gitops run and the daemon
 	// use too; apply makes what is not made yet.
 	if res, ok, err := r.store.Generated(v, true); ok {
@@ -70,12 +78,15 @@ func (r *Runner) resolveValues(v any) (any, error) {
 }
 
 // marker returns the stored digest of an object the deployer wrote, and a
-// function that records a new one.
+// function that records a new one. A run that only reads records nothing.
 func (r *Runner) marker(kind, key string) (string, func(string)) {
 	sum := sha256.Sum256([]byte(key))
 	path := r.store.Path(filepath.Join(kind, hex.EncodeToString(sum[:8])+".sha256"))
 	prev, _ := os.ReadFile(path)
 	return strings.TrimSpace(string(prev)), func(digest string) {
+		if r.reading != nil {
+			return
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err == nil {
 			_ = os.WriteFile(path, []byte(digest+"\n"), 0600)
 		}
@@ -97,6 +108,19 @@ func digest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// aclPolicyBody is the body of the request that writes a policy.
+func (r *Runner) aclPolicyBody(pol *config.ACLPolicyConfig) (map[string]any, error) {
+	rules, err := r.plan.PolicyRules(pol)
+	if err != nil {
+		return nil, fmt.Errorf("ACL policy %s: %w", pol.Name, err)
+	}
+	body := map[string]any{"Name": pol.Name, "Description": pol.Description, "Rules": rules}
+	if j := pol.Job; j != nil {
+		body["JobACL"] = map[string]string{"Namespace": j.Namespace, "JobID": j.JobID, "Group": j.Group, "Task": j.Task}
+	}
+	return body, nil
+}
+
 // applyACLPolicies creates or updates the policies of security.acl.policies.
 func (r *Runner) applyACLPolicies(first *target, token string) error {
 	acl := r.plan.Security.ACL
@@ -110,13 +134,9 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 	cli := first.cli(r, token)
 	for i := range acl.Policies {
 		pol := &acl.Policies[i]
-		rules, err := r.plan.PolicyRules(pol)
+		body, err := r.aclPolicyBody(pol)
 		if err != nil {
-			return fmt.Errorf("ACL policy %s: %w", pol.Name, err)
-		}
-		body := map[string]any{"Name": pol.Name, "Description": pol.Description, "Rules": rules}
-		if j := pol.Job; j != nil {
-			body["JobACL"] = map[string]string{"Namespace": j.Namespace, "JobID": j.JobID, "Group": j.Group, "Task": j.Task}
+			return err
 		}
 		d := digest(body)
 		prev, save := r.regionMarker("acl-policies", pol.Name)
@@ -132,6 +152,33 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 		r.printf("    [OK] ACL policy %s applied\n", pol.Name)
 	}
 	return nil
+}
+
+func bootstrapLabel(b *config.BootstrapSecret) string {
+	return fmt.Sprintf("%s %s/%s", b.Type, b.Namespace, b.Path)
+}
+
+// bootstrapBody is the body of the request that writes a secret or a Variable,
+// and its items.
+func (r *Runner) bootstrapBody(b *config.BootstrapSecret) (map[string]any, map[string]string, error) {
+	items := map[string]string{}
+	for k, v := range b.Items {
+		val, err := r.resolveValue(v, true)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s item %s: %w", bootstrapLabel(b), k, err)
+		}
+		items[k] = val
+	}
+	if b.Type == config.SecretTypeVariable {
+		return map[string]any{"Namespace": b.Namespace, "Path": b.Path, "Items": items}, items, nil
+	}
+	return map[string]any{"Items": items}, items, nil
+}
+
+// bootstrapMarker is per region: the plans of several regions may share a
+// directory, and so the deployer's state (doc/multi-region.md).
+func (r *Runner) bootstrapMarker(b *config.BootstrapSecret) (string, func(string)) {
+	return r.marker("secrets", r.plan.Metadata.Region+"|"+b.Type+"|"+b.Namespace+"|"+b.Path)
 }
 
 // bootstrapSecrets writes the secrets and Variables of secrets.bootstrap.
@@ -156,27 +203,18 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 			skipped++
 			continue
 		}
-		label := fmt.Sprintf("%s %s/%s", b.Type, b.Namespace, b.Path)
-		items := map[string]string{}
-		for k, v := range b.Items {
-			val, err := r.resolveValue(v, true)
-			if err != nil {
-				return fmt.Errorf("%s item %s: %w", label, k, err)
-			}
-			items[k] = val
+		label := bootstrapLabel(b)
+		body, items, err := r.bootstrapBody(b)
+		if err != nil {
+			return err
 		}
-
 		endpoint := "/v1/secret/" + b.Path
-		body := map[string]any{"Items": items}
 		if b.Type == config.SecretTypeVariable {
 			endpoint = "/v1/var/" + b.Path
-			body = map[string]any{"Namespace": b.Namespace, "Path": b.Path, "Items": items}
 		}
 		query := url.Values{"namespace": {b.Namespace}}
 		d := digest(body)
-		// Per region: the plans of several regions may share a directory,
-		// and so the deployer's state (doc/multi-region.md).
-		prev, save := r.marker("secrets", r.plan.Metadata.Region+"|"+b.Type+"|"+b.Namespace+"|"+b.Path)
+		prev, save := r.bootstrapMarker(b)
 		if b.Overwrite && prev == d {
 			r.printf("    %s unchanged (skipped)\n", label)
 			continue
@@ -214,6 +252,10 @@ func redact(out string, items map[string]string) string {
 	return out
 }
 
+func nodePoolBody(np *config.NodePoolConfig) map[string]any {
+	return map[string]any{"Name": np.Name, "Description": np.Description, "Meta": np.Meta}
+}
+
 // applyNodePools creates or updates the node pools of the plan (description
 // and meta). A pool that a node names is created anyway when the node
 // registers; this sets its description.
@@ -228,7 +270,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 	}
 	cli := first.cli(r, token)
 	for _, np := range pools {
-		body := map[string]any{"Name": np.Name, "Description": np.Description, "Meta": np.Meta}
+		body := nodePoolBody(&np)
 		d := digest(body)
 		prev, save := r.regionMarker("node-pools", np.Name)
 		if prev == d {
@@ -243,6 +285,10 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 		r.printf("    [OK] Node pool %s applied\n", np.Name)
 	}
 	return nil
+}
+
+func namespaceDigest(ns *config.EnsuredNamespace) string {
+	return digest(map[string]any{"Name": ns.Name, "Description": ns.Description, "Meta": ns.Meta, "Implicit": ns.Implicit})
 }
 
 // applyNamespaces creates the namespaces the secrets and the releases need:
@@ -264,7 +310,7 @@ func (r *Runner) applyNamespaces(first *target, token string) error {
 	// compares.
 	cli := first.cli(r, token)
 	for _, ns := range namespaces {
-		d := digest(map[string]any{"Name": ns.Name, "Description": ns.Description, "Meta": ns.Meta, "Implicit": ns.Implicit})
+		d := namespaceDigest(&ns)
 		prev, save := r.regionMarker("namespaces", ns.Name)
 		if prev == d {
 			r.printf("    Namespace %s unchanged (skipped)\n", ns.Name)

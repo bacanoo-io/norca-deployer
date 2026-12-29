@@ -101,7 +101,12 @@ type readCluster struct {
 
 func newReadCluster(t *testing.T, text string) *readCluster {
 	t.Helper()
-	c := &readCluster{plan: loadPlan(t, text), hosts: map[string]*previewHost{}}
+	return readClusterOf(t, loadPlan(t, text))
+}
+
+func readClusterOf(t *testing.T, plan *config.DeploymentPlan) *readCluster {
+	t.Helper()
+	c := &readCluster{plan: plan, hosts: map[string]*previewHost{}}
 	equivArtifacts(t, c.plan)
 	// An archive, from which each run takes the binary out.
 	archive := filepath.Join(t.TempDir(), "norca.tar.gz")

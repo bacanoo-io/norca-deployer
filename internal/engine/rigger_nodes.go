@@ -26,8 +26,10 @@ const riggerNodesFile = "deployer-nodes.vars.hcl"
 // inventory, as JSON values are; nil without pass_nodes. The values file of
 // an earlier deployer in the state is removed.
 func (r *Runner) riggerNodes(rc *config.RiggerConfig) (any, error) {
-	if err := os.Remove(r.store.Path(riggerNodesFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	if r.reading == nil {
+		if err := os.Remove(r.store.Path(riggerNodesFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
 
 	if !rc.PassNodes {

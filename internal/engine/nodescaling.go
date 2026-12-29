@@ -239,38 +239,38 @@ func nodeScalingNetwork(plan *config.DeploymentPlan) map[string]string {
 // together (maxVariableSize in Norca's structs/variables.go).
 const maxVariableSize = 64 << 10
 
-// publishNodeScaling writes the Variables of the node scaling operator. A
-// Variable is written again only when its items changed since the last
-// apply.
-func (r *Runner) publishNodeScaling(first *target, token string) error {
-	ns := r.plan.NodeScaling
-	if ns == nil || !ns.Enabled {
-		return nil
-	}
-	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		r.printf("    [WARN] No management token: the node scaling Variables are not written\n")
-		return nil
-	}
-	namespace := ns.Namespace
+// nodeScalingVariable is a Variable of the node scaling operator.
+type nodeScalingVariable struct {
+	namespace, path string
+	items           map[string]string
+}
+
+func (v nodeScalingVariable) label() string { return "Variable " + v.namespace + "/" + v.path }
+
+func (v nodeScalingVariable) body() map[string]any {
+	return map[string]any{"Namespace": v.namespace, "Path": v.path, "Items": v.items}
+}
+
+func (r *Runner) nodeScalingMarker(v nodeScalingVariable) (string, func(string)) {
+	return r.marker("nodescaler", v.namespace+"|"+v.path)
+}
+
+// nodeScalingVariables are the Variables that the plan gives the operator.
+func (r *Runner) nodeScalingVariables() ([]nodeScalingVariable, error) {
+	namespace := r.plan.NodeScaling.Namespace
 	if namespace == "" {
 		namespace = config.SystemNamespace
 	}
 	region := r.plan.Metadata.Region
-	vars := []struct {
-		path  string
-		items map[string]string
-	}{{nodeScalingNetworkPath(region), nodeScalingNetwork(r.plan)}}
+	vars := []nodeScalingVariable{{namespace, nodeScalingNetworkPath(region), nodeScalingNetwork(r.plan)}}
 	items, err := r.nodeScalingBootstrapItems()
 	switch {
 	case errors.Is(err, errNoNodeCA):
 		r.printf("    [WARN] node_scaling: the bootstrap is not written: %v\n", err)
 	case err != nil:
-		return fmt.Errorf("node_scaling: the bootstrap Variable: %w", err)
+		return nil, fmt.Errorf("node_scaling: the bootstrap Variable: %w", err)
 	default:
-		vars = append(vars, struct {
-			path  string
-			items map[string]string
-		}{nodeScalingBootstrapPath(region), items})
+		vars = append(vars, nodeScalingVariable{namespace, nodeScalingBootstrapPath(region), items})
 	}
 
 	// Norca refuses a Variable whose keys and values are over 64 KiB
@@ -286,16 +286,33 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 				hint = fmt.Sprintf(" (the install script of node_scaling.machine.install = boot is %d bytes of it: "+
 					"build an image with install = image instead)", len(v.items[InstallScriptItem]))
 			}
-			return fmt.Errorf("node_scaling: the Variable %s/%s is %d bytes, over the 64 KiB Norca takes%s", namespace, v.path, size, hint)
+			return nil, fmt.Errorf("node_scaling: the Variable %s/%s is %d bytes, over the 64 KiB Norca takes%s", namespace, v.path, size, hint)
 		}
 	}
+	return vars, nil
+}
 
+// publishNodeScaling writes the Variables of the node scaling operator. A
+// Variable is written again only when its items changed since the last
+// apply.
+func (r *Runner) publishNodeScaling(first *target, token string) error {
+	ns := r.plan.NodeScaling
+	if ns == nil || !ns.Enabled {
+		return nil
+	}
+	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
+		r.printf("    [WARN] No management token: the node scaling Variables are not written\n")
+		return nil
+	}
+	vars, err := r.nodeScalingVariables()
+	if err != nil {
+		return err
+	}
 	cli := first.cli(r, token)
 	for _, v := range vars {
-		label := fmt.Sprintf("Variable %s/%s", namespace, v.path)
-		body := map[string]any{"Namespace": namespace, "Path": v.path, "Items": v.items}
+		label, body := v.label(), v.body()
 		d := digest(body)
-		prev, save := r.marker("nodescaler", namespace+"|"+v.path)
+		prev, save := r.nodeScalingMarker(v)
 		if prev == d {
 			r.printf("    %s unchanged (skipped)\n", label)
 			continue
@@ -304,7 +321,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		if err != nil {
 			return err
 		}
-		status, out, err := cli.api(writes, "PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {namespace}}.Encode(), data)
+		status, out, err := cli.api(writes, "PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {v.namespace}}.Encode(), data)
 		switch {
 		case err != nil:
 			return fmt.Errorf("%s: %w", label, err)

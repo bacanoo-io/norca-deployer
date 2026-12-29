@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -24,8 +25,75 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
 	"github.com/bacanoo-io/norca-deployer/internal/values"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/module"
 )
+
+// riggerStack is the stack of the rigger section as the servers get it.
+type riggerStack struct {
+	*rigger.Stack
+	dir       string
+	archive   []byte
+	values    map[string]any
+	sensitive []string
+}
+
+// loadRiggerStack packs the stack of the plan with its values. A run that only
+// reads works in its temporary directory.
+func (r *Runner) loadRiggerStack(ctx context.Context) (*riggerStack, error) {
+	rc, packer := r.plan.Rigger, r.riggerPacker()
+
+	dir, err := r.riggerStackDir(rc.StackDir, rc.Stack)
+	if err != nil {
+		return nil, err
+	}
+
+	// A stack written in the plan has its lock in the state of the
+	// deployer: a sync keeps its versions from one apply to the next.
+	if rc.Stack != "" {
+		if err := syncRiggerLock(ctx, packer, dir); err != nil {
+			return nil, err
+		}
+	}
+
+	archive, warnings, err := r.packRiggerStack(ctx, packer, dir, rc.Stack != "")
+	if err != nil {
+		return nil, fmt.Errorf("rigger: %s: %w", dir, err)
+	}
+
+	for _, w := range warnings {
+		r.printf("    [WARN] %s\n", w)
+	}
+
+	// The package as the servers load it: the name, the namespace, the
+	// region and the variables of the stack.
+	stack, err := gitops.LoadPackage(ctx, archive)
+	if err != nil {
+		return nil, fmt.Errorf("rigger: %s: %w", dir, err)
+	}
+
+	values, sensitive, err := r.riggerValues(rc, stack.Variables())
+	if err != nil {
+		return nil, err
+	}
+
+	return &riggerStack{stack, dir, archive, values, sensitive}, nil
+}
+
+// run is the run of the stack.
+func (s *riggerStack) run(r *Runner) *gitops.StackRun {
+	return &gitops.StackRun{
+		Label:     "the Rigger stack " + s.Name(),
+		Namespace: s.Namespace(),
+		Region:    s.NamedRegion(),
+		Package:   s.archive,
+		Values:    s.values,
+		Sensitive: s.sensitive,
+		Prune:     r.plan.Rigger.Prune,
+		Adopt:     r.Adopt,
+		AdoptFlag: ApplyAdoptFlag,
+	}
+}
 
 // deployRigger applies the stack of the rigger section once the cluster is
 // up, after the secrets and the node scaling Variables its releases may
@@ -54,38 +122,8 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	}
 
 	ctx := r.abortCtx()
-	packer := r.riggerPacker()
 
-	dir, err := r.riggerStackDir(rc.StackDir, rc.Stack)
-	if err != nil {
-		return err
-	}
-
-	// A stack written in the plan has its lock in the state of the
-	// deployer: a sync keeps its versions from one apply to the next.
-	if rc.Stack != "" {
-		if err := syncRiggerLock(ctx, packer, dir); err != nil {
-			return err
-		}
-	}
-
-	archive, warnings, err := r.packRiggerStack(ctx, packer, dir, rc.Stack != "")
-	if err != nil {
-		return fmt.Errorf("rigger: %s: %w", dir, err)
-	}
-
-	for _, w := range warnings {
-		r.printf("    [WARN] %s\n", w)
-	}
-
-	// The package as the servers load it: the name, the namespace, the
-	// region and the variables of the stack.
-	stack, err := gitops.LoadPackage(ctx, archive)
-	if err != nil {
-		return fmt.Errorf("rigger: %s: %w", dir, err)
-	}
-
-	values, sensitive, err := r.riggerValues(rc, stack.Variables())
+	stack, err := r.loadRiggerStack(ctx)
 	if err != nil {
 		return err
 	}
@@ -110,19 +148,9 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		r.printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 
-	r.printf("    Applying the Rigger stack %s (%s)...\n", stack.Name(), dir)
+	r.printf("    Applying the Rigger stack %s (%s)...\n", stack.Name(), stack.dir)
 
-	res, err := runner.Sync(ctx, &gitops.StackRun{
-		Label:     "the Rigger stack " + stack.Name(),
-		Namespace: stack.Namespace(),
-		Region:    stack.NamedRegion(),
-		Package:   archive,
-		Values:    values,
-		Sensitive: sensitive,
-		Prune:     rc.Prune,
-		Adopt:     r.Adopt,
-		AdoptFlag: ApplyAdoptFlag,
-	})
+	res, err := runner.Sync(ctx, stack.run(r))
 	if err != nil {
 		return err
 	}
@@ -162,8 +190,12 @@ func (r *Runner) waitForServers(ctx context.Context, client gitops.APIClient) er
 // riggerSources are where the stacks of an apply fetch their sources: into
 // the cache of the state directory, kept between applies, with the
 // credentials the rigger program takes from the environment and from the
-// person who applies.
+// person who applies. A run that only reads has a cache of its own.
 func (r *Runner) riggerSources() gitops.Sources {
+	if r.reading != nil {
+		return gitops.PersonalSources(filepath.Join(r.reading.dir, "rigger"))
+	}
+
 	return gitops.PersonalSources(filepath.Join(r.store.CacheDir(), "rigger"))
 }
 
@@ -228,6 +260,10 @@ func (r *Runner) riggerValues(rc *config.RiggerConfig, vars []module.Variable) (
 		}
 
 		vals, err := values.ParseVars(data, path)
+		if err != nil && r.reading != nil {
+			// The error may quote the file, whose secrets nobody knows then.
+			err = fmt.Errorf("%s is no file of values; an apply says why", path)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("rigger: values: %w", err)
 		}
@@ -258,6 +294,19 @@ func (r *Runner) riggerValues(rc *config.RiggerConfig, vars []module.Variable) (
 		out[name] = v
 	}
 
+	if r.reading != nil {
+		for _, v := range vars {
+			if v.Sensitive {
+				r.reading.keepSecret(textsOf(out[v.Name])...)
+			}
+		}
+		for name, v := range out {
+			if secretNameRe.MatchString(name) {
+				r.reading.keepSecret(textsOf(v)...)
+			}
+		}
+	}
+
 	var sensitive []string
 
 	for _, v := range vars {
@@ -267,6 +316,24 @@ func (r *Runner) riggerValues(rc *config.RiggerConfig, vars []module.Variable) (
 	}
 
 	return out, sensitive, nil
+}
+
+// textsOf are the texts in a value of a variable.
+func textsOf(v any) []string {
+	var res []string
+	switch t := v.(type) {
+	case string:
+		res = append(res, t)
+	case []any:
+		for _, e := range t {
+			res = append(res, textsOf(e)...)
+		}
+	case map[string]any:
+		for _, e := range t {
+			res = append(res, textsOf(e)...)
+		}
+	}
+	return res
 }
 
 // varValue is the value of a text of vars for a variable of the type typ,
@@ -325,7 +392,8 @@ func writtenAs(v cty.Value, text string) bool {
 const riggerLockFile = "rigger.lock.hcl"
 
 // riggerStackDir is the directory of the stack: the one of the plan, or for
-// a stack written in the plan a directory of the state with its stack.hcl.
+// a stack written in the plan a directory of the state with its stack.hcl. A run
+// that only reads has it in its temporary directory, with a copy of the lock file.
 //
 // It is absolute and has a stack.hcl: a directory of the plan that is
 // missing is named in the error, before anything is packed.
@@ -361,8 +429,22 @@ func (r *Runner) riggerStackDir(stackDir, stack string) (string, error) {
 		return "", err
 	}
 
+	var lock []byte
+	if r.reading != nil {
+		if lock, err = os.ReadFile(filepath.Join(dir, riggerLockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		dir = filepath.Join(r.reading.dir, "rigger-stack")
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
+	}
+
+	if lock != nil {
+		if err := os.WriteFile(filepath.Join(dir, riggerLockFile), lock, 0o600); err != nil { //nolint:gosec // G703: dir is the temporary directory of this run
+			return "", err
+		}
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "stack.hcl"), []byte(stack), 0o600); err != nil {
