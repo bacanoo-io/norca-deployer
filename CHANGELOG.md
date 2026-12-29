@@ -401,6 +401,9 @@ GitHub release.
   the new one is added. A port that an administrator opened inside or next to such a range stays open, and so does the
   port of SSH. Ports that an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent
   --list-ports` with the plan and remove them by hand.
+- A decommission of a Windows node is not finished while one of the directories that it removes is still there, for
+  example the data directory with `purge_data`, in which a file is open. The error names each of them, and the next
+  `apply` tries again. Only the last directory counted, so data stayed on the node without a word.
 - A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
   nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with

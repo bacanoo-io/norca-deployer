@@ -6,6 +6,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -89,14 +90,10 @@ func TestWindowsUninstallPreview(t *testing.T) {
 	for _, purge := range []bool{false, true} {
 		preview := windowsUninstallPreview(p, purge)
 		n := 0
-		for part := range strings.SplitSeq(windowsUninstallScript(p, purge), "; ") {
-			_, path, ok := strings.Cut(part, "Path ")
-			if !ok {
-				continue
-			}
+		for _, m := range regexp.MustCompile(`'C:[^']*'`).FindAllString(windowsUninstallScript(p, purge), -1) {
 			n++
-			if !strings.Contains(preview, path) {
-				t.Errorf("purge %t: %s is not in the preview:\n%s", purge, path, preview)
+			if !strings.Contains(preview, m) {
+				t.Errorf("purge %t: %s is not in the preview:\n%s", purge, m, preview)
 			}
 		}
 		if want := map[bool]int{false: 13, true: 16}[purge]; n != want {

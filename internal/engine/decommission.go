@@ -689,7 +689,8 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 // windowsUninstallScript removes what the deployer wrote on a Windows node, with
 // purge also the data, log and application directories. The status of the script
 // is that of its last command, and Remove-Item fails for a path that is not
-// there. So the script asks at the end whether its last directory is gone.
+// there. So the script asks at the end which of its directories are still there,
+// names them and fails: an open file can keep any of them.
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
 	var sb strings.Builder
@@ -703,9 +704,13 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	if purge {
 		dirs = append(dirs, p.DataDir, p.LogDir, p.AppsDir)
 	}
-	for _, dir := range dirs {
-		sb.WriteString("Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath " + q(dir) + "; ")
+	for i, dir := range dirs {
+		dirs[i] = q(dir)
 	}
-	sb.WriteString("exit [int][IO.Directory]::Exists(" + q(dirs[len(dirs)-1]) + ")")
+	// Each path is written once: a command of Windows has at most 8191 characters.
+	sb.WriteString("$dirs = " + strings.Join(dirs, ", ") + "; " +
+		"$dirs | ForEach-Object { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $_ }; " +
+		"$left = @($dirs | Where-Object { [IO.Directory]::Exists($_) }); " +
+		"if ($left) { 'still there: ' + ($left -join ', '); exit 1 }; exit 0")
 	return sb.String()
 }

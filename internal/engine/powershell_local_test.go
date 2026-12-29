@@ -144,7 +144,7 @@ func uninstallNode(t *testing.T, names ...string) (p *storage.ResolvedPaths, run
 }
 
 // The uninstall of a node ends well whatever of its directories is missing, and
-// fails when the last one stays.
+// fails when one stays: the error names each of them.
 func TestLocalUninstall(t *testing.T) {
 	all := []string{`bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `log\a.log`, `apps\a.txt`}
 	for name, names := range map[string][]string{"nothing": nil, "everything": all, "all but the last directory": all[:len(all)-1]} {
@@ -160,14 +160,31 @@ func TestLocalUninstall(t *testing.T) {
 			}
 		}
 	}
-	p, run := uninstallNode(t, all...)
-	open, err := os.Open(filepath.Join(p.AppsDir, "a.txt")) // Windows does not remove an open file
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = open.Close() }()
-	if out, err := run(windowsUninstallScript(p, true)); err == nil {
-		t.Errorf("a directory that stays is no error, output %q", out)
+	for _, stay := range [][]string{{`apps\a.txt`}, {`data\a.db`}, {`deployer\record.json`}, {`data\a.db`, `log\a.log`}} {
+		p, run := uninstallNode(t, all...)
+		root := filepath.Dir(p.BinDir)
+		var open []*os.File
+		var dirs []string
+		for _, name := range stay {
+			f, err := os.Open(filepath.Join(root, name)) // Windows does not remove an open file
+			if err != nil {
+				t.Fatal(err)
+			}
+			open = append(open, f)
+			dirs = append(dirs, filepath.Join(root, filepath.Dir(name)))
+		}
+		out, err := run(windowsUninstallScript(p, true))
+		if want := "still there: " + strings.Join(dirs, ", "); err == nil || strings.TrimSpace(out) != want {
+			t.Errorf("%q stays: %v, output %q, want %q", stay, err, out, want)
+		}
+		for _, f := range open {
+			if err := f.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+		if out, err := run(windowsUninstallScript(p, true)); err != nil || out != "" {
+			t.Errorf("%q, the next run: %v, output %q", stay, err, out)
+		}
 	}
 }
 
