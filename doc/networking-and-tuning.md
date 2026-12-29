@@ -9,12 +9,12 @@ This page describes the addresses and ports of the nodes, the firewall rules, th
 | `node.host` | The SSH address of the node |
 | `node.cluster_address` | The address that the other nodes use, for example a VPN address. See [The address of a node](#the-address-of-a-node) |
 | `node.cluster_interface` | The network card with that address, in place of the address, for example `wg0` |
-| `network.bind_address` | The listen address of HTTP, RPC and Serf. If it is empty (the default), each node listens only on its address in the cluster. HTTP also listens on `127.0.0.1`, which the calls of the deployer on the node use, unless the address is a wildcard (`0.0.0.0`, `::`) or `127.0.0.1` |
+| `network.bind_address` | The listen address of HTTP, RPC and Serf. If it is empty (the default), each node listens only on its address in the cluster. HTTP also listens on `127.0.0.1`, which the calls of the deployer on the node use, unless the address is a wildcard (`0.0.0.0`, `::`) or `127.0.0.1`. If the plan names the network card of a node, Serf listens only at the address of the card |
 | `network.ports` | `http` 4646, `rpc` 4647, `serf` 4648 |
 
 If `bind_address` is not set, the agent gets an `addresses` block. RPC and Serf then listen on the address of the node in the cluster. HTTP listens on that address and on `127.0.0.1`, which the local CLI and the deployer use. Nothing listens on other interfaces, such as a public one. In this case, the address must be an IP address, or it must be on a network card that the plan names. `validate` reports a DNS name.
 
-With `bind_address: 0.0.0.0`, the agent listens on every interface, and only the firewall decides who can connect.
+With `bind_address: 0.0.0.0`, the agent listens on every interface, and only the firewall decides who can connect. There is one exception. If the plan names the network card of a node, Serf listens only at the address of that card, because the other servers must notice when the old address of a server is gone.
 
 To join the cluster, every server lists all servers of the plan on the Serf port. The clients list the servers on the RPC port.
 
@@ -89,6 +89,16 @@ If the addresses of most servers changed together, the cluster has no leader, an
 1. Give the network cards the old addresses back.
 2. Run `apply`. The agents still have these addresses, so the servers find each other again.
 3. Change the address of one server, run `apply`, and go on with the next one.
+
+### A new address with a wildcard listen address
+
+If the plan does not name a network card and `bind_address` is `0.0.0.0` or `::`, you cannot change the address of a running server in one step. The server still answers at its old address, so the other servers keep that address, and a later restart can cost the cluster its leader. `apply` stops before it changes anything, and `plan` shows this too. To change the address, do these steps:
+
+1. Take `bind_address` out of the plan.
+2. Set the new address and run `apply`.
+3. Put `bind_address` back and run `apply` again.
+
+In step 2, each server listens only at its own address, so the machine must have this address itself. If it does not, for example behind NAT, `bind_address` can be a template that finds the address of the machine, such as `{{ GetPrivateIP }}`.
 
 ### When the address of a running agent changes
 

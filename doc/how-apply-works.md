@@ -86,17 +86,21 @@ In a cluster that runs, `apply` first starts each server whose agent does not ru
 
 Before `apply` restarts a server, every other server of the plan must answer its health check and see a leader. The number of the Raft peers cannot show a stopped server, because such a server stays in the Raft configuration.
 
+If the plan has three or more voters, `apply` also reads who has a vote before it stops a server. The voters that stay must be more than half of all voters. If they are not, `apply` waits for `upgrade.health_timeout` seconds, and for at least 60 seconds. If there are still too few, the run stops, and the remaining servers are not restarted. The error names the servers that have no vote. If one of them is gone for good, take it out with `norca operator raft remove-peer`.
+
 If a server is not healthy within `upgrade.health_timeout` seconds, the rollout stops, and `apply` does not restart the remaining servers. This holds for the server that was restarted and for each other one. So a restart never takes away the quorum that is left when a server is stopped. A cluster of one or two servers has no failure tolerance, so its restart is an outage either way.
 
 #### A server with another address on its network card
 
 If a server has another address on its network card than before (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)), `apply` restarts it before the others, wherever it stands in the plan. The others do not reach it until then.
 
-After the restart, this server is a Raft peer without a vote, until autopilot gives it the vote again. That takes about 10 to 25 seconds. The cluster can lose fewer servers until then, so `apply` waits for the vote before it stops the next server. If the vote does not come within `upgrade.health_timeout` seconds, the run stops, and the next `apply` begins with this server again.
+After the restart, the other servers must first give up the old address. Then the server is in Raft without a vote, and autopilot gives it the vote again. This takes two to three minutes. The cluster can lose fewer servers until then, so `apply` waits for the vote before it stops the next server. It waits up to five minutes until the server is healthy, and up to five minutes for the vote, also if `upgrade.health_timeout` is shorter. If the vote does not come, the run stops, and the next `apply` begins with this server again.
 
-`apply` reads the votes with the stored management token. If it has no token that the servers accept, it warns and waits 25 seconds.
+`apply` does the same if the address of a server changes in the plan, but then the server keeps its place in the order.
 
-There is no wait for a server with the role `standby` or `observer`, and none in a cluster with fewer than three voters.
+`apply` reads the votes with the stored management token. If the servers do not accept a token, `apply` waits until the new address is in Raft, prints a warning, and waits 25 seconds more.
+
+There is no wait for a server with the role `standby` or `observer`, and none in a cluster with only one voter.
 
 ### 4. Clients
 

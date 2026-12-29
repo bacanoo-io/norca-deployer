@@ -257,7 +257,7 @@ If a rule refuses another ordinary value, such as a CIDR with a mistake, the err
 | Key | Default | Description |
 | --- | --- | --- |
 | `max_parallel_clients` | `1` | How many clients restart at the same time |
-| `health_timeout` | `180` | How many seconds a restarted agent has to become healthy |
+| `health_timeout` | `180` | How many seconds a restarted agent has to become healthy. A server with another address has at least 300 seconds |
 
 ## paths
 
@@ -288,7 +288,7 @@ The sources limit who can connect only where the firewall of the node denies oth
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `bind_address` | | Listen address of the agent: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`). If it is empty, the agent listens on the address of its node in the cluster. HTTP also listens on `127.0.0.1`, unless the address is a wildcard or `127.0.0.1` |
+| `bind_address` | | Listen address of the agent: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`). If it is empty, the agent listens on the address of its node in the cluster. HTTP also listens on `127.0.0.1`, unless the address is a wildcard or `127.0.0.1`. With a wildcard and a network card in the plan, Serf listens only at the address of the card |
 | `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Port range of the allocations. With `tuning.open_ephemeral_ports`, the firewall opens the same range. The range must not have a port of the agent (`network.ports`) in it |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Ports of the agent for HTTP, RPC and Serf |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers, which is a NATS server that is embedded in Norca. The first port is for the consumers, the second one for the routes between the servers |
