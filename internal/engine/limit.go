@@ -417,9 +417,52 @@ func (r *Runner) notInstalled(ts []*target) []string {
 	return names
 }
 
-// errNoServerRuns stops a limited run, which never starts a cluster.
-var errNoServerRuns = errors.New("no server of the plan runs, and a run with --limit never starts a cluster (nothing was changed).\n" +
-	"  Run apply without --limit. With --start-stopped-cluster it starts the servers of a cluster that all stopped")
+// The first words of a stop of a run that would start a new cluster in place of one that exists.
+const (
+	noServerRuns = "no server of the plan runs"
+	noVoterRuns  = "no voter of the plan runs"
+)
+
+// errNoServerRuns stops a limited run, which never starts a cluster. until is what the run did
+// not do until now.
+func errNoServerRuns(until string) error {
+	return errors.New(noServerRuns + ", and a run with --limit never starts a cluster (" + until + ").\n" +
+		"  Run apply without --limit. With --start-stopped-cluster it starts the servers of a cluster that all stopped")
+}
+
+// isVoter says whether a server of the plan starts a cluster, by itself or with the other
+// voters. Only a voter gets bootstrap_expect (generator.go).
+func isVoter(n *config.NodeConfig) bool {
+	return n.ServerSettings == nil || n.ServerSettings.Role == "" || n.ServerSettings.Role == config.ServerRoleVoter
+}
+
+// startsVoterAlone says whether the run would start a voter while no voter of the plan runs. A
+// voter with an empty disk makes a new cluster then, with bootstrap_expect = 1 at once and
+// without a look at the standbys and observers that run.
+func startsVoterAlone(masters []*target) bool {
+	starts := false
+	for _, t := range masters {
+		if isVoter(t.node) && t.wasRunning {
+			return false
+		}
+		starts = starts || isVoter(t.node) && !t.leftOut
+	}
+	return starts
+}
+
+// noVoteText is the second line of a stop that finds only servers without a vote running.
+const noVoteText = "  A voter with an empty disk makes a new cluster beside the server that still has the state.\n"
+
+// withoutVote names the servers that run, for a run that found no voter running.
+func withoutVote(masters []*target) string {
+	var names []string
+	for _, t := range masters {
+		if t.wasRunning {
+			names = append(names, config.NodeKey(t.node))
+		}
+	}
+	return "The servers that run have no vote: " + strings.Join(names, ", ") + "."
+}
 
 // checkLimited decides whether a run that is limited to some nodes may start: with a cluster that
 // is installed and runs, and with no client newer than its servers. all has every server.
@@ -443,7 +486,10 @@ func (r *Runner) checkLimited(all []*target) error {
 		if len(silentServers(all)) > 0 { // nobody knows whether these run
 			return r.silentRefusal(slices.DeleteFunc(slices.Clone(all), func(t *target) bool { return !t.isMaster }), "no server that answers runs")
 		}
-		return errNoServerRuns
+		return errNoServerRuns("nothing was changed")
+	}
+	if startsVoterAlone(servers) {
+		return r.refuseNewCluster(servers, "nothing was changed")
 	}
 	return r.checkClientRelease(all)
 }
@@ -472,23 +518,35 @@ func (r *Runner) checkFullStart(all []*target) error {
 	if r.Selection != nil || slices.ContainsFunc(servers, func(t *target) bool { return t.err != nil }) {
 		return nil // checkLimited does it, and a plan has said the errors of the servers
 	}
-	refusal := r.refuseNewCluster(servers, "nothing was changed")
-	if refusal == nil {
-		return nil
+	const until = "nothing was changed"
+	if r.refuseNewCluster(servers, until) == nil {
+		return nil // whether they run or not
 	}
 	if err := r.askRunning(servers); err != nil {
 		return err
 	}
-	if slices.ContainsFunc(servers, func(t *target) bool { return t.wasRunning }) {
+	if !startsVoterAlone(servers) {
 		return nil
 	}
-	return refusal
+	return r.refuseNewCluster(servers, until)
 }
 
-// refuseNewCluster says why no new cluster may start, for servers of which none runs. until is
-// what the run did not do until now.
+// refuseNewCluster says why no voter may start, for servers of which no voter runs. nil is for a
+// cluster that is new, or that the operator knows to be only stopped. until is what the run did
+// not do until now.
 func (r *Runner) refuseNewCluster(masters []*target, until string) error {
-	return cmp.Or(r.checkNoServerReplacement(until), r.checkStoppedCluster(masters, until))
+	none := noServerRuns
+	if slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
+		none = noVoterRuns
+	}
+	if r.Selection != nil {
+		if none == noServerRuns {
+			return errNoServerRuns(until)
+		}
+		return errors.New(none + ", and a run with --limit never starts a cluster (" + until + "). " + withoutVote(masters) + "\n" + noVoteText +
+			"  Run apply without --limit. If the voters still have their state, start them with --start-stopped-cluster")
+	}
+	return cmp.Or(r.checkNoServerReplacement(none, until), r.checkStoppedCluster(masters, none, until))
 }
 
 // checkServersInstalled refuses a plan with a server that no apply has installed, except one that
@@ -646,21 +704,26 @@ func (r *Runner) warnServerReleases(masters []*target) {
 		strings.Join(gets, ", "), verb, strings.Join(others, ", "), have)
 }
 
-// checkStoppedCluster refuses to start the servers of a full apply when all of them stopped that
-// an earlier apply installed. They can be a cluster that was shut down, or rebuilt machines, on
-// which a new and empty one would start.
-func (r *Runner) checkStoppedCluster(masters []*target, until string) error {
+// checkStoppedCluster refuses to start the voters of a full apply when none runs and an earlier
+// apply installed servers. They can be a cluster that was shut down, or rebuilt machines, on
+// which a new and empty one would start. none says whether a standby or an observer runs.
+func (r *Runner) checkStoppedCluster(masters []*target, none, until string) error {
 	stopped := r.stoppedServers(masters)
 	if len(stopped) == 0 || r.StartStoppedCluster {
 		return nil
 	}
-	return fmt.Errorf("no server of the plan runs, and an earlier apply installed %s (%s).\n"+
+	if none == noVoterRuns {
+		return fmt.Errorf("%s, and an earlier apply installed %s (%s). %s\n%s"+
+			"  If the voters still have their state, run apply with --start-stopped-cluster: it starts them and keeps the records of the cluster",
+			none, strings.Join(stopped, ", "), until, withoutVote(masters), noVoteText)
+	}
+	return fmt.Errorf("%s, and an earlier apply installed %s (%s).\n"+
 		"  If the cluster was only stopped, run apply with --start-stopped-cluster: it starts the servers and keeps the records of the cluster.\n"+
 		"  If the machines were set up anew and the state of the cluster is lost, move %s away and apply again: that starts a new, empty cluster",
-		strings.Join(stopped, ", "), until, r.store.Path("nodes-"+r.plan.Metadata.Region+".json"))
+		none, strings.Join(stopped, ", "), until, r.store.Path("nodes-"+r.plan.Metadata.Region+".json"))
 }
 
-// stoppedServers are the servers that an earlier apply installed, for a run that found none
+// stoppedServers are the servers that an earlier apply installed, for a run that found no voter
 // running.
 func (r *Runner) stoppedServers(masters []*target) []string {
 	var names []string

@@ -318,6 +318,7 @@ If the run added a node, the others do not know it yet, for example in `/etc/hos
 A limited `apply` never starts a cluster. It stops before it changes anything in these cases:
 
 - No server of the plan runs.
+- The run would start a voter, and no other voter of the plan runs. A standby or an observer that runs does not count, because it does not vote (see [Server roles](server-roles.md)).
 - A server of the plan is not installed yet. The exception is a server that you select while another one runs. It joins the running servers.
 - A selected client would get a newer release than one of the servers runs.
 
@@ -364,9 +365,11 @@ If the cluster was only stopped, start it:
 norca-deployer apply -c cluster-deploy.yaml --start-stopped-cluster
 ```
 
-All servers start at once, and `apply` keeps its records of what it wrote to the cluster. A cluster with one server needs the flag too, when its agent does not run. The flag has no effect while a server runs, and it does not go with `--limit`.
+All servers start at once, and `apply` keeps its records of what it wrote to the cluster. A cluster with one server needs the flag too, when its agent does not run. The flag has no effect while a voter runs, and it does not go with `--limit`.
 
 If the machines were set up anew and the state of the cluster is lost, move the file `.norca-deployer/nodes-<region>.json` away and run `apply` again. It then sets up a new cluster.
+
+`apply` also stops if a standby or an observer runs and no voter does. A voter with an empty disk makes a new cluster beside the server that still has the state. Use the flag only if the voters still have their state on their disks. If they lost it, do not move the list away: the server that runs has the last copy of the state.
 
 ## Local state
 

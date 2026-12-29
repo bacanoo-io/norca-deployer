@@ -65,7 +65,7 @@ Servers are upgraded before clients. So a run with --limit is refused when it wo
 client a newer release than one of the servers runs. When the versions cannot be compared,
 as with release.source local-path or host-package, it needs --yes.
 
-An apply stops when an earlier one installed the servers of the plan and none of them runs.
+An apply stops when an earlier one installed servers of the plan and no voter of the plan runs.
 With --start-stopped-cluster it starts them.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -122,7 +122,7 @@ With --start-stopped-cluster it starts them.`,
 	limit = addLimitFlag(applyCmd, "Change only the selected nodes, and nothing in the cluster")
 	applyCmd.Flags().BoolVar(&flags.yes, "yes", false, "With --limit: go on when nobody can tell whether a client gets a newer release than the servers run")
 	applyCmd.Flags().BoolVar(&flags.startStopped, "start-stopped-cluster", false,
-		"Start the servers of an installed cluster in which no server runs, and keep the records of what was written to it")
+		"Start the servers of an installed cluster in which no voter runs, and keep the records of what was written to it")
 
 	return applyCmd
 }

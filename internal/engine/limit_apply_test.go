@@ -332,7 +332,7 @@ func TestApplyLimit_NoServerRunsAnyMore(t *testing.T) {
 		m.leftOut = m.node.Host != "10.0.0.2"
 	}
 	err := r.restartMasters(t.Context(), masters)
-	if err == nil || !strings.Contains(err.Error(), "no server of the plan runs") || len(cluster.events) > 0 {
+	if err == nil || !strings.Contains(err.Error(), "never starts a cluster (no agent was started)") || len(cluster.events) > 0 {
 		t.Fatalf("err %v, events %q", err, cluster.events)
 	}
 }

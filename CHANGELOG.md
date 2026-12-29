@@ -293,7 +293,8 @@ GitHub release.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
   secret.
 - `apply` stops before its first change when the list of installed nodes names servers of the plan and none of them
-  runs. Until now it took them for a new cluster. `apply --start-stopped-cluster` starts the servers of a cluster that
+  runs. Until now it took them for a new cluster. It also stops when only standbys and observers run, because a voter
+  with an empty disk makes a new cluster beside them. `apply --start-stopped-cluster` starts the servers of a cluster that
   was only stopped, and keeps the records of what was written to it. See
   [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
