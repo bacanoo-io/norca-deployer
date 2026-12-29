@@ -81,6 +81,7 @@ var stackConflictWait = 30 * time.Second
 // read until then is returned too.
 func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
 	defer r.closeReadOnly()
+	r.givenToken = token
 	masters, clients, err := r.readNodes(ctx)
 	if r.reading == nil {
 		return Preview{}, err
@@ -121,6 +122,11 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 type rightError struct{ right string }
 
 func (e *rightError) Error() string { return "the token has no right " + e.right }
+
+func isRightError(err error) bool {
+	_, ok := errors.AsType[*rightError](err)
+	return ok
+}
 
 // rightAPI is the API of the cluster for a request that needs a right. An answer
 // that is an error has no secret when it leaves here, so whoever cuts it later does
@@ -248,6 +254,8 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	c := &clusterRead{Runner: r, ctx: ctx}
 	if r.Selection == nil {
 		c.steps(first, token)
+	} else if len(r.reading.unasked) > 0 {
+		c.unknown("the release of "+strings.Join(r.reading.unasked, ", "), &rightError{"agent:read"})
 	}
 	c.localKeys()
 	c.localCerts()

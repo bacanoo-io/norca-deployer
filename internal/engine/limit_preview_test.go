@@ -4,11 +4,13 @@
 package engine
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -20,6 +22,12 @@ import (
 // that the run must not need are counted.
 func (c *readCluster) limitedPreview(t *testing.T, limit ...string) (Preview, Notes, map[string]int) {
 	t.Helper()
+	return c.limitedPreviewWith(t, "", limit...)
+}
+
+// limitedPreviewWith is limitedPreview with a token of the user.
+func (c *readCluster) limitedPreviewWith(t *testing.T, token string, limit ...string) (Preview, Notes, map[string]int) {
+	t.Helper()
 	r := c.runner()
 	if len(limit) > 0 {
 		r.Selection = selected(t, c.plan, limit...)
@@ -27,9 +35,12 @@ func (c *readCluster) limitedPreview(t *testing.T, limit ...string) (Preview, No
 	connected := c.countConnections(r)
 	var res Preview
 	var err error
-	captureStdout(t, func() { res, err = r.Preview(t.Context(), "") })
+	captureStdout(t, func() { res, err = r.Preview(t.Context(), token) })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if token != "" && strings.Contains(fmt.Sprint(res, r.Notes()), token) {
+		t.Errorf("the plan has its token: %+v %+v", res, r.Notes())
 	}
 	return res, r.Notes(), connected
 }
@@ -172,6 +183,94 @@ func TestPreviewLimit_HidesToken(t *testing.T) {
 	_, notes, _ := c.limitedPreview(t, "c1")
 	if len(notes.Refusals) != 1 || !strings.Contains(notes.Refusals[0].Reason, "no rights for") || strings.Contains(notes.Refusals[0].Reason, secret) || secret == "" {
 		t.Errorf("refusals %q, the token is %q", notes.Refusals, secret)
+	}
+}
+
+// A plan asks the servers with the token that the user gave it. An apply does not have it, so
+// what only this token may not do stops no apply.
+func TestPreviewLimit_GivenToken(t *testing.T) {
+	const (
+		given     = "token-of-the-user"
+		forbidden = "< HTTP/1.1 403 Forbidden\nPermission denied for " + given
+		older     = "which is newer than what these servers run: s3 (v0.1.0)"
+	)
+	says := func(version string) string { return answer200 + `{"norca_version":"` + version + `"}` }
+	for _, tt := range []struct {
+		name    string
+		answers [3]string // of s1, s2 and s3
+		stored  string    // the management token of the deployer, "-" for none
+		refuses []string
+		unknown string // of the part of the cluster
+		asked   bool
+	}{
+		{name: "the token has the right", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, asked: true},
+		{name: "the token has no right", answers: [3]string{forbidden, forbidden, says("0.2.0")}, asked: true, unknown: "the release of s1, s2"},
+		{name: "a server is older", answers: [3]string{forbidden, says("0.2.0"), says("0.1.0")}, asked: true, unknown: "the release of s1", refuses: []string{older}},
+		{name: "a server that fails", answers: [3]string{"< HTTP/1.1 500 x\nno leader", says("0.2.0"), says("0.2.0")}, asked: true, refuses: []string{"s1", "HTTP 500", "--yes"}},
+		{name: "no management token is stored", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-",
+			refuses: []string{"the deployer has no management token of this cluster, and an apply does not use the token of this plan", "add --yes to the apply"}},
+		{name: "it is the management token", answers: [3]string{forbidden, says("0.2.0"), says("0.2.0")}, stored: given, asked: true, refuses: []string{"s1", "HTTP 403", "--yes"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			file := filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")
+			switch tt.stored {
+			case "":
+			case "-":
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(file, []byte(tt.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var mu sync.Mutex
+			var tokens []string
+			for i, answer := range tt.answers {
+				h := c.hosts[fmt.Sprintf("10.0.0.%d", i+1)]
+				answerFirst(h, func(cmd string) (string, error, bool) {
+					if !strings.Contains(cmd, "/v1/agent/self") {
+						return "", nil, false
+					}
+					env, _ := h.file(callFile(cmd, "env"))
+					mu.Lock()
+					defer mu.Unlock()
+					tokens = append(tokens, string(env))
+					return answer, nil, true
+				})
+			}
+			c.downloads(t)
+			res, notes, _ := c.limitedPreviewWith(t, given, "c1")
+			if want := map[bool]int{true: 3}[tt.asked]; len(tokens) != want {
+				t.Errorf("%d requests, want %d", len(tokens), want)
+			}
+			for _, env := range tokens {
+				if !strings.Contains(env, "NORCA_TOKEN='"+given+"'") {
+					t.Errorf("the environment is %q", env)
+				}
+			}
+			if len(notes.Refusals) != min(len(tt.refuses), 1) {
+				t.Fatalf("refusals %q, want %q", notes.Refusals, tt.refuses)
+			}
+			for _, want := range tt.refuses {
+				if !strings.Contains(notes.Refusals[0].Reason, want) {
+					t.Errorf("the plan refuses %q, want %q", notes.Refusals[0].Reason, want)
+				}
+			}
+			var unknown []string
+			for _, ch := range res.Cluster {
+				if ch.Kind == string(connector.ChangeUnknown) && strings.HasPrefix(ch.Name, "the release of") {
+					unknown = append(unknown, ch.Name)
+					if ch.Detail != "not compared: the token has no right agent:read" {
+						t.Errorf("%s: %q", ch.Name, ch.Detail)
+					}
+				}
+			}
+			if strings.Join(unknown, "") != tt.unknown {
+				t.Errorf("not compared: %q, want %q", unknown, tt.unknown)
+			}
+		})
 	}
 }
 

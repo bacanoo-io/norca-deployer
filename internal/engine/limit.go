@@ -615,7 +615,7 @@ func (r *Runner) checkClientRelease(all []*target) error {
 	if !clients || len(servers) == 0 {
 		return nil
 	}
-	var older, unknown []string
+	var older, unknown, unasked []string
 	release := r.plan.Release.Version
 	if source := r.plan.Release.Source; source == config.ReleaseHostPackage || source == config.ReleaseLocalPath {
 		unknown = []string{"release.source " + source + " has no version to compare"}
@@ -626,6 +626,8 @@ func (r *Runner) checkClientRelease(all []*target) error {
 			newer, ok := newerRelease(release, versions[i])
 			key := config.NodeKey(t.node)
 			switch {
+			case isRightError(errs[i]): // an apply does not ask with this token
+				unasked = append(unasked, key)
 			case errs[i] != nil:
 				unknown = append(unknown, fmt.Sprintf("%s: %v", key, errs[i]))
 			case !ok:
@@ -634,6 +636,9 @@ func (r *Runner) checkClientRelease(all []*target) error {
 				older = append(older, fmt.Sprintf("%s (v%s)", key, strings.TrimPrefix(versions[i], "v")))
 			}
 		}
+	}
+	if r.reading != nil {
+		r.reading.unasked = unasked
 	}
 	for _, key := range silent {
 		unknown = append(unknown, "the server "+key+" does not answer")
@@ -675,14 +680,20 @@ func (r *Runner) warnStoppedServers(all []*target) {
 	}
 }
 
-// serverVersions asks the agents of the servers for the version of the program that runs.
+// serverVersions asks the agents of the servers for the version of the program that runs. A plan
+// asks with the token that it was given, if there is one. An apply asks with the management
+// token that is stored, so without that the plan has the error of the apply and asks nothing.
 func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 	versions, errs := make([]string, len(servers)), make([]error, len(servers))
-	token := ""
+	token, given := "", false
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled {
 		stored, ok, err := r.store.ReadSecret(r.plan.ResolveLocalPath(acl.ManagementTokenOutput))
 		if err == nil && !ok {
-			err = errors.New("the deployer has no management token of this cluster")
+			text := "the deployer has no management token of this cluster"
+			if r.givenToken != "" {
+				text += ", and an apply does not use the token of this plan"
+			}
+			err = errors.New(text)
 		}
 		if err != nil {
 			for i := range errs {
@@ -690,7 +701,8 @@ func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 			}
 			return versions, errs
 		}
-		token = stored
+		token = cmp.Or(r.givenToken, stored)
+		given = token != stored
 		if r.reading != nil {
 			r.reading.keepSecret(token)
 		}
@@ -702,6 +714,8 @@ func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 			Version string `json:"norca_version"`
 		}
 		switch {
+		case err == nil && status == http.StatusForbidden && given:
+			errs[i] = &rightError{"agent:read"}
 		case err != nil || status != http.StatusOK:
 			errs[i] = apiError("the version of its agent", status, out, err)
 		case json.Unmarshal([]byte(out), &self) != nil || self.Version == "":

@@ -126,6 +126,9 @@ type Runner struct {
 
 	// Selection are the nodes that the run is limited to (--limit), nil for all of them.
 	Selection *Selection
+	// givenToken is the token that Preview got for its requests, "" for the management token
+	// that is stored.
+	givenToken string
 
 	// AcceptRelease lets a limited run go on when nobody can tell whether its clients get a
 	// newer Norca than the servers run (--yes).

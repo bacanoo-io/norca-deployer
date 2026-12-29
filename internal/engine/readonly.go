@@ -148,6 +148,10 @@ type reading struct {
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 
+	// unasked are the servers that a limited run leaves out and whose release the token of this
+	// plan may not read.
+	unasked []string
+
 	// before names what an apply does on the nodes before the steps of the cluster, and
 	// what can repair an error of the servers: the agents that it (re)starts, those of the
 	// nodes with an error, and the nodes with any other change (beforeStack).

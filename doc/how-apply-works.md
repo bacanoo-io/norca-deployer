@@ -190,6 +190,8 @@ For the cluster, it sends requests through the `norca` program on the first serv
 - the right to list the secrets and Variables of `secrets.bootstrap`,
 - for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed).
 
+With `--limit` it needs only `agent:read`, for the release of the servers.
+
 If the token does not have one of them, the line of that part has the sign `?` and names the missing right. The other parts are still compared. The servers can also refuse a job of the Rigger stack because of a right that your token lacks. An `apply` does not ask with your token, so this line has the sign `?` too, and not `!`.
 
 If the `apply` changes nothing before the Rigger stack, an error of the servers for the stack has the sign `!`. If it does, that change can repair the error, for example a script or a new node pool. The sign is `?` then.
@@ -355,7 +357,7 @@ A server that answers with an error always stops the run, for example if its hos
 
 `plan --limit` shows what an `apply` with the same `--limit` will change, and it stops at the same checks. It compares only the selected nodes. The part `Cluster` says that it is left out, and has only the certificates and keys beside the plan file, which each `apply` looks after. With `--detailed-exitcode` the exit code is about the selected nodes. `plan` has no flag `--yes`, so for a release without a version to compare, or with a server that does not answer, it shows the check that `--yes` passes.
 
-To compare the versions, `plan --limit` and `apply --limit` ask the servers that are not selected. For the moment of the request, a private file with the stored management token is on each of them.
+To compare the versions, `plan --limit` and `apply --limit` ask the servers that are not selected. For the moment of the request, a private file with the token is on each of them. `apply` uses the stored management token, and `plan` uses the token that you give it, as described in [What plan needs and where it writes](#what-plan-needs-and-where-it-writes). If no management token is stored, `plan` shows that the `apply` will need `--yes`, also when you give `plan` a token.
 
 `status --limit` is described in [Status of a cluster](status.md#only-some-nodes).
 
