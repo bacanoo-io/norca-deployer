@@ -95,8 +95,8 @@ func linkCADir(p *config.DeploymentPlan) (linkCADirFiles, bool) {
 
 // readRotation reads the rotation of ca_dir and its next root; the zero
 // rotation and nil without one. It finishes a switch that stopped between
-// the state and the files, and refuses files that do not agree with the
-// state.
+// the state and the files, after which root is the new one, and refuses files
+// that do not agree with the state.
 func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, error) {
 	var rot linkRotation
 	data, err := os.ReadFile(f.rotation)
@@ -128,6 +128,8 @@ func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, e
 		if err := f.moveNextToRoot(); err != nil {
 			return rot, nil, err
 		}
+		// The caller goes on with the root that the files have now.
+		*root = linkRoot{certPEM: next.certPEM, cert: next.cert, fingerprint: next.fingerprint, keyPath: f.key}
 		next = nil
 	case next == nil:
 		return rot, nil, fmt.Errorf("the link root rotation %s names the next root with SHA-256 fingerprint %s, but %s is not "+

@@ -393,6 +393,10 @@ GitHub release.
 
 ### Fixed
 
+- An `apply` after one that was cut while it switched to the next link root goes on with the new root. It moved the files
+  of the new root into place and then stopped with `the link root key ... is not the key of its certificate`, before
+  the ACL policies and all that follows them. Only the `apply` after it worked. `gitops daemon` used the old root for
+  one pass, and `pki rotate-link-root --immediately` did not list the new root as replaced.
 - An apt repository with a `pin_priority` above 1000 takes an installed package without a `version` down to its version,
   as the documentation says. `apply` failed there with `Packages were downgraded and -y was used without
   --allow-downgrades`.
