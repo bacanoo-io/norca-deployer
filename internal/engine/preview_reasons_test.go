@@ -146,6 +146,39 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 	}
 }
 
+// An apply asks with the management token that it stored. What the servers say to another
+// token can be a right that this one lacks, and only the management token has all of them.
+func TestPreviewCluster_ServersErrorForAGivenToken(t *testing.T) {
+	const (
+		stack = "Rigger stack platform: "
+		says  = "the servers refuse the Job web of the release platform/cache: Permission denied"
+		other = "; an apply asks with the management token, and the given one can lack a right"
+	)
+	for name, tt := range map[string]struct {
+		token   string
+		plan    string // more node pools
+		release string
+		want    []string
+	}{
+		"another token":        {"-given", "", "", []string{"unknown " + stack + "not compared: " + says + other}},
+		"the management token": {"-management", "", "", []string{"refused " + stack + "an apply stops here: " + says}},
+		"after a change": {"-given", "\n  - {name: big}", "", []string{"create node pool big: ",
+			"unknown " + stack + "not compared: " + says + "; an apply writes this before it, which can repair that: node pool big" + other}},
+		"a take-over": {"-given", "", `,{"release":{"namespace":"platform","name":"db"},"action":"upgrade","takes_over":"ops/other"}`,
+			[]string{"refused " + stack + "an apply stops here: the release platform/db is of ops/other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			const pool = "  - {name: gpu, description: with a GPU}"
+			changePlan(t, c, pool, pool+tt.plan)
+			f.answers[stackCheckCall] = stackAnswer("send", "values")
+			f.answers[stackPlanCall] = answer200 + `{"Plan":{"stack":"platform","region":"eu","outputs":[],"releases":[{"release":{"namespace":"platform","name":"cache"},` +
+				`"action":"upgrade","changes":[{"kind":"Job","name":"web","action":"update","error":"Permission denied"}]}` + tt.release + "]}}"
+			samePrefixes(t, clusterOf(t, c, c.planStacks(), planSecretMark+tt.token), tt.want)
+		})
+	}
+}
+
 // Whatever an apply changes on a node counts, also a kind of change that comes later. Only
 // what runs at every apply and is a step of the deployer does not.
 func TestChangesBeforeStack(t *testing.T) {

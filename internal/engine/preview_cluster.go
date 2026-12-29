@@ -142,7 +142,8 @@ type clusterRead struct {
 	ctx     context.Context
 	client  gitops.APIClient
 	changes []ClusterChange
-	// given: the token is one that the user gave, and an apply uses another one.
+	// given: the token is one that the user gave, and not the management token, with
+	// which an apply asks. A right that it lacks says nothing about an apply.
 	given bool
 	// stopped is the name of what an apply stops at, "" when it goes to the end.
 	stopped string
@@ -398,13 +399,14 @@ func (c *clusterRead) connect(first *target, token string) error {
 	c.given = token != ""
 	acl := c.plan.Security.ACL
 	withACL := acl != nil && acl.Enabled
-	if token == "" && withACL {
+	if withACL {
 		stored, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput))
-		if err != nil {
+		switch {
+		case err != nil && !c.given:
 			return fmt.Errorf("the management token: %w", err)
-		}
-		if ok {
-			token = stored
+		case err != nil || !ok:
+		case token == "" || token == stored:
+			token, c.given = stored, false
 		}
 	}
 	c.reading.keepSecret(token)
@@ -693,6 +695,18 @@ func (c *clusterRead) before() []string {
 	return res
 }
 
+// doubts says why the servers can give an apply another answer on the stack than this run.
+func (c *clusterRead) doubts() []string {
+	var res []string
+	if before := c.before(); len(before) > 0 {
+		res = append(res, "an apply writes this before it, which can repair that: "+strings.Join(before, ", "))
+	}
+	if c.given {
+		res = append(res, "an apply asks with the management token, and the given one can lack a right")
+	}
+	return res
+}
+
 func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 	run := stack.run(c.Runner)
 	run.ConflictWait = stackConflictWait
@@ -726,8 +740,8 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 	if err != nil {
 		return err
 	}
-	refusal, fault, before := run.Refusal(plan), plan.ServersError(), c.before()
-	if fault != nil && len(before) == 0 {
+	refusal, fault, doubts := run.Refusal(plan), plan.ServersError(), c.doubts()
+	if fault != nil && len(doubts) == 0 {
 		refusal = fault
 	}
 	if refusal != nil {
@@ -735,7 +749,7 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 		return nil
 	}
 	if fault != nil {
-		return fmt.Errorf("%w; an apply writes this before it, which can repair that: %s", fault, strings.Join(before, ", "))
+		return fmt.Errorf("%w; %s", fault, strings.Join(doubts, "; "))
 	}
 	switch what := plan.Summary(run.Prune); what {
 	case "":
