@@ -38,11 +38,13 @@ func StatusRight(b *config.GitOpsBinding) string {
 }
 
 // Held says why a run of the binding by hand does not start now, and what ends
-// that; "" when it may start. It is the decision of the daemon, but for a failed
+// that; "" when it may start. It names each reason, so that a person who runs the
+// binding anyway knows them all. It is the decision of the daemon, but for a failed
 // commit and one that a newer version replaced: a person may run them again. head
 // gives the commit that the run is about to apply. It is asked only for a pause
 // that a new commit ends and for a rejected version, because it needs the Git host
-// and the secrets of the binding. named says that a person named the version: what
+// and the secrets of the binding. If the binding is held without it, its error does
+// not count, and both are named. named says that a person named the version: what
 // the binding follows does not matter then.
 func (st *BindingStatus) Held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (string, error) {
 	held, _, err := st.held(b, now, named, head)
@@ -71,29 +73,32 @@ func RunsAgain(b *config.GitOpsBinding, st *BindingStatus) string {
 	return commands + " runs this one again"
 }
 
-// held is Held, and reports whether a rejected version is the reason.
+// held is Held, and reports whether a rejected version is the only reason.
 func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (why string, rejected bool, err error) {
+	var reasons []string
 	paused := "it is paused" + reason(st.PauseReason)
 	if st.hardPaused() {
-		return paused + "; gitops resume ends the pause", false, nil
+		reasons = append(reasons, paused+"; gitops resume ends the pause")
 	}
 	if at, closed := windowOpens(b, now); closed {
-		return "it is outside its change window " + b.Policy.Window + ", which opens at " + at.UTC().Format(time.RFC3339), false, nil
+		reasons = append(reasons, "it is outside its change window "+b.Policy.Window+", which opens at "+at.UTC().Format(time.RFC3339))
 	}
 	if waits := followsOf(b, st).waits; waits != "" && !named {
-		return waits, false, nil
+		reasons = append(reasons, waits)
 	}
+	untilCommit := st.Paused && !st.hardPaused()
 	refused := st.RejectedCommit != "" && !st.Replaced()
-	if !st.Paused && !refused {
-		return "", false, nil
+	if !untilCommit && !refused {
+		return strings.Join(reasons, "; and "), false, nil
 	}
 
 	commit, err := head()
-	if st.Paused && errors.Is(err, ErrNoHead) {
+	unknown := err != nil && len(reasons) > 0
+	if untilCommit && errors.Is(err, ErrNoHead) {
 		// Somebody removed the tag or branch: there is no new commit.
-		commit, err = "", nil
+		err = nil
 	}
-	if err != nil {
+	if err != nil && !unknown {
 		return "", false, err
 	}
 	// whole is the commit, or id when the commit is the start of it: a person may
@@ -105,14 +110,15 @@ func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool
 		return commit
 	}
 
-	switch {
-	case st.pauseHolds(whole(st.PausedHead)):
-		return paused + "; " + UntilResume + " ends the pause", false, nil
-	case refused && st.rejects(whole(st.RejectedCommit)):
-		return "a deployment of the commit " + shortCommit(st.RejectedCommit) + " was rejected; a new commit runs", true, nil
+	if untilCommit && (unknown || st.pauseHolds(whole(st.PausedHead))) {
+		reasons = append(reasons, paused+"; "+UntilResume+" ends the pause")
+	}
+	if refused && (unknown || st.rejects(whole(st.RejectedCommit))) {
+		reasons = append(reasons, "a deployment of the commit "+shortCommit(st.RejectedCommit)+" was rejected; a new commit runs")
+		rejected = len(reasons) == 1
 	}
 
-	return "", false, nil
+	return strings.Join(reasons, "; and "), rejected, nil
 }
 
 // windowOpens reports whether a run of the binding waits for its change

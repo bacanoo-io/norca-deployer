@@ -115,8 +115,9 @@ func rejected(st *gitops.BindingStatus, commit, reason string) {
 
 // gitops run does not run a binding that is paused, at a rejected version or
 // outside its change window: it says why, with the exit code of a blocked run,
-// and needs no secret of the binding for it, unless a new commit may run. --force runs it, and a run that only plans is not
-// stopped. The status stays as it is.
+// and needs no secret of the binding for it, unless a new commit may run. --force
+// runs it, and the warning names each reason. A run that only plans is not stopped.
+// The status stays as it is.
 func TestGitOpsRun_AHeldBinding(t *testing.T) {
 	repo := newBoundRepo(t)
 	const notHere = "          auth_secret: \"!file:not-on-this-machine\"\n"
@@ -134,6 +135,9 @@ func TestGitOpsRun_AHeldBinding(t *testing.T) {
 			says: "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + repo.first + "; a new commit or gitops resume ends the pause"},
 		"rejected": {set: func(st *gitops.BindingStatus) { rejected(st, repo.first, "Rejected") },
 			says: "a deployment of the commit " + repo.first[:12] + " was rejected; a new commit runs"},
+		"rolled back, outside the window": {set: func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", repo.first) }, policy: windowPolicy(closedWindow()),
+			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z" +
+				"; and it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + repo.first + "; a new commit or gitops resume ends the pause"},
 		"outside the window": {set: func(*gitops.BindingStatus) {}, policy: windowPolicy(closedWindow()), secret: notHere,
 			says: "it is outside its change window " + closedWindow() + ", which opens at " + time.Now().UTC().AddDate(0, 0, 3).Format("2006-01-02") + "T00:00:00Z"},
 	} {

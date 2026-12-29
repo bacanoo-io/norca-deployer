@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- `gitops run`, its warning with `--force`, `apply` and `plan` name each reason that holds a GitOps binding. Until now
+  they named the first one only, so a person who gave `--force` for a closed change window also ended up with a commit
+  that was rolled back, and did not read about it.
 - The tag or branch that a push chose for a GitOps binding is written into the status when its webhook is accepted, before
   the debounce time, and the answer of the webhook waits up to three seconds for it. Until now a daemon that was killed
   before the run lost the push. When the servers do not answer, the daemon keeps the choice, tries again every

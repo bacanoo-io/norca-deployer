@@ -41,23 +41,30 @@ func TestBindingStatus_Held(t *testing.T) {
 		head   string
 		err    error
 		fails  bool // also with ErrNoHead
+		held   bool // whatever the head is
 		want   string
 		asked  bool // the head
 	}{
-		"no status":                       {now: weekday},
-		"paused":                          {set: byHand, now: weekday, want: paused},
-		"paused without a reason":         {set: func(st *BindingStatus) { st.Pause("") }, now: weekday, want: "it is paused; gitops resume ends the pause"},
-		"destroyed":                       {set: (*BindingStatus).Destroyed, now: weekday, want: "it is paused: destroyed by gitops destroy: gitops resume lets it install again; gitops resume ends the pause"},
-		"paused, outside the window":      {set: byHand, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: paused},
-		"paused, only plans":              {set: byHand, mode: config.GitOpsModePlanOnly, now: weekday, want: paused},
-		"rolled back":                     {set: rollback, now: weekday, head: "b2b2b2", want: again, asked: true},
-		"rolled back, a new commit":       {set: rollback, now: weekday, head: "c3c3c3", asked: true},
-		"rolled back, the start of an ID": {set: rollback, now: weekday, head: "B2b2", want: again, asked: true},
-		"rolled back, another start":      {set: rollback, now: weekday, head: "b2b3", asked: true},
-		"rolled back, no commit":          {set: rollback, now: weekday, head: "", want: again, asked: true},
-		"rolled back, the tag is gone":    {set: rollback, now: weekday, err: ErrNoHead, want: again, asked: true},
-		"rolled back, no answer":          {set: rollback, now: weekday, err: errGit, asked: true},
-		"rolled back, outside the window": {set: rollback, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: window},
+		"no status":                                     {now: weekday},
+		"paused":                                        {set: byHand, now: weekday, want: paused},
+		"paused without a reason":                       {set: func(st *BindingStatus) { st.Pause("") }, now: weekday, want: "it is paused; gitops resume ends the pause"},
+		"destroyed":                                     {set: (*BindingStatus).Destroyed, now: weekday, want: "it is paused: destroyed by gitops destroy: gitops resume lets it install again; gitops resume ends the pause"},
+		"paused, outside the window":                    {set: byHand, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: paused + "; and " + window},
+		"paused, only plans":                            {set: byHand, mode: config.GitOpsModePlanOnly, now: weekday, want: paused},
+		"rolled back":                                   {set: rollback, now: weekday, head: "b2b2b2", want: again, asked: true},
+		"rolled back, a new commit":                     {set: rollback, now: weekday, head: "c3c3c3", asked: true},
+		"rolled back, the start of an ID":               {set: rollback, now: weekday, head: "B2b2", want: again, asked: true},
+		"rolled back, another start":                    {set: rollback, now: weekday, head: "b2b3", asked: true},
+		"rolled back, no commit":                        {set: rollback, now: weekday, head: "", want: again, asked: true},
+		"rolled back, the tag is gone":                  {set: rollback, now: weekday, err: ErrNoHead, want: again, asked: true},
+		"rolled back, no answer":                        {set: rollback, now: weekday, err: errGit, asked: true},
+		"rolled back, outside the window":               {set: rollback, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, head: "b2b2b2", want: window + "; and " + again, asked: true},
+		"rolled back, a new commit, outside the window": {set: rollback, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, head: "c3c3c3", want: window, asked: true},
+		// Held in any case, so an unknown head stops nothing, and nobody misses a reason.
+		"rolled back, no answer, outside the window": {set: rollback, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, err: errGit, held: true, want: window + "; and " + again, asked: true},
+		"rejected, no answer, paused":                {set: func(st *BindingStatus) { rejected(st); byHand(st) }, now: weekday, err: errGit, held: true, want: paused + "; and " + reject, asked: true},
+		"rolled back and rejected, outside the window": {set: func(st *BindingStatus) { rejected(st); st.RolledBack("a1a1a1", bad) }, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, head: bad,
+			want: window + "; and it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + bad + "; a new commit or gitops resume ends the pause; and " + reject, asked: true},
 		// A version is no hash: 1.2.1 is another one than 1.2.10.
 		"rolled back, a published stack": {set: func(st *BindingStatus) { st.RolledBack("1.2.0", "1.2.10") }, source: true, now: weekday, head: "1.2.1", asked: true},
 		"rejected":                       {set: rejected, now: weekday, head: bad, want: reject, asked: true},
@@ -67,8 +74,8 @@ func TestBindingStatus_Held(t *testing.T) {
 		"rejected, no commit":            {set: rejected, now: weekday, asked: true},
 		"rejected, the tag is gone":      {set: rejected, now: weekday, err: ErrNoHead, fails: true, asked: true},
 		"rejected, no answer":            {set: rejected, now: weekday, err: errGit, asked: true},
-		"rejected, then paused":          {set: func(st *BindingStatus) { rejected(st); byHand(st) }, now: weekday, want: paused},
-		"rejected, outside the window":   {set: rejected, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, want: window},
+		"rejected, then paused":          {set: func(st *BindingStatus) { rejected(st); byHand(st) }, now: weekday, head: bad, want: paused + "; and " + reject, asked: true},
+		"rejected, outside the window":   {set: rejected, window: "Mon-Fri 07:00-19:00 UTC", now: weekend, head: bad, want: window + "; and " + reject, asked: true},
 		"replaced by a newer version":    {set: func(st *BindingStatus) { rejects(st, bad, reasonSuperseded) }, now: weekday},
 		"rejected, then a later failure": {set: func(st *BindingStatus) { rejected(st); st.Failed("c3c3c3", errGit, 1, weekday) }, now: weekday, head: "c3c3c3", asked: true},
 		// The version that the rollback brought back was rejected as well.
@@ -104,7 +111,7 @@ func TestBindingStatus_Held(t *testing.T) {
 				return tc.head, tc.err
 			})
 			wantErr := tc.err
-			if errors.Is(tc.err, ErrNoHead) && !tc.fails {
+			if tc.held || (errors.Is(tc.err, ErrNoHead) && !tc.fails) {
 				wantErr = nil
 			}
 			if got != tc.want || !errors.Is(err, wantErr) || (err != nil) != (wantErr != nil) || asked != wantAsked {
@@ -162,8 +169,11 @@ func TestBindingStatus_LeftOut(t *testing.T) {
 		"rejected, the branch of a push": {webhook: filters, set: func(st *BindingStatus) { st.FollowedRef = "refs/heads/release-1" }, head: "b2b2b2", want: rejected + "gitops run --force runs this one again"},
 		"rejected, a tag":                {webhook: filters, set: func(st *BindingStatus) { st.FollowedRef = "refs/tags/v2" }, head: "b2b2b2", want: rejected + "gitops run --force runs this one again"},
 		"rejected, the plan's branch":    {webhook: filters, set: func(st *BindingStatus) { st.FollowedRef = "refs/heads/main" }, head: "b2b2b2", want: rejected + "gitops sync or gitops run --force runs this one again"},
-		"a new commit":                   {head: "c3c3c3"},
-		"paused":                         {set: func(st *BindingStatus) { st.Pause("incident") }, want: "it is paused: incident; gitops resume ends the pause"},
+		// Neither command runs it when another reason is left.
+		"rejected, and paused": {set: func(st *BindingStatus) { st.Pause("incident") }, head: "b2b2b2",
+			want: "it is paused: incident; gitops resume ends the pause; and " + strings.TrimSuffix(rejected, ", and ")},
+		"a new commit": {head: "c3c3c3"},
+		"paused":       {set: func(st *BindingStatus) { st.Pause("incident") }, want: "it is paused: incident; gitops resume ends the pause"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
