@@ -18,8 +18,11 @@ func TestCountdown_StandsStill(t *testing.T) {
 		c.start(func() { over <- time.Since(start) })
 		for range 2 {
 			time.Sleep(4 * time.Second)
-			c.pause()
-			c.pause() // again changes nothing
+			for range 2 { // again changes nothing
+				if !c.pause() {
+					t.Error("it is not over")
+				}
+			}
 			time.Sleep(time.Minute)
 			c.resume()
 			c.resume()
@@ -27,13 +30,17 @@ func TestCountdown_StandsStill(t *testing.T) {
 		if took := <-over; took != 2*time.Minute+10*time.Second {
 			t.Errorf("it was over after %s", took)
 		}
-		c.pause()
+		if c.pause() {
+			t.Error("it is over")
+		}
 		c.resume()
 		time.Sleep(time.Hour)
 		if len(over) != 0 {
 			t.Error("it was over twice")
 		}
-		(*Countdown)(nil).pause()
+		if !(*Countdown)(nil).pause() {
+			t.Error("no limit is never over")
+		}
 		(*Countdown)(nil).resume()
 
 		// One that was stopped while it stood still does not start again.

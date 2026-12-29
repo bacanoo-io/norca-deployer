@@ -33,19 +33,28 @@ func (c *Countdown) start(over func()) {
 	c.timer = time.AfterFunc(c.left, over)
 }
 
-// pause makes the limit stand still until resume. One that is over or stopped stays so.
-func (c *Countdown) pause() {
+// pause makes the limit stand still until resume. It returns false when the limit was over
+// before, or stopped, and that stays so.
+func (c *Countdown) pause() bool {
 	if c == nil {
-		return
+		return true
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.timer != nil && !c.still && c.timer.Stop() {
-		c.still = true
-		c.left -= time.Since(c.since)
+	if c.timer == nil || c.still {
+		return true
 	}
+
+	if !c.timer.Stop() {
+		return false
+	}
+
+	c.still = true
+	c.left -= time.Since(c.since)
+
+	return true
 }
 
 func (c *Countdown) resume() {
