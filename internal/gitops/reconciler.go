@@ -78,8 +78,9 @@ type Reconciler struct {
 type debouncer struct {
 	timer   *time.Timer
 	pending *WebhookEvent
-	trigger string // what the pending event came from
-	waiting bool   // the timer is set
+	trigger string        // what the pending event came from
+	next    *WebhookEvent // a push that came after the gitops sync that is pending
+	waiting bool          // the timer is set
 	running bool
 	healing bool                    // the run under way is a heal, which carries no request
 	recheck bool                    // the pending event is of a poll that looked during a run (stillNeeded)
@@ -366,7 +367,7 @@ func (r *Reconciler) Close() {
 		if d.timer != nil {
 			d.timer.Stop()
 		}
-		d.waiting, d.pending = false, nil
+		d.waiting, d.pending, d.next = false, nil, nil
 	}
 	for _, t := range r.windowTimers {
 		t.Stop()
@@ -437,19 +438,23 @@ const (
 	triggerWindow = "window"
 )
 
-// triggerWeight orders the triggers of the debounce window: of a pending
-// trigger and a new one, the one that weighs more is the run's. A heal
-// weighs least, gitops sync most.
-func triggerWeight(trigger string) int {
-	switch trigger {
-	case triggerHeal:
-		return 0
-	case triggerPoll:
-		return 1
-	case TriggerManual:
+// triggerRank orders the events of a binding that become one run: what a person
+// asked for, then a push, then a changed Binding (ScheduleFollowed), then the
+// opening of the change window, a poll and a heal.
+func triggerRank(trigger string, event *WebhookEvent) int {
+	switch {
+	case trigger == TriggerManual && (event == nil || event.Event != eventFollowed):
+		return 5
+	case trigger == triggerWebhook:
+		return 4
+	case trigger == TriggerManual:
 		return 3
+	case trigger == triggerWindow:
+		return 2
+	case trigger == triggerPoll:
+		return 1
 	}
-	return 2 // webhook, window
+	return 0
 }
 
 // RunRequest is what a person asked of a binding beside a run: norca-gitops
@@ -550,26 +555,18 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 		r.choose(name, chosenAt(&b, ref))
 		d.pushed = true
 	}
-	if d.pending != nil && triggerWeight(trigger) < triggerWeight(d.trigger) {
-		if trigger == triggerHeal {
-			// The run that waits applies the stack, which heals too; the
-			// heal would apply the last good commit instead.
-			return
+	if d.pending != nil && triggerRank(trigger, event) < triggerRank(d.trigger, d.pending) {
+		// The run that waits does what this event asks for too: it takes the
+		// head as it is then. But a gitops sync goes to the branch of the plan,
+		// so a push after it that chose something else runs after the sync.
+		if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
+			if d.next = nil; ref != "" {
+				d.next = event
+			}
 		}
-		// A push or poll after gitops sync: its newer event, run as the
-		// sync (which also runs a Degraded binding).
-		polled := trigger == triggerPoll
-		trigger = d.trigger
-		// A lighter event of another branch or tag (a poll of the branch
-		// that the binding followed) does not replace the one that waits (a
-		// push to another branch), which would be lost. Of the same ref, or
-		// after an event that names none (gitops sync), the newer event is
-		// run. But the poll of a binding whose filters choose what it follows
-		// looked at what gitops sync leaves, and does not take its place.
-		if waits := eventRef(d.pending); waits != eventRef(event) && (waits != "" || (polled && filtersChoose(&b))) {
-			event = d.pending
-		}
+		return
 	}
+	d.next = nil
 	d.pending, d.trigger = event, trigger
 	d.recheck = trigger == triggerPoll && d.running
 	if d.timer != nil {
@@ -587,7 +584,9 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		return
 	}
 	event, trigger, recheck := d.pending, d.trigger, d.recheck
-	d.pending, d.pushed, d.running, d.healing = nil, false, true, trigger == triggerHeal
+	d.pending, d.trigger, d.recheck, d.next = d.next, triggerWebhook, false, nil
+	d.pushed = d.pending != nil // only a push that chose something waits there
+	d.running, d.healing = true, trigger == triggerHeal
 	// UnregisterBinding cancels this run alone.
 	runCtx, cancel := context.WithCancelCause(r.ctx)
 	done := make(chan struct{})
@@ -1459,42 +1458,4 @@ func (r *Reconciler) armStoredWindows(ctx context.Context, names []string) {
 			r.armWindow(name, st.WindowWait)
 		}
 	}
-}
-
-// eventRef is the branch or tag an event names, "" when none. A full ref
-// is the branch or tag it names: the poll of a binding of ref =
-// "refs/heads/main" names the ref as it is written, a push the branch.
-func eventRef(e *WebhookEvent) string {
-	if e == nil {
-		return ""
-	}
-	full := func(r string) string {
-		if t, ok := strings.CutPrefix(r, "refs/tags/"); ok {
-			return "tag " + t
-		}
-		if b, ok := strings.CutPrefix(r, "refs/heads/"); ok {
-			return "branch " + b
-		}
-		return ""
-	}
-	switch {
-	case e.Tag != "":
-		if r := full(e.Tag); r != "" {
-			return r
-		}
-		return "tag " + e.Tag
-	case e.Branch != "":
-		if r := full(e.Branch); r != "" {
-			return r
-		}
-		// Another ref (refs/pull/1/head) is no branch: compared as it is.
-		if strings.HasPrefix(e.Branch, "refs/") {
-			return e.Branch
-		}
-		return "branch " + e.Branch
-	}
-	if r := full(e.Ref); r != "" {
-		return r
-	}
-	return e.Ref
 }

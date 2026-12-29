@@ -248,7 +248,7 @@ func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 		if d.timer != nil {
 			d.timer.Stop()
 		}
-		d.waiting, d.pending = false, nil
+		d.waiting, d.pending, d.next = false, nil, nil
 		if d.cancel != nil {
 			d.cancel(errUnregistered)
 		}

@@ -485,6 +485,10 @@ GitHub release.
 
 ### Fixed
 
+- When events of a GitOps binding come within the debounce time, a `gitops sync` comes first, then a push, then a changed
+  Binding, then the change window or a poll. Until now a changed Binding could take the place of the sync that a person
+  asked for, and an event after it could take the place of a push. A push to another tag or branch after the sync runs
+  after it, and the commit of a push is never run in place of the head.
 - A GitOps binding follows the tag or branch of a push only while its present webhook filters let it in, and only in the
   repository of that push, which the status names in the new field `followedRepo`. Until now an old tag came back when
   a `ref` or a change of the filters was taken back, and a branch that the filters no longer let in still ran. A branch

@@ -1038,3 +1038,121 @@ func TestFollow_TheRepositoryOfAPush(t *testing.T) {
 		t.Errorf("a local path: %+v", f)
 	}
 }
+
+// within schedules events that come within one debounce time, and then ends it.
+func (f *follower) within(t *testing.T, events ...func()) {
+	t.Helper()
+	was := f.debounce
+	f.debounce = time.Hour
+	for _, event := range events {
+		event()
+	}
+	f.debounce = was
+	f.mu.Lock()
+	d := f.debouncers["b"]
+	f.mu.Unlock()
+	f.fire("b", d)
+	f.settle(t)
+}
+
+// Of events that become one, a sync of a person comes first, then a push, then a
+// changed Binding, then the change window or a poll, whichever came first. A push
+// that comes after the sync is not lost: it runs after it.
+func TestFollow_EventsWithinTheDebounceTime(t *testing.T) {
+	const branch = "the head of the branch"
+	events := func(f *follower) map[string]func() {
+		return map[string]func(){
+			"sync":     func() { f.ScheduleTrigger("b", TriggerManual, nil) },
+			"push":     func() { f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2", CommitSHA: f.repo.v1}) },
+			"followed": func() { f.ScheduleFollowed("b") },
+			"window":   func() { f.ScheduleTrigger("b", triggerWindow, nil) },
+			"poll": func() {
+				f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Tag: "v1", CommitSHA: f.repo.v1})
+			},
+		}
+	}
+	for _, tc := range []struct {
+		events, triggers, applied []string
+	}{
+		{[]string{"sync", "push"}, []string{TriggerManual, triggerWebhook}, []string{branch, "v2"}},
+		{[]string{"sync", "followed"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"sync", "window"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"sync", "poll"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"push", "sync"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"push", "followed"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"push", "window"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"push", "poll"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"followed", "sync"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"followed", "push"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"followed", "window"}, []string{TriggerManual}, []string{"v1"}},
+		{[]string{"followed", "poll"}, []string{TriggerManual}, []string{"v1"}},
+		{[]string{"window", "sync"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"window", "push"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"window", "followed"}, []string{TriggerManual}, []string{"v1"}},
+		{[]string{"window", "poll"}, []string{triggerWindow}, []string{"v1"}},
+		{[]string{"poll", "sync"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"poll", "push"}, []string{triggerWebhook}, []string{"v2"}},
+		{[]string{"poll", "followed"}, []string{TriggerManual}, []string{"v1"}},
+		{[]string{"poll", "window"}, []string{triggerWindow}, []string{"v1"}},
+		{[]string{"sync", "push", "followed", "window", "poll"}, []string{TriggerManual, triggerWebhook}, []string{branch, "v2"}},
+		{[]string{"sync", "push", "sync"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"push", "sync", "push"}, []string{TriggerManual, triggerWebhook}, []string{branch, "v2"}},
+	} {
+		t.Run(strings.Join(tc.events, ", "), func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			var schedule []func()
+			for _, e := range tc.events {
+				schedule = append(schedule, events(f)[e])
+			}
+			f.within(t, schedule...)
+			f.wantApplied(t, "the events", append([]string{"v1"}, tc.applied...)...)
+			var triggers []string
+			for _, e := range f.logger.Tail(200, "b") {
+				if e.Phase == "TRIGGER" && strings.HasPrefix(e.Details, "Reconciliation triggered") {
+					triggers = append(triggers, e.Trigger)
+				}
+			}
+			if want := append([]string{triggerWebhook}, tc.triggers...); !slices.Equal(triggers, want) {
+				t.Fatalf("triggers %q, want %q", triggers, want)
+			}
+			// The polls stay at what ran last.
+			f.poll(t)
+			f.wantApplied(t, "the next poll", append([]string{"v1"}, tc.applied...)...)
+		})
+	}
+}
+
+// The commit in a payload may be old: a push that comes within the debounce time
+// of a sync does not make it run.
+func TestFollow_APushAfterASyncTakesTheHead(t *testing.T) {
+	for name, filters := range map[string][]string{"a filter of tags": {"v*"}, "no filter": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollower(t)
+			f.b.Webhook = &config.WebhookConfig{SecretKey: "s", FilterTags: filters}
+			f.RegisterBinding(f.b)
+			f.within(t,
+				func() { f.ScheduleTrigger("b", TriggerManual, nil) },
+				func() { f.Schedule("b", &WebhookEvent{Event: "push", Branch: f.repo.branch, CommitSHA: f.repo.v1}) })
+			f.wantApplied(t, "the sync and the push", "the head of the branch")
+		})
+	}
+}
+
+// A sync that a person asked of a Binding is not served by the run of a changed
+// spec: the branch of the spec runs.
+func TestFollow_ASyncRequestAndAChangedSpec(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.within(t,
+		func() {
+			if ok, err := f.ScheduleRequest(t.Context(), "b", RunRequest{Sync: "s1"}); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+		},
+		func() { f.ScheduleFollowed("b") })
+	f.wantApplied(t, "the sync", "v1", "the head of the branch")
+	if st := f.status(t); st.SyncRequestServed != "s1" || st.FollowedRef != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
