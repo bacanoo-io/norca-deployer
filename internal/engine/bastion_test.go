@@ -625,6 +625,9 @@ func TestDecommission_WrittenConnectionKeys(t *testing.T) {
 	stored := config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHKeyPath: "keys/w2", SSHKeyPassphrase: "phrase", SSHPort: 2222,
 		Become: true, BecomeMethod: "sudo", BecomePassword: "root-secret", HostKeyChecking: config.HostKeyStrict, KnownHostsFile: "kh", Bastion: &name}
 	other := "new"
+	agentLogin := func(c *config.ConnectionConfig) {
+		c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHAgent, c.SSHCertificatePath = "w2.pub", "", true, "w2-cert.pub"
+	}
 	tests := []struct {
 		name, entry string
 		stored      func(c *config.ConnectionConfig) // how the stored one differs
@@ -651,6 +654,21 @@ func TestDecommission_WrittenConnectionKeys(t *testing.T) {
 			func(c *config.ConnectionConfig) {
 				c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHPrivateKey = "keys/new", "", ""
 			}},
+		{"nothing, the stored agent and certificate", "{}", agentLogin, func(*config.ConnectionConfig) {}},
+		{"another user, the stored agent and certificate", "{ssh_user: ops, become: true}", agentLogin, func(c *config.ConnectionConfig) {
+			c.SSHUser, c.BecomeMethod, c.BecomePassword = "ops", "", ""
+		}},
+		{"a key over the stored agent and certificate", "{ssh_key_path: keys/new}", agentLogin, func(c *config.ConnectionConfig) {
+			c.SSHKeyPath, c.SSHAgent, c.SSHCertificatePath = "keys/new", false, ""
+		}},
+		{"a password over the stored agent and certificate", "{ssh_password: p}", agentLogin, func(c *config.ConnectionConfig) {
+			c.SSHKeyPath, c.SSHAgent, c.SSHCertificatePath, c.SSHPassword = "", false, "", "p"
+		}},
+		{"the agent over a stored key", "{ssh_agent: true}", nil, func(c *config.ConnectionConfig) {
+			c.SSHKeyPath, c.SSHKeyPassphrase, c.SSHAgent = "", "", true
+		}},
+		{"only a certificate, the stored key", "{ssh_certificate_path: new-cert}", nil, func(c *config.ConnectionConfig) { c.SSHCertificatePath = "new-cert" }},
+		{"only a certificate, the stored agent", "{ssh_certificate_path: new-cert}", agentLogin, func(c *config.ConnectionConfig) { c.SSHCertificatePath = "new-cert" }},
 		// The escalation belongs to the user, and so does its password.
 		{"another user, the stored key", "{ssh_user: ops}", nil, func(c *config.ConnectionConfig) {
 			c.SSHUser, c.Become, c.BecomeMethod, c.BecomePassword = "ops", false, "", ""

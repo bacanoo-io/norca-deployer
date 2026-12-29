@@ -62,10 +62,16 @@ type ProxyConfig struct {
 	UseEnv      bool   `yaml:"use_env"`
 	IdleTimeout string `yaml:"idle_timeout"`
 
-	Host            string `yaml:"host"`
-	SSHPort         int    `yaml:"ssh_port"`
-	SSHUser         string `yaml:"ssh_user"`
-	SSHKeyPath      string `yaml:"ssh_key_path"`
+	Host       string `yaml:"host"`
+	SSHPort    int    `yaml:"ssh_port"`
+	SSHUser    string `yaml:"ssh_user"`
+	SSHKeyPath string `yaml:"ssh_key_path"`
+	// SSHAgent and SSHCertificatePath are those of a connection of a
+	// plan. PlacementHash has them only when they are set, so the
+	// remembered placements of a configuration without them stay valid.
+	SSHAgent           bool   `yaml:"ssh_agent" json:",omitempty"`
+	SSHCertificatePath string `yaml:"ssh_certificate_path" json:",omitempty"`
+
 	SSHPassword     string `yaml:"ssh_password"`
 	HostKeyChecking string `yaml:"host_key_checking"`
 	KnownHostsFile  string `yaml:"known_hosts_file"`
@@ -177,8 +183,8 @@ func checkProxy(p *ProxyConfig) []error {
 		if p.URL != "" && p.UseEnv {
 			errs = append(errs, fmt.Errorf("%s: url and use_env exclude each other", what))
 		}
-		if p.Host != "" || p.SSHUser != "" || p.SSHKeyPath != "" {
-			errs = append(errs, fmt.Errorf("%s: host, ssh_user and ssh_key_path are keys of a proxy of type ssh", what))
+		if p.Host != "" || p.SSHUser != "" || p.SSHKeyPath != "" || p.SSHAgent || p.SSHCertificatePath != "" {
+			errs = append(errs, fmt.Errorf("%s: host, ssh_user, ssh_key_path, ssh_agent and ssh_certificate_path are keys of a proxy of type ssh", what))
 		}
 		if p.RemoteDNS != nil && p.Type != netpath.TypeSOCKS5 {
 			errs = append(errs, fmt.Errorf("%s: remote_dns is a key of a proxy of type socks5", what))
@@ -187,8 +193,11 @@ func checkProxy(p *ProxyConfig) []error {
 		if p.Host == "" || p.SSHUser == "" {
 			errs = append(errs, fmt.Errorf("%s: host and ssh_user are required", what))
 		}
-		if p.SSHKeyPath == "" && p.SSHPassword == "" {
-			errs = append(errs, fmt.Errorf("%s: ssh_key_path or ssh_password is required", what))
+		switch {
+		case p.SSHCertificatePath != "" && p.SSHKeyPath == "" && !p.SSHAgent:
+			errs = append(errs, fmt.Errorf("%s: ssh_certificate_path needs the key of the certificate: set ssh_key_path or ssh_agent", what))
+		case p.SSHKeyPath == "" && !p.SSHAgent && p.SSHPassword == "":
+			errs = append(errs, fmt.Errorf("%s: ssh_agent, ssh_key_path or ssh_password is required", what))
 		}
 		if p.URL != "" || p.UseEnv || len(p.NoProxy) > 0 {
 			errs = append(errs, fmt.Errorf("%s: url, use_env and no_proxy are keys of a proxy of type http or socks5", what))
@@ -342,6 +351,7 @@ func (c *Config) Profile(name string, resolve func(string) (string, error)) (*ne
 		Name: pc.Name, Type: pc.Type, URL: pc.URL, Username: pc.Username, Password: password,
 		NoProxy: pc.NoProxy, RemoteDNS: pc.RemoteDNS, UseEnv: pc.UseEnv,
 		Host: pc.Host, SSHPort: pc.SSHPort, SSHUser: pc.SSHUser, SSHKeyPath: c.Path(pc.SSHKeyPath), SSHPassword: sshPassword,
+		SSHAgent: pc.SSHAgent, SSHCertificatePath: c.Path(pc.SSHCertificatePath),
 		HostKeyChecking: pc.HostKeyChecking, KnownHostsFile: c.Path(pc.KnownHostsFile), TOFUFile: c.Path(pc.TOFUFile),
 	}
 	if pc.IdleTimeout != "" {

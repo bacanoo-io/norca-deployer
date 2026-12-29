@@ -97,6 +97,13 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateBecome(&n.Connection); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
+		// The key for the certificate of a decommission entry may come from the
+		// list of installed nodes; the engine checks the whole.
+		if role != "decommission" {
+			if err := n.Connection.ValidateLogin(); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+		}
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
@@ -382,7 +389,7 @@ func placeOf(n *NodeConfig, inPlan string) string {
 // HasConnection reports whether the node entry sets how to connect to it
 // (beyond the defaults).
 func (c *ConnectionConfig) HasConnection() bool {
-	return c.Mode == "local" || c.SSHUser != "" || c.SSHKeyPath != "" || c.SSHPassword != "" || c.SSHPrivateKey != ""
+	return c.Mode == "local" || c.SSHUser != "" || c.HasLogin() || c.SSHCertificatePath != ""
 }
 
 // NodeDatacenter is the datacenter of a node.

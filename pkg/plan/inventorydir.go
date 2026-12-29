@@ -58,6 +58,7 @@ type inventoryDefaults struct {
 // machine.
 var localPaths = [][]string{
 	{"connection", "ssh_key_path"},
+	{"connection", "ssh_certificate_path"},
 	{"connection", "known_hosts_file"},
 	{"client_settings", "driver_options", "docker", "auth", "config_file"},
 }

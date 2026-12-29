@@ -87,6 +87,8 @@ type treeFlags struct {
 	// adopt takes over what another owner or no release has (--adopt of
 	// workbook apply): this run only, never in a saved plan.
 	adopt bool
+	// cmd is the command of the flags, for what the way to the region warns of.
+	cmd *cobra.Command
 }
 
 func (f *treeFlags) register(cmd *cobra.Command, cluster bool) {
@@ -161,6 +163,7 @@ func (f *treeFlags) registerFormat(cmd *cobra.Command) {
 // registerEndpoint registers the flags of how the API of the region is
 // reached; they win over the region block of the startup configuration.
 func (f *treeFlags) registerEndpoint(cmd *cobra.Command) {
+	f.cmd = cmd
 	fl := cmd.Flags()
 	fl.StringVar(&f.server, "server", "", "Norca HTTP API URL (default: the region's address, NORCA_ADDR, then http://127.0.0.1:4646)")
 	fl.StringVar(&f.tokenEnv, "norca-token-env", "", "Environment variable with the Norca ACL token (default: the region's token, then NORCA_TOKEN)")
@@ -468,6 +471,7 @@ func (f *treeFlags) client(s *treeSetup, source tree.TokenSource) (*gitops.HTTPC
 		if s.place, err = s.cfg.RegionPlacement(s.region, server, f.placement, f.proxy, secretResolver()); err != nil {
 			return nil, usageError{err}
 		}
+		warnPath(f.cmd, s.place.Path)
 	}
 	return c, c.Over(s.place.Path, caPEM, f.insecure || s.region.Insecure, s.place.TLSServerName)
 }

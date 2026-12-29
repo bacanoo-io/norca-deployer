@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -100,7 +99,7 @@ func (c *NodeChecker) Ready() error {
 		err = r.loadGossipKey()
 	}
 	if err == nil {
-		err = r.checkLogins()
+		_, err = r.checkLogins(context.Background(), true)
 	}
 	return r.redactor().err(err)
 }
@@ -167,54 +166,6 @@ func (r *Runner) installedOnly(all []*target) (toRead, mustAnswer []*target, err
 func (r *Runner) isInstalled(n *config.NodeConfig) bool {
 	e := r.installed.Nodes[config.NodeKey(n)]
 	return e != nil && e.Installed()
-}
-
-// checkLogins finds the keys and passwords with which the installed nodes and their
-// bastions are reached.
-func (r *Runner) checkLogins() error {
-	seen := map[string]bool{}
-	check := func(name, path, key, passphrase, password string, other ...string) error {
-		values := []*string{&key, &passphrase, &password}
-		for i := range other {
-			values = append(values, &other[i])
-		}
-		id := fmt.Sprintf("%q", []string{path, key, passphrase, password, fmt.Sprint(other)})
-		if seen[id] { // ten thousand nodes have one key
-			return nil
-		}
-		seen[id] = true
-		err := r.resolveSecrets(values...)
-		if err == nil {
-			_, err = connector.Login{KeyPath: r.localFile(path), KeyData: []byte(key), KeyPassphrase: passphrase, Password: password}.Check(context.Background(), time.Now())
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		return nil
-	}
-	for _, nodes := range [][]config.NodeConfig{r.plan.Inventory.Masters, r.plan.Inventory.Clients} {
-		for i := range nodes {
-			n := &nodes[i]
-			l := &n.Connection
-			if !r.isInstalled(n) || strings.EqualFold(l.Mode, "local") {
-				continue
-			}
-			if err := check("node "+config.NodeKey(n), l.SSHKeyPath, l.SSHPrivateKey, l.SSHKeyPassphrase, l.SSHPassword, l.BecomePassword); err != nil {
-				return err
-			}
-			b, err := r.plan.BastionOf(l)
-			if err != nil {
-				return err
-			}
-			if b == nil || l.ForwardPort != 0 {
-				continue
-			}
-			if err := check("bastion "+b.Name, b.SSHKeyPath, b.SSHPrivateKey, b.SSHKeyPassphrase, b.SSHPassword); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // addressReadBefore takes the address of a node that is not read now from an earlier

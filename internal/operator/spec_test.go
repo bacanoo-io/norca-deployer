@@ -559,6 +559,33 @@ func TestSchema_MirrorsSpec(t *testing.T) {
 	}
 }
 
+// The operator runs in the cluster: it has no SSH agent, and nobody renews a certificate for
+// it. The schema refuses both keys of a login with them, as each key that it does not know.
+func TestSchema_NoAgentAndNoCertificate(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(SchemaJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(at string, node any)
+	walk = func(at string, node any) {
+		m, _ := node.(map[string]any)
+		properties, _ := m["properties"].(map[string]any)
+		if more, ok := m["additionalProperties"].(bool); properties != nil && (!ok || more) {
+			t.Errorf("%s takes keys that it does not know", at)
+		}
+		for name, child := range properties {
+			if name == "ssh_agent" || name == "ssh_certificate_path" {
+				t.Errorf("%s has %s", at, name)
+			}
+			walk(at+"."+name, child)
+		}
+		if items := m["items"]; items != nil {
+			walk(at+"[]", items)
+		}
+	}
+	walk("spec", doc["properties"].(map[string]any)["spec"])
+}
+
 func TestSpec_ValidateDoesNotChangeTheSpec(t *testing.T) {
 	s := decodeSpec(t, designExample)
 	before, _ := json.Marshal(s)

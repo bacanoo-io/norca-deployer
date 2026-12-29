@@ -93,3 +93,24 @@ func TestPlacementHash_NoCredentials(t *testing.T) {
 		t.Fatal("the hash does not follow the proxy")
 	}
 }
+
+// A result of a probe that is remembered stays that of its configuration: one that has no
+// SSH agent and no certificate has the hash of the versions that did not know them.
+func TestPlacementHash_AgentAndCertificate(t *testing.T) {
+	t.Parallel()
+
+	region := &RegionConfig{Name: "eu-1", Address: "https://10.0.0.11:4646"}
+	cfg := &Config{Proxies: []ProxyConfig{{Name: "jump", Type: "ssh", Host: "bastion", SSHUser: "deploy", SSHKeyPath: "key"}}}
+	seen := map[string]bool{}
+	for _, change := range []func(*ProxyConfig){
+		func(*ProxyConfig) {},
+		func(p *ProxyConfig) { p.SSHAgent = true },
+		func(p *ProxyConfig) { p.SSHCertificatePath = "cert" },
+	} {
+		change(&cfg.Proxies[0])
+		seen[cfg.PlacementHash(region, "", "jump")] = true
+	}
+	if len(seen) != 3 || !seen["64eb60f8def4eafa"] {
+		t.Errorf("got the hashes %v", seen)
+	}
+}

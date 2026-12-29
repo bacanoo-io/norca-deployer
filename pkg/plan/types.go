@@ -1398,8 +1398,14 @@ type ConnectionConfig struct {
 	SSHKeyPath       string `yaml:"ssh_key_path,omitempty" json:"ssh_key_path,omitempty"`
 	SSHKeyPassphrase string `yaml:"ssh_key_passphrase,omitempty" json:"ssh_key_passphrase,omitempty"`
 	SSHPrivateKey    string `yaml:"ssh_private_key,omitempty" json:"ssh_private_key,omitempty"`
-	SSHPort          int    `yaml:"ssh_port,omitempty" json:"ssh_port,omitempty"`
-	Become           bool   `yaml:"become,omitempty" json:"become,omitempty"`
+	// SSHAgent signs with the keys of the SSH agent of the operator. A public
+	// key in SSHKeyPath selects one of them.
+	SSHAgent bool `yaml:"ssh_agent,omitempty" json:"ssh_agent,omitempty"`
+	// SSHCertificatePath is the file of a user certificate. Its key is that of
+	// SSHKeyPath or SSHPrivateKey, or a key of the agent.
+	SSHCertificatePath string `yaml:"ssh_certificate_path,omitempty" json:"ssh_certificate_path,omitempty"`
+	SSHPort            int    `yaml:"ssh_port,omitempty" json:"ssh_port,omitempty"`
+	Become             bool   `yaml:"become,omitempty" json:"become,omitempty"`
 	// BecomeMethod is how become gets root: sudo or doas. Empty: sudo when
 	// the node has it, else doas.
 	BecomeMethod   string `yaml:"become_method,omitempty" json:"become_method,omitempty"`

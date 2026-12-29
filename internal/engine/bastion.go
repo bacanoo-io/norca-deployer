@@ -127,6 +127,8 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 		KeyPath:         r.localFile(b.SSHKeyPath),
 		PrivateKeyData:  []byte(privateKey),
 		KeyPassphrase:   passphrase,
+		Agent:           b.SSHAgent,
+		CertificatePath: r.localFile(b.SSHCertificatePath),
 		Password:        password,
 		HostKeyCallback: check,
 		Timeout:         timeout,

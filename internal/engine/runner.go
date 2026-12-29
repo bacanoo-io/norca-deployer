@@ -329,6 +329,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.loadLocal(); err != nil {
 		return err
 	}
+	if err := r.newLogins(ctx); err != nil {
+		return fmt.Errorf("SSH login (nothing was changed): %w", err)
+	}
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
 	clients := takingPart(r.targets(r.plan.Inventory.Clients, false))
@@ -1424,6 +1427,8 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		KeyPath:         r.localFile(c.SSHKeyPath),
 		KeyPassphrase:   c.SSHKeyPassphrase,
 		PrivateKeyData:  []byte(c.SSHPrivateKey),
+		Agent:           c.SSHAgent,
+		CertificatePath: r.localFile(c.SSHCertificatePath),
 		Timeout:         sshTimeout,
 		Become:          c.Become && !isWin,
 		BecomeMethod:    connector.Escalation(c.BecomeMethod),

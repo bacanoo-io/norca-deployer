@@ -125,6 +125,9 @@ func runStatus(cmd *cobra.Command, format string, nodes []string) error {
 	for _, name := range []*string{&reading.metadata.Name, &reading.metadata.Region, &reading.metadata.Datacenter} {
 		*name = hide(*name)
 	}
+	for _, w := range report.Warnings {
+		fmt.Fprintf(stderr, "[WARN] %s\n", hide(w))
+	}
 	var writeErr error
 	if format == formatJSON {
 		writeErr = writeReadJSON(out, reading.result())

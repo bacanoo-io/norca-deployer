@@ -113,6 +113,10 @@ type StatusReport struct {
 	Level string
 
 	Nodes, Servers, Clients, OtherNodes, Certificates, Backup []StatusLine
+
+	// Warnings are about this machine and not about the cluster: the certificate for a login
+	// that ends soon. They do not count for Level.
+	Warnings []string
 }
 
 func (s *StatusReport) sections() []*[]StatusLine {
@@ -207,6 +211,10 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	r.reading.limit = statusLimit
 	s := &statusRun{Runner: r, ctx: r.reading.ctx, now: time.Now(), report: &StatusReport{}}
 	s.loadInstalled()
+	var err error
+	if s.report.Warnings, err = r.checkLogins(s.ctx, false); err != nil {
+		return nil, r.redactor().err(err)
+	}
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
 	clients := r.targets(r.plan.Inventory.Clients, false)

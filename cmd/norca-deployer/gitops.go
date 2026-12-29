@@ -39,9 +39,12 @@ type clusterFlags struct {
 	clientCert string
 	clientKey  string
 	insecure   bool
+	// cmd is the command of the flags, for what the way to the cluster warns of.
+	cmd *cobra.Command
 }
 
 func (f *clusterFlags) register(cmd *cobra.Command) {
+	f.cmd = cmd
 	cmd.Flags().StringVar(&f.server, "server", "", "Norca HTTP API URL (default: NORCA_ADDR, then http://127.0.0.1:4646)")
 	cmd.Flags().StringVar(&f.tokenEnv, "norca-token-env", "NORCA_TOKEN", "Environment variable with the Norca ACL token")
 	cmd.Flags().StringVar(&f.caCert, "norca-ca-cert", "", "CA certificate file of the Norca API (default: NORCA_CACERT)")
@@ -93,7 +96,16 @@ func (f *clusterFlags) clientOver(cfg *tree.Config) (*gitops.HTTPClient, error) 
 	if err != nil {
 		return nil, err
 	}
+	warnPath(f.cmd, pl.Path)
 	return c, c.Over(pl.Path, caPEM, f.insecure, pl.TLSServerName)
+}
+
+// warnPath prints what a way to a cluster or to the Git servers warns of: the
+// certificate for the login at its bastion ends soon.
+func warnPath(cmd *cobra.Command, p *netpath.Path) {
+	for _, w := range p.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] %s\n", w)
+	}
 }
 
 // useClientCertificate has the client present the certificate of the flags,
@@ -122,11 +134,16 @@ func (f *clusterFlags) useClientCertificate(c *gitops.HTTPClient) error {
 
 // gitPath is the hop to the Git servers of a startup configuration; nil
 // without a connection layer.
-func gitPath(cfg *tree.Config) (*netpath.Path, error) {
+func gitPath(cmd *cobra.Command, cfg *tree.Config) (*netpath.Path, error) {
 	if !cfg.HasConnectionLayer() {
 		return nil, nil
 	}
-	return cfg.GitPath(secretResolver())
+	p, err := cfg.GitPath(secretResolver())
+	if err != nil {
+		return nil, err
+	}
+	warnPath(cmd, p)
+	return p, nil
 }
 
 // secretResolver decrypts !enc: values; one that can't be decrypted is an
@@ -411,7 +428,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	if opts.Path, err = gitPath(applier.Config); err != nil {
+	if opts.Path, err = gitPath(cmd, applier.Config); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -501,7 +518,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	git, err := gitPath(applier.Config)
+	git, err := gitPath(cmd, applier.Config)
 	if err != nil {
 		return err
 	}

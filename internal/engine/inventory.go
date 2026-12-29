@@ -127,13 +127,16 @@ func wayTo(plan *config.DeploymentPlan, d *config.DecommissionNode) string {
 	return net.JoinHostPort(d.Host, strconv.Itoa(c.SSHPort)) + " through the bastion " + *c.Bastion
 }
 
-// checkDecommissionWay checks the bastion of a completed decommission entry:
+// checkDecommissionWay checks the login and the bastion of a completed decommission entry:
 // the stored one may be gone from the inventory, and its port may lead to a
 // node of the plan now, from which the decommission would uninstall Norca. A
 // machine that is gone is not connected to, so its way does not matter.
 func checkDecommissionWay(plan *config.DeploymentPlan, d *config.DecommissionNode) error {
 	if d.Unreachable {
 		return nil
+	}
+	if err := d.Connection.ValidateLogin(); err != nil {
+		return err
 	}
 	if err := plan.ValidateBastionOf(&d.Connection); err != nil {
 		return fmt.Errorf("%w. What the entry leaves out comes from the list of installed nodes; "+
@@ -233,12 +236,12 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 // decommission entry writes. The plan gives the entry no defaults
 // (DecommissionNode.SetNodeDefaults runs after this), so an empty field is
 // one that the plan file left empty, and a stored strict does not become tofu
-// because the entry says nothing. Only become: false cannot be told from a
-// become that is not there.
+// because the entry says nothing. Only become: false and ssh_agent: false
+// cannot be told from a key that is not there.
 //
 // The keys of one thing go together: a credential of the entry replaces all
 // stored ones, and another user does not take the escalation of the stored
-// one.
+// one. A certificate alone is a new one for the stored key.
 func withConnection(installed, entry config.ConnectionConfig) config.ConnectionConfig {
 	if strings.EqualFold(entry.Mode, "local") {
 		return entry // no connection at all
@@ -256,11 +259,12 @@ func withConnection(installed, entry config.ConnectionConfig) config.ConnectionC
 	set(&c.BecomeMethod, entry.BecomeMethod)
 	set(&c.BecomePassword, entry.BecomePassword)
 
-	if entry.SSHPassword != "" || entry.SSHKeyPath != "" || entry.SSHPrivateKey != "" {
+	if entry.HasLogin() {
 		c.SSHPassword, c.SSHKeyPath, c.SSHPrivateKey = entry.SSHPassword, entry.SSHKeyPath, entry.SSHPrivateKey
-		c.SSHKeyPassphrase = ""
+		c.SSHKeyPassphrase, c.SSHAgent, c.SSHCertificatePath = "", entry.SSHAgent, ""
 	}
 	set(&c.SSHKeyPassphrase, entry.SSHKeyPassphrase)
+	set(&c.SSHCertificatePath, entry.SSHCertificatePath)
 
 	set(&c.SSHPort, entry.SSHPort)
 	set(&c.HostKeyChecking, entry.HostKeyChecking)

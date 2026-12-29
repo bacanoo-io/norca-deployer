@@ -64,12 +64,17 @@ type Profile struct {
 	IdleTimeout time.Duration
 
 	// The bastion of ssh.
-	Host            string
-	SSHPort         int
-	SSHUser         string
-	SSHKeyPath      string
-	SSHPassphrase   string
-	SSHPassword     string
+	Host          string
+	SSHPort       int
+	SSHUser       string
+	SSHKeyPath    string
+	SSHPassphrase string
+	// SSHAgent signs with the SSH agent of this machine.
+	SSHAgent bool
+	// SSHCertificatePath is the user certificate of the key.
+	SSHCertificatePath string
+	SSHPassword        string
+
 	HostKeyChecking string
 	KnownHostsFile  string
 	TOFUFile        string
@@ -86,7 +91,9 @@ type Path struct {
 	Dialer
 	// Profile is the profile of the hop; nil for a direct connection.
 	Profile *Profile
-	closer  io.Closer
+	// Warnings are about the login of the hop: its certificate ends soon.
+	Warnings []string
+	closer   io.Closer
 }
 
 // Close closes what the path holds open.
@@ -110,7 +117,9 @@ func Direct() *Path {
 	return &Path{Dialer: &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}}
 }
 
-// New returns the path of a profile; nil is a direct path.
+// New returns the path of a profile; nil is a direct path. It connects
+// nothing, but says why the login of an SSH bastion with the agent or a
+// certificate cannot work.
 func New(p *Profile) (*Path, error) {
 	if p == nil {
 		return Direct(), nil
@@ -132,17 +141,42 @@ func New(p *Profile) (*Path, error) {
 		if err != nil {
 			return nil, fmt.Errorf("proxy %s: %w", p.Name, err)
 		}
+		warnings, err := p.checkLogin()
+		if err != nil {
+			return nil, fmt.Errorf("proxy %s: %w", p.Name, err)
+		}
 		t, err := connector.NewSSHTunnel(connector.TunnelOptions{
 			Host: p.Host, Port: p.SSHPort, User: p.SSHUser, KeyPath: p.SSHKeyPath, KeyPassphrase: p.SSHPassphrase,
-			Password: p.SSHPassword, HostKeyCallback: check,
+			Agent: p.SSHAgent, CertificatePath: p.SSHCertificatePath, Password: p.SSHPassword, HostKeyCallback: check,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("proxy %s: %w", p.Name, err)
 		}
-		return &Path{Dialer: t, Profile: p, closer: t}, nil
+		return &Path{Dialer: t, Profile: p, Warnings: warnings, closer: t}, nil
 	default:
 		return nil, fmt.Errorf("proxy %s: type %q is not %s, %s or %s", p.Name, p.Type, TypeHTTP, TypeSOCKS5, TypeSSH)
 	}
+}
+
+// checkLogin checks a login with the agent or a certificate before the first
+// connection. The tunnel itself says what is wrong with a key or a password.
+func (p *Profile) checkLogin() (warnings []string, err error) {
+	if !p.SSHAgent && p.SSHCertificatePath == "" {
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+
+	found, err := connector.Login{
+		User: p.SSHUser, KeyPath: p.SSHKeyPath, KeyPassphrase: p.SSHPassphrase,
+		CertificatePath: p.SSHCertificatePath, Agent: p.SSHAgent, Password: p.SSHPassword,
+	}.Check(ctx, time.Now())
+	for _, w := range found {
+		warnings = append(warnings, "proxy "+p.Name+": "+w)
+	}
+
+	return warnings, err
 }
 
 // proxyDialer reaches an endpoint through an http or socks5 proxy, or

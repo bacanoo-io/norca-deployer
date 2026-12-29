@@ -330,6 +330,13 @@ func TestInventoryDir_BastionTakesTheKeyOfTheNodes(t *testing.T) {
 		{"a key in the file", "ssh_private_key: \"!enc:v1:aes-gcm:b3du\"", "become: true", "", BastionConfig{SSHPrivateKey: "!enc:v1:aes-gcm:b3du"}},
 		{"a key of its own", "ssh_key_path: keys/all, ssh_key_passphrase: p1", "become: true", ", ssh_key_path: jump", BastionConfig{SSHKeyPath: "../inventory/us-east/jump"}},
 		{"a password of its own", "ssh_key_path: keys/all, ssh_key_passphrase: p1", "become: true", ", ssh_password: x", BastionConfig{SSHPassword: "x"}},
+		// The login of the nodes comes as a whole, or not at all.
+		{"the agent of the nodes", "ssh_agent: true", "become: true", "", BastionConfig{SSHAgent: true}},
+		{"the agent, its key and a certificate", "ssh_agent: true, ssh_key_path: all.pub, ssh_certificate_path: cert", "become: true", "",
+			BastionConfig{SSHAgent: true, SSHKeyPath: "../inventory/all.pub", SSHCertificatePath: "../inventory/cert"}},
+		{"the agent, and no password of the nodes", "ssh_agent: true, ssh_password: s3cret", "become: true", "", BastionConfig{SSHAgent: true}},
+		{"a key of its own, the nodes have the agent", "ssh_agent: true, ssh_certificate_path: cert", "become: true", ", ssh_key_path: jump", BastionConfig{SSHKeyPath: "../inventory/us-east/jump"}},
+		{"the agent of its own", "ssh_key_path: keys/all, ssh_key_passphrase: p1, ssh_certificate_path: cert", "become: true", ", ssh_agent: true", BastionConfig{SSHAgent: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -338,12 +345,18 @@ func TestInventoryDir_BastionTakesTheKeyOfTheNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 			b := p.Inventory.Bastions[0]
-			got := BastionConfig{SSHKeyPath: b.SSHKeyPath, SSHPrivateKey: b.SSHPrivateKey, SSHKeyPassphrase: b.SSHKeyPassphrase, SSHPassword: b.SSHPassword}
+			got := BastionConfig{SSHKeyPath: b.SSHKeyPath, SSHPrivateKey: b.SSHPrivateKey, SSHKeyPassphrase: b.SSHKeyPassphrase, SSHPassword: b.SSHPassword,
+				SSHAgent: b.SSHAgent, SSHCertificatePath: b.SSHCertificatePath}
 			if got != tt.want || b.SSHUser != "u" {
 				t.Errorf("got  %+v\nwant %+v", b, tt.want)
 			}
 		})
 	}
+	t.Run("only a certificate of its own", func(t *testing.T) {
+		if _, err := load(t, "ssh_key_path: keys/all", "become: true", ", ssh_certificate_path: cert"); err == nil || !strings.Contains(err.Error(), "ssh_certificate_path needs the key") {
+			t.Errorf("got %v", err)
+		}
+	})
 	t.Run("the password of the nodes", func(t *testing.T) {
 		if _, err := load(t, "ssh_password: s3cret", "become: true", ""); err == nil || !strings.Contains(err.Error(), "bastion jump") || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("got %v", err)

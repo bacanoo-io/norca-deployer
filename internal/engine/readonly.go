@@ -196,6 +196,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
+	if err := r.newLogins(r.reading.ctx); err != nil {
+		return nil, nil, err
+	}
 	masters = r.targets(r.plan.Inventory.Masters, true)
 	clients = takingPart(r.targets(r.plan.Inventory.Clients, false))
 	all := slices.Concat(masters, clients)

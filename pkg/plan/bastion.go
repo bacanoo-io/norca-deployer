@@ -30,8 +30,12 @@ type BastionConfig struct {
 	SSHPrivateKey    string `yaml:"ssh_private_key,omitempty" json:"ssh_private_key,omitempty"`
 	SSHKeyPassphrase string `yaml:"ssh_key_passphrase,omitempty" json:"ssh_key_passphrase,omitempty"`
 	SSHPassword      string `yaml:"ssh_password,omitempty" json:"ssh_password,omitempty"`
-	HostKeyChecking  string `yaml:"host_key_checking,omitempty" json:"host_key_checking,omitempty"`
-	KnownHostsFile   string `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
+	// SSHAgent is for the login to the bastion only. The agent does not go to the bastion.
+	SSHAgent           bool   `yaml:"ssh_agent,omitempty" json:"ssh_agent,omitempty"`
+	SSHCertificatePath string `yaml:"ssh_certificate_path,omitempty" json:"ssh_certificate_path,omitempty"`
+
+	HostKeyChecking string `yaml:"host_key_checking,omitempty" json:"host_key_checking,omitempty"`
+	KnownHostsFile  string `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty"`
 
 	// Source is the file and entry of a bastion from inventory.dir, as that
 	// of a node (NodeConfig.Source).
@@ -40,11 +44,6 @@ type BastionConfig struct {
 
 // LabelledBlock marks bastions "name" { ... } in HCL.
 func (BastionConfig) LabelledBlock() {}
-
-// hasCredentials reports whether the bastion has something to log in with.
-func (b *BastionConfig) hasCredentials() bool {
-	return b.SSHKeyPath != "" || b.SSHPrivateKey != "" || b.SSHPassword != ""
-}
 
 func (b *BastionConfig) setDefaults() {
 	if b.SSHPort == 0 {
@@ -203,7 +202,7 @@ func (p *DeploymentPlan) ValidateBastionOf(c *ConnectionConfig) error {
 	case b.SSHUser == "":
 		missing = "ssh_user"
 	case !b.hasCredentials():
-		missing = "ssh_key_path, ssh_private_key or ssh_password"
+		missing = "ssh_key_path, ssh_private_key, ssh_agent or ssh_password"
 	default:
 		return nil
 	}
@@ -275,6 +274,10 @@ func (p *DeploymentPlan) validateBastions() error {
 		default:
 			return fmt.Errorf("%s: host_key_checking %s must be tofu, strict or off", what, shownName(b.HostKeyChecking))
 		}
+
+		if err := b.validateLogin(); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
 	}
 
 	return nil
@@ -283,9 +286,8 @@ func (p *DeploymentPlan) validateBastions() error {
 // addBastions adds the bastions of a file of the inventory directory.
 // nodeDefaults is what the defaults say about every node of the region.
 //
-// A bastion without credentials takes the login key of the nodes from there,
-// so one key for all machines is written once. It does not take their
-// password: a key is not shown to the machine that it opens, a password is.
+// A bastion without a login of its own takes that of the nodes from there, so
+// one key for all machines is written once (takeLogin).
 func (r *inventoryReader) addBastions(file string, doc, nodeDefaults *yaml.Node) error {
 	var nodes struct {
 		Connection ConnectionConfig `yaml:"connection"`
@@ -302,12 +304,7 @@ func (r *inventoryReader) addBastions(file string, doc, nodeDefaults *yaml.Node)
 			return fmt.Errorf("%s: %w", b.Source, err)
 		}
 
-		if !b.hasCredentials() {
-			b.SSHKeyPath, b.SSHPrivateKey = nodes.Connection.SSHKeyPath, nodes.Connection.SSHPrivateKey
-			if b.hasCredentials() && b.SSHKeyPassphrase == "" {
-				b.SSHKeyPassphrase = nodes.Connection.SSHKeyPassphrase
-			}
-		}
+		b.takeLogin(&nodes.Connection)
 
 		r.plan.Inventory.Bastions = append(r.plan.Inventory.Bastions, b)
 	}
@@ -317,4 +314,4 @@ func (r *inventoryReader) addBastions(file string, doc, nodeDefaults *yaml.Node)
 
 // bastionPaths are the keys of a bastion that name a file of the operator
 // machine.
-var bastionPaths = [][]string{{"ssh_key_path"}, {"known_hosts_file"}}
+var bastionPaths = [][]string{{"ssh_key_path"}, {"ssh_certificate_path"}, {"known_hosts_file"}}

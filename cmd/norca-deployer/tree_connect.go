@@ -123,6 +123,7 @@ func (f *treeFlags) probe(cmd *cobra.Command, cfg *tree.Config, region *tree.Reg
 	if err != nil {
 		return nil, usageError{err}
 	}
+	warnPath(cmd, place.Path)
 	s.place = place
 
 	client, err := f.client(s, region.TokenSource())

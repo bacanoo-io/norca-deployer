@@ -148,7 +148,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		return err
 	}
 	cfg := s.cfg
-	git, err := gitPath(cfg)
+	git, err := gitPath(cmd, cfg)
 	if err != nil {
 		return err
 	}
