@@ -412,53 +412,62 @@ func TestRemoteCLI_RemovesOldFiles(t *testing.T) {
 		t.Skip("the command is POSIX sh with find")
 	}
 	r, first, _ := bootstrapRunner(t, bootstrapPlan)
-	dir := filepath.ToSlash(t.TempDir())
-	conn := &shConn{FakeConnector: connector.NewFakeConnector(), dir: dir}
+	dir, tmp := filepath.ToSlash(t.TempDir()), filepath.ToSlash(t.TempDir())
+	conn := &shConn{FakeConnector: connector.NewFakeConnector(), dir: dir, tmp: tmp}
 	first.conn = conn
 	old := []string{"cli.env", "cli.body", "cli-0123456789abcdef.env", "cli-0123456789abcdef.body", "cli-0123456789abcdef.env.norca-tmp-01",
 		// What a cut copy leaves on a node that is this machine.
 		".cli-0123456789abcdef.env.norca-tmp-01", ".cli.env.norca-tmp-01"}
 	kept := []string{"cli-fedcba9876543210.env", ".cli-fedcba9876543210.env.norca-tmp-01", "restart-pending", "client-pool.pem", ".client"}
-	for _, name := range append(slices.Clone(old), kept...) {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		age := 61 * time.Minute
-		if strings.Contains(name, "fedcba") {
-			age = 50 * time.Minute
-		}
-		if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
-			t.Fatal(err)
+	write := func(dir string, names ...string) {
+		for _, name := range names {
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			age := 61 * time.Minute
+			if strings.Contains(name, "fedcba") {
+				age = 50 * time.Minute
+			}
+			if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	write(dir, append(slices.Clone(old), kept...)...)
+	// Everybody can have files in the directory for temporary ones.
+	keptTmp := []string{".norca-deployer-fedcba9876543210", "cli-0123456789abcdef.env", "norca-deployer-0123456789abcdef"}
+	write(tmp, append([]string{".norca-deployer-0123456789abcdef"}, keptTmp...)...)
 	out, err := first.cli(r, "t0ken").run(reads, []string{"node", "status"}, nil)
 	// The program is not there: the command keeps its exit code.
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 127 {
 		t.Errorf("err = %v (output %q), want the exit code of the call, 127", err, out)
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	slices.Sort(kept)
-	if !slices.Equal(names, kept) {
-		t.Errorf("on the node are %q, want %q", names, kept)
+	for dir, kept := range map[string][]string{dir: kept, tmp: keptTmp} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		slices.Sort(kept)
+		if !slices.Equal(names, kept) {
+			t.Errorf("on the node are %q, want %q", names, kept)
+		}
 	}
 }
 
-// shConn is a node whose directory of the deployer is dir and whose commands
-// run with the sh of this machine.
+// shConn is a node whose directory of the deployer is dir, whose directory for
+// temporary files is tmp, and whose commands run with the sh of this machine.
 type shConn struct {
 	*connector.FakeConnector
-	dir string
+	dir, tmp string
 }
 
 func (c *shConn) ExecuteStdout(cmd string) (string, error) {
+	cmd = strings.ReplaceAll(cmd, "find /tmp/ ", "find "+c.tmp+"/ ")
 	out, err := exec.Command("sh", "-c", strings.ReplaceAll(cmd, cliStateDir, c.dir)).Output()
 	return string(out), err
 }

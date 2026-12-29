@@ -407,6 +407,9 @@ GitHub release.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the
   runs of all bindings, the polls and the webhooks for up to a minute. It needed an answer that is larger than the
   network buffers of the system.
+- A copy to a node with sudo or doas that was cut, by an interrupt or a lost connection, left its temporary file in
+  `/tmp` of the node, and nothing removed it. The file may hold a secret. A later call of the `norca` program by the
+  deployer on that node removes it once it is an hour old.
 - An `apply` after one that was cut while it switched to the next link root goes on with the new root. It moved the files
   of the new root into place and then stopped with `the link root key ... is not the key of its certificate`, before
   the ACL policies and all that follows them. Only the `apply` after it worked. `gitops daemon` used the old root for

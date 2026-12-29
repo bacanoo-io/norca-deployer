@@ -516,14 +516,22 @@ func (s *SSHConnector) CopyFile(srcReader io.Reader, destPath string, mode os.Fi
 	return nil
 }
 
+// The temporary files of copyFileBecome: their directory, and the start of their names.
+const (
+	CopyTempDir    = "/tmp"
+	CopyTempPrefix = ".norca-deployer-"
+)
+
 // copyFileBecome uploads to a private temporary file as the SSH user and moves
-// it into place with sudo, so that root-owned destinations can be written.
+// it into place with sudo, so that root-owned destinations can be written. A
+// copy that is cut leaves the temporary file, which a later call of the norca
+// program on the node removes.
 func (s *SSHConnector) copyFileBecome(srcReader io.Reader, destPath string, mode os.FileMode) error {
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
 	}
-	tmpPath := "/tmp/.norca-deployer-" + hex.EncodeToString(suffix)
+	tmpPath := CopyTempDir + "/" + CopyTempPrefix + hex.EncodeToString(suffix)
 
 	tmpFile, err := s.sftpClient.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL)
 	if err != nil {

@@ -148,9 +148,13 @@ func (e *redactedError) Unwrap() error { return e.err }
 // removeOldCLIFiles removes the private files of calls that were cut off, with
 // the fixed names of older versions too. Those of a call that runs are younger.
 // The temporary name of a copy begins with the name of the file, for a
-// LocalConnector with a dot in front of it.
+// LocalConnector with a dot in front of it. A copy with sudo has its temporary
+// file in a directory where others have files too, so only its own name counts
+// there.
 const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -name 'cli.*' -o -name 'cli-*' -o -name '.cli.*' -o -name '.cli-*' \)` +
-	` -mmin +60 -exec rm -f {} \; 2>/dev/null`
+	removeWhenOld + "; find " + connector.CopyTempDir + "/ -maxdepth 1 -type f -name '" + connector.CopyTempPrefix + "*'" + removeWhenOld
+
+const removeWhenOld = ` -mmin +60 -exec rm -f {} \; 2>/dev/null`
 
 // files is the connection for the private files of a call. A call that reads
 // needs them on the node in a preview too, and one that writes does not come
