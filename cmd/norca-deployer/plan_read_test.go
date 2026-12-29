@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -342,8 +344,8 @@ func TestPlan_LocalError(t *testing.T) {
 	}
 }
 
-// The first interrupt ends the reading. What was read is printed, and nothing says that
-// there is nothing to change.
+// The first interrupt ends the reading. What was compared until then is printed with its
+// changes, and nothing says that there is nothing to change.
 func TestPlan_Interrupt(t *testing.T) {
 	c := appliedPlan(t, 2)
 	c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
@@ -354,15 +356,35 @@ func TestPlan_Interrupt(t *testing.T) {
 			t.Cleanup(func() { notifyInterrupts = old })
 			notifyInterrupts = func() (<-chan os.Signal, func()) { return sig, func() {} }
 
-			// c2 gives no answer, and the interrupt comes when the others are read.
-			hang := make(chan struct{})
+			// c2 hangs in the middle of its comparison. The interrupt comes after that, and
+			// after the last question to the others.
+			hang, hangs := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			var compared sync.WaitGroup
 			c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
-				if strings.Contains(cmd, "/etc/os-release") {
-					time.AfterFunc(700*time.Millisecond, func() { sig <- syscall.SIGINT })
+				if strings.HasPrefix(cmd, "# check: norca service enabled") {
+					once.Do(func() { close(hangs) })
 					<-hang
 				}
 				return "", 0, false
 			})
+			for _, name := range []string{"s1", "c1"} {
+				compared.Add(1)
+				var asked atomic.Int32
+				c.nodes[name].set(func(cmd string) (string, uint32, bool) {
+					// Before the comparison, and at its end.
+					if strings.Contains(cmd, "norca yes") && asked.Add(1) == 2 {
+						compared.Done()
+					}
+					return "", 0, false
+				})
+			}
+			go func() {
+				<-hangs
+				compared.Wait()
+				time.Sleep(200 * time.Millisecond) // the answer comes back
+				sig <- syscall.SIGINT
+			}()
 			time.AfterFunc(10*time.Second, func() { close(hang) })
 			start := time.Now()
 			code, stdout, stderr := c.readPlan("--detailed-exitcode", "-o", format)
@@ -374,13 +396,25 @@ func TestPlan_Interrupt(t *testing.T) {
 			}
 			if format == formatJSON {
 				res := readDocument(t, stdout)
-				if res.Error == "" || res.Summary.Complete || res.Summary.Result != resultIncomplete || len(res.Nodes) != 3 || res.Nodes[2].Error == "" {
-					t.Errorf("%s", stdout)
+				if res.Error == "" || len(res.Nodes) != 3 || res.Nodes[2].Error != "not compared: interrupted" {
+					t.Fatalf("%s", stdout)
+				}
+				if want := (planSummary{Result: resultIncomplete, NodesToChange: 1, NodesUnchanged: 1, NodesNotCompared: 1, AgentsToRestart: 1, ClusterNotCompared: 2}); res.Summary != want {
+					t.Errorf("summary %+v, want %+v", res.Summary, want)
+				}
+				if !slices.ContainsFunc(res.Nodes[1].Changes, func(c nodeChange) bool { return c.What == unitOf && c.Kind == "update" }) {
+					t.Errorf("the changes of c1: %+v", res.Nodes[1].Changes)
 				}
 				return
 			}
-			if !strings.Contains(stdout, "  c2   not compared") || !strings.Contains(stdout, "\nPlan: not complete, because it was interrupted. Until then: ") || strings.Contains(stdout, "nothing to change") {
-				t.Errorf("%s", stdout)
+			for _, want := range []string{
+				"\n  s1   no change\n  c1   2 changes, the agent restarts\n    ~ " + unitOf + " ",
+				"\n  c2   not compared: interrupted\n",
+				"\nPlan: not complete, because it was interrupted. Until then: 1 node to change, 1 not compared.",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("no %q in\n%s", want, stdout)
+				}
 			}
 		})
 	}
@@ -591,6 +625,67 @@ func TestPlanText_ManyNodes(t *testing.T) {
 	const want = "\nNodes (10002):\n  x   1 change\n    + /a\n  y   not reached: z\n  10000 nodes   no change (-o json names them)\n\nCluster:\n  no change\n\nPlan: 1 node to change, 1 not reached.\n"
 	if got := text(reading(10000)); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Each part of what the engine found is in the text and in the document.
+func TestPlanText_Notes(t *testing.T) {
+	var keys []engine.NewHostKey
+	for i := range 25 {
+		// In another order than that of the hosts.
+		keys = append(keys, engine.NewHostKey{Host: fmt.Sprintf("10.0.0.%02d:22", (i*7)%25), Fingerprint: fmt.Sprintf("SHA256:k%d", i)})
+	}
+	plan := &config.DeploymentPlan{}
+	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.0.0.1", Hostname: "c1"}}
+	r := newPlanReading(plan, nil, engine.Preview{Nodes: []engine.NodePlan{{Key: "c1", Host: "10.0.0.1", Role: "client", Error: "not compared: one\ntwo",
+		Changes: []engine.PlanChange{{Kind: "run", What: "firewall rules", DependsOn: "package nftables"}}}}},
+		engine.Notes{NewHostKeys: keys, Pending: []engine.Pending{{What: "the CA"}, {What: "the gossip key"}}, Refusals: []engine.Refusal{{Reason: "no server: \n - node [a]: x\n - node [b]: y"}}}, nil)
+	if keys[1].Host != "10.0.0.07:22" {
+		t.Error("the notes of the engine changed")
+	}
+	text := func(full bool) string {
+		var b strings.Builder
+		planText{w: &b, full: full}.write(r)
+		return b.String()
+	}
+	hosts := func(s string) (res []string) {
+		for line := range strings.Lines(s) {
+			if host, _, ok := strings.Cut(line, " SHA256:k"); ok {
+				res = append(res, strings.TrimSpace(host))
+			}
+		}
+		return res
+	}
+	got := text(false)
+	if h := hosts(got); len(h) != manyLines || !slices.IsSorted(h) || !strings.Contains(got, "\n  ... and 5 more (--full shows them)\n") {
+		t.Errorf("host keys %q in:\n%s", h, got)
+	}
+	if h := hosts(text(true)); len(h) != 25 || !slices.IsSorted(h) || strings.Contains(text(true), "more (--full") {
+		t.Errorf("--full: host keys %q", h)
+	}
+	for _, want := range []string{
+		"\nAn apply stops:\n  ! no server: \n     - node [a]: x\n     - node [b]: y\n",
+		"\nMade by the first apply: the CA, the gossip key\n",
+		"\n  c1   1 change found, then not compared: one\n    two\n    * firewall rules   depends on: package nftables\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+
+	var b strings.Builder
+	if err := writeReadJSON(&b, buildReadResult(plan, unknownStatus(plan), r)); err != nil {
+		t.Fatal(err)
+	}
+	res := readDocument(t, b.String())
+	if len(res.NewHostKeys) != 25 || res.NewHostKeys[1] != (hostKey{"10.0.0.01:22", "SHA256:k18"}) {
+		t.Errorf("the host keys: %+v", res.NewHostKeys)
+	}
+	if !slices.Equal(res.Pending, []string{"the CA", "the gossip key"}) || len(res.Refusals) != 1 {
+		t.Errorf("made by the first apply %q, refusals %q", res.Pending, res.Refusals)
+	}
+	if len(res.Nodes) != 1 || len(res.Nodes[0].Changes) != 1 || res.Nodes[0].Error == "" || res.Nodes[0].Changes[0].DependsOn != "package nftables" {
+		t.Errorf("the change before the error: %+v", res.Nodes)
 	}
 }
 
