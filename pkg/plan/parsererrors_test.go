@@ -6,6 +6,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,6 +53,8 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		{"list for a text", hclPlan(`ssh_password = ["Zq7"]`), FormatHCL, []string{"inventory.masters[0].connection.ssh_password: expected a text, not a list"}},
 		{"block for a text", hclPlan(`ssh_password { a = "Zq7" }`), FormatHCL, []string{"inventory.masters[0].connection.ssh_password: expected a text, not a block"}},
 		{"blocks for a number", hclPlan("ssh_port { a = \"Zq7\" }\nssh_port { a = 1 }"), FormatHCL, []string{"connection.ssh_port: expected a number, not a block"}},
+		{"label of variables", "variables \"a Zq7\" {\n}\n" + hclPlan(""), FormatHCL, []string{"variables (line 1): " + notShown}},
+		{"block in a list of texts", hclPlan("}\nclient_settings {\n  drivers = [{ a = \"Zq7\" }]"), FormatHCL, []string{"client_settings.drivers[0]: expected a text, not a block"}},
 		{"list for true", hclPlan(`become = ["Zq7"]`), FormatHCL, []string{"connection.become: expected true or false, not a list"}},
 		{"text for true", "gitops {\n  enabled = \"Zq7\"\n}\n", FormatHCL, []string{"gitops.enabled: expected true or false, not a text"}},
 		{"number for true", "gitops {\n  enabled = 9007\n}\n", FormatHCL, []string{"gitops.enabled: expected true or false, not a number"}},
@@ -61,6 +64,7 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		{"value in the name of a variable", "variables {\n  \"pw Zq7\" = 1\n}\n", FormatHCL, []string{"variables (line 2): " + notShown + " is not the name of a variable"}},
 
 		{"json: no quotes", jsonPlan(`"ssh_password": Zq7`), FormatHCL, []string{"invalid HCL syntax: At 3:34: illegal char"}},
+		{"json: after an empty line", "\n" + jsonPlan(`"ssh_password": Zq7`), FormatHCL, []string{"invalid HCL syntax: At 4:34: illegal char"}},
 		{"json: block for a text", jsonPlan(`"ssh_password": {"a": "Zq7"}`), FormatHCL, []string{"connection.ssh_password: expected a text, not a block"}},
 		{"json: no quotes around a word", jsonPlan(`"a": trueZq7`), FormatHCL, []string{"invalid HCL syntax: "}},
 		{"json: number for a text", jsonPlan(`"ssh_password": 9007`), FormatHCL, []string{"connection.ssh_password: quote the value: "}},
@@ -68,6 +72,11 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		{"yaml: no colon", yamlPlan("{ssh_password Zq7 p}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: no space", yamlPlan("{ssh_password:Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: key of a block without a value", yamlPlan("\n        ssh_pasword:"), FormatYAML, []string{`connection (line 5): unknown key "ssh_pasword"`}},
+		{"yaml: query in a uri", "host_packages: {apt: {repositories: [{name: a, uri: \"http://h/x?key=Zq7\", suite: ./, key: \"-----BEGIN PGP PUBLIC KEY BLOCK-----\", " +
+			"auth: {username: u, password: p}}]}}\n" + yamlPlan("{}"), FormatYAML, []string{"credentials need an https repository (uri (not shown"}},
+		{"yaml: query in a baseurl", "host_packages: {dnf: {repositories: [{name: a, baseurl: \"http://h/x?key=Zq7\", key: \"-----BEGIN PGP PUBLIC KEY BLOCK-----\", " +
+			"auth: {username: u, password: p}}]}}\n" + yamlPlan("{}"), FormatYAML, []string{"credentials need an https repository (baseurl (not shown"}},
+		{"yaml: stack of one word and more", "rigger: {stack: \"stacks/a Zq7\"}\n" + yamlPlan("{}"), FormatYAML, []string{"rigger: stack is the text of a stack.hcl, and " + notShown}},
 		{"yaml: comma for a colon", yamlPlan("{ssh_password, Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: text with a comma and no quotes", yamlPlan("{ssh_password: a, Zq7}"), FormatYAML, []string{"connection (line 4): unknown key " + notShown}},
 		{"yaml: unknown key with a null", yamlPlan("{ssh_pasword: null}"), FormatYAML, []string{`connection (line 4): unknown key "ssh_pasword"`}},
@@ -164,6 +173,8 @@ func TestParserErrors_UnknownReason(t *testing.T) {
 		{yamlError(errors.New("yaml: a Zq7"), nil), "yaml: " + unknownReason},
 		{yamlError(errors.New("yaml: line 3: a Zq7"), nil), "yaml: line 3: " + unknownReason},
 		{yamlError(&yaml.TypeError{Errors: []string{"line 3: a Zq7"}}, nil), "yaml: unmarshal errors:\n  line 3: " + unknownReason},
+		{yamlError(errors.New("yaml: cannot decode !!str `Zq7` as a !!float"), nil), "yaml: cannot decode a value as !!float"},
+		{yamlError(errors.New("yaml: cannot decode !!str `Zq7` as a !!zq"), nil), "yaml: " + unknownReason},
 		{yamlError(errors.New("rigger: our own error"), nil), "rigger: our own error"},
 		{checkToken(token.Token{Type: token.NUMBER, Text: "0x9007", Pos: place}), "<nil>"},
 		{checkToken(token.Token{Type: token.NUMBER, Text: "0y9007", Pos: place}), "At 5:3: the number has a form that HCL does not know"},
@@ -297,5 +308,37 @@ scripts:
 				t.Errorf("%d errors show a secret", shown)
 			}
 		})
+	}
+}
+
+// A URL is in an error only when nothing in it can belong to a login.
+func TestShownURL(t *testing.T) {
+	for url, shown := range map[string]bool{
+		"":                             true,
+		"not-a-url":                    true,
+		"ftp://h.example/x":            true,
+		"https:/h.example/deb":         true,
+		"https://h.example:8080/a/{b}": true,
+		"https://ci@h.example/x":       false,
+		"https://ci:Zq7@h.example/x":   false,
+		"https://ci:Zq7":               false,
+		"https://h.example/%zz":        false,
+		"https://h.example/x?key=Zq7":  false,
+		"https://h.example/x y":        false,
+	} {
+		if got := shownURL(url); (got == strconv.Quote(url)) != shown {
+			t.Errorf("shownURL(%q) = %s", url, got)
+		}
+	}
+}
+
+// HCL has true and false without quotes, and a text takes them as they are.
+func TestParse_HCLTrueForAText(t *testing.T) {
+	p, err := Parse([]byte("inventory {\n  masters {\n    host = \"10.0.0.1\"\n    client_settings {\n      meta {\n        gpu = true\n      }\n    }\n  }\n}\n"), FormatHCL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Inventory.Masters[0].ClientSettings.Meta["gpu"]; got != "true" {
+		t.Errorf("gpu = %q", got)
 	}
 }

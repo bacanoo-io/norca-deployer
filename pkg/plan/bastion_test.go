@@ -350,3 +350,13 @@ func TestInventoryDir_BastionTakesTheKeyOfTheNodes(t *testing.T) {
 		}
 	})
 }
+
+// Without the line of a private key, YAML reads the key as a part of the text
+// before it, such as the name. No other error about the bastion shows it.
+func TestBastions_NameWithAKeyInIt(t *testing.T) {
+	_, err := Parse([]byte("inventory:\n  masters: [{host: 10.0.0.1}]\n  bastions:\n    - host: 192.0.2.1\n      ssh_port: 70000\n"+
+		"      name: eu\n        -----BEGIN KEY-----\n        Zq7\n"), FormatYAML, "")
+	if err == nil || !strings.Contains(err.Error(), "bastions[0]: ssh_port 70000") || strings.Contains(err.Error(), "Zq7") {
+		t.Errorf("the error is %v", err)
+	}
+}

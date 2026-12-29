@@ -16,8 +16,7 @@ func TestFirst(t *testing.T) {
 		"a = \"%{hunter2}\"\n":          "f:1,8-15: Invalid template control keyword",
 		"a = \"%{hunter2}\"\nb = 1 2\n": "f:1,8-15: Invalid template control keyword",
 		// The library has the error of the sign first.
-		"a = \"x\nb = ;\n": "f:1,7-2,1: Invalid multi-line string; Quoted strings may not be split over multiple lines. To produce a multi-line string, " +
-			"either use the \\n escape to represent a newline character or use the \"heredoc\" multi-line template syntax.",
+		"a = 1 2\nb = 'x'\n": "f:1,7-8: Missing newline after argument; An argument definition must end with a newline.",
 	} {
 		_, diags := hclsyntax.ParseConfig([]byte(src), "f", hcl.InitialPos)
 		if !diags.HasErrors() {
