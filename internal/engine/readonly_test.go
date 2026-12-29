@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -516,6 +517,41 @@ inventory:
 		t.Errorf("another key than the recorded one: %v, %+v", err, r.Notes())
 	}
 	sameTree(t, before, dirTree(t, plan.BaseDir()))
+}
+
+// A connection that comes after the end of the run records its key nowhere, and
+// does not make the temporary directory again.
+func TestReadOnly_LateHostKey(t *testing.T) {
+	r := NewRunner(loadPlan(t, twoClientsPlan), nil)
+	if err := r.openReadOnly(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check, err := r.hostKeys("tofu", "", false).Callback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.closeReadOnly()
+	if err := check("10.0.0.1:22", &net.TCPAddr{}, sshtest.NewKey(t).PublicKey()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a key after the end of the run: %v", err)
+	}
+	if _, err := os.Stat(r.reading.dir); !errors.Is(err, os.ErrNotExist) || len(r.Notes().NewHostKeys) != 0 {
+		t.Errorf("the temporary directory is there again (%v), notes %+v", err, r.Notes())
+	}
+}
+
+// The user hears of a temporary directory that is left.
+func TestReadOnly_DirectoryLeft(t *testing.T) {
+	r := NewRunner(loadPlan(t, twoClientsPlan), nil)
+	if err := r.openReadOnly(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.reading.dir
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	r.reading.dir = dir + string(filepath.Separator) + "." // which RemoveAll refuses
+	r.closeReadOnly()
+	if w := r.Notes().Warnings; len(w) != 1 || !strings.HasPrefix(w[0], "the temporary directory "+dir) {
+		t.Errorf("warnings %q", w)
+	}
 }
 
 func isPreview(c connector.Connector) bool {

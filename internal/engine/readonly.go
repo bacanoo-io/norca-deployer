@@ -30,6 +30,9 @@ import (
 // have it.
 const firstApply = "<made by the first apply>"
 
+// readDirPrefix is the start of the name of the temporary directory of a run.
+const readDirPrefix = "norca-deployer-read-"
+
 // defaultReadAtOnce is how many nodes are read at the same time.
 const defaultReadAtOnce = 20
 
@@ -92,7 +95,7 @@ func (r *Runner) openReadOnly(ctx context.Context) error {
 	if r.reading != nil {
 		return errors.New("this runner was used already")
 	}
-	dir, err := os.MkdirTemp("", "norca-deployer-read-")
+	dir, err := os.MkdirTemp("", readDirPrefix)
 	if err != nil {
 		return fmt.Errorf("a temporary directory for this run: %w", err)
 	}
@@ -179,7 +182,9 @@ func (r *Runner) closeReadOnly() {
 	}
 	wg.Wait()
 	r.bastions.close() // the connections go through them
-	_ = os.RemoveAll(rd.dir)
+	if err := os.RemoveAll(rd.dir); err != nil {
+		r.printf("    [WARN] the temporary directory %s of this run is left: %v\n", rd.dir, err)
+	}
 }
 
 // Notes returns what a run that only reads found out beside the changes. It has no
@@ -266,7 +271,7 @@ func (r *Runner) hostKeys(mode, knownHostsFile string, forwarded bool) connector
 	k := connector.HostKeys{Mode: mode, Files: []string{r.localFile(knownHostsFile)}, Record: r.tofuFile(), Forwarded: forwarded}
 	if r.reading != nil {
 		k.Files = append(k.Files, k.Record)
-		k.Record = filepath.Join(r.reading.dir, "known_hosts")
+		k.Record, k.Temporary = filepath.Join(r.reading.dir, "known_hosts"), true
 		k.OnNew = r.reading.newHostKey
 	}
 	return k

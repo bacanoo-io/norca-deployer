@@ -60,6 +60,9 @@ type HostKeys struct {
 	// that must leave the file of the plan alone names that one in Files and
 	// records in a file of its own, so that its later connections know the key.
 	Record string
+	// Temporary: the directory of Record is one of a run, which removes it at its
+	// end. It is not made here, so a connection that comes late leaves nothing.
+	Temporary bool
 	// Forwarded: the node is behind a forwarded port (ForwardedHostKeyCallback).
 	Forwarded bool
 	// OnNew is called for each key that tofu records; nil writes a line to the
@@ -155,8 +158,10 @@ func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
 				hostname, ssh.FingerprintSHA256(key))
 		}
 
-		if err := os.MkdirAll(filepath.Dir(tofuFile), 0700); err != nil {
-			return err
+		if !o.Temporary {
+			if err := os.MkdirAll(filepath.Dir(tofuFile), 0700); err != nil {
+				return err
+			}
 		}
 		f, err := os.OpenFile(tofuFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
