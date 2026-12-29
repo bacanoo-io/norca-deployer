@@ -255,6 +255,10 @@ func TestHeadCommit(t *testing.T) {
 		"a ref":            {FetchOptions{Ref: "v1"}, first, ""},
 		"a pinned commit":  {FetchOptions{Branch: branch, CommitSHA: first}, first, ""},
 		"a missing branch": {FetchOptions{Branch: "nope"}, "", "branch nope: not in the repository"},
+		// The order of the fetch: another one would look at a commit that does not run.
+		"a ref before a branch": {FetchOptions{Ref: "v1", Branch: branch}, first, ""},
+		"a ref before a tag":    {FetchOptions{Ref: branch, Tag: "v1"}, second, ""},
+		"a tag before a branch": {FetchOptions{Tag: "v1", Branch: branch}, first, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts

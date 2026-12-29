@@ -98,19 +98,9 @@ func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 		return resolve("refs/tags/" + name)
 	}
 
+	// The order of namedRef, which the fetch takes: another one would look at a
+	// commit that does not run.
 	switch {
-	case opts.Tag != "":
-		if h, ok := tag(opts.Tag); ok {
-			return h, nil
-		}
-
-		return "", fmt.Errorf("tag %s: %w", opts.Tag, ErrNoHead)
-	case opts.Branch != "":
-		if h, ok := resolve("refs/heads/" + opts.Branch); ok {
-			return h, nil
-		}
-
-		return "", noBranch(opts.Branch)
 	case opts.Ref != "":
 		for _, name := range refNames(opts.Ref) {
 			// An annotated tag is peeled to its commit.
@@ -127,6 +117,18 @@ func pickHead(refs []*plumbing.Reference, opts *FetchOptions) (string, error) {
 		}
 
 		return "", fmt.Errorf("revision %s: %w", opts.Ref, ErrNoHead)
+	case opts.Tag != "":
+		if h, ok := tag(opts.Tag); ok {
+			return h, nil
+		}
+
+		return "", fmt.Errorf("tag %s: %w", opts.Tag, ErrNoHead)
+	case opts.Branch != "":
+		if h, ok := resolve("refs/heads/" + opts.Branch); ok {
+			return h, nil
+		}
+
+		return "", noBranch(opts.Branch)
 	}
 
 	// Nothing named: main, never the remote's HEAD (as the clone).

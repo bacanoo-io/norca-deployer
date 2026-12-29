@@ -387,13 +387,16 @@ func (f *runFlags) fetchFlags() (func(*gitops.FetchOptions), error) {
 	}
 
 	return func(opts *gitops.FetchOptions) {
-		if f.branch != "" {
-			opts.Branch, opts.Ref = f.branch, ""
+		// One of the three stays, the ref before the tag before the branch, so that
+		// a flag never leaves a branch of the plan beside it.
+		switch {
+		case f.ref != "":
+			opts.Ref, opts.Tag, opts.Branch = f.ref, "", ""
+		case f.tag != "":
+			opts.Ref, opts.Tag, opts.Branch = "", f.tag, ""
+		case f.branch != "":
+			opts.Ref, opts.Tag, opts.Branch = "", "", f.branch
 		}
-		if f.tag != "" {
-			opts.Tag, opts.Branch, opts.Ref = f.tag, "", ""
-		}
-		opts.Ref = cmp.Or(f.ref, opts.Ref)
 		opts.CommitSHA = f.commit
 		opts.Subpath = cmp.Or(f.subpath, opts.Subpath)
 		opts.APIURL = cmp.Or(f.apiURL, opts.APIURL)

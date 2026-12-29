@@ -194,13 +194,21 @@ func TestGitOpsRun_ForceOnlyPlansWhatOnlyPlans(t *testing.T) {
 }
 
 // After a rollback a new commit runs. The commit that the rollback took away
-// does not, however the flags name it.
+// does not, however the flags name it, also when the branch has a new commit.
 func TestGitOpsRun_AfterARollback(t *testing.T) {
+	for name, branch := range map[string]string{"no branch in the plan": "", "a branch in the plan": "          branch: main\n"} {
+		t.Run(name, func(t *testing.T) { runAfterARollback(t, branch) })
+	}
+}
+
+func runAfterARollback(t *testing.T, branch string) {
+	t.Helper()
 	repo := newBoundRepo(t)
+	good := repo.commit(t, "v3", nil)
 	bad := repo.commit(t, "v2", nil)
 	c, server := newBindingCluster(t)
 	c.has(t, func(st *gitops.BindingStatus) { st.RolledBack(repo.first, bad) })
-	plan := repo.plan(t, "", "")
+	plan := repo.plan(t, branch, "")
 	run := func(args ...string) int {
 		t.Helper()
 		code, stdout, stderr := execute(t, append([]string{"gitops", "run", "-c", plan, "--server", server}, args...)...)
@@ -209,17 +217,29 @@ func TestGitOpsRun_AfterARollback(t *testing.T) {
 		}
 		return code
 	}
-	for _, args := range [][]string{nil, {"--tag", "v2"}, {"--commit", bad}, {"--commit", bad[:10]}} {
+	badly := [][]string{{"--tag", "v2"}, {"--commit", bad}, {"--commit", bad[:10]}, {"--ref", "refs/tags/v2"}, {"--ref", "v2"}, {"--ref", bad},
+		{"--ref", "v2", "--tag", "v3"}, {"--ref", "v2", "--branch", "main"}, {"--tag", "v2", "--branch", "main"}, {"--commit", bad, "--ref", "v3"}}
+	for _, args := range append([][]string{nil}, badly...) {
 		if run(args...) == exitOK {
 			t.Errorf("%v runs the commit that was rolled back", args)
+		}
+	}
+	for _, args := range [][]string{{"--ref", "v3"}, {"--ref", "v3", "--tag", "v2"}, {"--tag", "v3"}} {
+		if run(args...) != exitOK {
+			t.Errorf("%v does not run another commit", args)
 		}
 	}
 	next := repo.commit(t, "", nil)
 	if run() != exitOK || run("--commit", repo.first) != exitOK {
 		t.Error("another commit does not run")
 	}
-	if got := c.plans(); !slices.Equal(got, []string{next, repo.first}) {
-		t.Errorf("ran %v, want %v", got, []string{next, repo.first})
+	for _, args := range badly {
+		if run(args...) == exitOK {
+			t.Errorf("%v runs the commit that was rolled back, after a new one", args)
+		}
+	}
+	if got, want := c.plans(), []string{good, good, good, next, repo.first}; !slices.Equal(got, want) {
+		t.Errorf("ran %v, want %v", got, want)
 	}
 }
 
@@ -448,15 +468,18 @@ func TestRunFlags_FetchFlags(t *testing.T) {
 		flags runFlags
 		want  func(*gitops.FetchOptions)
 	}{
-		"none":       {runFlags{}, func(*gitops.FetchOptions) {}},
-		"--branch":   {runFlags{branch: "dev"}, func(o *gitops.FetchOptions) { o.Branch, o.Ref = "dev", "" }},
-		"--tag":      {runFlags{tag: "v1"}, func(o *gitops.FetchOptions) { o.Tag, o.Branch, o.Ref = "v1", "", "" }},
-		"--ref":      {runFlags{ref: "r2"}, func(o *gitops.FetchOptions) { o.Ref = "r2" }},
-		"--commit":   {runFlags{commit: "c"}, func(o *gitops.FetchOptions) { o.CommitSHA = "c" }},
-		"places":     {runFlags{subpath: "b", apiURL: "https://api"}, func(o *gitops.FetchOptions) { o.Subpath, o.APIURL = "b", "https://api" }},
-		"--token":    {runFlags{token: "x", tokenEnv: "TEST_GIT_TOKEN"}, func(o *gitops.FetchOptions) { o.Auth.Token = "x" }},
-		"the env":    {runFlags{tokenEnv: "TEST_GIT_TOKEN"}, func(o *gitops.FetchOptions) { o.Auth.Token = "of-the-environment" }},
-		"a password": {runFlags{username: "u", password: "p"}, func(o *gitops.FetchOptions) { o.Auth.Username, o.Auth.Password = "u", "p" }},
+		"none":                          {runFlags{}, func(*gitops.FetchOptions) {}},
+		"--branch":                      {runFlags{branch: "dev"}, func(o *gitops.FetchOptions) { o.Branch, o.Ref = "dev", "" }},
+		"--tag":                         {runFlags{tag: "v1"}, func(o *gitops.FetchOptions) { o.Tag, o.Branch, o.Ref = "v1", "", "" }},
+		"--ref":                         {runFlags{ref: "r2"}, func(o *gitops.FetchOptions) { o.Ref, o.Branch = "r2", "" }},
+		"--ref with --branch and --tag": {runFlags{ref: "r2", branch: "dev", tag: "v1"}, func(o *gitops.FetchOptions) { o.Ref, o.Branch = "r2", "" }},
+		"--tag with --branch":           {runFlags{branch: "dev", tag: "v1"}, func(o *gitops.FetchOptions) { o.Tag, o.Branch, o.Ref = "v1", "", "" }},
+		"--ref with --commit":           {runFlags{ref: "r2", commit: "c"}, func(o *gitops.FetchOptions) { o.Ref, o.Branch, o.CommitSHA = "r2", "", "c" }},
+		"--commit":                      {runFlags{commit: "c"}, func(o *gitops.FetchOptions) { o.CommitSHA = "c" }},
+		"places":                        {runFlags{subpath: "b", apiURL: "https://api"}, func(o *gitops.FetchOptions) { o.Subpath, o.APIURL = "b", "https://api" }},
+		"--token":                       {runFlags{token: "x", tokenEnv: "TEST_GIT_TOKEN"}, func(o *gitops.FetchOptions) { o.Auth.Token = "x" }},
+		"the env":                       {runFlags{tokenEnv: "TEST_GIT_TOKEN"}, func(o *gitops.FetchOptions) { o.Auth.Token = "of-the-environment" }},
+		"a password":                    {runFlags{username: "u", password: "p"}, func(o *gitops.FetchOptions) { o.Auth.Username, o.Auth.Password = "u", "p" }},
 		"files": {runFlags{sshKeyFile: file("key"), knownHosts: file("hosts"), caCert: file("")}, func(o *gitops.FetchOptions) {
 			o.Auth.SSHPrivateKey, o.Auth.KnownHosts, o.TLS.CACertPEM = "key", "hosts", ""
 		}},
