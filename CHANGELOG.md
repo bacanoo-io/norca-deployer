@@ -311,6 +311,10 @@ GitHub release.
 
 ### Changed
 
+- `norca-deployer plan` says which GitOps bindings an `apply` leaves out now, and why: a pause, or a closed change
+  window. It names the tag or branch that a push chose for a binding. After a rollback it asks the Git host for the head
+  of the binding, as a new commit ends that pause. A token of `--token-file` needs to read the Variables
+  `gitops/<binding>/status` for it.
 - `gitops run` does not run a binding of the plan that is paused or outside its change window. It says why and what
   ends that, and ends with the exit code 3. The new flag `--force` runs the binding anyway. It ends no pause, and a
   freeze file, the mode `plan-only` and the limits of the policy still count. A run with `--mode plan-only` is not

@@ -24,6 +24,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -218,6 +219,89 @@ func changePlan(t *testing.T, c *readCluster, from, to string) {
 	c.plan = loadPlanFile(t, path)
 	// The local archives: a test downloads nothing.
 	c.plan.Release, c.plan.CNI, c.plan.Upgrade = old.Release, old.CNI, old.Upgrade
+}
+
+// A plan says which GitOps bindings an apply leaves out, and why. It asks the Git
+// host only after a rollback, and it syncs no registry.
+func TestPreviewCluster_GitOpsBindings(t *testing.T) {
+	const (
+		name     = "run GitOps binding web: not compared: "
+		runs     = name + "it runs at every apply"
+		leftOut  = name + "an apply leaves it out now: "
+		notHere  = ", auth_secret: \"!file:not-on-this-machine\""
+		filter   = ", webhook: {secret_key: s, filter_tags: [\"v*\"]}"
+		read     = "GET /v1/var/gitops/web/status"
+		rollback = "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than "
+	)
+	url, _, commit := signedStackRepo(t)
+	gone := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "gone-Zq7Mark"))
+	git := func(url, more string) string { return "forgejo: {url: \"" + url + "\"" + more + "}" }
+	paused := func(st *gitops.BindingStatus) { st.Pause("incident") }
+	rolledBack := func(head string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", head) }
+	}
+	window := func(w string) string { return ", policy: {window: \"" + w + "\"}" }
+	for name, tc := range map[string]struct {
+		binding string
+		set     func(*gitops.BindingStatus)
+		answer  string // in place of a status
+		want    string
+	}{
+		"no status":          {binding: git(url, notHere), answer: "< HTTP/1.1 404 Not Found\nno variable", want: runs},
+		"paused":             {binding: git(url, notHere), set: paused, want: leftOut + "it is paused: incident; gitops resume ends the pause"},
+		"destroyed":          {binding: git(url, notHere), set: (*gitops.BindingStatus).Destroyed, want: leftOut + "it is paused: destroyed by gitops destroy"},
+		"outside the window": {binding: git(url, notHere) + window(closedWindow()), want: leftOut + "it is outside its change window " + closedWindow() + ", which opens at "},
+		"inside the window":  {binding: git(url, notHere) + window(openWindow), want: runs},
+		"rolled back":        {binding: git(url, ""), set: rolledBack(commit), want: leftOut + rollback + commit + "; a new commit or gitops resume ends the pause"},
+		"a new commit":       {binding: git(url, ""), set: rolledBack("b2b2b2"), want: runs},
+		"rolled back, no host": {binding: git(gone, ", auth_secret: \"!file:git-token\""), set: rolledBack("b2b2b2"),
+			want: "unknown GitOps binding web: not compared: gitops binding web: listing the references of "},
+		"rolled back, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: rolledBack("1.0.2"),
+			want: name + "it is paused after a rollback, and runs when the registry has another version than 1.0.2"},
+		"a pushed tag": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" },
+			want: runs + ", with the tag v2, which a push chose"},
+		"no right": {binding: git(url, notHere), answer: "< HTTP/1.1 403 Forbidden\nPermission denied",
+			want: "unknown GitOps binding web: not compared: the token has no right to read the Variable gitops/web/status in the namespace web"},
+		"a broken server": {binding: git(url, notHere), answer: "< HTTP/1.1 500 Internal Server Error\nno leader",
+			want: "unknown GitOps binding web: not compared: reading the status of the binding web: HTTP 500: no leader"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			writeFiles(t, c.plan.BaseDir(), map[string]string{"git-token": "gone-Zq7Mark\n"})
+			changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, "+tc.binding+"}]}\n  vars: {password:")
+			if f.answers[read] = tc.answer; tc.answer == "" {
+				var st gitops.BindingStatus
+				if tc.set != nil {
+					tc.set(&st)
+				}
+				f.answers[read] = bindingStatus(t, st)
+			}
+			got := clusterOf(t, c, c.runner(), "")
+			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) || (tc.want == runs && got[0] != runs) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), tc.want)
+			}
+			if strings.Contains(strings.Join(got, "\n"), "Zq7Mark") {
+				t.Errorf("the token of the Git host is in the plan: %s", got)
+			}
+		})
+	}
+}
+
+// Servers that do not answer leave the window, which is in the plan.
+func TestPreviewCluster_GitOpsBindingsWithoutAnswer(t *testing.T) {
+	c, f := appliedClusterRead(t, clusterPlan)
+	changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, source: norca/web}, "+
+		"{name: shop, namespace: shop, source: norca/shop, policy: {window: \""+closedWindow()+"\"}}]}\n  vars: {password:")
+	f.answers["GET /v1/regions"] = "< HTTP/1.1 500 Internal Server Error\nno leader"
+	got := clusterOf(t, c, c.runner(), "")
+	for _, want := range []string{
+		"run GitOps binding web: not compared: it runs at every apply unless it is paused, which only the servers know",
+		"run GitOps binding shop: not compared: an apply leaves it out now: it is outside its change window ",
+	} {
+		if !slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, want) }) {
+			t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), want)
+		}
+	}
 }
 
 func TestPreviewCluster(t *testing.T) {
@@ -595,6 +679,8 @@ func TestClusterReads(t *testing.T) {
 		"GET /v1/vars": true, "GET " + autopilotPath: true, "GET " + linkCAStatusPath + "?region=eu": true, "POST /v1/rigger/stack/check": true,
 		"GET /v1/client/gc?node_id=a": false, "GET /v1/secret/a": false, "GET /v1/var/a": false, "PUT /v1/namespace/a": false, "DELETE /v1/namespace/a": false,
 		"POST /v1/regions": false, "PUT /v1/rigger/stack/apply": false, "PUT /v1/rigger/registry/a/sync": false, "GET /v1/namespace/../client/gc": false,
+		"GET /v1/var/gitops/a/status?namespace=b": true, "PUT /v1/var/gitops/a/status": false, "GET /v1/var/gitops/a": false, "GET /v1/var/gitops//status": false,
+		"GET /v1/var/gitops/a/b/status": false, "GET /v1/var/gitops/../../status": false,
 	} {
 		method, path, _ := strings.Cut(call, " ")
 		if got := clusterReads(false)(method, path); got != want {

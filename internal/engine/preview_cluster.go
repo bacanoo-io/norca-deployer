@@ -113,6 +113,10 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks
 		}
+		if binding, ok := strings.CutPrefix(path, "/v1/var/gitops/"); ok && method == http.MethodGet {
+			binding, ok = strings.CutSuffix(binding, "/status")
+			return ok && binding != "" && !strings.Contains(binding, "/")
+		}
 		name, ok := strings.CutPrefix(path, "/v1/namespace/")
 		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
 	}
@@ -290,19 +294,64 @@ func (c *clusterRead) steps(first *target, token string) {
 			c.unknown(part.name, err)
 		}
 	}
-	const everyTime = notCompared + "it runs at every apply"
 	p := r.plan
 	for _, b := range p.AllGitOpsBindings() {
-		detail := everyTime
-		if b.IsTree() {
-			detail = notCompared + workbookBindingSkipped
-		}
-		c.add(connector.ChangeRun, "GitOps binding "+b.Name, detail)
+		c.binding(&b, why)
 	}
 	if p.Tree != nil {
-		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
+		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, notCompared+runsEveryTime)
 	}
 }
+
+const runsEveryTime = "it runs at every apply"
+
+// binding says whether an apply runs a GitOps binding, or why it leaves it out. noAnswer
+// is why the servers cannot be asked, nil when they can.
+func (c *clusterRead) binding(b *config.GitOpsBinding, noAnswer error) {
+	name := "GitOps binding " + b.Name
+	run := func(detail string) { c.add(connector.ChangeRun, name, notCompared+detail) }
+	if b.IsTree() {
+		run(workbookBindingSkipped)
+		return
+	}
+
+	st := &gitops.BindingStatus{}
+	runs := runsEveryTime
+	if noAnswer == nil {
+		runner := &gitops.Runner{Client: c.api(gitops.StatusRight(b))}
+		var err error
+		if st, err = runner.LoadStatus(c.ctx, b); err != nil {
+			c.unknown(name, err)
+			return
+		}
+		if ref := gitops.Following(b, st); ref != "" {
+			runs += ", with the " + ref + ", which a push chose"
+		}
+	} else {
+		runs += " unless it is paused, which only the servers know"
+	}
+	held, err := st.Held(b, time.Now(), func() (string, error) {
+		if b.IsSource() {
+			// An apply syncs the registry first, which changes something there.
+			return "", errNewVersion
+		}
+		return c.bindingHead(c.ctx, &gitops.Runner{}, b, st)
+	})
+	switch {
+	case errors.Is(err, errNewVersion):
+		run("it is paused after a rollback, and runs when the registry has another version than " + st.PausedHead)
+	case err != nil:
+		c.unknown(name, err)
+	case held != "":
+		run("an apply leaves it out now: " + held)
+	default:
+		run(runs)
+	}
+}
+
+// errNewVersion says that a plan does not know which version of a published stack an apply
+// finds.
+var errNewVersion = errors.New("the version is known at the apply")
 
 // localKeys names the keys on this machine that an apply encrypts with the master key
 // (protectCAKey): of the CAs that an earlier apply made. The first characters of a file

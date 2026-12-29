@@ -543,6 +543,10 @@ func (r *Runner) bindingHead(ctx context.Context, runner *gitops.Runner, b *conf
 	if err != nil {
 		return "", err
 	}
+	if r.reading != nil {
+		// One of a file is not decrypted, so nobody has noted it yet.
+		r.reading.keepSecret(resolved[0].EffectiveRepo().AuthSecret)
+	}
 	head, err := runner.Head(ctx, &resolved[0], gitops.FollowOptions(&resolved[0], st))
 	if err != nil {
 		return "", fmt.Errorf("gitops binding %s: %w", b.Name, err)
