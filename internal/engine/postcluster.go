@@ -516,9 +516,10 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 			b.Name, b.EffectiveProvider(), source, b.Mode())
 		// The errors of a run name the binding, the stack, the commit and
 		// the operation.
-		res, err := runner.Run(r.abortCtx(), b, gitops.FollowOptions(b, st), values)
+		opts := gitops.FollowOptions(b, st)
+		res, err := runner.Run(r.abortCtx(), b, opts, values)
 		if err != nil {
-			return err
+			return gitops.ExplainGone(r.abortCtx(), b, st, opts, err)
 		}
 		r.printf("    [OK] GitOps binding %s: %s\n", b.Name, res)
 	}
@@ -548,9 +549,10 @@ func (r *Runner) bindingHead(ctx context.Context, runner *gitops.Runner, b *conf
 		// One of a file is not decrypted, so nobody has noted it yet.
 		r.reading.keepSecret(resolved[0].EffectiveRepo().AuthSecret)
 	}
-	head, err := runner.Head(ctx, &resolved[0], gitops.FollowOptions(&resolved[0], st))
+	opts := gitops.FollowOptions(&resolved[0], st)
+	head, err := runner.Head(ctx, &resolved[0], opts)
 	if err != nil {
-		return "", fmt.Errorf("gitops binding %s: %w", b.Name, err)
+		return "", fmt.Errorf("gitops binding %s: %w", b.Name, gitops.ExplainGone(ctx, b, st, opts, err))
 	}
 	return head, nil
 }

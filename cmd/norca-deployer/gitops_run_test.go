@@ -573,3 +573,29 @@ func TestGitOpsRun_ATagThatNoLongerCounts(t *testing.T) {
 		})
 	}
 }
+
+// The error of a followed tag that somebody deleted says so, and what ends it. A run
+// at a revision that a person names does not speak of it.
+func TestGitOpsRun_AFollowedTagThatIsGone(t *testing.T) {
+	repo := newBoundRepo(t)
+	plan := repo.plan(t, "", "        webhook:\n          secret_key: s\n          filter_tags: ['v*']\n")
+	const gone = "; the tag v9, which a push chose, is gone from the repository: gitops sync goes back to the branch of the plan\n"
+	for name, tc := range map[string]struct {
+		flags []string
+		set   func(*gitops.BindingStatus)
+		says  bool
+	}{
+		"at the run":              {nil, func(*gitops.BindingStatus) {}, true},
+		"at the look at the head": {nil, func(st *gitops.BindingStatus) { rejected(st, repo.first, "Rejected") }, true},
+		"--tag":                   {[]string{"--tag", "v9"}, func(*gitops.BindingStatus) {}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v9"; tc.set(st) })
+			code, stdout, stderr := execute(t, append([]string{"gitops", "run", "-c", plan, "--server", server}, tc.flags...)...)
+			if code == exitOK || strings.HasSuffix(stderr, gone) != tc.says {
+				t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+			}
+		})
+	}
+}

@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- The error of `apply` and `gitops run` for a GitOps binding whose followed tag or branch was deleted on the Git host
+  says that it is gone, and that `gitops sync` goes back to the branch of the plan. Until now it was only the error of
+  the fetch.
 - The messages that name a change window (`policy.window`) without a zone say which zone counted, with its offset.
   Such a window is in the local time of the machine that asks, which can be another one for the daemon than for
   `apply` and `gitops run`.

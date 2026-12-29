@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -167,4 +168,22 @@ func Following(b *config.GitOpsBinding, st *BindingStatus) string {
 	}
 
 	return ""
+}
+
+// ExplainGone adds to the error of a run by hand, or of its look at the head, that
+// the tag or branch of the last push is not in the repository any more, and what ends
+// that. opts are the options of the run.
+func ExplainGone(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus, opts *FetchOptions, err error) error {
+	ref := Following(b, st)
+	if err == nil || ref == "" {
+		return err
+	}
+	if !errors.Is(err, ErrNoHead) {
+		// A fetch does not say it in one way for each Git host.
+		if _, gone := HeadCommit(ctx, opts); !errors.Is(gone, ErrNoHead) {
+			return err
+		}
+	}
+
+	return fmt.Errorf("%w; the %s, which a push chose, is gone from the repository: gitops sync goes back to the branch of the plan", err, ref)
 }

@@ -651,3 +651,34 @@ func TestDeployRiggerWithBindingsOnly(t *testing.T) {
 		t.Fatalf("calls %v", api.calls)
 	}
 }
+
+// An apply of a binding whose followed tag somebody deleted ends with an error that
+// says so, and what ends it. Another failed fetch does not say it.
+func TestDeployGitOpsAFollowedTagThatIsGone(t *testing.T) {
+	url, key, commit := signedStackRepo(t)
+	const (
+		filters = "        webhook:\n          secret_key: s\n          filter_tags: ['v*']\n"
+		gone    = "; the tag v9, which a push chose, is gone from the repository: gitops sync goes back to the branch of the plan"
+	)
+	for name, tc := range map[string]struct {
+		url string
+		set func(*gitops.BindingStatus)
+		say bool
+	}{
+		"at the run":                {url, func(*gitops.BindingStatus) {}, true},
+		"at the look at the head":   {url, func(st *gitops.BindingStatus) { rejected(st, commit, "Rejected") }, true},
+		"a repository that is gone": {url + "-gone", func(*gitops.BindingStatus) {}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := gitopsRunner(t, gitopsPlan(t, tc.url, key, filters))
+			st := gitops.BindingStatus{FollowedRef: "refs/tags/v9"}
+			tc.set(&st)
+			api.answers[bindingStatusCall] = bindingStatus(t, st)
+			var err error
+			captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+			if err == nil || strings.HasSuffix(err.Error(), gone) != tc.say || !strings.HasPrefix(err.Error(), "gitops binding platform: ") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}

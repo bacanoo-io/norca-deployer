@@ -537,6 +537,13 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 	runner := gitops.Runner{Client: client, Tree: applier, Adopt: f.adopt, AdoptFlag: "norca-deployer gitops run --adopt", Full: f.full, Sources: cliSources(), Report: func(e gitops.Event) {
 		fmt.Fprintf(out, "[%s] %s\n", e.Phase, e.Details)
 	}}
+	// explain says what ends the error of a tag that somebody removed.
+	explain := func(st *gitops.BindingStatus, opts *gitops.FetchOptions, err error) error {
+		if f.namesRevision() {
+			return err
+		}
+		return gitops.ExplainGone(ctx, b, st, opts, err)
+	}
 	// The status of the binding, and only then its secrets: a binding that does
 	// not run needs none.
 	st := &gitops.BindingStatus{}
@@ -548,7 +555,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 			}
 			head, err := runner.Head(ctx, b, opts)
 			if err != nil {
-				return "", fmt.Errorf("gitops binding %s: %w", b.Name, err)
+				return "", fmt.Errorf("gitops binding %s: %w", b.Name, explain(st, opts, err))
 			}
 			return head, nil
 		})
@@ -571,7 +578,7 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 		return fmt.Errorf("%w (flags: --verify-key-file, or --mode %s)", err, config.GitOpsModePlanOnly)
 	}
 	if err != nil {
-		return err
+		return explain(st, opts, err)
 	}
 	fmt.Fprintf(out, "[OK] %s, in %dms\n", res, time.Since(start).Milliseconds())
 	return nil
