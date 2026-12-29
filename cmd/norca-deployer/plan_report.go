@@ -427,7 +427,7 @@ func nodeText(n *engine.NodePlan) string {
 }
 
 // changeSign is the sign before a change: + something new, ~ something else, - something
-// that goes, * something that runs, ? what was not compared, ! where an apply stops.
+// that goes, * something that runs or that each apply does anew, ? what was not compared, ! where an apply stops.
 func changeSign(kind string) string {
 	switch connector.ChangeKind(kind) {
 	case connector.ChangeCreate:
@@ -500,11 +500,7 @@ func (p planText) cluster(r *planReading) {
 	}
 	width := nameWidth(names)
 	for _, c := range r.Cluster {
-		sign := changeSign(c.Kind)
-		if c.Kind == string(connector.ChangeRun) {
-			sign = "-" // it changes nothing that anybody knows of
-		}
-		p.printf("  %s\n", strings.TrimRight(sign+" "+padded(c.Name, width)+"   "+c.Detail, " "))
+		p.printf("  %s\n", strings.TrimRight(changeSign(c.Kind)+" "+padded(c.Name, width)+"   "+c.Detail, " "))
 	}
 }
 

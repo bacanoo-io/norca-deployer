@@ -63,10 +63,9 @@ The sign before a change:
   +  something new
   ~  something that changes
   -  something that goes (in the lines of a file: the line of the node)
-  *  a command that runs
+  *  a command that runs, or what each apply does anew without a comparison
   ?  something that plan could not compare
   !  a place where an apply stops
-In the part of the cluster, - with "not compared" is what each apply looks at anew.
 
 The content of a secret is never shown, only that it differs.
 

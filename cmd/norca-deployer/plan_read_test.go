@@ -102,7 +102,7 @@ func TestPlan_Text(t *testing.T) {
 
 Cluster:
   ~ node pool gpu         changed since the last apply
-  - GitOps binding shop   not compared: it runs at every apply
+  * GitOps binding shop   not compared: it runs at every apply
 
 Plan: 2 nodes to change, 1 not reached. The agent of 1 node restarts. 1 change in the cluster.
 `
