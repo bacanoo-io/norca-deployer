@@ -273,6 +273,10 @@ func TestPreviewCluster(t *testing.T) {
 		{"servers without the check", answer(check, "< HTTP/1.1 404 Not Found\nunknown Rigger stack path"), []string{"unknown Rigger stack platform: not compared: these servers can't say whether a stack changed"}},
 		{"what runs every time", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
 			[]string{"run GitOps binding web: not compared: it runs at every apply"}},
+		{"a workbook binding", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: all, workbook: {}, forgejo: {url: \"https://git.example/all.git\"}}, "+
+			"{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
+			[]string{"run GitOps binding all: not compared: an apply skips a workbook binding; gitops daemon or gitops run applies it",
+				"run GitOps binding web: not compared: it runs at every apply"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, f := appliedClusterRead(t, clusterPlan)

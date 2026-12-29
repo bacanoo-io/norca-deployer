@@ -462,6 +462,9 @@ GitHub release.
 
 ### Fixed
 
+- `apply` leaves a workbook binding to `gitops daemon` and `gitops run`, prints one line that says so, and goes on with
+  the bindings after it and the workbook of the plan. It stopped there with an error, after the nodes were done. `plan`
+  says the same of such a binding, and no longer that it runs at every apply.
 - `gitops rollback` and the heal of a workbook binding accept a commit that only its tag signs, when `filter_tags` lets
   the tag in, as the webhook and the poll do. They refused it with `commit ... has no signature`, so a project that signs
   its tags and not its commits could not roll back.

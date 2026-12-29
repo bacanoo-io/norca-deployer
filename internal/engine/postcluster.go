@@ -426,15 +426,29 @@ func namespaceMatches(live map[string]any, want *config.NamespaceConfig) bool {
 	return true
 }
 
+// workbookBindingSkipped is what an apply and a plan say about a workbook binding.
+const workbookBindingSkipped = "an apply skips a workbook binding; gitops daemon or gitops run applies it"
+
 // deployGitOps runs the GitOps bindings: every apply fetches the stack of
 // each and has the servers plan it. They compare it with the releases of
 // the cluster, so the deployer keeps no marker: a stack that is in sync is
-// left alone, another is applied (or, by its policy, only planned).
+// left alone, another is applied (or, by its policy, only planned). A whole
+// workbook is left to the commands that run bindings only.
 func (r *Runner) deployGitOps(first *target, token string) error {
-	if len(r.plan.AllGitOpsBindings()) == 0 {
+	var bindings []config.GitOpsBinding
+	for _, b := range r.plan.AllGitOpsBindings() {
+		if b.IsTree() {
+			r.printf("    GitOps binding %s: %s\n", b.Name, workbookBindingSkipped)
+			continue
+		}
+		bindings = append(bindings, b)
+	}
+	if len(bindings) == 0 {
 		return nil
 	}
-	bindings, err := r.plan.ResolvedGitOpsBindings(r.resolveSecret)
+	// Only of the ones that run: the secrets of a workbook binding may be on
+	// the machine of the daemon only.
+	bindings, _, err := config.ResolveGitOps(r.plan.BaseDir(), bindings, nil, r.resolveSecret)
 	if err != nil {
 		return err
 	}

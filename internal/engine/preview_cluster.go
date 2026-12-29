@@ -36,8 +36,8 @@ type Preview struct {
 // of the cluster. It has no secret.
 type ClusterChange struct {
 	// Kind is a connector.ChangeKind: create, update, delete; run for what each apply
-	// looks at anew, which nobody compares before; and unknown for what could not be
-	// compared this time. Or it is ClusterRefused.
+	// looks at anew, which nobody compares before, and for a binding that it skips; and
+	// unknown for what could not be compared this time. Or it is ClusterRefused.
 	Kind string
 	// Name is what changes, Detail says more. It starts with "not compared: " for
 	// the kinds run and unknown, and with "an apply stops here: " for ClusterRefused.
@@ -293,7 +293,11 @@ func (c *clusterRead) steps(first *target, token string) {
 	const everyTime = notCompared + "it runs at every apply"
 	p := r.plan
 	for _, b := range p.AllGitOpsBindings() {
-		c.add(connector.ChangeRun, "GitOps binding "+b.Name, everyTime)
+		detail := everyTime
+		if b.IsTree() {
+			detail = notCompared + workbookBindingSkipped
+		}
+		c.add(connector.ChangeRun, "GitOps binding "+b.Name, detail)
 	}
 	if p.Tree != nil {
 		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)

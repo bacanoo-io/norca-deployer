@@ -322,6 +322,45 @@ func TestDeployGitOpsFailedOperation(t *testing.T) {
 	}
 }
 
+// An apply leaves a workbook binding to the daemon and to gitops run, says so,
+// and runs the bindings after it. It reads no secret of the binding, which
+// only the machine of the daemon may have.
+func TestDeployGitOpsSkipsAWorkbookBinding(t *testing.T) {
+	const skipped = "GitOps binding cluster: an apply skips a workbook binding; gitops daemon or gitops run applies it"
+	url, key, _ := signedStackRepo(t)
+	workbook := "      - name: cluster\n        region: eu\n        workbook: {}\n" +
+		"        forgejo:\n          url: " + url + "\n          auth_secret: \"!file:not-on-this-machine\"\n" +
+		"        verify:\n          public_keys: [\"" + strings.ReplaceAll(strings.TrimSpace(key), "\n", "\\n") + "\"]\n"
+	const bindings = "    bindings:\n"
+
+	// The secrets of the other binding are read, from files beside the plan.
+	stack := gitopsPlan(t, url, key, "        webhook:\n          secret_key: \"!file:ca.pem\"\n")
+	r, first, api := gitopsRunner(t, strings.Replace(stack, bindings, bindings+workbook, 1))
+	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+	var err error
+	out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, skipped) != 1 || strings.Contains(out, "Running the GitOps binding cluster") {
+		t.Errorf("printed\n%s", out)
+	}
+	if !strings.Contains(out, "[OK] GitOps binding platform: ") || len(api.calls) != 2 {
+		t.Errorf("the binding after it: calls %v, printed\n%s", api.calls, out)
+	}
+
+	// Nothing else to run: neither a token nor a server is needed.
+	before, _, _ := strings.Cut(gitopsPlan(t, url, key, ""), bindings)
+	r, first, api = gitopsRunner(t, before+bindings+workbook)
+	first.node.Platform = "windows"
+	for _, token := range []string{"token", ""} {
+		out = captureStdout(t, func() { err = r.deployGitOps(first, token) })
+		if err != nil || len(api.calls) != 0 || strings.Count(out, "\n") != 1 || !strings.Contains(out, skipped) {
+			t.Errorf("error %v, calls %v, printed\n%s", err, api.calls, out)
+		}
+	}
+}
+
 func TestDeployGitOpsNeedsATokenAndALinuxServer(t *testing.T) {
 	url, key, _ := signedStackRepo(t)
 
