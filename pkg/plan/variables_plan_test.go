@@ -729,6 +729,13 @@ func TestParse_MistypedReferenceBesideBlock(t *testing.T) {
 			t.Errorf("%s in a file of the inventory: %v", tt.value, err)
 		}
 	}
+
+	// HCL2 can stop at other lines before it.
+	const before = "network {\n  bind_address = \"\\q\"\n}\n"
+	_, err := LoadFromFile(planFile(t, "p.hcl", before+stack+"metadata {\n  name = \"${var.x y}\"\n}\n"))
+	if err == nil || !strings.Contains(err.Error(), "p.hcl:12: \"${var.x y}\" "+wrong) {
+		t.Errorf("after another mistake: %v", err)
+	}
 }
 
 // Another mistake beside a block of text has the reason of HCL2 first, and no
@@ -751,6 +758,10 @@ func TestParse_MistakeBesideBlock(t *testing.T) {
 		{
 			"found by both", "metadata {\n  name = hunter2 x\n}\n" + stack,
 			[]string{"syntax: At 2:10: a value without quotes", "p.hcl:2,"}, "hunter2",
+		},
+		{
+			"of JSON, whose parser has no line", `{"variables": {"a": [null]}}`,
+			[]string{"syntax: unexpected token while parsing list", "need: ", "p.hcl:1,"}, "as HCL v1 syntax",
 		},
 	}
 	for _, tt := range tests {

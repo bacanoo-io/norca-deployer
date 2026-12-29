@@ -179,30 +179,33 @@ func TestLoadFromFile_ParserPanics(t *testing.T) {
 	const (
 		master = "inventory:\n  masters: [{host: 10.0.0.1}]\n"
 		listed = "<<: {}\n[]: hunter2\n"
+
+		key    = "the reason can be a key that is a list"
+		escape = "the reason can be an escape"
 	)
-	check := func(t *testing.T, err error, place string) {
+	check := func(t *testing.T, err error, place, reason string) {
 		t.Helper()
 		switch {
 		case err == nil:
 			t.Error("no error")
-		case !strings.Contains(err.Error(), place) || !strings.Contains(err.Error(), "the parser fails"):
-			t.Errorf("the error %q does not have the place %q and the reason", err, place)
+		case !strings.Contains(err.Error(), place+"the parser fails") || !strings.Contains(err.Error(), reason):
+			t.Errorf("the error %q does not have the place %q and %q", err, place, reason)
 		case strings.Contains(err.Error(), "hunter2"):
 			t.Errorf("the error shows the text: %v", err)
 		}
 	}
 
-	for _, tt := range []struct{ name, file, src, place string }{
-		{"list as a key beside a merge", "p.yaml", master + listed, "p.yaml: "},
-		{"mapping as a key beside a merge", "p.yaml", master + "<<: {}\n{a: hunter2}: 1\n", "p.yaml: "},
-		{"list as a key in json", "p.json", `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, <<: {}, []: "hunter2"}`, "p.json: "},
-		{"escape in a value", "p.hcl", planHeadHCL + "metadata {\n  name = \"hunter2\\400\"\n}\n", "p.hcl: "},
-		{"escape in a key", "p.hcl", planHeadHCL + "metadata {\n  \"hunter2\\400\" = 1\n}\n", "p.hcl: "},
-		{"escape in the settings of a client", "p.yaml", "inventory:\n  masters: [{host: 10.0.0.1, client_settings: {extra: '\"hunter2\\400\" = 1'}}]\n", "10.0.0.1: extra: "},
+	for _, tt := range []struct{ name, file, src, place, reason string }{
+		{"list as a key beside a merge", "p.yaml", master + listed, "p.yaml: ", key},
+		{"mapping as a key beside a merge", "p.yaml", master + "<<: {}\n{a: hunter2}: 1\n", "p.yaml: ", key},
+		{"list as a key in json", "p.json", `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, <<: {}, []: "hunter2"}`, "p.json: ", key},
+		{"escape in a value", "p.hcl", planHeadHCL + "metadata {\n  name = \"hunter2\\400\"\n}\n", "p.hcl: ", escape},
+		{"escape in a key", "p.hcl", planHeadHCL + "metadata {\n  \"hunter2\\400\" = 1\n}\n", "p.hcl: ", escape},
+		{"escape in the settings of a client", "p.yaml", "inventory:\n  masters: [{host: 10.0.0.1, client_settings: {extra: '\"hunter2\\400\" = 1'}}]\n", "10.0.0.1: extra: ", escape},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := LoadFromFile(planFile(t, tt.file, tt.src))
-			check(t, err, tt.place)
+			check(t, err, tt.place, tt.reason)
 		})
 	}
 
@@ -213,19 +216,19 @@ func TestLoadFromFile_ParserPanics(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadDir(t, map[string]string{"inventory/us-east/m.yaml": "masters: [{host: 10.0.0.9}]\n", "inventory/" + name: src})
-			check(t, err, "inventory/"+name+": ")
+			reason := escape
+			if name == "us-east/a.yaml" {
+				reason = key
+			}
+			check(t, err, "inventory/"+name+": ", reason)
 		})
 	}
 
 	// A plan in memory has no file, and the callers of DecodeInto name theirs.
 	_, err := Parse([]byte(master+listed), FormatYAML, "")
-	check(t, err, "plan: ")
-	for format, src := range map[Format]string{
-		FormatHCL:  "name = \"hunter2\\400\"\n",
-		FormatYAML: "binding: {values: {<<: {}, []: hunter2}}\n",
-	} {
-		check(t, DecodeInto([]byte(src), format, &decodeTarget{}), "the parser")
-	}
+	check(t, err, "plan: ", key)
+	check(t, DecodeInto([]byte("name = \"hunter2\\400\"\n"), FormatHCL, &decodeTarget{}), "", escape)
+	check(t, DecodeInto([]byte("binding: {values: {<<: {}, []: hunter2}}\n"), FormatYAML, &decodeTarget{}), "", key)
 }
 
 // credentials_file was taken and used nowhere: a plan that sets it is
