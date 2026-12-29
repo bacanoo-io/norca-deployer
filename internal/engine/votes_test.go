@@ -74,6 +74,24 @@ func TestApplyLimit_VoteGetsTime(t *testing.T) {
 	f.restartsOnly(t, c.limitedApply(t, nil, "s1"), "10.0.0.1")
 }
 
+// A run looks at the health of the others again when it had to wait for a vote.
+func TestApplyLimit_NotHealthyAfterVote(t *testing.T) {
+	c, f, patience := voteOfServer2(t, serversPlan(3))
+	patience()
+	c.plan.Upgrade.HealthTimeout = 0
+	votes := f.votes
+	f.votes = func(e *raftEntry) bool {
+		if votes(e) {
+			f.starting["10.0.0.3"] = 1000
+		}
+		return votes(e)
+	}
+	run := c.limitedApply(t, nil, "s1")
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.3] is not healthy") || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+}
+
 // The machines of two servers started again with new addresses. The one votes again, and the
 // other one does not yet.
 func TestApply_MovedServersStartedAgain(t *testing.T) {
@@ -216,6 +234,10 @@ func TestApply_VotesUnreadBeforeFirstRestart(t *testing.T) {
 			stopAgent(c.hosts["10.0.0.3"])
 			f.noVote("10.0.0.3")
 		}, nil, []string{"10.0.0.3", "10.0.0.1", "10.0.0.2", "10.0.0.4"}, "s3"},
+		{"started by this run with another address", func(c *readCluster, f *raftServers) { // it had its wait
+			stopAgent(c.hosts["10.0.0.3"])
+			f.move("10.0.0.3", "10.8.0.73")
+		}, nil, []string{"10.0.0.3", "10.0.0.1", "10.0.0.2", "10.0.0.4"}, ""},
 		{"only the server that restarts", func(_ *readCluster, f *raftServers) { f.move("10.0.0.2", "10.8.0.72") },
 			[]string{"s2"}, []string{"10.0.0.2"}, ""},
 		{"only a standby", func(c *readCluster, _ *raftServers) { marked(c, "10.0.0.4") },
@@ -242,6 +264,23 @@ func TestApply_VotesUnreadBeforeFirstRestart(t *testing.T) {
 				t.Errorf("want %q in\n%s", says, run.out)
 			}
 		})
+	}
+}
+
+// Time does not bring back the vote of a server that nobody reaches, so nobody waits for it before the
+// restart of another one.
+func TestApply_VotesUnreadOfLostServers(t *testing.T) {
+	c, f := appliedRaftServers(t, strings.Replace(serversPlan(5), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1))
+	c.storeToken(t, "")
+	shortVoteUnread(t)
+	f.token = "the-management-token"
+	f.votes = func(e *raftEntry) bool { return time.Since(e.since) > 30*time.Millisecond }
+	f.move("10.0.0.2", "10.8.0.72")
+	f.move("10.0.0.3", "10.8.0.73")
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.2", "10.0.0.3", "10.0.0.1", "10.0.0.4", "10.0.0.5")
+	if strings.Contains(run.out, notRestartedYet) {
+		t.Errorf("it waits:\n%s", run.out)
 	}
 }
 
@@ -314,10 +353,12 @@ func TestVotersWithout(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		servers []raftServer
-		noName  bool // of s1 in the plan
+		noName  bool   // of s1 in the plan
+		card    string // the address that the card of s3 has since its agent started
 		why     string
 	}{
 		{name: "all vote", servers: []raftServer{s1, s2, s3}},
+		{name: "one whose card has another address", servers: []raftServer{s1, s2, s3}, card: "10.8.0.73"},
 		{name: "one has none", servers: []raftServer{s1, s2, mute(s3)},
 			why: "only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"},
 		{name: "one is not there", servers: []raftServer{s1, s2},
@@ -348,6 +389,9 @@ func TestVotersWithout(t *testing.T) {
 			}
 			if tt.noName {
 				c.plan.Inventory.Masters[0].Hostname = ""
+			}
+			if tt.card != "" {
+				c.plan.Inventory.Masters[2].FoundAddress = tt.card
 			}
 			masters := r.targets(c.plan.Inventory.Masters, true)
 			if got := r.votersMissing(tt.servers, masters[0], masters, nil); got != tt.why {

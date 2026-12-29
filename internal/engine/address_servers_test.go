@@ -479,6 +479,19 @@ func TestApply_StoppedClusterMoved(t *testing.T) {
 	}
 }
 
+// Two servers have each other's address now. The entry with the new address of the first one is still
+// that of the other one, whose vote does not count for it.
+func TestApply_ServersSwapAddresses(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(5))
+	f.move("10.0.0.1", "10.8.0.2")
+	f.move("10.0.0.2", "10.8.0.1")
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5")
+	if got := strings.Count(run.out, "] its address changed, waiting for its vote\n"); got != 2 {
+		t.Errorf("%d waits for a vote:\n%s", got, run.out)
+	}
+}
+
 // Two of five servers have another address. An apply restarted the first one, and it was not healthy.
 // The next apply restarts it again, although the other one is not healthy either.
 func TestApply_MovedServerNotHealthy(t *testing.T) {
@@ -505,6 +518,21 @@ func TestApply_MovedServerNotHealthy(t *testing.T) {
 			}
 			f.restartsOnly(t, c.limitedApply(t, nil, limit...), order...)
 		})
+	}
+}
+
+// Two servers whose restart is open, and which are not healthy, have their old addresses. So the others
+// reach them, and none of them restarts while the other one is not healthy.
+func TestApply_OpenRestartsWithoutMove(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	for _, host := range []string{"10.0.0.2", "10.0.0.3"} {
+		c.hosts[host].files["/var/lib/norca-deployer/restart-pending"] = nil
+		f.starting[host] = 1000
+	}
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.3] is not healthy") || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
 	}
 }
 
@@ -544,7 +572,9 @@ func TestApply_OldAddressStillAnswers(t *testing.T) {
 				shortVoteUnread(t)
 				f.votes = func(e *raftEntry) bool { return e.addr != e.host && time.Since(e.since) > 30*time.Millisecond }
 			}
-			c.plan.Upgrade.HealthTimeout = 0
+			vote := voteTimeout
+			t.Cleanup(func() { voteTimeout = vote })
+			c.plan.Upgrade.HealthTimeout, voteTimeout = 0, 0 // a changed address has more time than these
 			run := c.limitedApply(t, nil)
 			f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
 			for _, e := range f.entries {
@@ -589,6 +619,29 @@ func TestApply_ClusterAddressMoved(t *testing.T) {
 		if strings.Count(run.out, "] its address changed, waiting for its vote\n") != 1 || !strings.Contains(run.out, "[10.0.0.2] its address changed: ") {
 			t.Errorf("%s: the output\n%s", address, run.out)
 		}
+	}
+}
+
+// A server that got another address in the plan and no vote in time is the first one of the next apply too.
+func TestApply_ClusterAddressMovedAgain(t *testing.T) {
+	for _, tt := range []struct{ limit, first, again []string }{
+		{nil, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}, []string{"10.0.0.3", "10.0.0.1", "10.0.0.2"}},
+		{[]string{"s2", "s3"}, []string{"10.0.0.2", "10.0.0.3"}, []string{"10.0.0.3", "10.0.0.2"}},
+	} {
+		t.Run(strings.Join(tt.limit, " "), func(t *testing.T) {
+			c, f := appliedRaftServers(t, strings.Replace(addressPlan(3), "network: {bind_address: 0.0.0.0}\n", "", 1))
+			c.plan.Inventory.Masters[2].ClusterAddress, f.next["10.0.0.3"] = "10.8.0.73", "10.8.0.73"
+			force := func(r *Runner) { r.ForceRestart = true }
+			patience, votes := noPatience(t, c), f.votes
+			f.votes = func(*raftEntry) bool { return false }
+			if run := c.limitedApply(t, force, tt.limit...); run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.3] is healthy, but not a voter again") {
+				t.Fatalf("err = %v", run.err)
+			}
+			f.restartsOnly(t, &limitedRun{}, tt.first...)
+			f.votes = votes
+			patience()
+			f.restartsOnly(t, c.limitedApply(t, force, tt.limit...), tt.again...)
+		})
 	}
 }
 
