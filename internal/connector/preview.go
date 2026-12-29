@@ -45,6 +45,44 @@ func Change(conn Connector, what, cmd string) (string, error) {
 	return conn.ExecuteCommand(cmd)
 }
 
+// ChangeStdout is Change with the standard output alone, as ExecuteStdout.
+func ChangeStdout(conn Connector, what, cmd string) (string, error) {
+	if _, ok := conn.(*PreviewConn); ok {
+		return Change(conn, what, cmd)
+	}
+	return ExecuteStdout(conn, cmd)
+}
+
+// Holds asks the node whether a condition of the POSIX shell is true. The node
+// answers in words, because the exit status of a condition that is false cannot
+// be told from a connection that broke.
+func Holds(conn Connector, cond string) (bool, error) {
+	out, err := Query(conn, "if {\n"+cond+"\n}; then echo 'norca yes'; else echo 'norca no'; fi")
+	if err != nil {
+		return false, fmt.Errorf("the node was asked %q: %w (output: %s)", firstLine(cond), err, strings.TrimSpace(out))
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		switch strings.TrimSpace(line) {
+		case "norca yes":
+			return true, nil
+		case "norca no":
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("the node was asked %q and gave no answer (output: %s)", firstLine(cond), strings.TrimSpace(out))
+}
+
+// BelowPreview is the connection that a preview wraps, and any other one
+// itself. It is for the private files of a call of the norca program that only
+// reads: they must really be on the node, and the call removes them. Nothing
+// else may use it.
+func BelowPreview(conn Connector) Connector {
+	if p, ok := conn.(*PreviewConn); ok {
+		return p.conn
+	}
+	return conn
+}
+
 // ChangeKind is what a change does.
 type ChangeKind string
 
@@ -108,9 +146,10 @@ const maxPreviewContent = 1 << 20
 type PreviewConn struct {
 	conn Connector
 
-	mu    sync.Mutex
-	paths map[string]*pathChange
-	items []item // in the order of their first change
+	mu       sync.Mutex
+	paths    map[string]*pathChange
+	items    []item // in the order of their first change
+	unlisted map[string]bool
 }
 
 // item is a change: of a path, or one that is recorded as it is.
@@ -148,7 +187,7 @@ var (
 
 // Preview wraps a connection. The caller closes the connection itself.
 func Preview(conn Connector) *PreviewConn {
-	return &PreviewConn{conn: conn, paths: map[string]*pathChange{}}
+	return &PreviewConn{conn: conn, paths: map[string]*pathChange{}, unlisted: map[string]bool{}}
 }
 
 // Changes returns the changes so far, in the order of apply. A path is there
@@ -162,11 +201,22 @@ func (p *PreviewConn) Changes() []NodeChange {
 	for _, it := range p.items {
 		if it.path == nil {
 			res = append(res, it.change)
-		} else if c, ok := it.path.change(); ok {
+		} else if c, ok := it.path.change(); ok && !p.unlisted[it.path.path] {
 			res = append(res, c)
 		}
 	}
 	return res
+}
+
+// Unlist keeps the changes of files out of Changes: notes that the deployer
+// writes for itself, which say only what the other changes say. A later read
+// gives the recorded content all the same.
+func (p *PreviewConn) Unlist(paths ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, path := range paths {
+		p.unlisted[path] = true
+	}
 }
 
 // Record adds a change that the caller found out by itself. The deletion of a
@@ -289,10 +339,13 @@ func firstLine(cmd string) string {
 	return line
 }
 
-func (p *PreviewConn) refuse(cmd string) (string, error) {
-	line := firstLine(cmd)
-	p.Record(NodeChange{Kind: ChangeUnknown, What: line})
-	return "", fmt.Errorf("%w: %s", ErrNotCompared, line)
+func (p *PreviewConn) refuse(cmd string) (string, error) { return "", p.Refuse(firstLine(cmd)) }
+
+// Refuse records that nobody knows what something does, and returns the error
+// that says so.
+func (p *PreviewConn) Refuse(what string) error {
+	p.Record(NodeChange{Kind: ChangeUnknown, What: what})
+	return fmt.Errorf("%w: %s", ErrNotCompared, what)
 }
 
 // ExecuteCommand refuses the command with ErrNotCompared: Query and Change say
@@ -453,6 +506,15 @@ func (p *PreviewConn) Remove(path string, onNode bool) (bool, error) {
 	}
 	p.set(path, before, fileState{})
 	return true, nil
+}
+
+// RemoveFile is Remove for a file that nobody asked the node for yet.
+func (p *PreviewConn) RemoveFile(path string) error {
+	there, err := p.FileExists(path)
+	if err == nil {
+		_, err = p.Remove(path, there)
+	}
+	return err
 }
 
 // MkdirAll implements Connector: a directory that the node has with the mode

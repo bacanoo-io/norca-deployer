@@ -88,16 +88,12 @@ func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.Fi
 	preview, _ := conn.(*PreviewConn)
 	if RemoteSHA256(conn, remotePath, windows) == sha {
 		if windows && preview != nil {
-			staged, err := preview.FileExists(remotePath + PendingSuffix)
-			if err == nil {
-				_, err = preview.Remove(remotePath+PendingSuffix, staged)
-			}
-			return false, err
+			return false, preview.RemoveFile(remotePath + PendingSuffix)
 		}
 		if windows {
 			staged := PSQuote(remotePath + PendingSuffix)
 			cmd := "if (Test-Path -LiteralPath " + staged + ") { Remove-Item -Force -LiteralPath " + staged + " }"
-			if out, err := conn.ExecuteCommand(cmd); err != nil {
+			if out, err := Change(conn, remotePath+PendingSuffix+" is removed", cmd); err != nil {
 				return false, fmt.Errorf("failed to remove the staged %s: %w (output: %s)", remotePath+PendingSuffix, err, out)
 			}
 		}
@@ -120,7 +116,7 @@ func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.Fi
 		return true, nil
 	}
 	cmd := "mv -f " + ShellQuote(staged) + " " + ShellQuote(remotePath)
-	if out, err := conn.ExecuteCommand(cmd); err != nil {
+	if out, err := Change(conn, remotePath+" is replaced", cmd); err != nil {
 		return false, fmt.Errorf("failed to install %s: %w (output: %s)", remotePath, err, out)
 	}
 	return true, nil

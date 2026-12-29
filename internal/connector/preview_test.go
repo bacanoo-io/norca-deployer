@@ -574,3 +574,101 @@ func TestPreview_KeepsSudoPassword(t *testing.T) {
 		t.Errorf("%d commands, want 4", len(ran))
 	}
 }
+
+// The standard output of a change alone, as a call of the norca program reads it.
+func TestChangeStdout(t *testing.T) {
+	c := NewFakeConnector()
+	c.Responses["id"] = "0"
+	c.Stderr = "sudo: unable to resolve host x"
+	if out, err := ChangeStdout(c, "the id", "id -u"); err != nil || out != "0" || !slices.Equal(c.Commands, []string{"id -u"}) {
+		t.Errorf("out=%q err=%v commands=%q", out, err, c.Commands)
+	}
+	n := newCountingNode(t)
+	p := Preview(n)
+	if out, err := ChangeStdout(p, "the id", "id -u"); err != nil || out != "" || len(n.Commands) != 0 {
+		t.Errorf("a preview: out=%q err=%v commands=%q", out, err, n.Commands)
+	}
+	if c := only(t, p); c.Kind != ChangeRun || c.What != "the id" {
+		t.Errorf("change %+v", c)
+	}
+}
+
+// Without an answer in words a condition is neither true nor false.
+func TestHolds(t *testing.T) {
+	for name, tt := range map[string]struct {
+		out     string
+		err     error
+		want    bool
+		wantErr bool
+	}{
+		"yes":                    {out: "norca yes\n", want: true},
+		"no, with a warning":     {out: "norca no\nsudo: unable to resolve host x"},
+		"nothing":                {wantErr: true},
+		"the connection is gone": {err: errors.New("EOF"), wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newCountingNode(t)
+			n.Handler = func(string) (string, error, bool) { return tt.out, tt.err, true }
+			p := Preview(n)
+			got, err := Holds(p, "[ -e /etc/x ]")
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("got %v, %v", got, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "[ -e /etc/x ]") {
+				t.Errorf("the error does not name the condition: %v", err)
+			}
+			if len(n.Commands) != 1 || !strings.Contains(n.Commands[0], "\n[ -e /etc/x ]\n") {
+				t.Errorf("commands %q", n.Commands)
+			}
+			none(t, p)
+		})
+	}
+}
+
+// A note of the deployer is no change, but a later read sees it.
+func TestPreview_Unlist(t *testing.T) {
+	n := newCountingNode(t)
+	p := Preview(n)
+	p.Unlist("/var/lib/note")
+	if _, err := SyncFile(p, "/var/lib/note", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.ReadFile("/var/lib/note"); err != nil || string(got) != "x" {
+		t.Errorf("read %q, %v", got, err)
+	}
+	none(t, p)
+}
+
+func TestPreview_RemoveFile(t *testing.T) {
+	n := newCountingNode(t)
+	n.put("/etc/old", "x", 0o600)
+	p := Preview(n)
+	for _, path := range []string{"/etc/old", "/etc/other"} {
+		if err := p.RemoveFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := only(t, p); c.Kind != ChangeDelete || c.What != "/etc/old" || string(c.Before) != "x" {
+		t.Errorf("change %+v", c)
+	}
+}
+
+func TestPreview_Refuse(t *testing.T) {
+	p := Preview(newCountingNode(t))
+	if err := p.Refuse("PUT /v1/x"); !errors.Is(err, ErrNotCompared) || !strings.Contains(err.Error(), "PUT /v1/x") {
+		t.Errorf("err %v", err)
+	}
+	if c := only(t, p); c.Kind != ChangeUnknown || c.What != "PUT /v1/x" {
+		t.Errorf("change %+v", c)
+	}
+}
+
+func TestBelowPreview(t *testing.T) {
+	n := newCountingNode(t)
+	if got := BelowPreview(Preview(n)); got != Connector(n) {
+		t.Errorf("got %T", got)
+	}
+	if got := BelowPreview(n); got != Connector(n) {
+		t.Errorf("got %T", got)
+	}
+}
