@@ -631,13 +631,6 @@ func TestPreviewCluster_NodeScaling(t *testing.T) {
 	}
 }
 
-// What an apply does beside the API is named: the nodes that go, and the
-// certificates that it keeps on this machine.
-func TestPreviewCluster_Local(t *testing.T) {
-	r, first, api := bootstrapRunner(t, bootstrapPlan+"  decommission:\n    - {host: 10.0.0.9, hostname: old, role: client, connection: {ssh_user: root}}\n")
-	sameLines(t, previewFirst(t, r, first, api, "node "), []string{"delete node old: the apply decommissions it; what it removes on the machine is not compared"})
-}
-
 // denyNew takes the right to add a file, or a directory, to dir. Whoever has it anyway, as
 // root does, skips the test.
 func denyNew(t *testing.T, dir string, aDirectory bool) {

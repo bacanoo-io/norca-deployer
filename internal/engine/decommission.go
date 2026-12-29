@@ -44,15 +44,7 @@ func (r *Runner) decommission(first *target, token string) error {
 	}
 	cli := first.cli(r, token)
 
-	var ordered []*config.DecommissionNode
-	for _, role := range []string{config.RoleClient, config.RoleMaster} {
-		for _, d := range nodes {
-			if d.Role == role {
-				ordered = append(ordered, d)
-			}
-		}
-	}
-	for _, d := range ordered {
+	for _, d := range leavingOrder(nodes) {
 		r.printf("    Decommissioning %s %s (%s)...\n", d.Role, d.Hostname, d.Host)
 		var err error
 		if d.Role == config.RoleClient {
@@ -68,6 +60,19 @@ func (r *Runner) decommission(first *target, token string) error {
 		}
 	}
 	return nil
+}
+
+// leavingOrder are the nodes in the order in which they are decommissioned.
+func leavingOrder(nodes []*config.DecommissionNode) []*config.DecommissionNode {
+	var res []*config.DecommissionNode
+	for _, role := range []string{config.RoleClient, config.RoleMaster} {
+		for _, d := range nodes {
+			if d.Role == role {
+				res = append(res, d)
+			}
+		}
+	}
+	return res
 }
 
 func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) error {
@@ -549,11 +554,24 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 	if n == nil {
 		return nil
 	}
+	if err := r.removeNorca(n, d); err != nil {
+		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+	}
+	what := "service, configuration, certificates and binary"
+	if d.PurgeData {
+		what += ", data, logs and applications"
+	}
+	r.printf("    [OK] %s: Norca stopped; %s removed\n", d.Host, what)
+	return nil
+}
+
+// removeNorca is uninstall on the machine. A run that only reads records what goes.
+func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 	conn, paths := n.conn, n.paths
 	// The programs go first: their record is in the directory of the deployer,
 	// which the script removes.
 	if err := programs.Remove(r.abortCtx(), conn, strings.EqualFold(d.Platform, "windows")); err != nil {
-		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+		return err
 	}
 	steps := n.drivers.Service.RemoveSteps(paths)
 	if strings.EqualFold(d.Platform, "windows") {
@@ -564,21 +582,14 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 		// under /var/lib/norca-deployer, which the script removes.
 		frag, err := r.libvirtUninstallFragment(conn, n.facts, d.Host)
 		if err != nil {
-			return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+			return err
 		}
 		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
 			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
 	}
 	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows"), Out: r.out()}
-	if _, _, err := ex.RunAll(r.abortCtx(), steps); err != nil {
-		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
-	}
-	what := "service, configuration, certificates and binary"
-	if d.PurgeData {
-		what += ", data, logs and applications"
-	}
-	r.printf("    [OK] %s: Norca stopped; %s removed\n", d.Host, what)
-	return nil
+	_, _, err := ex.RunAll(r.abortCtx(), steps)
+	return err
 }
 
 // taskCgroups is the cgroup (v2) under which the agent makes one cgroup per

@@ -33,11 +33,13 @@ GitHub release.
   `programs` runs again when the program changes. See [Programs](doc/host-packages-and-scripts.md#programs).
 - `norca-deployer plan` reads the nodes and the cluster and shows what an `apply` will change: the files with their
   differences, the packages, the commands, the agents that restart with the reason, and the objects of the cluster
-  with the plan of the servers for the Rigger stack. It names each check at which the `apply` will stop. It changes
-  nothing on a node and nothing in the cluster, and it shows no secret. `--full` shows each line of a difference, and
-  `--token-file` names a file with another ACL token. With `--detailed-exitcode` the exit code is 0 without a change,
-  2 with changes or when something could not be compared, and 3 when the `apply` will stop. `-o json` has all of this
-  too. See [See the changes first with plan](doc/how-apply-works.md#see-the-changes-first-with-plan).
+  with the plan of the servers for the Rigger stack. It names each check at which the `apply` will stop. It also
+  connects to the nodes under `inventory.decommission` and says what goes from each machine, or that the `apply` stops
+  there because the node does not answer. It changes nothing on a node and nothing in the cluster, and it shows no
+  secret. `--full` shows each line of a difference, and `--token-file` names a file with another ACL token. With
+  `--detailed-exitcode` the exit code is 0 without a change, 2 with changes or when something could not be compared,
+  and 3 when the `apply` will stop. `-o json` has all of this too. See
+  [See the changes first with plan](doc/how-apply-works.md#see-the-changes-first-with-plan).
 - `norca-deployer status` shows at a glance how a cluster is: whether Norca runs on each node and in which version,
   the leader, the health and the seal of the servers, the clients, the ends of the certificates and the last backup.
   Each line has the level `ok`, `unknown`, `warn` or `error`. The exit code is 2 with a warning or an error, so a

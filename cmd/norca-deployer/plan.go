@@ -57,10 +57,10 @@ func newPlanCmd() *cobra.Command {
 		Short: "Show what apply would change on each node and in the cluster, and change nothing",
 		Long: `plan connects to the nodes of the plan as apply does, compares them with the plan
 and shows what an apply would change: the files, packages and commands of each node,
-which agents restart, and the objects of the cluster. It changes nothing on a node, in
-the cluster or beside the plan, with two exceptions. The cache of the downloads can get
-new files. Private files, with the token of the requests to the servers, are on the first
-server for the moment of a request.
+which agents restart, what goes from the machine of a node that leaves, and the objects
+of the cluster. It changes nothing on a node, in the cluster or beside the plan, with two
+exceptions. The cache of the downloads can get new files. Private files, with the token
+of the requests to the servers, are on the first server for the moment of a request.
 
 The sign before a change:
   +  something new
@@ -84,7 +84,7 @@ Exit codes with --detailed-exitcode:
   2  there are changes, or something was not reached or not compared; also a command
      line that plan cannot use, which prints an error
   3  an apply would stop at one of its checks, for example because a server was not
-     reached, or at an object of the cluster
+     reached, at a node that leaves and was not reached, or at an object of the cluster
 An error at a server that was reached counts as not compared. An apply can stop there too.
 
 Without the flag, a plan that ran to its end has the exit code 0. An interrupt prints

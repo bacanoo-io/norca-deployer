@@ -94,6 +94,8 @@ func (r *Runner) nodePlan(t *target) nodeDraft {
 	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster), CertEnd: t.certEnd}
 	end := r.reading.ctx.Err()
 	switch {
+	case t.leaves != nil && t.leaves.Unreachable:
+		return res
 	case !t.compared && end != nil && (t.err == nil || errors.Is(t.err, end)):
 		res.Error = "not compared: interrupted"
 		return res
@@ -102,7 +104,7 @@ func (r *Runner) nodePlan(t *target) nodeDraft {
 		return res
 	case t.err != nil:
 		res.Error = "not compared: " + t.err.Error()
-	default:
+	case t.leaves == nil:
 		res.Restart, res.Reason, res.Starts = r.needsRestart(t), r.restartReason(t), !t.wasRunning
 	}
 	if p := t.preview(); p != nil && !t.lost {

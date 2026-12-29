@@ -87,6 +87,8 @@ type reading struct {
 	dir string
 	// reached are the nodes that were connected.
 	reached map[*config.NodeConfig]bool
+	// leaving are the nodes that the plan decommissions.
+	leaving []*target
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 
@@ -138,11 +140,13 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	toRead, mustAnswer := all, masters
 	ctx = r.reading.ctx
 	if r.check == nil {
+		r.reading.leaving = r.leavingTargets()
 		r.openBastions(ctx)
 	} else if toRead, mustAnswer, err = r.installedOnly(all); err != nil {
 		return nil, nil, err
 	}
-	r.probeAll(ctx, toRead)
+	leaving := r.reading.leaving
+	r.probeAll(ctx, slices.Concat(toRead, leaving))
 	// The checks go through the nodes one after the other, and each node that
 	// does not answer any more would hold them up. So all are asked at once
 	// first, with the questions of the checks: a connection whose limit is over fails
@@ -160,9 +164,13 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadGossipKey(); err != nil {
 		return nil, nil, err
 	}
-	r.eachNode(all, func(t *target) {
+	r.eachNode(slices.Concat(all, leaving), func(t *target) {
 		if t.err == nil && ctx.Err() == nil {
-			t.err = r.readNode(t)
+			if t.leaves != nil {
+				t.err = r.readLeaving(t)
+			} else {
+				t.err = r.readNode(t)
+			}
 			t.compared = ctx.Err() == nil
 		}
 	})

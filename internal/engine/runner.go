@@ -214,6 +214,10 @@ type target struct {
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
 	wasRunning bool
+	// leaves is the entry of a node that the plan decommissions, in a run that only reads.
+	// stops is why the decommission stops at it before it changes something.
+	leaves *config.DecommissionNode
+	stops  error
 	// lost: the connection broke while a run that only reads compared the node.
 	lost bool
 	// compared: such a run is done with the node.

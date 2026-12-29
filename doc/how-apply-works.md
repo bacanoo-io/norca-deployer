@@ -150,7 +150,7 @@ In the lines of a file, `-` is the line that the node has now, and `+` is the li
 
 The line of a node says whether its agent restarts. If the agent does not run now, the line says that it starts. A restart can also come without another change, and the line then gives the reason, for example `an earlier apply left a restart open` (see [What triggers a restart](#what-triggers-a-restart)). If more than 20 nodes have no change, one line gives their number, and `-o json` names each of them.
 
-The part `Cluster` has what the [last stage](#5-post-cluster-tasks-through-the-first-server) of an `apply` will change. For the Rigger stack it gives the plan that the servers make, and they store nothing for it. A node that a decommission removes has the sign `-` there. The client certificates beside the plan file (`certs/client-pool.pem` and `certs/cli.pem`) are in this part too.
+The part `Cluster` has what the [last stage](#5-post-cluster-tasks-through-the-first-server) of an `apply` will change. For the Rigger stack it gives the plan that the servers make, and they store nothing for it. A node that a [decommission](adding-and-removing-nodes.md) removes has the sign `-` there (see [Nodes that leave](#nodes-that-leave)). The client certificates beside the plan file (`certs/client-pool.pem` and `certs/cli.pem`) are in this part too.
 
 What each `apply` does again on the nodes, such as loading the kernel modules, is in one line below the nodes and does not count as a change. In the cluster these are the GitOps bindings, the workbook and the registries of `sync_registries`. To see what a binding or a workbook changes, use `norca-deployer gitops run --mode plan-only` or `norca-deployer workbook plan`.
 
@@ -163,6 +163,19 @@ If there is something to say, three more parts follow the cluster:
 - `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
 
 Warnings go to stderr as `[WARN] ...`.
+
+### Nodes that leave
+
+`plan` also connects to the nodes under `inventory.decommission`, as the `apply` will do. One line of the part `Cluster` says for each of them what the `apply` does:
+
+```text
+Cluster:
+  - node norca-worker-05   the apply decommissions it and removes Norca from the machine (files and directories: 9); its data, logs and applications stay
+```
+
+With `--full` the files and directories follow below the line, and `-o json` always has them. With `purge_data: true` the line says that the data, the logs and the applications go too.
+
+If `plan` cannot reach such a node, the line has the sign `!` and the exit code is `3`. An `apply` stops at this node too: the nodes of the plan are done by then, and so are the decommissions before it. It changes nothing for this node, and it does not get to the rest of the cluster. Clients leave before servers. If the machine is gone for good, set `unreachable: true` on its entry. `plan` then does not connect to it, and the `apply` only takes it out of the cluster.
 
 ### What plan needs and where it writes
 
@@ -187,7 +200,7 @@ If the `apply` changes nothing before the Rigger stack, an error of the servers 
 
 `plan` looks at the nodes before the `apply`, so it cannot know everything that happens during one.
 
-A step can depend on an earlier change. For example, an `apply` adds a package repository first, and only then the version of a package in it is known. The line of such a step says so, with `version known after ...` or `depends on: ...`. If another package replaces the one that the plan names, the version in the line can be wrong. `plan` says that a script will run, and not what the script does. It also does not say what a decommission removes from the machine.
+A step can depend on an earlier change. For example, an `apply` adds a package repository first, and only then the version of a package in it is known. The line of such a step says so, with `version known after ...` or `depends on: ...`. If another package replaces the one that the plan names, the version in the line can be wrong. `plan` says that a script will run, and not what the script does.
 
 `plan` does not open the key of the CA. If the key is damaged and a certificate is due, only the `apply` finds out. If the key is not encrypted and there is a master key, an `apply` encrypts it, or it stops because the key does not belong to the CA. `plan` cannot tell which, so the line has the sign `?`.
 
@@ -208,7 +221,7 @@ A `plan` that ran to its end exits with `0`, with or without changes. With `--de
 | `0` | Nothing to change |
 | `1` | The command failed |
 | `2` | There are changes, or something was not reached or not compared. A wrong command line has this code too, and prints an error |
-| `3` | An `apply` will stop at one of its checks, for example because a server was not reached, or at an object of the cluster |
+| `3` | An `apply` will stop at one of its checks, for example because a server was not reached, at a node that leaves and was not reached, or at an object of the cluster |
 | `130` | The command was interrupted. It prints what it compared until then |
 
 The nodes are compared after all of them answered or failed to, so an early interrupt shows no change. A server that was reached and then gave an error counts as not compared and has the code `2`. An `apply` can stop there too.
@@ -226,7 +239,7 @@ The document has these keys, beside those of the plan file:
 | Key | Content |
 | --- | --- |
 | `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
-| `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown |
+| `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |
 | `summary` | `result` and the numbers of the last line of the text. The result is `unchanged`, `changes`, `refused` or `incomplete` |

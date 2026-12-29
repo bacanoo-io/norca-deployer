@@ -180,9 +180,9 @@ func TestPlan_JSON(t *testing.T) {
 	}
 }
 
-// A node that leaves the cluster is no node to change and no change of the cluster. The
-// last line and the entry of the node say what happens to it.
-func TestPlan_NodeToRemove(t *testing.T) {
+// leavingPlan is a cluster after an apply, whose plan takes c2 out with entry.
+func leavingPlan(t *testing.T, entry string) *fakeCluster {
+	t.Helper()
 	c := appliedPlan(t, 2)
 	data, err := os.ReadFile(c.plan)
 	if err != nil {
@@ -192,25 +192,77 @@ func TestPlan_NodeToRemove(t *testing.T) {
 	if !ok {
 		t.Fatalf("no entry of c2 in:\n%s", data)
 	}
-	c.write("plan.yaml", strings.Replace(text, "  clients:\n", "  decommission:\n    - {hostname: c2}\n  clients:\n", 1))
+	c.write("plan.yaml", strings.Replace(text, "  clients:\n", "  decommission:\n    - "+entry+"\n  clients:\n", 1))
+	return c
+}
 
-	code, stdout, stderr := c.readPlan("--detailed-exitcode")
-	if code != exitChanges || stderr != "" || !strings.HasSuffix(stdout, "\n\nCluster:\n  - node c2   the apply decommissions it; what it removes on the machine is not compared\n\nPlan: no node to change, 1 node to remove.\n") {
-		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+// A node that leaves the cluster is no node to change and no change of the cluster. The
+// last line and the entry of the node say what happens to it.
+func TestPlan_NodeToRemove(t *testing.T) {
+	c := leavingPlan(t, "{hostname: c2}")
+	c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
+		return "removed /usr/local/bin/norca\nlog the containers that the agent started are removed\n", 0, strings.HasPrefix(cmd, "# preview: norca files removed\n")
+	})
+	const line = "\n\nCluster:\n  - node c2   the apply decommissions it and removes Norca from the machine (files and directories: 1); its data, logs and applications stay\n"
+	const more = "    - /usr/local/bin/norca\n    * the containers that the agent started are removed\n"
+	for flag, want := range map[string]string{"--full=false": line, "--full": line + more} {
+		code, stdout, stderr := c.readPlan("--detailed-exitcode", flag)
+		if code != exitChanges || stderr != "" || !strings.HasSuffix(stdout, want+"\nPlan: no node to change, 1 node to remove.\n") {
+			t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+		}
 	}
-	code, stdout, stderr = c.readPlan("--detailed-exitcode", "-o", "json")
+	code, stdout, stderr := c.readPlan("--detailed-exitcode", "-o", "json")
 	res := readDocument(t, stdout)
 	if want := (planSummary{Result: resultChanges, Complete: true, NodesUnchanged: 2, NodesToRemove: 1}); code != exitChanges || stderr != "" || res.Summary != want {
 		t.Errorf("exit code %d, stderr %q, summary %+v, want %+v", code, stderr, res.Summary, want)
 	}
 	for _, n := range res.Nodes {
-		if leaves := n.Key == "c2"; n.Remove != leaves || strings.HasPrefix(n.Status, "decommission") != leaves ||
-			leaves && (len(n.Changes) != 1 || n.Changes[0].Kind != "delete" || n.Changes[0].What != "node c2") {
+		if leaves := n.Key == "c2"; n.Remove != leaves || strings.HasPrefix(n.Status, "decommission") != leaves || n.Error != "" ||
+			leaves && (len(n.Changes) != 3 || n.Changes[0].Kind != "delete" || n.Changes[0].What != "node c2" || n.Changes[1].What != "/usr/local/bin/norca" || n.Changes[2].Kind != "run") {
 			t.Errorf("%+v", n)
 		}
 	}
 	if len(res.Nodes) != 3 || len(res.ClusterChanges) != 1 || res.ClusterChanges[0].Name != "node c2" || strings.Count(stdout, `"remove": `) != 1 {
 		t.Errorf("%s", stdout)
+	}
+}
+
+// An apply stops at a node that leaves and does not answer, so the plan has the exit code
+// of a refusal. An entry that says that the machine is gone has none.
+func TestPlan_NodeToRemoveDoesNotAnswer(t *testing.T) {
+	c := leavingPlan(t, "{hostname: c2}")
+	c.changePlan("with a GPU", "with two GPUs")
+	c.nodes["c2"].Stop()
+	code, stdout, stderr := c.readPlan("--detailed-exitcode")
+	i := strings.Index(stdout, "\n\nCluster:\n")
+	for _, want := range []string{
+		"\n  ! node c2         an apply stops here: " + c.nodes["c2"].Host + " cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): connection error: ",
+		". If the machine is gone for good, set unreachable: true on its inventory.decommission entry; the nodes of the plan are done by then\n",
+		"\n  ~ node pool gpu   changed since the last apply; an apply stops before it, at node c2\n",
+		"\n\nPlan: no node to change, 1 node to remove. 1 change in the cluster. An apply stops: see ! above.\n",
+	} {
+		if !strings.Contains(stdout[max(i, 0):], want) {
+			t.Errorf("no %q in:\n%s", want, stdout)
+		}
+	}
+	if code != exitBlocked || stderr != "" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+	_, stdout, _ = c.readPlan("-o", "json")
+	res := readDocument(t, stdout)
+	if len(res.Refusals) != 1 || !strings.HasPrefix(res.Refusals[0], "node c2: an apply stops here: ") {
+		t.Errorf("refusals %q", res.Refusals)
+	}
+	for _, n := range res.Nodes {
+		if leaves := n.Key == "c2"; strings.HasPrefix(n.Error, "not reached: connection error: ") != leaves || leaves && (len(n.Changes) != 1 || n.Changes[0].Kind != "refused") {
+			t.Errorf("%+v", n)
+		}
+	}
+
+	c.changePlan("{hostname: c2}", "{hostname: c2, unreachable: true}")
+	code, stdout, _ = c.readPlan("--detailed-exitcode")
+	if want := "\n  - node c2         the apply takes it out of the cluster, and leaves the machine as it is (unreachable: true)\n"; code != exitChanges || !strings.Contains(stdout, want) {
+		t.Errorf("unreachable: exit code %d, no %q in:\n%s", code, want, stdout)
 	}
 }
 
@@ -765,7 +817,7 @@ func TestPlanText_Changes(t *testing.T) {
 		}},
 		{Key: "a-very-long-name-of-a-node-that-has-more-than-forty-characters", Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}}},
 		{Key: "c", Error: "not compared: one\ntwo", Changes: []engine.PlanChange{{Kind: "create", What: "/new"}}},
-	}, Cluster: []engine.ClusterChange{{Kind: engine.ClusterRefused, Name: "Rigger stack", Detail: "an apply stops here: x"}, {Kind: "delete", Name: "node old", Node: "old"}, {Kind: "delete", Name: "x"}, {Kind: "run", Name: "workbook"}},
+	}, Cluster: []engine.ClusterChange{{Kind: engine.ClusterRefused, Name: "Rigger stack", Detail: "an apply stops here: x"}, {Kind: "delete", Name: "node old", Leaves: &engine.NodePlan{Key: "old"}}, {Kind: "delete", Name: "x"}, {Kind: "run", Name: "workbook"}},
 		remove: 2}
 	var b strings.Builder
 	planText{w: &b}.write(r)

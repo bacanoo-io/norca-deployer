@@ -91,6 +91,10 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 			t.err = interrupted(ctx, "the connection to the node")
 			return
 		}
+		if t.leaves != nil {
+			r.openLeaving(t)
+			return
+		}
 		if t.err = r.openTarget(t); t.err == nil {
 			t.err = probeLibvirtRecord(t)
 		}

@@ -240,7 +240,7 @@ func (r *planReading) summary() planSummary {
 		partly = partly || classOf(n) != nodeUnchanged
 	}
 	for _, c := range r.Cluster {
-		if c.Node != "" {
+		if c.Leaves != nil {
 			continue
 		}
 		switch connector.ChangeKind(c.Kind) {
@@ -293,10 +293,14 @@ func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r 
 		p := read[s.Key]
 		switch {
 		case n.Remove:
-			// Its changes are not empty either, as that says "no change" of other nodes.
+			// The first change is the node itself, then comes what goes from its machine.
 			for _, c := range r.Cluster {
-				if c.Node == s.Key {
+				if c.Leaves != nil && c.Leaves.Key == s.Key {
+					n.Error = c.Leaves.Error
 					n.Changes = append(n.Changes, nodeChange{Kind: c.Kind, What: c.Name, Detail: c.Detail})
+					for i := range c.Leaves.Changes {
+						n.Changes = append(n.Changes, changeOf(&c.Leaves.Changes[i]))
+					}
 				}
 			}
 		case p != nil:
@@ -535,6 +539,11 @@ func (p planText) cluster(r *planReading) {
 	width := nameWidth(names)
 	for _, c := range r.Cluster {
 		p.printf("  %s\n", strings.TrimRight(changeSign(c.Kind)+" "+padded(c.Name, width)+"   "+c.Detail, " "))
+		if p.full && c.Leaves != nil {
+			for i := range c.Leaves.Changes {
+				p.change(&c.Leaves.Changes[i])
+			}
+		}
 	}
 }
 

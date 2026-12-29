@@ -1,0 +1,238 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// leavingPlan is clusterPlan with one more client, and leavingAfter the same without it and
+// with another node pool.
+const (
+	leavingClient = "  clients:\n    - {host: 10.0.0.4, hostname: c1}\n"
+	leavingPool   = "  - {name: gpu, description: with a GPU}"
+)
+
+// leavingCluster is a cluster after an apply, whose plan then takes nodes out. entries are
+// the lines of inventory.decommission. Each of these nodes has something to remove.
+func leavingCluster(t *testing.T, more string, entries ...string) (*readCluster, *clusterAPI) {
+	t.Helper()
+	c, f := newClusterRead(t, strings.Replace(clusterPlan, leavingClient, leavingClient+more, 1))
+	f.applies = true
+	c.apply(t)
+	f.applies, f.calls = false, nil
+	changePlan(t, c, leavingClient, "  decommission:\n    - "+strings.Join(entries, "\n    - ")+"\n"+leavingClient)
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			switch {
+			case host == "10.0.0.1" || host == "10.0.0.4":
+			case strings.HasPrefix(cmd, "# preview: norca service removed\n"):
+				return "removed /etc/systemd/system/norca.service\nlog the norca service stops\n", nil, true
+			case strings.HasPrefix(cmd, "# preview: norca files removed\n"):
+				return "removed /usr/local/bin/norca\nremoved /var/lib/norca-deployer\n", nil, true
+			}
+			return "", nil, false
+		})
+	}
+	return c, f
+}
+
+const leavingC2 = "    - {host: 10.0.0.5, hostname: c2}\n"
+
+// leavingLines are the changes of the cluster, and what each node that leaves has.
+func leavingLines(t *testing.T, c *readCluster, r *Runner) (lines []string, left map[string]NodePlan) {
+	t.Helper()
+	var res Preview
+	var err error
+	if out := captureStdout(t, func() { res, err = r.Preview(t.Context(), "") }); out != "" {
+		t.Errorf("printed %q", out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPlanSecret(t, "the cluster", res, r.Notes())
+	for host, h := range c.hosts {
+		if h.writes > 0 && host != "10.0.0.1" { // which gets the files of the requests
+			t.Errorf("%s was written", host)
+		}
+	}
+	left = map[string]NodePlan{}
+	for _, ch := range res.Cluster {
+		lines = append(lines, ch.Kind+" "+ch.Name+": "+ch.Detail)
+		if ch.Leaves != nil {
+			left[ch.Leaves.Key] = *ch.Leaves
+		}
+	}
+	return lines, left
+}
+
+// The line of a node that leaves says in short what goes from its machine, and its NodePlan
+// has all of it.
+func TestPreview_NodeThatLeaves(t *testing.T) {
+	const goes = "delete node c2: the apply decommissions it and removes Norca from the machine (files and directories: 3); "
+	for entry, want := range map[string]string{
+		"{hostname: c2}":                    goes + "its data, logs and applications stay",
+		"{hostname: c2, purge_data: true}":  goes + "its data, logs and applications go too",
+		"{hostname: c2, unreachable: true}": "delete node c2: the apply takes it out of the cluster, and leaves the machine as it is (unreachable: true)",
+	} {
+		t.Run(entry, func(t *testing.T) {
+			c, _ := leavingCluster(t, leavingC2, entry)
+			lines, left := leavingLines(t, c, c.runner())
+			sameLines(t, lines, []string{want})
+			var got []string
+			for _, ch := range left["c2"].Changes {
+				got = append(got, ch.Kind+" "+ch.What)
+			}
+			changes := []string{"delete /etc/systemd/system/norca.service", "run the norca service stops", "delete /usr/local/bin/norca", "delete /var/lib/norca-deployer"}
+			if strings.Contains(entry, "unreachable") {
+				changes = nil
+				if asked := c.hosts["10.0.0.5"].cmds; len(asked) > 0 {
+					t.Errorf("asked %q", asked)
+				}
+			}
+			sameLines(t, got, changes)
+			if n := left["c2"]; n.Key != "c2" || n.Host != "10.0.0.5" || n.Role != config.RoleClient || n.Error != "" || n.Restart {
+				t.Errorf("got %+v", n)
+			}
+		})
+	}
+}
+
+// An apply stops at a node that leaves and does not answer, after the nodes of the plan and
+// before the rest of the cluster. The plan says so, with the words of the apply.
+func TestPreview_NodeThatLeavesDoesNotAnswer(t *testing.T) {
+	c, f := leavingCluster(t, leavingC2, "{hostname: c2}")
+	plan := c.plan
+	plan.NodePools[0].Description = "with two GPUs"
+	dead := func(r *Runner) *Runner {
+		next := r.connect
+		r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+			if n.Host == "10.0.0.5" {
+				return nil, errors.New("no route")
+			}
+			return next(n)
+		}
+		return r
+	}
+	const cannot = "10.0.0.5 cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): connection error: no route"
+	lines, left := leavingLines(t, c, dead(c.runner()))
+	sameLines(t, lines, []string{
+		"refused node c2: an apply stops here: " + cannot + ". If the machine is gone for good, set unreachable: true on its inventory.decommission entry; " +
+			"the nodes of the plan are done by then",
+		"update node pool gpu: changed since the last apply; an apply stops before it, at node c2",
+	})
+	if n := left["c2"]; !n.NotReached || n.Error != "not reached: connection error: no route" || len(n.Changes) != 0 {
+		t.Errorf("got %+v", n)
+	}
+
+	// The apply does the nodes, and asks nothing for the rest.
+	f.applies, f.calls = true, nil
+	c.plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{Meta: map[string]string{"rack": "r1"}}
+	var err error
+	captureStdout(t, func() { err = dead(c.runner()).Apply(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), cannot) {
+		t.Errorf("the apply: %v", err)
+	}
+	if hcl := string(c.hosts["10.0.0.4"].files["/etc/norca.d/norca.hcl"]); !strings.Contains(hcl, "r1") {
+		t.Errorf("c1 was not done:\n%s", hcl)
+	}
+	if slices.ContainsFunc(f.calls, func(s string) bool { return strings.Contains(s, "/v1/node/pool") || strings.Contains(s, "/drain") }) {
+		t.Errorf("the apply went on: %q", f.calls)
+	}
+}
+
+// The order is that of an apply: the clients first. What was done before the stop is there.
+func TestPreview_NodesThatLeaveInOrder(t *testing.T) {
+	var names []string
+	for _, d := range leavingOrder([]*config.DecommissionNode{{Hostname: "s2", Role: config.RoleMaster}, {Hostname: "c3", Role: config.RoleClient}, {Hostname: "c2", Role: config.RoleClient}}) {
+		names = append(names, d.Hostname)
+	}
+	if want := []string{"c3", "c2", "s2"}; !slices.Equal(names, want) {
+		t.Errorf("order %q, want %q", names, want)
+	}
+
+	c, _ := leavingCluster(t, leavingC2+"    - {host: 10.0.0.6, hostname: c3}\n", "{hostname: c3}", "{hostname: c2}")
+	r := c.runner()
+	next := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == "10.0.0.5" {
+			return nil, errors.New("no route")
+		}
+		return next(n)
+	}
+	lines, _ := leavingLines(t, c, r)
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "delete node c3: ") || !strings.HasSuffix(lines[1], "; the nodes of the plan are done by then, and so is the decommission of c3") {
+		t.Errorf("got %q", lines)
+	}
+}
+
+// A node that answers and is lost then is no certain stop, and its line does not say that
+// nothing goes from the machine.
+func TestPreview_NodeThatLeavesIsLost(t *testing.T) {
+	c, _ := leavingCluster(t, leavingC2, "{hostname: c2}")
+	answerFirst(c.hosts["10.0.0.5"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 255"), strings.HasPrefix(cmd, "# preview: norca files removed")
+	})
+	lines, left := leavingLines(t, c, c.runner())
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "delete node c2: the apply decommissions it; what goes from the machine is not compared: ") {
+		t.Errorf("got %q", lines)
+	}
+	if n := left["c2"]; n.NotReached || !strings.HasPrefix(n.Error, "not compared: ") {
+		t.Errorf("got %+v", n)
+	}
+}
+
+// The nodes that leave are among those that are read at the same time, and add none to them.
+func TestPreview_NodesThatLeaveAtOnce(t *testing.T) {
+	var more strings.Builder
+	var entries []string
+	for i := range 6 {
+		fmt.Fprintf(&more, "    - {host: 10.0.1.%d, hostname: n%d}\n", i+1, i+1)
+		entries = append(entries, fmt.Sprintf("{hostname: n%d}", i+1))
+	}
+	c, _ := leavingCluster(t, more.String(), entries...)
+	var now, most atomic.Int32
+	for _, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			n := now.Add(1)
+			defer now.Add(-1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+			if strings.HasPrefix(cmd, "# preview: norca service removed") {
+				time.Sleep(20 * time.Millisecond)
+			}
+			return "", nil, false
+		})
+	}
+	r := c.runner()
+	r.ReadAtOnce = 3
+	if lines, _ := leavingLines(t, c, r); len(lines) != 6 {
+		t.Errorf("got %q", lines)
+	}
+	if n := most.Load(); n < 2 || n > 3 {
+		t.Errorf("%d nodes at the same time, want 3 at most", n)
+	}
+}
+
+// The check of the daemon does not connect a node that leaves.
+func TestNodeChecker_NodeThatLeaves(t *testing.T) {
+	c, _ := leavingCluster(t, leavingC2, "{hostname: c2}")
+	c.check(t, c.checker(func(host string) {
+		if host == "10.0.0.5" {
+			t.Error("c2 was connected")
+		}
+	}))
+	if asked := c.hosts["10.0.0.5"].cmds; len(asked) > 0 {
+		t.Errorf("asked %q", asked)
+	}
+}

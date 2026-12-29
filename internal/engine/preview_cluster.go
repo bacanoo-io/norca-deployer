@@ -44,8 +44,9 @@ type ClusterChange struct {
 	// Of what comes after that one it says at the end that an apply does not get
 	// there.
 	Name, Detail string
-	// Node is the key of the node that a decommission takes out of the cluster.
-	Node string
+	// Leaves is the node that a decommission takes out of the cluster, with what goes from
+	// its machine.
+	Leaves *NodePlan
 }
 
 // ClusterRefused is the kind of what an apply stops at, with its reason. The nodes
@@ -142,6 +143,8 @@ type clusterRead struct {
 	ctx     context.Context
 	client  gitops.APIClient
 	changes []ClusterChange
+	// leaving are the nodes of the first changes, those that a decommission takes out.
+	leaving []nodeDraft
 	// given: the token is one that the user gave, and not the management token that an
 	// apply stored. An apply does not ask with it, so a right that it lacks stops none.
 	given bool
@@ -235,10 +238,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	defer context.AfterFunc(r.reading.ctx, cancel)()
 	c := &clusterRead{Runner: r, ctx: ctx}
 
-	for _, d := range r.decom {
-		c.add(connector.ChangeDelete, "node "+cmp.Or(d.Hostname, d.Host), "the apply decommissions it; what it removes on the machine is not compared")
-		c.changes[len(c.changes)-1].Node = leavingKey(r.installed, d)
-	}
+	c.leavingChanges() // the first ones of c.changes
 	why := c.connect(first, token)
 	for _, part := range r.clusterParts() {
 		if !part.has {
@@ -269,6 +269,9 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	out := r.redactor()
 	for i := range c.changes {
 		c.changes[i].Name, c.changes[i].Detail = out.title(c.changes[i].Name), out.title(c.changes[i].Detail)
+	}
+	for i, n := range r.cleanPlans(c.leaving) {
+		c.changes[i].Leaves = &n
 	}
 	return c.changes
 }
