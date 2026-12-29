@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // planSecretMark is in each secret of TestPlanOutput_NoSecret.
@@ -188,6 +191,32 @@ func TestPlanOutput_NoSecret(t *testing.T) {
 	}
 	if failed == 0 {
 		t.Error("no node has the error of its commands")
+	}
+}
+
+// A mirror whose URL has a login, and that does not answer as it should: the URL is
+// in the refusal and in the error of each node, without the password.
+func TestPreviewNodes_DownloadLogin(t *testing.T) {
+	c := newReadCluster(t, twoClientsPlan)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	c.plan.Release = config.ReleaseConfig{Version: "v0.2.0", Source: config.ReleaseCustomURL, DownloadBaseURL: "http://ci:" + planSecretMark + "-url@" + host}
+	r := c.runner()
+	nodes, err := c.previewWith(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := r.Notes()
+	noPlanSecret(t, "a download that fails", nodes, notes)
+	const at = notShown + "@"
+	if len(notes.Refusals) != 1 || !strings.Contains(notes.Refusals[0].Reason, at+host) {
+		t.Errorf("refusals %q", notes.Refusals)
+	}
+	for _, n := range nodes {
+		if !strings.Contains(n.Error, at+host) {
+			t.Errorf("%s: error %q", n.Host, n.Error)
+		}
 	}
 }
 
