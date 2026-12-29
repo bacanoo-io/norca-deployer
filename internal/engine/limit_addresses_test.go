@@ -156,6 +156,10 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 			c.hosts[c2] = nil
 			c.plan.Inventory.Clients[1].Libvirt = &config.NodeLibvirt{MigrationAddress: "10.2.0.88"}
 		}, want: func(*state.InstalledNode) {}},
+		{name: "a node whose record of libvirt cannot be read, with another address in the plan", set: func(c *readCluster) {
+			c.hosts[c2].unreadable = libvirt.RecordPath
+			c.plan.Inventory.Clients[1].Libvirt = &config.NodeLibvirt{MigrationAddress: "10.2.0.88"}
+		}, want: func(*state.InstalledNode) {}},
 		// It gave the address to no other node, so the next run has to say that it is new.
 		{name: "a run about this node", limit: []string{"c2"}, set: moved, want: func(*state.InstalledNode) {}},
 		{name: "a node that was never installed", set: moved, added: true,
