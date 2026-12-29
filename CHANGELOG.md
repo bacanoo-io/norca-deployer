@@ -468,6 +468,9 @@ GitHub release.
   that it evaluates is not changed, and it can have a text of the stack.
 - An error about a name in a plan, such as an unknown key or the name of a secret item, does not show a name that can
   have a value in it, as after a forgotten colon. An error about a URL shows none that can have a login in it.
+- A YAML plan without the line of `ssh_private_key` before the text of the key is an error that shows no value. The text
+  became a part of the key before it, such as `ssh_key_path` or `ssh_user`, and an error about the connection showed the
+  private key.
 - An error in HCL about a list or a block where a text, a number, `true` or `false` belongs names the key. An error in a
   `.hcl` file with JSON names the place of the mistake first.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that

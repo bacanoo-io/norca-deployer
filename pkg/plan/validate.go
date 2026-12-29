@@ -97,6 +97,9 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateBecome(&n.Connection); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
+		if err := n.Connection.validateTexts(); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
 		// The key for the certificate of a decommission entry may come from the
 		// list of installed nodes; the engine checks the whole.
 		if role != "decommission" {

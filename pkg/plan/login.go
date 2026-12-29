@@ -27,12 +27,39 @@ func (c *ConnectionConfig) ValidateLogin() error {
 	return fmt.Errorf("connection.%w", errCertificateWithoutKey)
 }
 
+// namedText is a key of the plan with its value.
+type namedText struct{ key, value string }
+
+// withoutKeyText refuses a value that has the text of a private key in it. That happens in YAML
+// without the line of ssh_private_key: its text is then a part of the value before it. The errors
+// and warnings of a connection name these values, so the key would be in them.
+func withoutKeyText(values ...namedText) error {
+	for _, v := range values {
+		if strings.Contains(v.value, "-----BEGIN ") {
+			return fmt.Errorf("%s has the text of a key in it: write the line of ssh_private_key before that text", v.key)
+		}
+	}
+
+	return nil
+}
+
+// validateTexts is for every connection, also for one of a node that leaves.
+func (c *ConnectionConfig) validateTexts() error {
+	return withoutKeyText(namedText{"connection.ssh_user", c.SSHUser}, namedText{"connection.ssh_key_path", c.SSHKeyPath},
+		namedText{"connection.ssh_certificate_path", c.SSHCertificatePath}, namedText{"connection.known_hosts_file", c.KnownHostsFile})
+}
+
 // hasCredentials reports whether the bastion has something to log in with.
 func (b *BastionConfig) hasCredentials() bool {
 	return b.SSHKeyPath != "" || b.SSHPrivateKey != "" || b.SSHPassword != "" || b.SSHAgent
 }
 
 func (b *BastionConfig) validateLogin() error {
+	if err := withoutKeyText(namedText{"host", b.Host}, namedText{"ssh_user", b.SSHUser}, namedText{"ssh_key_path", b.SSHKeyPath},
+		namedText{"ssh_certificate_path", b.SSHCertificatePath}, namedText{"known_hosts_file", b.KnownHostsFile}); err != nil {
+		return err
+	}
+
 	if b.SSHCertificatePath == "" || b.SSHKeyPath != "" || b.SSHPrivateKey != "" || b.SSHAgent {
 		return nil
 	}

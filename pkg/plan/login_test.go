@@ -126,6 +126,49 @@ func TestLogin_VariablesErrors(t *testing.T) {
 	}
 }
 
+// Without the line of ssh_private_key, YAML reads its text as a part of the value before it.
+// Errors and warnings of a connection name these values, so the plan does not load.
+func TestLogin_KeyInAnotherValue(t *testing.T) {
+	const text = "\n          -----BEGIN OPENSSH PRIVATE KEY-----\n          Zq7\n          -----END OPENSSH PRIVATE KEY-----\n"
+	node := func(key string) string {
+		return "inventory:\n  masters:\n    - host: 10.1.0.11\n      connection:\n        ssh_agent: true\n        " + key + ": u" + text
+	}
+	bastion := func(key string) string {
+		all := "    - ssh_agent: true\n"
+		for _, k := range []string{"name", "host", "ssh_user"} {
+			if k != key {
+				all += "      " + k + ": \"192.0.2.1\"\n"
+			}
+		}
+		return "inventory:\n  masters: [{host: 10.1.0.11, connection: {bastion: \"192.0.2.1\"}}]\n  bastions:\n" + all + "      " + key + ": u" + text
+	}
+	leaving := func(key string) string {
+		return "inventory:\n  masters: [{host: 10.1.0.11}]\n  decommission:\n    - hostname: w9\n      connection:\n        " + key + ": u" + text
+	}
+	paths := []string{"ssh_user", "ssh_key_path", "ssh_certificate_path", "known_hosts_file"}
+	for _, tt := range []struct {
+		name string
+		plan func(string) string
+		keys []string
+		want string
+	}{
+		{"node", node, paths, "master[0] (10.1.0.11): connection."},
+		{"node that leaves", leaving, paths, "connection."},
+		{"bastion", bastion, append([]string{"host"}, paths...), "bastions[0]"},
+	} {
+		for _, key := range tt.keys {
+			_, err := Parse([]byte(tt.plan(key)), FormatYAML, "")
+			if err == nil || !strings.Contains(err.Error(), key+" has the text of a key in it") || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), secretMark) {
+				t.Errorf("%s: %s: %v", tt.name, key, err)
+			}
+		}
+	}
+	// A file can have any other name.
+	if _, err := Parse([]byte(node("ssh_key_path")[:strings.Index(node("ssh_key_path"), "\n          ")]+" my key.pem\n"), FormatYAML, ""); err != nil {
+		t.Error(err)
+	}
+}
+
 // A certificate is of no use without its key. The files are not opened, as a CI job has none
 // of them.
 func TestLogin_CertificateNeedsAKey(t *testing.T) {
