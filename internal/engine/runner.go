@@ -1216,6 +1216,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			if err := r.othersHealthy(t, masters); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
+			if err := r.othersUnsealed(ctx, t, masters); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
@@ -1224,6 +1227,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)
+			if err := r.waitUnsealed(ctx, t); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 		}
 	}
 

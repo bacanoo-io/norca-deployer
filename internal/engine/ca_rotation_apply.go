@@ -5,8 +5,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -169,6 +172,11 @@ func (r *Runner) readyFor(to caStep) error {
 	if to == caDrop && rot.Configured {
 		if err := files.planHasNext(rot); err != nil {
 			return err
+		}
+	}
+	if r.sealedByShares() {
+		if _, err := r.sealToken(); err != nil {
+			return fmt.Errorf("a server is sealed after its restart, and the deployer cannot tell when it is unsealed: %w", err)
 		}
 	}
 	return nil
@@ -400,4 +408,100 @@ func apart(t, o *target, masters []*target) bool {
 		}
 	}
 	return o.behind || 2*current <= len(masters)
+}
+
+// sealedByShares says whether a server that restarts is sealed until people enter their shares.
+func (r *Runner) sealedByShares() bool {
+	return r.caSet != nil && r.plan.Keyring != nil && r.plan.Keyring.Seal == config.KeyringSealShares
+}
+
+// sealToken is the token for the question about the seal, "" without ACLs.
+func (r *Runner) sealToken() (string, error) {
+	acl := r.plan.Security.ACL
+	if acl == nil || !acl.Enabled {
+		return "", nil
+	}
+	path := r.plan.ResolveLocalPath(acl.ManagementTokenOutput)
+	token, _, err := r.store.ReadSecret(path)
+	if err == nil && token == "" {
+		err = fmt.Errorf("the deployer has no management token of this cluster (%s)", path)
+	}
+	return token, err
+}
+
+// othersUnsealed waits until no server but t is sealed. A sealed server is healthy, but the
+// cluster has no keys when all of them are.
+func (r *Runner) othersUnsealed(ctx context.Context, t *target, masters []*target) error {
+	for _, o := range masters {
+		if o == t || o.conn == nil || o.err != nil || apart(t, o, masters) {
+			continue
+		}
+		if err := r.waitUnsealed(ctx, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// waitUnsealed waits during a rotation until people unsealed a server, for as long as they need.
+// Each step restarts all servers. Without the wait, all of them would be sealed at its end. ctx
+// ends the wait, and so does a server that does not tell for upgrade.health_timeout.
+func (r *Runner) waitUnsealed(ctx context.Context, t *target) error {
+	if !r.sealedByShares() {
+		return nil
+	}
+	token, err := r.sealToken()
+	if err != nil {
+		return fmt.Errorf("node [%s]: nobody can tell whether it is sealed: %w", t.node.Host, err)
+	}
+	limit := time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second
+	deadline, said := time.Now().Add(limit), false
+	for {
+		sealed, err := t.cli(r, token).sealed(t.node.Hostname)
+		switch {
+		case err == nil && !sealed:
+			if said {
+				r.printf("    [OK] [%s] unsealed\n", t.node.Host)
+			}
+			return nil
+		case err == nil:
+			deadline = time.Now().Add(limit)
+			if !said {
+				said = true
+				r.printf("    [%s] is sealed. Waiting until it is unsealed (norca operator unseal), before the next server restarts...\n", t.node.Host)
+			}
+		case time.Now().After(deadline):
+			return fmt.Errorf("node [%s]: nobody can tell whether it is sealed: %w", t.node.Host, err)
+		}
+		if err := sleep(ctx, healthPollInterval); err != nil {
+			return fmt.Errorf("interrupted while the server [%s] is sealed or does not answer. Unseal it before the next apply: %w", t.node.Host, err)
+		}
+	}
+}
+
+// sealed asks a server whether it is sealed. Without its name the answer is about all servers. A
+// region without shares yet has nothing to unseal.
+func (c *remoteCLI) sealed(server string) (bool, error) {
+	path := sealPath
+	if server != "" {
+		path += "?server_id=" + url.QueryEscape(server)
+	}
+	status, body, err := c.api(reads, http.MethodGet, path, nil)
+	if err != nil || status != http.StatusOK {
+		return false, apiError("the seal", status, body, err)
+	}
+	var seal struct {
+		Servers []struct{ Sealed, Initialized bool }
+	}
+	if err := json.Unmarshal([]byte(body), &seal); err != nil {
+		return false, fmt.Errorf("the seal: %w", err)
+	}
+	if len(seal.Servers) == 0 {
+		return false, errors.New("the seal: the answer has no server")
+	}
+	res := false
+	for _, s := range seal.Servers {
+		res = res || s.Sealed && s.Initialized
+	}
+	return res, nil
 }

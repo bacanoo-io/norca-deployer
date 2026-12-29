@@ -533,11 +533,156 @@ func TestApplyRotation_NotReady(t *testing.T) {
 	c.want(caTrust)
 }
 
+// The deployer waits for the people who unseal a server, before it restarts the next one.
+func TestApplyRotation_SealedServers(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	c.applied()
+	c.rotate(RotateCAOptions{})
+	c.seals = true
+	asked := map[string]int{}
+	var order []string
+	for host, h := range c.hosts {
+		answer := h.answer
+		h.answer = func(cmd string) (string, error, bool) {
+			c.mu.Lock()
+			if strings.Contains(cmd, sealPath) && c.sealed[host] {
+				if asked[host]++; asked[host] == 3 {
+					order = append(order, host)
+					delete(c.sealed, host) // people entered their shares
+				}
+			}
+			for other := range c.sealed {
+				if strings.Contains(cmd, "systemctl restart norca") && c.isServer(host) {
+					t.Errorf("%s restarts while %s is sealed", host, other)
+				}
+			}
+			c.mu.Unlock()
+			return answer(cmd)
+		}
+	}
+	out := c.applied()
+	contains(t, out, "is sealed", "norca operator unseal", "unsealed")
+	if !slices.Equal(order, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}) {
+		t.Errorf("the servers were unsealed in the order %q", order)
+	}
+
+	// Ctrl+C ends the wait. The next apply does not restart another server before the first one is
+	// unsealed, also when that one has the step already.
+	clear(asked)
+	ctx, cancel := context.WithCancel(t.Context())
+	first := c.hosts["10.0.0.1"]
+	answer := first.answer
+	first.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, sealPath) && c.started() {
+			cancel()
+			return answer200 + `{"Servers":[{"Sealed":true,"Initialized":true}]}`, nil, true
+		}
+		return answer(cmd)
+	}
+	if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "sealed") || len(c.starts) != 1 {
+		t.Errorf("Ctrl+C: %v, %q started", err, c.starts)
+	}
+	first.answer = answer
+	c.applied()
+	c.want(caIssue)
+	if len(c.starts) != 4 {
+		t.Errorf("%q started", c.starts)
+	}
+}
+
 func quickPolls(t *testing.T) {
 	t.Helper()
 	old := healthPollInterval
 	healthPollInterval = time.Millisecond
 	t.Cleanup(func() { healthPollInterval = old })
+}
+
+// A cluster whose seal nobody can ask about does not begin a step, as all its servers would be
+// sealed at the end.
+func TestApplyRotation_SealWithoutToken(t *testing.T) {
+	c := newCACluster(t)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	c.rotate(RotateCAOptions{})
+	r, _ := c.newRun()
+	r.store = state.New(c.plan, nil)
+	c.plan.Security.ACL = &config.ACLConfig{Enabled: true, ManagementTokenOutput: "token"}
+	files := r.caRotationFiles()
+	rot := readRotation(t, c.plan, nil)
+	set, err := files.set(rot, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.rotation, r.caSet, r.caProgress = rot, set, rot.newRegion()
+	if err := r.readyFor(caTrust); err == nil || !strings.Contains(err.Error(), "no management token") || !strings.Contains(err.Error(), "token") {
+		t.Errorf("got %v", err)
+	}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"token": "secret-token"})
+	if err := r.readyFor(caTrust); err != nil {
+		t.Errorf("with the token: %v", err)
+	}
+	if token, err := r.sealToken(); token != "secret-token" || err != nil {
+		t.Errorf("got a token of %d characters, %v", len(token), err)
+	}
+}
+
+// What a server says about its seal.
+func TestRemoteCLI_Sealed(t *testing.T) {
+	for _, tt := range []struct {
+		body, server string
+		sealed       bool
+		err          string
+	}{
+		{`{"Servers":[{"Sealed":true,"Initialized":true}]}`, "s 1", true, ""},
+		{`{"Servers":[{"Sealed":false,"Initialized":true}]}`, "s1", false, ""},
+		{`{"Servers":[{"Sealed":true,"Initialized":false}]}`, "s1", false, ""}, // no shares yet
+		{`{"Servers":[{"Sealed":false,"Initialized":true},{"Sealed":true,"Initialized":true}]}`, "", true, ""},
+		{`{"Servers":[]}`, "s1", false, "no server"},
+		{`{`, "s1", false, "the seal"},
+	} {
+		c := newCACluster(t)
+		h := c.hosts["10.0.0.1"]
+		var asked string
+		h.answer = func(cmd string) (string, error, bool) {
+			asked = cmd
+			return answer200 + tt.body, nil, true
+		}
+		r, _ := c.newRun()
+		tg := r.targets(c.plan.Inventory.Masters, true)[0]
+		tg.conn = h
+		sealed, err := tg.cli(r, "").sealed(tt.server)
+		if sealed != tt.sealed || (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+			t.Errorf("%s: sealed %t, %v", tt.body, sealed, err)
+		}
+		if want := map[string]string{"s 1": "?server_id=s+1", "s1": "?server_id=s1"}[tt.server]; !strings.Contains(asked, sealPath+want) || want == "" && strings.Contains(asked, "server_id") {
+			t.Errorf("it asks %q", asked)
+		}
+	}
+}
+
+// A server that does not tell about its seal stops the rollout after a time.
+func TestApplyRotation_SealUnknown(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	c.applied()
+	c.rotate(RotateCAOptions{})
+	h := c.hosts["10.0.0.1"]
+	answer := h.answer
+	h.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, sealPath) && c.started() {
+			return "< HTTP/1.1 403 Forbidden\nPermission denied", errors.New("exit status 1"), true
+		}
+		return answer(cmd)
+	}
+	out, err := c.run()
+	if err == nil || !strings.Contains(err.Error(), "Permission denied") || !strings.Contains(err.Error(), "10.0.0.1") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if len(c.starts) != 1 {
+		t.Errorf("%q started", c.starts)
+	}
 }
 
 // The machines of node scaling do not follow a rotation yet, so an apply stops before it changes
