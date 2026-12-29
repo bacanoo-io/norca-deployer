@@ -129,7 +129,7 @@ func parentsOf(p string) []string {
 // A path can be so long that a command with it has no room on the command line
 // of Windows. Then there are no commands but an error.
 func NorcaCommands(d NorcaDirs) ([]string, error) {
-	return packCommands("$svc="+connector.PSQuote(d.Service), norcaSteps(d))
+	return packCommands("$svc="+connector.PSQuote(d.Service), norcaSteps(d), slices.Concat(Functions, norcaFunctions))
 }
 
 // OwnUploads are the commands that give what the login of the deployer wrote
@@ -137,6 +137,10 @@ func NorcaCommands(d NorcaDirs) ([]string, error) {
 // directory: the next run can log in as somebody else, and this login can lose
 // its rights. The directories must have their rights.
 func OwnUploads(d NorcaDirs) ([]string, error) {
+	return packCommands("$svc=''", uploadCalls(d), slices.Concat(Functions, norcaFunctions))
+}
+
+func uploadCalls(d NorcaDirs) []string {
 	var own, calls []string
 	rules := d.norcaRules()
 	for _, r := range rules {
@@ -150,7 +154,7 @@ func OwnUploads(d NorcaDirs) ([]string, error) {
 			calls = append(calls, "own_uploads "+connector.PSQuote(r.path)+" "+namesIn(r.path, own))
 		}
 	}
-	return packCommands("$svc=''", calls)
+	return calls
 }
 
 // norcaSteps are the calls in their order:
@@ -281,21 +285,21 @@ func innermost(rules []norcaRule, p string) *norcaRule {
 
 // packCommands puts as many calls into a command as it has room for: each
 // command is a program that starts on the node.
-func packCommands(first string, calls []string) ([]string, error) {
+func packCommands(first string, calls []string, functions []Function) ([]string, error) {
 	var cmds []string
 	var cur string
 	var body []string
 	for _, c := range calls {
-		if l := len(connector.PowerShellCommand(Script([]string{first, c}, norcaFunctions...))); l > MaxCommand {
+		if l := len(connector.PowerShellCommand(script([]string{first, c}, functions))); l > MaxCommand {
 			return nil, fmt.Errorf("the paths are too long for the command line of Windows, which takes %d characters: %s has %d. "+
 				"Set shorter paths in the plan", MaxCommand, c, l)
 		}
 		next := append(slices.Clone(body), c)
-		cmd := Script(slices.Concat([]string{first}, next), norcaFunctions...)
+		cmd := script(slices.Concat([]string{first}, next), functions)
 		if len(body) > 0 && len(connector.PowerShellCommand(cmd)) > MaxCommand {
 			cmds = append(cmds, cur)
 			next = []string{c}
-			cmd = Script([]string{first, c}, norcaFunctions...)
+			cmd = script([]string{first, c}, functions)
 		}
 		body, cur = next, cmd
 	}
@@ -311,7 +315,7 @@ var serviceRe = regexp.MustCompile(`(?m)^service (SYSTEM|S-1-[0-9-]+)\r?$`)
 // with, or empty for SYSTEM and when there is no such service. Without an
 // answer it is an error: rules without the account would stop the agent.
 func ServiceAccount(conn connector.Connector, name string) (string, error) {
-	out, err := conn.ExecuteCommand(Script([]string{"service_account " + connector.PSQuote(name)}, norcaFunctions...))
+	out, err := connector.Query(conn, Script([]string{"service_account " + connector.PSQuote(name)}, norcaFunctions...))
 	if text, ok := strings.CutPrefix(strings.TrimSpace(out), "error "); ok {
 		return "", errors.New(text)
 	}

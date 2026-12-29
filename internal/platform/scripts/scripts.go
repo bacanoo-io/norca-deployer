@@ -253,7 +253,7 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 	windows := t.isWindows()
 	preview, _ := conn.(*connector.PreviewConn)
 	if preview != nil {
-		preview.Unlist(StateDir) // the deployer's own
+		preview.Unlist(StateDir, WindowsDeployerDir, WindowsStateDir) // the deployer's own
 	}
 
 	if windows {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -219,12 +220,24 @@ func (e *Executor) preview(p *connector.PreviewConn, s *Step, res *Result) (*Res
 	return e.finish(s, res), nil
 }
 
+var windowsPathRe = regexp.MustCompile(`^[A-Za-z]:\\`)
+
 // record records a change that a Preview printed. A file that the node does not
 // have is new. A subject that is no path, such as a package, says little
 // without the name of the step.
 func record(p *connector.PreviewConn, s *Step, c connector.NodeChange) error {
 	switch {
 	case c.Kind != connector.ChangeUpdate:
+	case s.PowerShell && windowsPathRe.MatchString(c.What):
+		// Only the rights of a directory of Windows, or of a file in it.
+		there, err := p.FileExists(c.What)
+		if err != nil {
+			return err
+		}
+		if !there {
+			return p.MkdirAll(c.What, 0)
+		}
+		c.What = s.Name + ": " + c.What
 	case !strings.HasPrefix(c.What, "/"):
 		c.What = s.Name + ": " + c.What
 	default:

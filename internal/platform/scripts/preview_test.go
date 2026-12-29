@@ -84,13 +84,24 @@ func digestOf(t *testing.T, plan *config.DeploymentPlan) string {
 	return p.Digest + "\n"
 }
 
-// On Windows no file changes its owner in a preview.
+// On Windows no file changes its owner in a preview. The directories are the
+// deployer's own, but a right that somebody gave there by hand is named.
 func TestRun_PreviewWindows(t *testing.T) {
 	plan := &config.DeploymentPlan{Scripts: []config.ScriptConfig{{Name: "prep", Phase: config.PhasePreInstall, Inline: "Write-Output 1\n"}}}
 	n := connector.NewFakeConnector()
-	got := slices.DeleteFunc(previewRun(t, n, plan, "windows"), func(c string) bool { return strings.Contains(c, "directory ") })
-	if want := []string{"create: " + WindowsStateDir + `\prep.ps1`, "run: script prep runs"}; !slices.Equal(got, want) {
+	n.Handler = func(cmd string) (string, error, bool) {
+		if !strings.Contains(cmd, "\nsecure_dir ") {
+			return "", nil, false
+		}
+		return "changed " + WindowsStateDir + "\r\n", nil, true
+	}
+	want := []string{"create: " + WindowsStateDir + `\prep.ps1`, "run: script prep runs"}
+	if got := previewRun(t, n, plan, "windows"); !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+	n.Dirs[WindowsStateDir] = 0
+	if got, want := previewRun(t, n, plan, "windows"), append([]string{"update: rights: " + WindowsStateDir}, want...); !slices.Equal(got, want) {
+		t.Errorf("a right by hand: got %q, want %q", got, want)
 	}
 	for _, cmd := range n.Commands {
 		if strings.Contains(cmd, "own_file") {

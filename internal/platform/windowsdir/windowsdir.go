@@ -213,9 +213,12 @@ func shorten(text string) string {
 // Script is the PowerShell of calls with the functions that they use, those
 // of this package and more.
 func Script(calls []string, more ...Function) string {
+	return script(calls, slices.Concat(Functions, more))
+}
+
+func script(calls []string, functions []Function) string {
 	body := strings.Join(calls, "\n")
 	used := map[string]bool{}
-	functions := slices.Concat(Functions, more)
 	var visit func(text string)
 	visit = func(text string) {
 		for _, w := range wordRe.FindAllString(text, -1) {
@@ -251,19 +254,30 @@ func Script(calls []string, more ...Function) string {
 // Administrators and SYSTEM can open. base, when set, is its parent, a
 // directory of the deployer too. They are two: a command line has little room,
 // and nobody can swap what is below a parent that passed.
-func SecureCommands(base, dir string) []string {
+func SecureCommands(base, dir string) []string { return secureCommands(base, dir, Functions) }
+
+func secureCommands(base, dir string, functions []Function) []string {
 	var cmds []string
 	if base != "" {
-		cmds = append(cmds, Script([]string{"base_dir " + connector.PSQuote(base)}))
+		cmds = append(cmds, script([]string{"base_dir " + connector.PSQuote(base)}, functions))
 	}
-	return append(cmds, Script([]string{"secure_dir " + connector.PSQuote(dir)}))
+	return append(cmds, script([]string{"secure_dir " + connector.PSQuote(dir)}, functions))
 }
 
-// Secure runs SecureCommands on a node.
+// Secure runs SecureCommands on a node. Over a preview it says which of the
+// two directories would be made or get other rights.
 func Secure(conn connector.Connector, base, dir string) error {
+	_, preview := conn.(*connector.PreviewConn)
+	functions := Functions
+	if preview {
+		functions = previewFunctions
+	}
 	ex := &step.Executor{Conn: conn, Windows: true}
-	for _, cmd := range SecureCommands(base, dir) {
+	for _, cmd := range secureCommands(base, dir, functions) {
 		s := step.Step{Name: "directory " + dir, PowerShell: true, Apply: cmd, EveryTime: true}
+		if preview {
+			s = PreviewStep("rights", cmd)
+		}
 		if _, err := ex.Run(context.Background(), &s); err != nil {
 			return Advise(err)
 		}
@@ -278,13 +292,13 @@ func OwnCommand(paths ...string) string { return fileCommand("own_file", paths) 
 
 // OwnFiles runs OwnCommand on a node.
 func OwnFiles(conn connector.Connector, paths ...string) error {
-	return run(conn, OwnCommand(paths...))
+	return run(conn, strings.Join(paths, ", "), OwnCommand(paths...))
 }
 
 // SetOwner gives a file to the Administrators and changes no rights, for a file
 // in a directory that was not tested: its rights can be those of anybody.
 func SetOwner(conn connector.Connector, path string) error {
-	return run(conn, fileCommand("set_owner", []string{path}))
+	return run(conn, path, fileCommand("set_owner", []string{path}))
 }
 
 func fileCommand(function string, paths []string) string {
@@ -295,8 +309,8 @@ func fileCommand(function string, paths []string) string {
 	return Script(calls)
 }
 
-func run(conn connector.Connector, cmd string) error {
-	if out, err := conn.ExecuteCommand(cmd); err != nil {
+func run(conn connector.Connector, files, cmd string) error {
+	if out, err := connector.Change(conn, "the Administrators own "+files, cmd); err != nil {
 		return fmt.Errorf("the owner of an upload cannot be set: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 	return nil
