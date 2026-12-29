@@ -32,8 +32,9 @@ var (
 	afterRe   = regexp.MustCompile(`\b(?:return|in)\s+([A-Za-z_][\w.-]*)`)
 	verbRe    = regexp.MustCompile(`\b[A-Za-z]+-[A-Za-z]+\b`)
 	// otherRe finds a redirection, the call operator, a call by the name of a
-	// file, and a value that a property gets.
-	otherRe = regexp.MustCompile(`>|&|(?:^|[;{}|(=\n]\s*)\.\s|(?:\.|::)[A-Za-z]\w*\s*[-+*/%]?=`)
+	// file, a value that a property gets, a method that is called by % or by a
+	// text (a quoted text is gone here), and an object of another program.
+	otherRe = regexp.MustCompile(`>|&|(?:^|[;{}|(=\n]\s*)\.\s|(?:\.|::)[A-Za-z]\w*\s*[-+*/%]?=|\|\s*[%?]\s*[^\s{]|(?:\.|::)[$(]|(?i:-com\w*)`)
 )
 
 // notRead are the things in a script that a preview may not do, with the
@@ -49,14 +50,18 @@ func notReadBut(script string, reads func(Function) bool) []string {
 	// Two calls have a part that is no name: the output, and a question to the
 	// directory of the accounts.
 	script = strings.NewReplacer("[Console]::Out.WriteLine(", "(", ".Invoke('Members')", "").Replace(script)
+	var res []string
 	// Only what a text calculates counts of it.
 	script = quotedRe.ReplaceAllStringFunc(script, func(s string) string {
-		if s[0] == '"' {
-			return strings.Join(insideRe.FindAllString(s, -1), "")
+		if s[0] != '"' {
+			return ""
 		}
-		return ""
+		inside := insideRe.FindAllString(s, -1)
+		if len(inside) != strings.Count(s, "$(") {
+			res = append(res, s) // brackets in brackets are not read
+		}
+		return strings.Join(inside, "")
 	})
-	var res []string
 	for _, m := range methodRe.FindAllStringSubmatch(script, -1) {
 		if name := m[1] + m[2]; !slices.Contains(readMethods, name) {
 			res = append(res, name)
@@ -107,6 +112,8 @@ func TestPreviews_OnlyRead(t *testing.T) {
 		"sc.exe stop norca", "if ($i) { icacls $p }", "$o = takeown /f $p", "ri $p", "& $p", ". $p", "$p | % { del $_ }",
 		"([ADSI]$n).Invoke('Add', $s)", "(item $p).SetAccessControl($a)", "\"$(Remove-Item $p)\"", "return ni $p", "iex $p",
 		"$i.Delete()", "Set-Content $p 'x'", "[Environment]::CurrentDirectory = $p", "$k = [Microsoft.Win32.Registry]::SetValue($p, 'x', 1)",
+		"Get-Item $p | % Delete", "Get-Item $p | % MoveTo $q", "Get-Item $p | %{ $_ } | % 'Delete'", "\"$((Get-Item $p).Delete())\"",
+		"$o = New-Object -ComObject Scripting.FileSystemObject", "$i.'Delete'()", "$i.$m()", "[IO.File]::$m($p)",
 	} {
 		if len(notRead("function f($p) { "+line+" }")) == 0 {
 			t.Errorf("not found: %s", line)
