@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -168,7 +169,8 @@ type clusterState struct {
 }
 
 // askCluster asks the servers. Each of them says what it knows of the leader. The rest is
-// asked once, from a server that sees the leader if there is one.
+// asked once, from a server that sees the leader if there is one. The seal is not here, see
+// askSeal.
 func (s *statusRun) askCluster(token string) {
 	c := &s.cluster
 	token, c.noToken = s.requestToken(token)
@@ -199,7 +201,6 @@ func (s *statusRun) askCluster(token string) {
 	} else if c.healthErr = s.get(healthPath, "", rightOperator, &c.health); c.healthErr == nil && len(c.health.Servers) == 0 {
 		c.healthErr = &levelError{LevelWarn, "the leader has not looked at the servers yet"}
 	}
-	c.sealErr = s.get(sealPath, "", rightOperator, &c.seal)
 	s.askClients()
 	if s.plan.Backup != nil && s.plan.Backup.Enabled {
 		c.backupsErr = s.get(backupsPath, "", rightBackups, &c.backups)
@@ -209,11 +210,18 @@ func (s *statusRun) askCluster(token string) {
 	}
 }
 
+// askSeal asks for the seal of the servers, as the last request. The server that is asked asks
+// the others one after the other, so one that is slow can hold it up for longer than the
+// limit. That says nothing about the server that was asked, and the next one would wait too.
+func (s *statusRun) askSeal() {
+	s.cluster.sealErr = s.get(sealPath, "", rightOperator, &s.cluster.seal)
+}
+
 // checkDoubt looks whether the cluster refused every request with a token that is perhaps
 // none.
 func (s *statusRun) checkDoubt() {
 	c := &s.cluster
-	errs := []*error{&c.membersErr, &c.healthErr, &c.sealErr, &c.clientsErr}
+	errs := []*error{&c.membersErr, &c.healthErr, &c.clientsErr}
 	for _, err := range errs {
 		if _, ok := errors.AsType[*rightError](*err); !ok {
 			return
@@ -223,8 +231,9 @@ func (s *statusRun) checkDoubt() {
 	if !c.tokenExpired {
 		return
 	}
+	c.noToken = &levelError{LevelUnknown, "the ACL token expired"}
 	for _, err := range append(errs, &c.backupsErr) {
-		*err = &levelError{LevelUnknown, "the ACL token expired"}
+		*err = c.noToken
 	}
 }
 
@@ -314,8 +323,12 @@ var errNotFound = errors.New("HTTP 404")
 // ask sends a request to a server and reads its answer into v. An error of the server is
 // a *httpError, or a *rightError with right.
 func (s *statusRun) ask(n *nodeState, path, right string, v any) error {
-	api := rightAPI{remoteAPI{cli: n.api, reads: statusReads}, right, s.redactor}
+	// The private files and the call have one limit together.
+	cli := *n.api
+	cli.conn = connector.AsOne(cli.conn)
+	api := rightAPI{remoteAPI{cli: &cli, reads: statusReads}, right, s.redactor}
 	status, out, err := api.API(s.ctx, http.MethodGet, path, nil)
+	n.api.secured = cli.secured
 	switch {
 	case s.ctx.Err() != nil:
 		return errInterrupted
@@ -364,7 +377,7 @@ func (s *statusRun) get(path, query, right string, v any) error {
 		}
 		_, isAnswer := errors.AsType[*answerError](err)
 		_, isRight := errors.AsType[*rightError](err)
-		if isAnswer || isRight || s.ctx.Err() != nil {
+		if isAnswer || isRight || s.ctx.Err() != nil || (strings.HasPrefix(path, sealPath) && connector.OfReading(err)) {
 			return err
 		}
 		c.api[0].stopped = err

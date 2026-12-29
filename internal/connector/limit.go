@@ -26,7 +26,23 @@ const closeLimit = 5 * time.Second
 // CleanupNode and Close run beside an operation that was left behind, so conn must
 // allow that. An SSHConnector does: each command has a session of its own.
 func Limit(ctx context.Context, conn Connector, d time.Duration) Connector {
-	return &limitedConn{conn: conn, ctx: ctx, limit: d}
+	return &limitedConn{conn: conn, ctx: ctx, limit: d, state: &limitState{}}
+}
+
+// AsOne is conn for one call that needs several operations: together they have the limit that
+// each of them has over conn, counted from now. When it is over, CleanupNode does not hold up
+// the caller: it runs on beside the others, until Close at the latest. A connection that is
+// none of Limit is returned as it is.
+func AsOne(conn Connector) Connector {
+	switch c := conn.(type) {
+	case *PreviewConn:
+		return Preview(AsOne(c.conn))
+	case *limitedConn:
+		one := *c
+		one.end = time.Now().Add(c.limit)
+		return &one
+	}
+	return conn
 }
 
 // Limited runs open, which makes a connection, as Limit does its operations. A
@@ -43,9 +59,22 @@ type limitedConn struct {
 	conn  Connector
 	ctx   context.Context
 	limit time.Duration
+	// end is when the limit of all operations together is over, zero when each has its own.
+	end   time.Time
+	state *limitState
+}
 
+// limitState is what the views of one connection share.
+type limitState struct {
 	mu   sync.Mutex
 	gone error // the operation that had no answer
+}
+
+// lost is the operation that had no answer, nil without one.
+func (s *limitState) lost() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gone
 }
 
 var (
@@ -123,12 +152,18 @@ func await[T any](ctx context.Context, d time.Duration, f func() (T, error), lat
 // over says why no operation starts any more: an earlier one had no answer, or ctx
 // is done.
 func (c *limitedConn) over() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gone != nil {
-		return c.gone
+	if err := c.state.lost(); err != nil {
+		return err
 	}
 	return c.ctx.Err()
+}
+
+// left is how long an operation may take from now on.
+func (c *limitedConn) left() time.Duration {
+	if c.end.IsZero() {
+		return c.limit
+	}
+	return time.Until(c.end)
 }
 
 // limited runs an operation of c.
@@ -137,11 +172,12 @@ func limited[T any](c *limitedConn, f func() (T, error)) (T, error) {
 		var none T
 		return none, err
 	}
-	res, err := await(c.ctx, c.limit, f, nil)
+	res, err := await(c.ctx, c.left(), f, nil)
 	if errors.Is(err, errNoAnswer) {
-		c.mu.Lock()
-		c.gone = err
-		c.mu.Unlock()
+		err = fmt.Errorf("%w within %s", errNoAnswer, c.limit) // of all operations together
+		c.state.mu.Lock()
+		c.state.gone = err
+		c.state.mu.Unlock()
 	}
 	return res, err
 }
@@ -210,8 +246,18 @@ func (c *limitedConn) Chmod(path string, mode os.FileMode) error {
 
 // CleanupNode goes on after ctx is done, for as long as the connection gives it.
 func (c *limitedConn) CleanupNode(cmd string) error {
-	_, err := await(context.WithoutCancel(c.ctx), c.limit, func() (struct{}, error) { return struct{}{}, CleanupNode(c.conn, cmd) }, nil)
-	return err
+	run := func(d time.Duration) error {
+		_, err := await(context.WithoutCancel(c.ctx), d, func() (struct{}, error) { return struct{}{}, CleanupNode(c.conn, cmd) }, nil)
+		return err
+	}
+	if c.end.IsZero() {
+		return run(c.limit)
+	}
+	if err := c.state.lost(); err != nil {
+		go func() { _ = run(c.limit) }()
+		return err
+	}
+	return run(c.left())
 }
 
 // Close closes the connection, and does not wait longer than closeLimit for it.

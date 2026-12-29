@@ -41,7 +41,8 @@ less than a year is marked at half of its life. A machine of node scaling is rep
 the operator, so its certificate is marked only when that did not happen.
 
 A node that does not answer is a line too, and the others are still read. status waits at
-most 10 seconds for one answer, and asks 20 nodes at a time.
+most 10 seconds for the login to a node and for each answer, and asks 20 nodes at a time.
+When an answer does not come, the node is not asked again, and another server is.
 
 The requests to the servers use the token of --token-file, else NORCA_TOKEN, else the
 management token that apply stored. A smaller token needs node:read, operator:read, and

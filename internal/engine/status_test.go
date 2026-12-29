@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"net"
@@ -464,7 +465,7 @@ func TestStatus_ExpiredToken(t *testing.T) {
 	sameLines(t, linesOf(res.Servers)[:1], []string{"warn ACL token: the cluster does not know it, or it has no right that status needs"})
 	sameLines(t, linesOf(res.Clients), []string{"unknown : the token has no right node:read"})
 	// It has one right.
-	f.answers[sealPath] = `{"Servers":[]}`
+	delete(f.answers, healthPath)
 	if got := linesOf(run("the-token").Servers)[0]; got != "ok leader: s1" {
 		t.Errorf("got %q", got)
 	}
@@ -1435,6 +1436,104 @@ func TestStatus_ServersStop(t *testing.T) {
 	sameLines(t, append(linesOf(res.Servers)[2:], linesOf(res.Clients)...), []string{"error autopilot: no server answers any more: " + why,
 		"error s1: its agent stopped to answer: " + why, "error s2: its agent stopped to answer: " + why, "error s3: its agent stopped to answer: " + why,
 		"error : no server answers any more: " + why})
+}
+
+// slowConn is a node that needs some time for each operation of a request.
+type slowConn struct {
+	connector.Connector
+
+	each time.Duration
+}
+
+func (c *slowConn) MkdirAll(dir string, mode os.FileMode) error {
+	time.Sleep(c.each)
+	return c.Connector.MkdirAll(dir, mode)
+}
+
+func (c *slowConn) FileExists(path string) (bool, error) {
+	if path == cliStateDir {
+		time.Sleep(c.each)
+	}
+	return c.Connector.FileExists(path)
+}
+
+func (c *slowConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	time.Sleep(c.each)
+	return c.Connector.CopyFile(src, dest, mode)
+}
+
+func (c *slowConn) ExecuteCommand(cmd string) (string, error) {
+	if apiCallRe.MatchString(cmd) {
+		time.Sleep(c.each)
+	}
+	return c.Connector.ExecuteCommand(cmd)
+}
+
+// A request is some operations on the node: the files, and the call. They have one limit
+// together, so a server that is slow with each of them is not asked for minutes.
+func TestStatus_SlowServer(t *testing.T) {
+	setStatusLimit(t, time.Second)
+	c, _ := newStatusCluster(t, threeServers)
+	r := c.runner()
+	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		conn, err := connect(n)
+		if n.Hostname == "s1" {
+			conn = &slowConn{conn, 600 * time.Millisecond}
+		}
+		return conn, err
+	}
+	res := c.status(t, r)
+	sameLines(t, linesOf(res.Servers)[3:], []string{"error s1: its agent does not answer: the node gave no answer within 1s; leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+}
+
+// The server that is asked for the seal asks all the others for it, one after the other. So
+// it is asked last, and when its answer takes too long, nothing else is lost.
+func TestStatus_SlowSeal(t *testing.T) {
+	setStatusLimit(t, 500*time.Millisecond)
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Backup = &config.BackupConfig{Enabled: true}
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	f.answers[backupsPath] = `{"Backups":[{"ID":"b","Status":"complete","CompletedAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}],"Schedule":{"Enabled":true,"LastSuccess":"` + time.Now().UTC().Format(time.RFC3339) + `"}}`
+	f.clients = append(f.clients, scaledClient("ends", time.Hour))
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, sealPath) {
+				f.mu.Lock()
+				f.calls = append(f.calls, host+" "+sealPath)
+				f.mu.Unlock()
+				<-end
+			}
+			return "", nil, false
+		})
+	}
+	res, err := c.runner().Status(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const why = "error s%d: seal: the node gave no answer within 500ms; "
+	sameLines(t, linesOf(res.Servers)[2:], []string{"ok autopilot: healthy, 1 server can fail", fmt.Sprintf(why, 1) + "leader, voter", fmt.Sprintf(why, 2) + "voter", fmt.Sprintf(why, 3) + "voter"})
+	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	sameLines(t, linesOf(res.Backup), []string{"ok last backup: complete, less than a minute ago"})
+	if got := linesOf(res.Certificates); got[len(got)-1] != "warn scaled machine ends: ends on DATE, in 0 days" {
+		t.Errorf("got %q", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if count(f.calls, sealPath) != 1 || !strings.HasSuffix(f.calls[len(f.calls)-1], sealPath) {
+		t.Errorf("calls %q", f.calls)
+	}
+	f.answers[leaderPath] = `""`
+	f.mu.Unlock()
+	res, err = c.runner().Status(t.Context(), "")
+	f.mu.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameLines(t, linesOf(res.Servers)[3:4], []string{"error s1: sees no leader; seal: the node gave no answer within 500ms"})
 }
 
 // The end of the context while the servers are asked for the leader is no fault of theirs.

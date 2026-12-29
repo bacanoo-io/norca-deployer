@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,6 +59,88 @@ func TestLimit_NoAnswer(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// The operations of one call share a limit, and none of them starts after it. The removal of
+// what the call left on the node does not hold it up, but it runs.
+func TestAsOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newDeafConn()
+		var mu sync.Mutex
+		var ran []string
+		handler := node.Handler
+		node.Handler = func(cmd string) (string, error, bool) {
+			mu.Lock()
+			ran = append(ran, cmd)
+			mu.Unlock()
+			if cmd == "slow" {
+				time.Sleep(40 * time.Second)
+			}
+			return handler(cmd)
+		}
+		conn := Preview(Limit(t.Context(), node, time.Minute))
+		for range 2 { // each call has a limit of its own
+			call := AsOne(conn)
+			for _, cmd := range []string{"slow", "x"} {
+				if out, err := Query(call, cmd); out != "ok" || err != nil {
+					t.Errorf("%s: %q, %v", cmd, out, err)
+				}
+			}
+		}
+
+		start := time.Now()
+		call := AsOne(conn)
+		if _, err := Query(call, "slow"); err != nil {
+			t.Error(err)
+		}
+		if _, err := Query(call, "slow"); !errors.Is(err, errNoAnswer) || !strings.HasSuffix(err.Error(), "no answer within 1m0s") {
+			t.Errorf("the second operation: %v", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("both took %s", d)
+		}
+		_ = CleanupNode(call, "remove")
+		for _, c := range []Connector{call, conn, AsOne(conn)} {
+			if _, err := Query(c, "never"); !errors.Is(err, errNoAnswer) {
+				t.Errorf("after it: %v", err)
+			}
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("with the removal it took %s", d)
+		}
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if n := len(ran); n == 0 || ran[n-1] != "remove" || slices.Contains(ran, "never") {
+			t.Errorf("the node ran %q", ran)
+		}
+		time.Sleep(time.Minute) // the operation that was left behind ends
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A node that takes the removal and says nothing. The call failed for another reason before,
+// so the removal has what is left of the limit.
+func TestAsOne_Cleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := Limit(t.Context(), newDeafConn(), time.Minute)
+		start := time.Now()
+		call := AsOne(conn)
+		time.Sleep(20 * time.Second)
+		if err := CleanupNode(call, "hang"); !errors.Is(err, errNoAnswer) {
+			t.Errorf("the removal: %v", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("it took %s", d)
+		}
+		_ = conn.Close()
+	})
+	fake := NewFakeConnector()
+	if AsOne(fake) != Connector(fake) {
+		t.Error("a connection without a limit is not itself")
+	}
 }
 
 // After an abort the calls end at once, and what must not stay on the node is

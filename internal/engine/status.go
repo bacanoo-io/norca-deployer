@@ -213,12 +213,13 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	r.openBastions(s.ctx)
 	s.askNodes(slices.Concat(s.servers, s.clients))
 	s.askCluster(token)
+	s.report.Certificates = s.certificateLines() // it asks the servers too
+	s.askSeal()
 
 	s.report.Nodes = s.nodeLines()
 	s.report.Servers = s.serverLines()
 	s.report.Clients = s.clientLines()
 	s.report.OtherNodes = s.otherLines()
-	s.report.Certificates = s.certificateLines()
 	s.report.Backup = s.backupLines()
 	s.clean()
 	if err := s.ctx.Err(); err != nil {
