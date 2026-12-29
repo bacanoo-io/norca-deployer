@@ -109,8 +109,8 @@ type nodeCounts struct {
 	all, differ, unreached, uncompared int
 	// open are those with an open restart that does not count yet.
 	open int
-	// first: no check since the start of the daemon compared the nodes before.
-	first bool
+	// first are those that no check since the start of the daemon compared before.
+	first int
 }
 
 // unknown is what a text says of the nodes that are not known, "" when there is none.
@@ -129,9 +129,10 @@ func (c nodeCounts) unknown() string {
 }
 
 type knownNode struct {
-	changes []string
-	digest  string
-	certEnd time.Time
+	compared bool
+	changes  []string
+	digest   string
+	certEnd  time.Time
 	// open: the last comparison found only an open restart, and the one before did not. The
 	// rest is that of the one before.
 	open bool
@@ -157,8 +158,7 @@ func (w *nodeWatch) pass(ctx context.Context) {
 		return
 	}
 
-	count := nodeCounts{all: len(res.Nodes), first: w.known == nil}
-	w.learn(res.Nodes)
+	count := nodeCounts{all: len(res.Nodes), first: w.learn(res.Nodes)}
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
@@ -181,25 +181,30 @@ func (w *nodeWatch) pass(ctx context.Context) {
 }
 
 // learn takes over what a check found. A node that it did not compare keeps what is known
-// of it, and one that is not installed any more is forgotten.
-func (w *nodeWatch) learn(nodes []CheckedNode) {
+// of it, and one that is not installed any more is forgotten. first counts the nodes that were
+// compared and never before.
+func (w *nodeWatch) learn(nodes []CheckedNode) (first int) {
 	known := make(map[string]knownNode, len(nodes))
 	for i := range nodes {
 		n := &nodes[i]
 		k := w.known[n.Name]
+		if n.Unknown == "" && !k.compared {
+			first++
+		}
 		switch {
 		case n.Unknown != "":
 			if !n.CertEnd.IsZero() {
 				k.certEnd = n.CertEnd
 			}
 		case n.RestartOpen && !k.open && k.digest != n.Digest:
-			k.open, k.certEnd = true, n.CertEnd
+			k.compared, k.open, k.certEnd = true, true, n.CertEnd
 		default:
-			k = knownNode{changes: n.Changes, digest: n.Digest, certEnd: n.CertEnd}
+			k = knownNode{compared: true, changes: n.Changes, digest: n.Digest, certEnd: n.CertEnd}
 		}
 		known[n.Name] = k
 	}
 	w.known = known
+	return first
 }
 
 // tell sends an event when other nodes than at the last one differ, or in another way.
@@ -262,8 +267,12 @@ func (w *nodeWatch) certificateEnds(local map[string]time.Time) map[string]float
 func (w *nodeWatch) entry(res *NodeCheckResult, count nodeCounts) string {
 	var b strings.Builder
 	b.WriteString(countOf(count.all, "node") + " compared with the plan")
-	if count.first {
+	switch count.first {
+	case 0:
+	case count.all:
 		b.WriteString(", for the first time since the start")
+	default:
+		fmt.Fprintf(&b, ", %d of them for the first time since the start", count.first)
 	}
 	b.WriteString(": ")
 	switch {

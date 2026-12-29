@@ -245,7 +245,7 @@ func TestGitOpsDaemon_NodeDrift(t *testing.T) {
 	if len(entries) != 1 || entries[0].Phase != gitops.PhaseNodes || entries[0].DurationMs <= 0 {
 		t.Fatalf("%+v", entries)
 	}
-	for _, want := range []string{"5 nodes compared with the plan, for the first time since the start: 2 differ, 1 not reached, 1 not compared. Differ: c1 (update " + nodeHCL,
+	for _, want := range []string{"5 nodes compared with the plan, 3 of them for the first time since the start: 2 differ, 1 not reached, 1 not compared. Differ: c1 (update " + nodeHCL,
 		"the agent restarts: the configuration changes", "Not reached: c3 (connection error: ", "Not compared: c4 (the probe of the node failed: ", "PASSWORD: [REDACTED]",
 		"Note: the host key of ", " is new and was not recorded: SHA256:"} {
 		if !strings.Contains(entries[0].Details, want) {
