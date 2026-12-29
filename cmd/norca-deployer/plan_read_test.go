@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -776,6 +777,32 @@ func TestPlan_Token(t *testing.T) {
 	refused("no file", file+"-missing", "not found")
 	// A script with an empty variable must not get another token without a word.
 	refused("an empty name", "", "no file")
+}
+
+// fullDisk takes n bytes.
+type fullDisk struct{ n int }
+
+func (w *fullDisk) Write(p []byte) (int, error) {
+	if w.n -= len(p); w.n < 0 {
+		return 0, errors.New("no space left on device")
+	}
+	return len(p), nil
+}
+
+// A plan that is cut must not look like a whole one.
+func TestPlan_OutputNotWritten(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
+	for _, args := range [][]string{nil, {"--detailed-exitcode"}, {"-o", "json"}, {"--offline"}, {"--offline", "-o", "json"}} {
+		_, whole, _ := c.readPlan(args...)
+		for _, n := range []int{0, len(whole) / 2, len(whole) - 1} {
+			var stderr strings.Builder
+			code := run(append([]string{"plan", "-c", c.plan}, args...), &fullDisk{n}, &stderr)
+			if code != exitError || !strings.Contains(stderr.String(), "no space left on device") {
+				t.Errorf("%q after %d bytes: exit code %d, stderr %q", args, n, code, stderr.String())
+			}
+		}
+	}
 }
 
 // --offline reads no node, so the flags about the nodes do not go with it. An exit code of

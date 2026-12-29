@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -103,7 +104,9 @@ that earlier applies installed.`,
 			}
 			out := cmd.OutOrStdout()
 			if flags.format == formatText {
-				printPlan(out, plan, true, asItIs)
+				if err := writeText(out, func(w io.Writer) { printPlan(w, plan, true, asItIs) }); err != nil {
+					return err
+				}
 			}
 			report, err := engine.InventoryReport(plan, vault)
 			if err != nil {
@@ -112,8 +115,7 @@ that earlier applies installed.`,
 			if flags.format == formatJSON {
 				return writeJSON(out, buildPlanResult(plan, report))
 			}
-			printNodeStatus(out, report, asItIs)
-			return nil
+			return writeText(out, func(w io.Writer) { printNodeStatus(w, report, asItIs) })
 		},
 	}
 	format = addOutputFlag(planCmd)
@@ -149,6 +151,15 @@ func planToken(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Va
 	return token, nil
 }
 
+// writeText writes a text with one call, so that its error is not lost: a text that is cut
+// looks like a whole one.
+func writeText(out io.Writer, text func(io.Writer)) error {
+	var b bytes.Buffer
+	text(&b)
+	_, err := out.Write(b.Bytes())
+	return err
+}
+
 // runPlan reads the nodes and the cluster and prints what an apply would change.
 func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vault, flags *planFlags) error {
 	token, err := planToken(cmd, plan, vault)
@@ -164,13 +175,14 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 	// reason for which an apply stops.
 	report, reportErr := engine.InventoryReport(plan, vault)
 	if flags.format == formatText {
-		var head strings.Builder
-		hide := runner.HideSecrets()
-		printPlan(&head, plan, false, hide)
-		if reportErr == nil {
-			printNodeStatus(&head, report, hide)
-		}
-		if _, err := io.WriteString(out, head.String()); err != nil {
+		err := writeText(out, func(w io.Writer) {
+			hide := runner.HideSecrets()
+			printPlan(w, plan, false, hide)
+			if reportErr == nil {
+				printNodeStatus(w, report, hide)
+			}
+		})
+		if err != nil {
 			return err
 		}
 	}
@@ -194,7 +206,9 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 			return err
 		}
 	} else if read.err == nil || errors.Is(read.err, context.Canceled) {
-		planText{w: out, full: flags.full}.write(read)
+		if err := writeText(out, func(w io.Writer) { planText{w: w, full: flags.full}.write(read) }); err != nil {
+			return errors.Join(read.err, err)
+		}
 	}
 	if read.err != nil {
 		return read.err
