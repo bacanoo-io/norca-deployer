@@ -516,6 +516,11 @@ func regionsOfTheCA(plan *config.DeploymentPlan, vault *crypto.Vault) ([]string,
 		if !isJSON || !isNodes {
 			continue
 		}
+		// Where the disk does not tell the two apart, it is one region, whose name the plan now
+		// writes in other letters.
+		if own := plan.Metadata.Region; strings.EqualFold(region, own) && sameLocalFile(store.Path(e.Name()), store.Path("nodes-"+own+".json")) {
+			region = own
+		}
 		installed, err := store.LoadInstalled(region)
 		if err != nil {
 			return nil, fmt.Errorf("the installed nodes of the region %q, which can use this CA too: %w", region, err)

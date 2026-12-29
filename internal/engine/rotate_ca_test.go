@@ -613,6 +613,31 @@ func TestRotateCA_Regions(t *testing.T) {
 	}
 }
 
+// Where the disk does not tell "EU" from "eu", the list of nodes-EU.json is the one of the region
+// eu of the plan. As two regions, one of them could never finish.
+func TestRotateCA_RegionInOtherLetters(t *testing.T) {
+	plan := managedCA(t, spiffePlan, nil)
+	store := state.New(plan, nil)
+	for _, region := range []string{"EU", "US"} {
+		inst, err := store.LoadInstalled(region)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst.Nodes["n1"] = &state.InstalledNode{}
+		if err := store.SaveInstalled(inst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"EU", "US", "eu"}
+	if _, err := os.Stat(store.Path("nodes-eu.json")); err == nil {
+		want = []string{"US", "eu"}
+	}
+	res, err := RotateCA(plan, nil, RotateCAOptions{}, time.Now())
+	if err != nil || !slices.Equal(res.Regions, want) {
+		t.Errorf("got %+v, %v, want %q", res, err, want)
+	}
+}
+
 func TestRotateCA_Cancel(t *testing.T) {
 	for _, tt := range []struct {
 		step caStep
