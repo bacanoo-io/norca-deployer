@@ -33,7 +33,7 @@ func (r *Runner) loadInventory() error {
 		return fmt.Errorf("installed nodes: %w", err)
 	}
 	r.installed = inst
-	r.decom, r.decomDone, err = resolveDecommission(r.plan, inst)
+	r.decom, r.unlisted, err = resolveDecommission(r.plan, inst)
 	if err != nil {
 		return err
 	}
@@ -42,10 +42,11 @@ func (r *Runner) loadInventory() error {
 
 // resolveDecommission completes the decommission entries from the installed
 // list: an entry may name only the host or hostname, and the node then gets
-// the role and connection settings it was installed with. An entry with only
-// a name that is not in the list was decommissioned by an earlier apply; it
-// is skipped, so the entry can stay in the plan.
-func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res []*config.DecommissionNode, done []string, err error) {
+// the role and connection settings it was installed with. unlisted are the
+// entries with only a name that is not in the list. An earlier apply
+// decommissioned them, so that the entry can stay in the plan, unless the
+// cluster still has one of them (decommission).
+func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res, unlisted []*config.DecommissionNode, err error) {
 	leaving := map[string]string{} // the nodes by the way to them
 	listed := map[string]string{}  // the entries by the installed node
 	for i := range plan.Inventory.Decommission {
@@ -77,7 +78,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			}
 		}
 		if e == nil && !d.Connection.HasConnection() {
-			done = append(done, name)
+			unlisted = append(unlisted, &d)
 			continue
 		}
 		switch {
@@ -115,7 +116,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		}
 		res = append(res, &d)
 	}
-	return res, done, nil
+	return res, unlisted, nil
 }
 
 // wayTo says how the deployer reaches a node that leaves: two entries with
@@ -509,7 +510,7 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 	if err != nil {
 		return nil, err
 	}
-	decom, done, err := resolveDecommission(plan, inst)
+	decom, unlisted, err := resolveDecommission(plan, inst)
 	if err != nil {
 		return nil, err
 	}
@@ -548,14 +549,14 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 		}
 		res = append(res, NodeStatus{Key: key, Host: d.Host, Role: d.Role, Status: status, Source: d.Source, Remove: true})
 	}
-	entries := map[string]string{} // where the entry of a node that is gone can be removed
-	for i := range plan.Inventory.Decommission {
-		d := &plan.Inventory.Decommission[i].NodeConfig
-		entries[config.NodeKey(d)] = d.Source
-	}
-	for _, key := range done {
-		seen[key] = true
-		res = append(res, NodeStatus{Key: key, Status: "decommissioned earlier (entry can be removed)", Source: entries[key]})
+	for _, d := range unlisted {
+		s := NodeStatus{Key: config.NodeKey(&d.NodeConfig), Status: "decommissioned earlier (entry can be removed)", Source: d.Source}
+		if leavesByName(d) {
+			s.Host, s.Role, s.Remove = d.Host, d.Role, true
+			s.Status = "decommission, if the cluster has it (not in the installed nodes)"
+		}
+		seen[s.Key] = true
+		res = append(res, s)
 	}
 	var missing []string
 	for _, key := range inst.Keys() {

@@ -316,7 +316,7 @@ func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	decom, done, err := resolveDecommission(plan, inst)
-	if err != nil || len(decom) != 0 || len(done) != 1 || done[0] != "w2" {
+	if err != nil || len(decom) != 0 || len(done) != 1 || done[0].Hostname != "w2" {
 		t.Fatalf("decom=%v done=%v err=%v", decom, done, err)
 	}
 }
@@ -591,7 +591,7 @@ func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installe
 	}
 	saved.Nodes = inst.Nodes // same map: the test sees the removals
 	r.installed = saved
-	if r.decom, r.decomDone, err = resolveDecommission(plan, inst); err != nil {
+	if r.decom, r.unlisted, err = resolveDecommission(plan, inst); err != nil {
 		t.Fatal(err)
 	}
 	nodes := map[string]*connector.FakeConnector{}

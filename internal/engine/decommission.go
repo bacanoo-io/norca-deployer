@@ -5,9 +5,11 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,11 +35,15 @@ import (
 // Every step checks the current state first, so a second apply (or an apply
 // after the machine was deleted) only reports the node as removed.
 func (r *Runner) decommission(first *target, token string) error {
-	for _, name := range r.decomDone {
-		r.printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", name)
+	var byName []*config.DecommissionNode
+	for _, d := range r.unlisted {
+		if leavesByName(d) {
+			byName = append(byName, d)
+		} else {
+			r.decommissionedEarlier(d)
+		}
 	}
-	nodes := r.decom
-	if len(nodes) == 0 {
+	if len(r.decom)+len(byName) == 0 {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
@@ -45,8 +51,21 @@ func (r *Runner) decommission(first *target, token string) error {
 	}
 	cli := first.cli(r, token)
 
-	for _, d := range leavingOrder(nodes) {
-		r.printf("    Decommissioning %s %s (%s)...\n", d.Role, d.Hostname, d.Host)
+	// All of them are looked up before the first node goes.
+	var gone []*config.DecommissionNode
+	for _, d := range byName {
+		found, err := r.findByName(cli, d)
+		switch {
+		case err != nil:
+			return fmt.Errorf("decommission %s: %w", withHost(d), err)
+		case found == nil:
+			r.decommissionedEarlier(d)
+		default:
+			gone = append(gone, found)
+		}
+	}
+	for _, d := range leavingOrder(gone, r.decom) {
+		r.printf("    Decommissioning %s %s...\n", d.Role, withHost(d))
 		var err error
 		if d.Role == config.RoleClient {
 			err = r.decommissionClient(cli, d)
@@ -54,7 +73,7 @@ func (r *Runner) decommission(first *target, token string) error {
 			err = r.decommissionServer(cli, d)
 		}
 		if err != nil {
-			return fmt.Errorf("decommission %s (%s): %w", d.Hostname, d.Host, err)
+			return fmt.Errorf("decommission %s: %w", withHost(d), err)
 		}
 		if err := r.forgetInstalled(d); err != nil {
 			return fmt.Errorf("failed to save the installed nodes: %w", err)
@@ -67,11 +86,73 @@ func needsToken(acl *config.ACLConfig) error {
 	return fmt.Errorf("decommission needs the ACL management token (%s)", acl.ManagementTokenOutput)
 }
 
-// leavingOrder are the nodes in the order in which they are decommissioned.
-func leavingOrder(nodes []*config.DecommissionNode) []*config.DecommissionNode {
+func (r *Runner) decommissionedEarlier(d *config.DecommissionNode) {
+	r.printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", config.NodeKey(&d.NodeConfig))
+}
+
+// withHost is the name of a node that leaves, with its address when the plan or the installed
+// list has it.
+func withHost(d *config.DecommissionNode) string {
+	if d.Host == "" {
+		return d.Hostname
+	}
+	return d.Hostname + " (" + d.Host + ")"
+}
+
+// leavesByName says whether a node that the installed list does not have leaves all the same.
+// Its machine is gone, so nothing but its name is needed: the name says whether the cluster
+// still has it. Without this mark Norca may still run on the machine, and nobody knows how to
+// connect to it.
+func leavesByName(d *config.DecommissionNode) bool { return d.Unreachable && d.Hostname != "" }
+
+// findByName asks the cluster for a node of leavesByName. It is nil when the cluster does not
+// have it.
+func (r *Runner) findByName(cli *remoteCLI, d *config.DecommissionNode) (*config.DecommissionNode, error) {
+	peers, err := r.raftPeers(cli, d, r.member(d))
+	if err != nil {
+		return nil, err
+	}
+	_, ids, err := nodeIDs(cli, d.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	return inCluster(d, len(peers) > 0, len(ids) > 0)
+}
+
+// inCluster is the entry d with the role that the cluster has the node in, and nil when the
+// cluster has none of that name.
+func inCluster(d *config.DecommissionNode, server, client bool) (*config.DecommissionNode, error) {
+	res := *d
+	res.SetNodeDefaults()
+	switch {
+	case server && d.Role == config.RoleClient:
+		return nil, errors.New("role client, but the cluster has a server of this name (nothing was changed for it). " +
+			"If that server is gone for good, set role: master")
+	case server:
+		res.Role = config.RoleMaster
+		if client {
+			res.ClientSettings = &config.ClientSettings{} // its client leaves with it
+		}
+	case client:
+		res.Role = config.RoleClient
+	default:
+		return nil, nil
+	}
+	return &res, nil
+}
+
+// member is the name of a server in Serf.
+func (r *Runner) member(d *config.DecommissionNode) string {
+	return d.Hostname + "." + r.plan.Metadata.Region
+}
+
+// leavingOrder are the nodes in the order in which they are decommissioned: the clients
+// first, and of each role those that are gone before those that the installed list has. A
+// server that is gone still counts for the quorum that a server needs to leave.
+func leavingOrder(gone, listed []*config.DecommissionNode) []*config.DecommissionNode {
 	var res []*config.DecommissionNode
 	for _, role := range []string{config.RoleClient, config.RoleMaster} {
-		for _, d := range nodes {
+		for _, d := range slices.Concat(gone, listed) {
 			if d.Role == role {
 				res = append(res, d)
 			}
@@ -141,14 +222,23 @@ func (r *Runner) purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []s
 // there is none. A node that registered again (a new node ID) leaves its
 // earlier registration down under the same name.
 func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error) {
-	status, out, err := cli.api(reads, "GET", "/v1/nodes", nil)
+	status, out, err := cli.api(reads, "GET", nodesPath, nil)
 	if err != nil || status != 200 {
 		return "", nil, apiError("list nodes", status, out, err)
 	}
-	var nodes []struct{ ID, Name, Status string }
+	var nodes []clientNode
 	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
 		return "", nil, fmt.Errorf("list nodes: %w", err)
 	}
+	live, ids = nodesNamed(nodes, name)
+	return live, ids, nil
+}
+
+// clientNode is a node of the list of the cluster.
+type clientNode struct{ ID, Name, Status string }
+
+// nodesNamed is nodeIDs in a list of nodes.
+func nodesNamed(nodes []clientNode, name string) (live string, ids []string) {
 	for _, n := range nodes {
 		if n.Name != name {
 			continue
@@ -160,7 +250,7 @@ func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error)
 		}
 		ids = append(ids, n.ID)
 	}
-	return live, ids, nil
+	return live, ids
 }
 
 // drain drains a client and waits until the drain is complete: the node then
@@ -235,7 +325,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 		}
 	}
 
-	member := d.Hostname + "." + r.plan.Metadata.Region
+	member := r.member(d)
 	peers, err := r.raftPeers(cli, d, member)
 	if err != nil {
 		return err
@@ -285,6 +375,8 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	return nil
 }
+
+const raftConfigurationPath = "/v1/operator/raft/configuration"
 
 // raftServer is a server of the Raft configuration.
 type raftServer struct{ ID, Node, Address string }
@@ -396,14 +488,21 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 // by its Serf name, or by its RPC address, as the configuration lists a
 // server Serf no longer knows ("(unknown)").
 func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
-	status, out, err := cli.api(reads, "GET", "/v1/operator/raft/configuration", nil)
+	status, out, err := cli.api(reads, "GET", raftConfigurationPath, nil)
 	if err != nil || status != 200 {
 		return nil, apiError("raft configuration", status, out, err)
 	}
-	var cfg struct{ Servers []raftServer }
+	var cfg raftConfiguration
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
+	return r.peersOf(cfg, d, member), nil
+}
+
+type raftConfiguration struct{ Servers []raftServer }
+
+// peersOf is raftPeers in a configuration.
+func (r *Runner) peersOf(cfg raftConfiguration, d *config.DecommissionNode, member string) []raftServer {
 	// The address it advertised, when the plan names it (not an interface
 	// template, resolved on the node).
 	var rpc string
@@ -420,7 +519,7 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 			res = append(res, s)
 		}
 	}
-	return res, nil
+	return res
 }
 
 // unknownRaftNode is the node name of a Raft entry whose server Serf no

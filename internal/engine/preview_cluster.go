@@ -108,7 +108,7 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
 		switch method + " " + path {
 		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
-			"GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
 			return true
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks

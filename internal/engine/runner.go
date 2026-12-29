@@ -107,7 +107,7 @@ type Runner struct {
 	// parallel.
 	installedMu sync.Mutex
 	decom       []*config.DecommissionNode
-	decomDone   []string // decommission entries removed by an earlier apply
+	unlisted    []*config.DecommissionNode // the entries of nodes that the installed list does not have
 
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions

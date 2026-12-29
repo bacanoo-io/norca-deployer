@@ -475,6 +475,11 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- An entry of `inventory.decommission` with `unreachable: true` is worked on by its `hostname` too when the node is not
+  in the list of installed nodes, for example because `.norca-deployer/` was lost: `apply` asks the cluster for the
+  name, and takes the client, or the server, out of it. It said "decommissioned earlier" before, and the node stayed in
+  the cluster. It says that now only if the cluster has no node of the name. With ACLs this needs the management token.
+  `plan` asks the cluster too, for which a token of `--token-file` needs `node:read`.
 - With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
   and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
   servers kept the old one, and a server that was added later could not join them. The message names the ways out:
