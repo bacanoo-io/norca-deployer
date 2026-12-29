@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +99,32 @@ func (r *Resolver) places(path string) []string {
 // cache of the plan. A copy that fails only costs the next run a download.
 func (r *Resolver) share(path string) {
 	if places := r.places(path); len(places) > 1 {
+		removeOldParts(filepath.Dir(places[1]))
 		_ = copyWhole(path, places[1])
+	}
+}
+
+// partMaxAge is the age from which the temporary file of a copy belongs to no run any
+// more.
+const partMaxAge = 24 * time.Hour
+
+// partRe is the name of a temporary file of copyWhole.
+var partRe = regexp.MustCompile(`\.part-[0-9]+$`)
+
+// removeOldParts removes the temporary files that killed runs left in dir: each can be
+// as large as a release, and its name does not come again.
+func removeOldParts(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !partRe.MatchString(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > partMaxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
