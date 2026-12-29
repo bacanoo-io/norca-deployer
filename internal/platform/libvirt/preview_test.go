@@ -47,8 +47,13 @@ func TestQueriesOverAPreview(t *testing.T) {
 	if mono, err := DetectMonolithic(c, p); err != nil || mono.Modular {
 		t.Errorf("profile %+v, err %v", mono, err)
 	}
-	if busy, unknown := MigrationsRunning(c); len(busy) > 0 || unknown {
+	// virsh can start the daemon through its socket, so a preview does not ask
+	// it: nobody knows whether a migration runs.
+	if busy, unknown := MigrationsRunning(c); len(busy) > 0 || !unknown {
 		t.Errorf("busy %q, unknown %v", busy, unknown)
+	}
+	if i := slices.IndexFunc(n.Commands, func(cmd string) bool { return strings.Contains(cmd, "virsh") }); i >= 0 {
+		t.Errorf("the preview ran %q", n.Commands[i])
 	}
 	if ch := c.Changes(); len(ch) != 0 {
 		t.Errorf("changes %+v", ch)

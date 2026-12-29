@@ -43,7 +43,13 @@ var CheckDeadline = 60 * time.Second
 // The answer is unknown when virsh list fails or the deadline runs out
 // before every domain was asked. The caller then decides from the state of
 // the daemon: an unknown answer never allows a restart on its own.
+//
+// Over a preview it is unknown without a question: virsh can start a daemon
+// through its socket, and a preview changes nothing.
 func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
+	if _, ok := conn.(*connector.PreviewConn); ok {
+		return nil, true
+	}
 	deadline := time.Now().Add(CheckDeadline)
 	out, err := connector.Query(conn, virshSystem+"list --name")
 	if err != nil {
