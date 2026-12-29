@@ -888,8 +888,10 @@ func (s *statusRun) clientLines() []StatusLine {
 		case stub != nil:
 			sayClient(&d, stub, "")
 			s.sayEntries(&d, stub)
-		case s.neverInstalled(n) && n.asked:
+		case s.neverInstalled(n) && (n.asked || n.leftOut):
 			d.say(LevelUnknown, "no apply has installed Norca here")
+		case !s.canBeFound(n) && n.leftOut:
+			d.say(LevelUnknown, "the plan has no hostname and no IP address for it, and with --limit it was not asked for its name")
 		case !s.canBeFound(n):
 			d.say(LevelUnknown, "%v", errNoName)
 		default:

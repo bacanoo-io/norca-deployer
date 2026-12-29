@@ -212,7 +212,7 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	clients := r.targets(r.plan.Inventory.Clients, false)
 	s.servers, s.clients = statesOf(masters), statesOf(clients)
 	r.openBastions(s.ctx)
-	s.askNodes(slices.Concat(s.servers, s.clients))
+	s.askNodes(s.askedNodes())
 	s.askCluster(token)
 	s.report.Certificates = s.certificateLines() // it asks the servers too
 	s.askSeal()
@@ -284,6 +284,17 @@ func (s *statusRun) loadInstalled() {
 		s.decom = nil
 		s.listLine = &StatusLine{Level: LevelWarn, Kind: "installed_nodes", Name: "decommission", Detail: err.Error()}
 	}
+}
+
+// askedNodes are the nodes that the run connects: all of the plan, or with a limit the servers
+// and the selected clients. The servers are needed for the lines about the cluster.
+func (s *statusRun) askedNodes() []*nodeState {
+	return slices.DeleteFunc(slices.Concat(s.servers, s.clients), func(n *nodeState) bool { return n.leftOut && !n.isMaster })
+}
+
+// ownNodes are the nodes that the lines of the nodes are about.
+func (s *statusRun) ownNodes() []*nodeState {
+	return slices.DeleteFunc(slices.Concat(s.servers, s.clients), func(n *nodeState) bool { return n.leftOut })
 }
 
 func statesOf(ts []*target) []*nodeState {
@@ -417,13 +428,13 @@ var errInterrupted = errors.New(interruptedText)
 
 func (s *statusRun) nodeLines() []StatusLine {
 	res := []StatusLine{}
-	for _, n := range slices.Concat(s.servers, s.clients) {
+	for _, n := range s.ownNodes() {
 		res = append(res, s.nodeLine(n))
 	}
 	if s.listLine != nil {
 		res = append(res, *s.listLine)
 	}
-	if s.installed == nil {
+	if s.installed == nil || s.Selection != nil {
 		return res
 	}
 	inPlan := map[string]bool{}

@@ -35,16 +35,19 @@ type planReading struct {
 	err error
 	// remove is how many nodes the plan takes out of the cluster.
 	remove int
+	// limitedTo names the nodes of a run with --limit, nil without one.
+	limitedTo []string
 }
 
-// newPlanReading completes what the engine read: a node of the plan that it says nothing
-// about was not compared. report are the nodes with their state from earlier applies.
-func newPlanReading(plan *config.DeploymentPlan, report []engine.NodeStatus, preview engine.Preview, notes engine.Notes, err error) *planReading {
+// newPlanReading completes what the engine read: one of nodes, those of the plan or of --limit,
+// that it says nothing about was not compared. report are the nodes with their state from
+// earlier applies.
+func newPlanReading(nodes, report []engine.NodeStatus, preview engine.Preview, notes engine.Notes, err error) *planReading {
 	read := map[string]bool{}
 	for i := range preview.Nodes {
 		read[preview.Nodes[i].Key] = true
 	}
-	for _, n := range unknownStatus(plan) {
+	for _, n := range nodes {
 		if !read[n.Key] {
 			preview.Nodes = append(preview.Nodes, engine.NodePlan{Key: n.Key, Host: n.Host, Role: n.Role, Error: "not compared"})
 		}
@@ -145,6 +148,9 @@ type planSummary struct {
 type readResult struct {
 	planResult
 
+	// LimitedTo names the selected nodes of a run with --limit. Nodes has only them, and
+	// ClusterChanges only the files on this machine.
+	LimitedTo      []string        `json:"limited_to,omitempty"`
 	Nodes          []readNode      `json:"nodes"`
 	ClusterChanges []clusterChange `json:"cluster_changes"`
 	// Refusals are the reasons for which an apply stops: one of its checks, or a refusal
@@ -276,7 +282,7 @@ func (r *planReading) detailedExit() error {
 // their state from earlier applies, in which each node of the plan is.
 func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r *planReading) readResult {
 	res := readResult{planResult: buildPlanResult(plan, report), Nodes: []readNode{}, ClusterChanges: []clusterChange{},
-		Refusals: r.refusals(), Summary: r.summary()}
+		Refusals: r.refusals(), LimitedTo: r.limitedTo, Summary: r.summary()}
 	if r.err != nil {
 		res.Error = r.err.Error()
 	}
@@ -520,7 +526,10 @@ func (p planText) change(c *engine.PlanChange) {
 
 func (p planText) cluster(r *planReading) {
 	p.printf("\nCluster:\n")
-	if len(r.Cluster) == 0 {
+	if r.limitedTo != nil {
+		p.printf("  left out: an apply with --limit changes nothing in the cluster\n")
+	}
+	if len(r.Cluster) == 0 && r.limitedTo == nil {
 		if r.err != nil {
 			p.printf("  not compared\n")
 			return
@@ -572,7 +581,13 @@ func (p planText) list(names []string) string {
 func summaryText(r *planReading) string {
 	s := r.summary()
 	if s.Result == resultUnchanged {
-		return "Plan: nothing to change."
+		switch len(r.limitedTo) {
+		case 0:
+			return "Plan: nothing to change."
+		case 1:
+			return "Plan: nothing to change on the selected node."
+		}
+		return "Plan: nothing to change on the selected nodes."
 	}
 	var b strings.Builder
 	b.WriteString("Plan: ")

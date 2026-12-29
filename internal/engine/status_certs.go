@@ -41,7 +41,7 @@ func (s *statusRun) certificateLines() []StatusLine {
 		file(ca.kind, ca.name, ca.path, caLimit)
 	}
 	if s.plan.Security.TLSEnabled {
-		for _, n := range slices.Concat(s.servers, s.clients) {
+		for _, n := range s.ownNodes() {
 			res = append(res, s.nodeCertificateLine(n))
 		}
 	}

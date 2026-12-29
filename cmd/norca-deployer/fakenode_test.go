@@ -420,24 +420,34 @@ func (c *fakeCluster) changePlan(from, to string) {
 // apply runs the command apply. What it prints goes to a file.
 func (c *fakeCluster) apply() {
 	c.t.Helper()
-	log, err := os.Create(filepath.Join(c.t.TempDir(), "apply.log"))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = log
-	code, out, stderr := execute(c.t, "apply", "-c", c.plan)
-	os.Stdout = stdout
-	_ = log.Close()
+	code, stdout, stderr, said := c.applyWith()
 	if code != exitOK {
-		said, _ := os.ReadFile(log.Name())
-		c.t.Fatalf("apply: exit code %d\n%s%s%s", code, said, out, stderr)
+		c.t.Fatalf("apply: exit code %d\n%s%s%s", code, said, stdout, stderr)
 	}
 	for _, h := range c.nodes {
 		h.mu.Lock()
 		h.installed = true
 		h.mu.Unlock()
 	}
+}
+
+// applyWith runs the command apply with more arguments. said is what the engine printed.
+func (c *fakeCluster) applyWith(args ...string) (code int, stdout, stderr, said string) {
+	c.t.Helper()
+	log, err := os.Create(filepath.Join(c.t.TempDir(), "apply.log"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = log
+	code, stdout, stderr = execute(c.t, append([]string{"apply", "-c", c.plan}, args...)...)
+	os.Stdout = old
+	_ = log.Close()
+	text, err := os.ReadFile(log.Name())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return code, stdout, stderr, string(text)
 }
 
 // tree are the files of the directory of the plan, with their contents.

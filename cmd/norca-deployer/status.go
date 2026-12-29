@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,8 @@ import (
 
 // newStatusCmd builds the `status` command.
 func newStatusCmd() *cobra.Command {
-	var format *string // set below, read when the command runs
+	var format *string  // set below, read when the command runs
+	var limit *[]string // this too
 	statusCmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show how the nodes, the cluster and the certificates are, and change nothing",
@@ -48,6 +50,12 @@ backup:read with a backup in the plan. For the machines of norca-join it also ne
 right to list the Variables of the namespace of node scaling. What the token may not read
 is unknown. For the moment of a request the token is in a private file on a server.
 
+With --limit, the lines of the nodes and of their certificates are those of the selected
+nodes, and only these and the servers are read. All other lines are about the whole cluster,
+so they are there too and count for the exit code.
+
+` + limitHelp + `
+
 Exit codes:
   0  all is well, or only unknown
   1  the command failed
@@ -61,15 +69,20 @@ With -o json an error has a document too, which has the key error.`,
 			if err := checkFormat(*format); err != nil {
 				return err
 			}
-			return runStatus(cmd, *format)
+			return runStatus(cmd, *format, *limit)
 		},
 	}
 	format = addOutputFlag(statusCmd)
 	statusCmd.Flags().String("token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
+	limit = addLimitFlag(statusCmd, "Read only the selected nodes and the servers")
 	return statusCmd
 }
 
-func runStatus(cmd *cobra.Command, format string) error {
+func runStatus(cmd *cobra.Command, format string, nodes []string) error {
+	limit, err := parseLimit(nodes)
+	if err != nil {
+		return err
+	}
 	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	// With JSON an error that ends the command has a document too.
 	failed := func(plan *config.DeploymentPlan, err error) error {
@@ -83,7 +96,18 @@ func runStatus(cmd *cobra.Command, format string) error {
 	if err != nil {
 		return failed(plan, err)
 	}
+	selection, err := limit.Select(plan)
+	if err != nil {
+		return failed(plan, err)
+	}
 	runner := engine.NewRunner(plan, vault)
+	runner.Selection = selection
+	if selection != nil && format == formatText {
+		_, err := fmt.Fprint(out, limitedTo(selection, runner.HideSecrets()), "The lines of the other nodes and of their certificates are left out.\n")
+		if err != nil {
+			return err
+		}
+	}
 	ctx, stop := interruptReading(cmd.Context(), stderr)
 	report, err := runner.Status(ctx, token)
 	stop()
@@ -91,7 +115,13 @@ func runStatus(cmd *cobra.Command, format string) error {
 		return failed(plan, err)
 	}
 	reading := &statusReading{metadata: plan.Metadata, report: report, hostKeys: runner.Notes().NewHostKeys, err: err}
+	if selection != nil {
+		reading.limitedTo = slices.Clone(selection.Names)
+	}
 	hide := runner.HideSecrets()
+	for i := range reading.limitedTo {
+		reading.limitedTo[i] = hide(reading.limitedTo[i])
+	}
 	for _, name := range []*string{&reading.metadata.Name, &reading.metadata.Region, &reading.metadata.Datacenter} {
 		*name = hide(*name)
 	}
@@ -117,6 +147,8 @@ type statusReading struct {
 	hostKeys []engine.NewHostKey
 	// err ended the command before its end.
 	err error
+	// limitedTo names the nodes of a run with --limit, nil without one.
+	limitedTo []string
 }
 
 // statusLine is a line of the JSON output. The keys after detail are there when the fact is
@@ -161,6 +193,9 @@ type statusResult struct {
 	Cluster    string `json:"cluster"`
 	Region     string `json:"region"`
 	Datacenter string `json:"datacenter"`
+	// LimitedTo names the selected nodes of a run with --limit. Nodes and the node
+	// certificates have only them.
+	LimitedTo []string `json:"limited_to,omitempty"`
 	// Level is the worst level of all lines.
 	Level        string       `json:"level"`
 	Nodes        []statusLine `json:"nodes"`
@@ -184,7 +219,7 @@ func (r *statusReading) result() statusResult {
 		return res
 	}
 	s := r.report
-	res := statusResult{Cluster: r.metadata.Name, Region: r.metadata.Region, Datacenter: r.metadata.Datacenter, Level: s.Level,
+	res := statusResult{Cluster: r.metadata.Name, Region: r.metadata.Region, Datacenter: r.metadata.Datacenter, LimitedTo: r.limitedTo, Level: s.Level,
 		Nodes: lines(s.Nodes), Servers: lines(s.Servers), Clients: lines(s.Clients), OtherNodes: lines(s.OtherNodes),
 		Certificates: lines(s.Certificates), Backup: lines(s.Backup), Summary: r.summary()}
 	for _, k := range r.hostKeys {

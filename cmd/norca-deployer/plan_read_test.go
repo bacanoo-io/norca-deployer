@@ -714,7 +714,7 @@ func TestPlanText_Notes(t *testing.T) {
 	}
 	plan := &config.DeploymentPlan{}
 	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.0.0.1", Hostname: "c1"}}
-	r := newPlanReading(plan, nil, engine.Preview{Nodes: []engine.NodePlan{{Key: "c1", Host: "10.0.0.1", Role: "client", Error: "not compared: one\ntwo",
+	r := newPlanReading(unknownStatus(plan), nil, engine.Preview{Nodes: []engine.NodePlan{{Key: "c1", Host: "10.0.0.1", Role: "client", Error: "not compared: one\ntwo",
 		Changes: []engine.PlanChange{{Kind: "run", What: "firewall rules", DependsOn: "package nftables"}}}}},
 		engine.Notes{NewHostKeys: keys, Pending: []engine.Pending{{What: "the CA"}, {What: "the gossip key"}}, Refusals: []engine.Refusal{{Reason: "no server: \n - node [a]: x\n - node [b]: y"}}}, nil)
 	text := func(full bool) string {

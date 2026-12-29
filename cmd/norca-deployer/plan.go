@@ -29,6 +29,7 @@ type planFlags struct {
 	offline  bool
 	full     bool
 	detailed bool
+	limit    []string
 }
 
 // check refuses a command line that has no meaning. --offline reads no node, so it
@@ -40,7 +41,7 @@ func (f *planFlags) check(cmd *cobra.Command) error {
 	if !f.offline {
 		return nil
 	}
-	for _, name := range []string{"full", "detailed-exitcode", "token-file"} {
+	for _, name := range []string{"full", "detailed-exitcode", "token-file", "limit"} {
 		if cmd.Flags().Changed(name) {
 			return usageError{fmt.Errorf("--%s does not go with --offline, which reads no node", name)}
 		}
@@ -51,7 +52,8 @@ func (f *planFlags) check(cmd *cobra.Command) error {
 // newPlanCmd builds the `plan` command.
 func newPlanCmd() *cobra.Command {
 	var flags planFlags
-	var format *string // set below, read when the command runs
+	var format *string  // set below, read when the command runs
+	var limit *[]string // this too
 	planCmd := &cobra.Command{
 		Use:   "plan",
 		Short: "Show what apply would change on each node and in the cluster, and change nothing",
@@ -95,11 +97,18 @@ all of them answered or failed to, so an early interrupt shows no change.
 
 With -o json an error has a document too, which has the key error.
 
+With --limit, plan shows what an apply with the same --limit would change, and stops where
+that apply stops. It compares the selected nodes, and reads the servers to know whether they
+run. The cluster is left out, as such an apply changes nothing in it. The certificates and
+keys beside the plan are there, as every apply looks after them.
+
+` + limitHelp + `
+
 With --offline, plan connects to nothing. It shows the content of the plan and the nodes
 that earlier applies installed.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			flags.format = *format
+			flags.format, flags.limit = *format, *limit
 			if err := flags.check(cmd); err != nil {
 				return err
 			}
@@ -136,6 +145,7 @@ that earlier applies installed.`,
 	fl.BoolVar(&flags.full, "full", false, "Show every line of a difference; without it a file has at most 40")
 	fl.BoolVar(&flags.detailed, "detailed-exitcode", false, "Exit with 2 if there are changes or something was not compared, and with 3 if an apply would stop")
 	fl.String("token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
+	limit = addLimitFlag(planCmd, "Show only what an apply with the same --limit would change")
 
 	return planCmd
 }
@@ -174,10 +184,18 @@ func writeText(out io.Writer, text func(io.Writer)) error {
 
 // runPlan reads the nodes and the cluster and prints what an apply would change.
 func runPlan(cmd *cobra.Command, flags *planFlags) error {
+	limit, err := parseLimit(flags.limit)
+	if err != nil {
+		return err
+	}
 	plan, vault, token, err := loadPlan(cmd)
+	var selection *engine.Selection
+	if err == nil {
+		selection, err = limit.Select(plan)
+	}
 	if err != nil {
 		if flags.format == formatJSON {
-			read := newPlanReading(plan, nil, engine.Preview{}, engine.Notes{}, err)
+			read := newPlanReading(unknownStatus(plan), nil, engine.Preview{}, engine.Notes{}, err)
 			return errors.Join(err, writeReadJSON(cmd.OutOrStdout(), buildReadResult(plan, unknownStatus(plan), read)))
 		}
 		return err
@@ -186,13 +204,19 @@ func runPlan(cmd *cobra.Command, flags *planFlags) error {
 	runner := engine.NewRunner(plan, vault)
 	runner.PlanStacks = true
 	runner.FullDiff = flags.full
+	runner.Selection = selection
 
 	// An entry that fits no installed node is an error here, and for the preview a
 	// reason for which an apply stops.
 	report, reportErr := engine.InventoryReport(plan, vault)
+	report = limitReport(report, selection)
+	nodes := limitReport(unknownStatus(plan), selection)
 	if flags.format == formatText {
 		err := writeText(out, func(w io.Writer) {
 			hide := runner.HideSecrets()
+			if selection != nil {
+				fmt.Fprint(w, limitedTo(selection, hide))
+			}
 			printPlan(w, plan, false, hide)
 			if reportErr == nil {
 				printNodeStatus(w, report, hide)
@@ -206,7 +230,10 @@ func runPlan(cmd *cobra.Command, flags *planFlags) error {
 	ctx, stop := interruptReading(cmd.Context(), stderr)
 	preview, err := runner.Preview(ctx, token)
 	stop()
-	read := newPlanReading(plan, report, preview, runner.Notes(), err)
+	read := newPlanReading(nodes, report, preview, runner.Notes(), err)
+	if selection != nil {
+		read.limitedTo = selection.Names
+	}
 	if read.err == nil && reportErr != nil && len(read.notes.Refusals) == 0 {
 		read.err = reportErr
 	}
@@ -216,7 +243,7 @@ func runPlan(cmd *cobra.Command, flags *planFlags) error {
 
 	if flags.format == formatJSON {
 		if reportErr != nil {
-			report = unknownStatus(plan)
+			report = nodes
 		}
 		if err := writeReadJSON(out, buildReadResult(plan, report, read)); err != nil {
 			return err
