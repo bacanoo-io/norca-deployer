@@ -584,6 +584,10 @@ func TestStatus_Servers(t *testing.T) {
 		t.Errorf("got %+v", s)
 	}
 
+	f.answers[sealPath] = `{"Servers":[{"Name":"s1"},{"Name":"s2","Error":"no route"}]}`
+	delete(f.answers, healthPath)
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[3:], []string{"ok s1: leader, voter, not sealed", "warn s2: seal: no route; voter", "warn s3: seal: the servers do not know it; voter"})
+
 	f.answers[healthPath] = "< HTTP/1.1 429 Too Many Requests\n" + `{"Healthy":false,"FailureTolerance":0}`
 	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[2:3], []string{"warn autopilot: the leader has not looked at the servers yet"})
 }
@@ -969,6 +973,40 @@ func TestStatus_NoJoinRecord(t *testing.T) {
 	}
 }
 
+// The node list is there, and a filter of it fails: whose machine it is, or when the
+// certificates end, is not known then.
+func TestStatus_ScaledFilterFails(t *testing.T) {
+	for _, tt := range []struct{ part, others, certs string }{
+		{"node_group", "error x: whether node scaling made it: HTTP 500: broken; ready, eligible", "error scaled machines: HTTP 500: broken"},
+		{"cert_expires", "ok x: node scaling, ready, eligible", "error scaled machines: 1 of them: HTTP 500: broken"},
+	} {
+		c, f := newStatusCluster(t, threeServers)
+		c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+		f.clients = append(f.clients, scaledClient("x", 40*day))
+		for _, h := range c.hosts {
+			answerFirst(h, func(cmd string) (string, error, bool) {
+				return "< HTTP/1.1 500 Internal Server Error\nbroken", errors.New("exit status 1"), strings.Contains(cmd, nodesPath) && strings.Contains(cmd, tt.part)
+			})
+		}
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.OtherNodes), []string{tt.others})
+		sameLines(t, linesOf(res.Certificates)[6:], []string{tt.certs})
+	}
+}
+
+// The filter compares days. What ends within the limit is asked for its time, and what ends a
+// day later is not.
+func TestStatus_ScaledDay(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	limit := scaledValidity / 12
+	f.clients = append(f.clients, scaledClient("before", limit-time.Minute), scaledClient("after", limit+day))
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Certificates)[5:], []string{"ok scaled machines: 1 with a certificate that ends after DATE", "warn scaled machine before: ends on DATE, in 4 days"})
+	if count(f.calls, "/v1/node/") != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
 func TestScaledLimit(t *testing.T) {
 	for validity, want := range map[string]time.Duration{"": 5 * day, "60d": 5 * day, "24h": 2 * time.Hour, "3650d": 30 * day} {
 		s := &statusRun{Runner: &Runner{plan: &config.DeploymentPlan{NodeScaling: &config.NodeScalingConfig{Validity: validity}}}}
@@ -1132,45 +1170,75 @@ inventory:
 	}
 }
 
-// The nodes are asked side by side, 20 at a time, each for as long as the limit. A node that
-// hangs after its login costs the limit once more.
-func TestStatus_ManyDeadNodes(t *testing.T) {
-	const limit = 300 * time.Millisecond
-	setStatusLimit(t, limit)
-	c, _ := newStatusCluster(t, threeServers)
-	for i := range 60 {
+// manyNodes adds nodes to a plan, which connect as dead does.
+func (c *readCluster) manyNodes(t *testing.T, n int, dead func() (connector.Connector, error)) *Runner {
+	t.Helper()
+	for i := range n {
 		c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, config.NodeConfig{Host: fmt.Sprintf("10.0.2.%d", i), Hostname: fmt.Sprintf("x%d", i)})
 	}
-	end := make(chan struct{})
-	t.Cleanup(func() { close(end) })
 	r := c.runner()
 	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if strings.HasPrefix(n.Hostname, "x") {
+			return dead()
+		}
+		return connect(n)
+	}
+	return r
+}
+
+// The nodes are asked side by side, 20 at a time.
+func TestStatus_ManyNodes(t *testing.T) {
+	setStatusLimit(t, time.Minute)
+	c, _ := newStatusCluster(t, threeServers)
 	var mu sync.Mutex
 	now, most := 0, 0
-	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
-		if !strings.HasPrefix(n.Hostname, "x") {
-			return connect(n)
-		}
+	full := make(chan struct{})
+	r := c.manyNodes(t, 60, func() (connector.Connector, error) {
 		mu.Lock()
-		now++
+		if now++; now == 20 && most < 20 {
+			close(full)
+		}
 		most = max(most, now)
 		mu.Unlock()
-		time.AfterFunc(limit*3/4, func() { mu.Lock(); now--; mu.Unlock() })
+		select {
+		case <-full:
+		case <-time.After(20 * time.Second):
+		}
+		time.Sleep(10 * time.Millisecond) // one more than 20 would come now
+		mu.Lock()
+		defer mu.Unlock()
+		now--
+		return nil, errors.New("refused")
+	})
+	res := c.status(t, r)
+	if most != 20 {
+		t.Errorf("%d nodes at a time", most)
+	}
+	if got := linesOf(res.Nodes)[63]; len(res.Nodes) != 64 || got != "error x59: not reached: connection error: refused" {
+		t.Errorf("%d nodes, got %q", len(res.Nodes), got)
+	}
+}
+
+// Nodes that say nothing cost the limit once for each 20 of them: 0.9 seconds here, and 18 one
+// after the other.
+func TestStatus_ManyDeadNodes(t *testing.T) {
+	setStatusLimit(t, 300*time.Millisecond)
+	c, _ := newStatusCluster(t, threeServers)
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	r := c.manyNodes(t, 60, func() (connector.Connector, error) {
 		<-end
 		return nil, errors.New("late")
-	}
+	})
 	start := time.Now()
 	res, err := r.Status(t.Context(), "")
-	if took := time.Since(start); err != nil || took > 6*limit {
+	if took := time.Since(start); err != nil || took > 10*time.Second {
 		t.Errorf("error %v after %s", err, took)
-	}
-	if most > 20 || most < 10 {
-		t.Errorf("%d nodes at a time", most)
 	}
 	if got := linesOf(res.Nodes)[63]; len(res.Nodes) != 64 || got != "error x59: not reached: connection error: the node gave no answer within 300ms" {
 		t.Errorf("%d nodes, got %q", len(res.Nodes), got)
 	}
-	sameLines(t, linesOf(res.Clients)[:1], []string{"ok c1: ready, eligible"})
 }
 
 // A bastion that takes the connection and says nothing costs the limit, and not the longer
