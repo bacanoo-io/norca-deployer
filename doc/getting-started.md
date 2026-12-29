@@ -116,12 +116,12 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
 
    The output shows five stages: preparation, servers, server restarts, clients, and post-cluster tasks. See [How apply works](how-apply-works.md).
 
-5. **Use the cluster.** With ACLs enabled, the management token is in `.norca-deployer/management-token-<region>`. The file name has the region of the plan, or `global` if the plan names none. If a master key exists, the token is encrypted. The CA is `certs/norca-ca.pem`.
+5. **Use the cluster.** With ACLs enabled, the management token is in `.norca-deployer/management-token-<region>`. The file name has the region of the plan, or `global` if the plan names none. If a master key exists, the token is encrypted. `secret show-token` prints it in both cases. The CA is `certs/norca-ca.pem`.
 
    ```sh
    export NORCA_ADDR=https://<server>:4646
    export NORCA_CACERT=certs/norca-ca.pem
-   export NORCA_TOKEN=$(cat .norca-deployer/management-token-global)
+   export NORCA_TOKEN=$(norca-deployer secret show-token -c cluster-deploy.yaml)
    norca node status
    ```
 

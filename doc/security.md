@@ -213,7 +213,7 @@ The deployer writes the key to the server block (`encrypt`).
 
 With `security.acl.enabled: true`, the agents run with ACLs.
 
-With `auto_bootstrap: true`, the first `apply` runs `norca acl bootstrap` on the first server and stores the management token in `security.acl.management_token_output`. The default is `.norca-deployer/management-token-<region>`, with the region of the plan. Later runs read the stored token. The post-cluster tasks (policies, namespaces, secrets, the Rigger stack, GitOps) run with it.
+With `auto_bootstrap: true`, the first `apply` runs `norca acl bootstrap` on the first server and stores the management token in `security.acl.management_token_output`. The default is `.norca-deployer/management-token-<region>`, with the region of the plan. `norca-deployer secret show-token` prints the token, also if the file is encrypted. Later runs read the stored token. The post-cluster tasks (policies, namespaces, secrets, the Rigger stack, GitOps) run with it.
 
 The bootstrap uses a secret that the deployer chose and kept before it (`<token file>.pending`). So if the token could not be stored after the bootstrap, for example because of a full disk or a killed run, the next run stores it, after the cluster accepts it.
 
