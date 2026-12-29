@@ -475,6 +475,8 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- The error about another libvirt CA on the VM hosts says where the master key comes from. It named `.norca-deployer/`,
+  which never has it.
 - The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With
   `node_scaling.machine.install: boot`, the next `apply` writes the bootstrap Variable again, because the install script
   has this text.

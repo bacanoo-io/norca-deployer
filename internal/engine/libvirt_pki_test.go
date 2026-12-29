@@ -458,6 +458,11 @@ func TestLibvirtCACheckRefusesAnotherCA(t *testing.T) {
 		!strings.Contains(err.Error(), "ca_cert_path") {
 		t.Fatalf("err = %v", err)
 	}
+	// The key of the CA is in certs/, and the master key is in neither directory of the deployer.
+	if strings.Contains(err.Error(), ".norca-deployer/") || !strings.Contains(err.Error(), "restore certs/ from a backup") ||
+		!strings.Contains(err.Error(), "the same master key (.norca-deployer.key, --secret-key-file, --secret-key or NORCA_DEPLOYER_SECRET_KEY)") {
+		t.Errorf("the way out does not name the places: %v", err)
+	}
 	if matches, _ := filepath.Glob(filepath.Join(plan.BaseDir(), "certs", "libvirt-ca-*")); len(matches) > 0 {
 		t.Fatalf("files written: %v", matches)
 	}
