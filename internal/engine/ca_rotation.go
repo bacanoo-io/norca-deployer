@@ -244,7 +244,8 @@ func (f caRotationFiles) lock() (unlock func(), err error) {
 	case errors.Is(err, errFileLocked):
 		return nil, fmt.Errorf("another run works on the rotation of the cluster CA now, wait for its end: %s: %w", path, err)
 	case err != nil:
-		return nil, fmt.Errorf("the lock of the rotation of the cluster CA: %w", err)
+		return nil, fmt.Errorf("the lock of the rotation of the cluster CA: %w. If the file belongs to another user, correct its rights. "+
+			"If the directory is on a network drive without locks, move it to a local disk", err)
 	}
 	return unlock, nil
 }

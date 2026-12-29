@@ -1327,6 +1327,27 @@ func TestCARotationFiles_Lock(t *testing.T) {
 	unlock()
 }
 
+// A lock that cannot be made is not one that another run has, and waiting does not help.
+func TestCARotationFiles_LockCannotBeMade(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caPrepared)
+	path := c.path("certs/ca-rotation.lock")
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // no file can have this name now
+		t.Fatal(err)
+	}
+	_, err := c.files().lock()
+	if err == nil || errors.Is(err, errFileLocked) {
+		t.Fatalf("got %v", err)
+	}
+	for _, w := range []string{path, "rights", "network drive", "local disk"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("%v\nwants %q", err, w)
+		}
+	}
+}
+
 const lockHolder = "NORCA_DEPLOYER_TEST_LOCK"
 
 // The lock of a run that was killed is free: nobody has to remove a file.
