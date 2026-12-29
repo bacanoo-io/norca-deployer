@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // sameLoaded compares two plans of different files: where the files are, and
@@ -389,12 +391,26 @@ func TestSaveToFile_Variables(t *testing.T) {
 		t.Errorf("the name is %q, the written plan:\n%s", again.Metadata.Name, text)
 	}
 
-	// A plan without such a text is written as before.
-	p = mustParse(t, FormatYAML, keysPlanHead+"scripts: [{name: a, phase: post_install, inline: \"echo ${region} $${x}\"}]\n")
-	if text, again = load(t, p); !strings.Contains(text, "echo ${region} $${x}") {
-		t.Errorf("the written plan:\n%s", text)
+	// A plan without such a text is written once: YAML loses an empty line each
+	// time that it reads and writes one.
+	p = mustParse(t, FormatYAML, keysPlanHead+"scripts: [{name: a, phase: post_install, inline: \"echo ${region} $${x}\", env: {A: \"\\n\"}}]\n")
+	want, err := yaml.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	sameLoaded(t, again, p)
+	if text, _ = load(t, p); text != string(want) {
+		t.Errorf("the written plan:\n%s\nwant\n%s", text, want)
+	}
+
+	// The YAML of some texts cannot be read again. Then there is no file.
+	p.Scripts[0].Inline = "\n\techo a\necho b\n"
+	saved := filepath.Join(t.TempDir(), "saved.yaml")
+	if err := p.SaveToFile(saved); err == nil {
+		t.Error("a file that cannot be read is no error")
+	}
+	if _, err := os.Stat(saved); !os.IsNotExist(err) {
+		t.Errorf("the file is there: %v", err)
+	}
 }
 
 // The variables of a plan do not change what a file of the inventory is: two

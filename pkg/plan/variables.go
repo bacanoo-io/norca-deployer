@@ -101,9 +101,6 @@ func givenTwice(block *yaml.Node) error {
 
 	for i := 0; i+1 < len(block.Content); i += 2 {
 		k := block.Content[i]
-		if k.ShortTag() == mergeTag {
-			continue
-		}
 
 		name := resolveNode(k).Value
 		if first, ok := lines[name]; ok {
@@ -166,13 +163,10 @@ func variablesOfHCL(file *ast.File) (*variables, error) {
 			return nil, fmt.Errorf("%s: given 2 times (lines %d and %d)", join(variablesKey, name), v.values[name].Line, item.Pos().Line)
 		}
 
-		value := &yaml.Node{Kind: yaml.MappingNode} // net "label" { ... }
-
-		if len(item.Keys) == 1 {
-			var err error
-			if value, err = hclValue(item.Val); err != nil {
-				return nil, fmt.Errorf("%s: %w", join(variablesKey, name), err)
-			}
+		// With a label (net "x" { ... }) the value is always a block.
+		value, err := hclValue(item.Val)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", join(variablesKey, name), err)
 		}
 
 		if err := v.add(name, value, 0); err != nil {
@@ -470,7 +464,7 @@ func (v *variables) replaceIn(doc *yaml.Node, t reflect.Type) (*yaml.Node, error
 
 // escapeReferences gives each text of a written plan that looks like a
 // reference the second $ that the text had in its file, so that the plan loads
-// to the same one again.
+// to the same one again. A plan that cannot be read is an error.
 func escapeReferences(data []byte) ([]byte, error) {
 	doc, err := parseYAML(data)
 	if err != nil || doc == nil {
@@ -559,8 +553,6 @@ func (w *replaceWalk) replaceNode(n *yaml.Node, t reflect.Type, path string, inL
 		if err != nil || !changed {
 			return n, err
 		}
-
-		value.Line, value.Column = n.Line, n.Column
 
 		return value, nil
 	case yaml.SequenceNode:

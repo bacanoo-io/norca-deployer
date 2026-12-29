@@ -454,6 +454,9 @@ func TestParse_VariablesInKeys(t *testing.T) {
 	if got, err := binding("binding \"${var.x}\" {"); err != nil || got != "${var.x}" {
 		t.Errorf("a label became %q, %v", got, err)
 	}
+	if got, err := binding("binding \"\\tx\\ny\" {"); err != nil || got != "\tx\ny" {
+		t.Errorf("a label of two lines became %q, %v", got, err)
+	}
 	if got, err := binding("binding {\n    name = \"${var.x}\""); err != nil || got != "one" {
 		t.Errorf("the key name is %q, %v", got, err)
 	}
@@ -482,6 +485,8 @@ func TestParse_VariablesWrongType(t *testing.T) {
 		{"text for a number", `network: {ports: {http: "${var.text}"}}`, "network {\n  ports {\n    http = \"${var.text}\"\n  }\n}",
 			"network.ports.http", []string{`"text"`, "a text", "takes a number"}},
 		{"longer text for a number", `network: {ports: {http: "4${var.num}"}}`, "network {\n  ports {\n    http = \"4${var.num}\"\n  }\n}",
+			"network.ports.http", []string{`"${var.num}"`, "a longer text", "takes a number"}},
+		{"escaped text for a number", `network: {ports: {http: "$${var.x}${var.num}"}}`, "network {\n  ports {\n    http = \"$${var.x}${var.num}\"\n  }\n}",
 			"network.ports.http", []string{`"${var.num}"`, "a longer text", "takes a number"}},
 		{"true for a number", `network: {ports: {http: "${var.on}"}}`, "network {\n  ports {\n    http = \"${var.on}\"\n  }\n}",
 			"network.ports.http", []string{`"on"`, "true or false", "takes a number"}},
@@ -549,6 +554,24 @@ func TestParse_VariablesWrongType(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A text with $${ is a text like any other for a key with another type, and a
+// value with a tag of its own is no text: a reference in it is not replaced.
+func TestParse_VariablesNoReference(t *testing.T) {
+	const vars = "variables: {x: 1, text: aGk=}\n" + keysPlanHead
+	for src, want := range map[string]string{
+		`network: {ports: {http: "$${var.x}"}}`:    "cannot unmarshal",
+		`metadata: {name: !!binary "${var.text}"}`: "base64",
+	} {
+		if _, err := Parse([]byte(vars+src), FormatYAML, ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", src, err, want)
+		}
+	}
+	const hcl = "network {\n  ports {\n    http = \"$${var.x}\"\n  }\n}\n"
+	if _, err := Parse([]byte(hcl), FormatHCL, ""); err == nil || !strings.Contains(err.Error(), "network.ports.http: expected a number") {
+		t.Errorf("hcl: %v", err)
 	}
 }
 
@@ -653,6 +676,12 @@ func TestDecodeInto_NoVariables(t *testing.T) {
 			block := map[Format]string{FormatHCL: "variables {\n  x = 1\n}\n", FormatYAML: "variables: {x: 1}\n", FormatJSON: `{"variables": {"x": 1}}`}[format]
 			if err := DecodeInto([]byte(block), format, &target); err == nil || !strings.Contains(err.Error(), `unknown key "variables"`) {
 				t.Errorf("a file that is no plan has variables: %v", err)
+			}
+			if format != FormatHCL {
+				return
+			}
+			if err := DecodeInto([]byte("name = var.x\n"), format, &target); err == nil || strings.Contains(err.Error(), "${var.name}") {
+				t.Errorf("a hint about references that the file cannot have: %v", err)
 			}
 		})
 	}

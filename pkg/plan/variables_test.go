@@ -427,6 +427,7 @@ func TestVariablesOf_Errors(t *testing.T) {
 		{"name with a space, yaml", FormatYAML, "variables:\n  a b: x\n", []string{`"a b"`, "a letter or _"}},
 		{"name that is a list, yaml", FormatYAML, "variables:\n  ? [a]\n  : x\n", []string{"a letter or _"}},
 		{"name twice, yaml", FormatYAML, "variables:\n  net: 1\n  net: 2\n", []string{"variables.net: given 2 times (lines 2 and 3)"}},
+		{"merge twice, yaml", FormatYAML, "variables:\n  <<: {a: 1}\n  <<: {b: 1}\n", []string{"variables.<<: given 2 times (lines 2 and 3)"}},
 		{"text, yaml", FormatYAML, "variables: a\n", []string{"variables (line 1): expected a block"}},
 		{"list, yaml", FormatYAML, "variables: [a]\n", []string{"variables (line 1): expected a block"}},
 		{"binary, yaml", FormatYAML, "variables:\n  net: !!binary aGk=\n", []string{"variables.net (line 2): ", "!!binary"}},
