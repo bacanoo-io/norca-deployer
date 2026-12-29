@@ -413,3 +413,34 @@ func checkEntries(f *fakeNorca, n int) []*CheckEntry {
 	}
 	return out
 }
+
+// CheckStack only asks: it sends nothing to be planned, and says when the servers
+// do not answer it.
+func TestCheckStack(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		f         *fakeNorca
+		unchanged bool
+		isNew     bool
+		reason    string
+		status    int
+	}{
+		{"unchanged", &fakeNorca{checkAnswers: map[string]string{"demo": checkUnchanged}}, true, false, "", 0},
+		{"new", &fakeNorca{checkAnswers: map[string]string{"demo": checkReasonNew}}, false, true, checkReasonText(checkReasonNew), 0},
+		{"the values", &fakeNorca{checkAnswers: map[string]string{"demo": checkReasonValues}}, false, false, checkReasonText(checkReasonValues), 0},
+		{"refused", &fakeNorca{refuse: http.StatusForbidden}, false, false, "", http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := (&Runner{Client: tt.f}).CheckStack(t.Context(), stackRun())
+			if (err != nil) != (tt.status != 0) || StatusOf(err) != tt.status {
+				t.Fatalf("error %v, status %d", err, StatusOf(err))
+			}
+			if c.Unchanged != tt.unchanged || c.IsNew() != tt.isNew || c.SendReason() != tt.reason {
+				t.Errorf("got %+v", c)
+			}
+			if calls := tt.f.called(); len(calls) != 1 || calls[0] != checkCall+"?region=eu" {
+				t.Errorf("calls %v", calls)
+			}
+		})
+	}
+}

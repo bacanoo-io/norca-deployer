@@ -5,6 +5,7 @@ package gitops
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,6 +99,10 @@ const (
 // of the servers in progress: the binding retries the commit after its
 // backoff.
 var ErrRetryLater = errors.New("retry later")
+
+// ErrOperationRuns is the error of a run that waited long enough for another
+// operation of its stack. It is an ErrRetryLater too.
+var ErrOperationRuns = fmt.Errorf("%w: another operation of the stack still runs", ErrRetryLater)
 
 // Event is a step of a run, for the log of the caller. Stack, Commit and
 // Operation are set once the run knows them.
@@ -309,6 +314,9 @@ type StackRun struct {
 	// apply is made of, not on an older one. A plan with nothing to do is
 	// not checked.
 	Check func(*StackPlan) error
+	// ConflictWait is how long the run waits for another operation of the
+	// stack; 0 is deployTimeout.
+	ConflictWait time.Duration
 	// Isolation, when set, asks the servers before the stack is sent: no
 	// signature vouches for its files, so they are sent only to servers
 	// that evaluate stacks in a process of their own (Runner.Run sets it).
@@ -538,6 +546,15 @@ const runningOperation = "has a running operation"
 // that no release owns: made by hand, or by norca-deployer apply of a node
 // plan (ReleaseOwnerNone of Norca).
 const Unowned = "(no release)"
+
+// StatusOf is the HTTP status of an error that is an answer of the servers, 0 for
+// another one.
+func StatusOf(err error) int {
+	if e, ok := errors.AsType[*apiError](err); ok {
+		return e.Status
+	}
+	return 0
+}
 
 // TakeOverMark is how a text plan marks a change of a resource an apply
 // would take over: "(takes over: <owner>)" for one of another release,
@@ -1749,17 +1766,18 @@ func (s *stackSync) apply(ctx context.Context) (*operation, error) {
 // waitForOther waits before the next try while another operation of the
 // stack runs, as cause says.
 func (s *stackSync) waitForOther(ctx context.Context, phase string, cause error) error {
-	now := time.Now()
+	now, limit := time.Now(), cmp.Or(s.run.ConflictWait, deployTimeout)
 	if s.conflictSince.IsZero() {
 		s.conflictSince = now
-		s.report(phase, "another operation of the stack runs (%v): waiting for its end, %s at most", cause, deployTimeout)
+		s.report(phase, "another operation of the stack runs (%v): waiting for its end, %s at most", cause, limit)
 	}
-	if now.Sub(s.conflictSince) >= deployTimeout {
+	rest := limit - now.Sub(s.conflictSince)
+	if rest <= 0 {
 		// The commit is good: the next poll tries again (ErrRetryLater),
 		// not only a new commit.
-		return s.errorf("%w: another operation of the stack still runs after %s: %w", ErrRetryLater, deployTimeout, cause)
+		return s.errorf("%w after %s: %w", ErrOperationRuns, limit, cause)
 	}
-	if err := sleep(ctx, conflictWait); err != nil {
+	if err := sleep(ctx, min(conflictWait, rest)); err != nil {
 		return s.errorf("waiting for another operation of the stack: %w", err)
 	}
 	return nil

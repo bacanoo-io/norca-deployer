@@ -1159,3 +1159,26 @@ func TestSync_AFailedOperationIsNotTransient(t *testing.T) {
 		})
 	}
 }
+
+// ConflictWait is how long a run waits for another operation, to the second.
+func TestPlan_ConflictWait(t *testing.T) {
+	for _, tt := range []struct {
+		wait, want time.Duration
+	}{{0, deployTimeout}, {30 * time.Second, 30 * time.Second}, {7 * time.Second, 7 * time.Second}} {
+		t.Run(tt.wait.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeNorca{plans: []fakeAnswer{conflict}}
+				run := stackRun()
+				run.ConflictWait = tt.wait
+				start := time.Now()
+				_, _, err := (&Runner{Client: f}).Plan(t.Context(), run)
+				if !errors.Is(err, ErrOperationRuns) || !errors.Is(err, ErrRetryLater) || !strings.Contains(err.Error(), "still runs after "+tt.want.String()) {
+					t.Errorf("error %v", err)
+				}
+				if waited := time.Since(start); waited != tt.want {
+					t.Errorf("waited %s, want %s", waited, tt.want)
+				}
+			})
+		})
+	}
+}

@@ -87,6 +87,31 @@ func (c StackCheck) SendReason() string {
 	return checkReasonText(c.Reason)
 }
 
+// IsNew says that the servers have no record of an apply of the stack.
+func (c StackCheck) IsNew() bool { return c.Reason == checkReasonNew }
+
+// CheckStack asks the servers whether a stack changed since they applied it last.
+// They compare digests with their state and store nothing, and get no value of a
+// variable. In contrast to CheckStacks a check that fails is an error.
+func (r *Runner) CheckStack(ctx context.Context, run *StackRun) (StackCheck, error) {
+	s, err := r.newSync(ctx, run)
+	if err != nil {
+		return StackCheck{}, err
+	}
+	entry, err := s.checkEntry(ctx)
+	if err != nil {
+		return StackCheck{}, err
+	}
+	if entry.sent {
+		return StackCheck{}, s.errorf("a published stack has no package to compare")
+	}
+	answers, err := postCheck(ctx, entry.client, entry.region, []stackCheck{entry.check})
+	if err != nil {
+		return StackCheck{}, s.errorf("the check of the stack: %w", err)
+	}
+	return answers[0], nil
+}
+
 // checkReasonText is a reason of the servers' check in words; "" for none.
 func checkReasonText(reason string) string {
 	switch reason {
@@ -315,11 +340,12 @@ func postCheck(ctx context.Context, client APIClient, region string, stacks []st
 
 	out := make([]StackCheck, len(stacks))
 
-	for i, res := range resp.Results {
-		out[i] = StackCheck{Stack: stacks[i].Stack}
+	for i, asked := range stacks {
+		res := resp.Results[i]
+		out[i] = StackCheck{Stack: asked.Stack}
 
 		switch {
-		case res.Stack != stacks[i].Stack || res.Namespace != cmp.Or(stacks[i].Namespace, checkDefaultNamespace):
+		case res.Stack != asked.Stack || res.Namespace != cmp.Or(asked.Namespace, checkDefaultNamespace):
 			// An answer of another stack, or of the same name in another
 			// namespace, tells nothing of this one: sent.
 		case res.Answer == checkUnchanged:
