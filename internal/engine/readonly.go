@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -131,10 +133,11 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	r.probeAll(ctx, all)
 	// The checks go through the nodes one after the other, and each node that
 	// does not answer any more would hold them up. So all are asked at once
-	// first: a connection whose limit is over fails at once from then on.
+	// first, with the questions of the checks: a connection whose limit is over fails
+	// at once from then on.
 	r.eachNode(all, func(t *target) {
-		if t.err == nil {
-			_ = connector.Answers(t.conn)
+		if t.err == nil && connector.Answers(t.conn) == nil {
+			r.askAhead(t)
 		}
 	})
 	for _, check := range r.checksBeforeChange(masters, all) {
@@ -158,6 +161,31 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	}
 	return masters, clients, nil
+}
+
+// askAhead asks a node what checksBeforeChange will ask it, and drops the answers. A
+// node can answer one question and hang at the next, for example at a file on a disk
+// that is gone. TestPreviewNodes_HangInChecks has these questions.
+func (r *Runner) askAhead(t *target) {
+	if r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster) && t.facts != nil {
+		_, _ = r.migrationAddress(t)
+		_, _, _ = libvirt.ReadRecord(t.conn)
+	}
+	if _, _, ok := discovery.InterfaceSelector(&r.plan.Network); ok && !t.isWindows() && t.needsClient() {
+		_, _ = connector.Query(t.conn, interfaceAddresses)
+	}
+	if r.ca != nil || r.newCA {
+		_, _ = nodeCA(t.conn, joinPath(t.paths, t.paths.TLSDir, "ca.pem"))
+	}
+	if r.ca != nil && r.reading.noCAKey {
+		if id, err := r.nodeIdentity(t); err == nil {
+			certPath, keyPath := t.nodeCertPaths()
+			_, _ = r.certDue(t.conn.ReadFile, certPath, keyPath, id)
+		}
+	}
+	if (r.libvirtCA != nil || r.newLibvirtCA) && !t.isWindows() && r.plan.LibvirtSelects(t.node, t.isMaster) {
+		_, _ = nodeCA(t.conn, libvirtHostCAPath)
+	}
 }
 
 // readNode is prepareNode with what an apply does on the node after the restart.

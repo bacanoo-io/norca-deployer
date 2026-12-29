@@ -144,6 +144,9 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 	return spec, warnings
 }
 
+// interfaceAddresses shows the IPv4 addresses of each interface of a node.
+const interfaceAddresses = "ip -4 -o addr show 2>/dev/null || true"
+
 // resolveAllocMigrateAddresses reads, once after the preflight and before
 // any node is prepared, the real cluster address of every reachable client
 // node whose address in the plan is an interface template
@@ -185,7 +188,7 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 			missed = append(missed, t.node.Host)
 			continue
 		}
-		out, err := connector.Query(t.conn, "ip -4 -o addr show 2>/dev/null || true")
+		out, err := connector.Query(t.conn, interfaceAddresses)
 		if err != nil {
 			r.allocMigrateUnreached[key] = true
 			missed = append(missed, t.node.Host)
