@@ -27,6 +27,7 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -118,14 +119,23 @@ var (
 
 // deployerNote is what the deployer keeps on a node for itself. A plan does not
 // name it.
-var deployerNote = regexp.MustCompile(`^/var/lib/norca-deployer/(cli-|cni-plugins|scripts$|scripts/\w+\.sha256$)|\\norca-deployer\\|/server-key\.pem$|/client-key\.pem$`)
+var deployerNote = regexp.MustCompile(`^/var/lib/norca-deployer/(cli-|cni-plugins|libvirt$|restart-pending$|scripts$|scripts/\w+\.(sha256|env)$)|\\norca-deployer\\`)
+
+// besideCert are the files that go with a certificate: its key, and the copies on a VM
+// host. A plan names only the certificate that the apply writes.
+func besideCert(p string) bool {
+	return strings.HasSuffix(p, "/server-key.pem") || strings.HasSuffix(p, "/client-key.pem") ||
+		slices.Contains(slices.Concat(libvirtHostCertCopies[1:], libvirtHostKeyCopies), p)
+}
+
+type applyCommand struct {
+	re   *regexp.Regexp
+	what string
+}
 
 // applyCommands name the commands of an apply as a plan does, "" for one that a
 // plan tells of by the file that it is about, or that reads.
-var applyCommands = []struct {
-	re   *regexp.Regexp
-	what string
-}{
+var applyCommands = []applyCommand{
 	{regexp.MustCompile(`(?s)^# apply: ([^\n]+)\n`), "$1"},
 	{regexp.MustCompile(`(?s)^set -a\n.*/scripts/(\w+)\.env'\n`), "script $1 runs"},
 	{chownRe, "the owner of $2 becomes $1"},
@@ -134,13 +144,21 @@ var applyCommands = []struct {
 	{regexp.MustCompile(`rc-update add (norca-nftables) boot`), "firewall: $1 starts at boot"},
 	{regexp.MustCompile(`^\$svc = Get-Service`), "windows service: norca service"},
 	{regexp.MustCompile(`systemctl restart norca |rc-service norca restart |Start-Service -Name norca`), "RESTART"},
+	{regexp.MustCompile(`^systemctl restart '(libvirtd.service)'$`), "libvirt: $1 restart"},
+	{regexp.MustCompile(`^systemctl try-restart '(libvirtd.service)'$`), "libvirt: $1 restart where they run"},
+	{regexp.MustCompile(`^i=0; until .* systemctl start '(libvirtd-tls.socket)'; do`), "libvirt: $1 started"},
+	{regexp.MustCompile(`^timeout 20 virsh |^for s in ('[\w.-]+' ?)+; do systemctl is-active `), ""},
+	{regexp.MustCompile(`^if \(Test-Path -LiteralPath '([^']+\.new)'\) \{ Remove-Item -Force -LiteralPath '([^']+\.new)' \}$`), ""},
 	// The commands of healthyAgent.
 	{regexp.MustCompile(`/v1/(agent/health|status/)|'operator' 'api'`), ""},
-	{regexp.MustCompile(`^(# check: |# when: |sha256sum |mv -f |rm -f |nft -f |Remove-Item )`), ""},
+	{regexp.MustCompile(`^(# check: |# when: |# remove: |sha256sum |mv -f |rm -f |Remove-Item )`), ""},
+	{regexp.MustCompile(`^nft -f `), nftLoaded},
 	// The rights of the directories of Windows, which have tests of their own
 	// (TestPrepareWindowsDirs_Preview).
 	{regexp.MustCompile(`^\$ErrorActionPreference='Stop';\$ok=`), ""},
 }
+
+const nftLoaded = "firewall: the nftables table inet norca is loaded again"
 
 // What the preview of a new cluster lists is what the apply does, a preview after
 // the apply is empty, and it then finds each file that somebody changed: for a
@@ -158,11 +176,11 @@ func TestPreview_AgreesWithApply(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newReadCluster(t, tt.plan)
-			before, asked := map[string]map[string][]byte{}, map[string][]string{}
+			before, asked := map[string]hostState{}, map[string][]string{}
 			for host, h := range c.hosts {
 				h.probe = tt.probe
 				agreeHost(h)
-				before[host] = maps.Clone(h.files)
+				before[host] = h.state()
 			}
 			first := c.preview(t)
 			for host, h := range c.hosts {
@@ -208,7 +226,7 @@ func TestPreview_AgreesWithApply(t *testing.T) {
 // compared says whether an apply compares a file of the node. The file of a script
 // that ran is not looked at again, its digest beside it is.
 func compared(p string) bool {
-	return !deployerNote.MatchString(p) && !strings.HasSuffix(p, "/scripts/early.sh") && !strings.HasSuffix(p, "/scripts/late.sh")
+	return !deployerNote.MatchString(p) && !besideCert(p) && !strings.HasSuffix(p, "/scripts/early.sh") && !strings.HasSuffix(p, "/scripts/late.sh")
 }
 
 // counted are the differences of a node.
@@ -222,40 +240,79 @@ func counted(n NodePlan) []string {
 	return res
 }
 
-// agrees compares the plan of a new node with what the apply did there: the
-// files, the directories and the commands that the preview did not run itself.
-func agrees(t *testing.T, n NodePlan, before map[string][]byte, asked []string, h *previewHost) {
-	t.Helper()
-	var paths, runs []string
+// hostState is what a host has at one moment.
+type hostState struct {
+	files map[string][]byte
+	dirs  map[string]bool
+	table string
+}
+
+func (h *previewHost) state() hostState {
+	return hostState{maps.Clone(h.files), maps.Clone(h.dirs), h.table}
+}
+
+// since are the files and directories that differ from before, as a plan names them.
+func (h *previewHost) since(before hostState) []string {
+	var res []string
+	for p, data := range h.files {
+		old, had := before.files[p]
+		switch {
+		case deployerNote.MatchString(p) || besideCert(p) || had && slices.Equal(old, data):
+		case had:
+			res = append(res, "update "+p)
+		default:
+			res = append(res, "create "+p)
+		}
+	}
+	for p := range before.files {
+		if _, ok := h.files[p]; !ok && !deployerNote.MatchString(p) && !strings.HasSuffix(p, connector.PendingSuffix) {
+			res = append(res, "delete "+p)
+		}
+	}
+	for p := range h.dirs {
+		if !before.dirs[p] && p != cliStateDir && !strings.HasSuffix(p, `\norca-deployer`) && !deployerNote.MatchString(p) {
+			res = append(res, "create "+p)
+		}
+	}
+	return res
+}
+
+// reasonRe finds what a plan does and why.
+var reasonRe = regexp.MustCompile(`^(libvirt: \S+ restart(?: where they run)?|firewall: the nftables table .* is loaded again)(?: \(|, ).*$`)
+
+// told are the files and directories of a plan, and the rest of it.
+func told(n NodePlan) (paths, runs []string) {
 	for _, c := range n.Changes {
 		switch {
 		case c.Kind != string(connector.ChangeRun) && (strings.HasPrefix(c.What, "/") || strings.HasPrefix(c.What, `C:\`)):
 			paths = append(paths, c.Kind+" "+c.What)
 		default:
-			runs = append(runs, c.What)
+			runs = append(runs, reasonRe.ReplaceAllString(c.What, "$1"))
 		}
 	}
-	var wrote []string
-	for p, data := range h.files {
-		old, had := before[p]
-		switch {
-		case deployerNote.MatchString(p) || had && slices.Equal(old, data):
-		case had:
-			wrote = append(wrote, "update "+p)
-		default:
-			wrote = append(wrote, "create "+p)
-		}
+	return paths, runs
+}
+
+// agrees compares the plan of a new node with what the apply did there: the
+// files, the directories and the commands that the preview did not run itself.
+func agrees(t *testing.T, n NodePlan, before hostState, asked []string, h *previewHost) {
+	t.Helper()
+	did := agreesPaths(t, n, before, asked, h)
+	_, runs := told(n)
+	if n.Restart {
+		runs = append(runs, "RESTART")
 	}
-	for p := range before {
-		if _, ok := h.files[p]; !ok {
-			wrote = append(wrote, "delete "+p)
-		}
-	}
-	for p := range h.dirs {
-		if p != cliStateDir && !strings.HasSuffix(p, `\norca-deployer`) && !deployerNote.MatchString(p) {
-			wrote = append(wrote, "create "+p)
-		}
-	}
+	runs = append(runs, nftLoaded) // told by its file
+	missing(t, n.Host+": the apply runs, and the plan does not tell", did, runs)
+}
+
+// agreesPaths is agrees for a node that an apply set up before. The apply runs its steps
+// again there, also those that change nothing and that a plan does not name. It returns
+// what the apply ran.
+func agreesPaths(t *testing.T, n NodePlan, before hostState, asked []string, h *previewHost) []string {
+	t.Helper()
+	paths, runs := told(n)
+	wrote := h.since(before)
 	missing(t, n.Host+": the apply does, and the plan does not tell", wrote, paths)
 	missing(t, n.Host+": the plan tells, and the apply does not", paths, wrote)
 
@@ -278,11 +335,15 @@ func agrees(t *testing.T, n NodePlan, before map[string][]byte, asked []string, 
 			t.Errorf("%s: the apply runs a command that this test does not know: %.300s", n.Host, cmd)
 		}
 	}
-	if n.Restart {
-		runs = append(runs, "RESTART")
-	}
-	missing(t, n.Host+": the apply runs, and the plan does not tell", did, runs)
 	missing(t, n.Host+": the plan tells, and the apply does not run", runs, did)
+	if got := slices.Contains(did, "RESTART"); got != n.Restart {
+		t.Errorf("%s: the agent restarted: %t, the plan told %t (%s)", n.Host, got, n.Restart, n.Reason)
+	}
+	byFile := func(s string) bool { return strings.HasSuffix(s, " "+firewall.NFTRulesetPath) }
+	if h.table != before.table && !slices.Contains(runs, nftLoaded) && !slices.ContainsFunc(paths, byFile) {
+		t.Errorf("%s: the apply changes the nftables table, and the plan does not tell", n.Host)
+	}
+	return did
 }
 
 func missing(t *testing.T, what string, of, in []string) {
