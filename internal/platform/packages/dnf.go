@@ -114,10 +114,42 @@ func DnfInstallCommand(targets []string, refresh bool) string {
 	return strings.Join(args, " ")
 }
 
+// dnfLockQueries are the shell functions that read the versionlock entries.
+const dnfLockQueries = `# dnf_versionlock_ok is true when dnf has its versionlock command (dnf5, or
+# dnf 4 with its plugin).
+dnf_versionlock_ok() {
+  dnf -q --disablerepo='*' versionlock list >/dev/null 2>&1
+}
+
+# dnf_locks prints the names of the packages a versionlock entry holds:
+# dnf 4 lists NAME-EPOCH:VERSION-RELEASE.*, dnf5 "Package name: NAME". It
+# prints nothing without the versionlock command.
+dnf_locks() {
+  dnf -q --disablerepo='*' versionlock list 2>/dev/null | awk '
+    /^Package name: / { print $3; next }
+    /^[#!]/ || NF != 1 { next }
+    {
+      n = split($1, part, "-")
+      if (n < 3) next
+      name = part[1]
+      for (i = 2; i <= n - 2; i++) name = name "-" part[i]
+      print name
+    }'
+}
+
+`
+
+// dnfRead is dnf for a query of a plan, which must not write into the cache.
+// Without -C dnf 4 writes the list of the repositories whose metadata are old, its
+// plugin for the completion of the shell keeps a database of all packages there,
+// and dnf5 (build_cache) the metadata in the form of its solver. A dnf that does
+// not know the plugin or the option only warns.
+const dnfRead = "dnf -C -q --setopt=build_cache=0 --disableplugin=generate_completion_cache "
+
 // dnfFunctions are the shell functions of the dnf steps. The versionlock
 // commands are those of dnf 4 (its plugin) and dnf5 alike, with every
 // repository disabled: they work on the installed packages, offline.
-const dnfFunctions = `# dnf_busy prints another dnf, yum or rpm process, and is false when none
+var dnfFunctions = `# dnf_busy prints another dnf, yum or rpm process, and is false when none
 # runs. One that ended, and that its parent has not asked for yet (state Z),
 # holds no lock.
 dnf_busy() {
@@ -201,29 +233,7 @@ dnf_require() {
   rpm_has "$1" "$2" || die "package $1${2:+ $2} is installed from the local file $3 on the deployer machine: install it into the image first"
 }
 
-# dnf_versionlock_ok is true when dnf has its versionlock command (dnf5, or
-# dnf 4 with its plugin).
-dnf_versionlock_ok() {
-  dnf -q --disablerepo='*' versionlock list >/dev/null 2>&1
-}
-
-# dnf_locks prints the names of the packages a versionlock entry holds:
-# dnf 4 lists NAME-EPOCH:VERSION-RELEASE.*, dnf5 "Package name: NAME". It
-# prints nothing without the versionlock command.
-dnf_locks() {
-  dnf -q --disablerepo='*' versionlock list 2>/dev/null | awk '
-    /^Package name: / { print $3; next }
-    /^[#!]/ || NF != 1 { next }
-    {
-      n = split($1, part, "-")
-      if (n < 3) next
-      name = part[1]
-      for (i = 2; i <= n - 2; i++) name = name "-" part[i]
-      print name
-    }'
-}
-
-# dnf_held NAME is true when the package is in the list of dnf_locks that
+` + dnfLockQueries + `# dnf_held NAME is true when the package is in the list of dnf_locks that
 # the caller put into dnf_held_list.
 dnf_held() {
   printf '%s\n' "$dnf_held_list" | grep -qxF -- "$1"
@@ -247,15 +257,19 @@ dnf_same_repo() {
 
 # dnf_plan NAME VERSION says in a plan what the install does with a package
 # that is not as it must be. The version of the repositories comes from the
-# metadata that the node has: a plan downloads none.
+# metadata that the node has: a plan downloads none. dnf list obeys the
+# priorities of the repositories, as the install does; a repoquery does not. A
+# line of it is NAME.ARCH VERSION REPOSITORY.
 dnf_plan() {
   dnf_to=$2
   if [ -z "$dnf_to" ] && [ -z "$plan_after" ]; then
-    dnf_to=$(dnf -C -q repoquery --latest-limit 1 --qf '%{evr}\n' "$1" 2>/dev/null | awk 'NF && !n++')
+    dnf_to=$(` + dnfRead + `list --available "$1" 2>/dev/null | awk -v p="$1." 'index($1, p) == 1 && substr($1, length(p) + 1) !~ /[.]/ && !n++ { print $2 }')
   fi
   plan_package "$1" "$(rpm_versions "$1" | sed '1!d;s/^0://')" "$dnf_to"
 }
-` + planFunctions
+
+` + strings.NewReplacer("dnf_locks", "dnf_plan_locks", "dnf_versionlock_ok", "dnf_plan_versionlock_ok",
+	"dnf -q ", dnfRead).Replace(dnfLockQueries) + planFunctions
 
 // dnfMarkUserStep marks the packages of the libvirt block (Added) that dnf
 // installed as a dependency of another package as user-installed (decided
@@ -265,7 +279,7 @@ dnf_plan() {
 // 4 marks with "mark install", dnf5 with "mark user". It changes no
 // version, and reports a change only when it marks one.
 func dnfMarkUserStep(names []string, wait string) step.Step {
-	return decide(step.Step{Name: "dnf packages marked user-installed", Lines: true, Functions: dnfFunctions},
+	s := decide(step.Step{Name: "dnf packages marked user-installed", Lines: true, Functions: dnfFunctions},
 		write+wait+
 			write+"dnf_mark=install\n"+
 			write+"if dnf --version 2>/dev/null | head -n 1 | grep -q '^dnf5'; then\n"+
@@ -276,6 +290,8 @@ func dnfMarkUserStep(names []string, wait string) step.Step {
 			write+"  dnf -y -q --disablerepo='*' mark \"$dnf_mark\" \"$dnf_p\"\n"+
 			"  log \"package $dnf_p marked as user-installed (it came as a dependency)\"\n"+
 			"  echo \"changed $dnf_p\"\ndone")
+	s.Preview = strings.Replace(s.Preview, "dnf -q ", dnfRead, 1)
+	return s
 }
 
 // Dnf is the driver of dnf (dnf 4 and dnf5).
@@ -493,6 +509,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Name:      "dnf versionlock",
 			Functions: dnfFunctions,
 			Check:     "dnf_versionlock_ok",
+			Preview:   "dnf_plan_versionlock_ok || log 'dnf versionlock'",
 			Apply: wait +
 				"if dnf --version 2>/dev/null | head -n 1 | grep -q '^dnf5'; then\n" +
 				"  dnf -y -q install 'dnf5-command(versionlock)'\nelse\n" +
@@ -501,9 +518,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 				"log \"versionlock of dnf installed\"",
 		})
 	}
-	steps = append(steps,
-		// A plan does not wait for another dnf: it only reads the list.
-		decide(step.Step{Name: "dnf holds", Functions: dnfFunctions}, write+wait+holds.String()),
+	// A plan does not wait for another dnf: it only reads the list.
+	held := decide(step.Step{Name: "dnf holds", Functions: dnfFunctions}, write+wait+holds.String())
+	held.Preview = strings.Replace(held.Preview, "$(dnf_locks)", "$(dnf_plan_locks)", 1)
+	steps = append(steps, held,
 		step.Step{Name: "dnf versions", Functions: dnfFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil

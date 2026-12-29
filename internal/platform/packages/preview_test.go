@@ -629,7 +629,9 @@ func TestAptPreview_LocalFile(t *testing.T) {
 
 // dnfNodeStubs are dnf and rpm on the files of db: a makecache or an install gives
 // the packages of next a candidate. An install upgrades an installed package that
-// it names, as dnf 4 does; dnf5 does not.
+// it names, as dnf 4 does; dnf5 does not. A repoquery does not look at the
+// priorities of the repositories: newest is what it finds in place of the
+// candidate. Without -C every query writes the list of the expired repositories.
 var dnfNodeStubs = map[string]string{
 	"rpm": `case $1 in
 -q) if [ -f "$DB/installed/$4" ]; then cat "$DB/installed/$4"; else echo "package $4 is not installed"; exit 1; fi ;;
@@ -642,6 +644,7 @@ if [ "$1" = --version ]; then echo 4.14.0; exit 0; fi
 while :; do case $1 in -C) cached=1 ;; --refresh | -*) ;; *) break ;; esac; shift; done
 do=$1; shift
 update() { for f in "$DB/next"/*; do if [ -f "$f" ]; then cp "$f" "$DB/candidate/"; fi; done; }
+[ -n "$cached" ] || echo x >>"$DB/expired_repos"
 case $do in
 versionlock)
   case $1 in
@@ -659,7 +662,12 @@ repoquery)
   fi
   [ -n "$cached" ] || update
   for name in "$@"; do :; done
-  if [ -f "$DB/candidate/$name" ]; then cat "$DB/candidate/$name"; fi ;;
+  if [ -f "$DB/newest/$name" ]; then cat "$DB/newest/$name"; elif [ -f "$DB/candidate/$name" ]; then cat "$DB/candidate/$name"; fi ;;
+list)
+  [ "$1" = --available ] && [ -f "$DB/candidate/$2" ] || { echo 'Error: No matching Packages to list' >&2; exit 1; }
+  echo 'Available Packages'
+  echo "$2-libs.x86_64   0-1   other"
+  echo "$2.noarch   $(cat "$DB/candidate/$2")   main" ;;
 install | downgrade)
   update
   for p in "$@"; do
@@ -709,7 +717,8 @@ func TestDnfPreview(t *testing.T) {
 			"run package containerd.io held", "run package jq released")
 
 		// An installed package without a version stays as it is, also when
-		// others are missing.
+		// others are missing. A repository with a lower priority has a newer tree.
+		n.put("/db/newest/tree", "3.0-1.el9\n")
 		n.put("/db/next/jq", "1.7-1.el9\n")
 		n.put("/db/candidate/jq", "1.7-1.el9\n")
 		n.put("/db/candidate/tree", "2.1.0-1.el9\n")
