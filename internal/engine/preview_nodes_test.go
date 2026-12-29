@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,8 +53,11 @@ func agreePlan(plan string) string {
 // agreeHost answers as a node that is new or set up does, where equivHost gives
 // one answer to both.
 func agreeHost(h *previewHost) {
+	var mu sync.Mutex
 	running, owners := false, map[string]string{}
 	answer := func(cmd string) (string, error, bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		header, _, _ := strings.Cut(cmd, "\n")
 		previewed, isPreview := strings.CutPrefix(header, "# preview: ")
 		switch {
@@ -71,20 +75,17 @@ func agreeHost(h *previewHost) {
 		case strings.Contains(cmd, "systemctl restart norca"), strings.Contains(cmd, "rc-service norca restart"), strings.Contains(cmd, "Start-Service -Name norca"):
 			running = true
 			const exe = `C:\Program Files\norca\bin\norca.exe`
-			if data, ok := h.files[exe+connector.PendingSuffix]; ok {
-				h.files[exe] = data
-				delete(h.files, exe+connector.PendingSuffix)
-			}
+			h.rename(exe+connector.PendingSuffix, exe)
 		case !running && (strings.HasPrefix(cmd, "systemctl is-active --quiet norca") || strings.HasPrefix(cmd, "rc-service norca status")):
 			return "", errors.New("exit status 3"), true
 		case strings.HasPrefix(cmd, "(Get-Service -Name norca") && running:
 			return "Running\r\n", nil, true
 		case strings.HasPrefix(cmd, "Remove-Item -Force "):
 			_, p, _ := strings.Cut(cmd, "-LiteralPath ")
-			delete(h.files, strings.Trim(p, "'"))
+			h.remove(strings.Trim(p, "'"))
 		}
 		if m := winHashRe.FindStringSubmatch(cmd); m != nil {
-			if data, ok := h.files[m[1]]; ok {
+			if data, ok := h.file(m[1]); ok {
 				return equivDigest(data) + "\r\n", nil, true
 			}
 		}
@@ -103,7 +104,7 @@ func agreeHost(h *previewHost) {
 	h.answer = func(cmd string) (string, error, bool) {
 		out, err, ok := answer(cmd)
 		if ok {
-			h.cmds = append(h.cmds, cmd)
+			h.record(cmd)
 		}
 		return out, err, ok
 	}

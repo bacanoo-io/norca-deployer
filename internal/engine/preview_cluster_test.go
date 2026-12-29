@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,7 +62,9 @@ type clusterAPI struct {
 	applies bool
 	// answers are those that are not the default, by method and path.
 	answers map[string]string
-	calls   []string
+	// mu guards what follows: an abort can leave a request behind.
+	mu    sync.Mutex
+	calls []string
 	// sent are the bodies of the requests.
 	sent map[string]string
 }
@@ -83,11 +86,14 @@ func (f *clusterAPI) on(h *previewHost) {
 		}
 		path, _, _ := strings.Cut(m[2], "?")
 		call := m[1] + " " + path
-		f.sent[call] = string(h.files[callFile(cmd, "body")])
+		body, _ := h.file(callFile(cmd, "body"))
 		for _, ext := range []string{"env", "body"} {
-			delete(h.files, callFile(cmd, ext))
+			h.remove(callFile(cmd, ext))
 		}
+		f.mu.Lock()
+		f.sent[call] = string(body)
 		f.calls = append(f.calls, m[1]+" "+m[2])
+		f.mu.Unlock()
 		if !f.applies && m[1] != "GET" && call != "POST /v1/rigger/stack/check" && call != "PUT /v1/rigger/stack/plan" {
 			f.t.Errorf("a plan sends %s", call)
 		}
@@ -358,7 +364,8 @@ func TestPreviewCluster_Token(t *testing.T) {
 	var tokens []string
 	answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
 		if apiCallRe.MatchString(cmd) {
-			tokens = append(tokens, string(c.hosts["10.0.0.1"].files[callFile(cmd, "env")]))
+			env, _ := c.hosts["10.0.0.1"].file(callFile(cmd, "env"))
+			tokens = append(tokens, string(env))
 		}
 		return "", nil, false
 	})
@@ -669,6 +676,8 @@ func TestPreviewCluster_Interrupted(t *testing.T) {
 	if last := res.Cluster[len(res.Cluster)-1]; last.Detail != "not compared: interrupted" {
 		t.Errorf("got %+v", last)
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if slices.ContainsFunc(f.calls, func(s string) bool { return strings.Contains(s, "stack") }) {
 		t.Errorf("calls %q", f.calls)
 	}

@@ -36,6 +36,9 @@ import (
 
 // equivHost is a fake Linux node that records what is done to it.
 type equivHost struct {
+	// mu guards the files and what is recorded. An answer of a test runs without
+	// it, as it may wait. After an abort a command that was left behind can still
+	// run, so such an answer uses file, remove, rename and record.
 	mu     sync.Mutex
 	events []string
 	files  map[string][]byte
@@ -68,6 +71,41 @@ func equivDigest(data []byte) string {
 
 func (h *equivHost) log(format string, args ...any) {
 	h.events = append(h.events, fmt.Sprintf(format, args...))
+}
+
+// file is the content of a file.
+func (h *equivHost) file(p string) ([]byte, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	data, ok := h.files[p]
+	return data, ok
+}
+
+func (h *equivHost) remove(p string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.files, p)
+}
+
+// rename gives a file another name, if it is there.
+func (h *equivHost) rename(from, to string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.renameLocked(from, to)
+}
+
+func (h *equivHost) renameLocked(from, to string) {
+	if data, ok := h.files[from]; ok {
+		h.files[to], h.modes[to] = data, h.modes[from]
+		delete(h.files, from)
+	}
+}
+
+// record notes a command that a test answers.
+func (h *equivHost) record(cmd string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cmds = append(h.cmds, cmd)
 }
 
 // unquote splits the shell words of a simple command (single quotes only).
@@ -165,10 +203,7 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 	case strings.HasPrefix(cmd, "mv -f "):
 		w := unquote(cmd)
 		if len(w) == 4 {
-			if data, ok := h.files[w[2]]; ok {
-				h.files[w[3]], h.modes[w[3]] = data, h.modes[w[2]]
-				delete(h.files, w[2])
-			}
+			h.renameLocked(w[2], w[3])
 		}
 		return "", nil
 	case strings.HasPrefix(cmd, "rm -f ") && len(unquote(cmd)) == 3:

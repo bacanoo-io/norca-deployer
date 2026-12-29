@@ -56,28 +56,39 @@ func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
 		}
 		return "norca yes\n", nil
 	case strings.HasPrefix(cmd, "nft list table "):
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		return h.table, nil
 	case cmd == "nft -f "+firewall.NFTRulesetPath:
+		h.mu.Lock()
 		h.table = string(h.files[firewall.NFTRulesetPath])
+		h.mu.Unlock()
 	}
 	return h.equivHost.ExecuteCommand(cmd)
 }
 
 func (h *previewHost) FileExists(p string) (bool, error) {
-	if h.dirs[p] {
+	h.mu.Lock()
+	dir := h.dirs[p]
+	h.mu.Unlock()
+	if dir {
 		return true, nil
 	}
 	return h.equivHost.FileExists(p)
 }
 
 func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
+	h.mu.Lock()
 	h.writes++
 	h.dirs[p] = true
+	h.mu.Unlock()
 	return h.equivHost.MkdirAll(p, mode)
 }
 
 func (h *previewHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	h.mu.Lock()
 	h.writes++
+	h.mu.Unlock()
 	return h.equivHost.CopyFile(src, dest, mode)
 }
 
