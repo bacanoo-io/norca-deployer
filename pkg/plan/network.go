@@ -18,17 +18,6 @@ import (
 
 var portRangeRe = regexp.MustCompile(`^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$`)
 
-// MatchesInterface reports whether the cluster address of the nodes comes
-// from an interface match (network.interface_prefix/suffix or network.vpn)
-// rather than from their configured addresses.
-func (n *NetworkConfig) MatchesInterface() bool {
-	if n.InterfacePrefix != "" || n.InterfaceSuffix != "" {
-		return true
-	}
-	v := n.VPN
-	return v != nil && v.Enabled && (v.InterfacePrefix != "" || v.InterfaceSuffix != "" || v.InterfaceName != "")
-}
-
 // SPIFFETrustDomain returns the trust domain URI, or nil when SPIFFE IDs are
 // off.
 func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
@@ -215,17 +204,16 @@ func (p *DeploymentPlan) validateNetwork() error {
 	}
 	// Without bind_address each node listens on its cluster address, which
 	// must then be an IP address (the agent cannot bind to a DNS name).
-	if p.Network.BindAddress == "" && !p.Network.MatchesInterface() {
+	if p.Network.BindAddress == "" {
 		nodes := append(append([]NodeConfig{}, p.Inventory.Masters...), p.Inventory.Clients...)
 		for i := range nodes {
 			n := &nodes[i]
-			addr := n.ClusterAddress
-			if addr == "" {
-				addr = n.Host
+			if _, ok := p.AddressCard(n); ok {
+				continue // the agent finds the address on the card
 			}
-			if net.ParseIP(addr) == nil {
+			if addr := n.Address(); net.ParseIP(addr) == nil {
 				return fmt.Errorf("%s: the agent listens on its cluster address, which must be an IP address (%q); "+
-					"set cluster_address, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
+					"set cluster_address, cluster_interface, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
 			}
 		}
 	}

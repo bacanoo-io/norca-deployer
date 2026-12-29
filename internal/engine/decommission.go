@@ -407,7 +407,7 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 	// The address it advertised, when the plan names it (not an interface
 	// template, resolved on the node).
 	var rpc string
-	if addr := discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)); addr != "" && !strings.Contains(addr, "{{") {
+	if addr := discovery.ResolveNodeAddress(r.plan, &d.NodeConfig); addr != "" && !strings.Contains(addr, "{{") {
 		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
 	}
 	var res []raftServer

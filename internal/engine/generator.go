@@ -26,14 +26,6 @@ type GenOptions struct {
 	BackupTrustedKeys []string
 }
 
-// ClusterAddress is the address other nodes use to reach a node.
-func ClusterAddress(n *config.NodeConfig) string {
-	if n.ClusterAddress != "" {
-		return n.ClusterAddress
-	}
-	return n.Host
-}
-
 // retryJoin writes a server_join block with the servers of the plan, its
 // own region. Servers join each other on the Serf port; clients join the
 // servers on the RPC port.
@@ -41,7 +33,7 @@ func retryJoin(sb *strings.Builder, plan *config.DeploymentPlan, port int) {
 	sb.WriteString("  server_join {\n")
 	sb.WriteString("    retry_join = [\n")
 	for i := range plan.Inventory.Masters {
-		addr := net.JoinHostPort(ClusterAddress(&plan.Inventory.Masters[i]), strconv.Itoa(port))
+		addr := net.JoinHostPort(plan.Inventory.Masters[i].Address(), strconv.Itoa(port))
 		sb.WriteString(fmt.Sprintf("      %q,\n", addr))
 	}
 	sb.WriteString("    ]\n")
@@ -91,9 +83,8 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 	// Without bind_address the agent listens on its cluster address only;
 	// HTTP also on loopback, which the local CLI (and the deployer) uses.
-	advHost := ClusterAddress(node)
 	if plan.Network.BindAddress == "" {
-		addr := discovery.ResolveNodeAddress(&plan.Network, advHost)
+		addr := discovery.ResolveNodeAddress(plan, node)
 		sb.WriteString("addresses {\n")
 		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+addr))
 		sb.WriteString(fmt.Sprintf("  rpc  = %q\n", addr))
@@ -107,10 +98,10 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString("}\n\n")
 	}
 
-	// Dynamic Advertise addresses (supports exact name, prefix, suffix matching or fallback IP)
-	httpAdv := discovery.ResolveAdvertiseAddress(&plan.Network, advHost, plan.Network.Ports.HTTP)
-	rpcAdv := discovery.ResolveAdvertiseAddress(&plan.Network, advHost, plan.Network.Ports.RPC)
-	serfAdv := discovery.ResolveAdvertiseAddress(&plan.Network, advHost, plan.Network.Ports.Serf)
+	// The addresses that the agent tells the others: of a card, or of the plan.
+	httpAdv := discovery.ResolveAdvertiseAddress(plan, node, plan.Network.Ports.HTTP)
+	rpcAdv := discovery.ResolveAdvertiseAddress(plan, node, plan.Network.Ports.RPC)
+	serfAdv := discovery.ResolveAdvertiseAddress(plan, node, plan.Network.Ports.Serf)
 
 	sb.WriteString("advertise {\n")
 	sb.WriteString(fmt.Sprintf("  http = %q\n", httpAdv))

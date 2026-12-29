@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -504,10 +503,10 @@ func (n *nodeState) agentName() string { return cmp.Or(n.node.Hostname, n.name) 
 // address is the IP address of a node in the cluster, invalid when the plan does not tell it:
 // it can have a name of the DNS, or let an interface tell the address.
 func (s *statusRun) address(n *nodeState) netip.Addr {
-	if _, _, ok := discovery.InterfaceSelector(&s.plan.Network); ok {
+	if _, ok := s.plan.AddressCard(n.node); ok {
 		return netip.Addr{}
 	}
-	return ipOf(ClusterAddress(n.node))
+	return ipOf(n.node.Address())
 }
 
 // ipOf reads an IP address, which can have a port behind it. A text that is none gives an

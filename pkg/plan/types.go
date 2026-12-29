@@ -1348,6 +1348,9 @@ type NodeConfig struct {
 	// its VPN address) when it differs from the SSH host; used for
 	// retry_join and the server certificate.
 	ClusterAddress string `yaml:"cluster_address,omitempty" json:"cluster_address,omitempty"`
+	// ClusterInterface is the exact name of the network card with that address, such as wg0. The
+	// deployer reads the address there. ClusterAddress wins over it (AddressCard).
+	ClusterInterface string `yaml:"cluster_interface,omitempty" json:"cluster_interface,omitempty"`
 	// Datacenter overrides metadata.datacenter for this node.
 	Datacenter     string           `yaml:"datacenter,omitempty" json:"datacenter,omitempty"`
 	Connection     ConnectionConfig `yaml:"connection" json:"connection"`
@@ -1366,6 +1369,9 @@ type NodeConfig struct {
 	// node of the plan. It is not part of the node: no file and no list of
 	// installed nodes has it.
 	Source string `yaml:"-" json:"-"`
+	// FoundAddress is the address that the deployer read on the card of the node (AddressCard) in
+	// this run. It is no part of the node either. Address has it for the readers.
+	FoundAddress string `yaml:"-" json:"-"`
 }
 
 // HostFacts are the facts of a node that the plan may set instead of the

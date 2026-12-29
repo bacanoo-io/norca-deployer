@@ -20,8 +20,9 @@ import (
 // the nodes one after the other, cost their wait together, whichever question it is.
 func TestPreviewNodes_HangInChecks(t *testing.T) {
 	const limit = 500 * time.Millisecond
-	plan := strings.Replace(strings.Replace(readOnlyPlan, "migration: {enabled: true}", "migration: {enabled: true, interface: eth0}", 1), "libvirt:\n", "network: {interface_prefix: eth}\nlibvirt:\n", 1) +
-		"    - {host: 10.0.0.5, hostname: vm-02, cluster_address: 10.1.0.5}\n    - {host: 10.0.0.6, hostname: vm-03, cluster_address: 10.1.0.6}\n"
+	plan := strings.NewReplacer("migration: {enabled: true}", "migration: {enabled: true, interface: eth0}",
+		"libvirt:\n", "network: {interface_prefix: eth}\nlibvirt:\n", ", cluster_address: 10.1.0.4", "").Replace(readOnlyPlan) +
+		"    - {host: 10.0.0.5, hostname: vm-02}\n    - {host: 10.0.0.6, hostname: vm-03}\n"
 	for name, tt := range map[string]struct {
 		what  string // in the question at which the nodes stop
 		noKey bool

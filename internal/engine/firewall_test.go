@@ -5,7 +5,6 @@ package engine
 
 import (
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -85,7 +84,7 @@ func TestAllocMigrateFirewall(t *testing.T) {
 
 // Two nodes whose interfaces have one address are one source.
 func TestAllocMigrateFirewallSameAddress(t *testing.T) {
-	plan := loadPlan(t, allocMigratePlan)
+	plan := loadPlan(t, strings.Replace(allocMigratePlan, "      cluster_address: 10.1.1.12\n", "", 1))
 	plan.Network.InterfacePrefix = "eth"
 	r := NewRunner(plan, nil)
 	r.allocMigrateAddrs = map[string]string{"c-01": "10.1.0.11", "c-02": "10.1.0.11"}
@@ -121,7 +120,7 @@ func TestAllocMigrateFirewallMasterWithClient(t *testing.T) {
 }
 
 func TestAllocMigrateFirewallUnresolvedAddress(t *testing.T) {
-	plan := loadPlan(t, allocMigratePlan)
+	plan := loadPlan(t, strings.Replace(allocMigratePlan, "      cluster_address: 10.1.1.12\n", "", 1))
 	plan.Network.InterfacePrefix = "eth"
 	r := NewRunner(plan, nil)
 	ts := migTargets(plan, nil)
@@ -216,26 +215,25 @@ func TestPickInterfaceAddress(t *testing.T) {
 	line := func(dev, cidr string) string {
 		return "3: " + dev + "    inet " + cidr + " brd 10.255.255.255 scope global " + dev + "\\       valid_lft forever preferred_lft forever\n"
 	}
+	wg0 := config.Card{Name: "wg0"}
 	tests := []struct {
-		name   string
-		out    string
-		re     string
-		byName bool
-		want   string
+		name string
+		out  string
+		card config.Card
+		want string
 	}{
-		// GetInterfaceIP sorts +size: the smaller netmask (the /24) first.
-		{"two addresses, the /24 first", line("wg0", "10.8.0.5/32") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.8.0.2"},
-		{"same size, ip order", line("wg0", "10.8.0.2/24") + line("wg0", "10.9.0.2/24"), "wg0", true, "10.8.0.2"},
-		{"link-local first is skipped", line("wg0", "169.254.3.4/16") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.8.0.2"},
-		{"only link-local", line("wg0", "169.254.3.4/16"), "wg0", true, ""},
-		{"unanchored name: wg0 and wg01", line("wg01", "10.9.0.2/24") + line("wg0", "10.8.0.2/24"), "wg0", true, "10.9.0.2"},
-		{"other interface", line("eth0", "10.1.0.2/24"), "wg0", true, ""},
-		// Prefix and suffix templates: the first match, no filter or sort.
-		{"prefix, first match", line("lo", "127.0.0.1/8") + line("wg1", "10.8.0.2/24") + line("wg2", "10.8.0.3/24"), "^wg", false, "10.8.0.2"},
-		{"prefix, no sort", line("wg1", "10.8.0.2/32") + line("wg1", "10.8.1.2/24"), "^wg", false, "10.8.0.2"},
+		// The order of the system counts, and not the size of the network.
+		{"two addresses", line("wg0", "10.8.0.5/32") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.5"},
+		{"link-local first is skipped", line("wg0", "169.254.3.4/16") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.2"},
+		{"only link-local", line("wg0", "169.254.3.4/16"), wg0, ""},
+		{"exact name: wg0 beside wg01", line("wg01", "10.9.0.2/24") + line("wg0", "10.8.0.2/24"), wg0, "10.8.0.2"},
+		{"other interface", line("eth0", "10.1.0.2/24"), wg0, ""},
+		{"prefix, first match", line("lo", "127.0.0.1/8") + line("wg1", "10.8.0.2/24") + line("wg2", "10.8.0.3/24"), config.Card{Prefix: "wg"}, "10.8.0.2"},
+		{"prefix, link-local is skipped", line("wg1", "169.254.3.4/16") + line("wg2", "10.8.0.3/24"), config.Card{Prefix: "wg"}, "10.8.0.3"},
+		{"suffix, without 127.0.0.0/8", line("l0", "127.0.0.1/8") + line("wg0", "10.8.0.3/24"), config.Card{Suffix: "0"}, "10.8.0.3"},
 	}
 	for _, tt := range tests {
-		got, ok := pickInterfaceAddress(tt.out, regexp.MustCompile(tt.re), tt.byName)
+		got, ok := pickInterfaceAddress(tt.out, tt.card)
 		if tt.want == "" && ok || tt.want != "" && (!ok || got.String() != tt.want) {
 			t.Errorf("%s: got %v %t, want %q", tt.name, got, ok, tt.want)
 		}

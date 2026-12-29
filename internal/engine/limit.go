@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -295,7 +294,7 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 				r.libvirtLeaving[key] = addr
 			}
 		}
-		if datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
+		if _, onCard := r.plan.AddressCard(t.node); onCard && datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
 			n.needsCluster = true
 			if addr := r.recorded(t.node).ClusterAddress; addr != "" {
 				r.allocMigrateAddrs[key], n.needsCluster = addr, false
@@ -341,7 +340,6 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 // vmRules a firewall rule needs the addresses of the VM hosts, and not only their records.
 func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, vmHosts, vmRules bool) {
 	datacenters = map[string]bool{}
-	_, _, template := discovery.InterfaceSelector(&r.plan.Network)
 	for _, t := range all {
 		if t.leftOut || t.err != nil {
 			continue
@@ -349,7 +347,7 @@ func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, vm
 		vmHosts = vmHosts || r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster)
 		dc := r.plan.NodeDatacenter(t.node)
 		fw := r.plan.Tuning.Firewall
-		if template && r.plan.Tuning.ApplyFirewallRules && t.needsClient() && !t.isWindows() && (fw == nil || len(fw.MigrateCIDRs[dc]) == 0) {
+		if r.plan.Tuning.ApplyFirewallRules && t.needsClient() && !t.isWindows() && (fw == nil || len(fw.MigrateCIDRs[dc]) == 0) {
 			datacenters[dc] = true
 		}
 	}
@@ -384,7 +382,7 @@ func (r *Runner) askLeftOut(nodes []*leftOutNode) {
 // clusterInterfaceAddress reads the address of the interface that the plan names for the
 // cluster, "" when the node has none.
 func (r *Runner) clusterInterfaceAddress(t *target) (string, error) {
-	pick, ok := r.clusterInterface()
+	pick, ok := r.clusterInterface(t.node)
 	if !ok {
 		return "", nil
 	}
@@ -427,7 +425,7 @@ func (r *Runner) movedNodes(ts []*target) []string {
 			continue
 		}
 		differ := func(old, now string) bool { return old != "" && now != "" && old != now }
-		if ClusterAddress(&e.Node) != ClusterAddress(t.node) || differ(e.ClusterAddress, r.allocMigrateAddrs[key]) ||
+		if e.Node.Address() != t.node.Address() || differ(e.ClusterAddress, r.allocMigrateAddrs[key]) ||
 			differ(e.MigrationAddress, r.libvirtAddrs[key]) {
 			names = append(names, key)
 		}

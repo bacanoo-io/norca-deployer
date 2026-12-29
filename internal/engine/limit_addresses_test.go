@@ -90,7 +90,8 @@ func TestRecordInstalled_Addresses(t *testing.T) {
 	f.applies = true
 	want := map[string][2]string{
 		"s1": {}, "s2": {}, // no client and no VMs
-		"s3": {"10.0.0.3", "10.2.0.3"}, "c1": {"10.0.0.4", "10.2.0.4"}, "c2": {"10.0.0.5", "10.2.0.5"},
+		"c1": {"", "10.2.0.4"}, // the plan tells the address of the cluster
+		"s3": {"10.0.0.3", "10.2.0.3"}, "c2": {"10.0.0.5", "10.2.0.5"},
 	}
 	check := func(when string) {
 		t.Helper()
@@ -248,7 +249,7 @@ func TestApplyLimit_AddressAfterStoppedApply(t *testing.T) {
 		{name: "it ended well", moves: onNode},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c, f := appliedThreeServers(t, threeServersPlan)
+			c, f := appliedThreeServers(t, threeServersOnCards)
 			f.applies = true
 			tt.moves(c)
 			fails := tt.fails != ""
@@ -442,12 +443,12 @@ func TestLeftOutAddresses(t *testing.T) {
 			"the nodes of this run get no rule for the migration of allocation data"
 		c2Kept = "libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"
 	)
-	replaced := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(threeServersPlan) }
+	replaced := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(threeServersOnCards) }
 	const ownRanges, vmRanges = "apply_firewall_rules: true, firewall: {migrate_cidrs: {dc1: [10.0.0.0/24]}},", "enabled: true, cidrs: [10.2.0.0/24],"
 	for _, tt := range []struct {
 		name  string
 		limit string
-		plan  string // threeServersPlan when it is empty
+		plan  string // threeServersOnCards when it is empty
 		list  func(nodes map[string]*state.InstalledNode)
 		// gone is a host that does not answer.
 		gone      string
@@ -488,7 +489,7 @@ func TestLeftOutAddresses(t *testing.T) {
 			cluster: map[string]string{}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
 		{name: "without firewall rules", limit: "c1", list: olderList, connected: with("10.0.0.4"),
 			plan:    strings.NewReplacer("apply_firewall_rules: true, ", "", ", interface: eth1", "").Replace(threeServersPlan),
-			cluster: map[string]string{"c1": "10.0.0.4"}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+			cluster: map[string]string{}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
 		// No rule needs the address of a VM host here, so nobody asks for it. The record of c1
 		// keeps the one that it has.
 		{name: "without firewall rules, and VMs that migrate over an interface", limit: "c1", gone: c2, list: olderList, connected: with("10.0.0.4"),
@@ -505,7 +506,7 @@ func TestLeftOutAddresses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			text := tt.plan
 			if text == "" {
-				text = threeServersPlan
+				text = threeServersOnCards
 			}
 			c, _ := appliedThreeServers(t, text)
 			if tt.list != nil {

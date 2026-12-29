@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -265,7 +264,7 @@ func (r *Runner) askAhead(t *target) {
 		_, _ = r.migrationAddress(t)
 		_, _, _ = libvirt.ReadRecord(t.conn)
 	}
-	if _, _, ok := discovery.InterfaceSelector(&r.plan.Network); ok && !t.isWindows() && t.needsClient() {
+	if _, ok := r.plan.AddressCard(t.node); ok && !t.isWindows() && t.needsClient() {
 		_, _ = connector.Query(t.conn, interfaceAddresses)
 	}
 	if r.ca != nil || r.newCA {

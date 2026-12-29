@@ -12,56 +12,40 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// ResolveAdvertiseAddress produces the appropriate Nomad/Norca advertise expression based on configuration.
-func ResolveAdvertiseAddress(netCfg *config.NetworkConfig, nodeHost string, port int) string {
-	return net.JoinHostPort(ResolveNodeAddress(netCfg, nodeHost), strconv.Itoa(port))
+// ResolveAdvertiseAddress is ResolveNodeAddress with a port, as the agent takes it.
+func ResolveAdvertiseAddress(plan *config.DeploymentPlan, node *config.NodeConfig, port int) string {
+	addr := ResolveNodeAddress(plan, node)
+	if _, ok := plan.AddressCard(node); ok {
+		// It is an IPv4 address in the end. A name with a colon would get brackets.
+		return addr + ":" + strconv.Itoa(port)
+	}
+	return net.JoinHostPort(addr, strconv.Itoa(port))
 }
 
-// ResolveNodeAddress is the address of a node in the cluster network: a
-// go-sockaddr template when an interface is matched, otherwise the node's
-// cluster address. It is used for advertising and for binding.
-//
-// go-sockaddr's GetInterfaceIP takes an exact interface name, so prefix and
-// suffix matches are expressed with GetAllInterfaces and a name regexp.
-func ResolveNodeAddress(netCfg *config.NetworkConfig, nodeHost string) string {
-	re, exact, ok := InterfaceSelector(netCfg)
+// ResolveNodeAddress is the address of a node in the cluster network for the configuration of its
+// own agent: a go-sockaddr template when the address is on a network card, so that the agent finds
+// a new one by itself, and otherwise the address of the plan. It is used for advertising and for
+// binding. All other places take NodeConfig.Address.
+func ResolveNodeAddress(plan *config.DeploymentPlan, node *config.NodeConfig) string {
+	if card, ok := plan.AddressCard(node); ok {
+		return cardTemplate(card)
+	}
+	return node.Address()
+}
+
+// cardTemplate takes the first IPv4 address of the first card that fits, in the order of the
+// system. The deployer picks the same one (internal/engine), so the two change together. Each
+// network has an exclude of its own: go-sockaddr adds an address once for each network of a list
+// that does not have it.
+func cardTemplate(card config.Card) string {
+	name := "^" + regexp.QuoteMeta(card.Name) + "$"
 	switch {
-	case !ok:
-		return nodeHost
-	case exact != "":
-		return fmt.Sprintf("{{ GetInterfaceIP %q }}", exact)
+	case card.Name != "":
+	case card.Prefix != "":
+		name = "^" + regexp.QuoteMeta(card.Prefix)
+	default:
+		name = regexp.QuoteMeta(card.Suffix) + "$"
 	}
-	return interfaceRegexpTemplate(re)
-}
-
-// InterfaceSelector says which interface of a node holds its cluster
-// address, as ResolveNodeAddress's template selects it: a regexp of the
-// interface name (network.interface_prefix or interface_suffix, or those of
-// the VPN), or the exact name (network.vpn.interface_name). ok is false when
-// no interface is matched and the address is the one of the plan.
-func InterfaceSelector(netCfg *config.NetworkConfig) (nameRegexp, exactName string, ok bool) {
-	if netCfg.InterfacePrefix != "" {
-		return "^" + regexp.QuoteMeta(netCfg.InterfacePrefix), "", true
-	}
-	if netCfg.InterfaceSuffix != "" {
-		return regexp.QuoteMeta(netCfg.InterfaceSuffix) + "$", "", true
-	}
-	if v := netCfg.VPN; v != nil && v.Enabled {
-		switch {
-		case v.InterfacePrefix != "":
-			return "^" + regexp.QuoteMeta(v.InterfacePrefix), "", true
-		case v.InterfaceSuffix != "":
-			return regexp.QuoteMeta(v.InterfaceSuffix) + "$", "", true
-		case v.InterfaceName != "":
-			return "", v.InterfaceName, true
-		}
-	}
-	return "", "", false
-}
-
-// interfaceRegexpTemplate selects the first IPv4 address of the first
-// interface whose name matches the regexp.
-func interfaceRegexpTemplate(nameRegexp string) string {
-	return fmt.Sprintf(`{{ GetAllInterfaces | include "name" %q | include "type" "IPv4" | exclude "flags" "loopback" | limit 1 | attr "address" }}`,
-		nameRegexp)
+	return fmt.Sprintf(`{{ GetAllInterfaces | include "name" %q | include "type" "IPv4" | exclude "network" "127.0.0.0/8" | `+
+		`exclude "network" "169.254.0.0/16" | limit 1 | attr "address" }}`, name)
 }

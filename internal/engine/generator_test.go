@@ -175,10 +175,11 @@ func TestGenerateMetricsStoreBlock(t *testing.T) {
 }
 
 func TestGenerateBindAddresses(t *testing.T) {
+	clusterAddress := "10.8.0.10"
 	gen := func(net config.NetworkConfig) string {
 		plan := &config.DeploymentPlan{
 			Network:   net,
-			Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "203.0.113.10", ClusterAddress: "10.8.0.10", Hostname: "m1"}}},
+			Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "203.0.113.10", ClusterAddress: clusterAddress, Hostname: "m1"}}},
 		}
 		plan.SetDefaults()
 		node := &plan.Inventory.Masters[0]
@@ -196,11 +197,16 @@ func TestGenerateBindAddresses(t *testing.T) {
 		t.Errorf("default bind must not set bind_addr:\n%s", hcl)
 	}
 
-	// Interface match: the same template as the advertise address.
+	// Interface match: the same template as the advertise address, for a node without cluster_address.
+	if hcl = gen(config.NetworkConfig{InterfacePrefix: "wg"}); !strings.Contains(hcl, `http = "127.0.0.1 10.8.0.10"`) || strings.Contains(hcl, "{{") {
+		t.Errorf("cluster_address does not win over the interface:\n%s", hcl)
+	}
+	clusterAddress = ""
 	hcl = gen(config.NetworkConfig{InterfacePrefix: "wg"})
 	if !strings.Contains(hcl, `http = "127.0.0.1 {{ GetAllInterfaces | include \"name\" \"^wg\"`) {
 		t.Errorf("interface bind missing:\n%s", hcl)
 	}
+	clusterAddress = "10.8.0.10"
 
 	// A wildcard or loopback bind_address reaches loopback already.
 	for _, bind := range []string{"0.0.0.0", "::", "127.0.0.1"} {

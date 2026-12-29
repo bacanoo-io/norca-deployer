@@ -84,6 +84,9 @@ var threeServersPlan = strings.NewReplacer(
 	"    - {host: 10.0.0.4, hostname: c1}\n", "    - {host: 10.0.0.4, hostname: c1, cluster_address: 10.1.0.4}\n    - {host: 10.0.0.5, hostname: c2}\n",
 ).Replace(clusterPlan)
 
+// threeServersOnCards is threeServersPlan with the addresses of all nodes on their cards.
+var threeServersOnCards = strings.Replace(threeServersPlan, ", cluster_address: 10.1.0.4", "", 1)
+
 // newThreeServers are the nodes of threeServersPlan before the first apply. The peers of
 // Raft are the servers that run.
 func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {

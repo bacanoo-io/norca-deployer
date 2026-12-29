@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,13 +166,10 @@ const interfaceAddresses = "ip -4 -o addr show 2>/dev/null || true"
 func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	r.allocMigrateAddrs = map[string]string{}
 	r.allocMigrateUnreached = map[string]bool{}
-	pick, ok := r.clusterInterface()
-	if !ok {
-		return
-	}
 	var missed []string
 	for _, t := range ts {
-		if t.isWindows() || !t.needsClient() || t.leftOut {
+		pick, ok := r.clusterInterface(t.node)
+		if !ok || t.isWindows() || !t.needsClient() || t.leftOut {
 			continue
 		}
 		// migrate_cidrs of its datacenter replace the addresses.
@@ -221,73 +217,27 @@ func (r *Runner) addressKnown(t *target) bool {
 
 // clusterInterface picks the cluster address of a node from the answer to interfaceAddresses.
 // ok is false when the plan names no interface for it.
-func (r *Runner) clusterInterface() (pick func(out string) (netip.Addr, bool), ok bool) {
-	nameRe, exact, ok := discovery.InterfaceSelector(&r.plan.Network)
-	if !ok {
-		return nil, false
-	}
-	// The prefix and suffix templates match the interface name as a regexp
-	// and take the first IPv4 address; the exact name of the VPN is the
-	// regexp of go-sockaddr's GetInterfaceIP, which also filters and sorts.
-	pattern := nameRe
-	if exact != "" {
-		pattern = exact
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, false
-	}
-	return func(out string) (netip.Addr, bool) { return pickInterfaceAddress(out, re, exact != "") }, true
+func (r *Runner) clusterInterface(n *config.NodeConfig) (pick func(out string) (netip.Addr, bool), ok bool) {
+	card, ok := r.plan.AddressCard(n)
+	return func(out string) (netip.Addr, bool) { return pickInterfaceAddress(out, card) }, ok
 }
 
-// nonForwardableV4 are the IPv4 blocks go-sockaddr does not call
-// forwardable (its ForwardingBlacklist, taken from RFC 6890).
-var nonForwardableV4 = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("255.255.255.255/32"),
-}
-
-// pickInterfaceAddress picks, from the output of `ip -4 -o addr show`, the
-// address the agent's template takes. With byName (network.vpn.interface_name:
-// {{ GetInterfaceIP "name" }}) it mirrors go-sockaddr's GetInterfaceIP: the
-// name is matched as an unanchored regexp (IfByName), only forwardable
-// addresses stay (IfByFlag "forwardable", the blacklist above), and they are
-// sorted +type,+size: the smaller netmask first, so a /24 comes before a /32
-// (AscNetworkSize compares the masks). The sort is stable, so the order of
-// `ip` breaks ties (go-sockaddr's is not stable). Without byName (prefix or
-// suffix templates: name regexp, IPv4, not loopback, limit 1) it is the first
-// match. Only IPv4 is read: when the agent would take an IPv6 address of the
-// interface (no forwardable IPv4 on it), none is found here and the node
-// falls into the "no address" warning.
-func pickInterfaceAddress(out string, re *regexp.Regexp, byName bool) (netip.Addr, bool) {
-	var found []netip.Prefix
+// pickInterfaceAddress picks, from the output of `ip -4 -o addr show`, the address that the
+// agent's template takes: the first one of a card that fits, without the networks 127.0.0.0/8 and
+// 169.254.0.0/16.
+func pickInterfaceAddress(out string, card config.Card) (netip.Addr, bool) {
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
 		if len(f) < 4 || f[2] != "inet" {
 			continue
 		}
 		p, err := netip.ParsePrefix(f[3])
-		if err != nil || !re.MatchString(strings.TrimSuffix(f[1], ":")) {
+		if err != nil || p.Addr().IsLoopback() || p.Addr().IsLinkLocalUnicast() || !card.Matches(strings.TrimSuffix(f[1], ":")) {
 			continue
 		}
-		if !byName {
-			if strings.TrimSuffix(f[1], ":") == "lo" {
-				continue
-			}
-			return p.Addr(), true
-		}
-		if !slices.ContainsFunc(nonForwardableV4, func(b netip.Prefix) bool { return b.Contains(p.Addr()) }) {
-			found = append(found, p)
-		}
+		return p.Addr(), true
 	}
-	if len(found) == 0 {
-		return netip.Addr{}, false
-	}
-	slices.SortStableFunc(found, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
-	return found[0].Addr(), true
+	return netip.Addr{}, false
 }
 
 // allocMigrateExtras is the rule of the direct migration port
@@ -323,7 +273,7 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 				return
 			}
 			key := config.NodeKey(n)
-			raw := discovery.ResolveNodeAddress(&p.Network, ClusterAddress(n))
+			raw := discovery.ResolveNodeAddress(p, n)
 			addr, err := netip.ParseAddr(raw)
 			if err != nil {
 				addr, err = netip.ParseAddr(r.allocMigrateAddrs[key])
