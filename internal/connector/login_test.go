@@ -5,6 +5,7 @@ package connector
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
@@ -600,6 +601,10 @@ func TestLogin_Check(t *testing.T) {
 	anybody.ValidPrincipals = nil // the library signs no such certificate, and other CAs do
 	anybodyCert := testFile(t, sshtest.PublicKeyFile(anybody))
 	locked := testFile(t, encryptedKey(t, "the-passphrase"))
+	token, lockedToken := testFile(t, tokenKey(t, "none")), testFile(t, tokenKey(t, "aes256-ctr"))
+	tokenAdvice := func(path string) string {
+		return "failed to parse private key (" + path + "): it is the key of a token, which only the SSH agent can use: set ssh_agent = true, and name the file of its public key in ssh_key_path (" + path + ".pub)"
+	}
 
 	for _, tt := range []struct {
 		name  string
@@ -616,6 +621,11 @@ func TestLogin_Check(t *testing.T) {
 		{"a passphrase that does not fit", nil, Login{KeyPath: locked, KeyPassphrase: "a-secret-text"}, "failed to parse private key (" + locked + ")", ""},
 		{"no passphrase", nil, Login{KeyPath: locked}, "failed to parse private key (" + locked + ")", ""},
 		{"no passphrase, and the agent may have the key", keys, Login{KeyPath: locked, Agent: true}, "set ssh_key_passphrase, or name the file of its public key", ""},
+		{"the key of a token", nil, Login{KeyPath: token}, tokenAdvice(token), ""},
+		{"the key of a token, and the agent", keys, Login{KeyPath: token, Agent: true}, tokenAdvice(token), ""},
+		{"the key of a token with a passphrase, and the agent", keys, Login{KeyPath: lockedToken, Agent: true}, tokenAdvice(lockedToken), ""},
+		{"the key of a token in the plan", nil, Login{KeyData: []byte(tokenKey(t, "none"))}, "failed to parse private key: it is the key of a token, which only the SSH agent can use: set ssh_agent = true", ""},
+		{"a key of a type that nobody knows", nil, Login{KeyPath: testFile(t, opensshKey(t, "none", "key-of-tomorrow@example.com"))}, "failed to parse private key (", ""},
 		{"a public key without the agent", nil, Login{KeyPath: publicFile}, "ssh_key_path (" + publicFile + ") is a public key: name the private key, or set ssh_agent", ""},
 		{"a certificate as the key", keys, Login{KeyPath: endless, Agent: true}, "ssh_key_path (" + endless + ") is a certificate: name it in ssh_certificate_path", ""},
 		{"no file of the selected key", keys, Login{KeyPath: none, Agent: true}, "failed to read key file (" + none + ")", ""},
@@ -674,6 +684,65 @@ func TestLogin_Check(t *testing.T) {
 			t.Errorf("got %v", err)
 		}
 	})
+}
+
+// A file with a private key is taken as before there was a login with the agent, whatever else
+// is in it.
+func TestLogin_KeyFileWithMore(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		noAgent := filepath.Join(t.TempDir(), "none")
+		key, locked := sshtest.NewPrivateKey(t), encryptedKey(t, "the-passphrase")
+		signer, err := parseSigner([]byte(locked), "the-passphrase")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := sshtest.PublicKeyFile(sshtest.NewKey(t).PublicKey())
+		public := sshtest.PublicKeyOf(t, key)
+		cert := sshtest.PublicKeyFile(sshtest.NewCertificate(t, sshtest.NewKey(t), public, "deploy"))
+		for _, tt := range []struct {
+			name, text, passphrase string
+			public                 ssh.PublicKey
+		}{
+			{"its public key behind it", key + sshtest.PublicKeyFile(public), "", public},
+			{"its public key before it", sshtest.PublicKeyFile(public) + key, "", public},
+			{"a certificate behind it", key + cert, "", public},
+			{"another public key", other + key, "", public},
+			{"a passphrase, and a public key", other + locked, "the-passphrase", signer.PublicKey()},
+		} {
+			for _, agent := range []bool{false, true} {
+				t.Setenv("SSH_AUTH_SOCK", noAgent)
+				if agent {
+					useAgent(t, sshtest.NewPrivateKey(t))
+				}
+				l := Login{User: "deploy", KeyPath: testFile(t, tt.text), KeyPassphrase: tt.passphrase, Agent: agent}
+				if err := login(sshtest.Start(t, sshtest.Options{Key: tt.public}), l); err != nil {
+					t.Errorf("%s, agent %t: %v", tt.name, agent, err)
+				}
+			}
+		}
+	})
+}
+
+// opensshKey is the file of a private key as OpenSSH writes it, with a public key of a type and
+// without the private part.
+func opensshKey(t *testing.T, cipher, keyType string) string {
+	t.Helper()
+	private, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := ssh.Marshal(struct{ Type, Key, Application string }{keyType, string(private), "ssh:"})
+	return string(pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: append([]byte("openssh-key-v1\x00"), ssh.Marshal(struct {
+		Cipher, KDF, KDFOptions string
+		Keys                    uint32
+		Public, Private         []byte
+	}{cipher, "none", "", 1, public, []byte("the private part")})...)}))
+}
+
+// tokenKey is the file that ssh-keygen writes for the key of a token.
+func tokenKey(t *testing.T, cipher string) string {
+	t.Helper()
+	return opensshKey(t, cipher, ssh.KeyAlgoSKED25519)
 }
 
 // encryptedKey makes a private key with a passphrase.

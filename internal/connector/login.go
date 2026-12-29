@@ -6,6 +6,7 @@ package connector
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -35,7 +36,10 @@ type Login struct {
 	Password string
 }
 
-var errNoLogin = errors.New("no valid authentication method: a key, an SSH agent or a password")
+var (
+	errNoLogin  = errors.New("no valid authentication method: a key, an SSH agent or a password")
+	errTokenKey = errors.New("it is the key of a token, which only the SSH agent can use: set ssh_agent = true, and name the file of its public key in ssh_key_path")
+)
 
 // Check says why the login cannot work, before any connection to the machine: a file is not
 // there, a passphrase does not fit, the agent does not have the key, the certificate ended.
@@ -98,6 +102,10 @@ func (l Login) read() (*credentials, error) {
 
 	if len(l.KeyData) > 0 {
 		key, err := parseSigner(l.KeyData, l.KeyPassphrase)
+		if err != nil && isTokenKey(l.KeyData) {
+			err = errTokenKey
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse private key: %w", err)
 		}
@@ -133,18 +141,11 @@ func (c *credentials) readKeyFile() error {
 		return fmt.Errorf("failed to read %s (%s): %w", what, c.KeyPath, err)
 	}
 
-	if public, _, _, _, err := ssh.ParseAuthorizedKey(data); err == nil {
-		if _, ok := public.(*ssh.Certificate); ok {
-			return fmt.Errorf("ssh_key_path (%s) is a certificate: name it in ssh_certificate_path", c.KeyPath)
+	// A file can have a private key and more, such as its public key: the private key counts.
+	if block, _ := pem.Decode(data); block == nil {
+		if public, _, _, _, err := ssh.ParseAuthorizedKey(data); err == nil {
+			return c.selectKey(public)
 		}
-
-		if !c.Agent {
-			return fmt.Errorf("ssh_key_path (%s) is a public key: name the private key, or set ssh_agent = true to use the key of the SSH agent", c.KeyPath)
-		}
-
-		c.selected = public
-
-		return nil
 	}
 
 	if c.key != nil {
@@ -152,6 +153,10 @@ func (c *credentials) readKeyFile() error {
 	}
 
 	key, err := parseSigner(data, c.KeyPassphrase)
+	if err != nil && isTokenKey(data) {
+		return fmt.Errorf("failed to parse private key (%s): %w (%s.pub)", c.KeyPath, errTokenKey, c.KeyPath)
+	}
+
 	if _, locked := errors.AsType[*ssh.PassphraseMissingError](err); locked && c.Agent {
 		return fmt.Errorf("failed to parse private key (%s): %w: set ssh_key_passphrase, or name the file of its public key to use the SSH agent", c.KeyPath, err)
 	}
@@ -163,6 +168,46 @@ func (c *credentials) readKeyFile() error {
 	c.key = key
 
 	return nil
+}
+
+// selectKey selects the key of the agent for the public key in KeyPath.
+func (c *credentials) selectKey(public ssh.PublicKey) error {
+	if _, ok := public.(*ssh.Certificate); ok {
+		return fmt.Errorf("ssh_key_path (%s) is a certificate: name it in ssh_certificate_path", c.KeyPath)
+	}
+
+	if !c.Agent {
+		return fmt.Errorf("ssh_key_path (%s) is a public key: name the private key, or set ssh_agent = true to use the key of the SSH agent", c.KeyPath)
+	}
+
+	c.selected = public
+
+	return nil
+}
+
+// isTokenKey tells whether a private key in the format of OpenSSH is that of a token. The type
+// of its public key says so, which is readable in a key with a passphrase too.
+func isTokenKey(data []byte) bool {
+	const magic = "openssh-key-v1\x00"
+
+	block, _ := pem.Decode(data)
+	if block == nil || !bytes.HasPrefix(block.Bytes, []byte(magic)) {
+		return false
+	}
+
+	var file struct {
+		Cipher, KDF, KDFOptions string
+		Keys                    uint32
+		Public                  []byte
+		Rest                    []byte `ssh:"rest"`
+	}
+
+	var public struct {
+		Type string
+		Rest []byte `ssh:"rest"`
+	}
+
+	return ssh.Unmarshal(block.Bytes[len(magic):], &file) == nil && ssh.Unmarshal(file.Public, &public) == nil && strings.HasPrefix(public.Type, "sk-")
 }
 
 // attempt is one login with the credentials. It keeps what is worth to know when the login
