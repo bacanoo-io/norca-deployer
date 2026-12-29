@@ -25,8 +25,8 @@
 - **Wording:** never mention patents, legal reasons or other products or companies' plans in code, docs, commits or tests. Never link `norca/design/` files.
 - **No Ceph library anywhere:** no `librbd-dev`, `librbd-devel`, `ceph-dev`, `ceph-common`, and no Go module of Ceph. RBD comes only through libvirt's RBD storage backend and QEMU's RBD block driver (§1, §4.1).
 - **Containers:** every `docker run` gets `--cpus 8`.
-- **Avast:** Avast intercepts TLS on this machine. For downloads inside a container, mount `C:/Users/rawen/AppData/Local/Temp/claude/s/058172157380/scratchpad/avast-root.pem` read-only and trust it:
-  - Debian/Ubuntu: copy it to `/usr/local/share/ca-certificates/avast-root.crt`, then `update-ca-certificates`; apt over plain-HTTP mirrors does not need it;
+- **TLS proxy:** where a proxy intercepts TLS, downloads inside a container need its root certificate. Mount it read-only and trust it:
+  - Debian/Ubuntu: copy it to `/usr/local/share/ca-certificates/proxy-root.crt`, then `update-ca-certificates`; apt over plain-HTTP mirrors does not need it;
   - RHEL family: copy it into `/etc/pki/ca-trust/source/anchors/`, then `update-ca-trust`;
   - Alpine: append it to `/etc/ssl/certs/ca-certificates.crt`;
   - Go TLS tests: run in a Linux container with `SSL_CERT_FILE` pointing at it.
@@ -42,7 +42,7 @@
   - DN `CN=<hostname or host>, OU=libvirt-<region>, O=<metadata.name>`;
   - QEMU TLS directory `/etc/pki/qemu`;
   - minimum versions for the block: Debian 12, Ubuntu 22.04, RHEL 9, Alpine 3.22.
-- **Do not push.** Do not merge into `main`. Work on branch `feat/libvirt-host` in `E:/orchestrate/wt/dep-libvirt` (deployer tasks 1-11). Task 12 works in a norca-lab worktree.
+- **Do not push.** Do not merge into `main`. Work on branch `feat/libvirt-host` (deployer tasks 1-11). Task 12 works in a norca-lab worktree.
 
 ## Review Focus
 
@@ -267,7 +267,7 @@ git commit -s -F <msg>   # "plan: the libvirt block and the per-node migration o
 - [ ] **Step 4: Run the unit tests and the container tests.**
   - Run: `go test ./internal/platform/libvirt/ ./internal/engine/ -count=1`. Expected: `ok`.
   - Build the test binary: `GOOS=linux GOARCH=amd64 go test -c -o bin/libvirt.test ./internal/platform/libvirt`.
-  - Run it in each image (add the Avast mount and trust lines of the Global Constraints for `rockylinux:9`, `almalinux:10` and `alpine:3.22`):
+  - Run it in each image (add the mount and trust lines of the Global Constraints for `rockylinux:9`, `almalinux:10` and `alpine:3.22`):
 
 ```bash
 for img in debian:12 debian:13 ubuntu:24.04 rockylinux:9 almalinux:10 alpine:3.22; do

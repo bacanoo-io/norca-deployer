@@ -78,7 +78,7 @@ func (p *tlsPeer) install(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.write(t, "/etc/pki/ca-trust/source/anchors/avast-root.pem", 0o644, ca)
+			p.write(t, "/etc/pki/ca-trust/source/anchors/extra-root.pem", 0o644, ca)
 			p.mustSh(t, nil, "update-ca-trust")
 		}
 		cmd = "dnf install -y -q %s >/tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; }"

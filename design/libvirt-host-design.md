@@ -9,7 +9,7 @@
 
 This document is a work order for an engineer or an agent who has not seen the discussion behind it. It says why the deployer prepares libvirt on the hosts, what the block looks like, what each OS family needs (checked in containers on 2026-12-05, section 4), what `validate` and `apply` do and in which order, and how live migration is secured. **Verify each code reference before building on it**; statements marked *(verify)* were not checked on a real host.
 
-Paths: `D:` is the deployer (`E:\orchestrate\norca-deployer`), `N:` is Norca (`E:\orchestrate\norca`), `L:` is the lab (`E:\orchestrate\norca-lab`).
+Paths: `D:` is the deployer, `N:` is Norca, `L:` is the lab.
 
 ---
 
@@ -134,7 +134,7 @@ The libvirt packages join the **install transaction of `host_packages`** of the 
 
 ## 4. What each family needs (verified 2026-12-05)
 
-Checked in containers on 2026-12-05: `apt-cache policy`/`show` and `apt-get download` + `dpkg-deb -c`/`-e` (Debian 11, 12, 13; Ubuntu 22.04, 24.04), `dnf repoquery` with and without `crb`, `dnf download` + `rpm -qlp`/`--scripts` (Rocky Linux 9.9, AlmaLinux 9.9, Rocky Linux 10.3, AlmaLinux 10.3), `apk search`/`info -R`/`fetch`/`--who-owns` (Alpine 3.22, 3.23). All amd64. Scripts and outputs were kept in the scratchpad of the session, not in the repository.
+Checked in containers on 2026-12-05: `apt-cache policy`/`show` and `apt-get download` + `dpkg-deb -c`/`-e` (Debian 11, 12, 13; Ubuntu 22.04, 24.04), `dnf repoquery` with and without `crb`, `dnf download` + `rpm -qlp`/`--scripts` (Rocky Linux 9.9, AlmaLinux 9.9, Rocky Linux 10.3, AlmaLinux 10.3), `apk search`/`info -R`/`fetch`/`--who-owns` (Alpine 3.22, 3.23). All amd64. Scripts and outputs are not in the repository.
 
 ### 4.1 Packages per option
 
