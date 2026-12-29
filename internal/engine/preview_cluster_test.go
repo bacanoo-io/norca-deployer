@@ -286,6 +286,44 @@ func TestPreviewCluster(t *testing.T) {
 	}
 }
 
+// Before the first apply the servers cannot be asked, and there is no token either.
+func TestPreviewCluster_NewCluster(t *testing.T) {
+	c, _ := newClusterRead(t, clusterPlan)
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")); err != nil {
+		t.Fatal(err)
+	}
+	got := clusterOf(t, c, c.runner(), "")
+	if len(got) == 0 {
+		t.Fatal("no part of the cluster")
+	}
+	for _, l := range got {
+		if !strings.HasSuffix(l, ": not compared: the first server has no Norca yet") {
+			t.Errorf("got %q", l)
+		}
+	}
+}
+
+// openStateDir is a host whose directory for the private files others can open.
+type openStateDir struct{ *previewHost }
+
+func (h openStateDir) FileMode(p string) (os.FileMode, error) {
+	if p == cliStateDir {
+		return 0o755, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.modes[p], nil
+}
+
+func (openStateDir) Chmod(string, os.FileMode) error { return errors.New("a plan changes no mode") }
+
+// noProgram makes a call of the program fail, as a shell does.
+func noProgram(h *previewHost) {
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 127: /usr/local/bin/norca: not found"), strings.HasPrefix(cmd, "set -a; ")
+	})
+}
+
 // Without a cluster that answers each part says so, and the nodes are there.
 func TestPreviewCluster_NotCompared(t *testing.T) {
 	names := []string{"autopilot configuration", "ACL policies", "node pools", "namespaces", "secrets", "Rigger stack"}
@@ -321,6 +359,28 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 				return next(n)
 			}
 		}, "the first server s1 was not reached"},
+		{"no program", func(_ *testing.T, c *readCluster, _ *clusterAPI, _ *Runner) {
+			c.hosts["10.0.0.1"].remove("/usr/local/bin/norca")
+			noProgram(c.hosts["10.0.0.1"])
+		}, "the first server has no Norca yet"},
+		{"an open directory", func(_ *testing.T, _ *readCluster, _ *clusterAPI, r *Runner) {
+			next := r.connect
+			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+				conn, err := next(n)
+				return openStateDir{conn.(*previewHost)}, err
+			}
+		}, "the directory " + cliStateDir + " of the first server is open to others"},
+		{"no directory", func(_ *testing.T, c *readCluster, _ *clusterAPI, _ *Runner) {
+			delete(c.hosts["10.0.0.1"].dirs, cliStateDir)
+		}, "the first server has no directory " + cliStateDir + ", which an apply makes"},
+		{"an open directory without the program", func(_ *testing.T, c *readCluster, _ *clusterAPI, r *Runner) {
+			c.hosts["10.0.0.1"].remove("/usr/local/bin/norca")
+			next := r.connect
+			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+				conn, err := next(n)
+				return openStateDir{conn.(*previewHost)}, err
+			}
+		}, "the first server has no Norca yet"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, f := appliedClusterRead(t, clusterPlan)
@@ -332,7 +392,7 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 				t.Fatalf("got %q", got)
 			}
 			for i := range want {
-				if !strings.HasPrefix(got[i], want[i]) {
+				if !strings.HasPrefix(got[i], want[i]) || strings.Contains(got[i], "not marked") {
 					t.Errorf("got %q, want %q", got[i], want[i])
 				}
 			}

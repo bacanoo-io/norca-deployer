@@ -290,10 +290,10 @@ func (c *clusterRead) connect(first *target, token string) error {
 	c.reading.keepSecret(token)
 	c.client = remoteAPI{cli: first.cli(c.Runner, token), reads: clusterReads(c.PlanStacks)}
 	if withACL && token == "" {
-		return errors.New("no ACL token: the deployer has no management token of this cluster, and none was given")
+		return cannotAsk(first, errors.New("no ACL token: the deployer has no management token of this cluster, and none was given"))
 	}
 	if _, err := gitops.ServersRegion(c.ctx, c.client); err != nil {
-		return fmt.Errorf("the servers do not answer: %w", err)
+		return cannotAsk(first, fmt.Errorf("the servers do not answer: %w", err))
 	}
 	if !withACL {
 		return nil
@@ -307,6 +307,26 @@ func (c *clusterRead) connect(first *target, token string) error {
 		return fmt.Errorf("the servers do not answer: HTTP %d: %s", status, out)
 	}
 	return nil
+}
+
+// cannotAsk is err, or what is behind it on a first server that no apply has set up
+// (as far as this): no program to ask with, or no safe place for its files.
+func cannotAsk(first *target, err error) error {
+	node := connector.BelowPreview(first.conn)
+	if there, e := node.FileExists(joinPath(first.paths, first.paths.BinDir, "norca")); e == nil && !there {
+		return errors.New("the first server has no Norca yet")
+	}
+	unsafe, ok := errors.AsType[*unsafeDirError](err)
+	if !ok {
+		return err
+	}
+	switch there, e := node.FileExists(unsafe.dir); {
+	case e != nil:
+		return err
+	case !there:
+		return fmt.Errorf("the first server has no directory %s, which an apply makes", unsafe.dir)
+	}
+	return fmt.Errorf("the directory %s of the first server is open to others", unsafe.dir)
 }
 
 func (c *clusterRead) autopilot() error {

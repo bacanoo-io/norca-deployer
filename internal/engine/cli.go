@@ -173,9 +173,21 @@ func (c *remoteCLI) closeDir(args []string, dir string, closing func(connector.C
 	if len(now.Changes()) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s is not on the node, or others can open it, and only an apply makes it safe for the private files of a call: %w",
-		dir, p.Refuse("norca "+strings.Join(args, " ")))
+	return &unsafeDirError{dir, p.Refuse("norca " + strings.Join(args, " "))}
 }
+
+// unsafeDirError says that a preview has no safe place on the node for the private
+// files of a call.
+type unsafeDirError struct {
+	dir string
+	err error
+}
+
+func (e *unsafeDirError) Error() string {
+	return fmt.Sprintf("%s is not on the node, or others can open it, and only an apply makes it safe for the private files of a call: %v", e.dir, e.err)
+}
+
+func (e *unsafeDirError) Unwrap() error { return e.err }
 
 func (c *remoteCLI) runUnix(command func(string) (string, error), args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	name := cliStateDir + "/cli-" + callName()
