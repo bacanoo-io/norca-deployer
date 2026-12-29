@@ -473,6 +473,9 @@ GitHub release.
   private key.
 - An error in HCL about a list or a block where a text, a number, `true` or `false` belongs names the key. An error in a
   `.hcl` file with JSON names the place of the mistake first.
+- A plan that has the text of a key or a certificate in `security.pki.ca_cert_path` or `ca_key_path`, where the path of
+  the file belongs, is an error that shows no value. The same is true for the two keys in `libvirt.migration`. `validate`
+  took such a plan, and the errors of `apply` and of the `pki` commands showed the private key.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
   begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the

@@ -202,11 +202,8 @@ func (rot *caRotation) cancelHint() string {
 
 // Check is the error of options that do not go together.
 func (o RotateCAOptions) Check() error {
-	for _, f := range []struct{ flag, path string }{{"--ca-cert", o.CACert}, {"--ca-key", o.CAKey}} {
-		// The value is not shown: it can be a key.
-		if strings.Contains(f.path, "-----BEGIN") || strings.ContainsAny(f.path, "\r\n") {
-			return fmt.Errorf("%s takes the path of a file, not its content", f.flag)
-		}
+	if err := errors.Join(config.CheckPath("--ca-cert", o.CACert), config.CheckPath("--ca-key", o.CAKey)); err != nil {
+		return err
 	}
 	switch {
 	case o.Cancel && (o.CACert != "" || o.CAKey != "" || o.Immediately || o.LostKey):

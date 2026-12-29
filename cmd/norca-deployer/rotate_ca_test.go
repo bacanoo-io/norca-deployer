@@ -156,6 +156,24 @@ func TestPkiRotateCA_Usage(t *testing.T) {
 	}
 }
 
+// A plan can have the text of a key in the place of its path. No command shows it.
+func TestPkiRotateCA_KeyInThePlan(t *testing.T) {
+	key, err := pki.NewCA("own", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "|\n      " + strings.ReplaceAll(strings.TrimSpace(string(key.KeyPEM)), "\n", "\n      ")
+	_, plan := rotateDir(t, strings.Replace(rotatePlan, "security: {tls_enabled: true}\n",
+		"security:\n  tls_enabled: true\n  pki:\n    ca_cert_path: certs/norca-ca.pem\n    ca_key_path: "+text+"\n", 1))
+	secret := strings.Split(string(key.KeyPEM), "\n")[1]
+	for _, args := range [][]string{{"validate"}, {"pki", "rotate-ca"}, {"pki", "issue-node-ca"}} {
+		code, stdout, stderr := execute(t, append(args, "-c", plan)...)
+		if code != exitError || strings.Contains(stdout+stderr, secret) || !strings.Contains(stderr, "security.pki.ca_key_path takes the path") {
+			t.Errorf("%s: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+	}
+}
+
 // --immediately says what it costs and asks.
 func TestPkiRotateCA_Immediately(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)

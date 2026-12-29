@@ -100,6 +100,11 @@ func TestValidateCAPathsGoTogether(t *testing.T) {
 		{"both", "corp-ca.pem", "corp-ca-key.pem", ""},
 		{"only the certificate", "corp-ca.pem", "", "ca_cert_path and ca_key_path go together"},
 		{"only the key", "", "corp-ca-key.pem", "ca_cert_path and ca_key_path go together"},
+		{"the text of the certificate", testKeyText, "corp-ca-key.pem", "security.pki.ca_cert_path takes the path"},
+		{"the text of the key", "corp-ca.pem", testKeyText, "security.pki.ca_key_path takes the path"},
+		{"the text of the key alone", "", testKeyText, "security.pki.ca_key_path takes the path"},
+		{"a key in one line", "corp-ca.pem", "-----BEGIN PRIVATE KEY----- c2VjcmV0", "security.pki.ca_key_path takes the path"},
+		{"an encrypted key in two lines", "corp-ca.pem", "c2Vj\ncmV0", "security.pki.ca_key_path takes the path"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -112,7 +117,12 @@ func TestValidateCAPathsGoTogether(t *testing.T) {
 				t.Fatalf("valid plan rejected: %v", err)
 			case tt.wantErrStr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrStr)):
 				t.Fatalf("got %v, want an error with %q", err, tt.wantErrStr)
+			case err != nil && strings.Contains(err.Error(), "c2Vj"):
+				t.Fatalf("the error shows the value: %v", err)
 			}
 		})
 	}
 }
+
+// testKeyText is what a file with a key has, for a plan that has it in the place of the path.
+const testKeyText = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----\n"
