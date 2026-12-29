@@ -555,49 +555,58 @@ func TestPreview_Firewalld(t *testing.T) {
 		"delete: firewall: the masquerade of the zone trusted", "delete: firewall: the bridge cni0 in the zone trusted")
 }
 
+func dynamicSpec(low, high int, extra ...Extra) Spec {
+	return Spec{Client: true, OpenEphemeral: true, DynamicMin: low, DynamicMax: high, Extra: extra}
+}
+
+func tcpPort(p string) Extra { return Extra{Port: p, Proto: "tcp"} }
+
+func ephemeralFrom(s Spec, cidr string) Spec {
+	s.EphemeralCIDRs = []string{cidr}
+	return s
+}
+
+// changedPorts are plans that follow each other, with ports that the administrator
+// opened before (also TestFirewalldPreviewOnThisSystem).
+var changedPorts = []struct {
+	name     string
+	admin    string // open before the first apply
+	old, now Spec
+	want     string   // the open TCP ports after it, without 22
+	preview  []string // of the change, TCP only
+}{
+	{"a narrower range", "", dynamicSpec(20000, 32000), dynamicSpec(20000, 25000), "20000-25000/tcp",
+		[]string{"delete: the port 20000-32000/tcp", "create: 20000-25000/tcp from any source"}},
+	{"a shifted range", "", dynamicSpec(20000, 32000), dynamicSpec(25000, 35000), "25000-35000/tcp",
+		[]string{"delete: the port 20000-32000/tcp", "create: 25000-35000/tcp from any source"}},
+	{"a wider range", "", dynamicSpec(20000, 25000), dynamicSpec(20000, 32000), "20000-32000/tcp",
+		[]string{"create: 20000-32000/tcp from any source"}},
+	{"a static port stays when the range around it goes", "", dynamicSpec(20000, 32000, tcpPort("21000")), Spec{Extra: []Extra{tcpPort("21000")}},
+		"21000/tcp", []string{"delete: the port 20000-32000/tcp", "create: 21000/tcp from any source"}},
+	{"a static port goes, the range around it stays", "", dynamicSpec(20000, 32000, tcpPort("21000")), dynamicSpec(20000, 32000),
+		"20000-32000/tcp", nil},
+	{"a static range that has a part of the range goes", "", dynamicSpec(20000, 32000, tcpPort("31000:33000")), dynamicSpec(20000, 32000),
+		"20000-32000/tcp", []string{"delete: the port 20000-33000/tcp", "create: 20000-32000/tcp from any source"}},
+	{"both ranges go", "", dynamicSpec(20000, 32000, tcpPort("31000:33000")), Spec{}, "", []string{"delete: the port 20000-33000/tcp"}},
+	{"a source for the range", "", dynamicSpec(20000, 32000), ephemeralFrom(dynamicSpec(20000, 32000), "10.2.0.0/16"), "",
+		[]string{"delete: the port 20000-32000/tcp", "create: 20000-32000/tcp from 10.2.0.0/16"}},
+	{"a port of the administrator in the range", "25000/tcp", dynamicSpec(20000, 32000), dynamicSpec(20000, 22000), "20000-22000/tcp 25000/tcp",
+		[]string{"delete: the port 22001-24999/tcp", "delete: the port 25001-32000/tcp"}},
+	{"a port of the administrator next to the range", "32001/tcp", dynamicSpec(20000, 32000), dynamicSpec(20000, 25000), "20000-25000/tcp 32001/tcp",
+		[]string{"delete: the port 20000-32000/tcp", "create: 20000-25000/tcp from any source"}},
+	{"a range of the administrator over the end of the range", "31000-33000/tcp", dynamicSpec(20000, 32000), Spec{}, "31000-33000/tcp",
+		[]string{"delete: the port 20000-30999/tcp"}},
+	{"a range of the administrator that has a port of the plan", "4000-5000/tcp", Spec{Extra: []Extra{tcpPort("4700")}}, Spec{}, "4000-5000/tcp", nil},
+	{"the port of the administrator is also one of the plan", "4700/tcp", Spec{Extra: []Extra{tcpPort("4700")}}, Spec{}, "4700/tcp", nil},
+	{"the port of SSH is in the range that goes", "", dynamicSpec(20, 30), Spec{}, "22/tcp",
+		[]string{"delete: the port 20-21/tcp", "delete: the port 23-30/tcp"}},
+}
+
 // A change of the ports that firewalld opens for any source: after the apply
 // exactly the ports of the plan and those of the administrator are open, and the
 // preview named every change before.
 func TestFirewalld_ChangedPorts(t *testing.T) {
-	dynamic := func(low, high int, extra ...Extra) Spec {
-		return Spec{Client: true, OpenEphemeral: true, DynamicMin: low, DynamicMax: high, Extra: extra}
-	}
-	port := func(p string) Extra { return Extra{Port: p, Proto: "tcp"} }
-	from := func(s Spec, cidr string) Spec {
-		s.EphemeralCIDRs = []string{cidr}
-		return s
-	}
-	for _, tt := range []struct {
-		name     string
-		admin    string // open before the first apply
-		old, now Spec
-		want     string   // the open TCP ports after it, without 22
-		preview  []string // of the change, TCP only
-	}{
-		{"a narrower range", "", dynamic(20000, 32000), dynamic(20000, 25000), "20000-25000/tcp",
-			[]string{"delete: the port 20000-32000/tcp", "create: 20000-25000/tcp from any source"}},
-		{"a shifted range", "", dynamic(20000, 32000), dynamic(25000, 35000), "25000-35000/tcp",
-			[]string{"delete: the port 20000-32000/tcp", "create: 25000-35000/tcp from any source"}},
-		{"a wider range", "", dynamic(20000, 25000), dynamic(20000, 32000), "20000-32000/tcp",
-			[]string{"create: 20000-32000/tcp from any source"}},
-		{"a static port stays when the range around it goes", "", dynamic(20000, 32000, port("21000")), Spec{Extra: []Extra{port("21000")}},
-			"21000/tcp", []string{"delete: the port 20000-32000/tcp", "create: 21000/tcp from any source"}},
-		{"a static port goes, the range around it stays", "", dynamic(20000, 32000, port("21000")), dynamic(20000, 32000),
-			"20000-32000/tcp", nil},
-		{"a static range that has a part of the range goes", "", dynamic(20000, 32000, port("31000:33000")), dynamic(20000, 32000),
-			"20000-32000/tcp", []string{"delete: the port 20000-33000/tcp", "create: 20000-32000/tcp from any source"}},
-		{"both ranges go", "", dynamic(20000, 32000, port("31000:33000")), Spec{}, "", []string{"delete: the port 20000-33000/tcp"}},
-		{"a source for the range", "", dynamic(20000, 32000), from(dynamic(20000, 32000), "10.2.0.0/16"), "",
-			[]string{"delete: the port 20000-32000/tcp", "create: 20000-32000/tcp from 10.2.0.0/16"}},
-		{"a port of the administrator in the range", "25000/tcp", dynamic(20000, 32000), dynamic(20000, 22000), "20000-22000/tcp 25000/tcp",
-			[]string{"delete: the port 22001-24999/tcp", "delete: the port 25001-32000/tcp"}},
-		{"a range of the administrator over the end of the range", "31000-33000/tcp", dynamic(20000, 32000), Spec{}, "31000-33000/tcp",
-			[]string{"delete: the port 20000-30999/tcp"}},
-		{"a range of the administrator that has a port of the plan", "4000-5000/tcp", Spec{Extra: []Extra{port("4700")}}, Spec{}, "4000-5000/tcp", nil},
-		{"the port of the administrator is also one of the plan", "4700/tcp", Spec{Extra: []Extra{port("4700")}}, Spec{}, "4700/tcp", nil},
-		{"the port of SSH is in the range that goes", "", dynamic(20, 30), Spec{}, "22/tcp",
-			[]string{"delete: the port 20-21/tcp", "delete: the port 23-30/tcp"}},
-	} {
+	for _, tt := range changedPorts {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newSimNode(t, "firewalld")
 			n.permanent.ports = strings.Fields(tt.admin)
