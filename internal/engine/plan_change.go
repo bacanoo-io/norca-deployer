@@ -203,19 +203,20 @@ func shownDiff(diff []DiffLine, out *redactor, limit int) cleanDiff {
 		}
 		res.lines = append(res.lines, DiffLine{op, shownLine(text, from)})
 	}
+	clean := out.lines(diff)
 	for i := 0; i < len(diff); {
 		if diff[i].Op == lineStays {
-			add(lineStays, out.line(diff[i].Text), 0)
+			add(lineStays, clean[i], 0)
 			i++
 			continue
 		}
 		// A block: the lines that go, and those that come in their place.
 		var gone, come []blockLine
 		for ; i < len(diff) && diff[i].Op == lineGoes; i++ {
-			gone = append(gone, blockLine{diff[i].Text, out.line(diff[i].Text)})
+			gone = append(gone, blockLine{diff[i].Text, clean[i]})
 		}
 		for ; i < len(diff) && diff[i].Op == lineComes; i++ {
-			come = append(come, blockLine{diff[i].Text, out.line(diff[i].Text)})
+			come = append(come, blockLine{diff[i].Text, clean[i]})
 		}
 		gone, come = res.dropSame(gone, come)
 		from := func(n int) int {

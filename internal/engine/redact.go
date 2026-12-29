@@ -4,7 +4,6 @@
 package engine
 
 import (
-	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -29,15 +27,15 @@ import (
 // secret (secretfiles.go). What is left are the texts of errors, warnings and
 // steps, with a secret in any place.
 type redactor struct {
-	long *strings.Replacer
+	// long are the forms that count in any place, escaped those that withEscapes
+	// compares.
+	long, escaped *finder
+	// joined are secrets of several lines, without the ends of these, that are too
+	// short for long. They count only over the end of a line.
+	joined *finder
 	// words are the short ones. They count only where they stand alone, because
 	// they can be a part of any other word.
-	words []string
-	// escaped are all of them, as hideEscaped compares them.
-	escaped []string
-	// anyWord and anyEscaped change a text that has one of them. They look for all at
-	// once: a line without a secret costs the same with ten thousand of them.
-	anyWord, anyEscaped *strings.Replacer
+	words *finder
 }
 
 const (
@@ -50,13 +48,12 @@ const (
 )
 
 func newRedactor(secrets []string) *redactor {
-	res := &redactor{}
-	var long []string
-	add := func(s string) {
+	var long, words, escaped, joined []knownForm
+	add := func(s string, base64 bool) {
 		if n := utf8.RuneCountInString(s); n >= minSecretPart {
-			long = append(long, s)
+			long = append(long, knownForm{s, base64})
 		} else if n >= minSecretWord {
-			res.words = append(res.words, s)
+			words = append(words, knownForm{s, base64})
 		}
 	}
 	seen := map[string]bool{} // each node can have the same login
@@ -66,63 +63,68 @@ func newRedactor(secrets []string) *redactor {
 			continue
 		}
 		seen[s] = true
-		if utf8.RuneCountInString(s) >= minSecretWord {
-			res.escaped = append(res.escaped, plusAsSpace(s))
-		}
-		add(s)
-		for _, e := range encodings(s) {
-			if len(e) >= minSecretPart {
-				add(e)
+		// A secret can have what looks like an escape in it, and the text takes that
+		// for one.
+		for _, e := range []string{s, unescape(s).text} {
+			if utf8.RuneCountInString(e) >= minSecretWord {
+				escaped = append(escaped, knownForm{text: plusAsSpace(e)})
 			}
 		}
-		// A key or a file with credentials comes line by line too.
+		add(s, false)
+		for _, e := range quoted(s) {
+			if len(e) >= minSecretPart {
+				add(e, false)
+			}
+		}
+		for _, e := range base64Forms(s) {
+			if len(e) >= minSecretPart {
+				add(e, true)
+			}
+		}
+		// A key or a file with credentials comes line by line too. The joined lines are
+		// for overLines.
 		if strings.Contains(s, "\n") {
+			if one := joinLines(s).text; utf8.RuneCountInString(one) >= minSecretPart {
+				add(one, false)
+			} else if utf8.RuneCountInString(s) >= minSecretPart && len(one) >= minSecretWord {
+				joined = append(joined, knownForm{text: one})
+			}
 			for line := range strings.Lines(s) {
 				if line = strings.TrimSpace(line); len(line) >= minSecretPart && !strings.HasPrefix(line, "-----") && !noSecretRe.MatchString(line) {
-					add(line)
+					add(line, false)
 				}
 			}
 		}
 	}
-	res.words, res.escaped = eachOnce(res.words), eachOnce(res.escaped)
-	res.long, res.anyWord, res.anyEscaped = hider(eachOnce(long)), hider(res.words), hider(res.escaped)
-	return res
+	return &redactor{long: newFinder(minSecretPart, long), escaped: newFinder(minSecretWord, escaped),
+		joined: newFinder(minSecretWord, joined), words: newFinder(minSecretWord, words)}
 }
 
-// eachOnce sorts secrets with the longest first, so that one inside another leaves
-// nothing of it, and drops those that are there twice.
-func eachOnce(secrets []string) []string {
-	slices.SortFunc(secrets, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
-	return slices.Compact(secrets)
-}
-
-// hider replaces each of the secrets.
-func hider(secrets []string) *strings.Replacer {
-	pairs := make([]string, 0, 2*len(secrets))
-	for _, s := range secrets {
-		pairs = append(pairs, s, notShown)
-	}
-	return strings.NewReplacer(pairs...)
-}
-
-// encodings are the forms in which a node, a shell, an API or a file has a value.
-func encodings(s string) []string {
+// quoted are the forms in which a node, a shell, an API or a file has a value.
+func quoted(s string) []string {
 	if s == "" {
 		return nil
 	}
-	quoted := strconv.Quote(s)
+	hcl := strconv.Quote(s)
 	noHTML, _ := json.Marshal(s) // a string can always be encoded
-	res := []string{
-		quoted[1 : len(quoted)-1], string(noHTML[1 : len(noHTML)-1]),
+	return []string{
+		hcl[1 : len(hcl)-1], string(noHTML[1 : len(noHTML)-1]),
 		strings.ReplaceAll(s, "${", "$${"),
 		strings.TrimSuffix(strings.TrimPrefix(connector.ShellQuote(s), "'"), "'"),
 		strings.TrimSuffix(strings.TrimPrefix(connector.PSQuote(s), "'"), "'"),
 		url.QueryEscape(s), url.PathEscape(s),
 		hex.EncodeToString([]byte(s)), strings.ToUpper(hex.EncodeToString([]byte(s))),
 	}
-	// Base64 of the value alone, and of a longer text that has it in it
-	// ("user:password"): three bytes are four characters, so there are three ways.
-	// The characters at both ends have bits of the neighbours.
+}
+
+// base64Forms are base64 of the value alone, and of a longer text that has it in it
+// ("user:password"): three bytes are four characters, so there are three ways. The
+// characters at both ends have bits of the neighbours.
+func base64Forms(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var res []string
 	for skip := range 3 {
 		text := append(make([]byte, skip), s...)
 		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
@@ -133,37 +135,6 @@ func encodings(s string) []string {
 	return res
 }
 
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
-
-// replaceWord replaces word where neither side goes on with it.
-func replaceWord(text, word string) string {
-	var b strings.Builder
-	for from := 0; ; {
-		i := strings.Index(text[from:], word)
-		if i < 0 {
-			if from == 0 {
-				return text
-			}
-			b.WriteString(text[from:])
-			return b.String()
-		}
-		i += from
-		end := i + len(word)
-		before, _ := utf8.DecodeLastRuneInString(text[:i])
-		after, _ := utf8.DecodeRuneInString(text[end:])
-		first, _ := utf8.DecodeRuneInString(word)
-		last, _ := utf8.DecodeLastRuneInString(word)
-		if i > 0 && isWordRune(before) && isWordRune(first) || end < len(text) && isWordRune(after) && isWordRune(last) {
-			_, size := utf8.DecodeRuneInString(text[i:])
-			b.WriteString(text[from : i+size])
-			from = i + size
-			continue
-		}
-		b.WriteString(text[from:i] + notShown)
-		from = end
-	}
-}
-
 // secretForms are secrets that nobody has to know to find them. $1 stays, and no text
 // without has is one.
 var secretForms = []struct {
@@ -171,7 +142,7 @@ var secretForms = []struct {
 	re  *regexp.Regexp
 }{
 	// The query of a URL. hideLogins has its login.
-	{"://", regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://(?:` + notShown + `|[^\s"'<>?])*\?)(?:` + notShown + `|[^\s"'<>])+`)},
+	{"://", regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>?]*\?)[^\s"'<>]+`)},
 	{"AGE-SECRET-KEY-", regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+`)},
 }
 
@@ -182,17 +153,14 @@ var secretTexts = []*regexp.Regexp{
 }
 
 // line is a line of a file.
-func (r *redactor) line(s string) string {
-	s = r.long.Replace(s)
-	if r.anyWord.Replace(s) != s {
-		for _, w := range r.words {
-			s = replaceWord(s, w)
-		}
-	}
-	s = hideLogins(r.hideEscaped(s))
+func (r *redactor) line(s string) string { return shown(hideForms(r.known(s, true))) }
+
+// hideForms hides the forms of a secret that a file can have too.
+func hideForms(s string) string {
+	s = hideLogins(s)
 	for _, f := range secretForms {
 		if strings.Contains(s, f.has) { // a file can have a hundred thousand lines
-			s = f.re.ReplaceAllString(s, "${1}"+notShown)
+			s = f.re.ReplaceAllString(s, "${1}"+mark)
 		}
 	}
 	return s
@@ -201,11 +169,11 @@ func (r *redactor) line(s string) string {
 // text is a message: an error, a warning, what a step does. It is safe for a
 // terminal.
 func (r *redactor) text(s string) string {
-	s = r.line(r.hideBase64Lines(strings.ReplaceAll(s, "\r\n", "\n")))
+	s = hideForms(strings.ReplaceAll(r.known(s, true), "\r\n", "\n"))
 	for _, re := range secretTexts {
-		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+		s = re.ReplaceAllString(s, "${1}"+mark+"${2}")
 	}
-	return printable(hideNamedValues(hideMessageForms(s)), "\n\t")
+	return printable(shown(hideNamedValues(hideMessageForms(s))), "\n\t")
 }
 
 // title is a message of one line.
@@ -239,18 +207,15 @@ func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets()) }
 
 // HideSecrets returns what takes the secrets that the run knows out of a text about the
 // plan: at the start those that the plan has in plain text. The names of settings stay.
-// It goes line by line, as a text about ten thousand nodes is long.
+// The patterns go line by line, as a text about ten thousand nodes is long.
 func (r *Runner) HideSecrets() func(text string) string {
 	out := r.redactor()
 	return func(text string) string {
-		if !strings.Contains(text, "\n") {
-			return out.line(text)
-		}
 		var b strings.Builder
-		for line := range strings.Lines(out.long.Replace(text)) { // a key has several lines
-			b.WriteString(out.line(line))
+		for line := range strings.Lines(out.known(text, true)) {
+			b.WriteString(hideForms(line))
 		}
-		return b.String()
+		return shown(b.String())
 	}
 }
 
@@ -330,12 +295,7 @@ func planSecrets(v any) []string {
 			if secretFieldRe.MatchString(key) {
 				add(v.String())
 			}
-			if strings.Contains(v.String(), "://") {
-				if u, err := url.Parse(v.String()); err == nil && u.User != nil {
-					password, _ := u.User.Password()
-					add(password)
-				}
-			}
+			add(urlPassword(v.String()))
 		case reflect.Pointer, reflect.Interface:
 			if !v.IsNil() {
 				walk(v.Elem(), key)
@@ -371,6 +331,19 @@ func planSecrets(v any) []string {
 	}
 	walk(reflect.ValueOf(v), "")
 	return res
+}
+
+// urlPassword is the password in a URL, "" for none. It can stand alone in an error.
+func urlPassword(s string) string {
+	if !strings.Contains(s, "://") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return ""
+	}
+	password, _ := u.User.Password()
+	return password
 }
 
 // harmlessItem says whether the value of an item of a Variable is an address or a

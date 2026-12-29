@@ -4,10 +4,7 @@
 package engine
 
 import (
-	"cmp"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -31,7 +28,7 @@ var (
 	namedValueRe = regexp.MustCompile(`(?i)(` + maskedName + `(?:["']?\s*=|["']\s*:)\s*)|(` +
 		maskedName + `:[ \t]*|(?:^|\s)--?[\w-]*` + maskedName + `[ \t]+|\b(?:bearer|basic)[ \t]+)`)
 	// valueRe is a value; the end of a quoted one can be cut off.
-	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|"[^"\r\n]*|'[^'\r\n]*|(?:` + notShown + `|[^\s"',;)])+)`)
+	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|"[^"\r\n]*|'[^'\r\n]*|[^\s"',;)]+)`)
 	// sentenceRe is how a sentence goes on: "token: open /a: no such file",
 	// "a bearer token is missing", "token: CreateFile a: Access is denied".
 	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|(?:[A-Z][a-z]+){2,}|HTTP|EOF):?[ \t]+[^\s]`)
@@ -48,7 +45,7 @@ var (
 var messageForms = []*regexp.Regexp{
 	// The address of a database: user:password@tcp(host).
 	regexp.MustCompile(`((?:^|[\s"'=(,;\[{]))[^\s"':@/=(,;]*:[^\s"']*(@[a-z][a-z0-9+]*\()`),
-	regexp.MustCompile(`(?i)(<[\w.:-]*` + maskedName + `[^<>]*>)(?:` + notShown + `|[^<])+(</)`),
+	regexp.MustCompile(`(?i)(<[\w.:-]*` + maskedName + `[^<>]*>)[^<]+(</)`),
 	// The file .netrc. "password x" alone is in too many sentences.
 	regexp.MustCompile(`(?i)(\b(?:machine\s+\S+|default)\s+login\s+\S+\s+password\s+)\S+()`),
 }
@@ -62,14 +59,14 @@ var (
 
 func hideMessageForms(s string) string {
 	for _, re := range messageForms {
-		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+		s = re.ReplaceAllString(s, "${1}"+mark+"${2}")
 	}
 	return userFlagRe.ReplaceAllStringFunc(s, func(found string) string {
 		m := userFlagRe.FindStringSubmatch(found)
 		if idsRe.MatchString(m[2]) {
 			return found
 		}
-		return m[1] + notShown
+		return m[1] + mark
 	})
 }
 
@@ -94,7 +91,7 @@ func hideNamedValues(s string) string {
 			}
 		}
 		if value != "" {
-			b.WriteString(notShown)
+			b.WriteString(mark)
 		}
 		s = rest[len(value):]
 	}
@@ -102,7 +99,7 @@ func hideNamedValues(s string) string {
 
 var (
 	// urlEndRe is a text up to the next space.
-	urlEndRe = regexp.MustCompile(`^(?:` + notShown + `|\S)*`)
+	urlEndRe = regexp.MustCompile(`^\S*`)
 	portRe   = regexp.MustCompile(`^(?:\[[^\]]*\]|[^:]*)(?::[0-9]{0,5})?$`)
 )
 
@@ -139,96 +136,14 @@ func hideLogins(s string) string {
 		if login < start {
 			continue
 		}
-		b.WriteString(s[from:start] + notShown)
+		b.WriteString(s[from:start] + mark)
 		from, at = login, login
 	}
 }
 
-// hideEscaped hides the secrets in which any character is escaped as in an address, in
-// capitals or not. The others are found without this. It takes the escapes out of the
-// text once and looks there, so that a long text with many secrets costs little.
-func (r *redactor) hideEscaped(s string) string {
-	if !strings.Contains(s, "%") {
-		return s
-	}
-	plain := make([]byte, 0, len(s))
-	at := make([]int, 0, len(s)+1) // where each byte of plain is in s
-	for i := 0; i < len(s); {
-		at = append(at, i)
-		if c, ok := unescaped(s[i:]); ok {
-			plain = append(plain, c)
-			i += len("%41")
-			continue
-		}
-		plain = append(plain, s[i])
-		i++
-	}
-	at = append(at, len(s))
-	text := plusAsSpace(string(plain))
-	if r.anyEscaped.Replace(text) == text {
-		return s
-	}
-
-	var found [][2]int
-	for _, secret := range r.escaped {
-		for from := 0; ; {
-			i := strings.Index(text[from:], secret)
-			if i < 0 {
-				break
-			}
-			start, end := at[from+i], at[from+i+len(secret)]
-			from += i + len(secret)
-			if strings.Contains(s[start:end], "%") {
-				found = append(found, [2]int{start, end})
-			}
-		}
-	}
-	if len(found) == 0 {
-		return s
-	}
-	slices.SortFunc(found, func(a, b [2]int) int { return cmp.Or(a[0]-b[0], b[1]-a[1]) })
-	var b strings.Builder
-	done := 0
-	for _, f := range found {
-		if f[0] >= done {
-			b.WriteString(s[done:f[0]] + notShown)
-		}
-		done = max(done, f[1])
-	}
-	return b.String() + s[done:]
-}
-
-// unescaped is the byte of an escape like %2F at the beginning of s.
-func unescaped(s string) (byte, bool) {
-	if len(s) < 3 || s[0] != '%' {
-		return 0, false
-	}
-	c, err := strconv.ParseUint(s[1:3], 16, 8)
-	return byte(c), err == nil
-}
-
-// plusAsSpace makes the two the same: a space can be a plus in an address.
-func plusAsSpace(s string) string { return strings.ReplaceAll(s, "+", " ") }
-
-// base64LinesRe is what can be base64 in lines, of which the first and the last can
-// be short. Words that stand below each other look like it too.
-var base64LinesRe = regexp.MustCompile(`[A-Za-z0-9+/_=-]+(?:\r?\n[ \t]*[A-Za-z0-9+/_=-]+)+`)
-
-// hideBase64Lines hides base64 in lines that has a secret in it, which can be on two
-// of them.
-func (r *redactor) hideBase64Lines(s string) string {
-	return base64LinesRe.ReplaceAllStringFunc(s, func(found string) string {
-		one := strings.Join(strings.Fields(found), "")
-		if r.long.Replace(one) != one {
-			return notShown
-		}
-		return found
-	})
-}
-
 // path is the name of a file. It says which file changes, so a short secret in it
 // stays: it is a word of the paths of the deployer, or no secret.
-func (r *redactor) path(s string) string { return printable(r.long.Replace(s), "") }
+func (r *redactor) path(s string) string { return printable(shown(r.known(s, false)), "") }
 
 // onePathRe is a text that is only a path.
 var onePathRe = regexp.MustCompile(`^(?:/|[A-Za-z]:\\)\S*$`)

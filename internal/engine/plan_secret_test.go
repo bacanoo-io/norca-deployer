@@ -77,7 +77,8 @@ func noPlanSecret(t *testing.T, what string, res ...any) {
 		t.Fatal(err)
 	}
 	text := string(data) + fmt.Sprintf("%+v", res)
-	forms := append(encodings(planSecretMark), planSecretMark, strings.ToLower(planSecretMark), firstApply, issuedByApply)
+	forms := slices.Concat(quoted(planSecretMark), base64Forms(planSecretMark))
+	forms = append(forms, planSecretMark, strings.ToLower(planSecretMark), firstApply, issuedByApply)
 	for _, s := range forms {
 		if i := strings.Index(text, s); i >= 0 {
 			t.Errorf("%s: %q is in the result: ...%s...", what, s, text[max(0, i-200):min(len(text), i+60)])

@@ -79,6 +79,7 @@ func TestRedactor_MixedForms(t *testing.T) {
 		"more than needed":   strings.Replace(secret, "s3", "%733", 1),
 		"a short one":        "a+b%2fc",
 		"base64 in lines":    b64[:76] + "\n" + b64[76:],
+		"base64, more after": b64[:76] + "\n" + base64.StdEncoding.EncodeToString([]byte("user:" + secret + ":and more"))[76:],
 		"base64 in a YAML":   b64[:40] + "\r\n    " + b64[40:80] + "\r\n    " + b64[80:],
 	} {
 		if got := out.text("x " + text + " y"); got != "x "+notShown+" y" {

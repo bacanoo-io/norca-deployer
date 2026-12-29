@@ -208,7 +208,7 @@ func TestRunner_HideSecretsOfManyNodes(t *testing.T) {
 // A secret counts once, however often the plan has it.
 func TestNewRedactor_Once(t *testing.T) {
 	r := newRedactor([]string{"abcde", "hunter2-login", " abcde", "hunter2-login", "abcde\n", "a+b/c", "a+b/c"})
-	if len(r.words) != 2 || len(r.escaped) != 3 {
-		t.Errorf("words %q, with escapes %q", r.words, r.escaped)
+	if r.words.count != 2 || r.escaped.count != 3 {
+		t.Errorf("words %v, with escapes %v", r.words.forms, r.escaped.forms)
 	}
 }
