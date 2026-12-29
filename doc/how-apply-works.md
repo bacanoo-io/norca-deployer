@@ -170,12 +170,14 @@ Warnings go to stderr as `[WARN] ...`. A warning that several nodes have is one 
 
 ```text
 Cluster:
-  - node norca-worker-05   the apply decommissions it and removes Norca from the machine (files and directories: 9); its data, logs and applications stay, and so do its firewall rules and their record
+  - node norca-worker-05   the apply decommissions it and removes Norca from the machine (files and directories: 9); its data, logs and applications stay, and so do its firewall rules
 ```
 
-With `--full` the files and directories follow below the line, and `-o json` always has them. With `purge_data: true` the line says that the data, the logs and the applications go too. The firewall rules and their record always stay (see [Uninstall](adding-and-removing-nodes.md#removing-a-node)).
+With `--full` the files and directories follow below the line, and `-o json` always has them. With `purge_data: true` the line says that the data, the logs and the applications go too. The firewall rules always stay (see [Uninstall](adding-and-removing-nodes.md#removing-a-node)).
 
 If `plan` cannot reach such a node, the line has the sign `!` and the exit code is `3`. An `apply` stops at this node too: the nodes of the plan are done by then, and so are the decommissions before it. It changes nothing for this node, and it does not get to the rest of the cluster. Clients leave before servers. If the machine is gone for good, set `unreachable: true` on its entry. `plan` then does not connect to it, and the `apply` only takes it out of the cluster.
+
+With ACLs, a decommission also needs the management token of the cluster in the file `security.acl.management_token_output`. If the file is not there and `auto_bootstrap` is off, the `apply` stops at the first of these nodes, so its line has the sign `!`. With `auto_bootstrap` the line has the sign `?`, because the `apply` makes a token only if nobody bootstrapped the ACLs before.
 
 ### What plan needs and where it writes
 

@@ -54,21 +54,58 @@ func (r *Runner) readLeaving(t *target) error {
 // leavingChanges are the lines of these nodes. c.leaving gets what goes from each machine.
 func (c *clusterRead) leavingChanges() {
 	c.leaving = c.draftPlans(c.reading.leaving)
+	noToken, certain := c.leavingToken()
 	var done []string
 	for i, t := range c.reading.leaving {
 		c.leaving[i].Key = leavingKey(c.installed, t.leaves)
 		name := cmp.Or(t.leaves.Hostname, t.leaves.Host)
-		if t.stops == nil {
-			c.add(connector.ChangeDelete, "node "+name, leavingText(t.leaves, &c.leaving[i]))
-		} else {
-			why := strings.ReplaceAll(t.stops.Error(), "\n  ", ". ") + "; the nodes of the plan are done by then"
-			if len(done) > 0 {
-				why += ", and so is the decommission of " + strings.Join(done, ", ")
-			}
-			c.refused("node "+name, errors.New(why))
+		stops := t.stops
+		if certain && c.stopped == "" {
+			stops = noToken // asked before the first node
 		}
-		done = append(done, name)
+		switch {
+		case stops != nil:
+			c.refused("node "+name, c.leavingStop(stops, done))
+		case noToken != nil && !certain:
+			c.unknown("node "+name, noToken)
+		default:
+			c.add(connector.ChangeDelete, "node "+name, leavingText(t.leaves, &c.leaving[i]))
+			done = append(done, name)
+		}
 	}
+}
+
+// leavingStop is why an apply stops at a node that leaves, with what it did until then:
+// done are the nodes that it took out before. Nothing is said of an apply that stops
+// before, at another node or before its first change.
+func (c *clusterRead) leavingStop(stops error, done []string) error {
+	why := strings.ReplaceAll(stops.Error(), "\n  ", ". ")
+	if c.stopped == "" && len(c.Notes().Refusals) == 0 {
+		why += "; the nodes of the plan are done by then"
+		if len(done) > 0 {
+			why += ", and so is the decommission of " + strings.Join(done, ", ")
+		}
+	}
+	return errors.New(why)
+}
+
+// leavingToken is nil when the deployer has the management token that a decommission needs,
+// which is never the one that the user gave. certain says that the apply gets none: only
+// the servers know whether it can still make one.
+func (c *clusterRead) leavingToken() (missing error, certain bool) {
+	acl := c.plan.Security.ACL
+	if len(c.reading.leaving) == 0 || acl == nil || !acl.Enabled {
+		return nil, false
+	}
+	switch _, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput)); {
+	case err != nil:
+		return fmt.Errorf("the management token: %w", err), false
+	case ok:
+		return nil, false
+	case acl.AutoBootstrap:
+		return fmt.Errorf("%w, and an apply makes one only if nobody bootstrapped the ACLs of the cluster before", needsToken(acl)), false
+	}
+	return needsToken(acl), true
 }
 
 // leavingText says in short what an apply does with a node that leaves and its machine.
@@ -97,7 +134,7 @@ func leavingText(d *config.DecommissionNode, n *nodeDraft) string {
 	case windows:
 		return text + "stay"
 	case d.PurgeData:
-		return text + "go too, and its firewall rules and their record stay"
+		return text + "go too, and its firewall rules stay"
 	}
-	return text + "stay, and so do its firewall rules and their record"
+	return text + "stay, and so do its firewall rules"
 }

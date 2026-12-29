@@ -203,7 +203,7 @@ func TestPlan_NodeToRemove(t *testing.T) {
 	c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
 		return "removed /usr/local/bin/norca\nlog the containers that the agent started are removed\n", 0, strings.HasPrefix(cmd, "# preview: norca files removed\n")
 	})
-	const line = "\n\nCluster:\n  - node c2   the apply decommissions it and removes Norca from the machine (files and directories: 1); its data, logs and applications stay, and so do its firewall rules and their record\n"
+	const line = "\n\nCluster:\n  - node c2   the apply decommissions it and removes Norca from the machine (files and directories: 1); its data, logs and applications stay, and so do its firewall rules\n"
 	const more = "    - /usr/local/bin/norca\n    * the containers that the agent started are removed\n"
 	for flag, want := range map[string]string{"--full=false": line, "--full": line + more} {
 		code, stdout, stderr := c.readPlan("--detailed-exitcode", flag)

@@ -6,6 +6,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -81,8 +83,8 @@ func leavingLines(t *testing.T, c *readCluster, r *Runner) (lines []string, left
 func TestPreview_NodeThatLeaves(t *testing.T) {
 	const goes = "delete node c2: the apply decommissions it and removes Norca from the machine (files and directories: 3); "
 	for entry, want := range map[string]string{
-		"{hostname: c2}":                    goes + "its data, logs and applications stay, and so do its firewall rules and their record",
-		"{hostname: c2, purge_data: true}":  goes + "its data, logs and applications go too, and its firewall rules and their record stay",
+		"{hostname: c2}":                    goes + "its data, logs and applications stay, and so do its firewall rules",
+		"{hostname: c2, purge_data: true}":  goes + "its data, logs and applications go too, and its firewall rules stay",
 		"{hostname: c2, unreachable: true}": "delete node c2: the apply takes it out of the cluster, and leaves the machine as it is (unreachable: true)",
 	} {
 		t.Run(entry, func(t *testing.T) {
@@ -189,6 +191,93 @@ func TestPreview_NodesThatLeaveInOrder(t *testing.T) {
 	lines, _ := leavingLines(t, c, r)
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "delete node c3: ") || !strings.HasSuffix(lines[1], "; the nodes of the plan are done by then, and so is the decommission of c3") {
 		t.Errorf("got %q", lines)
+	}
+}
+
+// noRoute makes the nodes at these addresses unreachable.
+func noRoute(r *Runner, hosts ...string) *Runner {
+	next := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if slices.Contains(hosts, n.Host) {
+			return nil, errors.New("no route")
+		}
+		return next(n)
+	}
+	return r
+}
+
+// The second of two nodes that do not answer is not reached by the apply, and nothing says
+// that the first one is done.
+func TestPreview_TwoNodesThatLeaveDoNotAnswer(t *testing.T) {
+	c, _ := leavingCluster(t, leavingC2+"    - {host: 10.0.0.6, hostname: c3}\n", "{hostname: c2}", "{hostname: c3}")
+	lines, _ := leavingLines(t, c, noRoute(c.runner(), "10.0.0.5", "10.0.0.6"))
+	const entry = "on its inventory.decommission entry"
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "refused node c2: ") || !strings.HasSuffix(lines[0], entry+"; the nodes of the plan are done by then") ||
+		!strings.HasPrefix(lines[1], "refused node c3: ") || !strings.HasSuffix(lines[1], entry+"; an apply stops before it, at node c2") {
+		t.Errorf("got %q", lines)
+	}
+}
+
+// If the apply stops before its first change, no line says that the nodes are done.
+func TestPreview_ServerAndNodeThatLeavesDoNotAnswer(t *testing.T) {
+	c, _ := leavingCluster(t, leavingC2, "{hostname: c2}")
+	r := noRoute(c.runner(), "10.0.0.1", "10.0.0.5")
+	lines, _ := leavingLines(t, c, r)
+	if len(r.Notes().Refusals) == 0 {
+		t.Fatal("the server is no refusal")
+	}
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "refused node c2: ") || strings.Contains(lines[0], "done by then") {
+		t.Errorf("got %q", lines)
+	}
+}
+
+// A decommission needs the management token of the deployer. Without it the apply stops
+// after the nodes of the plan, and the plan says so, also when the user gives a token.
+func TestPreview_NodeThatLeavesWithoutToken(t *testing.T) {
+	const why = "decommission needs the ACL management token (.norca-deployer/management-token-eu)"
+	for _, tt := range []struct {
+		name      string
+		bootstrap bool
+		token     string
+		want      []string
+	}{
+		{"no bootstrap", false, "", []string{
+			"refused node c2: an apply stops here: " + why + "; the nodes of the plan are done by then",
+			"delete node c3: the apply decommissions it and removes Norca from the machine (files and directories: 3); its data, logs and applications stay, and so do its firewall rules; an apply stops before it, at node c2",
+		}},
+		{"no bootstrap, and a token of the user", false, "given", []string{
+			"refused node c2: an apply stops here: " + why + "; the nodes of the plan are done by then",
+			"delete node c3: the apply decommissions it and removes Norca from the machine (files and directories: 3); its data, logs and applications stay, and so do its firewall rules; an apply stops before it, at node c2",
+		}},
+		{"a lost token", true, "", []string{
+			"unknown node c2: not compared: " + why + ", and an apply makes one only if nobody bootstrapped the ACLs of the cluster before",
+			"unknown node c3: not compared: " + why + ", and an apply makes one only if nobody bootstrapped the ACLs of the cluster before",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := leavingCluster(t, leavingC2+"    - {host: 10.0.0.6, hostname: c3}\n", "{hostname: c2}", "{hostname: c3}")
+			c.plan.Security.ACL.AutoBootstrap = tt.bootstrap
+			if err := os.Remove(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")); err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.runner().Preview(t.Context(), tt.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, ch := range res.Cluster {
+				if ch.Leaves != nil {
+					got = append(got, ch.Kind+" "+ch.Name+": "+ch.Detail)
+				}
+			}
+			sameLines(t, got, tt.want)
+
+			f.applies, f.calls = true, nil
+			captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
+			if !tt.bootstrap && (err == nil || !strings.Contains(err.Error(), why)) {
+				t.Errorf("the apply: %v", err)
+			}
+		})
 	}
 }
 

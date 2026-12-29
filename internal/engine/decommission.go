@@ -41,7 +41,7 @@ func (r *Runner) decommission(first *target, token string) error {
 		return nil
 	}
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
-		return fmt.Errorf("decommission needs the ACL management token (%s)", acl.ManagementTokenOutput)
+		return needsToken(acl)
 	}
 	cli := first.cli(r, token)
 
@@ -61,6 +61,10 @@ func (r *Runner) decommission(first *target, token string) error {
 		}
 	}
 	return nil
+}
+
+func needsToken(acl *config.ACLConfig) error {
+	return fmt.Errorf("decommission needs the ACL management token (%s)", acl.ManagementTokenOutput)
 }
 
 // leavingOrder are the nodes in the order in which they are decommissioned.
