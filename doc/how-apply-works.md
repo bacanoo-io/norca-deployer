@@ -1,6 +1,6 @@
 # How `apply` Works
 
-`apply` brings every node to the state the plan describes. **It is idempotent: running it again on an unchanged plan changes nothing and restarts nothing.**
+`apply` brings every node to the state the plan describes. **It is idempotent: running it again on an unchanged plan changes nothing and restarts nothing.** Before you run it, [`norca-deployer plan`](#see-the-changes-first-with-plan) shows what it will change.
 
 ## Stages
 
@@ -91,12 +91,167 @@ These calls use the `norca` CLI on the first server (`norca operator api`), so t
 | A certificate re-issued (new SANs, SPIFFE ID change, CA change, expiry within 30 days) | Yes |
 | `norca.hcl` content (any setting that ends up in the agent config) | Yes |
 | systemd unit or Windows service definition | Yes |
+| The files of the admission webhooks, or the key that signs the backups | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling |
 | A change of an earlier `apply` whose restart did not happen (the restart marker is on the node) | Yes |
 
 A node whose agent is not running is always started. A node is recorded in the list of installed nodes as `installing` before the first file of Norca is written to it, and as `installed` after its restart (or check) found it healthy (see [Adding and removing nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes)).
+
+## See the changes first with plan
+
+`norca-deployer plan` connects to the nodes as `apply` does. It compares the nodes and the cluster with the plan file and shows what the next `apply` will change. It changes nothing on a node and nothing in the cluster. Run it before an `apply`, or at any time to find out what somebody changed on a node by hand.
+
+```sh
+norca-deployer plan -c cluster-deploy.yaml
+```
+
+### Read the output
+
+The output starts with the content of the plan file and the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes). Then it shows what `plan` found. In this example the plan file has a new value for `norca-worker-01` and another description for a node pool, and the Rigger stack has a newer module. Somebody changed a kernel setting on `norca-worker-02` by hand, the certificate of `norca-worker-03` ends soon, and `norca-worker-04` does not answer.
+
+```text
+Nodes (5):
+  norca-server-01   no change
+  norca-worker-01   1 change, the agent restarts
+    ~ /etc/norca.d/norca.hcl
+        -    gc_disk_usage_threshold = 80
+        +    gc_disk_usage_threshold = 70
+  norca-worker-02   1 change
+    ~ /etc/sysctl.d/99-norca-production.conf
+        -  vm.swappiness = 60
+        +  vm.swappiness = 1
+  norca-worker-03   1 change, the agent restarts
+    ~ /etc/norca.d/tls/client.pem   issued again (ends in 21 days)
+  norca-worker-04   not reached: connection error: failed to dial SSH target (10.8.0.23:22): dial tcp 10.8.0.23:22: i/o timeout
+  At every apply, without a comparison: kernel modules, sysctl
+
+Cluster:
+  ~ node pool gpu           changed since the last apply
+  ~ Rigger stack platform   1 release to upgrade
+  * GitOps binding shop     not compared: it runs at every apply
+
+Plan: 3 nodes to change, 1 not reached. The agents of 2 nodes restart. 2 changes in the cluster.
+```
+
+A sign stands before each change:
+
+| Sign | Meaning |
+| --- | --- |
+| `+` | Something new |
+| `~` | Something that changes |
+| `-` | Something that goes away |
+| `*` | A command that runs, or something that each `apply` does again without a comparison |
+| `?` | Something that `plan` could not compare. The line gives the reason |
+| `!` | A place where an `apply` stops. The line gives the reason |
+
+In the lines of a file, `-` is the line that the node has now, and `+` is the line that an `apply` writes. A file shows at most 40 such lines, and `--full` shows all of them.
+
+The line of a node says whether its agent restarts. If the agent does not run now, the line says that it starts. A restart can also come without another change, and the line then gives the reason, for example `an earlier apply left a restart open` (see [What triggers a restart](#what-triggers-a-restart)). If more than 20 nodes have no change, one line gives their number, and `-o json` names each of them.
+
+The part `Cluster` has what the [last stage](#5-post-cluster-tasks-through-the-first-server) of an `apply` will change. For the Rigger stack it gives the plan that the servers make, and they store nothing for it. A node that a decommission removes has the sign `-` there. The client certificates beside the plan file (`certs/client-pool.pem` and `certs/cli.pem`) are in this part too.
+
+What each `apply` does again on the nodes, such as loading the kernel modules, is in one line below the nodes and does not count as a change. In the cluster these are the GitOps bindings, the workbook and the registries of `sync_registries`. To see what a binding or a workbook changes, use `norca-deployer gitops run --mode plan-only` or `norca-deployer workbook plan`.
+
+`plan` never shows a secret. It says that the content of a file differs, or it names the setting, as in `differs too, but is not shown: client.meta.db_password`. For the same reason the first part of the output has only the names of the `meta` keys and not their values.
+
+If there is something to say, three more parts follow the cluster:
+
+- `An apply stops:` lists the checks at which an `apply` stops, for example because a server does not answer, because a node was set up with [another CA](#local-state), or because an installed node is missing from the plan.
+- `New host keys, which an apply records:` lists the SSH host keys that this machine sees for the first time, with their fingerprints. `plan` does not record them.
+- `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
+
+Warnings go to stderr as `[WARN] ...`.
+
+### What plan needs and where it writes
+
+`plan` needs the same access as `apply`: the SSH keys, the directories `certs/` and `.norca-deployer/` beside the plan file, and the master key of the encrypted values.
+
+For the cluster, it sends requests through the `norca` program on the first server. The requests use the ACL token in the file that `--token-file` names, else the token in the environment variable `NORCA_TOKEN`, else the management token that `apply` stored. The file can be encrypted with the master key. A token that is not a management token needs these rights:
+
+- `operator:read` for the autopilot configuration and the link CA,
+- the right to read the namespaces of the plan,
+- the right to list the secrets and Variables of `secrets.bootstrap`,
+- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed).
+
+If the token does not have one of them, the line of that part has the sign `?` and names the missing right. The other parts are still compared.
+
+`plan` writes in two places. It keeps the files that it downloads in the cache `.norca-deployer/cache/`, so the first `plan` can make this directory. For the moment of a request, private files with the token are on the first server. On a node with `dnf`, the programs `dnf` and `rpm` can also write to their own logs and caches, although `plan` only asks them for versions.
+
+`plan` reads 20 nodes at a time. It waits 15 seconds for a connection, 15 seconds for the login and 3 minutes for each answer of a node. For the Rigger stack it waits 3 minutes for the sources, and 30 seconds for another operation of the stack that runs. The whole run has no time limit, so set one in a job that nobody watches.
+
+### What plan cannot see
+
+`plan` looks at the nodes before the `apply`, so it cannot know everything that happens during one.
+
+A step can depend on an earlier change. For example, an `apply` adds a package repository first, and only then the version of a package in it is known. The line of such a step says so, with `version known after ...` or `depends on: ...`. If another package replaces the one that the plan names, the version in the line can be wrong. `plan` says that a script will run, and not what the script does. It also does not say what a decommission removes from the machine.
+
+`plan` does not open the key of the CA. If the key is damaged and a certificate is due, only the `apply` finds out. If an `apply` is going to encrypt the key with the master key, `plan` says so.
+
+In the cluster, `plan` does not find what somebody changed by hand in an ACL policy, a node pool, a secret with `overwrite` or a Variable of the node scaling operator. It compares these with the record of the last `apply` on this machine and not with the cluster, as `apply` does. If the first server runs Windows, `plan` compares nothing in the cluster.
+
+Some states of a firewall stay hidden, although an `apply` repairs them:
+
+- a ufw rule for any source that lost only its IPv4 or only its IPv6 half,
+- rules of the running ufw that differ from its files,
+- the zone `trusted` of the running firewalld, when it differs from the files of firewalld.
+
+### Exit codes and use in CI
+
+A `plan` that ran to its end exits with `0`, with or without changes. With `--detailed-exitcode` the exit code says what it found:
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Nothing to change |
+| `1` | The command failed |
+| `2` | There are changes, or something was not reached or not compared. A wrong command line has this code too, and prints an error |
+| `3` | An `apply` will stop at one of its checks, for example because a server was not reached, or at an object of the cluster |
+| `130` | The command was interrupted. It prints what it compared until then |
+
+The nodes are compared after all of them answered or failed to, so an early interrupt shows no change. A server that was reached and then gave an error counts as not compared and has the code `2`.
+
+A CI job can use the exit code and keep the result as a JSON document:
+
+```sh
+timeout 1800 norca-deployer plan -c cluster-deploy.yaml --detailed-exitcode -o json > plan.json
+```
+
+The same line in a nightly job finds nodes that no longer match the plan. The GitOps daemon can do this too and send a message (see [node_drift_interval](gitops.md#check-the-nodes)).
+
+The document has these keys, beside those of the plan file:
+
+| Key | Content |
+| --- | --- |
+| `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
+| `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown |
+| `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
+| `refusals[]` | The reasons for which an `apply` stops |
+| `summary` | `result` and the numbers of the last line of the text. The result is `unchanged`, `changes`, `refused` or `incomplete` |
+| `error` | Why the command failed or ended early |
+
+In the example above, the summary is:
+
+```json
+{
+  "result": "changes",
+  "complete": true,
+  "nodes_to_change": 3,
+  "nodes_unchanged": 1,
+  "nodes_not_reached": 1,
+  "nodes_not_compared": 0,
+  "nodes_to_remove": 0,
+  "agents_to_restart": 2,
+  "agents_to_start": 0,
+  "cluster_to_change": 2,
+  "cluster_not_compared": 0,
+  "refusals": 0
+}
+```
+
+### Without a connection to the nodes
+
+`norca-deployer plan --offline` connects to nothing. It checks the plan file and shows its content, with the values of the `meta` keys, and the list of installed nodes. Use it in a CI job that cannot reach the nodes, for example for a pull request. On a machine without the directory `.norca-deployer/` of the cluster, each node is `new` in that list. The flags `--full`, `--detailed-exitcode` and `--token-file` do not go with `--offline`.
 
 ## Local state
 

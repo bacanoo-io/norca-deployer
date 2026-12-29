@@ -31,6 +31,18 @@ GitHub release.
   the plan no longer gives the node are deleted, a decommission deletes all, and a file of somebody else is never
   overwritten. The directory goes too when the deployer made it. A script that names a program in its new key
   `programs` runs again when the program changes. See [Programs](doc/host-packages-and-scripts.md#programs).
+- `norca-deployer plan` reads the nodes and the cluster and shows what an `apply` will change: the files with their
+  differences, the packages, the commands, the agents that restart with the reason, and the objects of the cluster
+  with the plan of the servers for the Rigger stack. It names each check at which the `apply` will stop. It changes
+  nothing on a node and nothing in the cluster, and it shows no secret. `--full` shows each line of a difference, and
+  `--token-file` names a file with another ACL token. With `--detailed-exitcode` the exit code is 0 without a change,
+  2 with changes or when something could not be compared, and 3 when the `apply` will stop. `-o json` has all of this
+  too. See [See the changes first with plan](doc/how-apply-works.md#see-the-changes-first-with-plan).
+- `norca-deployer status` shows at a glance how a cluster is: whether Norca runs on each node and in which version,
+  the leader, the health and the seal of the servers, the clients, the ends of the certificates and the last backup.
+  Each line has the level `ok`, `unknown`, `warn` or `error`. The exit code is 2 with a warning or an error, so a
+  monitoring system can run the command, and `-o json` has the values behind each line. A token with `node:read`,
+  `operator:read` and `backup:read` is enough. See [Status of a cluster](doc/status.md).
 - `node_drift_interval` in the `gitops` block: `gitops daemon` compares the installed nodes with the plan, as
   `norca-deployer plan` does, when it starts and again this long after the end of each check. It is off without the
   key, and at least `10m`. The daemon reports only, and changes nothing on a node. Each check is an entry with the
@@ -267,6 +279,10 @@ GitHub release.
 
 ### Changed
 
+- `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
+  that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
+  Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
+  secret.
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file

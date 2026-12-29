@@ -14,10 +14,11 @@ A single-binary installer and lifecycle tool for [Norca](https://github.com/baca
 - **Network exposure:** by default the agent listens only on each node's cluster address (and on loopback for the local CLI). Firewall rules on Linux nodes (ufw, firewalld, nftables or iptables) limit the API, the cluster ports and the allocation ports to given CIDRs; `default_deny` denies the rest without locking out SSH.
 - **Tuning:** sysctl, kernel modules and log rotation.
 - **Node labels and resources:** meta labels and node class (with cluster-wide `client_defaults`), node pools, host networks, reserved resources, drain on shutdown, the dynamic port range (kept in step with the firewall), and `extra` for other agent settings.
+- **Plan and status:** `plan` reads the nodes and the cluster and shows each change before an `apply` makes it. `status` shows nodes, servers, clients, certificates and the last backup at a glance, with an exit code for a monitoring system.
 - **Node lifecycle:** new nodes are installed by adding them to the plan; `inventory.decommission` drains or removes nodes from Raft and uninstalls them. A list of installed nodes stops an apply when a node was only deleted from the plan.
 - **Bootstrap secrets and policies:** after the cluster is up, the namespaces (always `norca-system`, where the operator modules run and keep their tokens, and those of the plan), secrets of the built-in secret store and Variables (plain, encrypted, from files, or generated once: passwords, NATS NKeys) and ACL policies bound to jobs.
 - **Rigger stacks:** packs a stack of Rigger modules with the Rigger library of Norca and sends the package to the servers through the first server; the servers evaluate and apply it.
-- **GitOps:** applies Rigger stacks straight from Forgejo, Gitea, GitHub and GitLab repositories, read into memory: once with `gitops run`, on every `apply`, and on every push with the `gitops daemon` webhook listener (HMAC-verified, debounced). The servers plan the stack and apply it as an operation that the deployer follows; a binding that applies, or that a push or the poll runs, requires a signed commit or tag unless the servers evaluate stacks in a process of their own (the run asks them); one that only plans, run by hand, does not.
+- **GitOps:** applies Rigger stacks straight from Forgejo, Gitea, GitHub and GitLab repositories, read into memory: once with `gitops run`, on every `apply`, and on every push with the `gitops daemon` webhook listener (HMAC-verified, debounced). The servers plan the stack and apply it as an operation that the deployer follows; a binding that applies, or that a push or the poll runs, requires a signed commit or tag unless the servers evaluate stacks in a process of their own (the run asks them); one that only plans, run by hand, does not. The daemon can also compare the nodes with the plan at an interval and report the differences.
 - **SSH host keys:** trust on first use (`tofu`), `strict` or `off`.
 
 ## Build
@@ -48,10 +49,13 @@ norca-deployer secret encrypt 'my-ssh-password'   # prints "!enc:v1:aes-gcm:..."
 
 # 3. Check the plan and see what will happen
 norca-deployer validate -c cluster-deploy.yaml
-norca-deployer plan -c cluster-deploy.yaml
+norca-deployer plan -c cluster-deploy.yaml     # connects to the nodes and changes nothing
 
 # 4. Install or update the cluster (safe to run again)
 norca-deployer apply -c cluster-deploy.yaml
+
+# 5. See how the cluster is
+norca-deployer status -c cluster-deploy.yaml
 ```
 
 ## Commands
@@ -60,7 +64,8 @@ norca-deployer apply -c cluster-deploy.yaml
 | --- | --- |
 | `init [--force]` | Write a sample plan; `--force` overwrites an existing file |
 | `validate [-o json]` | Check the syntax and the logical constraints of the plan |
-| `plan [-o json]` | Show what `apply` would do, without changing anything (dry run) |
+| `plan [--offline] [-o json]` | Compare the nodes and the cluster with the plan and show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)). With `--offline` it connects to nothing and shows the content of the plan and the list of installed nodes |
+| `status [-o json]` | Show how the nodes, the cluster, the certificates and the last backup are ([Status of a cluster](doc/status.md)) |
 | `apply [--force-restart]` | Provision the nodes and roll the changes out; `--force-restart` restarts every agent (rolling) even when nothing changed |
 | `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`); never overwrites an existing key |
 | `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file for a file that the plan names |
@@ -76,7 +81,8 @@ norca-deployer apply -c cluster-deploy.yaml
 
 - `0` success,
 - `1` a failure while the command ran,
-- `2` a wrong command line (unknown command or flag, missing argument),
+- `2` a wrong command line (unknown command or flag, missing argument), changes that `plan --detailed-exitcode` found, or a warning or an error that `status` found,
+- `3` `plan --detailed-exitcode` found that an `apply` will stop,
 - `130` the command was interrupted (Ctrl-C) and stopped between two steps.
 
 Global flags: `-c, --config` (plan file, `.yaml`/`.yml` or `.hcl`; default `cluster-deploy.yaml`), `--secret-key`, `--secret-key-file`. The master key can also be given in `NORCA_DEPLOYER_SECRET_KEY`.
@@ -149,6 +155,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 
 - [Getting started](doc/getting-started.md)
 - [How apply works](doc/how-apply-works.md)
+- [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)
 - [Security](doc/security.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)

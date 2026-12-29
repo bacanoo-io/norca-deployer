@@ -7,7 +7,8 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | Document | Topic |
 | --- | --- |
 | [Getting started](getting-started.md) | Install the tool, write a first plan, deploy, update |
-| [How apply works](how-apply-works.md) | Stages, change detection, rolling restarts, idempotency, local state |
+| [How apply works](how-apply-works.md) | Stages, change detection, rolling restarts, idempotency, local state, and what `plan` shows before an `apply` |
+| [Status of a cluster](status.md) | `norca-deployer status`: nodes, servers, clients, certificates and backups at a glance, also as a check for a monitoring system |
 | [Configuration reference](configuration.md) | Every key of the plan with defaults, YAML and HCL |
 | [Security](security.md) | CA and certificates, gossip encryption, ACLs, secrets, SSH host keys |
 | [Supported systems](supported-platforms.md) | The operating systems, init systems, architectures and package managers the deployer installs on, in one place |
@@ -21,7 +22,7 @@ Norca Deployer installs and maintains [Norca](https://github.com/bacanoo-io/norc
 | [Machines of the node scaling operator](node-scaling-machines.md) | What a scaled machine needs, the install script for an image or the first boot, where the keys are |
 | [Bootstrap secrets and ACL policies](secrets-and-policies.md) | Namespaces (`norca-system` for the operator modules), secrets and Variables after the cluster is up, generated values, job-bound ACL policies, NATS example |
 | [Rigger stacks](rigger.md) | A stack of Rigger modules applied by `apply`: the base services of a new cluster |
-| [GitOps](gitops.md) | Rigger stacks applied from Git repositories: `gitops run`, `apply` and the webhook daemon |
+| [GitOps](gitops.md) | Rigger stacks applied from Git repositories: `gitops run`, `apply` and the webhook daemon, which can also compare the nodes with the plan |
 | [The GitOps operator](gitops-operator.md) | `norca-gitops`, the GitOps controller as a job of the cluster: the `Binding` objects, their secrets and `allowed_urls`, the webhook, high availability, `--object` |
 | [Platform workbook](workbook.md) | The objects of a running platform from a workbook (a directory of files), applied as Rigger stacks (`workbook plan`, `workbook apply`, `workbook import`) |
 | [The watcher of a workbook](workbook-watch.md) | `workbook watch`: a workbook in Git kept on the platform continuously, its API, change windows, the freeze file |

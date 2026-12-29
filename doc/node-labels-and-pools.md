@@ -53,7 +53,7 @@ client_defaults:
     memory: 512
 ```
 
-`norca-deployer plan` prints the resulting labels of every node.
+`norca-deployer plan --offline` prints the resulting labels of every node. `norca-deployer plan` prints only the names of the `meta` keys, because a value can be a secret.
 
 A node can be kept out of the [rebalancer](configuration.md#rebalancer) with a meta entry; the rebalancer never drains a node that has it, whatever its `trigger` is:
 

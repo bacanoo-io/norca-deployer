@@ -8,6 +8,7 @@
 #   norca-deployer plan     -c examples/nodes/single-node.yaml
 #   norca-deployer apply    -c examples/nodes/single-node.yaml
 #
+# plan connects to the node, shows what apply will change, and changes nothing.
 # Relative paths in this file (keys, scripts, .deb files) are resolved
 # against the directory of this file. The deployer keeps its local state
 # (CA in certs/, gossip key and ACL token in .norca-deployer/) next to it.

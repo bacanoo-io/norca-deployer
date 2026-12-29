@@ -8,6 +8,10 @@
 #   norca-deployer validate -c examples/nodes/cluster.yaml
 #   norca-deployer plan     -c examples/nodes/cluster.yaml
 #   norca-deployer apply    -c examples/nodes/cluster.yaml
+#   norca-deployer status   -c examples/nodes/cluster.yaml
+#
+# plan connects to the nodes and shows what apply will change. status shows how
+# the nodes, the servers and the certificates are. Both change nothing.
 #
 # Re-running apply is safe: only nodes whose binary, certificate, configuration
 # or service unit changed are restarted, servers one at a time.

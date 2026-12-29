@@ -16,7 +16,7 @@ The list complements the comparison with the nodes themselves. Comparing a node 
 | Node in the list with another role than in the plan | `apply` stops: a node cannot switch between server and client in place |
 | Node under `decommission` | Removed from the cluster and uninstalled, then removed from the list |
 
-`norca-deployer plan` shows the result of this comparison:
+`norca-deployer plan` shows the result of this comparison under `Node Status`, also with `--offline`:
 
 ```text
 Node Status (6):
@@ -25,6 +25,8 @@ Node Status (6):
   - norca-worker-03      10.8.0.22       client new
   - norca-worker-02      10.8.0.21       client decommission
 ```
+
+After it, `plan` shows [what an `apply` will change](how-apply-works.md#see-the-changes-first-with-plan) on each node, and it names each check of the table at which the `apply` stops.
 
 A node recorded during a failed apply shows `installing v0.2.0 (its agent was never healthy)`.
 
@@ -69,7 +71,7 @@ The list of installed nodes keeps the name of the [bastion](configuration.md#bas
 
 The user and the key are the stored ones when the entry has none. To change from a stored port to a tunnel through the same bastion, add the machine to `bastions` once more under another name, with a login, and use this name in the entry.
 
-`apply` and `plan` stop with an error when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, when two entries have the same way, or when two entries (one by name, one by host) are the same installed node. Nothing is changed then. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
+`apply` stops when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, when two entries have the same way, or when two entries (one by name, one by host) are the same installed node. Nothing is changed then. `plan` names the reason under `An apply stops:`, and `plan --offline` ends with it as an error. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
 
 The removal runs in the post-cluster stage, after the remaining nodes were rolled out and after the ACL bootstrap; with ACLs the management token is required. Clients go first, then servers one at a time.
 

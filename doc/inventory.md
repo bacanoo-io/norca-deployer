@@ -169,7 +169,7 @@ An `!enc:` value works in every file. The deployer decrypts it with the master k
 
 ## See where a node is written
 
-`norca-deployer plan` shows the file and the entry of each node. The entries count from 0:
+`norca-deployer plan --offline` shows the file and the entry of each node without a connection to the nodes, and `plan` without the flag shows them too. The entries count from 0:
 
 ```text
 Node Status (3):
@@ -190,6 +190,6 @@ With `-o json` the key is `source`. The errors of `validate` name a node in the 
 2. Move the blocks `masters`, `clients`, `decommission` and `bastions` from the plan into a file there.
 3. Make the relative paths of the nodes and bastions relative to that file.
 4. Set `inventory.dir` in the plan.
-5. Run `norca-deployer plan`. Every node must still be `installed`, and none `new` or `MISSING`.
+5. Run `norca-deployer plan`. Under `Node Status`, every node must still be `installed`, and none `new` or `MISSING`. The last line must be `Plan: nothing to change.`, unless the nodes already differed from the plan before the move.
 
 The deployer knows an installed node by its name, not by its file. The move alone changes nothing on the machines. If `client_defaults` and a node set the same boolean or the same driver in `driver_options`, compare them with [the rules above](#which-value-counts) first.
