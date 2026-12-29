@@ -537,7 +537,9 @@ func dnfMissing(names []string) string {
 	for i, n := range names {
 		quoted[i] = connector.ShellQuote(n)
 	}
-	return "dnf_added=\nfor dnf_p in " + strings.Join(quoted, " ") + "; do\n" +
+	return "dnf_added=\n" +
+		"# shellcheck disable=SC2041 # the list can be one name\n" +
+		"for dnf_p in " + strings.Join(quoted, " ") + "; do\n" +
 		"  rpm_has \"$dnf_p\" '' || dnf_added=\"$dnf_added $dnf_p\"\ndone\n" +
 		"# shellcheck disable=SC2086 # one word per package\n"
 }

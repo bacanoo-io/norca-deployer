@@ -164,6 +164,7 @@ if ! rpm_has 'jq' '' && dnf_held 'jq'; then
   dnf_unlock 'jq'
 fi
 dnf_added=
+# shellcheck disable=SC2041 # the list can be one name
 for dnf_p in 'jq'; do
   rpm_has "$dnf_p" '' || dnf_added="$dnf_added $dnf_p"
 done
