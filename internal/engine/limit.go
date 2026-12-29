@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -267,6 +268,7 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 	if r.Selection == nil {
 		return
 	}
+	r.libvirtLeaving = map[string]string{}
 	datacenters, vmHosts, vmRules := r.addressesNeeded(all)
 	records := r.peersOfRecords(all)
 	var ask []*leftOutNode
@@ -284,6 +286,14 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 				r.libvirtAddrs[key] = addr
 			}
 			n.needsMigration = addr == "" && vmRules
+		} else if vmRules {
+			// The list keeps the address of a node that is no VM host any more until its
+			// removal is done. The record of a server that answers tells it at once.
+			_, pending := r.libvirtPending[key]
+			addr := r.recorded(t.node).MigrationAddress
+			if read := t.err == nil && t.conn != nil; pending || !read && addr != "" {
+				r.libvirtLeaving[key] = addr
+			}
 		}
 		if datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
 			n.needsCluster = true
@@ -799,6 +809,13 @@ func (r *Runner) endLimited(all []*target, added []string) {
 	})
 	if len(added) > 0 && len(out) > 0 {
 		r.printf("    The nodes that were left out do not know %s yet, for example in /etc/hosts and in their firewall rules.\n", fewNames(added))
+	}
+	if leaving := slices.Sorted(maps.Keys(r.libvirtLeaving)); len(leaving) > 0 {
+		what := "It is no VM host in the plan any more, but the removal of its migration setup can still be open"
+		if len(leaving) > 1 {
+			what = "They are no VM hosts in the plan any more, but the removal of their migration setup can still be open"
+		}
+		r.printf("    The selected nodes keep their firewall rules for the migration of VMs from %s. %s.\n", fewNames(leaving), what)
 	}
 	if len(r.decom) > 0 {
 		var leaving []string

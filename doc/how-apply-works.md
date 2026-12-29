@@ -313,6 +313,8 @@ At its end the run names what is left:
 
 If the run added a node, the others do not know it yet, for example in `/etc/hosts` and in their firewall rules. New machines of the [node scaling operator](node-scaling-machines.md) start with the old release until the next `apply` without `--limit`.
 
+If a node is no VM host in the plan any more, the removal of its migration setup can wait for the end of a migration (see [libvirt](libvirt.md)). A limited `apply` does not know whether this removal of a client that you did not select is done. So the selected nodes keep their firewall rules for it, and the run says so at its end.
+
 ### When a limited apply stops
 
 A limited `apply` never starts a cluster. It stops before it changes anything in these cases:

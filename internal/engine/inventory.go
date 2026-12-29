@@ -417,10 +417,14 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 		if t.settled && t.conn != nil {
 			r.installed.Record(t.node, role, r.plan.Release.Version, t.facts)
 			// A later run that leaves this node out needs its addresses. One that this apply
-			// did not look for goes: it can be another one when a plan needs it again.
+			// did not look for goes: it can be another one when a plan needs it again. While
+			// the libvirt removal of the node waits, its peers still have a rule for it.
 			key := config.NodeKey(t.node)
 			e := r.installed.Nodes[key]
 			e.MigrationAddress = r.libvirtAddrs[key]
+			if rec := t.libvirtRecord; e.MigrationAddress == "" && rec != nil && rec.ListenerPending() {
+				e.MigrationAddress = rec.Address
+			}
 			if !r.allocMigrateUnreached[key] {
 				e.ClusterAddress = r.allocMigrateAddrs[key]
 			}

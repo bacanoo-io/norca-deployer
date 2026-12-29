@@ -84,6 +84,10 @@ type Runner struct {
 	// record) as the probe found them: their peers keep allowing them
 	// meanwhile. Read-only while the nodes are prepared in parallel.
 	libvirtPending map[string]*libvirt.Record
+	// libvirtLeaving are the nodes that a limited run leaves out and whose libvirt removal can
+	// be open, by config.NodeKey, with their address in the list of installed nodes. Only set
+	// if a rule of the run has their address.
+	libvirtLeaving map[string]string
 	// allocMigrateAddrs are the real cluster addresses, by config.NodeKey,
 	// of the client nodes whose address in the plan is an interface
 	// template, read once before the nodes are prepared

@@ -1085,7 +1085,9 @@ func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Add
 // names, with its recorded port range, until the apply that finishes the
 // removal; a VM host keeps among its sources the address of each such
 // node whose record names it as a peer (r.libvirtPending, as the probe
-// found it, so a peer lets go one apply after the removal finished).
+// found it, so a peer lets go one apply after the removal finished). For a
+// node that a limited run leaves out and does not read, the list of
+// installed nodes says it (r.libvirtLeaving).
 func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
 	if t.isWindows() {
 		return nil
@@ -1117,6 +1119,11 @@ func (r *Runner) libvirtFirewallExtras(t *target) []firewall.Extra {
 		for _, key := range slices.Sorted(maps.Keys(r.libvirtPending)) {
 			if _, peer := r.libvirtPending[key].Peers[self]; peer && key != self {
 				add(r.libvirtPending[key].Address)
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(r.libvirtLeaving)) {
+			if r.libvirtPending[key] == nil { // nobody read its record
+				add(r.libvirtLeaving[key])
 			}
 		}
 	}

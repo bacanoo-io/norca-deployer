@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -362,6 +363,59 @@ func TestLeftOutAddresses(t *testing.T) {
 					t.Errorf("%s was closed %d times", tg.node.Host, n)
 				}
 			}
+		})
+	}
+}
+
+// A node that is no VM host any more waits with its removal for the end of a migration. A full
+// apply keeps the rule for it on its peers until then, and so does a limited run, which does not
+// read the node.
+func TestApplyLimit_RemovalLeftOpen(t *testing.T) {
+	for _, tt := range []struct {
+		name, key, host, addr string
+	}{
+		{"a client, by the list", "c2", "10.0.0.5", "10.2.0.5"},
+		{"a server, by its record", "s3", "10.0.0.3", "10.2.0.3"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedThreeServers(t, threeServersPlan)
+			f.applies = true
+			c.plan.Libvirt.Hosts = slices.DeleteFunc([]string{"s3", "c1", "c2"}, func(key string) bool { return key == tt.key })
+			var migrates atomic.Bool
+			migrates.Store(true)
+			answerFirst(c.hosts[tt.host], func(cmd string) (string, error, bool) {
+				if migrates.Load() {
+					switch {
+					case strings.Contains(cmd, " list --name"):
+						return "vm1\n", nil, true
+					case strings.Contains(cmd, " domjobinfo "):
+						return "Job type:         Unbounded\n", nil, true
+					case strings.Contains(cmd, " domstate --reason "):
+						return "running (booted)\n", nil, true
+					}
+				}
+				return "", nil, false
+			})
+			says := "The selected nodes keep their firewall rules for the migration of VMs from " + tt.key + ". It is no VM host in the plan any more"
+			step := func(name string, rule, told bool, limit ...string) {
+				t.Helper()
+				run := c.limitedApply(t, nil, limit...)
+				if run.err != nil {
+					t.Fatalf("%s: %v\n%s", name, run.err, run.out)
+				}
+				if got := strings.Contains(string(c.hosts["10.0.0.4"].files["/etc/nftables.d/norca.nft"]), tt.addr); got != rule {
+					t.Errorf("%s: c1 has a rule for %s: %t, want %t", name, tt.key, got, rule)
+				}
+				if got := strings.Contains(run.out, says); got != told {
+					t.Errorf("%s: the end tells it: %t, want %t\n%s", name, got, told, run.out)
+				}
+			}
+			step("the removal waits", true, false)
+			step("a limited run", true, true, "c1")
+			migrates.Store(false)
+			step("the removal ends", true, false)
+			c.hosts[tt.host].remove(libvirt.RecordPath) // a fake host does not run rm
+			step("a limited run after the removal", false, false, "c1")
 		})
 	}
 }
