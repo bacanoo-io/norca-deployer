@@ -1493,17 +1493,15 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 			return s.result(OutcomePlanned), nil
 		}
 		// The servers refuse such an apply; the plan says it without a try.
-		for _, rp := range plan.Plan.Releases {
-			if rp.TakesOver != "" && !s.run.Adopt {
-				return nil, s.errorf("the release %s/%s is of %s: %s", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, s.run.adoptAdvice())
-			}
+		if err := s.run.checkTakeOver(plan.Plan); err != nil {
+			return nil, s.errorf("%w", err)
 		}
 		if s.run.Check != nil {
 			if err := s.run.Check(plan.Plan); err != nil {
 				return nil, s.errorf("%w", err)
 			}
 		}
-		if err := s.checkPurge(plan.Plan); err != nil {
+		if err := s.run.checkPurge(plan.Plan); err != nil {
 			return nil, s.errorf("%w", err)
 		}
 
@@ -1562,17 +1560,56 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 	}
 }
 
+// Refusal is why an apply of the plan p stops before its first change, nil when it
+// does not.
+func (run *StackRun) Refusal(p *StackPlan) error {
+	if err := run.checkTakeOver(p); err != nil {
+		return err
+	}
+	if err := run.checkPurge(p); err != nil {
+		return err
+	}
+	if run.Adopt {
+		return nil
+	}
+	// The servers refuse this one.
+	for _, rp := range p.Releases {
+		for _, c := range rp.Changes {
+			if c.Owner == "" || rp.Action == actionRemove && !run.Prune {
+				continue
+			}
+			owner := c.Owner
+			if owner == Unowned {
+				owner = "no release"
+			}
+			return fmt.Errorf("the %s %s of the release %s/%s is of %s: %s", c.Kind, c.Name, rp.Release.Namespace, rp.Release.Name, owner, run.adoptAdvice())
+		}
+	}
+	return nil
+}
+
+// checkTakeOver refuses a plan with a release of another owner without the word of
+// the run (Adopt).
+func (run *StackRun) checkTakeOver(p *StackPlan) error {
+	for _, rp := range p.Releases {
+		if rp.TakesOver != "" && !run.Adopt {
+			return fmt.Errorf("the release %s/%s is of %s: %s", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, run.adoptAdvice())
+		}
+	}
+	return nil
+}
+
 // checkPurge refuses a plan whose apply would delete the secrets of a
 // namespace without the word of the run (PurgeSecrets), and names each. The
 // servers refuse such an apply too.
-func (s *stackSync) checkPurge(p *StackPlan) error {
-	if s.run.PurgeSecrets {
+func (run *StackRun) checkPurge(p *StackPlan) error {
+	if run.PurgeSecrets {
 		return nil
 	}
 
 	var namespaces []string
 	for _, rp := range p.Releases {
-		if rp.Action == actionRemove && !s.run.Prune {
+		if rp.Action == actionRemove && !run.Prune {
 			// It stays, and its namespaces with it.
 			continue
 		}
@@ -1865,19 +1902,23 @@ func (s *stackSync) ended(ctx context.Context, name string) (*operation, error) 
 	}
 }
 
+// LimitedView says that a plan has not all, as its token may not read it.
+const LimitedView = "the token may not read all of it"
+
 // Summary says in one line what an apply of the plan would do, "" for nothing. It
-// has counts and no names.
+// has counts and no names. LimitedView is in it, also alone, when the token of the
+// plan may not read all of it: then nobody knows whether there is nothing to do.
 func (p *StackPlan) Summary(prune bool) string {
 	counts := map[string]int{}
 	taken, hidden := 0, false
 	for _, rp := range p.Releases {
+		hidden = hidden || slices.ContainsFunc(rp.Changes, func(c ResourceChange) bool { return c.NotChecked != "" })
 		switch {
 		case rp.TakesOver != "":
 			taken++
 		case rp.Action == actionUnchanged, rp.Action == actionDisabled, rp.Action == actionRemove && !prune:
 		default:
 			counts[rp.Action]++
-			hidden = hidden || slices.ContainsFunc(rp.Changes, func(c ResourceChange) bool { return c.NotChecked != "" })
 		}
 	}
 	var parts []string
@@ -1902,7 +1943,7 @@ func (p *StackPlan) Summary(prune bool) string {
 	add(changed, "secret", " to write")
 	add(len(p.Generate), "value", " to generate")
 	if hidden {
-		parts = append(parts, "the token may not read all of it")
+		parts = append(parts, LimitedView)
 	}
 	return strings.Join(parts, ", ")
 }

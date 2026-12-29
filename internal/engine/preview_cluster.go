@@ -34,15 +34,22 @@ type Preview struct {
 type ClusterChange struct {
 	// Kind is a connector.ChangeKind: create, update, delete; run for what goes to
 	// the servers at each apply, which decide what changes; and unknown for what
-	// could not be compared.
+	// could not be compared. Or it is ClusterRefused.
 	Kind string
-	// Name is what changes, Detail says more. It starts with "not compared: "
-	// for the kinds run and unknown.
+	// Name is what changes, Detail says more. It starts with "not compared: " for
+	// the kinds run and unknown, and with "an apply stops here: " for ClusterRefused.
+	// Of what comes after that one it says at the end that an apply does not get
+	// there.
 	Name, Detail string
 }
 
+// ClusterRefused is the kind of what an apply stops at, with its reason. The nodes
+// are done by then.
+const ClusterRefused = "refused"
+
 const (
 	notCompared  = "not compared: "
+	stopsHere    = "an apply stops here: "
 	sinceApply   = "changed since the last apply"
 	noApplyYet   = "not written by an apply yet"
 	byFirstApply = "made by the first apply"
@@ -77,9 +84,10 @@ func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
 	return res, r.redactor().err(err)
 }
 
-// clusterReads names the requests of a plan that change nothing in the cluster.
-// The servers answer the plan of a stack without running it, but may store and
-// publish something on the way (Runner.PlanStacks).
+// clusterReads names the requests of a plan that change nothing in the cluster. The
+// plan of a stack is one: the servers answer it as a dry run, which stores nothing.
+// But all values of the stack go to them with it, and they note the secrets that they
+// read, so only a run with Runner.PlanStacks may send it.
 func clusterReads(planStacks bool) func(method, path string) bool {
 	return func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
@@ -129,6 +137,10 @@ type clusterRead struct {
 	ctx     context.Context
 	client  gitops.APIClient
 	changes []ClusterChange
+	// given: the token is one that the user gave, and an apply uses another one.
+	given bool
+	// stopped is the name of what an apply stops at, "" when it goes to the end.
+	stopped string
 	// stackTexts are the texts of the values of the stack. The servers get all of
 	// them, and nobody has to say which is a secret, so they count as such in what
 	// the servers answer.
@@ -136,7 +148,22 @@ type clusterRead struct {
 }
 
 func (c *clusterRead) add(kind connector.ChangeKind, name, detail string) {
+	if c.stopped != "" {
+		detail += "; an apply stops before it, at " + c.stopped
+	}
 	c.changes = append(c.changes, ClusterChange{string(kind), name, detail})
+}
+
+// refused says that an apply stops at name, and why.
+func (c *clusterRead) refused(name string, err error) {
+	if c.ctx.Err() != nil {
+		c.unknown(name, err)
+		return
+	}
+	c.add(ClusterRefused, name, stopsHere+err.Error())
+	if c.stopped == "" {
+		c.stopped = name
+	}
 }
 
 // unknown says that something was not compared, and why.
@@ -224,7 +251,9 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
 	}
 	for _, cert := range r.localClientCerts() {
-		c.add(connector.ChangeUnknown, "local certificate "+filepath.Base(cert.certPath), notCompared+"the apply issues it when it is due")
+		// An apply issues it before all of the above.
+		c.changes = append(c.changes, ClusterChange{string(connector.ChangeUnknown), "local certificate " + filepath.Base(cert.certPath),
+			notCompared + "the apply issues it when it is due"})
 	}
 
 	out := r.redactor()
@@ -246,6 +275,7 @@ func (c *clusterRead) connect(first *target, token string) error {
 	case first.isWindows():
 		return fmt.Errorf("the first server %s runs Windows", name)
 	}
+	c.given = token != ""
 	acl := c.plan.Security.ACL
 	withACL := acl != nil && acl.Enabled
 	if token == "" && withACL {
@@ -296,13 +326,27 @@ func (c *clusterRead) autopilot() error {
 
 func (c *clusterRead) linkCA() error {
 	const name = "link CA"
-	res, err := EnsureLinkCA(c.ctx, c.plan, c.api("operator:read"), LinkCAOptions{ReportOnly: true, Vault: c.vault})
+	client := &answeredAPI{APIClient: c.api("operator:read")}
+	res, err := EnsureLinkCA(c.ctx, c.plan, client, LinkCAOptions{ReportOnly: true, Plan: true, Vault: c.vault})
 	switch {
 	case errors.Is(err, errNoLinkRoot):
 		c.add(connector.ChangeCreate, name, byFirstApply)
 		return nil
-	case err != nil:
+	case errors.Is(err, errUnfinishedSwitch):
+		c.add(connector.ChangeUpdate, name, "the switch to the next link root, which an earlier run began, is finished")
+		return nil
+	case err != nil && !client.answered:
 		return err
+	case err != nil:
+		c.refused(name, err)
+		return nil
+	}
+	if res.KeyInTheClear && c.vault != nil {
+		res.KeyInTheClear = false
+		c.add(connector.ChangeUpdate, name, "the key of the link root on this machine is encrypted with the master key, which every plan that shares it needs then")
+	}
+	for line := range strings.Lines(res.Warnings()) {
+		c.printf("    %s\n", strings.TrimSpace(line))
 	}
 	if res.Due != "" {
 		c.add(connector.ChangeUpdate, name, "a new intermediate: "+res.Due)
@@ -311,6 +355,20 @@ func (c *clusterRead) linkCA() error {
 		c.add(connector.ChangeUpdate, name, step)
 	}
 	return nil
+}
+
+// answeredAPI notes whether the servers answered: an error after that is one of the
+// local files, or of what the region has, and an apply gets it too.
+type answeredAPI struct {
+	gitops.APIClient
+
+	answered bool
+}
+
+func (a *answeredAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	status, out, err := a.APIClient.API(ctx, method, path, body)
+	a.answered = err == nil && status == http.StatusOK
+	return status, out, err
 }
 
 // written compares what the plan writes with the digest of the last apply. Another
@@ -331,7 +389,7 @@ func (c *clusterRead) policies() error {
 		name := "ACL policy " + pol.Name
 		body, err := c.aclPolicyBody(pol)
 		if err != nil {
-			c.unknown(name, err)
+			c.refused(name, err)
 			continue
 		}
 		prev, _ := c.regionMarker("acl-policies", pol.Name)
@@ -388,7 +446,8 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 	body, _, err := c.bootstrapBody(b)
 	unmade := errors.Is(err, state.ErrReadOnly)
 	if err != nil && !unmade {
-		return err
+		c.refused(name, err)
+		return nil
 	}
 	if b.Overwrite {
 		prev, _ := c.bootstrapMarker(b)
@@ -414,7 +473,10 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 		return errors.New("the servers have no list of it")
 	}
 	if !slices.ContainsFunc(live, func(s struct{ Path string }) bool { return s.Path == b.Path }) {
-		c.add(connector.ChangeCreate, name, "the token sees none in the cluster")
+		if c.given {
+			return errors.New("the given token sees none, which can be a right that it lacks")
+		}
+		c.add(connector.ChangeCreate, name, "the cluster has none")
 	}
 	return nil
 }
@@ -422,7 +484,8 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 func (c *clusterRead) nodeScaling() error {
 	vars, err := c.nodeScalingVariables()
 	if err != nil {
-		return err
+		c.refused("node scaling Variables", err)
+		return nil
 	}
 	for _, v := range vars {
 		prev, _ := c.nodeScalingMarker(v)
@@ -435,6 +498,16 @@ func (c *clusterRead) stack() error {
 	ctx, cancel := context.WithTimeout(c.ctx, stackSourcesLimit)
 	defer cancel()
 	stack, err := c.loadRiggerStack(ctx)
+	local, isLocal := errors.AsType[*localError](err)
+	if isLocal {
+		c.refused("Rigger stack", local)
+	}
+	for _, name := range c.plan.Rigger.SyncRegistries {
+		c.add(connector.ChangeRun, "registry "+name, notCompared+"it is synced at every apply")
+	}
+	if isLocal {
+		return nil
+	}
 	if err != nil {
 		if ctx.Err() != nil && c.ctx.Err() == nil {
 			return fmt.Errorf("its sources did not answer within %s", stackSourcesLimit)
@@ -486,7 +559,15 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 	if err != nil {
 		return err
 	}
-	if what := plan.Summary(run.Prune); what != "" {
+	if err := run.Refusal(plan); err != nil {
+		c.refused(name, err)
+		return nil
+	}
+	switch what := plan.Summary(run.Prune); what {
+	case "":
+	case gitops.LimitedView:
+		return errors.New(what)
+	default:
 		c.add(kind, name, what)
 	}
 	return nil

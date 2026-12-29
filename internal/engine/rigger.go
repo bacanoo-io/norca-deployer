@@ -39,6 +39,13 @@ type riggerStack struct {
 	sensitive []string
 }
 
+// localError is one of the plan and its files: the next run has it too, whatever the
+// sources of the stack answer.
+type localError struct{ err error }
+
+func (e *localError) Error() string { return e.err.Error() }
+func (e *localError) Unwrap() error { return e.err }
+
 // loadRiggerStack packs the stack of the plan with its values. A run that only
 // reads works in its temporary directory.
 func (r *Runner) loadRiggerStack(ctx context.Context) (*riggerStack, error) {
@@ -46,7 +53,7 @@ func (r *Runner) loadRiggerStack(ctx context.Context) (*riggerStack, error) {
 
 	dir, err := r.riggerStackDir(rc.StackDir, rc.Stack)
 	if err != nil {
-		return nil, err
+		return nil, &localError{err}
 	}
 
 	// A stack written in the plan has its lock in the state of the
@@ -75,7 +82,7 @@ func (r *Runner) loadRiggerStack(ctx context.Context) (*riggerStack, error) {
 
 	values, sensitive, err := r.riggerValues(rc, stack.Variables())
 	if err != nil {
-		return nil, err
+		return nil, &localError{err}
 	}
 
 	return &riggerStack{stack, dir, archive, values, sensitive}, nil

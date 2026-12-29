@@ -66,6 +66,8 @@ type linkCADirFiles struct {
 	activationDelay    time.Duration
 	previousRootGrace  time.Duration
 	rotateRootWhenLeft func(lifetime time.Duration) time.Duration
+	// readOnly: ca_dir is not written (LinkCAOptions.Plan).
+	readOnly bool
 }
 
 // linkCADir returns the files of the AUTO_GENERATE link root of a plan, and
@@ -120,6 +122,9 @@ func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, e
 	case next != nil && rot.NextFingerprint == "" && root != nil && strings.EqualFold(rot.PreviousFingerprint, root.fingerprint):
 		// A switch that wrote its state and stopped before it moved the
 		// files: it is finished now.
+		if f.readOnly {
+			return rot, nil, errUnfinishedSwitch
+		}
 		if err := f.moveNextToRoot(); err != nil {
 			return rot, nil, err
 		}

@@ -63,6 +63,10 @@ type LinkCAOptions struct {
 	// and installs nothing, and says when an intermediate is due (gitops
 	// run in plan-only mode). It never creates or rewrites the root either.
 	ReportOnly bool
+	// Plan, with ReportOnly, has the step stop where an apply does: it reads the
+	// root key too. And it leaves ca_dir alone in every case: a switch of the root
+	// that an earlier run began is errUnfinishedSwitch.
+	Plan bool
 	// Now is the time the step signs at; zero is time.Now.
 	Now time.Time
 	// Vault is the master key of the deployer: a new root key is written
@@ -259,6 +263,7 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
 	}
 	files, _ := linkCADir(p)
+	files.readOnly = opts.Plan
 	var (
 		rot  linkRotation
 		next *linkRoot
@@ -311,6 +316,17 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		}
 	case auto:
 		if res.KeyInTheClear, err = linkRootKeyInTheClear(keyPath); err != nil {
+			return res, err
+		}
+	}
+	if opts.Plan {
+		// An apply reads the key of the root that ca_dir has after the steps of the
+		// rotation.
+		signer := root
+		if next != nil && !now.Before(rot.ActivateAt) {
+			signer = next
+		}
+		if _, err := signer.key(opts.Vault); err != nil {
 			return res, err
 		}
 	}
@@ -504,6 +520,10 @@ func linkRenewal(st linkCAStatus, now time.Time) string {
 // errNoLinkRoot marks the error of a link root that the next apply makes. It has
 // no text of its own.
 var errNoLinkRoot = errors.New("")
+
+// errUnfinishedSwitch says that a run switched to the next link root in the state of
+// ca_dir and not in its files, which the next one that writes finishes.
+var errUnfinishedSwitch = errors.New("the switch to the next link root, which an earlier run began, is not finished")
 
 // missingLinkRoot returns why the step may not create the link root that
 // is not on the deployer machine; nil when it may.

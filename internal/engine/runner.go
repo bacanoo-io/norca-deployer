@@ -140,9 +140,10 @@ type Runner struct {
 
 	// PlanStacks makes a run that only reads send a Rigger stack that changed to
 	// the servers, which plan it: so the user sees what happens to its releases.
-	// The servers do not run it, but they can store the kinds of the releases,
-	// and they publish an event and an audit record for each secret of the stack
-	// that they read. Without it a plan says that the stack changed, and why.
+	// It is on for the command plan and off for the daemon, which asks often: the
+	// servers change and store nothing, but their audit log and their events have
+	// each secret of the stack that they read. Without it a plan says that the
+	// stack changed, and why.
 	PlanStacks bool
 
 	// reading is set in a run that only reads (openReadOnly).

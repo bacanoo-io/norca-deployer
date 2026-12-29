@@ -244,7 +244,7 @@ func TestPreviewCluster(t *testing.T) {
 			if err := os.Remove(filepath.Join(c.plan.BaseDir(), "ops.hcl")); err != nil {
 				t.Fatal(err)
 			}
-		}, []string{"unknown ACL policy ops: not compared: ", "update node pool gpu: changed since the last apply"}},
+		}, []string{"refused ACL policy ops: an apply stops here: ", "update node pool gpu: changed since the last apply; an apply stops before it, at ACL policy ops"}},
 		{"a new namespace", replace("  - {name: shop, ", "  - {name: lab}\n  - {name: shop, "), []string{"create namespace lab: "}},
 		{"a namespace that the cluster has", func(t *testing.T, c *readCluster, f *clusterAPI) {
 			replace("description: the shop", "description: new")(t, c, f)
@@ -278,7 +278,7 @@ func TestPreviewCluster(t *testing.T) {
 			if !ok {
 				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
-			// The plan of a stack makes the servers store and publish something.
+			// Without PlanStacks the servers get no value of the stack.
 			if slices.ContainsFunc(f.calls, func(s string) bool { return strings.HasPrefix(s, "PUT ") }) {
 				t.Errorf("calls %q", f.calls)
 			}
@@ -534,7 +534,7 @@ func TestPreviewCluster_NodeScaling(t *testing.T) {
 			if err := os.Remove(issue(t, r)[1]); err != nil {
 				t.Fatal(err)
 			}
-		}, []string{"unknown node scaling Variables: not compared: node_scaling: the bootstrap Variable: the key of the node CA"}, ""},
+		}, []string{"refused node scaling Variables: an apply stops here: node_scaling: the bootstrap Variable: the key of the node CA"}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, first, api := bootstrapRunner(t, nodeScalingPlan)
