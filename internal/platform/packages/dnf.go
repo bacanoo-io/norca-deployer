@@ -118,12 +118,15 @@ func DnfInstallCommand(targets []string, refresh bool) string {
 // commands are those of dnf 4 (its plugin) and dnf5 alike, with every
 // repository disabled: they work on the installed packages, offline.
 const dnfFunctions = `# dnf_busy prints another dnf, yum or rpm process, and is false when none
-# runs.
+# runs. One that ended, and that its parent has not asked for yet (state Z),
+# holds no lock.
 dnf_busy() {
   for dnf_proc in /proc/[0-9]*; do
     { read -r dnf_comm <"$dnf_proc/comm"; } 2>/dev/null || continue
     case $dnf_comm in
     dnf | dnf-3 | dnf4 | dnf5 | yum | rpm | dnf-automatic)
+      { read -r dnf_stat <"$dnf_proc/stat"; } 2>/dev/null || continue
+      case ${dnf_stat##*) } in [ZXx]*) continue ;; esac
       echo "$dnf_comm (process ${dnf_proc#/proc/})"
       return 0
       ;;

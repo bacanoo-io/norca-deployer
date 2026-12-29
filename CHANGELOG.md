@@ -399,6 +399,8 @@ GitHub release.
 - With dnf 4 (RHEL, Rocky Linux and AlmaLinux 9 and 10) an installed package without a `version` stays at its version,
   as the documentation says. When another package of the plan was missing, `dnf install` named all of them and so
   upgraded the installed ones too. dnf5 never did this.
+- The deployer no longer waits for a `dnf`, `yum` or `rpm` process that has ended and that its parent process has not
+  cleaned up yet. `apply` waited the whole `lock_timeout` for it and then failed.
 - `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
   Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
 - With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of `extra_ports`)
