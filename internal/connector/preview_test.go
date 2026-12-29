@@ -779,3 +779,21 @@ func TestBelowPreview(t *testing.T) {
 		t.Errorf("got %T", got)
 	}
 }
+
+// A certificate that an apply issues is one change with the reason. The key and
+// the group of the key are part of it.
+func TestPreview_Explain(t *testing.T) {
+	p := Preview(NewFakeConnector())
+	for _, f := range []string{"/tls/key.pem", "/tls/cert.pem"} {
+		if err := p.CopyFile(strings.NewReader("<mark>"), f, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Record(NodeChange{Kind: ChangeRun, What: "TLS file /tls/key.pem"})
+	p.Record(NodeChange{Kind: ChangeRun, What: "another"})
+	p.Explain("/tls/cert.pem", "issued again (ends in 3 days)", "/tls/key.pem", "TLS file /tls/key.pem")
+	got := p.Changes()
+	if len(got) != 2 || got[0].What != "/tls/cert.pem" || got[0].Detail != "issued again (ends in 3 days)" || got[1].What != "another" || got[1].Detail != "" {
+		t.Errorf("changes %+v", got)
+	}
+}

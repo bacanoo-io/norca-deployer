@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// A run that only reads goes the way of an apply up to the restarts, over
+// connections that record changes in place of making them. It writes nothing
+// below the directory of the plan, and it makes no key, no token and no CA: what
+// only an apply can make is named as pending.
+
+// firstApply stands for a value that the first apply makes, in the files that
+// have it.
+const firstApply = "<made by the first apply>"
+
+// issuedByApply stands for a certificate and its key that an apply issues.
+const issuedByApply = "<issued by the apply>"
+
+// Refusal is why an apply would stop before its first change.
+type Refusal struct{ Reason string }
+
+// Pending is a value of the local state that no apply made yet: the CA, the
+// gossip key.
+type Pending struct{ What string }
+
+func (p Pending) String() string { return p.What + ": made by the first apply" }
+
+// NewHostKey is the key of a machine that nobody knew, which an apply would
+// record (host_key_checking: tofu).
+type NewHostKey struct{ Host, Fingerprint string }
+
+// Notes are what a run that only reads found out beside the changes.
+type Notes struct {
+	Refusals    []Refusal
+	Pending     []Pending
+	NewHostKeys []NewHostKey
+	// Warnings are those that an apply prints.
+	Warnings []string
+}
+
+// reading is the state of a run that only reads.
+type reading struct {
+	// ctx ends the run: with the first interrupt, because no step is worth
+	// finishing.
+	ctx  context.Context
+	stop context.CancelFunc
+	// dir is a temporary directory for what an apply writes into its state
+	// directory: downloads and new host keys.
+	dir string
+	// noCAKey: the key file of the CA does not exist.
+	noCAKey bool
+
+	mu    sync.Mutex
+	notes Notes
+	conns []connector.Connector
+}
+
+// openReadOnly makes the run one that only reads, until closeReadOnly. A runner
+// reads once.
+func (r *Runner) openReadOnly(ctx context.Context) error {
+	if r.reading != nil {
+		return errors.New("this runner was used already")
+	}
+	dir, err := os.MkdirTemp("", "norca-deployer-read-")
+	if err != nil {
+		return fmt.Errorf("a temporary directory for this run: %w", err)
+	}
+	rd := &reading{dir: dir}
+	rd.ctx, rd.stop = context.WithCancel(ctx)
+	context.AfterFunc(r.abortCtx(), rd.stop)
+	r.reading = rd
+	r.store = state.OpenReadOnly(r.plan, r.vault)
+	r.store.Out = r.out()
+	return nil
+}
+
+// readNodes goes the way of an apply up to its first restart, and tells of each
+// node in its target. A check that stops an apply is a Refusal and no error, so
+// the nodes are read all the same. closeReadOnly ends the run, whatever
+// readNodes returns.
+func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err error) {
+	if err := r.openReadOnly(ctx); err != nil {
+		return nil, nil, err
+	}
+	if err := r.loadLocal(); err != nil {
+		return nil, nil, err
+	}
+	masters = r.targets(r.plan.Inventory.Masters, true)
+	clients = r.targets(r.plan.Inventory.Clients, false)
+	all := slices.Concat(masters, clients)
+	ctx = r.reading.ctx
+	r.openBastions(ctx)
+	r.probeAll(ctx, all)
+	for _, check := range r.checksBeforeChange(masters, all) {
+		if err := check(); err != nil && ctx.Err() == nil {
+			r.reading.refuse(err)
+		}
+	}
+	if err := r.loadGossipKey(); err != nil {
+		return masters, clients, err
+	}
+	r.prepareAll(ctx, all)
+	return masters, clients, nil
+}
+
+// closeReadOnly ends the connections and removes the temporary directory.
+func (r *Runner) closeReadOnly() {
+	rd := r.reading
+	if rd == nil {
+		return
+	}
+	rd.stop()
+	rd.mu.Lock()
+	conns := rd.conns
+	rd.conns = nil
+	rd.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	r.bastions.close() // the connections go through them
+	_ = os.RemoveAll(rd.dir)
+}
+
+// Notes returns what a run that only reads found out beside the changes.
+func (r *Runner) Notes() Notes {
+	if r.reading == nil {
+		return Notes{}
+	}
+	r.reading.mu.Lock()
+	defer r.reading.mu.Unlock()
+	n := r.reading.notes
+	return Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), slices.Clone(n.Warnings)}
+}
+
+// refuse notes an error that stops an apply before its first change.
+func (rd *reading) refuse(err error) {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	rd.notes.Refusals = append(rd.notes.Refusals, Refusal{err.Error()})
+}
+
+func (rd *reading) pending(what string) {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	rd.notes.Pending = append(rd.notes.Pending, Pending{what})
+}
+
+func (rd *reading) newHostKey(host, fingerprint string) {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	rd.notes.NewHostKeys = append(rd.notes.NewHostKeys, NewHostKey{host, fingerprint})
+}
+
+// Write receives what an apply prints. Only the warnings are worth something
+// to a user who asked what an apply would do: "Provisioned (changed)" is not
+// true here.
+func (rd *reading) Write(p []byte) (int, error) {
+	text, ok := bytes.CutPrefix(bytes.TrimSpace(p), []byte("[WARN] "))
+	if ok {
+		rd.mu.Lock()
+		defer rd.mu.Unlock()
+		if w := string(text); !slices.Contains(rd.notes.Warnings, w) {
+			rd.notes.Warnings = append(rd.notes.Warnings, w)
+		}
+	}
+	return len(p), nil
+}
+
+// openConn connects a node. A run that only reads gets a connection that
+// records changes, and closes the one below it at its end.
+func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) {
+	conn, err := r.connect(node)
+	if err != nil || r.reading == nil {
+		return conn, err
+	}
+	r.reading.mu.Lock()
+	defer r.reading.mu.Unlock()
+	r.reading.conns = append(r.reading.conns, conn)
+	return connector.Preview(conn), nil
+}
+
+// hostKeys is the host key check of a connection. A run that only reads keeps
+// new keys in a file of its own, so the second node of the run is checked
+// against the key of the first one as in an apply.
+func (r *Runner) hostKeys(mode, knownHostsFile string, forwarded bool) connector.HostKeys {
+	k := connector.HostKeys{Mode: mode, Files: []string{r.localFile(knownHostsFile)}, Record: r.tofuFile(), Forwarded: forwarded}
+	if r.reading != nil {
+		k.Files = append(k.Files, k.Record)
+		k.Record = filepath.Join(r.reading.dir, "known_hosts")
+		k.OnNew = r.reading.newHostKey
+	}
+	return k
+}
+
+// noLocalFile says that the file of an earlier apply or of the user is not
+// there.
+func noLocalFile(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// previewLeaf records the certificate at certPath as issued when it is due, with
+// the reason, and says whether it is. It makes no key: the new content is a mark.
+func (r *Runner) previewLeaf(p *connector.PreviewConn, certPath, keyPath string, due func() (string, error)) (bool, error) {
+	why, err := due()
+	if err != nil || why == "" {
+		return false, err
+	}
+	for _, f := range []struct {
+		path string
+		mode os.FileMode
+	}{{keyPath, 0o600}, {certPath, 0o644}} {
+		if err := p.CopyFile(strings.NewReader(issuedByApply), f.path, f.mode); err != nil {
+			return false, err
+		}
+	}
+	p.Explain(certPath, issued(certPath, why), keyPath)
+	return true, nil
+}
+
+// issued tells of a certificate that an apply issues, why as certDue says it.
+func issued(certPath, why string) string {
+	if why == certPath+" does not exist" {
+		return "issued"
+	}
+	return "issued again (" + strings.TrimPrefix(why, certPath+" ") + ")"
+}

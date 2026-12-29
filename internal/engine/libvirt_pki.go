@@ -5,7 +5,6 @@ package engine
 
 import (
 	"bytes"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -58,7 +58,8 @@ func libvirtCAPaths(plan *config.DeploymentPlan) (cert, key string, configured b
 }
 
 // loadLibvirtCA loads the libvirt CA of the region, or makes a new one when
-// there is none; saveLibvirtCA keeps a new one. Only with migration on.
+// there is none; saveLibvirtCA keeps a new one. Only with migration on. A run
+// that only reads makes none, and does without the key.
 func (r *Runner) loadLibvirtCA() error {
 	if !r.plan.Libvirt.MigrationOn() {
 		return nil
@@ -67,13 +68,19 @@ func (r *Runner) loadLibvirtCA() error {
 	// A configured CA that cannot be loaded is an error: a new one would
 	// cut the VM hosts that have the old one off from the new ones.
 	if _, statErr := os.Stat(caCert); configured || statErr == nil {
-		store := r.secretStore()
-		ca, err := loadCA(store, caCert, caKey)
+		ca, noKey, err := r.readCA(caCert, caKey)
+		if noKey && err == nil {
+			err = fmt.Errorf("%w: %s does not exist", errNoCAKey, caKey)
+			if r.reading != nil {
+				r.reading.refuse(fmt.Errorf("libvirt CA (nothing was changed): failed to load the libvirt CA (%s): %w", caCert, err))
+				err = nil
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("failed to load the libvirt CA (%s): %w", caCert, err)
 		}
-		if !configured {
-			if err := r.protectCAKey(store, caKey, ca); err != nil {
+		if !configured && r.reading == nil {
+			if err := r.protectCAKey(r.secretStore(), caKey, ca); err != nil {
 				return err
 			}
 		}
@@ -82,12 +89,16 @@ func (r *Runner) loadLibvirtCA() error {
 		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
 		return nil
 	}
+	r.newLibvirtCA = true
+	if r.reading != nil {
+		r.reading.pending("the libvirt CA of region " + r.plan.Metadata.Region)
+		return nil
+	}
 	ca, err := pki.NewCA(fmt.Sprintf("%s libvirt %s", r.plan.Metadata.Name, r.plan.Metadata.Region), libvirtCAYears, nil)
 	if err != nil {
 		return fmt.Errorf("failed to generate the libvirt CA: %w", err)
 	}
 	r.libvirtCA = ca
-	r.newLibvirtCA = true
 	return nil
 }
 
@@ -97,6 +108,9 @@ func (r *Runner) loadLibvirtCA() error {
 // for an existing CA, so a run cut off in between must not leave a
 // certificate without its key.
 func (r *Runner) saveLibvirtCA() error {
+	if r.reading != nil {
+		return state.ErrReadOnly
+	}
 	if r.libvirtCA == nil || !r.newLibvirtCA {
 		return nil
 	}
@@ -177,18 +191,27 @@ func AllowedDN(plan *config.DeploymentPlan) []string {
 // Otherwise a new certificate and key are issued for leafYears, never
 // beyond the CA. A node that cannot tell (a read fails other than for a
 // missing file) is an error: a passing connection problem must not
-// replace the certificate.
+// replace the certificate. A preview gets a mark for both, and tells of one
+// change with the reason.
 func (r *Runner) libvirtHostCert(t *target, migrationAddr string) (certPEM, keyPEM []byte, reissued bool, err error) {
-	if r.libvirtCA == nil {
+	if r.libvirtCA == nil && !r.newLibvirtCA {
 		return nil, nil, false, fmt.Errorf("node [%s]: no libvirt CA (migration is off)", t.node.Host)
 	}
 	id := libvirtIdentity(r.plan, t.node, migrationAddr)
-	current, err := r.libvirtReusableCert(t, id)
+	current, why, err := r.libvirtReusableCert(t, id)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("node [%s]: libvirt host certificate: %w", t.node.Host, err)
 	}
 	if current != nil {
 		return current, nil, false, nil
+	}
+	if p := t.preview(); p != nil {
+		covers := slices.Concat(libvirtHostCertCopies[1:], libvirtHostKeyCopies)
+		for _, k := range libvirtHostKeyCopies {
+			covers = append(covers, libvirt.TLSStepName(k)) // its group
+		}
+		p.Explain(libvirtServerCertPath, issued(libvirtServerCertPath, why), covers...)
+		return []byte(issuedByApply), []byte(issuedByApply), true, nil
 	}
 	bundle, err := r.libvirtCA.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
 	if err != nil {
@@ -198,53 +221,56 @@ func (r *Runner) libvirtHostCert(t *target, migrationAddr string) (certPEM, keyP
 }
 
 // libvirtReusableCert returns the server certificate of a VM host when it
-// can be kept, nil when it is to be reissued. It is kept only when every
+// can be kept, nil and why when it is to be reissued. It is kept only when every
 // copy of the certificate and of the key is on the node
 // (libvirtHostCertCopies, libvirtHostKeyCopies), the certificate copies
 // are byte-equal, the key copies are byte-equal, the key belongs to the
 // certificate, the key files have their owner group and mode (the
 // daemon's 0600, QEMU's root:<qemu group> 0640), and the certificate fits
-// (libvirtCertFits). So an apply cut off between the certificate and the
+// (whyLibvirtCertUnfit). So an apply cut off between the certificate and the
 // key copies of a reissue, or a key whose group was changed, is reissued
 // and written whole by the next apply.
-func (r *Runner) libvirtReusableCert(t *target, id pki.Identity) ([]byte, error) {
+func (r *Runner) libvirtReusableCert(t *target, id pki.Identity) (current []byte, why string, err error) {
 	copies := map[string][]byte{}
 	for _, p := range slices.Concat(libvirtHostCertCopies, libvirtHostKeyCopies) {
 		exists, err := t.conn.FileExists(p)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+			return nil, "", fmt.Errorf("%s: %w", p, err)
 		}
 		if !exists {
-			return nil, nil
+			return nil, p + " does not exist", nil
 		}
 		data, err := t.conn.ReadFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+			return nil, "", fmt.Errorf("%s: %w", p, err)
 		}
 		copies[p] = data
 	}
 	cert, key := copies[libvirtServerCertPath], copies[libvirtServerKeyPath]
 	for _, p := range libvirtHostCertCopies {
 		if !bytes.Equal(copies[p], cert) {
-			return nil, nil
+			return nil, p + " is another certificate than " + libvirtServerCertPath, nil
 		}
 	}
 	for _, p := range libvirtHostKeyCopies {
 		if !bytes.Equal(copies[p], key) {
-			return nil, nil
+			return nil, p + " is another key than " + libvirtServerKeyPath, nil
 		}
 	}
-	if _, err := tls.X509KeyPair(cert, key); err != nil {
-		return nil, nil //nolint:nilerr // a key of another certificate: reissued
+	if !isKeyOf(cert, key) {
+		return nil, libvirtServerKeyPath + " is not the key of " + libvirtServerCertPath, nil
 	}
 	ok, err := r.libvirtKeyFilesRight(t)
-	if err != nil || !ok {
-		return nil, err
+	if err != nil {
+		return nil, "", err
 	}
-	if !r.libvirtCertFits(cert, id) {
-		return nil, nil
+	if !ok {
+		return nil, "a key file has another owner or mode", nil
 	}
-	return cert, nil
+	if why := r.whyLibvirtCertUnfit(cert, id); why != "" {
+		return nil, libvirtServerCertPath + " " + why, nil
+	}
+	return cert, "", nil
 }
 
 // libvirtKeyFilesRight reports whether the key copies have the group and
@@ -294,7 +320,7 @@ func (r *Runner) libvirtKeyFilesRight(t *target) (bool, error) {
 // migrations. It runs after the probe of the nodes and before the CA is
 // written or any node is changed.
 func (r *Runner) checkLibvirtCA(ts []*target) error {
-	if r.libvirtCA == nil {
+	if r.libvirtCA == nil && !r.newLibvirtCA {
 		return nil
 	}
 	var others, unknown []string
@@ -306,7 +332,7 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, libvirtHostCAPath, err))
-		case cert != nil && !bytes.Equal(cert.Raw, r.libvirtCA.Certificate.Raw):
+		case cert != nil && (r.libvirtCA == nil || !bytes.Equal(cert.Raw, r.libvirtCA.Certificate.Raw)):
 			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, libvirtHostCAPath, describeCA(cert)))
 		}
 	}
@@ -324,9 +350,13 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 		strings.Join(others, "\n - "))
 	switch {
 	case r.newLibvirtCA:
-		fmt.Fprintf(&b, "This apply has no libvirt CA of region %s in its local state: %s does not exist, so it made a new one (%s). "+
+		made := "would make a new one"
+		if r.libvirtCA != nil {
+			made = "made a new one (" + describeCA(r.libvirtCA.Certificate) + ")"
+		}
+		fmt.Fprintf(&b, "This apply has no libvirt CA of region %s in its local state: %s does not exist, so it %s. "+
 			"VM hosts given certificates of it would refuse the migrations of the hosts that trust the old one.\n",
-			r.plan.Metadata.Region, caCert, describeCA(r.libvirtCA.Certificate))
+			r.plan.Metadata.Region, caCert, made)
 		b.WriteString("Do one of these:\n" +
 			" - restore certs/ (and .norca-deployer/ for the master key) from a backup of the directory that set up the VM hosts;\n" +
 			" - set libvirt.migration.ca_cert_path and ca_key_path to the libvirt CA of the region;\n" +
@@ -349,18 +379,27 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 	return errors.New(b.String())
 }
 
-// libvirtCertFits reports whether a host certificate can be kept: pki's
-// Reusable, and the CN of the identity (Reusable checks that the CN is a
-// name of the certificate, not that it is its CN).
-func (r *Runner) libvirtCertFits(certPEM []byte, id pki.Identity) bool {
+// whyLibvirtCertUnfit says why a host certificate cannot be kept, "" when it
+// can: pki's Reusable, and the CN of the identity (Reusable checks that the CN
+// is a name of the certificate, not that it is its CN).
+func (r *Runner) whyLibvirtCertUnfit(certPEM []byte, id pki.Identity) string {
+	if r.libvirtCA == nil {
+		return "is of no libvirt CA of this plan"
+	}
 	minValidity := min(certMinValidity, time.Until(r.libvirtCA.Certificate.NotAfter)-time.Hour)
 	if !r.libvirtCA.Reusable(certPEM, id, minValidity) {
-		return false
+		return whyNotReusable(r.libvirtCA, certPEM, minValidity)
 	}
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		return false
+		return "holds no certificate"
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
-	return err == nil && cert.Subject.CommonName == id.CN
+	switch {
+	case err != nil:
+		return "holds no certificate"
+	case cert.Subject.CommonName != id.CN:
+		return "has other names than the plan gives it"
+	}
+	return ""
 }

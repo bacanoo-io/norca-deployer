@@ -127,6 +127,9 @@ type NodeChange struct {
 	// DependsOn names an earlier change whose effect decides about this one,
 	// so that it cannot be known before.
 	DependsOn string
+	// Detail is what Explain says about the change, "" for nothing. The content
+	// that such a change has is then a mark, and no content that the node gets.
+	Detail string
 }
 
 // ErrNotCompared says that a preview cannot tell what a command does.
@@ -152,6 +155,7 @@ type PreviewConn struct {
 	paths    map[string]*pathChange
 	items    []item // in the order of their first change
 	unlisted map[string]bool
+	details  map[string]string
 }
 
 // item is a change: of a path, or one that is recorded as it is.
@@ -189,7 +193,7 @@ var (
 
 // Preview wraps a connection. The caller closes the connection itself.
 func Preview(conn Connector) *PreviewConn {
-	return &PreviewConn{conn: conn, paths: map[string]*pathChange{}, unlisted: map[string]bool{}}
+	return &PreviewConn{conn: conn, paths: map[string]*pathChange{}, unlisted: map[string]bool{}, details: map[string]string{}}
 }
 
 // Changes returns the changes so far, in the order of apply. A path is there
@@ -206,6 +210,7 @@ func (p *PreviewConn) Changes() []NodeChange {
 				res = append(res, it.change)
 			}
 		} else if c, ok := it.path.change(); ok && !p.unlisted[it.path.path] {
+			c.Detail = p.details[c.What]
 			res = append(res, c)
 		}
 	}
@@ -213,14 +218,27 @@ func (p *PreviewConn) Changes() []NodeChange {
 }
 
 // listed says whether a change that a caller recorded is told already by the
-// change of its path.
+// change of its path, or is not to be told.
 func (p *PreviewConn) listed(c NodeChange) bool {
+	if p.unlisted[c.What] {
+		return true
+	}
 	known, ok := p.paths[c.What]
 	if !ok || c.Kind == ChangeRun || c.Kind == ChangeUnknown {
 		return false
 	}
 	_, changed := known.change()
 	return changed
+}
+
+// Explain says why a file gets another content that nobody knows yet, such as a
+// certificate that apply issues. The caller writes a mark as the content. The
+// change of the file stands for those of covers, which are not told.
+func (p *PreviewConn) Explain(path, detail string, covers ...string) {
+	p.Unlist(covers...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.details[path] = detail
 }
 
 // Unlist keeps the changes of files out of Changes: notes that the deployer

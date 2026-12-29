@@ -23,11 +23,11 @@ import (
 func tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	res := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		fi, err := d.Info()
+		fi, err := os.Lstat(path) // d.Info has the time of a directory late on Windows
 		if err != nil {
 			return err
 		}

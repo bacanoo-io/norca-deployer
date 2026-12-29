@@ -47,7 +47,7 @@ func (r *Runner) initPKI() error {
 // loadPKI loads the CA, or makes a new one when there is none (newCA). A new
 // CA is kept by savePKI, after checkClusterCA found no node of another CA. A CA
 // whose key is missing is loaded without it: checkCAKey then refuses an apply
-// that has to issue a certificate.
+// that has to issue a certificate. A run that only reads makes no CA.
 func (r *Runner) loadPKI() error {
 	if !r.plan.Security.TLSEnabled {
 		return nil
@@ -63,22 +63,20 @@ func (r *Runner) loadPKI() error {
 	// A configured CA that cannot be loaded is an error: silently
 	// generating a new one would split the cluster.
 	if _, statErr := os.Stat(caCert); configured || statErr == nil {
-		store := r.secretStore()
-		ca, err := loadCA(store, caCert, caKey)
-		noKey := errors.Is(err, errNoCAKey)
-		if noKey {
-			ca, err = loadCACert(caCert)
-		}
+		ca, noKey, err := r.readCA(caCert, caKey)
 		if err != nil {
 			return fmt.Errorf("failed to load the CA (%s): %w", caCert, err)
 		}
 		r.ca = ca
+		if r.reading != nil {
+			r.reading.noCAKey = noKey
+		}
 		r.printf("    Existing CA reused (%s)\n", caCert)
 		switch {
 		case noKey:
 			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
-		case !configured:
-			if err := r.protectCAKey(store, caKey, ca); err != nil {
+		case !configured && r.reading == nil:
+			if err := r.protectCAKey(r.secretStore(), caKey, ca); err != nil {
 				return err
 			}
 		}
@@ -86,18 +84,51 @@ func (r *Runner) loadPKI() error {
 		r.warnCAExpiry(ca)
 		return nil
 	}
+	r.newCA = true
+	if r.reading != nil {
+		r.reading.pending("the CA of the cluster")
+		return nil
+	}
 	ca, err := pki.NewCA(r.plan.Metadata.Name, 10, td)
 	if err != nil {
 		return fmt.Errorf("failed to generate new CA: %w", err)
 	}
 	r.ca = ca
-	r.newCA = true
 	return nil
+}
+
+// readCA loads a CA of the plan. noKey says that its key file does not exist:
+// the CA is loaded by its certificate alone then. A run that only reads has no
+// use for the key and does not open the file, so a key that it cannot decrypt
+// does not stop it.
+func (r *Runner) readCA(certPath, keyPath string) (ca *pki.CertificateAuthority, noKey bool, err error) {
+	if r.reading != nil {
+		ca, err = loadCACert(certPath)
+		return ca, noLocalFile(keyPath), err
+	}
+	ca, err = loadCA(r.secretStore(), certPath, keyPath)
+	if errors.Is(err, errNoCAKey) {
+		ca, err = loadCACert(certPath)
+		return ca, true, err
+	}
+	return ca, false, err
+}
+
+// certPEMOf is the certificate of a CA that the nodes get, a mark when the first
+// apply makes the CA (nil).
+func certPEMOf(ca *pki.CertificateAuthority) []byte {
+	if ca == nil {
+		return []byte(firstApply)
+	}
+	return ca.CertPEM
 }
 
 // savePKI writes the CA that loadPKI made, and issues the local client
 // certificates of the plan.
 func (r *Runner) savePKI() error {
+	if r.reading != nil {
+		return state.ErrReadOnly
+	}
 	if r.ca == nil {
 		return nil
 	}
@@ -135,7 +166,7 @@ func (r *Runner) savePKI() error {
 // needs none later in this apply either (certsCheckedAt).
 func (r *Runner) checkCAKey(ts []*target) error {
 	r.certsCheckedAt = time.Time{}
-	if r.ca == nil || r.ca.PrivateKey != nil {
+	if r.ca == nil || r.ca.PrivateKey != nil || r.reading != nil && !r.reading.noCAKey {
 		return nil
 	}
 	// Without the monotonic clock, as the end of a certificate has none.
@@ -192,7 +223,7 @@ func (r *Runner) checkCAKey(ts []*target) error {
 // would cut the cluster apart one node at a time. It runs after the probe of
 // the nodes and before the first change on any of them.
 func (r *Runner) checkClusterCA(ts []*target) error {
-	if r.ca == nil {
+	if r.ca == nil && !r.newCA {
 		return nil
 	}
 	var others, unknown []string
@@ -205,7 +236,7 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, path, err))
-		case cert != nil && !bytes.Equal(cert.Raw, r.ca.Certificate.Raw):
+		case cert != nil && (r.ca == nil || !bytes.Equal(cert.Raw, r.ca.Certificate.Raw)):
 			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCA(cert)))
 		}
 	}
@@ -223,10 +254,14 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 		strings.Join(others, "\n - "))
 	switch {
 	case r.newCA:
-		fmt.Fprintf(&b, "This apply has no local state: %s does not exist, so it made a new CA (%s), and with "+
+		made := "would make a new CA"
+		if r.ca != nil {
+			made = "made a new CA (" + describeCA(r.ca.Certificate) + ")"
+		}
+		fmt.Fprintf(&b, "This apply has no local state: %s does not exist, so it %s, and with "+
 			"gossip_encryption_key AUTO_GENERATE it would make a new gossip key. Agents restarted with them would be cut off "+
 			"from the cluster. The CA, the gossip key and the management token of the cluster are in %s and %s next to the plan.\n",
-			caCert, describeCA(r.ca.Certificate), filepath.Dir(caCert), r.secretStore().Dir)
+			caCert, made, filepath.Dir(caCert), r.secretStore().Dir)
 		b.WriteString("Do one of these:\n" +
 			" - restore certs/ and .norca-deployer/ from a backup of the directory that set up the cluster;\n" +
 			" - set security.pki.ca_cert_path and ca_key_path to the CA of the cluster (and security.gossip_encryption_key to its gossip key);\n" +
@@ -419,7 +454,7 @@ func (r *Runner) certDue(read func(string) ([]byte, error), certPath, keyPath st
 	case err != nil:
 		return "", fmt.Errorf("%s: %w", certPath, err)
 	case !r.ca.Reusable(cert, id, r.leafMinValidity()):
-		return certPath + " " + r.whyNotReusable(cert), nil
+		return certPath + " " + whyNotReusable(r.ca, cert, r.leafMinValidity()), nil
 	}
 	// The key must be the certificate's: an issue cut off after the key was
 	// written, before the certificate, leaves another one.
@@ -442,7 +477,8 @@ func isKeyOf(certPEM, keyPEM []byte) bool {
 }
 
 // whyNotReusable says what is wrong with a certificate that Reusable refused.
-func (r *Runner) whyNotReusable(certPEM []byte) string {
+// minValidity is the limit that Reusable had.
+func whyNotReusable(ca *pki.CertificateAuthority, certPEM []byte, minValidity time.Duration) string {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
 		return "holds no certificate"
@@ -451,13 +487,13 @@ func (r *Runner) whyNotReusable(certPEM []byte) string {
 	if err != nil {
 		return "holds no certificate"
 	}
-	if cert.CheckSignatureFrom(r.ca.Certificate) != nil {
+	if cert.CheckSignatureFrom(ca.Certificate) != nil {
 		return "is not signed by the CA of the plan"
 	}
 	if why := notValidNow(cert); why != "" {
 		return why
 	}
-	if left := time.Until(cert.NotAfter); left < r.leafMinValidity() {
+	if left := time.Until(cert.NotAfter); left < minValidity {
 		return fmt.Sprintf("ends in %d days", int(left.Hours()/24))
 	}
 	return "has other names than the plan gives it"
@@ -565,9 +601,13 @@ func (t *target) nodeCertPaths() (cert, key string) {
 // validity), so that an unchanged node is not restarted.
 func (r *Runner) provisionCertificates(t *target) (bool, error) {
 	conn, paths := t.conn, t.paths
-	changed, err := connector.SyncFile(conn, joinPath(paths, paths.TLSDir, "ca.pem"), r.ca.CertPEM, 0644)
+	caPath := joinPath(paths, paths.TLSDir, "ca.pem")
+	changed, err := connector.SyncFile(conn, caPath, certPEMOf(r.ca), 0644)
 	if err != nil {
 		return false, err
+	}
+	if p := t.preview(); p != nil && r.ca == nil {
+		p.Explain(caPath, "made by the first apply")
 	}
 	id, err := r.nodeIdentity(t)
 	if err != nil {
@@ -585,6 +625,15 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 		changed = changed || c
 	}
 	certPath, keyPath := t.nodeCertPaths()
+	if p := t.preview(); p != nil {
+		c, err := r.previewLeaf(p, certPath, keyPath, func() (string, error) {
+			if r.ca == nil {
+				return certPath + " does not exist", nil
+			}
+			return r.certDue(conn.ReadFile, certPath, keyPath, id)
+		})
+		return changed || c, err
+	}
 	bundle, err := r.renewLeaf(conn.ReadFile, certPath, keyPath, id, "node ["+t.node.Host+"]")
 	if err != nil {
 		return false, err

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -59,7 +60,8 @@ type Runner struct {
 	dockerAuth map[string][]byte
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
-	// newCA: this apply made the CA, the local state had none (loadPKI).
+	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
+	// that only reads makes none: ca is nil then.
 	newCA bool
 	// certsCheckedAt is when checkCAKey looked at the certificates because
 	// the CA has no key. Zero with the key. Read-only while the nodes are
@@ -67,7 +69,7 @@ type Runner struct {
 	certsCheckedAt time.Time
 	// libvirtCA is the CA of the VM hosts' certificates of the region, set
 	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
-	// saveLibvirtCA writes it.
+	// saveLibvirtCA writes it. A run that only reads makes none, as newCA.
 	libvirtCA    *pki.CertificateAuthority
 	newLibvirtCA bool
 	// libvirtAddrs are the migration addresses of the VM hosts by
@@ -126,9 +128,15 @@ type Runner struct {
 	// of Apply is the gentle one: it is looked at between the steps, so that
 	// the step in progress, a node being restarted, is finished.
 	Abort context.Context
+
+	// reading is set in a run that only reads (openReadOnly).
+	reading *reading
 }
 
 func (r *Runner) abortCtx() context.Context {
+	if r.reading != nil {
+		return r.reading.ctx
+	}
 	if r.Abort == nil {
 		return context.Background()
 	}
@@ -242,27 +250,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
-	if err := r.loadInventory(); err != nil {
-		return err
-	}
-	r.artifacts = artifacts.NewResolver(r.plan, store.CacheDir())
-	r.artifacts.SetLog(r.out())
-	if err := r.loadPKI(); err != nil {
-		return fmt.Errorf("PKI initialization error: %w", err)
-	}
-	if err := r.loadLibvirtCA(); err != nil {
-		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
-	}
-	if err := r.resolveConsulToken(); err != nil {
-		return err
-	}
-	if r.admissionFiles, err = resolveAdmissionFiles(r.plan, r.store); err != nil {
-		return err
-	}
-	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
-		return err
-	}
-	if r.dockerAuth, err = resolveDockerAuth(r.plan, r.store); err != nil {
+	if err := r.loadLocal(); err != nil {
 		return err
 	}
 
@@ -279,33 +267,10 @@ func (r *Runner) Apply(ctx context.Context) error {
 	all := append(append([]*target{}, masters...), clients...)
 	r.openBastions(ctx)
 	r.probeAll(ctx, all)
-	if err := collect(masters); err != nil {
-		return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
-	}
-	if err := r.checkFacts(all); err != nil {
-		return err
-	}
-	// The migration addresses of every VM host before any node is
-	// prepared: a node prepared early must know its peers prepared later.
-	if err := r.resolveMigrationAddresses(all); err != nil {
-		return err
-	}
-	// The real addresses of the clients whose cluster address is an
-	// interface template, for the direct migration port of the firewall.
-	r.resolveAllocMigrateAddresses(all)
-	// The CA, the gossip key and the bootstrap secret that a new cluster
-	// gets are kept only once no node was found set up with another CA.
-	if err := r.checkClusterCA(all); err != nil {
-		return err
-	}
-	if err := r.checkCAKey(all); err != nil {
-		return err
-	}
-	if err := r.checkLibvirtCA(all); err != nil {
-		return err
-	}
-	if err := r.resolveArtifacts(all); err != nil {
-		return fmt.Errorf("artifacts (nothing was changed): %w", err)
+	for _, check := range r.checksBeforeChange(masters, all) {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
@@ -313,8 +278,8 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.saveLibvirtCA(); err != nil {
 		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
 	}
-	if r.gossipKey, err = store.GossipKey(r.plan.Security.GossipEncryptionKey); err != nil {
-		return fmt.Errorf("gossip key: %w", err)
+	if err := r.loadGossipKey(); err != nil {
+		return err
 	}
 
 	r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
@@ -363,6 +328,88 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
 	return nil
+}
+
+// loadLocal reads what the run needs from the machine of the deployer, into the
+// runner: the list of installed nodes, the CAs and the secrets of the nodes.
+func (r *Runner) loadLocal() error {
+	if err := r.loadInventory(); err != nil {
+		if r.reading == nil || r.installed == nil {
+			return err
+		}
+		// The plan does not fit the list. The nodes that it has can be compared.
+		r.reading.refuse(err)
+	}
+	r.artifacts = artifacts.NewResolver(r.plan, r.store.CacheDir())
+	r.artifacts.SetLog(r.out())
+	if r.reading != nil {
+		r.artifacts.UseWorkDir(filepath.Join(r.reading.dir, "cache"))
+	}
+	if err := r.loadPKI(); err != nil {
+		return fmt.Errorf("PKI initialization error: %w", err)
+	}
+	if err := r.loadLibvirtCA(); err != nil {
+		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
+	}
+	if err := r.resolveConsulToken(); err != nil {
+		return err
+	}
+	var err error
+	if r.admissionFiles, err = resolveAdmissionFiles(r.plan, r.store); err != nil {
+		return err
+	}
+	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
+		return err
+	}
+	r.dockerAuth, err = resolveDockerAuth(r.plan, r.store)
+	return err
+}
+
+// loadGossipKey resolves the gossip key. The first apply makes it, and a run that
+// only reads puts a mark in its place then.
+func (r *Runner) loadGossipKey() error {
+	key, err := r.store.GossipKey(r.plan.Security.GossipEncryptionKey)
+	if r.reading != nil && errors.Is(err, state.ErrReadOnly) {
+		r.reading.pending("the gossip key")
+		key, err = firstApply, nil
+	}
+	if err != nil {
+		return fmt.Errorf("gossip key: %w", err)
+	}
+	r.gossipKey = key
+	return nil
+}
+
+// checksBeforeChange are the checks between the probe of the nodes and the first
+// change, in their order. An apply stops at the first error. A run that only
+// reads goes through all of them.
+func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
+	return []func() error{
+		func() error {
+			if err := collect(masters); err != nil {
+				return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
+			}
+			return nil
+		},
+		func() error { return r.checkFacts(all) },
+		// The migration addresses of every VM host before any node is
+		// prepared: a node prepared early must know its peers prepared later.
+		func() error { return r.resolveMigrationAddresses(all) },
+		// The real addresses of the clients whose cluster address is an
+		// interface template, for the direct migration port of the firewall.
+		func() error { r.resolveAllocMigrateAddresses(all); return nil },
+		// The CA, the gossip key and the bootstrap secret that a new cluster
+		// gets are kept only once no node was found set up with another CA.
+		func() error { return r.checkClusterCA(all) },
+		func() error { return r.checkCAKey(all) },
+		func() error { return r.checkLibvirtCA(all) },
+		func() error {
+			if err := r.resolveArtifacts(all); err != nil {
+				return fmt.Errorf("artifacts (nothing was changed): %w", err)
+			}
+			return nil
+		},
+	}
 }
 
 // stopBeforePostCluster is the end of an apply interrupted before the
@@ -652,7 +699,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 5. Provision mTLS certificates
-	if r.plan.Security.TLSEnabled && r.ca != nil {
+	if r.plan.Security.TLSEnabled && (r.ca != nil || r.newCA) {
 		changed, err := r.provisionCertificates(t)
 		if err != nil {
 			return fmt.Errorf("certificate provisioning error: %w", err)
@@ -1173,11 +1220,7 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 
 	// A port that a bastion forwards may lead to another machine than the
 	// one that is meant.
-	checkOf := connector.HostKeyCallback
-	if c.ForwardPort != 0 {
-		checkOf = connector.ForwardedHostKeyCallback
-	}
-	hostKeyCallback, err := checkOf(c.HostKeyChecking, r.localFile(c.KnownHostsFile), r.tofuFile())
+	hostKeyCallback, err := r.hostKeys(c.HostKeyChecking, c.KnownHostsFile, c.ForwardPort != 0).Callback()
 	if err != nil {
 		return nil, err
 	}

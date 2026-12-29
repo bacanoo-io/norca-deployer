@@ -11,10 +11,14 @@ import (
 )
 
 // out is where the runner and the parts of a node that it runs say what they
-// do: Runner.Out, or the standard output. The standard output is looked up for
+// do: Runner.Out, or the standard output. A run that only reads keeps the
+// warnings and drops the rest (reading.Write). The standard output is looked up for
 // each line, and the nodes, which run in parallel, share one lock for a writer
 // that the caller gave.
 func (r *Runner) out() io.Writer {
+	if r.reading != nil {
+		return r.reading
+	}
 	if r.Out == nil {
 		return os.Stdout
 	}

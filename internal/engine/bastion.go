@@ -106,7 +106,7 @@ func (r *Runner) openBastion(b *config.BastionConfig) (*connector.SSHTunnel, err
 		return nil, named(err)
 	}
 
-	check, err := connector.HostKeyCallback(b.HostKeyChecking, r.localFile(b.KnownHostsFile), r.tofuFile())
+	check, err := r.hostKeys(b.HostKeyChecking, b.KnownHostsFile, false).Callback()
 	if err != nil {
 		return nil, named(err)
 	}

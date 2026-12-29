@@ -386,7 +386,7 @@ func (r *Runner) libvirtConfigConflict(t *target, p *libvirt.Profile, addr strin
 // certificate copy on the node. The step writes them anew or keeps them,
 // and records them. Each refusal names its file.
 func (r *Runner) libvirtTLSFileConflicts(t *target, addr string, rec *libvirt.Record) []error {
-	if r.libvirtCA == nil {
+	if r.libvirtCA == nil && !r.newLibvirtCA {
 		return nil
 	}
 	id := libvirtIdentity(r.plan, t.node, addr)
@@ -418,7 +418,7 @@ func (r *Runner) libvirtTLSFileConflicts(t *target, addr string, rec *libvirt.Re
 		var own bool
 		switch {
 		case slices.Contains(libvirt.CACopyPaths(), p):
-			own = bytes.Equal(data, r.libvirtCA.CertPEM)
+			own = bytes.Equal(data, certPEMOf(r.libvirtCA))
 		case slices.Contains(libvirtHostCertCopies, p):
 			own = r.libvirtCertOfNode(data, id)
 		default:
@@ -440,7 +440,7 @@ func (r *Runner) libvirtTLSFileConflicts(t *target, addr string, rec *libvirt.Re
 // and validity: a certificate the deployer issued for this node.
 func (r *Runner) libvirtCertOfNode(certPEM []byte, id pki.Identity) bool {
 	block, _ := pem.Decode(certPEM)
-	if block == nil {
+	if block == nil || r.libvirtCA == nil {
 		return false
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
@@ -1209,7 +1209,12 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvir
 		}
 	}
 	var why []string
-	files := libvirt.TLSFiles{CA: r.libvirtCA.CertPEM, Cert: cert, Key: key}
+	files := libvirt.TLSFiles{CA: certPEMOf(r.libvirtCA), Cert: cert, Key: key}
+	if p := t.preview(); p != nil && r.libvirtCA == nil {
+		for _, c := range libvirt.CACopyPaths() {
+			p.Explain(c, "made by the first apply")
+		}
+	}
 	tlsChanged := false
 	for _, s := range libvirt.TLSSteps(p, files) {
 		adopted, err := w.adoptCA(s)
@@ -1346,7 +1351,7 @@ func (w *libvirtRecorder) adoptCA(s step.Step) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("libvirt: %s: %w", p, err)
 	}
-	if !bytes.Equal(data, w.r.libvirtCA.CertPEM) {
+	if !bytes.Equal(data, certPEMOf(w.r.libvirtCA)) {
 		return false, nil
 	}
 	if !slices.Contains(w.rec.Adopted, p) {

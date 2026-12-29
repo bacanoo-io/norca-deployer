@@ -1,0 +1,417 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// readOnlyPlan has everything that an apply makes and keeps next to the plan.
+const readOnlyPlan = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security:
+  tls_enabled: true
+  gossip_encryption_key: AUTO_GENERATE
+  pki:
+    spiffe: {enabled: true, trust_domain: prod.example}
+libvirt:
+  migration: {enabled: true}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+  clients:
+    - {host: 10.0.0.4, hostname: vm-01, cluster_address: 10.1.0.4}
+`
+
+// dirTree is what a directory holds: the size, mode, time and digest of each
+// entry.
+func dirTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	res := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// Not d.Info: Windows has the time of a directory there late.
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		entry := fmt.Sprint(fi.Size(), " ", fi.Mode(), " ", fi.ModTime().UnixNano())
+		if d.Type().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			entry += fmt.Sprintf(" %x", sha256.Sum256(data))
+		}
+		res[path] = entry
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func sameTree(t *testing.T, before, after map[string]string) {
+	t.Helper()
+	for p, e := range after {
+		if before[p] != e {
+			t.Errorf("%s: %q, was %q", p, e, before[p])
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			t.Errorf("%s is gone", p)
+		}
+	}
+}
+
+// readCluster are the hosts of a plan, as an apply and a run that only reads
+// find them.
+type readCluster struct {
+	plan  *config.DeploymentPlan
+	hosts map[string]*previewHost
+}
+
+func newReadCluster(t *testing.T, text string) *readCluster {
+	t.Helper()
+	c := &readCluster{plan: loadPlan(t, text), hosts: map[string]*previewHost{}}
+	equivArtifacts(t, c.plan)
+	// An archive, from which each run takes the binary out.
+	archive := filepath.Join(t.TempDir(), "norca.tar.gz")
+	writeTarGz(t, archive, "norca", "fake norca binary\n")
+	c.plan.Release.LocalBinaryPath = archive
+	c.plan.Upgrade.HealthTimeout = 1
+	for _, n := range slices.Concat(c.plan.Inventory.Masters, c.plan.Inventory.Clients) {
+		h := newPreviewHost(c.plan, n.Arch, debianProbe)
+		h.fresh, h.answer = true, healthyAgent
+		if c.plan.Libvirt != nil {
+			// The packages of libvirt are there.
+			h.files["/etc/libvirt/libvirtd.conf"], h.files["/etc/libvirt/qemu.conf"] = nil, nil
+		}
+		c.hosts[n.Host] = h
+	}
+	return c
+}
+
+func writeTarGz(t *testing.T, path, name, content string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(tw.Close(), gz.Close(), os.WriteFile(path, buf.Bytes(), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// healthyAgent answers for an agent that is up, in a cluster of one server.
+func healthyAgent(cmd string) (string, error, bool) {
+	switch {
+	case strings.Contains(cmd, "/v1/agent/health"):
+		return "< HTTP/1.1 200 OK\n{\"server\":{\"ok\":true},\"client\":{\"ok\":true}}", nil, true
+	case strings.Contains(cmd, "/v1/status/leader"):
+		return "< HTTP/1.1 200 OK\n\"10.0.0.1:4647\"", nil, true
+	case strings.Contains(cmd, "/v1/status/peers"):
+		return "< HTTP/1.1 200 OK\n[\"10.0.0.1:4647\"]", nil, true
+	case strings.Contains(cmd, "'operator' 'api'"):
+		return "< HTTP/1.1 200 OK\n{}", nil, true
+	}
+	return "", nil, false
+}
+
+func (c *readCluster) runner() *Runner {
+	r := NewRunner(c.plan, nil)
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return c.hosts[n.Host], nil }
+	return r
+}
+
+func (c *readCluster) apply(t *testing.T) {
+	t.Helper()
+	var err error
+	out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, out)
+	}
+	for _, h := range c.hosts {
+		h.fresh, h.events, h.cmds, h.writes = false, nil, nil, 0
+	}
+}
+
+// read is a run that only reads. It returns its runner, closed.
+func (c *readCluster) read(t *testing.T) *Runner {
+	t.Helper()
+	r := c.runner()
+	var masters, clients []*target
+	var err error
+	out := captureStdout(t, func() { masters, clients, err = r.readNodes(t.Context()) })
+	dir := ""
+	if r.reading != nil {
+		dir = r.reading.dir
+	}
+	r.closeReadOnly()
+	if err != nil || out != "" {
+		t.Fatalf("read: %v, printed %q", err, out)
+	}
+	for _, tg := range slices.Concat(masters, clients) {
+		if tg.err != nil {
+			t.Fatalf("%s: %v", tg.node.Host, tg.err)
+		}
+	}
+	for host, h := range c.hosts {
+		if h.writes > 0 {
+			t.Errorf("%s was written: %q", host, h.events)
+		}
+	}
+	if _, err := os.Stat(dir); dir == "" || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the temporary directory %q is left (%v)", dir, err)
+	}
+	return r
+}
+
+// A run that only reads leaves the directory of the plan alone, before the first
+// apply and after it, and makes no key.
+func TestReadOnly_PlanDirectoryUnchanged(t *testing.T) {
+	c := newReadCluster(t, readOnlyPlan)
+	before := dirTree(t, c.plan.BaseDir())
+	r := c.read(t)
+	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	if r.ca != nil || r.libvirtCA != nil || r.gossipKey != firstApply {
+		t.Errorf("a value of the first apply was made: CA %t, libvirt CA %t, gossip key %t", r.ca != nil, r.libvirtCA != nil, r.gossipKey != firstApply)
+	}
+	want := []Pending{{"the CA of the cluster"}, {"the libvirt CA of region eu"}, {"the gossip key"}}
+	if n := r.Notes(); !slices.Equal(n.Pending, want) || len(n.Refusals) != 0 {
+		t.Errorf("notes %+v, want pending %v", n, want)
+	}
+
+	c.apply(t)
+	before = dirTree(t, c.plan.BaseDir())
+	r = c.read(t)
+	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	if n := r.Notes(); len(n.Pending) != 0 || len(n.Refusals) != 0 {
+		t.Errorf("notes after an apply: %+v", n)
+	}
+	if r.ca.PrivateKey != nil || r.libvirtCA.PrivateKey != nil {
+		t.Error("the key of a CA was read")
+	}
+}
+
+// A directory that the user cannot write is enough to read.
+func TestReadOnly_DirectoryWithoutWritePermission(t *testing.T) {
+	c := newReadCluster(t, readOnlyPlan)
+	for _, name := range []string{"never applied", "applied"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "applied" {
+				c.apply(t)
+			}
+			denyWrites(t, c.plan.BaseDir())
+			c.read(t)
+		})
+	}
+}
+
+// denyWrites takes the right to write below dir from the user until the end of
+// the test.
+func denyWrites(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		icacls := func(args ...string) {
+			if out, err := exec.Command("icacls", append([]string{dir}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("icacls %q: %v\n%s", args, err, out)
+			}
+		}
+		icacls("/deny", "*S-1-1-0:(OI)(CI)(WD,AD,WEA,WA)")
+		t.Cleanup(func() { icacls("/remove:d", "*S-1-1-0") })
+	} else {
+		modes := map[string]fs.FileMode{}
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				var fi fs.FileInfo
+				if fi, err = d.Info(); err == nil {
+					modes[p] = fi.Mode()
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			for _, p := range slices.Sorted(maps.Keys(modes)) {
+				_ = os.Chmod(p, modes[p])
+			}
+		})
+		for p := range modes {
+			if err := os.Chmod(p, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600) == nil {
+		t.Skip("this user can write everywhere")
+	}
+}
+
+// The key of the CA is of no use to a run that only reads: one that it cannot
+// decrypt does not stop it.
+func TestReadOnly_CAKeyNotRead(t *testing.T) {
+	c := newReadCluster(t, readOnlyPlan)
+	c.apply(t)
+	_, caKey, _ := caPaths(c.plan)
+	if _, err := state.New(c.plan, testVault(t)).WriteSecret(caKey, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.read(t).Notes(); len(n.Refusals) != 0 {
+		t.Errorf("notes %+v", n)
+	}
+}
+
+// What stops an apply before its first change is told, all of it, and the nodes
+// are read all the same.
+func TestReadOnly_Refusals(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, c *readCluster)
+		want []string
+		not  string
+	}{
+		{"the local state is lost", func(t *testing.T, c *readCluster) {
+			for _, d := range []string{"certs", ".norca-deployer"} {
+				if err := os.RemoveAll(filepath.Join(c.plan.BaseDir(), d)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []string{"set up with another CA", "trust another libvirt CA"}, "made a new"},
+		{"the CA keys are gone and a certificate is due", func(t *testing.T, c *readCluster) {
+			_, caKey, _ := caPaths(c.plan)
+			_, vmKey, _ := libvirtCAPaths(c.plan)
+			if err := errors.Join(os.Remove(caKey), os.Remove(vmKey)); err != nil {
+				t.Fatal(err)
+			}
+			delete(c.hosts["10.0.0.4"].files, "/etc/norca.d/tls/client.pem")
+		}, []string{"failed to load the libvirt CA", "client.pem does not exist"}, ""},
+		{"the key is gone and nothing is due", func(t *testing.T, c *readCluster) {
+			_, caKey, _ := caPaths(c.plan)
+			if err := os.Remove(caKey); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, ""},
+		{"a node is missing from the plan", func(t *testing.T, c *readCluster) {
+			s := state.New(c.plan, nil)
+			inst, err := s.LoadInstalled("eu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := c.plan.Inventory.Clients[0]
+			gone.Host, gone.Hostname = "10.0.0.7", "gone"
+			inst.Record(&gone, config.RoleClient, "v0.2.0", nil)
+			if err := s.SaveInstalled(inst); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"gone"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newReadCluster(t, readOnlyPlan)
+			c.apply(t)
+			tt.set(t, c)
+			r := c.read(t)
+			got := r.Notes().Refusals
+			if len(got) != len(tt.want) {
+				t.Fatalf("refusals %q, want %d", got, len(tt.want))
+			}
+			for i, w := range tt.want {
+				if !strings.Contains(got[i].Reason, w) || tt.not != "" && strings.Contains(got[i].Reason, tt.not) {
+					t.Errorf("refusal %q, want %q and not %q", got[i].Reason, w, tt.not)
+				}
+			}
+			for _, w := range r.Notes().Warnings {
+				if strings.Contains(w, "UNENCRYPTED") {
+					t.Errorf("a warning about a file that this run does not write: %q", w)
+				}
+			}
+		})
+	}
+}
+
+// A run that only reads sees the key of a new machine, which it does not record
+// next to the plan, and reads what is recorded there.
+func TestReadOnly_NewHostKey(t *testing.T) {
+	node := startNode(t, "n", "pw")
+	plan := loadPlan(t, fmt.Sprintf(`
+metadata: {name: prod, region: eu}
+inventory:
+  masters:
+    - host: 127.0.0.1
+      hostname: s1
+      connection: {mode: ssh, ssh_port: %d, ssh_user: u, ssh_password: pw}
+`, node.Port))
+	before := dirTree(t, plan.BaseDir())
+	open := func(t *testing.T) (*Runner, error) {
+		t.Helper()
+		r := NewRunner(plan, nil)
+		if err := r.openReadOnly(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer r.closeReadOnly()
+		conn, err := r.openConn(&plan.Inventory.Masters[0])
+		if err == nil && !isPreview(conn) {
+			t.Error("the connection is no preview")
+		}
+		return r, err
+	}
+	r, err := open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := r.Notes(); len(n.NewHostKeys) != 1 || !strings.HasPrefix(n.NewHostKeys[0].Fingerprint, "SHA256:") {
+		t.Errorf("new host keys %+v, want one", n.NewHostKeys)
+	}
+	sameTree(t, before, dirTree(t, plan.BaseDir()))
+
+	known := filepath.Join(plan.BaseDir(), ".norca-deployer", "known_hosts")
+	if err := os.MkdirAll(filepath.Dir(known), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := sshtest.KnownHostsLine(fmt.Sprintf("[127.0.0.1]:%d", node.Port), sshtest.NewKey(t).PublicKey())
+	if err := os.WriteFile(known, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before = dirTree(t, plan.BaseDir())
+	if r, err = open(t); err == nil || !strings.Contains(err.Error(), "changed") || len(r.Notes().NewHostKeys) != 0 {
+		t.Errorf("another key than the recorded one: %v, %+v", err, r.Notes())
+	}
+	sameTree(t, before, dirTree(t, plan.BaseDir()))
+}
+
+func isPreview(c connector.Connector) bool {
+	_, ok := c.(*connector.PreviewConn)
+	return ok
+}

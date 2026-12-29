@@ -62,6 +62,9 @@ type TLSFiles struct {
 	CA, Cert, Key []byte
 }
 
+// TLSStepName is the name of the step of TLSSteps that writes a file.
+func TLSStepName(path string) string { return "libvirt TLS file " + path }
+
 // TLSSteps write the TLS files of a VM host, one file per step so that the
 // record can name each file before it is written. The CA copies come
 // first, then the certificate and the key copies (only with Key). The keys
@@ -75,7 +78,7 @@ func TLSSteps(p *Profile, f TLSFiles) []step.Step {
 	qemuDir := step.Dir{Path: QEMUTLSDir, Mode: 0o755}
 	file := func(dirs []step.Dir, p string, mode os.FileMode, content []byte) step.Step {
 		return step.Step{
-			Name:  "libvirt TLS file " + p,
+			Name:  TLSStepName(p),
 			Dirs:  dirs,
 			Files: []step.File{{Path: p, Mode: mode, Content: content}},
 		}

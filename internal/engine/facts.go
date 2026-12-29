@@ -24,7 +24,7 @@ import (
 // host_facts, the escalation of the commands that follow, and the check
 // that the deployer can drive the node.
 func (r *Runner) openNode(node *config.NodeConfig) (connector.Connector, *host.Facts, error) {
-	conn, err := r.connect(node)
+	conn, err := r.openConn(node)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connection error: %w", err)
 	}
