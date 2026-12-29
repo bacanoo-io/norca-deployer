@@ -21,7 +21,9 @@ import (
 // localWriters are the functions of this package that write files of the machine
 // of the deployer without its store, and why a run that only reads writes nothing
 // with them. "own": in the temporary directory of such a run. "refuses": it looks
-// at Runner.reading, see TestReading_LocalWriters. "apply": only code that such a
+// at Runner.reading, see TestReading_LocalWriters. "opens": it opens a file that is
+// there for writing, to learn whether that works, and writes nothing into it, see the
+// same test. "apply": only code that such a
 // run does not reach calls it; the tests of a plan compare the directory of the plan.
 var localWriters = map[string]string{
 	"Runner.openReadOnly":   "own",
@@ -32,6 +34,8 @@ var localWriters = map[string]string{
 	"Runner.marker":      "refuses",
 	"Runner.riggerNodes": "refuses",
 	"setAside":           "refuses", // its caller, forgetEarlierCluster
+
+	"notReplaceable": "opens",
 
 	"Runner.savePKI":              "apply",
 	"Runner.saveLibvirtCA":        "apply",
@@ -126,6 +130,10 @@ func TestReading_LocalWriters(t *testing.T) {
 	}
 	if err := r.forgetEarlierCluster(); !errors.Is(err, state.ErrReadOnly) {
 		t.Errorf("forgetEarlierCluster: %v", err)
+	}
+	there, gone := r.store.Path(riggerNodesFile), r.store.Path("gone")
+	if path, err := notReplaceable(there, gone); path != "" || err != nil {
+		t.Errorf("notReplaceable: %s: %v", path, err)
 	}
 	dir, err := r.riggerStackDir("", r.plan.Rigger.Stack)
 	if err != nil {

@@ -729,7 +729,9 @@ func TestPlanText_ServerWithAnError(t *testing.T) {
 		"no plan of one": {[]engine.NodePlan{{Key: "a", Role: server, Error: "not compared"}}, 0},
 	} {
 		var b strings.Builder
-		planText{w: &b}.write(&planReading{Preview: engine.Preview{Nodes: tt.nodes}})
+		var p planReading
+		p.Nodes = tt.nodes
+		planText{w: &b}.write(&p)
 		if got := strings.Count(b.String(), serverStops); got != tt.want {
 			t.Errorf("%s: %d times, want %d:\n%s", name, got, tt.want, b.String())
 		}
