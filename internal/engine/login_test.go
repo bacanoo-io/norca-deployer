@@ -961,3 +961,47 @@ func TestDecommission_CertificateNeedsAKey(t *testing.T) {
 		t.Error("a node that is not in the list, and a certificate without a key: no error")
 	}
 }
+
+// The session of a bastion breaks during a status, and nobody touches the token for its new login.
+// The nodes behind it say so before their own limit is over. With a bastion that does not use the
+// agent they have the error of a node that does not answer, as before.
+func TestReading_BastionWaitsForTheAgent(t *testing.T) {
+	const limit = time.Second
+	key := sshtest.NewPrivateKey(t)
+	node := startNode(t, "s1", "x")
+	for _, tt := range []struct {
+		name, login, want string
+		breaks            func(*testing.T, *sshtest.Agent, *sshtest.Server)
+	}{
+		{"no touch", "ssh_agent: true", "the SSH agent did not answer",
+			func(t *testing.T, a *sshtest.Agent, _ *sshtest.Server) { a.WaitForTouch(t) }},
+		{"a password", "ssh_password: b", "the node gave no answer within 1s",
+			func(t *testing.T, _ *sshtest.Agent, b *sshtest.Server) { t.Cleanup(b.Freeze()) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := useAgent(t, key)
+			bastion := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key), Password: "b", Forward: func(string) (string, error) { return node.Addr(), nil }})
+			r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, "+tt.login,
+				"{host: 10.1.0.11, connection: {bastion: us-east, ssh_user: root, ssh_password: x, host_key_checking: off}}",
+				"{host: 10.1.0.12, connection: {bastion: us-east, ssh_user: root, ssh_password: x, host_key_checking: off}}"))
+			r.openBastions(t.Context())
+			r.reading = &reading{ctx: t.Context(), limit: limit, reached: map[*config.NodeConfig]bool{}}
+			tt.breaks(t, a, bastion)
+			bastion.Break()
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			for i := range errs {
+				wg.Go(func() { _, errs[i] = r.openConn(&r.plan.Inventory.Masters[i]) })
+			}
+			wg.Wait()
+			for _, err := range errs {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("got %v, want %q", err, tt.want)
+				}
+				if agent := tt.name == "no touch"; err != nil && strings.Contains(err.Error(), "bastion us-east (") != agent {
+					t.Errorf("got %v", err)
+				}
+			}
+		})
+	}
+}

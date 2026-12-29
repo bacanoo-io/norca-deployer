@@ -325,3 +325,57 @@ func TestSSHTunnel_RefusedLogin(t *testing.T) {
 		}
 	})
 }
+
+// The session of a bastion breaks, and its new login waits for the SSH agent. Each node behind the
+// bastion waits for the one login, and its error names both: the bastion and what it waits for.
+func TestSSHTunnel_NewLoginWaitsForTheAgent(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	a := useAgent(t, key)
+	node := sshtest.Start(t, sshtest.Options{Password: "node-secret"})
+	bastion := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key), Forward: nodeAt("10.1.0.21:22", node)})
+	tun := openTunnel(t, bastion, func(o *TunnelOptions) { o.Password, o.Agent, o.KeepRefusal = "", true, true })
+	connect := func() error {
+		opts := nodeOptions(node, Login{User: "deploy", Password: "node-secret"})
+		opts.Host, opts.Port, opts.Dial, opts.Timeout = "10.1.0.21", 22, tun.DialContext, time.Second
+		conn, err := NewSSHConnector(opts)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
+	if err := connect(); err != nil {
+		t.Fatal(err)
+	}
+	touch := a.WaitUntilTouched(t)
+	bastion.Break()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 5)
+	for i := range errs {
+		wg.Go(func() { errs[i] = connect() })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		want := "bastion us-east (" + bastion.Addr() + "): "
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "the SSH agent did not answer") {
+			t.Errorf("got %v", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || Silent(err) {
+			t.Errorf("deadline %t, silent %t: %v", errors.Is(err, context.DeadlineExceeded), Silent(err), err)
+		}
+	}
+
+	// It was no refusal, so the next login is a new one.
+	touch()
+	if err := connect(); err != nil {
+		t.Error(err)
+	}
+
+	// A bastion that is slow itself has nothing to do with the agent.
+	thaw := bastion.Freeze()
+	defer thaw()
+	bastion.Break()
+	if err := connect(); err == nil || strings.Contains(err.Error(), "agent") {
+		t.Errorf("got %v", err)
+	}
+}

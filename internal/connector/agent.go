@@ -216,6 +216,20 @@ func (l *agentLine) silent(cause error) error {
 	}
 }
 
+// cutShort is the error of a wait that another limit ended, with the cause. It names the agent when
+// the login waited for it.
+func (l *agentLine) cutShort(cause error) error {
+	if _, named := errors.AsType[*agentFault](cause); named {
+		return cause
+	}
+
+	if wait := l.waitsFor(); wait != nil && errors.Is(cause, context.DeadlineExceeded) {
+		return &agentFault{fmt.Errorf("%w: %w", wait, cause)}
+	}
+
+	return cause
+}
+
 // ask connects to the agent and asks one question. Its error is an agentFault.
 func (l *agentLine) ask(question func(agent.ExtendedAgent) error) error {
 	if err := l.tryAsk(question); err != nil {

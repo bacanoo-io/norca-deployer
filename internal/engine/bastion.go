@@ -224,6 +224,17 @@ func (r *Runner) throughBastion(c *config.ConnectionConfig, opts *connector.SSHO
 		opts.Via = "the bastion " + b.Name
 		opts.Dial = tunnel.DialContext
 
+		if rd := r.reading; rd != nil && b.SSHAgent {
+			// A session that broke needs a new login, which can wait for the agent. The tunnel
+			// says so, if its time is over before that of the node.
+			opts.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, rd.limit*9/10)
+				defer cancel()
+
+				return tunnel.DialContext(ctx, network, addr)
+			}
+		}
+
 		return nil
 	}
 

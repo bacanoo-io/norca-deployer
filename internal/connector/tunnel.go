@@ -76,9 +76,28 @@ type SSHTunnel struct {
 	client *ssh.Client
 	stop   chan struct{}
 
+	// trying is the last login, for those who wait for it.
+	trying atomic.Pointer[bastionTry]
 	// refusal is the answer of a bastion that did not take the login, with
 	// KeepRefusal. Who has the item of opening may use it.
 	refusal error
+}
+
+// bastionTry is a login at a bastion as those see it who wait for it.
+type bastionTry struct {
+	line *agentLine
+	// before is the login that this one had to wait for, nil without one. The
+	// SSH agent can have taken the time there.
+	before *bastionTry
+}
+
+// cutShort is the error of a wait for this login that ended too early, with
+// the cause. It names the SSH agent when that took the time.
+func (b *bastionTry) cutShort(cause error) error {
+	for ; b != nil; b = b.before {
+		cause = b.line.cutShort(cause)
+	}
+	return cause
 }
 
 // errTunnelClosed is the answer of a tunnel after Close: a session that is
@@ -182,12 +201,18 @@ func (t *SSHTunnel) Open(ctx context.Context) error {
 
 // session returns the open session, opening one when there is none.
 func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
+	var before *bastionTry
 	select {
 	case t.opening <- struct{}{}:
-		defer func() { <-t.opening }()
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%s: %w", t.name(), ctx.Err())
+	default:
+		select {
+		case t.opening <- struct{}{}:
+			before = t.trying.Load()
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s: %w", t.name(), t.trying.Load().cutShort(ctx.Err()))
+		}
 	}
+	defer func() { <-t.opening }()
 
 	if client := t.current(); client != nil {
 		return client, nil
@@ -196,8 +221,11 @@ func (t *SSHTunnel) session(ctx context.Context) (*ssh.Client, error) {
 		return nil, fmt.Errorf("%s: %w", t.name(), t.refusal)
 	}
 
-	client, refused, err := t.login(ctx)
+	client, refused, err := t.login(ctx, before)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = before.cutShort(err)
+		}
 		if t.life.Err() != nil {
 			err = errTunnelClosed
 		} else if refused && t.opts.KeepRefusal {
@@ -227,10 +255,14 @@ func (t *SSHTunnel) current() *ssh.Client {
 // says that a new try has the same answer: the bastion refused the login, or
 // its host key was refused. A connection that failed or broke is neither, and
 // so is a login that had nothing to offer, as with an agent that is not there.
-func (t *SSHTunnel) login(ctx context.Context) (client *ssh.Client, refused bool, err error) {
+// before is the login that this one waited for.
+func (t *SSHTunnel) login(ctx context.Context, before *bastionTry) (client *ssh.Client, refused bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(t.life, cancel)()
+
+	attempt := t.credentials.attempt()
+	t.trying.Store(&bastionTry{line: attempt.line, before: before})
 
 	addr := t.addr()
 	dialer := net.Dialer{Timeout: t.opts.Timeout}
@@ -248,7 +280,6 @@ func (t *SSHTunnel) login(ctx context.Context) (client *ssh.Client, refused bool
 		checked.Store(true)
 		return err
 	}
-	attempt := t.credentials.attempt()
 	client, err = handshake(ctx, conn, addr, &config, attempt, t.opts.Timeout)
 	refused = err != nil && checked.Load() && !isNetworkFault(err) && !attempt.offeredNothing()
 	if refused && t.opts.KeepRefusal && attempt.hasCertificate() {

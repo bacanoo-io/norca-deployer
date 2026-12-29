@@ -297,7 +297,7 @@ type offeredCertificate struct {
 	cert *ssh.Certificate
 }
 
-func (c *credentials) attempt() *attempt { return &attempt{credentials: c} }
+func (c *credentials) attempt() *attempt { return &attempt{credentials: c, line: &agentLine{}} }
 
 // methods are the SSH authentications. The library tries each method only once, and
 // certificates and keys are all the method "publickey", so one callback has all of them.

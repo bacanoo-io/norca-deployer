@@ -247,12 +247,15 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 	defer limit.stop()
 
 	if login != nil {
-		login.line = &agentLine{ctx: limited, limits: []*Countdown{limit, login.outer}, patience: timeout, giveUp: late}
+		// Others can see the line already (bastionTry), but only what it waits for.
+		line := login.line
+		line.ctx, line.limits, line.patience, line.giveUp = limited, []*Countdown{limit, login.outer}, timeout, late
+
 		if login.outer != nil {
-			login.line.patience = min(timeout, login.outer.total)
+			line.patience = min(timeout, login.outer.total)
 		}
 
-		login.line.waited = login.line.patience
+		line.waited = line.patience
 
 		with := *config
 		with.Auth, with.AuthCallback = login.methods(), login.afterRefusal
@@ -271,6 +274,9 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 	case err == nil:
 		return client, nil
 	case ctx.Err() != nil:
+		if login != nil {
+			err = login.line.cutShort(err)
+		}
 		return nil, fmt.Errorf("the SSH handshake was aborted: %w", err)
 	case limited.Err() != nil:
 		err = context.Cause(limited)

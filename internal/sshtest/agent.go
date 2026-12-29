@@ -122,10 +122,23 @@ func newAgent(t testing.TB) *Agent {
 // key on a token does until somebody touches it.
 func (a *Agent) WaitForTouch(t testing.TB) {
 	t.Helper()
+	a.WaitUntilTouched(t)
+}
 
-	touch := make(chan struct{})
-	a.touch.Store(&touch)
-	t.Cleanup(func() { close(touch) })
+// WaitUntilTouched is WaitForTouch until the test calls touch.
+func (a *Agent) WaitUntilTouched(t testing.TB) (touch func()) {
+	t.Helper()
+
+	touched := make(chan struct{})
+	a.touch.Store(&touched)
+
+	touch = sync.OnceFunc(func() {
+		a.touch.Store(nil)
+		close(touched)
+	})
+	t.Cleanup(touch)
+
+	return touch
 }
 
 // RefuseToSign makes the agent refuse each signature with these keys, as when a touch does not
