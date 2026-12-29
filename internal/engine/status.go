@@ -227,7 +227,31 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	return s.report, nil
 }
 
-// clean takes the secrets out of the report and gives it its level.
+// The longest texts, in characters: a text that somebody else wrote, a name, and all that a
+// line says. An answer of a server can have megabytes, and is in the line of each node.
+const (
+	maxText   = 300
+	maxName   = 200
+	maxDetail = 1000
+)
+
+// cut makes a text shorter. The secrets must be out of it: a part of one is not found later.
+func cut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return fmt.Sprintf("%s... (%d more characters)", string(runes[:limit]), len(runes)-limit)
+}
+
+// foreign is a text of a server for a line.
+func (s *statusRun) foreign(text string) string { return cut(s.redactor().text(text), maxText) }
+
+// clean takes the secrets out of the report, cuts what is too long, and gives the report its
+// level.
 func (s *statusRun) clean() {
 	out := s.redactor()
 	s.report.Level = LevelOK
@@ -236,10 +260,10 @@ func (s *statusRun) clean() {
 			l := &(*section)[i]
 			for _, text := range []*string{&l.Name, &l.VersionPlan, &l.VersionFile, &l.VersionAgent, &l.Status, &l.Eligibility, &l.ID} {
 				if *text != "" {
-					*text = out.title(*text)
+					*text = cut(out.title(*text), maxName)
 				}
 			}
-			l.Detail = out.text(l.Detail)
+			l.Detail = cut(out.text(l.Detail), maxDetail)
 			s.report.Level = worse(s.report.Level, l.Level)
 		}
 	}

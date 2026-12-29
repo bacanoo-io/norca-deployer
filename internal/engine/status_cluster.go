@@ -309,7 +309,7 @@ func (s *statusRun) ask(n *nodeState, path, right string, v any) error {
 	case status == http.StatusTooManyRequests && strings.HasPrefix(path, healthPath):
 		// A server is not healthy. The answer has them all.
 	case status != http.StatusOK:
-		return &answerError{fmt.Errorf("HTTP %d: %s", status, strings.TrimSpace(out))}
+		return &answerError{fmt.Errorf("HTTP %d: %s", status, s.foreign(strings.TrimSpace(out)))}
 	}
 	if err := json.Unmarshal([]byte(out), v); err != nil {
 		return &answerError{fmt.Errorf("an answer that cannot be read: %w", err)}
@@ -794,7 +794,7 @@ func (s *statusRun) saySeal(d *lineDraft, n *nodeState) {
 	}
 	x := &list[i]
 	if x.Error != "" {
-		d.say(LevelWarn, "seal: %s", x.Error)
+		d.say(LevelWarn, "seal: %s", s.foreign(x.Error))
 		return
 	}
 	d.Sealed = &x.Sealed
@@ -958,7 +958,7 @@ func (s *statusRun) sayBackup(d *lineDraft, b *backupRecord, schedule *backupSch
 	}
 	text := b.Status + ", " + ago(s.now.Sub(at))
 	if level != LevelOK && b.StatusDescription != "" {
-		text += ": " + b.StatusDescription
+		text += ": " + s.foreign(b.StatusDescription)
 	}
 	d.say(level, "%s", text)
 	if len(schedule.MissingKeys) > 0 {

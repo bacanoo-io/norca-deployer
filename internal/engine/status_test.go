@@ -475,6 +475,30 @@ func TestStatus_ExpiredToken(t *testing.T) {
 	sameLines(t, linesOf(res.Clients), []string{"unknown : the cluster does not accept the ACL token"})
 }
 
+// A text of a server that never ends must not fill the output, once for each line.
+func TestStatus_LongText(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Backup = &config.BackupConfig{Enabled: true}
+	long := strings.Repeat("ő", 100_000)
+	f.answers[healthPath] = "< HTTP/1.1 500 Internal Server Error\n" + long
+	f.answers[nodesPath] = `[{"ID":"id-c1","Name":"c1","Status":"` + long + `"},{"ID":"x","Name":"` + long + `","Status":"ready"}]`
+	f.answers[backupsPath] = `{"Backups":[{"ID":"b","Status":"failed","StatusDescription":"` + long + `"}]}`
+	res := c.status(t, c.runner())
+	for _, section := range res.sections() {
+		for _, l := range *section {
+			for _, text := range []string{l.Name, l.Detail, l.Status} {
+				if n := len([]rune(text)); n > 1100 {
+					t.Errorf("%s: %d characters", l.Kind, n)
+				}
+			}
+		}
+	}
+	// The rest of a line is still there.
+	if got := linesOf(res.Servers)[3]; !strings.HasPrefix(got, "error s1: health: HTTP 500: őő") || !strings.HasSuffix(got, "ő... (99700 more characters); sees the leader, not sealed") {
+		t.Errorf("got %.100s ... %s", got, got[max(0, len(got)-100):])
+	}
+}
+
 // The stored token: nobody gave the master key, or it is not the right one.
 func TestStatus_StoredToken(t *testing.T) {
 	vault := func() *crypto.Vault {
