@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -114,6 +115,7 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 		"a new script of a client":          {script("post_install, roles: [client]"), false, []string{unknown + "the changes on c1"}},
 		"a script that runs at every apply": {script("post_install, roles: [master], always: true"), false, []string{unknown + "the changes on s1"}},
 		"a setting of the kernel":           {replace("rigger:\n", "tuning: {apply_sysctl: true}\nrigger:\n"), false, []string{unknown + "the changes on s1, the changes on c1"}},
+		"packages that are there":           {replace("rigger:\n", "host_packages:\n  apt: {install: [{name: curl}]}\nrigger:\n"), false, []string{"refused Rigger stack platform: an apply stops here: " + says}},
 		"a registry":                        {replace("  stack_dir: stack\n", "  stack_dir: stack\n  sync_registries: [acme]\n"), false, []string{"run registry acme: ", "refused Rigger stack platform: an apply stops here: " + says}},
 		"a take-over stays":                 {replace(pools, pools+"\n  - {name: big}"), true, []string{"create node pool big: ", "refused Rigger stack platform: an apply stops here: the release platform/db is of ops/other"}},
 	} {
@@ -194,6 +196,7 @@ func TestPreviewCluster_ServersErrorForAGivenToken(t *testing.T) {
 		"the management token": {"-management", "", "", []string{"refused " + stack + "an apply stops here: " + says}},
 		"after a change": {"-given", "\n  - {name: big}", "", []string{"create node pool big: ",
 			"unknown " + stack + "not compared: " + says + "; an apply writes this before it, which can repair that: node pool big" + other}},
+		"another token, and nobody can read the stored one": {"-given", "", "", []string{"unknown " + stack + "not compared: " + says + other}},
 		"a take-over": {"-given", "", `,{"release":{"namespace":"platform","name":"db"},"action":"upgrade","takes_over":"ops/other"}`,
 			[]string{"refused " + stack + "an apply stops here: the release platform/db is of ops/other"}},
 	} {
@@ -201,6 +204,9 @@ func TestPreviewCluster_ServersErrorForAGivenToken(t *testing.T) {
 			c, f := appliedClusterRead(t, clusterPlan)
 			const pool = "  - {name: gpu, description: with a GPU}"
 			changePlan(t, c, pool, pool+tt.plan)
+			if strings.Contains(name, "nobody can read") {
+				writeFiles(t, c.plan.BaseDir(), map[string]string{config.StateDirName + "/management-token-eu": crypto.EncryptedPrefix + "abc"})
+			}
 			f.answers[stackCheckCall] = stackAnswer("send", "values")
 			f.answers[stackPlanCall] = answer200 + `{"Plan":{"stack":"platform","region":"eu","outputs":[],"releases":[{"release":{"namespace":"platform","name":"cache"},` +
 				`"action":"upgrade","changes":[{"kind":"Job","name":"web","action":"update","error":"Permission denied"}]}` + tt.release + "]}}"

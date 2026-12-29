@@ -638,10 +638,14 @@ func TestPreviewCluster_Local(t *testing.T) {
 	sameLines(t, previewFirst(t, r, first, api, "node "), []string{"delete node old: the apply decommissions it; what it removes on the machine is not compared"})
 }
 
-// denyNewFiles takes the right to add something to a directory. Whoever has it anyway, as
+// denyNew takes the right to add a file, or a directory, to dir. Whoever has it anyway, as
 // root does, skips the test.
-func denyNewFiles(t *testing.T, dir string) {
+func denyNew(t *testing.T, dir string, aDirectory bool) {
 	t.Helper()
+	right, add := "WD", func(path string) error { return os.WriteFile(path, nil, 0o600) }
+	if aDirectory {
+		right, add = "AD", func(path string) error { return os.Mkdir(path, 0o700) }
+	}
 	if runtime.GOOS == "windows" {
 		icacls := func(args ...string) error {
 			out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "icacls", append([]string{dir}, args...)...).CombinedOutput()
@@ -650,7 +654,7 @@ func denyNewFiles(t *testing.T, dir string) {
 			}
 			return err
 		}
-		if err := icacls("/deny", "*S-1-1-0:(WD,AD)"); err != nil { // everyone: no new file, no new directory
+		if err := icacls("/deny", "*S-1-1-0:("+right+")"); err != nil { // everyone
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
@@ -664,9 +668,9 @@ func denyNewFiles(t *testing.T, dir string) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // G302: a directory
 	}
-	if probe := filepath.Join(dir, "probe"); os.WriteFile(probe, nil, 0o600) == nil {
+	if probe := filepath.Join(dir, "probe"); add(probe) == nil {
 		_ = os.Remove(probe)
-		t.Skip("this user may add files to each directory")
+		t.Skip("this user may write to each directory")
 	}
 }
 
@@ -741,12 +745,12 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 		{"no certificate, and nobody may add one", func(t *testing.T, _ *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.certPath)
-			denyNewFiles(t, filepath.Dir(c.certPath))
+			denyNew(t, filepath.Dir(c.certPath), false)
 		}, []string{"unknown " + pool + "not compared: it is due (does not exist), and an apply cannot write client-pool.pem: no new file in its directory: "}},
 		{"no key, and nobody may add one", func(t *testing.T, _ *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.keyPath)
-			denyNewFiles(t, filepath.Dir(c.certPath))
+			denyNew(t, filepath.Dir(c.certPath), false)
 		}, []string{"unknown " + pool + "not compared: it is due (client-pool-key.pem does not exist), and an apply cannot write client-pool-key.pem: no new file in its directory: "}},
 		{"no directory, and nobody may add one", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
@@ -754,7 +758,7 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 			if err := os.RemoveAll(filepath.Dir(c.certPath)); err != nil {
 				t.Fatal(err)
 			}
-			denyNewFiles(t, r.plan.BaseDir())
+			denyNew(t, r.plan.BaseDir(), true)
 		}, []string{"unknown " + pool + "not compared: it is due (does not exist), and an apply cannot write client-pool.pem: no new file in its directory: "}},
 		{"no directory", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
