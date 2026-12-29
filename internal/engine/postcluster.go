@@ -125,7 +125,7 @@ func (r *Runner) applyACLPolicies(first *target, token string) error {
 			continue
 		}
 		data, _ := json.Marshal(body)
-		if status, out, err := cli.api("POST", "/v1/acl/policy/"+url.PathEscape(pol.Name), data); err != nil || status != 200 {
+		if status, out, err := cli.api(writes, "POST", "/v1/acl/policy/"+url.PathEscape(pol.Name), data); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("ACL policy %s", pol.Name), status, out, err)
 		}
 		save(d)
@@ -185,7 +185,7 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 			query.Set("cas", "0")
 		}
 		data, _ := json.Marshal(body)
-		status, out, err := cli.api("PUT", endpoint+"?"+query.Encode(), data)
+		status, out, err := cli.api(writes, "PUT", endpoint+"?"+query.Encode(), data)
 		switch {
 		case err != nil:
 			return fmt.Errorf("%s: %w", label, err)
@@ -236,7 +236,7 @@ func (r *Runner) applyNodePools(first *target, token string) error {
 			continue
 		}
 		data, _ := json.Marshal(body)
-		if status, out, err := cli.api("PUT", "/v1/node/pools", data); err != nil || status != 200 {
+		if status, out, err := cli.api(writes, "PUT", "/v1/node/pools", data); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("node pool %s", np.Name), status, out, err)
 		}
 		save(d)
@@ -298,7 +298,7 @@ func applyNamespace(cli *remoteCLI, ns *config.EnsuredNamespace) (string, error)
 	what := "namespace " + ns.Name
 	path := "/v1/namespace/" + url.PathEscape(ns.Name)
 	for attempt := 1; ; attempt++ {
-		status, out, err := cli.api("GET", path, nil)
+		status, out, err := cli.api(reads, "GET", path, nil)
 		if err != nil || (status != 200 && status != 404) {
 			return "", apiError(what, status, out, err)
 		}
@@ -332,7 +332,7 @@ func applyNamespace(cli *remoteCLI, ns *config.EnsuredNamespace) (string, error)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", what, err)
 		}
-		status, out, err = cli.api("PUT", path+"?cas="+strconv.FormatUint(index, 10), data)
+		status, out, err = cli.api(writes, "PUT", path+"?cas="+strconv.FormatUint(index, 10), data)
 		switch {
 		case err != nil || (status != 200 && status != 409):
 			return "", apiError(what, status, out, err)
@@ -385,7 +385,7 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 	if cli.isWindows() {
 		return fmt.Errorf("gitops: a stack can't be sent through a Windows server; run the first master on Linux or use gitops run")
 	}
-	runner := gitops.Runner{Client: remoteAPI{cli}, Sources: r.riggerSources(), Report: func(e gitops.Event) {
+	runner := gitops.Runner{Client: remoteAPI{cli: cli}, Sources: r.riggerSources(), Report: func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 
@@ -416,11 +416,21 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 
 // remoteAPI calls the cluster through the CLI of a server. A call that has
 // started is not cut by its context; one is not started with a done one.
-type remoteAPI struct{ cli *remoteCLI }
+type remoteAPI struct {
+	cli *remoteCLI
+	// reads names the requests that only read, for a plan: some of them are a
+	// PUT or a POST. Without it each one counts as a write, which a preview
+	// refuses.
+	reads func(method, path string) bool
+}
 
 func (a remoteAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, "", err
 	}
-	return a.cli.api(method, path, body)
+	acc := writes
+	if a.reads != nil && a.reads(method, path) {
+		acc = reads
+	}
+	return a.cli.api(acc, method, path, body)
 }

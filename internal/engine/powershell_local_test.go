@@ -79,7 +79,7 @@ func TestLocalCLI(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out, err := cli.run([]string{word}, []byte("other\r\nwanted line\r\n"))
+		out, err := cli.run(reads, []string{word}, []byte("other\r\nwanted line\r\n"))
 		if ok && (err != nil || strings.TrimSpace(out) != "wanted line") || !ok && err == nil {
 			t.Errorf("%s: %q, %v", word, out, err)
 		}

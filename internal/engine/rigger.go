@@ -90,7 +90,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		return err
 	}
 
-	client := remoteAPI{cli}
+	client := remoteAPI{cli: cli}
 
 	if err := r.waitForServers(ctx, client); err != nil {
 		return err

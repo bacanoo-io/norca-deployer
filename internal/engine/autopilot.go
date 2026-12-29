@@ -41,7 +41,7 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 	const path = "/v1/operator/autopilot/configuration"
 	cli := first.cli(r, token)
 	for attempt := 1; ; attempt++ {
-		status, out, err := cli.api("GET", path, nil)
+		status, out, err := cli.api(reads, "GET", path, nil)
 		if err != nil || status != 200 {
 			return apiError(what, status, out, err)
 		}
@@ -69,7 +69,7 @@ func (r *Runner) applyAutopilot(first *target, token string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		status, out, err = cli.api("PUT", path+"?cas="+strconv.FormatUint(uint64(index), 10), data)
+		status, out, err = cli.api(writes, "PUT", path+"?cas="+strconv.FormatUint(uint64(index), 10), data)
 		if err != nil || status != 200 {
 			return apiError(what, status, out, err)
 		}

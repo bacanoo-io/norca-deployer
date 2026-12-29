@@ -304,7 +304,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		if err != nil {
 			return err
 		}
-		status, out, err := cli.api("PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {namespace}}.Encode(), data)
+		status, out, err := cli.api(writes, "PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {namespace}}.Encode(), data)
 		switch {
 		case err != nil:
 			return fmt.Errorf("%s: %w", label, err)

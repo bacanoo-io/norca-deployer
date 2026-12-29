@@ -32,7 +32,7 @@ func TestRunFileArg(t *testing.T) {
 			first.paths = storage.ResolveNodePaths(first.node, r.plan)
 			conn := connector.NewFakeConnector()
 			first.conn = conn
-			if _, err := first.cli(r, "").runFileArg([]string{"acl", "bootstrap"}, []byte("secret")); err != nil {
+			if _, err := first.cli(r, "").runFileArg(writes, []string{"acl", "bootstrap"}, []byte("secret")); err != nil {
 				t.Fatal(err)
 			}
 			cmd := conn.Commands[len(conn.Commands)-1]
@@ -118,7 +118,7 @@ func TestCLIRedactsTheToken(t *testing.T) {
 				return verbose, errors.New("command failed: exit status 1: " + verbose), true
 			}
 			first.conn = conn
-			_, out, err := first.cli(r, token).api("GET", "/v1/agent/health", nil)
+			_, out, err := first.cli(r, token).api(reads, "GET", "/v1/agent/health", nil)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -160,7 +160,7 @@ func TestAPIErrorStatus(t *testing.T) {
 			conn := connector.NewFakeConnector()
 			conn.Handler = func(string) (string, error, bool) { return tt.out, tt.err, true }
 			first.conn = conn
-			status, body, err := first.cli(r, "").api("GET", "/v1/namespace/x", nil)
+			status, body, err := first.cli(r, "").api(reads, "GET", "/v1/namespace/x", nil)
 			if status != tt.wantStatus || (err != nil) != tt.wantErr {
 				t.Fatalf("api() = %d, %v; want %d, error %t", status, err, tt.wantStatus, tt.wantErr)
 			}
@@ -182,7 +182,7 @@ func TestRunWindowsBodyIsUTF8(t *testing.T) {
 	first.paths = storage.ResolveNodePaths(first.node, r.plan)
 	conn := connector.NewFakeConnector()
 	first.conn = conn
-	if _, err := first.cli(r, "").run([]string{"var", "put", "-in", "hcl", "-"}, []byte(`pw = "éü"`)); err != nil {
+	if _, err := first.cli(r, "").run(writes, []string{"var", "put", "-in", "hcl", "-"}, []byte(`pw = "éü"`)); err != nil {
 		t.Fatal(err)
 	}
 	cmd := conn.Commands[len(conn.Commands)-1]
@@ -213,7 +213,7 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 	}
 	cli, conn, secure := setup(t)
 	for range 2 {
-		if _, err := cli.run([]string{"node", "status"}, nil); err != nil {
+		if _, err := cli.run(reads, []string{"node", "status"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -223,7 +223,7 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 
 	// The files of a call that is cut belong to the Administrators. They are
 	// deleted also when that fails.
-	if _, err := cli.run([]string{"var", "put", "-"}, []byte("x")); err != nil {
+	if _, err := cli.run(writes, []string{"var", "put", "-"}, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	last := conn.Commands[len(conn.Commands)-1]
@@ -236,7 +236,7 @@ func TestRunWindowsSecuresTheDirectory(t *testing.T) {
 	conn.Handler = func(string) (string, error, bool) {
 		return "error the directory belongs to a user\r\n", errors.New("exit status 1"), true
 	}
-	if _, err := cli.run([]string{"node", "status"}, nil); err == nil || !strings.Contains(err.Error(), "belongs to a user") {
+	if _, err := cli.run(reads, []string{"node", "status"}, nil); err == nil || !strings.Contains(err.Error(), "belongs to a user") {
 		t.Errorf("err %v", err)
 	}
 	if len(conn.Files) != 0 || len(conn.Commands) != 1 {
@@ -339,13 +339,13 @@ func TestRemoteCLI_TwoCallsAtOnce(t *testing.T) {
 			name := "first"
 			if calls == 2 {
 				name = "second"
-			} else if _, err := cli("token-second").run([]string{"var", "put", "-"}, []byte("body-second")); err != nil {
+			} else if _, err := cli("token-second").run(writes, []string{"var", "put", "-"}, []byte("body-second")); err != nil {
 				t.Error(err)
 			}
 			read[name] = string(node.Files[callFile(cmd, secret)]) + " " + string(node.Files[callFile(cmd, "body")])
 			return nil
 		}
-		if _, err := cli("token-first").run([]string{"var", "put", "-"}, []byte("body-first")); err != nil {
+		if _, err := cli("token-first").run(writes, []string{"var", "put", "-"}, []byte("body-first")); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"first", "second"} {
@@ -371,7 +371,7 @@ func TestRemoteCLI_RemovesFilesAfterFailedCopy(t *testing.T) {
 				want = "the node refused the command"
 				node.onCall = func(string) error { return errors.New(want) }
 			}
-			_, err := cli("t0ken").run([]string{"var", "put", "-"}, []byte("x"))
+			_, err := cli("t0ken").run(writes, []string{"var", "put", "-"}, []byte("x"))
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("failed copy %q: err = %v, want %q", failCopy, err, want)
 			}
@@ -390,7 +390,7 @@ func TestRemoteCLI_RemovesFilesAfterAbort(t *testing.T) {
 			node.aborted = true
 			return context.Canceled
 		}
-		if _, err := cli("t0ken").run([]string{"var", "put", "-"}, []byte("x")); !errors.Is(err, context.Canceled) {
+		if _, err := cli("t0ken").run(writes, []string{"var", "put", "-"}, []byte("x")); !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want the abort", err)
 		}
 		if len(node.Files) != 0 {
@@ -427,7 +427,7 @@ func TestRemoteCLI_RemovesOldFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, err := first.cli(r, "t0ken").run([]string{"node", "status"}, nil)
+	out, err := first.cli(r, "t0ken").run(reads, []string{"node", "status"}, nil)
 	// The program is not there: the command keeps its exit code.
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 127 {
 		t.Errorf("err = %v (output %q), want the exit code of the call, 127", err, out)
@@ -478,7 +478,7 @@ func TestRemoteCLI_RemovesOldFilesOnWindows(t *testing.T) {
 	conn := connector.NewFakeConnector()
 	first.conn = conn
 	path := "/v1/var/nodescaler/bootstrap/region-with-a-long-name?namespace=" + strings.Repeat("n", 128)
-	if _, _, err := first.cli(r, "t0ken").api("PUT", path, []byte("x")); err == nil {
+	if _, _, err := first.cli(r, "t0ken").api(writes, "PUT", path, []byte("x")); err == nil {
 		t.Fatal("no error without an HTTP status")
 	}
 	cmd := conn.Commands[len(conn.Commands)-1]
@@ -490,5 +490,86 @@ func TestRemoteCLI_RemovesOldFilesOnWindows(t *testing.T) {
 	}
 	if l := len(connector.PowerShellCommand(cmd)); l > windowsdir.MaxCommand {
 		t.Errorf("the command has %d characters, over %d", l, windowsdir.MaxCommand)
+	}
+}
+
+// A call that reads runs over a preview: its private files are really there
+// while it runs, and gone after it. Nothing of it is a change of the node.
+func TestRemoteCLI_ReadsOverAPreview(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, secret string) {
+		c := cli("t0ken")
+		p := connector.Preview(node)
+		c.conn = p
+		var token, body string
+		node.onCall = func(cmd string) error {
+			token, body = string(node.Files[callFile(cmd, secret)]), string(node.Files[callFile(cmd, "body")])
+			return nil
+		}
+		if _, err := c.run(reads, []string{"job", "plan", "-"}, []byte("a job")); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(token, "t0ken") || body != "a job" {
+			t.Errorf("the call read %q and %q", token, body)
+		}
+		if len(node.Files) != 0 {
+			t.Errorf("files stay on the node: %q", slices.Collect(maps.Keys(node.Files)))
+		}
+		node.failCopy = "body"
+		if _, err := c.run(reads, []string{"job", "plan", "-"}, []byte("a job")); err == nil || len(node.Files) != 0 {
+			t.Errorf("a copy that broke off: err %v, files %q", err, slices.Collect(maps.Keys(node.Files)))
+		}
+		if ch := p.Changes(); len(ch) != 0 {
+			t.Errorf("changes %+v", ch)
+		}
+	})
+}
+
+// A call that writes does not run over a preview, and the node gets no file of
+// it. The plan says that nobody knows what it does, without the token and the
+// body.
+func TestRemoteCLI_WritesOverAPreview(t *testing.T) {
+	cliPlatforms(t, func(t *testing.T, node *cliNode, cli func(string) *remoteCLI, _ string) {
+		c := cli("t0ken")
+		p := connector.Preview(node)
+		c.conn = p
+		for name, call := range map[string]func() error{
+			"run":        func() error { _, err := c.run(writes, []string{"var", "put", "-"}, []byte("b0dy")); return err },
+			"runFileArg": func() error { _, err := c.runFileArg(writes, []string{"acl", "bootstrap"}, []byte("b0dy")); return err },
+			"api":        func() error { _, _, err := c.api(writes, "PUT", "/v1/namespace/x", []byte("b0dy")); return err },
+			"a request of a stack": func() error {
+				_, _, err := remoteAPI{cli: c}.API(t.Context(), "PUT", "/v1/namespace/x", []byte("b0dy"))
+				return err
+			},
+		} {
+			err := call()
+			if !errors.Is(err, connector.ErrNotCompared) || strings.Contains(err.Error(), "b0dy") {
+				t.Errorf("%s: err %v", name, err)
+			}
+		}
+		if len(node.Files) != 0 || len(node.Commands) != 0 {
+			t.Errorf("files %q, commands %q", slices.Collect(maps.Keys(node.Files)), node.Commands)
+		}
+		for _, ch := range p.Changes() {
+			if ch.Kind != connector.ChangeUnknown || !strings.HasPrefix(ch.What, "norca ") || strings.Contains(ch.What, "b0dy") || strings.Contains(ch.What, "t0ken") {
+				t.Errorf("change %+v", ch)
+			}
+		}
+	})
+}
+
+// Who makes the client of a stack names the requests that only read.
+func TestRemoteAPI_ReadOfAStack(t *testing.T) {
+	_, node, cli := func() (*Runner, *cliNode, *remoteCLI) {
+		r, first, _ := bootstrapRunner(t, bootstrapPlan)
+		node := &cliNode{FakeConnector: connector.NewFakeConnector()}
+		first.conn = connector.Preview(node)
+		return r, node, first.cli(r, "")
+	}()
+	api := remoteAPI{cli: cli, reads: func(method, path string) bool { return method == "GET" }}
+	if _, _, err := api.API(t.Context(), "GET", "/v1/namespaces", nil); errors.Is(err, connector.ErrNotCompared) || len(node.Commands) != 1 {
+		t.Errorf("a read: err %v, commands %q", err, node.Commands)
+	}
+	if _, _, err := api.API(t.Context(), "PUT", "/v1/namespace/x", nil); !errors.Is(err, connector.ErrNotCompared) || len(node.Commands) != 1 {
+		t.Errorf("a write: err %v, commands %q", err, node.Commands)
 	}
 }

@@ -1357,7 +1357,7 @@ func (r *Runner) bootstrapACL(first *target, secret string) (bool, error) {
 	}
 	// The secret is passed as a file, not on stdin, so that it arrives
 	// without a CR.
-	out, err := first.cli(r, "").runFileArg([]string{"acl", "bootstrap", "-json"}, []byte(secret))
+	out, err := first.cli(r, "").runFileArg(writes, []string{"acl", "bootstrap", "-json"}, []byte(secret))
 	if err != nil {
 		if strings.Contains(out, "bootstrap already done") {
 			return false, nil
@@ -1425,7 +1425,7 @@ func setAside(path string) (string, error) {
 func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 	var accepted bool
 	err := r.waitFor("an answer whether the cluster accepts the ACL token", func() (bool, string) {
-		out, err := first.cli(r, token).run([]string{"acl", "token", "self"}, nil)
+		out, err := first.cli(r, token).run(reads, []string{"acl", "token", "self"}, nil)
 		switch {
 		case err == nil:
 			accepted = true

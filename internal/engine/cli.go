@@ -71,30 +71,52 @@ func joinPath(paths *storage.ResolvedPaths, dir, name string) string {
 	return dir + "/" + name
 }
 
+// access is what a call of the norca program does with the cluster. The caller
+// says it, as neither the command nor the HTTP method tells: GET
+// /v1/client/gc removes allocations, and the plan of a job is a PUT.
+type access int
+
+const (
+	// writes changes the cluster. A preview refuses the call before anything is
+	// on the node.
+	writes access = iota
+	// reads changes nothing, so the call runs in a preview too. Its private
+	// files are on the node while it runs.
+	reads
+)
+
 // run executes `norca <args>` with an optional stdin body.
-func (c *remoteCLI) run(args []string, body []byte) (string, error) {
-	return c.exec(args, body, false)
+func (c *remoteCLI) run(acc access, args []string, body []byte) (string, error) {
+	return c.exec(acc, args, body, false)
 }
 
 // runFileArg executes `norca <args> <file>`, the file holding content (a
 // private file, removed afterwards). It is for a value that must arrive
 // exactly as given: on Windows a pipe to stdin appends CRLF.
-func (c *remoteCLI) runFileArg(args []string, content []byte) (string, error) {
-	return c.exec(args, content, true)
+func (c *remoteCLI) runFileArg(acc access, args []string, content []byte) (string, error) {
+	return c.exec(acc, args, content, true)
 }
 
 // exec runs the CLI; body goes to stdin, or with bodyAsArg its file path is
 // the last argument. The token is taken out of the output and the error:
 // operator api -verbose prints it with the request headers, also when the
 // request fails, and the connector puts the output into its error.
-func (c *remoteCLI) exec(args []string, body []byte, bodyAsArg bool) (string, error) {
-	var out string
-	var err error
-	if c.isWindows() {
-		out, err = c.runWindows(args, body, bodyAsArg, c.env())
-	} else {
-		out, err = c.runUnix(args, body, bodyAsArg, c.env())
+func (c *remoteCLI) exec(acc access, args []string, body []byte, bodyAsArg bool) (string, error) {
+	what := "norca " + strings.Join(args, " ")
+	if p, ok := c.conn.(*connector.PreviewConn); ok && acc != reads {
+		return "", p.Refuse(what)
 	}
+	run, query, change := c.runUnix, connector.QueryStdout, connector.ChangeStdout
+	if c.isWindows() {
+		run, query, change = c.runWindows, connector.Query, connector.Change
+	}
+	command := func(cmd string) (string, error) {
+		if acc == reads {
+			return query(c.conn, cmd)
+		}
+		return change(c.conn, what, cmd)
+	}
+	out, err := run(command, args, body, bodyAsArg, c.env())
 	return redactToken(c.token, out, err)
 }
 
@@ -130,7 +152,12 @@ func (e *redactedError) Unwrap() error { return e.err }
 const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -name 'cli.*' -o -name 'cli-*' -o -name '.cli.*' -o -name '.cli-*' \)` +
 	` -mmin +60 -exec rm -f {} \; 2>/dev/null`
 
-func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
+// files is the connection for the private files of a call. A call that reads
+// needs them on the node in a preview too, and one that writes does not come
+// here in a preview.
+func (c *remoteCLI) files() connector.Connector { return connector.BelowPreview(c.conn) }
+
+func (c *remoteCLI) runUnix(command func(string) (string, error), args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	name := cliStateDir + "/cli-" + callName()
 	envFile, bodyFile := name+".env", name+".body"
 	cleanup := "rm -f " + connector.ShellQuote(envFile)
@@ -144,11 +171,11 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 	for _, k := range sortedKeys(env) {
 		sb.WriteString(k + "=" + connector.ShellQuote(env[k]) + "\n")
 	}
-	if err := c.conn.MkdirAll(cliStateDir, 0700); err != nil {
+	if err := c.files().MkdirAll(cliStateDir, 0700); err != nil {
 		return "", err
 	}
 	defer func() { c.removeAfter(err, cleanup) }()
-	if err := c.conn.CopyFile(bytes.NewReader([]byte(sb.String())), envFile, 0600); err != nil {
+	if err := c.files().CopyFile(bytes.NewReader([]byte(sb.String())), envFile, 0600); err != nil {
 		return "", err
 	}
 	// The CLI writes the verbose lines of operator api (the HTTP status)
@@ -162,7 +189,7 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 		cmd.WriteString(" " + connector.ShellQuote(a))
 	}
 	if body != nil {
-		if err := c.conn.CopyFile(bytes.NewReader(body), bodyFile, 0600); err != nil {
+		if err := c.files().CopyFile(bytes.NewReader(body), bodyFile, 0600); err != nil {
 			return "", err
 		}
 		if bodyAsArg {
@@ -171,7 +198,7 @@ func (c *remoteCLI) runUnix(args []string, body []byte, bodyAsArg bool, env map[
 			cmd.WriteString(" < " + connector.ShellQuote(bodyFile))
 		}
 	}
-	return connector.ExecuteStdout(c.conn, cmd.String()+" 2>&1; rc=$?; "+cleanup+"; "+removeOldCLIFiles+"; exit $rc")
+	return command(cmd.String() + " 2>&1; rc=$?; " + cleanup + "; " + removeOldCLIFiles + "; exit $rc")
 }
 
 // removeAfter runs the command that removes the private files of a call that
@@ -185,7 +212,7 @@ func (c *remoteCLI) removeAfter(err error, cleanup string) {
 	}
 }
 
-func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
+func (c *remoteCLI) runWindows(command func(string) (string, error), args []string, body []byte, bodyAsArg bool, env map[string]string) (out string, err error) {
 	stateDir := c.paths.DataDir + `\deployer`
 	name := stateDir + `\cli-` + callName()
 	tokenFile, bodyFile := name+".token", name+".body"
@@ -206,7 +233,7 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	}
 	if !c.secured {
 		// SFTP cannot give a directory of Windows its rights.
-		if err := windowsdir.Secure(c.conn, "", stateDir); err != nil {
+		if err := windowsdir.Secure(c.files(), "", stateDir); err != nil {
 			return "", err
 		}
 		c.secured = true
@@ -220,7 +247,7 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 		defer func() { c.removeAfter(err, cleanup) }()
 	}
 	if c.token != "" {
-		if err := c.conn.CopyFile(strings.NewReader(c.token), tokenFile, 0600); err != nil {
+		if err := c.files().CopyFile(strings.NewReader(c.token), tokenFile, 0600); err != nil {
 			return "", err
 		}
 		sb.WriteString("$env:NORCA_TOKEN = (Get-Content -Raw " + connector.PSQuote(tokenFile) + ").Trim(); ")
@@ -230,7 +257,7 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 		call += " " + connector.PSQuote(a)
 	}
 	if body != nil {
-		if err := c.conn.CopyFile(bytes.NewReader(body), bodyFile, 0600); err != nil {
+		if err := c.files().CopyFile(bytes.NewReader(body), bodyFile, 0600); err != nil {
 			return "", err
 		}
 		if bodyAsArg {
@@ -258,7 +285,7 @@ func (c *remoteCLI) runWindows(args []string, body []byte, bodyAsArg bool, env m
 	// -ErrorAction SilentlyContinue, and ? is Where-Object.
 	sb.WriteString("Get-ChildItem -File -Force -ea 0 -LiteralPath " + connector.PSQuote(stateDir) +
 		" | ? { $_.Name -match '^\\.?cli[.-]' -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ea 0 }")
-	return c.conn.ExecuteCommand(sb.String())
+	return command(sb.String())
 }
 
 var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
@@ -269,9 +296,9 @@ var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 // that failed, and the callers decide by the status (a 404 or a 409 may be an
 // expected answer). A status below 400 with an error is an answer that was
 // cut, so it stays an error.
-func (c *remoteCLI) api(method, path string, body []byte) (int, string, error) {
+func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, string, error) {
 	args := []string{"operator", "api", "-verbose", "-X", method, path}
-	out, err := c.run(args, body)
+	out, err := c.run(acc, args, body)
 	status := 0
 	if m := httpStatusRe.FindStringSubmatch(out); m != nil {
 		status, _ = strconv.Atoi(m[1])
@@ -314,7 +341,7 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	if c.isMaster {
 		kind = "server"
 	}
-	status, body, err := c.api("GET", "/v1/agent/health?type="+kind, nil)
+	status, body, err := c.api(reads, "GET", "/v1/agent/health?type="+kind, nil)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -329,7 +356,7 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 		return true, ""
 	}
 
-	status, body, err = c.api("GET", "/v1/status/leader", nil)
+	status, body, err = c.api(reads, "GET", "/v1/status/leader", nil)
 	if err != nil || status != 200 {
 		return false, fmt.Sprintf("leader %d: %s", status, body)
 	}
@@ -337,7 +364,7 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	if json.Unmarshal([]byte(body), &leader) != nil || leader == "" {
 		return false, "no leader elected yet"
 	}
-	status, body, err = c.api("GET", "/v1/status/peers", nil)
+	status, body, err = c.api(reads, "GET", "/v1/status/peers", nil)
 	if err != nil || status != 200 {
 		return false, fmt.Sprintf("peers %d: %s", status, body)
 	}

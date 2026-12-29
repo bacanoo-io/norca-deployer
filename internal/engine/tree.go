@@ -81,7 +81,7 @@ func (r *Runner) deployTree(first *target, token string) error {
 		// --adopt is this apply's: the plan never carries it.
 		ctx = gitops.WithAdopt(ctx)
 	}
-	res, err := applier.ApplyFS(ctx, b, baseRoot.FS(), dir, "", nil, remoteAPI{cli}, func(e gitops.Event) {
+	res, err := applier.ApplyFS(ctx, b, baseRoot.FS(), dir, "", nil, remoteAPI{cli: cli}, func(e gitops.Event) {
 		fmt.Printf("    [%s] %s\n", e.Phase, e.Details)
 	}, nil)
 	if err != nil {

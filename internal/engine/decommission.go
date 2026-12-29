@@ -104,7 +104,7 @@ func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode) ([]stri
 	// Drained allocations keep their network (the pause container of
 	// bridge mode) until the client garbage-collects them; collect them
 	// now, before the agent is stopped.
-	if status, out, err := cli.api("GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
+	if status, out, err := cli.api(writes, "GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
 		fmt.Printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
 	}
 	return ids, nil
@@ -118,7 +118,7 @@ func purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error
 		return nil
 	}
 	for _, id := range ids {
-		if status, out, err := cli.api("POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
+		if status, out, err := cli.api(writes, "POST", "/v1/node/"+id+"/purge", nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("purge node %s", id), status, out, err)
 		}
 	}
@@ -131,7 +131,7 @@ func purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []string) error
 // there is none. A node that registered again (a new node ID) leaves its
 // earlier registration down under the same name.
 func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error) {
-	status, out, err := cli.api("GET", "/v1/nodes", nil)
+	status, out, err := cli.api(reads, "GET", "/v1/nodes", nil)
 	if err != nil || status != 200 {
 		return "", nil, apiError("list nodes", status, out, err)
 	}
@@ -161,7 +161,7 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 		"DrainSpec":    map[string]any{"Deadline": int64(deadline), "IgnoreSystemJobs": false},
 		"MarkEligible": false,
 	})
-	if status, out, err := cli.api("POST", "/v1/node/"+id+"/drain", body); err != nil || status != 200 {
+	if status, out, err := cli.api(writes, "POST", "/v1/node/"+id+"/drain", body); err != nil || status != 200 {
 		return apiError("drain", status, out, err)
 	}
 	fmt.Printf("    Draining %s (deadline %s)...\n", d.Hostname, deadline)
@@ -170,7 +170,7 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 	// allow it some time to finish after that.
 	wait := time.Now().Add(deadline + 2*time.Minute)
 	for {
-		status, out, err := cli.api("GET", "/v1/node/"+id, nil)
+		status, out, err := cli.api(reads, "GET", "/v1/node/"+id, nil)
 		var node struct {
 			DrainStrategy *json.RawMessage
 			Status        string
@@ -265,7 +265,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 	}
 	// Serf would otherwise list the server as failed (or left) for a long
 	// time.
-	if status, out, err := cli.api("POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
+	if status, out, err := cli.api(writes, "POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
 		fmt.Printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
 	}
 	if wasPeer {
@@ -324,7 +324,7 @@ func (q leaveQuorum) leaveAllowed() bool {
 // first server) about the voting servers other than the leaving one, whose
 // Raft entries are leaving.
 func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
-	status, out, err := cli.api("GET", "/v1/operator/autopilot/health", nil)
+	status, out, err := cli.api(reads, "GET", "/v1/operator/autopilot/health", nil)
 	// 429: a server is not healthy; the answer still lists them all.
 	if err != nil || (status != 200 && status != 429) {
 		return leaveQuorum{}, apiError("autopilot health", status, out, err)
@@ -386,7 +386,7 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 // by its Serf name, or by its RPC address, as the configuration lists a
 // server Serf no longer knows ("(unknown)").
 func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
-	status, out, err := cli.api("GET", "/v1/operator/raft/configuration", nil)
+	status, out, err := cli.api(reads, "GET", "/v1/operator/raft/configuration", nil)
 	if err != nil || status != 200 {
 		return nil, apiError("raft configuration", status, out, err)
 	}
@@ -464,7 +464,7 @@ func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, mem
 		return err
 	}
 	for _, s := range peers {
-		if status, out, err := cli.api("DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
+		if status, out, err := cli.api(writes, "DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("remove raft peer %s", s.ID), status, out, err)
 		}
 	}

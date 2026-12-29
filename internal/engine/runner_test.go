@@ -621,7 +621,7 @@ func TestAPIParsesVerboseOutput(t *testing.T) {
 	}
 	cli := &remoteCLI{conn: conn, plan: plan, node: node, paths: storage.ResolveNodePaths(node, plan), isMaster: true, token: "secret-token"}
 
-	status, body, err := cli.api("GET", "/v1/release/x", nil)
+	status, body, err := cli.api(reads, "GET", "/v1/release/x", nil)
 	if err != nil || status != 403 || body != "Permission denied" {
 		t.Fatalf("api = %d %q %v", status, body, err)
 	}
@@ -794,7 +794,7 @@ func TestAPIIgnoresTheStandardErrorOfTheNode(t *testing.T) {
 	}
 	cli := &remoteCLI{conn: conn, plan: plan, node: node, paths: storage.ResolveNodePaths(node, plan), isMaster: true}
 
-	status, body, err := cli.api("GET", "/v1/nodes", nil)
+	status, body, err := cli.api(reads, "GET", "/v1/nodes", nil)
 	if err != nil || status != 200 || body != `[{"ID":"n2"}]` {
 		t.Fatalf("api = %d %q %v", status, body, err)
 	}

@@ -816,7 +816,7 @@ func (r *Runner) applyLinkCA(first *target, token string) error {
 		fmt.Printf("    [WARN] No management token: the link CA of region links is not kept\n")
 		return nil
 	}
-	res, err := EnsureLinkCA(r.abortCtx(), r.plan, remoteAPI{first.cli(r, token)},
+	res, err := EnsureLinkCA(r.abortCtx(), r.plan, remoteAPI{cli: first.cli(r, token)},
 		LinkCAOptions{MayCreateRoot: true, Vault: r.vault})
 	if err != nil {
 		return fmt.Errorf("region links: %w", err)
