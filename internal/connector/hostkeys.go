@@ -32,7 +32,7 @@ var knownHostsMu sync.Mutex
 //   - tofu: like strict, but an unknown host is trusted on first use and
 //     recorded in tofuFile; a changed key is always rejected.
 func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback, error) {
-	return hostKeyCheck(mode, knownHostsFile, tofuFile, false)
+	return HostKeys{Mode: mode, Files: []string{knownHostsFile}, Record: tofuFile}.Callback()
 }
 
 // ForwardedHostKeyCallback is HostKeyCallback for a node behind a port that a
@@ -46,16 +46,36 @@ func HostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback
 // mistake. So tofu marks the key, and HostKeyCallback refuses a new host with
 // a marked key of another one.
 func ForwardedHostKeyCallback(mode, knownHostsFile, tofuFile string) (ssh.HostKeyCallback, error) {
-	return hostKeyCheck(mode, knownHostsFile, tofuFile, true)
+	return HostKeys{Mode: mode, Files: []string{knownHostsFile}, Record: tofuFile, Forwarded: true}.Callback()
 }
 
-func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.HostKeyCallback, error) {
+// HostKeys is the host key check of a connection in full.
+type HostKeys struct {
+	// Mode is off, strict or tofu, as for HostKeyCallback.
+	Mode string
+	// Files are known_hosts files that are only read; "" and a file that is not
+	// there count for nothing.
+	Files []string
+	// Record is the file where tofu records a new key, which is read too. A run
+	// that must leave the file of the plan alone names that one in Files and
+	// records in a file of its own, so that its later connections know the key.
+	Record string
+	// Forwarded: the node is behind a forwarded port (ForwardedHostKeyCallback).
+	Forwarded bool
+	// OnNew is called for each key that tofu records; nil writes a line to the
+	// standard error.
+	OnNew func(host, fingerprint string)
+}
+
+// Callback builds the check.
+func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
+	mode, tofuFile, forwarded := o.Mode, o.Record, o.Forwarded
 	if mode == "off" {
 		return ssh.InsecureIgnoreHostKey(), nil //nolint:gosec // G106: host_key_checking: off is the user's explicit choice
 	}
 
 	var files []string
-	for _, f := range []string{knownHostsFile, tofuFile} {
+	for _, f := range append(slices.Clone(o.Files), tofuFile) {
 		if f == "" {
 			continue
 		}
@@ -149,6 +169,10 @@ func hostKeyCheck(mode, knownHostsFile, tofuFile string, forwarded bool) (ssh.Ho
 		}
 		if _, err := fmt.Fprintln(f, line); err != nil {
 			return err
+		}
+		if o.OnNew != nil {
+			o.OnNew(hostname, ssh.FingerprintSHA256(key))
+			return nil
 		}
 		// On standard error: standard output may be the JSON of --format json.
 		fmt.Fprintf(os.Stderr, "    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))

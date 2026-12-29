@@ -544,3 +544,54 @@ func TestForwardedHostKeyCallback_RevokedKeyOfAnyType(t *testing.T) {
 		})
 	}
 }
+
+// A run that only reads trusts a new host as tofu does, says so through OnNew
+// and records the key in a file of its own. The file of the plan is read: a key
+// that it has is known, and another one is refused.
+func TestHostKeys_ReadOnly(t *testing.T) {
+	ed := hostKey(t, "ed25519")
+	srv := startSSHServer(t, []ssh.Signer{ed}, func(string, []byte) (string, string, uint32) { return "", "", 0 })
+	dial := func(t *testing.T, plan, record string) ([]string, error) {
+		t.Helper()
+		var seen []string
+		cb, err := HostKeys{Mode: "tofu", Files: []string{"", plan}, Record: record,
+			OnNew: func(host, fingerprint string) { seen = append(seen, host+" "+fingerprint) }}.Callback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var conn *SSHConnector
+		stdout, stderr := captureStd(t, func() { conn, err = srv.dial(false, cb) })
+		if stdout+stderr != "" {
+			t.Errorf("stdout %q, stderr %q", stdout, stderr)
+		}
+		if err == nil {
+			_ = conn.Close()
+		}
+		return seen, err
+	}
+
+	plan, record := filepath.Join(t.TempDir(), "state", "known_hosts"), filepath.Join(t.TempDir(), "known_hosts")
+	seen, err := dial(t, plan, record)
+	if want := ssh.FingerprintSHA256(ed.PublicKey()); err != nil || len(seen) != 1 || !strings.HasSuffix(seen[0], " "+want) {
+		t.Fatalf("a new host: %q, %v, want one with %s", seen, err, want)
+	}
+	if _, err := os.Stat(filepath.Dir(plan)); err == nil {
+		t.Error("the directory of the plan was written")
+	}
+	if seen, err := dial(t, plan, record); err != nil || len(seen) != 0 {
+		t.Errorf("the second connection of the run: %q, %v", seen, err)
+	}
+
+	known := writeKnownHosts(t, srv.knownHostsLine(ed.PublicKey()))
+	record = filepath.Join(t.TempDir(), "known_hosts")
+	if seen, err := dial(t, known, record); err != nil || len(seen) != 0 {
+		t.Errorf("a host of the plan: %q, %v", seen, err)
+	}
+	other := writeKnownHosts(t, srv.knownHostsLine(hostKey(t, "ed25519").PublicKey()))
+	if seen, err := dial(t, other, record); err == nil || !strings.Contains(err.Error(), "changed") || len(seen) != 0 {
+		t.Errorf("another key than that of the plan: %q, %v", seen, err)
+	}
+	if _, err := os.Stat(record); err == nil {
+		t.Error("a key that is known or refused was recorded")
+	}
+}
