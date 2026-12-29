@@ -500,7 +500,8 @@ type NetworkConfig struct {
 	InterfaceSuffix string     `yaml:"interface_suffix,omitempty" json:"interface_suffix,omitempty"` // e.g. "vpn", "cluster", "0"
 	// BindAddress is the listen address of HTTP, RPC and Serf. Empty (the
 	// default): each node listens on its cluster address only, and HTTP also
-	// on 127.0.0.1 for the local CLI.
+	// on 127.0.0.1 for the local CLI. With a wildcard Serf still listens only at
+	// the address of the network card, if the plan names one (AddressCard).
 	BindAddress   string      `yaml:"bind_address,omitempty" json:"bind_address,omitempty"`
 	AdvertiseMode string      `yaml:"advertise_mode" json:"advertise_mode"` // "vpn_interface", "default_interface", "specific_ip"
 	Ports         PortsConfig `yaml:"ports" json:"ports"`

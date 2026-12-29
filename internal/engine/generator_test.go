@@ -216,6 +216,29 @@ func TestGenerateBindAddresses(t *testing.T) {
 		}
 	}
 
+	// With a card Serf listens only at its address, on all kinds of wildcard. HTTP and RPC stay on
+	// all addresses.
+	clusterAddress = ""
+	serfOnly := "addresses {\n  serf = \"{{ GetAllInterfaces | include \\\"name\\\" \\\"^wg\\\" | include \\\"type\\\" \\\"IPv4\\\" |"
+	for _, bind := range []string{"0.0.0.0", "::", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"} {
+		hcl = gen(config.NetworkConfig{BindAddress: bind, InterfacePrefix: "wg"})
+		_, block, _ := strings.Cut(hcl, "\naddresses {")
+		block, _, _ = strings.Cut(block, "\n}\n")
+		if !strings.Contains(hcl, `bind_addr  = "`+bind+`"`) || !strings.Contains(hcl, serfOnly) || strings.Count(block, " = ") != 1 {
+			t.Errorf("bind_address %s with a card:\n%s", bind, hcl)
+		}
+	}
+	// Without a card nobody knows an address to listen on: host can be that of a NAT.
+	for _, tt := range []config.NetworkConfig{{BindAddress: "0.0.0.0"}, {BindAddress: "127.0.0.1", InterfacePrefix: "wg"}} {
+		if hcl = gen(tt); strings.Contains(hcl, "addresses {") {
+			t.Errorf("bind_address %s, prefix %q:\n%s", tt.BindAddress, tt.InterfacePrefix, hcl)
+		}
+	}
+	clusterAddress = "10.8.0.10"
+	if hcl = gen(config.NetworkConfig{BindAddress: "0.0.0.0", InterfacePrefix: "wg"}); strings.Contains(hcl, "addresses {") {
+		t.Errorf("cluster_address, which wins over the card:\n%s", hcl)
+	}
+
 	// Any other bind_address: HTTP also on loopback, which the deployer's
 	// CLI calls on the node use (doc/errors.md 1.2).
 	for _, bind := range []string{"10.0.0.5", "{{ GetPrivateIP }}"} {

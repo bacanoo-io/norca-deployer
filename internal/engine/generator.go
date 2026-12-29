@@ -96,6 +96,13 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString("addresses {\n")
 		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+plan.Network.BindAddress))
 		sb.WriteString("}\n\n")
+	} else if _, card := plan.AddressCard(node); card && bindsAll(plan.Network.BindAddress) {
+		// Serf listens only at the address of the network card. An agent that comes back with
+		// another address and still answers the gossip at the one before keeps that one with all
+		// others: they refuse a new address for the name of a node that is alive.
+		sb.WriteString("addresses {\n")
+		sb.WriteString(fmt.Sprintf("  serf = %q\n", discovery.ResolveNodeAddress(plan, node)))
+		sb.WriteString("}\n\n")
 	}
 
 	// The addresses that the agent tells the others: of a card, or of the plan.
@@ -548,6 +555,11 @@ func writeRawExecPlugin(sb *strings.Builder, cs *config.ClientSettings) {
 // bindsLoopback tells whether an agent bound to addr listens on 127.0.0.1,
 // where the deployer's CLI calls go, already: a wildcard, or 127.0.0.1.
 func bindsLoopback(addr string) bool {
+	return bindsAll(addr) || net.IPv4(127, 0, 0, 1).Equal(net.ParseIP(strings.Trim(addr, "[]")))
+}
+
+// bindsAll tells whether an agent bound to addr listens on all addresses of its machine.
+func bindsAll(addr string) bool {
 	ip := net.ParseIP(strings.Trim(addr, "[]"))
-	return ip != nil && (ip.IsUnspecified() || ip.Equal(net.IPv4(127, 0, 0, 1)))
+	return ip != nil && ip.IsUnspecified()
 }
