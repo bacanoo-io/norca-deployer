@@ -108,7 +108,7 @@ func (r *Runner) voteAddress(t *target, masters []*target) string {
 	if err != nil || now == before || !t.wasRunning && !r.isInstalled(t.node) {
 		return ""
 	}
-	return addr.String()
+	return addr.Unmap().WithZone("").String() // the form in which Raft has it
 }
 
 // voteUnread is how long a run waits for a vote that it cannot read: server_stabilization_time of

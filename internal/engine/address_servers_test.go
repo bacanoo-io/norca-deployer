@@ -533,4 +533,11 @@ func TestVoteAddress_Unknown(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", masters[i].node.Host, got, want)
 		}
 	}
+	// Norca writes an IPv4 address in its own form, and an address without its zone.
+	for text, want := range map[string]string{"::ffff:10.0.0.3": "10.0.0.3", "fe80::3%eth0": "fe80::3"} {
+		plan.Inventory.Masters[2].ClusterAddress = text
+		if got := r.voteAddress(masters[2], masters); got != want {
+			t.Errorf("%s: got %q, want %q", text, got, want)
+		}
+	}
 }
