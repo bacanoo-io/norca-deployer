@@ -706,9 +706,75 @@ func TestFillAddresses_NoCard(t *testing.T) {
 	}
 	plan.Inventory.Masters[0].ClusterInterface = "wg0"
 	r.addrs.found = map[string]string{"fd00::1": "10.8.0.1"}
-	plan.Inventory.Masters[1].ClusterAddress = "10.8.0.1"
-	if got := r.fillAddresses(); len(got) != 1 {
-		t.Errorf("%d problems, want one: %q", len(got), got)
+	for _, form := range []string{"10.8.0.1", "::ffff:10.8.0.1"} { // both are one address
+		plan.Inventory.Masters[1].ClusterAddress = form
+		if got := r.fillAddresses(); len(got) != 1 {
+			t.Errorf("%s: %d problems, want one: %q", form, len(got), got)
+		}
+	}
+}
+
+// The run says that a rule is missing only for a node whose address would be in one: not for a
+// Windows client, and not when migrate_cidrs has the ranges of its own datacenter.
+func TestApply_AddressForNoRule(t *testing.T) {
+	const noRule = "their peers get no direct-migration rule for them"
+	for _, tt := range []struct {
+		name, tuning, client string
+		want                 bool
+	}{
+		{"no ranges", "", "", true},
+		{"ranges of its datacenter", ", firewall: {migrate_cidrs: {dc2: [10.8.0.0/24]}}", ", datacenter: dc2", false},
+		{"ranges of another datacenter", ", firewall: {migrate_cidrs: {dc1: [10.8.0.0/24]}}", ", datacenter: dc2", true},
+		{"Windows", "", ", platform: windows, connection: {ssh_user: Administrator}", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text := strings.NewReplacer("apply_firewall_rules: true", "apply_firewall_rules: true"+tt.tuning,
+				"region: eu}", "region: eu, datacenter: dc1}", "hostname: c2,", "hostname: c2"+tt.client+",").Replace(withoutVMs(cardPlanYAML))
+			c := cardCluster(t, "yaml", text)
+			c.hosts["10.0.0.5"] = nil
+			run := c.limitedApply(t, nil)
+			if run.err == nil || !strings.Contains(run.err.Error(), "no route to host") {
+				t.Fatalf("error %v\n%s", run.err, run.out)
+			}
+			if got := strings.Contains(run.out, "10.0.0.5 not reached or not read: "+noRule); got != tt.want {
+				t.Errorf("the line about the rule: %t, want %t\n%s", got, tt.want, run.out)
+			}
+		})
+	}
+}
+
+// The others have the host of a client whose card is not there, and the list says so. So a later
+// run knows the address when the client does not answer.
+func TestApply_HostOfClientIsKnown(t *testing.T) {
+	c := cardCluster(t, "yaml", strings.NewReplacer(", cluster_interface: wg0", "", "hosts: {servers: true}",
+		"hosts: {servers: true}\nnetwork: {interface_prefix: wg}").Replace(withoutVMs(cardPlanYAML)))
+	hasCards(c.hosts["10.0.0.5"], "10.0.0.5 eth0")
+	c.applyKeep(t)
+	c.noLongerNew()
+	c.hosts["10.0.0.5"] = nil
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "no route to host") {
+		t.Fatalf("error %v\n%s", run.err, run.out)
+	}
+	has(t, "the output", run.out, nil, []string{"not reached or not read"})
+	has(t, "the firewall of c1", string(c.hosts["10.0.0.4"].files[firewall.NFTRulesetPath]), []string{"10.0.0.5/32"}, nil)
+}
+
+// A node that was read and does not have its card is not one that nobody read.
+func TestPreview_CardGone(t *testing.T) {
+	c := appliedCardCluster(t, withoutVMs(cardPlanYAML))
+	hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0")
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["c1"].ClusterAddress = "" })
+	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	notes := r.Notes()
+	if len(notes.Refusals) != 1 || !strings.Contains(notes.Refusals[0].Reason, "c1: it has no network card wg0") {
+		t.Errorf("refusals %q", notes.Refusals)
+	}
+	if text := strings.Join(notes.Warnings, "\n"); strings.Contains(text, "not reached or not read") {
+		t.Errorf("the plan says that c1 was not read:\n%s", text)
 	}
 }
 
@@ -1198,6 +1264,30 @@ func TestStatus_Cards(t *testing.T) {
 		"warn srv2.example.com: it has no network card wg0 with an IPv4 address. It has eth0 (10.1.0.2); " + agent + errNoName.Error() + "; running, v0.2.0",
 		"warn srv3.example.com: " + agent + "the servers do not know the node; running, v0.2.0",
 		"warn work1.example.com: the addresses of its network cards cannot be read: exit status 1; " + agent + errNoName.Error() + "; running, v0.2.0"})
+}
+
+// A node that was lost during the questions did not say its cards to the end, so the address of its
+// last apply counts, as for one that does not answer.
+func TestStatus_LostDuringQuestions(t *testing.T) {
+	c := appliedCardCluster(t, withoutVMs(cardPlanYAML))
+	r := c.runner()
+	var err error
+	if r.installed, err = state.New(c.plan, nil).LoadInstalled("eu"); err != nil {
+		t.Fatal(err)
+	}
+	n := &c.plan.Inventory.Clients[0]
+	s := &statusRun{Runner: r}
+	node := &nodeState{target: &target{node: n}, cards: []cardAddress{{"wg0", netip.MustParseAddr("10.8.0.99")}}}
+	for _, node.asked = range []bool{true, false} {
+		s.findAddresses([]*nodeState{node})
+		want := "10.8.0.4"
+		if node.asked {
+			want = "10.8.0.99"
+		}
+		if n.FoundAddress != want {
+			t.Errorf("asked to the end: %t, address %s, want %s", node.asked, n.FoundAddress, want)
+		}
+	}
 }
 
 // An address that two nodes have stops an apply, so status warns of it.

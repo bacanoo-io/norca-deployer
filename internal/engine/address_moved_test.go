@@ -114,6 +114,7 @@ func TestApply_ClientMoved(t *testing.T) {
 // next apply restarts it again, and until then a plan tells the old address: the list of the
 // addresses for the others has the new one since the failed apply.
 func TestApply_MovedAgentNotHealthy(t *testing.T) {
+	fastPolls(t)
 	c := appliedCardCluster(t, withoutVMs(cardPlanYAML))
 	c.plan.Upgrade.HealthTimeout = 0
 	client := c.hosts["10.0.0.4"]
@@ -233,5 +234,20 @@ func TestApply_CardOutsideTheRanges(t *testing.T) {
 				t.Errorf("err = %v, want %d warnings\n%s", run.err, len(want), run.out)
 			}
 		})
+	}
+}
+
+// A plan that tells the address of a node itself has no card to compare with. What the list kept
+// goes, so that it cannot restart the agent when a later plan names a card again.
+func TestApply_CardLeavesThePlan(t *testing.T) {
+	c := appliedCardCluster(t, withoutVMs(cardPlanYAML))
+	n := &c.plan.Inventory.Clients[0]
+	n.ClusterInterface, n.ClusterAddress = "", "10.8.0.4"
+	if run := c.limitedApply(t, nil); run.err != nil {
+		t.Fatal(run.err)
+	}
+	want := map[string]string{"s1": "10.8.0.1", "s2": "10.8.0.2", "c1": "", "c2": "10.8.0.5"}
+	if got := c.agentAddresses(t); !maps.Equal(got, want) {
+		t.Errorf("the list has the agents with %v, want %v", got, want)
 	}
 }

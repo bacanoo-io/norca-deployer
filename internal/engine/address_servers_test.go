@@ -24,6 +24,7 @@ type raftEntry struct {
 	voter      bool
 	asked      int       // how often somebody read the configuration since it has no vote
 	since      time.Time // when it lost its vote
+	late       int       // how many questions for the peers come before the leader adds it
 }
 
 // raftServers are servers whose addresses are on network cards, and that keep a leader by the
@@ -41,6 +42,10 @@ type raftServers struct {
 	token string
 	// votes says whether autopilot gives the vote to a server now.
 	votes func(e *raftEntry) bool
+	// late is raftEntry.late of a server that comes back, and slow is how many questions for the
+	// leader it answers without one.
+	late, slow int
+	starting   map[string]int // what is left of slow, by host
 	// events are the restarts of the servers, and what they cost.
 	events []string
 }
@@ -49,7 +54,7 @@ type raftServers struct {
 func newRaftServers(t *testing.T, c *readCluster) *raftServers {
 	t.Helper()
 	fastPolls(t)
-	f := &raftServers{hosts: c.hosts, cards: map[string]string{}, agents: map[string]string{},
+	f := &raftServers{hosts: c.hosts, cards: map[string]string{}, agents: map[string]string{}, starting: map[string]int{},
 		votes: func(e *raftEntry) bool { return e.asked > 2 }}
 	for _, m := range c.plan.Inventory.Masters {
 		addr := "10.8.0" + m.Host[strings.LastIndex(m.Host, "."):]
@@ -111,11 +116,14 @@ func (f *raftServers) restart(host string) {
 	if f.leader("") && !f.leader(host) {
 		event += ", no leader without it"
 	}
+	if slices.ContainsFunc(f.entries, func(e *raftEntry) bool { return e.late > 0 }) {
+		event += ", not all are peers"
+	}
 	f.events = append(f.events, event)
-	f.agents[host] = f.cards[host]
+	f.agents[host], f.starting[host] = f.cards[host], f.slow
 	if e := f.entry(host); f.leader(host) && (e == nil || e.addr != f.agents[host]) {
 		f.entries = slices.DeleteFunc(f.entries, func(o *raftEntry) bool { return o == e })
-		f.entries = append(f.entries, &raftEntry{host: host, addr: f.agents[host], since: time.Now()})
+		f.entries = append(f.entries, &raftEntry{host: host, addr: f.agents[host], since: time.Now(), late: f.late})
 	}
 }
 
@@ -131,6 +139,10 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 	case strings.Contains(cmd, "systemctl restart norca"):
 		f.restart(host)
 	case strings.Contains(cmd, "/v1/status/leader"):
+		if f.starting[host] > 0 {
+			f.starting[host]--
+			sees = false
+		}
 		if !sees {
 			return answer200 + `""`, nil, true
 		}
@@ -138,6 +150,10 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 	case strings.Contains(cmd, "/v1/status/peers"):
 		var addrs []string
 		for _, e := range f.entries {
+			if e.late > 0 {
+				e.late--
+				continue
+			}
 			addrs = append(addrs, e.addr+":4647")
 		}
 		out, _ := json.Marshal(addrs)
@@ -250,6 +266,31 @@ func TestApply_TwoServersMoved(t *testing.T) {
 	}
 }
 
+// The number of peers is full again after the restart of the last server that nobody reached. A
+// standby has no vote to wait for, so nothing else shows that the leader has not added it yet.
+func TestApply_MovedServerIsPeerFirst(t *testing.T) {
+	c, f := appliedRaftServers(t, strings.Replace(serversPlan(4), "hostname: s4,", "hostname: s4, server_settings: {role: standby},", 1))
+	f.votes = func(*raftEntry) bool { return false }
+	f.late, f.slow = 20, 2
+	f.move("10.0.0.4", "10.8.0.74")
+	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.4", "10.0.0.1", "10.0.0.2", "10.0.0.3")
+
+	// One that did not run is no server that nobody reaches: it starts with its new address.
+	stopAgent(c.hosts["10.0.0.4"])
+	f.move("10.0.0.4", "10.8.0.84")
+	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.4", "10.0.0.1", "10.0.0.2", "10.0.0.3")
+}
+
+// A server that did not run starts before one that nobody reaches restarts. Autopilot took the
+// other one out of Raft, so the start does not wait until it is a peer.
+func TestApply_StartBesideMovedServer(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(5))
+	stopAgent(c.hosts["10.0.0.1"])
+	f.move("10.0.0.3", "10.8.0.73")
+	f.entries = slices.DeleteFunc(f.entries, func(e *raftEntry) bool { return e.host == "10.0.0.3" })
+	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.1", "10.0.0.3", "10.0.0.2", "10.0.0.4", "10.0.0.5")
+}
+
 // With the majority gone there is no leader, and an apply repairs nothing. It says what the cause
 // is. With the old addresses back the next apply finds a cluster with a leader.
 func TestApply_MostServersMoved(t *testing.T) {
@@ -337,9 +378,14 @@ func TestApply_VoteNeedsToken(t *testing.T) {
 		{name: "no token", reason: "the deployer has no management token of this cluster"},
 		{name: "no token, and an older list", reason: "the deployer has no management token of this cluster", older: true},
 		{name: "one that the servers refuse", stored: "another-token", reason: "the servers refuse the stored token"},
+		{name: "ACLs that the plan does not have", reason: "the servers want a token, and the plan has no ACLs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c, f := appliedRaftServers(t, plan)
+			text := plan
+			if strings.Contains(tt.reason, "the plan has no ACLs") {
+				text = serversPlan(3)
+			}
+			c, f := appliedRaftServers(t, text)
 			f.token = token
 			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
 				return "{}", nil, strings.Contains(cmd, "'acl' 'token' 'self'")
@@ -470,6 +516,13 @@ func TestVoteAddress_Unknown(t *testing.T) {
 	if want := map[string]string{"10.0.0.1": "", "10.0.0.2": "10.8.0.2", "10.0.0.3": ""}; !maps.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
+	// An observer does not count, so two voters are left, and nobody waits for one of them.
+	plan.Inventory.Masters[2].ServerSettings = &config.ServerSettings{Role: "observer"}
+	if got := r.voteAddress(masters[1], masters); got != "" {
+		t.Errorf("two voters and an observer: got %q", got)
+	}
+	plan.Inventory.Masters[2].ServerSettings = nil
+
 	// Without a card the address of a node is as before, unless its agent had one of a card.
 	plan.Network.InterfacePrefix = ""
 	plan.Inventory.Masters[0].Host = "server-1"
