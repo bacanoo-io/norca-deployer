@@ -151,6 +151,44 @@ func TestCheckLogins_BeforeTheFirstConnection(t *testing.T) {
 	}
 }
 
+// A login that a command does not use does not stop it.
+func TestCheckLogins_LoginsThatAreNotUsed(t *testing.T) {
+	leaves := func(unreachable bool) func(*testing.T, *config.DeploymentPlan) {
+		return func(t *testing.T, p *config.DeploymentPlan) {
+			changeInstalled(t, p, "c2", func(c *config.ConnectionConfig) { c.SSHAgent = true })
+			p.Inventory.Clients = p.Inventory.Clients[:1]
+			p.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2", Unreachable: unreachable}}
+		}
+	}
+	for _, tt := range []struct {
+		name     string
+		change   func(*testing.T, *config.DeploymentPlan)
+		commands []string
+	}{
+		{"a machine that is gone", leaves(true), []string{"plan", "status"}},
+		{"a node that leaves, which the daemon does not read", leaves(false), []string{"check of the daemon"}},
+		{"this machine", func(_ *testing.T, p *config.DeploymentPlan) {
+			p.Inventory.Clients[1].Connection = config.ConnectionConfig{Mode: "Local", SSHAgent: true}
+		}, []string{"plan", "status", "check of the daemon"}},
+		{"a bastion that only forwards a port", func(_ *testing.T, p *config.DeploymentPlan) {
+			p.Inventory.Bastions = []config.BastionConfig{{Name: "edge", Host: "10.0.0.9", SSHUser: "jump", SSHAgent: true}}
+			p.Inventory.Clients[1].Connection.Bastion, p.Inventory.Clients[1].Connection.ForwardPort = new("edge"), 2201
+		}, []string{"plan", "status", "check of the daemon"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			noAgent(t)
+			c := appliedCluster(t, twoClientsPlan)
+			tt.change(t, c.plan)
+			commands := c.commands(t, func(string) {})
+			for _, name := range tt.commands {
+				if _, err := commands[name](); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
 // changeInstalled changes the connection of a node in the list of the installed nodes.
 func changeInstalled(t *testing.T, plan *config.DeploymentPlan, name string, change func(*config.ConnectionConfig)) {
 	t.Helper()
@@ -216,6 +254,19 @@ func TestCheckLogins_EachLoginOnce(t *testing.T) {
 	c.plan.Inventory.Clients[1].Connection.SSHUser = "root"
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), `node c2: ssh_certificate_path (`) || !strings.Contains(err.Error(), `not the ssh_user "root"`) {
 		t.Errorf("another user: %v", err)
+	}
+}
+
+// An agent that does not answer holds a command no longer than its limit.
+func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
+	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
+	setReadLimit(t, 200*time.Millisecond)
+	start := time.Now()
+	_, err := c.commands(t, func(host string) { t.Errorf("connected %s", host) })["plan"]()
+	if err == nil || !strings.HasPrefix(err.Error(), "node c1: the SSH agent did not answer") || time.Since(start) > 5*time.Second {
+		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 }
 

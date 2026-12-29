@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -223,7 +224,7 @@ func TestLogin_TooManyKeys(t *testing.T) {
 			t.Errorf("an agent with one key: %v", err)
 		}
 		err = login(sshtest.Start(t, options), Login{User: "deploy", KeyPath: testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, right))), Agent: true})
-		if err == nil || strings.Contains(err.Error(), "were tried") {
+		if err == nil || strings.Contains(err.Error(), "of the SSH agent") {
 			t.Errorf("a selected key that is wrong: %v", err)
 		}
 	})
@@ -392,6 +393,20 @@ func TestLogin_NobodyTouchesTheToken(t *testing.T) {
 	}
 }
 
+// An agent that answered owes nothing: when a login takes too long after that, its error does
+// not name the agent.
+func TestAskAgent_Waits(t *testing.T) {
+	useAgent(t, sshtest.NewPrivateKey(t))
+	var waits atomic.Bool
+	keys, err := askAgent(t.Context(), &waits)
+	if err != nil || len(keys) != 1 || waits.Load() {
+		t.Errorf("%d keys, %v, waits %t", len(keys), err, waits.Load())
+	}
+	if _, err := keys[0].Sign(rand.Reader, []byte("data")); err != nil || waits.Load() {
+		t.Errorf("a signature: %v, waits %t", err, waits.Load())
+	}
+}
+
 // An agent that does not sign is named, and the login goes on with the password.
 func TestLogin_AgentRefusesToSign(t *testing.T) {
 	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
@@ -540,6 +555,17 @@ func TestSSHTunnel_RefusedCertificate(t *testing.T) {
 			t.Errorf("the agent is back: %v", err)
 		}
 	})
+	t.Run("the agent had no key", func(t *testing.T) {
+		agent := useAgent(t)
+		login, _ := open(t, sshtest.Start(t, sshtest.Options{Key: public}), Login{Agent: true}, true)
+		if err := login(); err == nil {
+			t.Fatal("logged in without a key")
+		}
+		agent.Add(t, key, nil)
+		if err := login(); err != nil {
+			t.Errorf("the agent has the key now: %v", err)
+		}
+	})
 	t.Run("the certificate was being written", func(t *testing.T) {
 		path := testFile(t, "")
 		useAgent(t, key)
@@ -612,6 +638,7 @@ func TestLogin_Check(t *testing.T) {
 		{"a certificate of another key than the selected one", keys, Login{Agent: true, KeyPath: testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, other))), CertificatePath: endless},
 			"it belongs to the key " + ssh.FingerprintSHA256(public), ""},
 		{"a host certificate", nil, Login{KeyPath: keyFile, CertificatePath: hostCert}, "it is a host certificate, and a login needs a user certificate", ""},
+		{"neither a user nor a host certificate", nil, Login{KeyPath: keyFile, CertificatePath: certificate(func(c *ssh.Certificate) { c.CertType = 3 })}, "it is no user certificate", ""},
 		{"not valid yet", nil, Login{KeyPath: keyFile, CertificatePath: futureCert}, "it is not valid before " + starts.UTC().Format(time.RFC3339), ""},
 		{"ended", nil, Login{KeyPath: keyFile, CertificatePath: endedCert}, "it ended at " + ended.UTC().Format(time.RFC3339), ""},
 		{"ended, with a key of the agent", keys, Login{Agent: true, CertificatePath: endedCert}, "it ended at ", ""},
