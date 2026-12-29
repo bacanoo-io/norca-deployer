@@ -89,6 +89,9 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 	if err := plan.loadInventoryDir(); err != nil {
 		return nil, err
 	}
+	// The values are in place of their references now. The plan does not keep
+	// them a second time, where an output could show a secret.
+	plan.unusedVariables, plan.vars = plan.vars.unused(), nil
 	plan.SetDefaults()
 
 	if err := plan.Validate(); err != nil {
@@ -162,6 +165,14 @@ func (p *DeploymentPlan) SaveToFile(path string) error {
 	data, err := yaml.Marshal(written)
 	if err != nil {
 		return fmt.Errorf("failed to serialize YAML: %w", err)
+	}
+
+	// In a loaded plan a text such as ${var.name} is one that stays. With
+	// variables, which only a program can have put there, it is a reference.
+	if len(p.Variables) == 0 {
+		if data, err = escapeReferences(data); err != nil {
+			return fmt.Errorf("failed to serialize YAML: %w", err)
+		}
 	}
 
 	if err := os.WriteFile(path, data, 0600); err != nil {
@@ -467,10 +478,11 @@ func (p *DeploymentPlan) fillWindowsPathDefaults(pc *PathConfig) {
 
 // Warnings are what validate reports about a valid plan without refusing
 // it: what only the facts of the nodes decide, which apply checks before it
-// changes anything, the objects that belong in a workbook, and what only
-// the servers decide, which the run of a GitOps binding asks them.
+// changes anything, the variables that nothing uses, the objects that belong
+// in a workbook, and what only the servers decide, which the run of a GitOps
+// binding asks them.
 func (p *DeploymentPlan) Warnings() []string {
-	var res []string
+	res := p.variableWarnings()
 	if w := p.hostPackagesWarning(); w != "" {
 		res = append(res, w)
 	}

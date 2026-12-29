@@ -382,7 +382,7 @@ func (r *inventoryReader) read(file string, t reflect.Type) (*yaml.Node, error) 
 
 	r.plan.sources.add(r.path(file), data)
 
-	return readDocument(data, FormatOf(file), r.shown(file), t)
+	return readDocument(data, FormatOf(file), r.shown(file), t, r.plan.vars)
 }
 
 // list returns the names of the inventory files and of the directories in

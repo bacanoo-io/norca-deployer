@@ -388,6 +388,7 @@ func TestParse_VariablesAnchors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := mustParse(t, FormatYAML, tt.src)
+			got.unusedVariables = nil // not each variable is used in each case
 			samePlan(t, got, mustParse(t, FormatYAML, tt.same))
 		})
 	}

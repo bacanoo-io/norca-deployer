@@ -20,7 +20,7 @@ type documentNodes struct {
 
 func readTestDocument(t *testing.T, format Format, data string) *yaml.Node {
 	t.Helper()
-	doc, err := readDocument([]byte(data), format, "nodes."+string(format), reflect.TypeFor[documentNodes]())
+	doc, err := readDocument([]byte(data), format, "nodes."+string(format), reflect.TypeFor[documentNodes](), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", format, err)
 	}
@@ -106,7 +106,7 @@ func TestReadDocument_UnknownKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes]())
+			_, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes](), nil)
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -141,7 +141,7 @@ func TestReadDocument_Refuses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			doc, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes]())
+			doc, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes](), nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, %v; want %q", doc, err, tt.want)
 			}
@@ -211,7 +211,7 @@ func TestReadDocument_Empty(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			doc, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes]())
+			doc, err := readDocument([]byte(tt.data), tt.format, "f.x", reflect.TypeFor[documentNodes](), nil)
 			if err != nil || doc != nil {
 				t.Fatalf("got %+v, %v; want no document and no error", doc, err)
 			}

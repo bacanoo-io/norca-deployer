@@ -293,6 +293,7 @@ func TestDecodeNorcaBlocks(t *testing.T) {
 	if err := decodeHCL([]byte(norcaBlocksHCL), "plan.hcl", &fromHCL); err != nil {
 		t.Fatal(err)
 	}
+	fromHCL.vars = nil // as after loading
 	if !reflect.DeepEqual(fromYAML, fromHCL) {
 		t.Errorf("YAML and HCL differ:\n%+v\n%+v", fromYAML, fromHCL)
 	}

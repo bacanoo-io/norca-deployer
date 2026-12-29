@@ -546,6 +546,25 @@ rigger:
 		return "ssh-Zq7Mark: env-Zq7Mark", 1, strings.HasPrefix(cmd, "# check:") || strings.HasPrefix(cmd, "if {")
 	})
 	run(t, "a node fails", "the condition could not be checked")
+
+	// A secret in a variable is as secret as the key that has the reference.
+	c.changePlan("metadata: {name: prod, region: eu}", "variables: {item: item-Zq7Mark, login: ssh-Zq7Mark, token: env-Zq7Mark, git: git-Zq7Mark, nobody: unused-Zq7Mark}\n"+
+		"metadata: {name: prod, region: eu}")
+	c.changePlan("password: item-Zq7Mark}", "password: \"${var.item}\"}")
+	c.changePlan("ssh_password: ssh-Zq7Mark", "ssh_password: \"${var.login}\"")
+	c.changePlan("API_TOKEN: env-Zq7Mark", "API_TOKEN: \"${var.token}\"")
+	c.changePlan("bob:git-Zq7Mark@", "bob:${var.git}@")
+	run(t, "variables", "the condition could not be checked")
+
+	for _, args := range [][]string{nil, {"-o", "json"}} {
+		code, stdout, stderr := c.read("validate", args...)
+		if code != exitOK || !strings.Contains(stdout+stderr, "nobody") {
+			t.Errorf("validate %q: exit code %d, no warning about the variable:\n%s%s", args, code, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, mark) {
+			t.Errorf("validate %q: a secret:\n%s%s", args, stdout, stderr)
+		}
+	}
 }
 
 // A password can be a word of the program. The words of the head stay, as a gap would tell

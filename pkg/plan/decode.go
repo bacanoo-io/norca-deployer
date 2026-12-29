@@ -168,6 +168,8 @@ func decodePlanYAML(data []byte, plan *DeploymentPlan) error {
 		return err
 	}
 
+	plan.vars = vars
+
 	return doc.Decode(plan)
 }
 

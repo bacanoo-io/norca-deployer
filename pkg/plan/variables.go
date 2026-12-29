@@ -461,9 +461,35 @@ func (v *variables) replaceIn(doc *yaml.Node, t reflect.Type) (*yaml.Node, error
 		return doc, nil
 	}
 
-	w := replaceWalk{vars: v, done: map[replaced]*yaml.Node{}}
+	w := replaceWalk{done: map[replaced]*yaml.Node{}, text: func(n *yaml.Node, t reflect.Type, path string, inList bool) (*yaml.Node, bool, error) {
+		return v.replaceFor(n.Value, t, atLine(path, n.Line), inList, false)
+	}}
 
 	return w.walk(doc, t, "", false)
+}
+
+// escapeReferences gives each text of a written plan that looks like a
+// reference the second $ that the text had in its file, so that the plan loads
+// to the same one again.
+func escapeReferences(data []byte) ([]byte, error) {
+	doc, err := parseYAML(data)
+	if err != nil || doc == nil {
+		return data, err
+	}
+
+	w := replaceWalk{done: map[replaced]*yaml.Node{}, text: func(n *yaml.Node, _ reflect.Type, _ string, _ bool) (*yaml.Node, bool, error) {
+		escaped := *n
+		escaped.Value = referenceStartRe.ReplaceAllStringFunc(n.Value, func(start string) string { return "$" + start })
+
+		return &escaped, escaped.Value != n.Value, nil
+	}}
+
+	res, err := w.walk(doc, reflect.TypeFor[DeploymentPlan](), "", false)
+	if err != nil || res == doc {
+		return data, err
+	}
+
+	return yaml.Marshal(res)
 }
 
 // replaced is a node at a place of one kind. An anchor that is used many times
@@ -474,9 +500,12 @@ type replaced struct {
 	inList bool
 }
 
+// replaceWalk goes through a document along the types of its keys.
 type replaceWalk struct {
-	vars *variables
 	done map[replaced]*yaml.Node
+	// text gives what stands in place of an ordinary text with a ${, false
+	// when it stays. t is the type of its key.
+	text func(n *yaml.Node, t reflect.Type, path string, inList bool) (*yaml.Node, bool, error)
 }
 
 var anyType = reflect.TypeFor[any]()
@@ -526,7 +555,7 @@ func (w *replaceWalk) replaceNode(n *yaml.Node, t reflect.Type, path string, inL
 			return n, nil
 		}
 
-		value, changed, err := w.vars.replaceFor(n.Value, t, atLine(path, n.Line), inList, false)
+		value, changed, err := w.text(n, t, path, inList)
 		if err != nil || !changed {
 			return n, err
 		}
@@ -660,6 +689,24 @@ func (v *variables) unused() []string {
 		if !v.used[name] {
 			res = append(res, name)
 		}
+	}
+
+	return res
+}
+
+// variableWarnings are the variables that nothing uses. The one of a plan that
+// was written for many regions can be used in the files of another region.
+func (p *DeploymentPlan) variableWarnings() []string {
+	var res []string
+
+	for _, name := range p.unusedVariables {
+		w := fmt.Sprintf("variables: %q is not used in the plan", name)
+
+		if dir := p.Inventory.Dir; dir != "" {
+			w += fmt.Sprintf(" or in the files of its region (%s); the plans of other regions may use a variable of this name", dir)
+		}
+
+		res = append(res, w)
 	}
 
 	return res

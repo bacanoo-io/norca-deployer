@@ -54,6 +54,8 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		return err
 	}
 
+	plan.vars = vars
+
 	raw, err := cut.decode(file)
 	if err != nil {
 		return err

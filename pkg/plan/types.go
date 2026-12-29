@@ -101,6 +101,12 @@ type DeploymentPlan struct {
 	// Validate refuses such a plan: every region is its own cluster.
 	hasFederationKey bool
 
+	// vars are the variables of the plan while it is loaded, nil after that.
+	vars *variables
+
+	// unusedVariables are the names of the variables that nothing used.
+	unusedVariables []string
+
 	// dirDriverOptions are the driver options that the nodes of a role have
 	// from the defaults of inventory.dir and from client_defaults.
 	dirDriverOptions map[string]*DriverOptions

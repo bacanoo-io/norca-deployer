@@ -4,8 +4,10 @@
 package plan
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"testing"
 )
@@ -30,6 +32,54 @@ func TestExamples(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each example with the network of its nodes in cluster_cidrs loads to the same
+// plan when the network is in a variable.
+func TestExamples_Variables(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "examples", "nodes", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := regexp.MustCompile(`(?m)^ +cluster_cidrs *[:=] *\["?([0-9./]+)"?\]`)
+	tested := 0
+	for _, path := range files {
+		if info, err := os.Stat(path); err != nil || info.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cidr := network.FindSubmatch(data)
+		if cidr == nil {
+			continue
+		}
+		tested++
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			// A plan has the network with quotes and without them.
+			src := regexp.MustCompile(`"?\b`+regexp.QuoteMeta(string(cidr[1]))+`\b"?`).ReplaceAllLiteralString(string(data), `"${var.net}"`)
+			block := "variables {\n  net = \"" + string(cidr[1]) + "\"\n}\n"
+			if FormatOf(path) == FormatYAML {
+				block = "variables: {net: " + string(cidr[1]) + "}\n"
+			}
+			want, err := Parse(data, FormatOf(path), filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Parse([]byte(block+src), FormatOf(path), filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			samePlan(t, got, want)
+			if got.Tuning.Firewall == nil || !slices.Equal(got.Tuning.Firewall.ClusterCIDRs, []string{string(cidr[1])}) {
+				t.Errorf("the firewall is %+v", got.Tuning.Firewall)
+			}
+		})
+	}
+	if tested != 4 {
+		t.Errorf("%d examples have the network of the nodes, want 4", tested)
 	}
 }
 

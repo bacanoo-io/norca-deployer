@@ -20,9 +20,10 @@ import (
 // depth, the forms of the values, the tags. Every error names filename.
 //
 // The aliases and merge keys (<<) are resolved, so every key is where it
-// counts. An empty file is no error and has no document (nil).
-func readDocument(data []byte, format Format, filename string, t reflect.Type) (*yaml.Node, error) {
-	doc, err := parseDocument(data, format, filename, t)
+// counts. An empty file is no error and has no document (nil). The values of
+// vars, the variables of the plan, are in place of their references.
+func readDocument(data []byte, format Format, filename string, t reflect.Type, vars *variables) (*yaml.Node, error) {
+	doc, err := parseDocument(data, format, filename, t, vars)
 	if err != nil {
 		return nil, inFile(filename, t, err)
 	}
@@ -30,8 +31,8 @@ func readDocument(data []byte, format Format, filename string, t reflect.Type) (
 	return doc, nil
 }
 
-func parseDocument(data []byte, format Format, filename string, t reflect.Type) (*yaml.Node, error) {
-	data, err := toYAML(data, format, filename, t, repeatedAttribute, nil)
+func parseDocument(data []byte, format Format, filename string, t reflect.Type, vars *variables) (*yaml.Node, error) {
+	data, err := toYAML(data, format, filename, t, repeatedAttribute, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -50,13 +51,25 @@ func parseDocument(data []byte, format Format, filename string, t reflect.Type) 
 		return nil, fmt.Errorf("line %d: expected keys and their values", root.Line)
 	}
 
-	// The decoder says what the tests of the keys do not: a wrong form of a
-	// value, a key given twice, an anchor that contains itself.
-	if err := decodeDocument(doc, reflect.New(t).Interface()); err != nil {
+	if err := checkDocument(doc, t); err != nil {
 		return nil, err
 	}
 
-	if root = resolveAliases(root); len(root.Content) == 0 {
+	// HCL has the values already. A second time would make one of a text such
+	// as $${var.name}.
+	if format != FormatHCL {
+		if doc, err = vars.replaceIn(doc, t); err != nil {
+			return nil, err
+		}
+	}
+
+	// The decoder says what the tests of the keys do not: a wrong form of a
+	// value, a key given twice, an anchor that contains itself.
+	if err := doc.Decode(reflect.New(t).Interface()); err != nil {
+		return nil, err
+	}
+
+	if root = resolveAliases(doc); len(root.Content) == 0 {
 		return nil, nil
 	}
 
@@ -70,6 +83,10 @@ func inFile(filename string, t reflect.Type, err error) error {
 		line := ""
 		if key.line > 0 {
 			line = fmt.Sprintf("line %d: ", key.line)
+		}
+
+		if key.key == variablesKey {
+			return fmt.Errorf("%s: %sonly the plan has variables: write them there, and use them here as \"${var.name}\"", filename, line)
 		}
 
 		return fmt.Errorf("%s: %sunknown key %q (the keys of this file are %s)", filename, line, key.key, strings.Join(keysInOrder(t), ", "))
