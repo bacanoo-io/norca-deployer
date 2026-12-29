@@ -269,6 +269,7 @@ A token that is not a management token needs these rights:
 - `operator:read` for the autopilot configuration and the link CA,
 - the right to read the namespaces of the plan,
 - the right to list the secrets and Variables of `secrets.bootstrap`,
+- `node:read`, if `inventory.decommission` has an entry with `unreachable: true`,
 - for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed).
 
 With `--limit` it needs only `agent:read`, for the release of the servers.
@@ -519,15 +520,17 @@ On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of th
 
 ### Lost state
 
-If `certs/` is missing, an `apply` makes a new CA, and with `AUTO_GENERATE` also a new gossip key. The rest of the cluster does not trust agents that restart with them ("x509: certificate signed by unknown authority", "No cluster leader").
+If `certs/` is missing, an `apply` makes a new CA. The rest of the cluster does not trust agents that restart with its certificates ("x509: certificate signed by unknown authority", "No cluster leader").
 
-So `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. It does this after it connected to the nodes and before it changes anything. If a node was set up with another CA, the run stops. The error names the nodes and the SHA-256 fingerprints of both CAs. Nothing is changed on a node, and the new CA and gossip key are not kept. Then do one of these:
+So `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. It does this after it connected to the nodes and before it changes anything. If a node was set up with another CA, the run stops. The error names the nodes and the SHA-256 fingerprints of both CAs. Nothing is changed on a node, and the new CA is not kept. Then do one of these:
 
 - Restore `certs/` and `.norca-deployer/` from a backup of the directory that set up the cluster. If their files are encrypted, the deployer also needs the same [master key](security.md#the-master-key), which is in neither of these directories.
 - Set `security.pki.ca_cert_path` and `ca_key_path` to the CA of the cluster, and `security.gossip_encryption_key` to its gossip key.
 - To set up a new cluster, decommission the nodes, or remove Norca from them.
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has, because the deployer does not rotate the CA of a running cluster.
+
+If the CA is there and only `.norca-deployer/` is lost, `apply` stops too, when the plan has `AUTO_GENERATE` for the gossip key and a server has one. Restore the directory from a backup, or set `security.gossip_encryption_key` to the value of `encrypt` in the `norca.hcl` of a server. `secret encrypt` encrypts it for the plan. The list of installed nodes and the management token are in this directory too, so the backup is the better way.
 
 ### State of an earlier cluster
 

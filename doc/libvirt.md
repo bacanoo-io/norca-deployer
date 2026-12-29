@@ -269,7 +269,7 @@ A VM host trusts only the VM hosts of its own region. There is no migration acro
 
 A VM host keeps the CA at `/etc/pki/CA/cacert.pem`. If the apply finds that the VM hosts trust another CA than the one it has (the `certs/` directory was lost and the apply made a new CA), it refuses before any change. So the VM hosts are not split into those with the old and those with a new CA. The message names the VM hosts and gives three ways out:
 
-- Restore `certs/` (and `.norca-deployer/`, for the master key) from a backup of the directory that set the VM hosts up.
+- Restore `certs/` from a backup of the directory that set the VM hosts up. If the key of the CA is encrypted, the deployer also needs the same [master key](security.md#the-master-key), which is not in `certs/`.
 - Set `ca_cert_path` and `ca_key_path` to the libvirt CA of the region.
 - Turn `migration` off and apply, which deletes the TLS files that the deployer wrote. Then turn it on again, to set the VM hosts up with a new CA.
 

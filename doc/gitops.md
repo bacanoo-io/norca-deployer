@@ -220,7 +220,7 @@ policy {
 ```
 
 - With `mode = "apply"`, the servers apply the stack. With `mode = "plan-only"`, the run stops after the plan and logs it: the releases to install, upgrade and remove, the secrets and the generated values.
-- `prune = true` uninstalls the releases that the stack owns and that are no longer in it. Without it they stay, and the plan says so. If a stack differs from the cluster only by such releases, it is in sync.
+- `prune = true` uninstalls the releases that the stack owns and that are no longer in it. Without it they stay, and the plan says so. If a stack differs from the cluster only by such releases, it is in sync. For a workbook binding with `prune = true`, the token needs the right to list the releases of all namespaces, because a run that cannot list them fails.
 - `prune_data = true`, together with `prune`, lets a run delete data. If an apply would delete a namespace that has secrets or secret engines, the plan says how many of each would go. Without `prune_data`, the run then fails at the plan, before anything is applied, and names the namespaces. With `prune_data`, the secrets and secret engines are deleted with the namespace, and you cannot restore them. For a workbook binding, `prune_data` is what `--prune-data` is for `workbook apply`: it also allows the deletes of Variables, CSI volumes and Consul KV keys.
 - `full = true` sends every stack of a run to the servers, which plan it. Without it, a run sends only the stacks that changed since their last apply (see [Only the stacks that changed](#only-the-stacks-that-changed)).
 
@@ -248,7 +248,7 @@ The status holds the phase, the last commit that was seen, applied and good, the
 
 Beside the webhook, the daemon asks the Git host for the head of the branch or tag of the binding every `poll_interval`, with a jitter. It asks as `git ls-remote` does, with the credentials of the binding. If the head is not the good commit, the poll starts a run, as a push does. In this way the daemon catches up with a webhook that was lost. This is so only for the tag or branch that the poll follows. If the webhook of a new tag, or of another branch that a filter lets in, is lost, the poll does not find it. Deliver the webhook again from the Git host.
 
-The `filter_tags` or `filter_branches` of a binding can deploy another tag or branch than the one that the binding names. The poll then follows the deployed tag or branch, which the status keeps as `lastGoodRef`. So the poll never puts the head of the branch of the binding in place of a tag that the webhook deployed. A push to the branch of the binding, or `gitops sync`, makes this branch the polled one again.
+The `filter_tags` or `filter_branches` of a binding can deploy another tag or branch than the one that the binding names. From this push on, the binding follows the pushed tag or branch, which the status names as `followedRef`. The poll, the retry of a failed run, the change window and `gitops rollback` all use it. So the poll never puts the head of the branch of the binding in place of a tag that the webhook deployed. A push to the branch of the binding, or `gitops sync`, makes this branch the polled one again.
 
 The filters do not replace the `branch` of the binding. A binding that has only `filter_tags` still follows its `branch` (by default `main`). Before the webhook deployed the first tag, the poll applies the head of this branch, and every push to it is applied. If only released versions may reach the cluster, set `branch` to a branch that has only released commits, or name the version with `ref`.
 
@@ -256,13 +256,13 @@ The filters do not replace the `branch` of the binding. A binding that has only 
 
 ### Retries and the phase Degraded
 
-A run is retried if its failure can pass by itself: the servers or the Git host cannot be reached, the answer is a 5xx or a 429, or there is a time-out. The first retry comes after 1 minute, and the wait doubles up to 30 minutes. A stack that the servers refuse, a failed operation and a failed signature check wait for a new commit.
+A run is retried if its failure can pass by itself: the servers or the Git host cannot be reached, the answer is a 5xx or a 429, or there is a time-out. The first retry comes after 1 minute at the earliest, and this wait doubles up to 30 minutes. The poll starts the retry, so it comes with the first poll after the wait. With `poll_interval = "off"` or `--no-poll`, nothing is retried before the next push or `gitops sync`. A new tag whose run failed is retried too. The binding does not go back to the version before by itself. A stack that the servers refuse, a failed operation and a failed signature check wait for a new commit.
 
 After `max_failures` failed runs of a commit in a row, the binding is `Degraded`. The daemon still watches the binding, but it stops retrying that commit. A new commit runs, and so does `gitops sync`.
 
 ### Pause
 
-`gitops pause` stops the runs of a binding, also those of pushes and polls. The daemon still watches the binding.
+`gitops pause` stops the runs of a binding in the daemon, also those of pushes and polls. The daemon still watches the binding. The pause holds until `gitops resume`, also if `gitops rollback` paused the binding before.
 
 ### Approval
 
@@ -294,7 +294,7 @@ If a stack must not go ahead of an approval, put it into a later commit, and pus
 
 ### The change window
 
-With `policy.window`, the daemon applies a binding only inside the window. `apply` and `gitops run` do not look at the window (see [On apply](#on-apply)). A run outside the window only plans, and the status says when the window opens (`Window:` in `gitops status`). When the window opens, a run applies the head of the branch.
+With `policy.window`, the daemon applies a binding only inside the window. `apply` and `gitops run` do not look at the window (see [On apply](#on-apply)). A run outside the window only plans, and the status says when the window opens (`Window:` in `gitops status`). When the window opens, a run applies the head of the tag or branch that the binding follows. If `filter_tags` or `filter_branches` let in a push before the window, this is the tag or branch of the last such push.
 
 `gitops sync` applies outside the window too, because a person asked for it. Drift is not healed outside the window. The first drift check inside the window heals it.
 
@@ -418,7 +418,7 @@ If the destroy fails, the object stays paused. `gitops resume --object` lets the
 
 `gitops rollback <binding>` applies the last good commit of the binding, or the commit that you give with `--commit C`. If a later commit failed (an apply or a test), the last good commit is the last applied one. Otherwise it is the one that was applied before the last.
 
-The rollback checks the signature of this commit as a run does. It pauses the binding until a commit other than the head of that moment arrives, so the next poll does not apply the head again. `gitops resume` ends the pause at once.
+The rollback checks the signature of this commit as a run does. It pauses the binding until the tag or branch that the binding follows gets another commit, or until another tag is pushed that `filter_tags` lets in. So the next poll does not apply the head again. `gitops resume` ends the pause at once.
 
 If the run of a binding only plans (the mode is `plan-only`, or the commit has a freeze file), the binding is not rolled back. The command fails and leaves the status alone.
 
@@ -439,7 +439,7 @@ binding "platform" {
 ```
 
 - `public_keys` are armored PGP public keys, inline or with `!file:`. Only PGP signatures count. A commit that is signed with an SSH key or an X.509 certificate is refused.
-- A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed commit. The rule for a tag is also the rule for a `ref` that names a tag, by its name or by its full name (`refs/tags/v1`). It holds on every path (the poll, the webhook, `gitops sync`, a heal and a rollback).
+- A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed commit. The rule for a tag is also the rule for a `ref` that names a tag, by its name or by its full name (`refs/tags/v1`). It holds on every path (the poll, the webhook, `gitops sync`, a heal and a rollback). A rollback and a heal also accept a commit that a signed tag of `filter_tags` points at.
 - Only the fetched commit is checked, and not its history. So an unsigned ancestor is accepted.
 - An archive has no signatures, so a binding with a `verify` block always clones the repository. This takes longer and needs more memory.
 - If the check fails, the run stops. This is so in `apply`, in `gitops run` and in the daemon, where the logs show the failure. If the check succeeds, the logs show it with the phase `VERIFY`.
@@ -449,7 +449,7 @@ binding "platform" {
 
 ## On apply
 
-`apply` runs every binding after the stack of the plan. It fetches the stack of the binding, and the servers plan it. If the stack is not in sync, it is applied, or with `plan-only` its plan is shown. `apply` does this through the CLI of the first server, which must run Linux.
+`apply` runs every stack binding after the stack of the plan. It skips a workbook binding and says so, because only `gitops daemon` and `gitops run` can apply one. For a stack binding, it fetches the stack of the binding, and the servers plan it. If the stack is not in sync, it is applied, or with `plan-only` its plan is shown. `apply` does this through the CLI of the first server, which must run Linux.
 
 `apply` and `gitops run` do not read the status of a binding. So they also apply a binding that is paused, rolled back or destroyed, and they apply outside the change window. They take the head of the `branch` of the binding, also if the webhook deployed a tag. Only a [freeze file](#the-freeze-file) or `mode = "plan-only"` stops them. Commit a freeze file before you run `apply` during an incident.
 

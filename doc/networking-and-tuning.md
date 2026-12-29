@@ -204,6 +204,8 @@ Allocation ports of host network mode are allowed from `ephemeral_cidrs` (`INPUT
 > - With ufw or firewalld, the deployer loads the table `inet norca` with only that `forward` filter and no `input` chain, because ufw and firewalld filter the input side. For ufw, it does this only if ufw denies incoming traffic, that is, with `default_deny`, or with an active ufw that has `deny (incoming)` or `reject (incoming)`.
 > - iptables never filters bridge mode (its `INPUT` policy stays `ACCEPT`).
 >
+> With `default_deny`, bridge mode is closed with each of these backends that filters: only the sources of `extra_ports` and `open_ephemeral_ports` reach the mapped ports of allocations. Without `default_deny`, these ports are open to every source if the plan has no `open_ephemeral_ports`, although ufw or firewalld denies incoming traffic. `apply` warns about it, and `plan` shows it in the line `Bridge mode:`.
+>
 > With ufw or firewalld, the deployer warns in these cases:
 >
 > - The node has no `nft`. The deployer then does not load the table.
@@ -277,7 +279,11 @@ firewalld has no comments, so the deployer records the ports and rich rules that
 
 - Earlier versions of the deployer set `DEFAULT_FORWARD_POLICY="ACCEPT"` in `/etc/default/ufw`. ufw then does not filter forwarded traffic, and the deployer warns. We recommend that you set it back to `DROP`. The policy does not limit bridge mode in either case, because the table `inet norca` does that.
 - Ports that the Docker daemon itself publishes, and not the bridge mode of Norca, bypass ufw through the iptables chains of Docker. On a node without `nft`, the mapped ports of the bridge mode of Norca bypass it too (see above). Keep such services off public interfaces.
-- Firewall problems other than a failed `default_deny` are warnings and do not stop the node.
+- Most firewall problems are warnings and do not stop the node. These problems stop it:
+  - With `default_deny`, the node has no `nft`, no ufw and no running firewalld.
+  - With `default_deny`, `nft` refuses the table of the nftables backend.
+  - With `default_deny`, ufw refuses the policy, cannot be turned on, or refuses the rule for an SSH port. The step then ends before ufw denies anything.
+  - With the nftables backend, the deployer cannot write the file of the table or its boot unit or service.
 
 ## Kernel tuning (Linux)
 

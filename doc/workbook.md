@@ -752,7 +752,7 @@ Otherwise the command names the differences as a stale plan (exit code 3).
 
 A plan that does less than the saved one, and has no change of its own, counts as the same. The reason is that a release or a secret that the saved plan changed may be unchanged by now. So you can finish an interrupted apply of the plan with the same file. A stack that the saved plan did not send was approved as one that changes nothing. If the new plan has this stack, the stack may only keep what it has.
 
-`workbook apply plan.json` plans in the same way as the saved plan was made: with `--full` if it was made with it. A different `--full` on its command line is a usage error. The plan of the apply of each stack is compared with the saved one again.
+`workbook apply plan.json` plans in the same way as the saved plan was made: with `--full` if it was made with it. Give it the same `--prune`, `--prune-jobs` and `--prune-data` as `workbook plan`, because these flags are the consent to a delete. Other prune flags, or a different `--full`, are a usage error (exit code 2), which names the flags of the plan. Also give the same `--stack`, `--namespace`, `--region` and `--on-failure` again. The plan of the apply of each stack is compared with the saved one again.
 
 `--replan` only says whether the saved plan still holds. It needs `PLAN_FILE`. Without it, the command is a usage error, and not an apply.
 

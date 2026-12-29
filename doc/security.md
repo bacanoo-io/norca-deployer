@@ -173,7 +173,7 @@ A run with another master key stops with an error that says so. If an `apply` fi
 
 The deployer reads the certificate on every run, to compare its fingerprint with the root of the region. `apply` also reads the key on every run and checks that it is the key of the certificate. So if the master key is missing or is another one, `apply` stops at once, and not two years later when the intermediate is due.
 
-`gitops run` and `gitops daemon` read the key only to sign an intermediate, that is, the first one of a region and each renewal. So they need the master key only for those.
+`gitops run` and `gitops daemon` read the key to sign an intermediate. They do this for the first one of a region, at each renewal, and when the region switches to another root. In a rotation, they also make the next root. If the key of the root is encrypted, only a run with the same master key can do this. A run without it warns that the next root is due and goes on.
 
 ### A region with an intermediate keeps its root
 
@@ -203,7 +203,7 @@ The deployer reads the files of [admission webhooks](configuration.md#admission)
 
 `security.gossip_encryption_key` accepts:
 
-- `AUTO_GENERATE`: the deployer generates a 32-byte key once and stores it in `.norca-deployer/gossip.key`. If a master key exists, the file is encrypted. Every plan in the same directory uses the same key. A plan in a directory of its own has a key of its own, which we recommend for each region ([Multi-region](multi-region.md)).
+- `AUTO_GENERATE`: the deployer generates a 32-byte key once and stores it in `.norca-deployer/gossip.key`. If this file is lost and the servers have a key, `apply` stops (see [Lost state](how-apply-works.md#lost-state)). If a master key exists, the file is encrypted. Every plan in the same directory uses the same key. A plan in a directory of its own has a key of its own, which we recommend for each region ([Multi-region](multi-region.md)).
 - A base64 key of 16, 24 or 32 bytes, or an `!enc:v1:...` secret.
 - An empty value: no gossip encryption.
 
@@ -353,7 +353,7 @@ The modes in this list protect the files on Linux and macOS. On Windows they hav
 
 - `init` writes the plan with mode 0600. It overwrites an existing file only with `--force`.
 - `secret create-key` never overwrites an existing key, because this key decrypts your existing secrets. Do not lose the key. Without it, nobody can read the encrypted CA key and the encrypted link root key.
-- `ca_dir` of `security.region_links` has `link-root.pem` (mode 0644, public) and `link-root.key` (mode 0600). If there is a master key, the key file is encrypted with it. During a rotation it also has `link-root-next.pem` and `link-root-next.key` (with the same modes) and `link-rotation.json` (mode 0644). Only a rotation replaces the root. When a master key exists, the deployer encrypts a key that is in the clear.
+- `ca_dir` of `security.region_links` has `link-root.pem` (mode 0644, public) and `link-root.key` (mode 0600). If there is a master key, the key file is encrypted with it. During a rotation it also has `link-root-next.pem` and `link-root-next.key` (with the same modes) and `link-rotation.json` (mode 0644). Only a rotation replaces the root. When a master key exists, `apply` encrypts a `link-root.key` or `link-root-next.key` that is in the clear. If such a key was committed to Git, it stays in the history of the repository. Then replace the root with `norca-deployer pki rotate-link-root --immediately`.
 - These key files are always plain text (mode 0600), also if there is a master key, because the one who uses them needs the key itself:
   - `certs/<name>-ca-key.pem` of `pki issue-intermediate`.
   - `certs/node-ca-<region>-key.pem` of `pki issue-node-ca`.

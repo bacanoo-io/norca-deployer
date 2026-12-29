@@ -164,7 +164,7 @@ norca-deployer workbook plan -d cluster-config --detailed-exitcode --format json
 
 Post the summary on the pull request.
 
-In the merge job, run `workbook apply -d cluster-config plan.json`. If the plan does not match the cluster or the workbook anymore, the command refuses it (exit code 3).
+In the merge job, run `workbook apply -d cluster-config plan.json`. If the plan was made with `--prune`, `--prune-jobs` or `--prune-data`, give the same flags here. If the plan does not match the cluster or the workbook anymore, the command refuses it (exit code 3).
 
 A `CODEOWNERS` file gives `shared/` and `modules/` to the platform team, `namespaces/<ns>/` to the team of the namespace, and `stacks/<name>/` to its owner.
 

@@ -360,7 +360,7 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
 
 `pause` sets `spec.paused` and `spec.pause_reason`. The Binding goes to `Paused`, and neither a push nor a poll runs it.
 
-`resume` ends the pause and also clears the failures, so a Binding that stopped at `max_failures` runs again. If you change the spec while the Binding is paused, for example its values or its policy, the Binding runs when the pause ends.
+`resume` ends the pause and also clears the failures, so a Binding that stopped at `max_failures` runs again. If you change the spec while the Binding is paused, for example its values or its policy, the Binding runs when the pause ends. It then runs the tag or branch that it follows. Only a sync request goes back to the branch of the spec.
 
 `sync` sets a new `spec.sync_request`, so that the operator runs the Binding once. A paused Binding does not run on this request, so `resume` it first.
 
