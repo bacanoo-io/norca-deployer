@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
@@ -215,5 +216,62 @@ func TestApplyLimit_LoginForAnAddress(t *testing.T) {
 		if want := "[WARN] firewall: the address of c2 is not known, as it was not read (connection error: "; !strings.Contains(out, want) || !strings.Contains(out, "no SSH agent at SSH_AUTH_SOCK (") {
 			t.Errorf("%s: printed\n%s", name, out)
 		}
+	}
+}
+
+// Nobody touches the token for a server that a run about a client only asks. The server can be
+// well, so the run does not go on without it as without one that does not answer. The time that
+// the run gives the server stands still while the agent signs for others.
+func TestLimit_ServerWaitsForTheAgent(t *testing.T) {
+	const limit = time.Second
+	key := sshtest.NewPrivateKey(t)
+	node := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	for _, tt := range []struct {
+		name    string
+		agent   func(*testing.T, *sshtest.Agent)
+		servers []int    // those with a login that needs the agent
+		want    []string // parts of the error, none when the run goes on
+	}{
+		{"no touch for one of three", func(t *testing.T, a *sshtest.Agent) { a.WaitForTouch(t) }, []int{1},
+			[]string{"node [10.0.0.2]: ", "the SSH agent did not answer within 1s (a key on a token waits for a touch)"}},
+		{"a slow card", func(_ *testing.T, a *sshtest.Agent) { a.OneByOne(limit / 2) }, []int{0, 1, 2}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.agent(t, useAgent(t, key))
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			setReadLimit(t, limit)
+			for _, i := range tt.servers {
+				c.plan.Inventory.Masters[i].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPort: node.Port, SSHAgent: true, HostKeyChecking: config.HostKeyOff}
+			}
+			for name, run := range map[string]func(*Runner) error{
+				"apply": func(r *Runner) error { return r.Apply(t.Context()) },
+				"plan": func(r *Runner) error {
+					if _, err := r.Preview(t.Context(), ""); err != nil {
+						return err
+					}
+					for _, refusal := range r.Notes().Refusals {
+						return errors.New(refusal.Reason)
+					}
+					return nil
+				},
+			} {
+				r := c.runner()
+				r.Selection, r.AcceptRelease = selected(t, c.plan, "c1"), true
+				loginFirst(r, node)
+				var err error
+				out := captureStdout(t, func() { err = run(r) })
+				if (err == nil) != (tt.want == nil) {
+					t.Errorf("%s: %v\n%s", name, err, out)
+				}
+				for _, want := range tt.want {
+					if err != nil && !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: %v, want %q", name, err, want)
+					}
+				}
+				if strings.Contains(out, "does not answer") {
+					t.Errorf("%s: printed\n%s", name, out)
+				}
+			}
+		})
 	}
 }

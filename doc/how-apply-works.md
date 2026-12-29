@@ -352,7 +352,7 @@ If a server does not answer, the run stops in these cases:
 - Half or more of the servers in the plan do not answer. In a plan with one or two servers, one is enough.
 - No server that answers knows a leader.
 
-A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then. A login that cannot work also stops the run, for example with a [certificate](configuration.md#ssh-agent-and-certificates) that ended. Then nobody knows whether the server answers.
+A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then. A login that fails on your machine also stops the run, for example when a [certificate](configuration.md#ssh-agent-and-certificates) ended or nobody touched a token. Then nobody knows whether the server answers.
 
 ### plan and status with --limit
 

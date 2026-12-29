@@ -112,6 +112,9 @@ type Runner struct {
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions
 
+	// connecting are the limits for the connections of the nodes that the run only reads.
+	connecting connectLimits
+
 	// leftOutConns are the connections of the nodes that an apply is not about
 	// (connectLeftOut).
 	leftOutConns map[*config.NodeConfig]connector.Connector
@@ -1440,9 +1443,7 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		HostKeyCallback: hostKeyCallback,
 		Windows:         isWin,
 		MaxAnswer:       r.maxAnswer(node),
-	}
-	if r.reading != nil {
-		opts.Outer = r.reading.countdownOf(node)
+		Outer:           r.connecting.of(node),
 	}
 	if err := r.throughBastion(&c, &opts); err != nil {
 		return nil, err

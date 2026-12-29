@@ -87,6 +87,48 @@ func TestSilent_Connect(t *testing.T) {
 	}
 }
 
+// The SSH agent is a program of this machine. When it is away, or does not answer in time, nobody
+// knows whether the node answers: that node is not silent, and neither is one behind a bastion
+// whose login waits for the agent.
+func TestSilent_Agent(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	public := sshtest.PublicKeyOf(t, key)
+	for _, tt := range []struct {
+		name   string
+		silent bool
+		agent  func(t *testing.T)
+		node   sshtest.Options
+	}{
+		{"nobody touches the token", false, func(t *testing.T) { useAgent(t, key).WaitForTouch(t) }, sshtest.Options{Key: public}},
+		{"the agent says nothing", false, func(t *testing.T) { t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr) }, sshtest.Options{Key: public}},
+		{"the agent has the questions of others", false, func(t *testing.T) { useAgent(t, key); takeTurns(t) }, sshtest.Options{Key: public}},
+		{"the agent hangs up", false, func(t *testing.T) { useAgent(t, key).HangUp(func() {}) }, sshtest.Options{Key: public}},
+		{"no agent", false, func(t *testing.T) { t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none")) }, sshtest.Options{Key: public}},
+		{"the agent does not have the key", false, func(t *testing.T) { useAgent(t) }, sshtest.Options{Key: public}},
+		{"the machine says nothing", true, func(t *testing.T) { useAgent(t, key) }, sshtest.Options{Silent: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.agent(t)
+			srv := sshtest.Start(t, tt.node)
+			login := Login{User: "deploy", Agent: true}
+			direct, through := nodeOptions(srv, login), nodeOptions(sshtest.Start(t, sshtest.Options{}), Login{User: "deploy", Password: "x"})
+			bastion := bastionOptions(srv, login)
+			direct.Timeout, through.Timeout, bastion.Timeout = time.Second, 5*time.Second, time.Second
+			tun, err := NewSSHTunnel(bastion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tun.Close()
+			through.Dial = tun.DialContext
+			for name, opts := range map[string]SSHOptions{"node": direct, "bastion": through} {
+				if _, err := NewSSHConnector(opts); err == nil || Silent(err) != tt.silent {
+					t.Errorf("%s: silent is %t for %v", name, !tt.silent, err)
+				}
+			}
+		})
+	}
+}
+
 // A connection that broke is silent for all that follows, and a command that failed is an answer.
 func TestSilent_Commands(t *testing.T) {
 	started, wait := make(chan struct{}), make(chan struct{})

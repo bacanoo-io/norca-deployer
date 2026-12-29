@@ -140,6 +140,13 @@ var (
 	errAgentRefuses = errors.New("the SSH agent refuses the connection, as it ended or too many programs ask it")
 )
 
+// agentFault is a fault of the SSH agent, which is a program of this machine: it says nothing
+// about the machine to log in to (Silent).
+type agentFault struct{ err error }
+
+func (f *agentFault) Error() string { return f.err.Error() }
+func (f *agentFault) Unwrap() error { return f.err }
+
 // agentLine asks the SSH agent for one login, or for a check of logins. Each question has a
 // connection that is open only until the answer, so a login that waits for its machine holds
 // none.
@@ -182,16 +189,24 @@ func (l *agentLine) silent(cause error) error {
 
 	switch {
 	case errors.Is(wait, errAgentWaits):
-		return fmt.Errorf("%w within %s (a key on a token waits for a touch): %w", wait, l.patience, cause)
+		return &agentFault{fmt.Errorf("%w within %s (a key on a token waits for a touch): %w", wait, l.patience, cause)}
 	case errors.Is(wait, errAgentBusy):
-		return fmt.Errorf("%w, and gave no answer within %s: %w", wait, l.patience, cause)
+		return &agentFault{fmt.Errorf("%w, and gave no answer within %s: %w", wait, l.patience, cause)}
 	default:
-		return fmt.Errorf("%w: %w", wait, cause)
+		return &agentFault{fmt.Errorf("%w: %w", wait, cause)}
 	}
 }
 
-// ask connects to the agent and asks one question.
+// ask connects to the agent and asks one question. Its error is an agentFault.
 func (l *agentLine) ask(question func(agent.ExtendedAgent) error) error {
+	if err := l.tryAsk(question); err != nil {
+		return &agentFault{err}
+	}
+
+	return nil
+}
+
+func (l *agentLine) tryAsk(question func(agent.ExtendedAgent) error) error {
 	for _, limit := range l.limits {
 		limit.pause()
 		defer limit.resume()

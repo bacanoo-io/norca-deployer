@@ -163,8 +163,6 @@ type reading struct {
 	// secrets are what the run decrypted or read (keepSecret).
 	secrets []string
 	conns   []connector.Connector
-	// connecting are the limits of the connections, by the key of the node.
-	connecting map[string]*connector.Countdown
 }
 
 // openReadOnly makes the run one that only reads, until closeReadOnly. A runner
@@ -468,7 +466,7 @@ func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) 
 	if err := r.loginFault(node); err != nil {
 		return nil, err
 	}
-	conn, err := connector.Limited(rd.ctx, rd.countdown(node), func() (connector.Connector, error) { return r.connect(node) })
+	conn, err := connector.Limited(rd.ctx, r.connecting.add(node, rd.limit), func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {
 		return nil, err
 	}
@@ -480,23 +478,31 @@ func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) 
 	return connector.Preview(conn), nil
 }
 
-// countdown makes the limit for the connection of a node, and countdownOf returns it to the login,
-// which lets it stand still while it waits for the SSH agent.
-func (rd *reading) countdown(node *config.NodeConfig) *connector.Countdown {
-	limit := connector.NewCountdown(rd.limit)
-	rd.mu.Lock()
-	defer rd.mu.Unlock()
-	if rd.connecting == nil {
-		rd.connecting = map[string]*connector.Countdown{}
+// connectLimits are the limits for the connections of the nodes that a run only reads, by the key
+// of the node. The login of a node gets its limit, and lets it stand still while it waits for the
+// SSH agent.
+type connectLimits struct {
+	mu   sync.Mutex
+	each map[string]*connector.Countdown
+}
+
+// add makes the limit for the connection of a node. connector.Limited starts it.
+func (l *connectLimits) add(node *config.NodeConfig, d time.Duration) *connector.Countdown {
+	limit := connector.NewCountdown(d)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.each == nil {
+		l.each = map[string]*connector.Countdown{}
 	}
-	rd.connecting[config.NodeKey(node)] = limit
+	l.each[config.NodeKey(node)] = limit
 	return limit
 }
 
-func (rd *reading) countdownOf(node *config.NodeConfig) *connector.Countdown {
-	rd.mu.Lock()
-	defer rd.mu.Unlock()
-	return rd.connecting[config.NodeKey(node)]
+// of is the limit for the connection of a node, nil for one that the run is about.
+func (l *connectLimits) of(node *config.NodeConfig) *connector.Countdown {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.each[config.NodeKey(node)]
 }
 
 // hostKeys is the host key check of a connection. A run that only reads keeps

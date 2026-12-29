@@ -141,9 +141,13 @@ func OfReading(err error) bool {
 
 // Silent says that err is that of a node which does not answer: nothing takes the connection, or it
 // broke, or an answer did not come in time. An answer that is a fault is none, such as a host key
-// that changed or a login that was refused, and so is the end of the run.
+// that changed or a login that was refused, and so is the end of the run. A fault of the SSH agent
+// of this machine, or its silence, says nothing about the node.
 func Silent(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if _, ok := errors.AsType[*agentFault](err); ok {
 		return false
 	}
 	// The bastion answered. It says that it cannot reach the node, or that it does not try.

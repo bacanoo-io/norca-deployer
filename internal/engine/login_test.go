@@ -609,6 +609,13 @@ func agentCluster(t *testing.T, key string, clients int) *Runner {
 		c.plan.Inventory.Clients[i].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPort: node.Port, SSHAgent: true, HostKeyChecking: config.HostKeyOff}
 	}
 	r := c.runner()
+	loginFirst(r, node)
+	return r
+}
+
+// loginFirst lets a runner log in to a real SSH server for each node with ssh_agent, before it
+// gets the connection of the test.
+func loginFirst(r *Runner, node *sshtest.Server) {
 	inner := r.connect
 	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
 		if n.Connection.SSHAgent {
@@ -622,7 +629,6 @@ func agentCluster(t *testing.T, key string, clients int) *Runner {
 		}
 		return inner(n)
 	}
-	return r
 }
 
 // The time that a status gives a node is not used up while the agent signs for other nodes.
