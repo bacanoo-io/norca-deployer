@@ -35,8 +35,8 @@ type redactor struct {
 	words []string
 	// escaped are all of them, as hideEscaped compares them.
 	escaped []string
-	// anyWord and anyEscaped change a text that has one of them. To look for each of
-	// ten thousand in each line takes minutes, and this looks for all at once.
+	// anyWord and anyEscaped change a text that has one of them. They look for all at
+	// once: a line without a secret costs the same with ten thousand of them.
 	anyWord, anyEscaped *strings.Replacer
 }
 
