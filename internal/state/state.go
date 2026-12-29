@@ -9,13 +9,16 @@ package state
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -33,6 +36,10 @@ type Store struct {
 	readOnly bool
 	// Out receives what the store says; nil is the standard output.
 	Out io.Writer
+
+	mu sync.Mutex
+	// userFiles are the digests of the files of the user that the store read, by their path.
+	userFiles map[string][sha256.Size]byte
 }
 
 func (s *Store) out() io.Writer {
@@ -88,7 +95,7 @@ func (s *Store) KnownHostsPath() string { return s.Path("known_hosts") }
 // one of OpenReadOnly), so that a master key made later protects every secret
 // and not only the ones written after it.
 func (s *Store) ReadSecret(path string) (string, bool, error) {
-	val, encrypted, ok, err := s.readSecret(path)
+	val, encrypted, ok, err := s.readSecret(path, os.ReadFile)
 	if err != nil || !ok || encrypted || s.vault == nil || s.readOnly {
 		return val, ok, err
 	}
@@ -107,14 +114,47 @@ var ErrNoMasterKey = errors.New("no master key is available")
 // rewritten. The line breaks at the ends go, those inside the encrypted
 // content too: a token with one is not the token.
 func (s *Store) ReadUserSecret(path string) (string, bool, error) {
-	val, _, ok, err := s.readSecret(path)
+	val, _, ok, err := s.readSecret(path, s.ReadUserFile)
 	return strings.TrimSpace(val), ok, err
+}
+
+// ReadUserFile reads a file that belongs to the user as it is. Like ReadUserSecret it notes
+// what the file had, for ChangedUserFiles.
+func (s *Store) ReadUserFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.userFiles == nil {
+		s.userFiles = map[string][sha256.Size]byte{}
+	}
+	if _, ok := s.userFiles[path]; !ok { // what was read first is in use too
+		s.userFiles[path] = sha256.Sum256(data)
+	}
+	return data, nil
+}
+
+// ChangedUserFiles are the files of the user that this store read and that are others now,
+// or cannot be read any more.
+func (s *Store) ChangedUserFiles() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var changed []string
+	for path, old := range s.userFiles {
+		if data, err := os.ReadFile(path); err != nil || sha256.Sum256(data) != old {
+			changed = append(changed, path)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // readSecret reads a secret file and decrypts encrypted content; encrypted
 // reports whether the file was encrypted, ok whether it exists.
-func (s *Store) readSecret(path string) (val string, encrypted, ok bool, err error) {
-	data, err := os.ReadFile(path)
+func (s *Store) readSecret(path string, read func(string) ([]byte, error)) (val string, encrypted, ok bool, err error) {
+	data, err := read(path)
 	if os.IsNotExist(err) {
 		return "", false, false, nil
 	}

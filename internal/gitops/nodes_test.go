@@ -405,6 +405,43 @@ func TestNodeCheck_First(t *testing.T) {
 	}
 }
 
+// A check that was overtaken by a change of the files that it read is neither a result nor a
+// failure: an entry says it, and all that was known stays.
+func TestNodeCheck_Void(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var res NodeCheckResult
+		d, sent := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return res, nil })
+		run := func(r NodeCheckResult, want string) {
+			t.Helper()
+			res = r
+			d.nodes.pass(t.Context())
+			synctest.Wait()
+			entries := d.logger.All()
+			if e := entries[len(entries)-1]; e.Details != want || e.Phase != PhaseNodes || e.Trigger != "node-check" || e.Error != "" {
+				t.Errorf("%+v\nwant %s", e, want)
+			}
+		}
+		void := NodeCheckResult{Void: "certs/ca.pem changed\npassword=hunter22222"}
+		const said = "The nodes were not compared with the plan: certs/ca.pem changed password: [REDACTED]"
+		run(void, said)
+		run(NodeCheckResult{Nodes: []CheckedNode{differs("a", "1"), same("b")}},
+			"2 nodes compared with the plan, for the first time since the start: 1 differs. Differs: a (update /etc/norca.d/norca.hcl)")
+		if got := sent.take("all"); len(got) != 1 {
+			t.Fatalf("events %q", got)
+		}
+		before := nodeLines(d)
+		run(void, said)
+		if after := nodeLines(d); !slices.Equal(before, after) {
+			t.Errorf("metrics %q, before %q", after, before)
+		}
+		run(NodeCheckResult{Nodes: []CheckedNode{gone("a"), same("b")}},
+			"2 nodes compared with the plan: 1 differs, 1 not reached. Differs: a (update /etc/norca.d/norca.hcl). Not reached: a (connection refused)")
+		if got := sent.take("all"); len(got) != 0 {
+			t.Errorf("events %q", got)
+		}
+	})
+}
+
 // A node with nothing but an open restart is not called well, and does not count before the
 // next check finds it too.
 func TestNodeCheck_RestartOpen(t *testing.T) {

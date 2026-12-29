@@ -39,7 +39,7 @@ func resolveAdmissionFiles(plan *config.DeploymentPlan, store *state.Store) ([]a
 	for _, w := range plan.Admission.Webhooks {
 		what := "admission.webhooks[" + w.Name + "]"
 		if w.CAFile != "" {
-			data, err := readCertificates(plan.ResolveLocalPath(w.CAFile))
+			data, err := readCertificates(store, plan.ResolveLocalPath(w.CAFile))
 			if err != nil {
 				return nil, fmt.Errorf("%s: ca_file: %w", what, err)
 			}
@@ -48,7 +48,7 @@ func resolveAdmissionFiles(plan *config.DeploymentPlan, store *state.Store) ([]a
 		if w.CertFile == "" {
 			continue
 		}
-		cert, err := readCertificates(plan.ResolveLocalPath(w.CertFile))
+		cert, err := readCertificates(store, plan.ResolveLocalPath(w.CertFile))
 		if err != nil {
 			return nil, fmt.Errorf("%s: cert_file: %w", what, err)
 		}
@@ -73,8 +73,8 @@ func resolveAdmissionFiles(plan *config.DeploymentPlan, store *state.Store) ([]a
 
 // readCertificates reads a PEM file that must hold certificates only, at
 // least one.
-func readCertificates(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+func readCertificates(store *state.Store, path string) ([]byte, error) {
+	data, err := store.ReadUserFile(path)
 	if err != nil {
 		return nil, err
 	}

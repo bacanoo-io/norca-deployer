@@ -37,17 +37,28 @@ func nodeCheck(plan *config.DeploymentPlan) (func(context.Context) (gitops.NodeC
 		return nil, fmt.Errorf("gitops: node_drift_interval: the daemon cannot compare the nodes with the plan: %w", err)
 	}
 	return func(ctx context.Context) (gitops.NodeCheckResult, error) {
-		if err := planUnchanged(plan); err != nil {
-			return gitops.NodeCheckResult{}, err
+		var changed string
+		for range 2 {
+			if err := planUnchanged(plan); err != nil {
+				return gitops.NodeCheckResult{}, err
+			}
+			found, err := checker.Check(ctx)
+			if err == nil {
+				err = planUnchanged(plan) // a check can take hours
+			}
+			if err != nil {
+				return gitops.NodeCheckResult{}, err
+			}
+			if len(found.ChangedFiles) == 0 {
+				res := nodeCheckResult(&found)
+				if changed != "" {
+					res.Notes = slices.Insert(res.Notes, 0, "the nodes were compared twice, as files that the plan names changed the first time: "+changed)
+				}
+				return res, nil
+			}
+			changed = strings.Join(found.ChangedFiles, ", ")
 		}
-		found, err := checker.Check(ctx)
-		if err == nil {
-			err = planUnchanged(plan) // a check can take hours
-		}
-		if err != nil {
-			return gitops.NodeCheckResult{}, err
-		}
-		return nodeCheckResult(&found), nil
+		return gitops.NodeCheckResult{Void: "files that the plan names changed while they were compared, and again the second time: " + changed}, nil
 	}, nil
 }
 

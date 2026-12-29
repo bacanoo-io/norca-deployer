@@ -103,12 +103,12 @@ func (r *Runner) loadPKI() error {
 // does not stop it.
 func (r *Runner) readCA(certPath, keyPath string) (ca *pki.CertificateAuthority, noKey bool, err error) {
 	if r.reading != nil {
-		ca, err = loadCACert(certPath)
+		ca, err = loadCACert(r.secretStore(), certPath)
 		return ca, noLocalFile(keyPath), err
 	}
 	ca, err = loadCA(r.secretStore(), certPath, keyPath)
 	if errors.Is(err, errNoCAKey) {
-		ca, err = loadCACert(certPath)
+		ca, err = loadCACert(r.secretStore(), certPath)
 		return ca, true, err
 	}
 	return ca, false, err
@@ -860,8 +860,8 @@ func loadCA(store *state.Store, certPath, keyPath string) (*pki.CertificateAutho
 
 // loadCACert loads a CA by its certificate alone. It tells whether a certificate
 // can be kept (Reusable), and has no PrivateKey to issue one.
-func loadCACert(certPath string) (*pki.CertificateAuthority, error) {
-	certPEM, err := os.ReadFile(certPath)
+func loadCACert(store *state.Store, certPath string) (*pki.CertificateAuthority, error) {
+	certPEM, err := store.ReadUserFile(certPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read CA certificate file: %w", err)
 	}

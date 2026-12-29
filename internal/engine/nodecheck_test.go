@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -241,6 +242,75 @@ func TestNodeCheck_CertificateFaults(t *testing.T) {
 			tt.fault != "" && (len(res.CertificateFaults) != 1 || !strings.Contains(res.CertificateFaults[0], tt.fault)) {
 			t.Errorf("%s: %v, %q", tt.name, res.Certificates, res.CertificateFaults)
 		}
+	}
+}
+
+// Each file that a check reads once at its start, and that belongs to the user, is looked at
+// again at its end. The state of the deployer is not: each apply writes it.
+func TestNodeCheck_ChangedFiles(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	base := c.plan.BaseDir()
+	cert, key, _ := caPaths(c.plan)
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(base, name), []byte(text), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	files := map[string]string{
+		"consul.token": "one\n", "docker.json": `{"credsStore":"pass"}`, "hook-ca.pem": read(cert), "hook.pem": read(cert), "hook-key.pem": read(key),
+		"backup.pem": pkcs8PEM(t, ecKey(t)), "trusted.pub": publicPEM(t, ecKey(t).Public()), "libvirt.pem": read(cert), "libvirt-key.pem": read(key),
+	}
+	for name, text := range files {
+		write(name, text)
+	}
+	c.plan.Consul = &config.ConsulConfig{TokenFile: "consul.token"}
+	c.plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{Drivers: []string{"docker"}, DriverOptions: &config.DriverOptions{Docker: &config.DockerDriverOptions{Auth: &config.DockerAuthOptions{ConfigFile: "docker.json"}}}}
+	c.plan.Admission = &config.AdmissionConfig{Webhooks: []config.AdmissionWebhook{{Name: "policy", URL: "https://policy.internal", CAFile: "hook-ca.pem", CertFile: "hook.pem", KeyFile: "hook-key.pem"}}}
+	c.plan.Backup = &config.BackupConfig{Enabled: true, Signing: &config.BackupSigningConfig{KeyFile: "backup.pem", TrustedKeys: []string{"trusted.pub"}}}
+	c.plan.Libvirt = &config.LibvirtConfig{Migration: &config.LibvirtMigration{Enabled: true, CACertPath: "libvirt.pem", CAKeyPath: "libvirt-key.pem"}}
+
+	check := func(change func()) NodeCheck {
+		t.Helper()
+		var once sync.Once
+		res, err := c.checker(func(string) { once.Do(change) }).Check(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := check(func() {}); len(res.ChangedFiles) != 0 || len(res.Nodes) != 3 || len(res.Certificates) == 0 {
+		t.Fatalf("nothing changed: %+v", res)
+	}
+	names := append(slices.Sorted(maps.Keys(files)), filepath.Join("certs", filepath.Base(cert)))
+	for _, name := range names {
+		path := filepath.Join(base, name)
+		old := read(path)
+		want, nodes := []string{path}, 0
+		if name == "libvirt-key.pem" { // a check has no use for the key of a CA
+			want, nodes = nil, 3
+		}
+		if res := check(func() { write(name, old+"\n") }); !slices.Equal(res.ChangedFiles, want) || len(res.Nodes) != nodes || (len(res.Certificates) == 0) != (nodes == 0) {
+			t.Errorf("%s: %+v", name, res)
+		}
+		write(name, old)
+	}
+	list := filepath.Join(".norca-deployer", "nodes-eu.json")
+	if res := check(func() { write(list, read(filepath.Join(base, list))+"\n") }); len(res.ChangedFiles) != 0 || len(res.Nodes) != 3 {
+		t.Errorf("the list of the nodes: %+v", res)
+	}
+	if res := check(func() {
+		if err := os.Remove(filepath.Join(base, "consul.token")); err != nil {
+			t.Error(err)
+		}
+	}); !slices.Equal(res.ChangedFiles, []string{filepath.Join(base, "consul.token")}) {
+		t.Errorf("a file that is gone: %q", res.ChangedFiles)
 	}
 }
 

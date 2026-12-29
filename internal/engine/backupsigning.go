@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/bacanoo-io/norca/rigger/sign"
@@ -57,7 +56,7 @@ func resolveBackupSigning(plan *config.DeploymentPlan, store *state.Store) (back
 		res.key = []byte(key + "\n")
 	}
 	for _, f := range s.TrustedKeys {
-		keys, err := readPublicKeys(plan.ResolveLocalPath(f))
+		keys, err := readPublicKeys(store, plan.ResolveLocalPath(f))
 		if err != nil {
 			return res, fmt.Errorf("backup.signing.trusted_keys: %w", err)
 		}
@@ -109,8 +108,8 @@ func checkPublicKey(pub any) error {
 // readPublicKeys reads a PEM file that must hold public keys only, at least
 // one, and returns each as a PEM block. Its content goes into norca.hcl, so a
 // private key must not come through.
-func readPublicKeys(path string) ([]string, error) {
-	rest, err := os.ReadFile(path)
+func readPublicKeys(store *state.Store, path string) ([]string, error) {
+	rest, err := store.ReadUserFile(path)
 	if err != nil {
 		return nil, err
 	}

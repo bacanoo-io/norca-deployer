@@ -42,6 +42,10 @@ type NodeCheck struct {
 	// Stopped: the check took too long, and the nodes that were left were not
 	// compared.
 	Stopped bool
+	// ChangedFiles are the files that the plan names and that changed while the check ran, which
+	// reads them once. An apply may have brought the change to some nodes meanwhile, so the check
+	// tells nothing else then.
+	ChangedFiles []string
 }
 
 // NodeChecker compares the installed nodes with the plan, again and again, as the
@@ -131,6 +135,9 @@ func (c *NodeChecker) Check(ctx context.Context) (res NodeCheck, err error) {
 	}
 	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Stopped: limited.Err() != nil}
 	res.Certificates, res.CertificateFaults = r.localCertificateEnds()
+	if changed := r.store.ChangedUserFiles(); len(changed) > 0 {
+		return NodeCheck{ChangedFiles: changed}, nil
+	}
 	return res, nil
 }
 

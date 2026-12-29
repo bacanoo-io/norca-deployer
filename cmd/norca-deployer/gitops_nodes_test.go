@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -528,6 +530,99 @@ func TestNodeCheck_PlanChanged(t *testing.T) {
 	}
 	if _, err := check(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "the plan cannot be read: ") {
 		t.Errorf("a plan that cannot be read: %v", err)
+	}
+}
+
+// A file that the plan only names is read once in a check. When it changes and an apply runs
+// meanwhile, the nodes are as they should be, and are compared once more.
+func TestNodeCheck_NamedFileChanged(t *testing.T) {
+	c := newFakeCluster(t, "consul: {address: \"127.0.0.1:8500\", token_file: consul.token}\n"+readHead, 1, map[string]string{
+		"c1": "      client_settings: {driver_options: {docker: {auth: {config_file: docker.json}}}}\n"})
+	login := func(text string) string {
+		return `{"auths":{"registry.example":{"auth":"` + base64.StdEncoding.EncodeToString([]byte("bob:"+text)) + `"}}}`
+	}
+	c.write("consul.token", "token-0-Zq7Mark\n")
+	c.write("docker.json", login("login-0-Zq7Mark"))
+	c.apply()
+	c.watchNodes(startHooks(t))
+	plan, err := config.LoadFromFile(c.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := nodeCheck(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const probe, dockerAuth = "/etc/os-release", "/etc/norca.d/tls/docker-auth.json"
+	var mu sync.Mutex
+	var checks int
+	var during func(n int) // at the start of check n
+	c.nodes["c1"].set(func(cmd string) (string, uint32, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(cmd, probe) {
+			checks++
+			during(checks)
+		}
+		return "", 0, false
+	})
+	token, docker := 0, 0
+	changeToken := func(int) {
+		from, to := fmt.Sprintf("token-%d-Zq7Mark", token), fmt.Sprintf("token-%d-Zq7Mark", token+1)
+		token++
+		c.write("consul.token", to+"\n")
+		for _, h := range c.nodes {
+			h.edit(t, nodeHCL, from, to)
+		}
+	}
+	changeDocker := func(int) {
+		from, to := login(fmt.Sprintf("login-%d-Zq7Mark", docker)), login(fmt.Sprintf("login-%d-Zq7Mark", docker+1))
+		docker++
+		c.write("docker.json", to)
+		c.nodes["c1"].edit(t, dockerAuth, from, to)
+	}
+	once := func(f func(int)) func(int) {
+		return func(n int) {
+			if n == 1 {
+				f(n)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		during func(int)
+		checks int
+		nodes  int
+		says   string // of the file
+	}{
+		{"nothing changes", func(int) {}, 1, 2, ""},
+		{"the same content is written", func(int) { c.write("consul.token", fmt.Sprintf("token-%d-Zq7Mark\n", token)) }, 1, 2, ""},
+		{"the Consul token", once(changeToken), 2, 2, "the nodes were compared twice, as files that the plan names changed the first time: " + filepath.Join(c.dir, "consul.token")},
+		{"the logins of Docker", once(changeDocker), 2, 2, "the nodes were compared twice, as files that the plan names changed the first time: " + filepath.Join(c.dir, "docker.json")},
+		{"each time", changeToken, 2, 0, "files that the plan names changed while they were compared, and again the second time: " + filepath.Join(c.dir, "consul.token")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mu.Lock()
+			checks, during = 0, tt.during
+			mu.Unlock()
+			res, err := check(t.Context())
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || len(res.Nodes) != tt.nodes || checks != tt.checks {
+				t.Errorf("%d nodes after %d checks, want %d after %d, %v", len(res.Nodes), checks, tt.nodes, tt.checks, err)
+			}
+			for _, n := range res.Nodes {
+				if n.Digest != "" || n.Unknown != "" {
+					t.Errorf("%s: %q %s", n.Name, n.Changes, n.Unknown)
+				}
+			}
+			if got := strings.Join(res.Notes, "|") + res.Void; got != tt.says {
+				t.Errorf("it says %q, want %q", got, tt.says)
+			}
+			if text := fmt.Sprintf("%+v", res); strings.Contains(text, "Zq7Mark") {
+				t.Errorf("a secret in %s", text)
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,4 +206,51 @@ func TestWriteSecretReplacesTheFile(t *testing.T) {
 			t.Fatalf("mode %04o", after.Mode().Perm())
 		}
 	}
+}
+
+// The store knows which files of the user are others than when it read them first: what was
+// read then is in use, also when somebody read the file again.
+func TestStore_ChangedUserFiles(t *testing.T) {
+	plan := testPlan(t)
+	s := OpenReadOnly(plan, nil)
+	path := func(name string) string { return filepath.Join(plan.BaseDir(), name) }
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(path(name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) {
+		t.Helper()
+		if _, _, err := s.ReadUserSecret(path(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(when string, want ...string) {
+		t.Helper()
+		if got := s.ChangedUserFiles(); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", when, got, want)
+		}
+	}
+	for _, name := range []string{"c", "a", "b"} {
+		write(name, "one")
+		read(name)
+	}
+	read("none")
+	if _, _, err := s.ReadSecret(path("c")); err != nil {
+		t.Fatal(err)
+	}
+	expect("nothing changed")
+	write("c", "two")
+	read("c")
+	expect("changed, and read again", path("c"))
+	if err := os.Remove(path("a")); err != nil {
+		t.Fatal(err)
+	}
+	write("b", "one ")
+	expect("all", path("a"), path("b"), path("c"))
+	write("a", "one")
+	write("b", "one")
+	write("c", "one")
+	expect("taken back")
 }

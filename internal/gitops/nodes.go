@@ -38,6 +38,9 @@ type NodeCheckResult struct {
 	Certificates map[string]time.Time
 	// Notes are for the log only: a host key that nobody knew, why an apply would stop.
 	Notes []string
+	// Void says why the check knows nothing of any node, although nothing failed. The rest is
+	// empty then, and what the check before found stays.
+	Void string
 }
 
 // CheckedNode is a node that was compared with the plan.
@@ -146,6 +149,11 @@ func (w *nodeWatch) pass(ctx context.Context) {
 		w.metrics.nodeCheckFailed()
 		w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: "FAILED", Details: "The nodes were not compared with the plan",
 			DurationMs: took, Error: clip(redact(err.Error()), maxMessageBytes)})
+		return
+	}
+
+	if res.Void != "" {
+		w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: "The nodes were not compared with the plan: " + oneLine(res.Void, maxReasonBytes), DurationMs: took})
 		return
 	}
 
