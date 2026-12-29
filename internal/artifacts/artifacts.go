@@ -43,9 +43,10 @@ type File struct {
 type Resolver struct {
 	plan     *config.DeploymentPlan
 	cacheDir string
-	// readCache is a cache that is only read (UseWorkDir); "" for none.
-	readCache string
-	client    *http.Client
+	// sharedCache is the cache of the plan for a resolver with a directory of
+	// its own (UseWorkDir); "" for none.
+	sharedCache string
+	client      *http.Client
 	// log is where the downloads are reported (stdout by default).
 	log io.Writer
 	// retryDelay is the wait before the first retry of a download that
@@ -75,21 +76,59 @@ type digestUse struct{ file, platform string }
 // command whose stdout is its output (a script) reports them on stderr.
 func (r *Resolver) SetLog(w io.Writer) { r.log = w }
 
-// UseWorkDir makes the resolver leave the cache alone: what is there is used,
-// and everything else is downloaded and extracted into dir, which belongs to
-// the caller.
-func (r *Resolver) UseWorkDir(dir string) { r.readCache, r.cacheDir = r.cacheDir, dir }
+// UseWorkDir makes the resolver work in dir, which belongs to the caller: it
+// downloads and extracts there. Of the cache it uses what is there, and it puts
+// a copy of each download into it for the next run. It works without the
+// permission to do that.
+func (r *Resolver) UseWorkDir(dir string) { r.sharedCache, r.cacheDir = r.cacheDir, dir }
 
 // places are the paths where a file of the cache can be: its own, and the one
-// in the cache that is only read.
+// in the cache of the plan (UseWorkDir).
 func (r *Resolver) places(path string) []string {
 	res := []string{path}
-	if r.readCache != "" {
+	if r.sharedCache != "" {
 		if rel, err := filepath.Rel(r.cacheDir, path); err == nil {
-			res = append(res, filepath.Join(r.readCache, rel))
+			res = append(res, filepath.Join(r.sharedCache, rel))
 		}
 	}
 	return res
+}
+
+// share puts a copy of a download, which is whole and has its digest, into the
+// cache of the plan. A copy that fails only costs the next run a download.
+func (r *Resolver) share(path string) {
+	if places := r.places(path); len(places) > 1 {
+		_ = copyWhole(path, places[1])
+	}
+}
+
+// copyWhole copies a file in a way that dest is there whole or not at all. The
+// temporary file has a name of its own, because an apply can write to the same
+// cache now.
+func copyWhole(src, dest string) (err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".part-*")
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
+	if err = errors.Join(err, out.Close()); err == nil {
+		err = os.Rename(out.Name(), dest)
+	}
+	if err != nil {
+		_ = os.Remove(out.Name())
+	}
+	return err
 }
 
 type result struct {
@@ -605,6 +644,9 @@ func (r *Resolver) downloadFrom(ctx context.Context, src source, dest, want stri
 	delay := r.retryDelay
 	for attempt := 1; ; attempt++ {
 		err := r.fetch(ctx, src, dest, want)
+		if err == nil {
+			r.share(dest)
+		}
 		var passing *passingError
 		if err == nil || !errors.As(err, &passing) || attempt == downloadAttempts {
 			return dest, err

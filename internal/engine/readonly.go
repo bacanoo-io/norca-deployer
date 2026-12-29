@@ -23,8 +23,8 @@ import (
 
 // A run that only reads goes the way of an apply up to the restarts, over
 // connections that record changes in place of making them. It writes nothing
-// below the directory of the plan, and it makes no key, no token and no CA: what
-// only an apply can make is named as pending.
+// below the directory of the plan except the cache of the downloads, and it makes
+// no key, no token and no CA: what only an apply can make is named as pending.
 
 // firstApply stands for a value that the first apply makes, in the files that
 // have it.
@@ -71,8 +71,8 @@ type reading struct {
 	stop context.CancelFunc
 	// unhook takes the run from Runner.Abort, which may live longer.
 	unhook func() bool
-	// dir is a temporary directory for what an apply writes into its state
-	// directory: downloads and new host keys.
+	// dir is a temporary directory for the files of the run: new host keys, and
+	// downloads, of which a copy goes to the cache.
 	dir string
 	// reached are the nodes that were connected.
 	reached map[*config.NodeConfig]bool

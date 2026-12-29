@@ -12,12 +12,15 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -263,13 +266,73 @@ func TestReadOnly_PlanDirectoryUnchanged(t *testing.T) {
 	}
 }
 
-// A directory that the user cannot write is enough to read.
+// downloads makes the release of the plan one that is downloaded, and returns the
+// number of requests so far.
+func (c *readCluster) downloads(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	data, err := os.ReadFile(c.plan.Release.LocalBinaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if strings.HasSuffix(r.URL.Path, "_SHA256SUMS") {
+			fmt.Fprintf(w, "%s  norca_0.2.0_linux_amd64.tar.gz\n", equivDigest(data))
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(srv.Close)
+	c.plan.Release = config.ReleaseConfig{Version: "v0.2.0", Source: config.ReleaseCustomURL, DownloadBaseURL: srv.URL}
+	return &asked
+}
+
+// The release that a run downloads is in the cache of the plan for the next run
+// and for the apply. Nothing else is new in the directory of the plan.
+func TestReadOnly_DownloadCache(t *testing.T) {
+	c := newReadCluster(t, readOnlyPlan)
+	asked := c.downloads(t)
+	base := c.plan.BaseDir()
+	before := dirTree(t, base)
+	c.read(t)
+	var files []string
+	for p, e := range dirTree(t, base) {
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(p); err != nil {
+			t.Fatal(err)
+		} else if before[p] != e && !fi.IsDir() {
+			files = append(files, filepath.ToSlash(rel))
+		}
+	}
+	slices.Sort(files)
+	const cache = ".norca-deployer/cache/norca/0.2.0/norca_0.2.0_"
+	if want := []string{cache + "SHA256SUMS", cache + "linux_amd64.tar.gz"}; !slices.Equal(files, want) {
+		t.Errorf("new or changed in the directory of the plan: %q, want %q", files, want)
+	}
+	before = dirTree(t, base)
+	c.read(t)
+	sameTree(t, before, dirTree(t, base))
+	c.apply(t)
+	if n := asked.Load(); n != 2 {
+		t.Errorf("%d requests, want one for the checksums and one for the archive", n)
+	}
+}
+
+// A directory that the user cannot write is enough to read, also for a release
+// that is to be downloaded.
 func TestReadOnly_DirectoryWithoutWritePermission(t *testing.T) {
 	c := newReadCluster(t, readOnlyPlan)
-	for _, name := range []string{"never applied", "applied"} {
+	for _, name := range []string{"never applied", "applied", "a download"} {
 		t.Run(name, func(t *testing.T) {
-			if name == "applied" {
+			switch name {
+			case "applied":
 				c.apply(t)
+			case "a download":
+				c.downloads(t)
 			}
 			denyWrites(t, c.plan.BaseDir())
 			c.read(t)
