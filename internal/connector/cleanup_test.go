@@ -218,14 +218,24 @@ func TestSSHCleanup_CopyLeftBehind(t *testing.T) {
 			if err := call.CopyFile(strings.NewReader("token"), "/x", 0o600); !errors.Is(err, want) {
 				t.Fatalf("the copy: %v", err)
 			}
+			release := sync.OnceFunc(func() { close(node.release) })
+			defer release()
+			wait := func(what string, ch <-chan struct{}) {
+				t.Helper()
+				select {
+				case <-ch:
+				case <-time.After(10 * time.Second):
+					t.Fatal("no " + what)
+				}
+			}
 			_ = CleanupNode(call, "rm -f '/x'")
-			<-removes // one that comes too early
-			<-node.arrived
-			close(node.release)
+			wait("first removal, which comes too early", removes)
+			wait("copy on the node", node.arrived)
+			release()
 			if err := conn.Close(); err != nil {
 				t.Error(err)
 			}
-			<-node.ended
+			wait("end of the copy", node.ended)
 			if node.there.Load() {
 				t.Error("the file stays on the node")
 			}

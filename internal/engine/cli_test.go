@@ -438,12 +438,18 @@ func TestRemoteCLI_RemovesOldFiles(t *testing.T) {
 	// Everybody can have files in the directory for temporary ones.
 	keptTmp := []string{".norca-deployer-fedcba9876543210", "cli-0123456789abcdef.env", "norca-deployer-0123456789abcdef"}
 	write(tmp, append([]string{".norca-deployer-0123456789abcdef"}, keptTmp...)...)
+	private := filepath.Join(tmp, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(private, ".norca-deployer-0123456789abcdef")
+	keptTmp = append(keptTmp, "private")
 	out, err := first.cli(r, "t0ken").run(reads, []string{"node", "status"}, nil)
 	// The program is not there: the command keeps its exit code.
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 127 {
 		t.Errorf("err = %v (output %q), want the exit code of the call, 127", err, out)
 	}
-	for dir, kept := range map[string][]string{dir: kept, tmp: keptTmp} {
+	for dir, kept := range map[string][]string{dir: kept, tmp: keptTmp, private: {".norca-deployer-0123456789abcdef"}} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)

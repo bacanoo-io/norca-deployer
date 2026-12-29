@@ -363,6 +363,35 @@ func TestLimit_Abort(t *testing.T) {
 	})
 }
 
+// An interrupt during a removal ends the wait for it, and not the removal: the close gives it
+// its grace.
+func TestLimit_AbortDuringCleanup(t *testing.T) {
+	for _, tt := range []struct {
+		removes, takes time.Duration
+		stays          bool
+	}{{3 * time.Second, 2 * time.Second, false}, {time.Hour, removalGrace, true}} {
+		for _, limit := range []func(Connector) Connector{func(c Connector) Connector { return c }, AsOne} {
+			synctest.Test(t, func(t *testing.T) {
+				node := &copyingConn{deafConn: newDeafConn(), removes: tt.removes, there: true}
+				ctx, cancel := context.WithCancel(t.Context())
+				conn := Limit(ctx, node, time.Minute)
+				time.AfterFunc(time.Second, cancel)
+				start := time.Now()
+				if err := CleanupNode(limit(conn), "remove"); !errors.Is(err, context.Canceled) || time.Since(start) != time.Second {
+					t.Errorf("the removal: %v after %s", err, time.Since(start))
+				}
+				start = time.Now()
+				if err := conn.Close(); err != nil {
+					t.Error(err)
+				}
+				if d := time.Since(start); d != tt.takes || node.has() != tt.stays {
+					t.Errorf("the close took %s, want %s; the file is there: %t, want %t", d, tt.takes, node.has(), tt.stays)
+				}
+			})
+		}
+	}
+}
+
 // slowEscalation is a connection whose SetEscalation takes a while.
 type slowEscalation struct {
 	*deafConn

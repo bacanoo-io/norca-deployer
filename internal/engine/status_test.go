@@ -395,6 +395,13 @@ func TestStatus_ServerHasErrors(t *testing.T) {
 		f.answers[sealPath] = broken
 		sameLines(t, linesOf(c.status(t, c.runner()).Servers)[3:4], []string{"error s1: " + said + "; seal: HTTP 503: broken; sees the leader"})
 	})
+	t.Run("one refuses the request", func(t *testing.T) { // so would the others
+		c, f := newStatusCluster(t, threeServers)
+		f.answers["10.0.0.1 "+nodesPath] = "< HTTP/1.1 429 Too Many Requests\nlater"
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Servers), append(slices.Clone(well), "ok s1: leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"))
+		sameLines(t, linesOf(res.Clients), []string{"error : HTTP 429: later"})
+	})
 	t.Run("one, and the next one stops to answer", func(t *testing.T) {
 		setStatusLimit(t, 400*time.Millisecond)
 		c, f := newStatusCluster(t, threeServers)
@@ -736,7 +743,7 @@ func TestStatus_OneNameTwoAddresses(t *testing.T) {
 		{"both live, with another version", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "ready", "0.1.0")},
 			[]string{"warn 10.0.1.1: 1 more entry of this name, not down; ready, eligible", "warn 10.0.1.2: 1 more entry of this name, not down; ready, eligible"},
 			[]string{"0.2.0", "0.1.0"}, "a b", nil},
-		{"one was installed again", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "ready", "0.2.0"), entry("c", "10.0.1.2", "down", "0.1.0")},
+		{"one was installed again", []fakeClient{entry("0", "10.0.1.2", "down", "0.1.0"), entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "ready", "0.2.0")},
 			[]string{"warn 10.0.1.1: 1 more entry of this name, not down; ready, eligible, and 1 more entry of this name, down",
 				"warn 10.0.1.2: 1 more entry of this name, not down; ready, eligible, and 1 more entry of this name, down"},
 			[]string{"0.2.0", "0.2.0"}, "a b", nil},
