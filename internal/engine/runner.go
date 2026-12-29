@@ -318,6 +318,9 @@ func (t *target) scriptTarget(out io.Writer) scripts.Target {
 // with client settings).
 func (t *target) needsClient() bool { return !t.isMaster || t.node.ClientSettings != nil }
 
+// configFile is the path of the configuration of the agent.
+func (t *target) configFile() string { return joinPath(t.paths, t.paths.ConfigDir, "norca.hcl") }
+
 func (t *target) cli(r *Runner, token string) *remoteCLI {
 	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
 }
@@ -547,8 +550,10 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		func() error { r.resolveAllocMigrateAddresses(all); return nil },
 		func() error { r.resolveLeftOutAddresses(all); return nil },
 		// The CA, the gossip key and the bootstrap secret that a new cluster
-		// gets are kept only once no node was found set up with another CA.
+		// gets are kept only once no node was found set up with another CA, and
+		// no server with a gossip key that the deployer lacks.
 		func() error { return r.checkClusterCA(all) },
+		func() error { return r.checkGossipKey(all) },
 		func() error { return r.checkCAKey(all) },
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
@@ -917,7 +922,7 @@ func (r *Runner) prepareNode(t *target) error {
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
 	})
-	configPath := joinPath(paths, paths.ConfigDir, "norca.hcl")
+	configPath := t.configFile()
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err

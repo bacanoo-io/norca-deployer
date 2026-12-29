@@ -55,7 +55,7 @@ var wordFiles = []string{
 
 // secretKind is the kind of the file of a change.
 func (t *target) secretKind(c connector.NodeChange) secretKind {
-	if c.What == joinPath(t.paths, t.paths.ConfigDir, "norca.hcl") {
+	if c.What == t.configFile() {
 		return secretLines
 	}
 	known := slices.ContainsFunc(wordFiles, func(p string) bool { ok, _ := path.Match(p, c.What); return ok })

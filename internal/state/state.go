@@ -234,6 +234,19 @@ func writeFileAtomic(path string, data []byte) (err error) {
 	return os.Rename(tmp, path)
 }
 
+// GossipKeyPath is the file of the gossip key that the deployer made.
+func (s *Store) GossipKeyPath() string { return s.Path("gossip.key") }
+
+// MakesGossipKey says whether GossipKey would make a key: the plan leaves it to the deployer,
+// which has none. A key that cannot be read is no reason to make one, and GossipKey says why.
+func (s *Store) MakesGossipKey(configured string) bool {
+	if configured != config.GossipAutoGenerate {
+		return false
+	}
+	_, _, ok, err := s.readSecret(s.GossipKeyPath(), os.ReadFile)
+	return !ok && err == nil
+}
+
 // GossipKey resolves the gossip encryption key of the plan: empty means no
 // encryption, AUTO_GENERATE creates a 32-byte key once and keeps it in the
 // store, anything else is the key itself (possibly an !enc:v1 secret).
@@ -242,7 +255,7 @@ func (s *Store) GossipKey(configured string) (string, error) {
 	case configured == "":
 		return "", nil
 	case configured == config.GossipAutoGenerate:
-		path := s.Path("gossip.key")
+		path := s.GossipKeyPath()
 		if key, ok, err := s.ReadSecret(path); err != nil || ok {
 			return key, err
 		}

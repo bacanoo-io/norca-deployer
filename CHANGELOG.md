@@ -475,6 +475,10 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
+  and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
+  servers kept the old one, and a server that was added later could not join them. The message names the ways out:
+  restore `.norca-deployer/`, or set `security.gossip_encryption_key` to the key of the servers. `plan` says it too.
 - Security: the key of the next link root (`link-root-next.key` in the `ca_dir` of the region links) is as safe as the
   one of the root. When that one is encrypted and a run has no master key, or another one, `apply`, `gitops run` and
   `gitops daemon` make no next root: they say that it is due and needs the master key, and `gitops` goes on with its
