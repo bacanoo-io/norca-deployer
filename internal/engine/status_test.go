@@ -554,17 +554,20 @@ func TestStatus_LongText(t *testing.T) {
 	c.plan.Backup = &config.BackupConfig{Enabled: true}
 	long := strings.Repeat("ő", 100_000)
 	f.answers[healthPath] = "< HTTP/1.1 500 Internal Server Error\n" + long
-	f.answers[nodesPath] = `[{"ID":"id-c1","Name":"c1","Status":"` + long + `"},{"ID":"x","Name":"` + long + `","Status":"ready"}]`
+	f.answers[nodesPath] = `[{"ID":"id-c1","Name":"c1","Status":"` + long + `"},{"ID":"x","Name":"` + long + `","Address":"10.0.9.9\u202e` + long + `","Status":"ready"}]`
 	f.answers[backupsPath] = `{"Backups":[{"ID":"b","Status":"failed","StatusDescription":"` + long + `"}]}`
 	res := c.status(t, c.runner())
 	for _, section := range res.sections() {
 		for _, l := range *section {
-			for _, text := range []string{l.Name, l.Detail, l.Status} {
-				if n := len([]rune(text)); n > 1100 {
-					t.Errorf("%s: %d characters", l.Kind, n)
+			for _, text := range []string{l.Name, l.Detail, l.Status, l.Host} {
+				if n := len([]rune(text)); n > 1100 || strings.Contains(text, "\u202e") {
+					t.Errorf("%s: %d characters, %.20q", l.Kind, n, text)
 				}
 			}
 		}
+	}
+	if got := res.OtherNodes[0].Host; !strings.HasPrefix(got, "10.0.9.9") || !strings.HasSuffix(got, " more characters)") {
+		t.Errorf("host %q", got)
 	}
 	// The rest of a line is still there.
 	if got := linesOf(res.Servers)[3]; !strings.HasPrefix(got, "error s1: its agent answers with an error: HTTP 500: őő") || !strings.HasSuffix(got, "ő... (99700 more characters); sees the leader, not sealed") {
@@ -1584,6 +1587,10 @@ func TestStatus_Backup(t *testing.T) {
 		{answer(backup("b", "complete", 3*day, ""), `,"Overdue":true`), "warn last backup: the next one is overdue; complete, 3 days ago"},
 		{answer(`{"ID":"b","Status":"partial","StatusDescription":"one file","StartedAt":"`+at(10*time.Second)+`"}`, ""),
 			"warn last backup: partial, less than a minute ago: one file; the last good one of the schedule is from 2 hours ago"},
+		// The servers count one that lacks a file as a good one. It is not told as another one.
+		{answer(backup("b", "partial", 5*time.Minute, `,"StatusDescription":"one file"`), `,"LastSuccess":"`+at(5*time.Minute)+`","LastSuccessID":"b"`), "warn last backup: partial, 5 minutes ago: one file"},
+		{answer(backup("b", "partial", 5*time.Minute, ""), `,"LastSuccess":"`+at(5*time.Minute)+`","LastSuccessID":"a"`),
+			"warn last backup: partial, 5 minutes ago; the last good one of the schedule is from 5 minutes ago"},
 		{answer(backup("b", "failed", 5*time.Minute, ""), never), "error last backup: failed, 5 minutes ago; no backup of the schedule was good until now"},
 		{answer(backup("b", "complete", 5*time.Minute, ""), `,"MissingKeys":[{}],"SigningKeyMissing":true`),
 			"warn last backup: it lacks keys that its state needs; the servers have no key to sign backups, and signed them before; complete, 5 minutes ago"},

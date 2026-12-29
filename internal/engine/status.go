@@ -260,7 +260,7 @@ func (s *statusRun) clean() {
 	for _, section := range s.report.sections() {
 		for i := range *section {
 			l := &(*section)[i]
-			for _, text := range []*string{&l.Name, &l.VersionPlan, &l.VersionFile, &l.VersionAgent, &l.Status, &l.Eligibility, &l.ID} {
+			for _, text := range []*string{&l.Name, &l.VersionPlan, &l.VersionFile, &l.VersionAgent, &l.Status, &l.Eligibility, &l.ID, &l.Host} {
 				if *text != "" {
 					*text = cut(out.title(*text), maxName)
 				}

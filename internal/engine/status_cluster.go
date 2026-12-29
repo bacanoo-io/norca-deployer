@@ -114,6 +114,7 @@ type backupRecord struct {
 type backupSchedule struct {
 	Enabled                    bool
 	LastSuccess, LastAttempt   time.Time
+	LastSuccessID              string
 	LastError, DatedAheadID    string
 	Overdue, SigningKeyMissing bool
 	MissingKeys                []json.RawMessage
@@ -1081,7 +1082,8 @@ func (s *statusRun) sayBackup(d *lineDraft, b *backupRecord, schedule *backupSch
 	switch {
 	case never && schedule.Enabled:
 		d.say(worse(level, LevelWarn), "no backup of the schedule was good until now")
-	case !never && level != LevelOK:
+	// The servers count one that lacks a file as good. It may be this one.
+	case !never && level != LevelOK && schedule.LastSuccessID != b.ID:
 		d.say(level, "the last good one of the schedule is from %s", ago(s.now.Sub(schedule.LastSuccess)))
 	}
 	if schedule.LastError != "" && !schedule.LastAttempt.Equal(b.StartedAt) {
