@@ -175,7 +175,7 @@ func TestGenerateMetricsStoreBlock(t *testing.T) {
 }
 
 func TestGenerateBindAddresses(t *testing.T) {
-	clusterAddress := "10.8.0.10"
+	clusterAddress, found := "10.8.0.10", ""
 	gen := func(net config.NetworkConfig) string {
 		plan := &config.DeploymentPlan{
 			Network:   net,
@@ -183,6 +183,7 @@ func TestGenerateBindAddresses(t *testing.T) {
 		}
 		plan.SetDefaults()
 		node := &plan.Inventory.Masters[0]
+		node.FoundAddress = found
 		return GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), true, GenOptions{})
 	}
 
@@ -218,7 +219,7 @@ func TestGenerateBindAddresses(t *testing.T) {
 
 	// With a card Serf listens only at its address, on all kinds of wildcard. HTTP and RPC stay on
 	// all addresses.
-	clusterAddress = ""
+	clusterAddress, found = "", "10.8.0.10"
 	serfOnly := "addresses {\n  serf = \"{{ GetAllInterfaces | include \\\"name\\\" \\\"^wg\\\" | include \\\"type\\\" \\\"IPv4\\\" |"
 	for _, bind := range []string{"0.0.0.0", "::", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"} {
 		hcl = gen(config.NetworkConfig{BindAddress: bind, InterfacePrefix: "wg"})
@@ -237,6 +238,11 @@ func TestGenerateBindAddresses(t *testing.T) {
 	clusterAddress = "10.8.0.10"
 	if hcl = gen(config.NetworkConfig{BindAddress: "0.0.0.0", InterfacePrefix: "wg"}); strings.Contains(hcl, "addresses {") {
 		t.Errorf("cluster_address, which wins over the card:\n%s", hcl)
+	}
+	// A card that is not there yet: the others join the node at its host.
+	clusterAddress, found = "", ""
+	if hcl = gen(config.NetworkConfig{BindAddress: "0.0.0.0", InterfacePrefix: "wg"}); strings.Contains(hcl, "addresses {") {
+		t.Errorf("a card that a script makes:\n%s", hcl)
 	}
 
 	// Any other bind_address: HTTP also on loopback, which the deployer's

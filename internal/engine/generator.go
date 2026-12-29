@@ -96,10 +96,11 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString("addresses {\n")
 		sb.WriteString(fmt.Sprintf("  http = %q\n", "127.0.0.1 "+plan.Network.BindAddress))
 		sb.WriteString("}\n\n")
-	} else if _, card := plan.AddressCard(node); card && bindsAll(plan.Network.BindAddress) {
+	} else if _, card := plan.AddressCard(node); card && node.FoundAddress != "" && bindsAll(plan.Network.BindAddress) {
 		// Serf listens only at the address of the network card. An agent that comes back with
 		// another address and still answers the gossip at the one before keeps that one with all
-		// others: they refuse a new address for the name of a node that is alive.
+		// others: they refuse a new address for the name of a node that is alive. While the card is
+		// not there, the others get host for this node, so it has to answer there too.
 		sb.WriteString("addresses {\n")
 		sb.WriteString(fmt.Sprintf("  serf = %q\n", discovery.ResolveNodeAddress(plan, node)))
 		sb.WriteString("}\n\n")

@@ -586,6 +586,38 @@ func TestApply_OldAddressStillAnswers(t *testing.T) {
 	}
 }
 
+// A script of the plan makes the card. The first apply does not find it and gives the servers the
+// hosts of each other, so their agents have to answer there too: with Serf only on the card
+// no server reaches another one. The next apply finds the card, and each address moves to it.
+func TestApply_ScriptMakesTheCard(t *testing.T) {
+	plan := strings.Replace(serversPlan(3), "inventory:", "network: {bind_address: 0.0.0.0, interface_prefix: wg}\ninventory:", 1)
+	c := cardCluster(t, "yaml", strings.ReplaceAll(plan, ", cluster_interface: wg0", ""))
+	for host, h := range c.hosts {
+		hasCards(h, host+" eth0")
+	}
+	c.apply(t)
+	const serfOnCard = "addresses {\n  serf = \"{{ GetAllInterfaces | "
+	for host, h := range c.hosts {
+		has(t, host, string(h.files[agentConfig]), []string{`"10.0.0.2:464`}, []string{serfOnCard})
+	}
+	f := newRaftServers(t, c)
+	for host := range c.hosts {
+		addr := strings.Replace(host, "10.0.0.", "10.8.0.", 1)
+		hasCards(c.hosts[host], host+" eth0", addr+" wg0")
+		f.next[host] = addr
+	}
+	f.keeps = 40
+	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	for host, h := range c.hosts {
+		has(t, host, string(h.files[agentConfig]), []string{serfOnCard, `"10.8.0.2:464`}, []string{`"10.0.0.2:464`})
+	}
+	for _, e := range f.entries {
+		if e.addr == e.host || !e.voter {
+			t.Errorf("Raft has %+v", e)
+		}
+	}
+}
+
 // Two servers wait for the vote too. If both change their address at the same time, the leader is
 // the only voter for ever: it cannot correct its own address in Raft, and nobody gets a vote.
 func TestApply_TwoVotersMoveOneByOne(t *testing.T) {
