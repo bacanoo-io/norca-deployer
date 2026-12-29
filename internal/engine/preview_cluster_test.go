@@ -742,11 +742,13 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 }
 
 // An apply encrypts the key of a CA that it made itself with the master key. The first
-// characters of the file say whether it is due, so a key is not opened.
+// characters of the file say whether it is due, so a key is not opened, and nobody knows
+// whether it is the key of the CA.
 func TestPreviewCluster_CAKeys(t *testing.T) {
 	const (
-		encrypted = ": it is encrypted with the master key, which every plan that uses this CA needs then"
-		plain     = "-----BEGIN PRIVATE KEY-----\n"
+		encrypted = ": not compared: it is in the clear, and a plan does not open it; an apply encrypts it with the master key, " +
+			"which every plan that uses this CA needs then, or stops when it is not the key of the CA"
+		plain = "-----BEGIN PRIVATE KEY-----\n"
 	)
 	for _, tt := range []struct {
 		name string
@@ -756,7 +758,12 @@ func TestPreviewCluster_CAKeys(t *testing.T) {
 		{"in the clear", func(t *testing.T, _ *Runner, certs string) {
 			t.Helper()
 			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": plain, "libvirt-ca-eu-key.pem": plain})
-		}, []string{"update local key norca-ca-key.pem" + encrypted, "update local key libvirt-ca-eu-key.pem" + encrypted}},
+		}, []string{"unknown local key norca-ca-key.pem" + encrypted, "unknown local key libvirt-ca-eu-key.pem" + encrypted}},
+		// It says the same of a damaged key: whoever does not open it cannot tell.
+		{"damaged", func(t *testing.T, _ *Runner, certs string) {
+			t.Helper()
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": "no key"})
+		}, []string{"unknown local key norca-ca-key.pem" + encrypted}},
 		{"without a master key", func(t *testing.T, r *Runner, certs string) {
 			t.Helper()
 			r.vault = nil
@@ -794,7 +801,7 @@ func TestPreviewCluster_CAKeys(t *testing.T) {
 			r.ca, r.libvirtCA, r.vault = ca, ca, testVault(t)
 			tt.set(t, r, filepath.Join(r.plan.BaseDir(), "certs"))
 			got := previewFirst(t, r, first, api, "local key ")
-			if len(got) == 1 && len(tt.want) == 1 && strings.HasPrefix(tt.want[0], "unknown ") && strings.HasPrefix(got[0], tt.want[0]) {
+			if tt.name == "unreadable" && len(got) == 1 && strings.HasPrefix(got[0], tt.want[0]) {
 				return
 			}
 			sameLines(t, got, tt.want)

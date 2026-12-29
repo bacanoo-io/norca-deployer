@@ -275,7 +275,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 
 // localKeys names the keys on this machine that an apply encrypts with the master key
 // (protectCAKey): of the CAs that an earlier apply made. The first characters of a file
-// say it, so no key is opened.
+// say it. No key is opened, so nobody knows whether the apply can use it.
 func (c *clusterRead) localKeys() {
 	if c.vault == nil {
 		return
@@ -290,13 +290,15 @@ func (c *clusterRead) localKeys() {
 			continue
 		}
 		name := "local key " + filepath.Base(key.path)
+		detail := "it is in the clear, and a plan does not open it; an apply encrypts it with the master key, " +
+			"which every plan that uses this CA needs then, or stops when it is not the key of the CA"
 		switch encrypted, err := beginsEncrypted(key.path); {
+		case encrypted:
+			continue
 		case err != nil:
-			c.changes = append(c.changes, ClusterChange{Kind: string(connector.ChangeUnknown), Name: name, Detail: notCompared + withoutDir(key.path).Replace(err.Error())})
-		case !encrypted:
-			c.changes = append(c.changes, ClusterChange{Kind: string(connector.ChangeUpdate), Name: name,
-				Detail: "it is encrypted with the master key, which every plan that uses this CA needs then"})
+			detail = withoutDir(key.path).Replace(err.Error())
 		}
+		c.changes = append(c.changes, ClusterChange{Kind: string(connector.ChangeUnknown), Name: name, Detail: notCompared + detail})
 	}
 }
 
