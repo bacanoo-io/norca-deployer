@@ -125,8 +125,8 @@ type nodeStatus struct {
 	// Source is the file and entry of a node from inventory.dir.
 	Source string `json:"source,omitempty"`
 	// Address is the address in the cluster of a node whose plan names a network card,
-	// AddressFrom where it is from, and AddressBefore that of the last apply, if it was
-	// another one (engine.NodePlan). Without a connection only AddressFrom is known.
+	// AddressFrom where it is from, and AddressBefore the one that it had before, if it
+	// was another one (engine.NodePlan). Without a connection only AddressFrom is known.
 	Address       string `json:"address,omitempty"`
 	AddressFrom   string `json:"address_from,omitempty"`
 	AddressBefore string `json:"address_before,omitempty"`

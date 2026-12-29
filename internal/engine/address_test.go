@@ -424,7 +424,7 @@ func appliedCardCluster(t *testing.T, text string) *readCluster {
 func TestApply_ServerMoved(t *testing.T) {
 	c := appliedCardCluster(t, cardPlanYAML)
 	hasCards(c.hosts["10.0.0.1"], "10.0.0.1 eth0", "10.8.0.21 wg0")
-	const says = "the server s1 had the address 10.8.0.1 at its last apply and has 10.8.0.21 (wg0) now: the lists of the servers change on all nodes, and their agents restart"
+	const says = "the server s1 had the address 10.8.0.1 before and has 10.8.0.21 (wg0) now: the lists of the servers change on all nodes, and their agents restart"
 
 	r := c.runner()
 	nodes, err := c.previewWith(t, r)
@@ -596,7 +596,7 @@ func TestApply_CardOfNetworkMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := r.Notes(); !slices.ContainsFunc(n.Warnings, func(w string) bool {
-		return strings.HasPrefix(w, "the server s1 had the address 10.0.0.1 at its last apply and has 10.8.0.1 (*g0) now")
+		return strings.HasPrefix(w, "the server s1 had the address 10.0.0.1 before and has 10.8.0.1 (*g0) now")
 	}) {
 		t.Errorf("the plan does not tell of the new address: %+v", n)
 	}

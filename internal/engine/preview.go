@@ -27,7 +27,7 @@ type NodePlan struct {
 	Key, Host, Role string
 	// Address is the address in the cluster of a node whose plan names a network card, ""
 	// when it is not known. AddressFrom says where it is from: "wg0", or why it is another
-	// one. AddressBefore is the one at the last apply, if that was another one.
+	// one. AddressBefore is the one that it had before, if that was another one.
 	Address, AddressFrom, AddressBefore string
 	// Error says that the node was not reached, or why it could not be compared
 	// to the end. Changes has what was found until then, and says nothing about

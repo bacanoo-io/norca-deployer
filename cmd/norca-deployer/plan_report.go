@@ -412,7 +412,7 @@ func (p planText) addresses(nodes []engine.NodePlan) {
 	for _, n := range shown {
 		line := cmp.Or(n.Address, "not known") + " (" + n.AddressFrom + ")"
 		if n.AddressBefore != "" {
-			line += ", and " + n.AddressBefore + " at its last apply"
+			line += ", and " + n.AddressBefore + " before"
 			if n.Role == config.RoleMaster {
 				line += ": the server lists of all nodes change"
 			}

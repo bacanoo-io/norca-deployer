@@ -57,9 +57,9 @@ func TestPlan_Addresses(t *testing.T) {
 	c.nodes["s1"].onCard("10.8.0.2")
 	c.nodes["c1"].onCard("10.8.0.13")
 	code, stdout, stderr = c.readPlan("--detailed-exitcode")
-	const moved = "\nAddresses in the cluster:\n  s1   10.8.0.2 (wg0), and 10.8.0.1 at its last apply: the server lists of all nodes change\n" +
-		"  c1   10.8.0.13 (wg0), and 10.8.0.11 at its last apply\n  c2   10.8.0.12 (wg0)\n"
-	if code != exitChanges || !strings.Contains(stdout, moved) || !strings.Contains(stderr, "[WARN] the server s1 had the address 10.8.0.1 at its last apply") {
+	const moved = "\nAddresses in the cluster:\n  s1   10.8.0.2 (wg0), and 10.8.0.1 before: the server lists of all nodes change\n" +
+		"  c1   10.8.0.13 (wg0), and 10.8.0.11 before\n  c2   10.8.0.12 (wg0)\n"
+	if code != exitChanges || !strings.Contains(stdout, moved) || !strings.Contains(stderr, "[WARN] the server s1 had the address 10.8.0.1 before") {
 		t.Errorf("other addresses: exit code %d, stderr %q, no %q in\n%s", code, stderr, moved, stdout)
 	}
 	_, stdout, _ = c.readPlan("-o", "json")
@@ -102,7 +102,7 @@ func TestPlanText_ManyAddresses(t *testing.T) {
 		return section
 	}
 	got := text(false)
-	if n := strings.Count(got, " (wg0)"); n != manyLines || !strings.Contains(got, "\n  c25   10.8.0.25 (wg0), and 10.8.1.25 at its last apply\n") ||
+	if n := strings.Count(got, " (wg0)"); n != manyLines || !strings.Contains(got, "\n  c25   10.8.0.25 (wg0), and 10.8.1.25 before\n") ||
 		!strings.HasSuffix(got, "\n  ... and 10 more (--full shows them)") {
 		t.Errorf("%d addresses in\n%s", n, got)
 	}

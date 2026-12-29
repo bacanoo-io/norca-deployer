@@ -748,6 +748,8 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.loadRestartMarker(t); err != nil {
 		return err
 	}
+	_, moved := r.agentMoved(t.node)
+	t.restartFor(moved, reasonAddress)
 	// The package of release.source host-package can replace the binary.
 	if r.plan.Release.Source == config.ReleaseHostPackage {
 		if err := r.beginNorcaChanges(t); err != nil {

@@ -92,6 +92,7 @@ These calls use the `norca` CLI on the first server (`norca operator api`), so t
 | Norca binary (new `release.version` or a different local file) | Yes |
 | A certificate re-issued (new SANs, SPIFFE ID change, CA change, expiry within 30 days) | Yes |
 | `norca.hcl` content (any setting that ends up in the agent config) | Yes |
+| The address on the network card of a node, if the plan names the card ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
 | systemd unit or Windows service definition | Yes |
 | The files of the admission webhooks, or the key that signs the backups | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
@@ -150,11 +151,11 @@ A sign stands before each change:
 
 In the lines of a file, `-` is the line that the node has now, and `+` is the line that an `apply` writes. A file shows at most 40 such lines, and `--full` shows all of them.
 
-If the address of a node is on a network card, the part `Addresses in the cluster` before the nodes shows what `plan` read there. A node that has another address than at its last `apply` has both in its line:
+If the address of a node is on a network card, the part `Addresses in the cluster` before the nodes shows what `plan` read there. A node that has another address than before has both in its line:
 
 ```text
 Addresses in the cluster:
-  norca-server-01   10.8.0.13 (wg0), and 10.8.0.10 at its last apply: the server lists of all nodes change
+  norca-server-01   10.8.0.13 (wg0), and 10.8.0.10 before: the server lists of all nodes change
   norca-worker-01   10.8.0.21 (wg0)
 ```
 
@@ -255,7 +256,7 @@ The document has these keys, beside those of the plan file:
 | Key | Content |
 | --- | --- |
 | `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
-| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address at its last `apply` if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` |
+| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address that the node had before if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` |
 | `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |

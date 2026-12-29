@@ -355,6 +355,29 @@ func addressBefore(e *state.InstalledNode) string {
 	return cmp.Or(e.ClusterAddress, e.Node.ClusterAddress, e.Node.Host)
 }
 
+// reasonAddress is the reason for the restart of an agent that has an old address.
+const reasonAddress = "the address on its network card changed"
+
+// agentAddress is the address on its network card with which the agent of a node last started, ""
+// when no apply knows it.
+func (r *Runner) agentAddress(n *config.NodeConfig) string {
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	if r.installed == nil || r.installed.Nodes[config.NodeKey(n)] == nil {
+		return ""
+	}
+	return r.installed.Nodes[config.NodeKey(n)].AgentAddress
+}
+
+// agentMoved says whether the card of a node has another address now than the one with which its
+// agent started. The agent reads its card only at the start, and tells that address to all others
+// until the next one. Nothing in the files of a client shows it.
+func (r *Runner) agentMoved(n *config.NodeConfig) (before string, moved bool) {
+	before = r.agentAddress(n)
+	now := r.addrs.found[config.NodeKey(n)]
+	return before, before != "" && now != "" && before != now
+}
+
 // moved says whether a node has another address than at its last apply, and which one that was.
 func (r *Runner) moved(n *config.NodeConfig) (before string, moved bool) {
 	key := config.NodeKey(n)
@@ -367,6 +390,15 @@ func (r *Runner) moved(n *config.NodeConfig) (before string, moved bool) {
 	}
 	before = addressBefore(e)
 	return before, before != n.Address()
+}
+
+// addressChanged is moved for the user: an apply that failed keeps the new address for the other
+// nodes, and the agent still has the one before.
+func (r *Runner) addressChanged(n *config.NodeConfig) (before string, changed bool) {
+	if before, moved := r.agentMoved(n); moved {
+		return before, true
+	}
+	return r.moved(n)
 }
 
 // addressTold is what a plan tells of the address of a node (NodePlan): empty for one whose plan
@@ -388,20 +420,20 @@ func (r *Runner) addressTold(n *config.NodeConfig) (addr, from, before string) {
 	} else {
 		return "", card.String() + ", but it was not read", ""
 	}
-	if old, moved := r.moved(n); moved {
+	if old, changed := r.addressChanged(n); changed {
 		before = old
 	}
 	return addr, from, before
 }
 
-// warnMovedServers names the servers whose card has another address than at their last apply. The
-// card has it already, so the run does not stop: an apply is what brings it to the other nodes.
+// warnMovedServers names the servers whose card has another address than before. The card has it
+// already, so the run does not stop: an apply is what brings it to the other nodes.
 func (r *Runner) warnMovedServers() {
 	for i := range r.plan.Inventory.Masters {
 		n := &r.plan.Inventory.Masters[i]
 		card, ok := r.plan.AddressCard(n)
-		if before, moved := r.moved(n); ok && moved && n.FoundAddress != "" && r.firstWarning("moved\x00"+config.NodeKey(n)) {
-			r.printf("    [WARN] the server %s had the address %s at its last apply and has %s (%s) now: "+
+		if before, changed := r.addressChanged(n); ok && changed && n.FoundAddress != "" && r.firstWarning("moved\x00"+config.NodeKey(n)) {
+			r.printf("    [WARN] the server %s had the address %s before and has %s (%s) now: "+
 				"the lists of the servers change on all nodes, and their agents restart\n", config.NodeKey(n), before, n.FoundAddress, card)
 		}
 	}

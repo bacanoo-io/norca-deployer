@@ -88,8 +88,9 @@ GitHub release.
   first change, and uses it in the lists of the servers, the certificates, `/etc/hosts`, `deployer_nodes`, the
   firewall rules and the migration of libvirt. The run stops when the card is not there or has no IPv4 address, and when
   two nodes have the same address, and the message names the cards of the machine. `plan` shows each address with its
-  card (`address`, `address_from` and `address_before` in JSON) and says when it is another one than at the last
-  `apply`. `plan --offline` and `validate -o json` say `wg0, read at apply`. The addresses of servers must stay the
+  card (`address`, `address_from` and `address_before` in JSON) and says when it is another one than before. An
+  agent reads its card only when it starts, so `apply` restarts the agent of a node whose card has another address
+  since then. `plan --offline` and `validate -o json` say `wg0, read at apply`. The addresses of servers must stay the
   same. See [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,

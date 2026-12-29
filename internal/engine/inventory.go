@@ -469,6 +469,11 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 				e.MigrationAddress = rec.Address
 			}
 			e.ClusterAddress = r.addressOnCard(t.node)
+			if _, ok := r.plan.AddressCard(t.node); !ok {
+				e.AgentAddress = ""
+			} else if addr := r.addrs.found[key]; addr != "" {
+				e.AgentAddress = addr
+			}
 			e.Moved = e.Moved || moved // until addressesKnown
 			changed = true
 		}

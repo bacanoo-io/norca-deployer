@@ -72,9 +72,12 @@ Addresses in the cluster:
 - **The cards of a machine cannot be read,** for example because `ip` is missing: a server stops the run before its first change, and a client is left out with an error.
 - **A client does not answer:** the address of its last `apply` counts, from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes). Without one, the firewall rules for this client are left out, and the Rigger stack gets its `host`. The run warns about both.
 
-**The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than at its last `apply`, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. So give a server a fixed address on its card, and not one that DHCP can change.
+**The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than before, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. So give a server a fixed address on its card, and not one that DHCP can change.
 
-An agent reads its own card only when it starts. If the address of a client changed, `apply` changes the firewall rules of the other nodes, but the client itself keeps telling its old address. Restart its agent, for example with `apply --force-restart --limit <name>`.
+**An agent reads its own card only when it starts.** Until then it tells the others its old address. So `apply` restarts the agent of a node whose card has another address now than when the agent last started. The reason in `plan` is `the address on its network card changed`. Clients restart in batches as after any other change, and `apply` changes the firewall rules of the other nodes too. The [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes) has the address with which each agent last started. Two cases follow from that:
+
+- If the agent started by itself since then, for example with its machine, it has the new address already. The next `apply` does not know that and restarts it once more.
+- If the list has no such address, for example because an older version of the deployer wrote it, nothing restarts for the address. The next `apply` writes it into the list.
 
 The machines of the [node scaling operator](node-scaling-machines.md) are not in the inventory. They use the keys of `network` and not `cluster_interface`.
 
