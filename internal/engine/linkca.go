@@ -65,7 +65,8 @@ type LinkCAOptions struct {
 	ReportOnly bool
 	// Plan, with ReportOnly, has the step stop where an apply does: it reads the
 	// root key too. And it leaves ca_dir alone in every case: a switch of the root
-	// that an earlier run began is errUnfinishedSwitch.
+	// that an earlier run began is errUnfinishedSwitch, and a replacement
+	// errUnfinishedReplacement.
 	Plan bool
 	// Now is the time the step signs at; zero is time.Now.
 	Now time.Time
@@ -269,8 +270,13 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		next *linkRoot
 	)
 	if auto {
+		was, hadNext := root.fingerprint, !noLocalFile(files.nextCert)
 		if rot, next, err = files.readRotation(root, opts.Vault); err != nil {
 			return res, err
+		}
+		if root.fingerprint != was || hadNext && next == nil {
+			res.CADirChanged = true
+			res.Rotation = append(res.Rotation, fmt.Sprintf("the rotation that an earlier run began is finished: the root of ca_dir is %s", root.fingerprint))
 		}
 		if !opts.ReportOnly {
 			if root, next, err = res.keepCADir(files, &rot, root, next, opts.Vault, now); err != nil {
@@ -524,6 +530,10 @@ var errNoLinkRoot = errors.New("")
 // errUnfinishedSwitch says that a run switched to the next link root in the state of
 // ca_dir and not in its files, which the next one that writes finishes.
 var errUnfinishedSwitch = errors.New("the switch to the next link root, which an earlier run began, is not finished")
+
+// errUnfinishedReplacement says the same of a replacement at once (pki rotate-link-root
+// --immediately).
+var errUnfinishedReplacement = errors.New("the replacement of the link root, which an earlier run began, is not finished")
 
 // missingLinkRoot returns why the step may not create the link root that
 // is not on the deployer machine; nil when it may.

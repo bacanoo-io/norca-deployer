@@ -5,6 +5,9 @@ package engine
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -86,6 +89,169 @@ func TestRotateLinkRoot_StoppedSwitch(t *testing.T) {
 		}
 		if !slices.Contains(res.Replaced, oldRoot) || !slices.Contains(res.Replaced, newRoot) {
 			t.Errorf("key moved %v: replaced %q, want %s and %s", keyMoved, res.Replaced, oldRoot, newRoot)
+		}
+	}
+}
+
+// stoppedReplacement is a ca_dir whose pki rotate-link-root --immediately ended after some
+// of its steps, beside a next root or without one.
+func stoppedReplacement(t *testing.T, vault *crypto.Vault, withNext bool, steps int) (plan *config.DeploymentPlan, api *fakeLinkCA, replaced []string, newRoot string) {
+	t.Helper()
+	plans, _ := rotationPlans(t, "", "eu")
+	plan, api = plans[0], newFakeLinkCA(t, "eu")
+	opts := LinkCAOptions{MayCreateRoot: true, Vault: vault}
+	first, err := EnsureLinkCA(t.Context(), plan, api, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced = []string{first.RootFingerprint}
+	if withNext {
+		next, err := RotateLinkRoot(plan, vault, false, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureLinkCA(t.Context(), plan, api, opts); err != nil { // the region trusts it
+			t.Fatal(err)
+		}
+		replaced = append(replaced, next.Fingerprint)
+	}
+	f, _ := linkCADir(plan)
+	created, err := createLinkRoot(f.newCert, f.newKey, vault, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range f.replacement(replaced)[:steps] {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return plan, api, replaced, created.fingerprint
+}
+
+// wantReplaced holds that ca_dir has the root with its key and nothing of an earlier one.
+func wantReplaced(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vault, want string) {
+	t.Helper()
+	f, _ := linkCADir(plan)
+	root, err := readLinkRoot(f.cert, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.key(vault); err != nil || root.fingerprint != want {
+		t.Errorf("root %s, want %s, key: %v", root.fingerprint, want, err)
+	}
+	for _, path := range []string{f.newCert, f.newKey, f.nextCert, f.nextKey} {
+		if !noLocalFile(path) {
+			t.Errorf("%s is still there", path)
+		}
+	}
+}
+
+// A replacement at once that stopped after its state was written is finished by the next
+// run, wherever it stopped: the old root can be in the hands of somebody else. The command
+// itself makes one more root. A stop before that leaves all as it was.
+func TestLinkRoot_StoppedReplacement(t *testing.T) {
+	for _, withNext := range []bool{false, true} {
+		for steps := range len(linkCADirFiles{}.replacement(nil)) + 1 {
+			for name, tt := range map[string]struct {
+				vault bool
+				opts  LinkCAOptions
+			}{
+				"apply":                   {false, LinkCAOptions{MayCreateRoot: true}},
+				"apply with a master key": {true, LinkCAOptions{MayCreateRoot: true}},
+				"daemon":                  {true, LinkCAOptions{}},
+			} {
+				t.Run(fmt.Sprintf("%s after %d steps, next root %v", name, steps, withNext), func(t *testing.T) {
+					var vault *crypto.Vault
+					if tt.vault {
+						vault = testVault(t)
+					}
+					plan, api, replaced, newRoot := stoppedReplacement(t, vault, withNext, steps)
+					tt.opts.Vault = vault
+					res, err := EnsureLinkCA(t.Context(), plan, api, tt.opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if steps == 0 {
+						if root, _, _ := api.roots(); root != replaced[0] || res.Changed() {
+							t.Errorf("root %s of the region, got %+v, want no change", root, res)
+						}
+						return
+					}
+					wantReplaced(t, plan, vault, newRoot)
+					wantRoots(t, api, newRoot, "", "")
+					if !res.Installed || res.Reason != linkReasonReplace || res.RootFingerprint != newRoot {
+						t.Errorf("got %+v", res)
+					}
+					// ca_dir belongs to the plans of all regions.
+					done := steps == 5 || steps >= 3 && !withNext
+					if res.CADirChanged == done {
+						t.Errorf("changed ca_dir %v, want %v", res.CADirChanged, !done)
+					}
+				})
+			}
+			t.Run(fmt.Sprintf("the command after %d steps, next root %v", steps, withNext), func(t *testing.T) {
+				plan, api, replaced, newRoot := stoppedReplacement(t, nil, withNext, steps)
+				if steps > 0 {
+					replaced = append(replaced, newRoot)
+				}
+				res, err := RotateLinkRoot(plan, nil, true, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				slices.Sort(replaced)
+				slices.Sort(res.Replaced)
+				if !slices.Equal(res.Replaced, replaced) {
+					t.Errorf("replaced %q, want %q", res.Replaced, replaced)
+				}
+				wantReplaced(t, plan, nil, res.Fingerprint)
+				if _, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true}); err != nil {
+					t.Fatal(err)
+				}
+				wantRoots(t, api, res.Fingerprint, "", "")
+			})
+		}
+	}
+}
+
+// Without the key of the new root nothing is moved, and an apply does not go on with the
+// old one in silence. The command makes another new root.
+func TestLinkRoot_StoppedReplacementWithoutKey(t *testing.T) {
+	for _, steps := range []int{1, 2} {
+		plan, api, _, _ := stoppedReplacement(t, testVault(t), true, steps)
+		f, _ := linkCADir(plan)
+		before := dirTree(t, f.dir)
+		_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true})
+		if err == nil || !strings.Contains(err.Error(), "no master key is available") || !strings.Contains(err.Error(), "run that command again") {
+			t.Errorf("after %d steps: %v", steps, err)
+		}
+		if after := dirTree(t, f.dir); !maps.Equal(after, before) {
+			t.Errorf("after %d steps: ca_dir had %q and has %q", steps, before, after)
+		}
+		res, err := RotateLinkRoot(plan, nil, true, time.Now())
+		if err != nil {
+			t.Fatalf("after %d steps: %v", steps, err)
+		}
+		wantReplaced(t, plan, nil, res.Fingerprint)
+	}
+}
+
+// A plan names what an apply finishes, and where it stops, and leaves ca_dir as it is.
+func TestLinkRoot_PlanOfAStoppedReplacement(t *testing.T) {
+	for steps := 1; steps < 5; steps++ {
+		vault := testVault(t)
+		plan, api, _, _ := stoppedReplacement(t, vault, true, steps)
+		f, _ := linkCADir(plan)
+		before := dirTree(t, f.dir)
+		_, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{ReportOnly: true, Plan: true, Vault: vault})
+		if !errors.Is(err, errUnfinishedReplacement) {
+			t.Errorf("after %d steps: %v", steps, err)
+		}
+		_, err = EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{ReportOnly: true, Plan: true})
+		if err == nil || !strings.Contains(err.Error(), "no master key is available") {
+			t.Errorf("after %d steps, without the master key: %v", steps, err)
+		}
+		if after := dirTree(t, f.dir); !maps.Equal(after, before) {
+			t.Errorf("after %d steps: ca_dir had %q and has %q", steps, before, after)
 		}
 	}
 }

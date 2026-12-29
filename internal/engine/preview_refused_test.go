@@ -105,12 +105,22 @@ func TestPreviewCluster_LinkRotation(t *testing.T) {
 		{"a next root that waits", func(_, next string) linkRotation {
 			return linkRotation{NextFingerprint: next, PreparedAt: time.Now().Add(-2 * time.Hour), ActivateAt: time.Now().Add(time.Hour)}
 		}, []string{"update link CA: the region must trust the next link root NEXT"}, ""},
+		{"a next root that waits, and that the state calls replaced too", func(_, next string) linkRotation {
+			return linkRotation{NextFingerprint: next, PreparedAt: time.Now().Add(-2 * time.Hour), ActivateAt: time.Now().Add(time.Hour), Replaced: []string{next}}
+		}, []string{"update link CA: the region must trust the next link root NEXT"}, ""},
 		{"a switch that stopped", func(root, _ string) linkRotation {
 			return linkRotation{PreviousFingerprint: root, SwitchedAt: time.Now(), DropPreviousAt: time.Now().Add(time.Hour)}
 		}, []string{"update link CA: the switch to the next link root, which an earlier run began, is finished"}, ""},
 		{"a switch that stopped after the key", func(root, _ string) linkRotation {
 			return linkRotation{PreviousFingerprint: root, SwitchedAt: time.Now(), DropPreviousAt: time.Now().Add(time.Hour)}
 		}, []string{"update link CA: the switch to the next link root, which an earlier run began, is finished"}, ""},
+		{"a replacement that stopped", func(_, next string) linkRotation {
+			return linkRotation{Replaced: []string{"another root", next}}
+		}, []string{"update link CA: the replacement of the link root, which an earlier run began, is finished"}, ""},
+		{"a replacement that stopped, with a damaged key", func(_, next string) linkRotation {
+			return linkRotation{Replaced: []string{"another root", next}}
+		}, []string{"refused link CA: an apply stops here: the link root key DIR" + config.LinkRootKeyFile +
+			" is not the key of its certificate: tls: failed to find any PEM data in key input"}, config.LinkRootKeyFile},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, first, api := bootstrapRunner(t, plan)

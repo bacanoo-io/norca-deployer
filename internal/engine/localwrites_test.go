@@ -43,6 +43,7 @@ var localWriters = map[string]string{
 	// EnsureLinkCA with ReportOnly, see TestPreviewCluster_LinkCA.
 	"createLinkRoot": "apply", "writeNewFile": "apply", "linkCADirFiles.moveNextToRoot": "apply",
 	"linkCADirFiles.prepareNext": "apply", "linkCADirFiles.replaceRoot": "apply", "linkCADirFiles.writeRotation": "apply",
+	"linkCADirFiles.moveNewKey": "apply", "linkCADirFiles.moveNewCert": "apply", "dropNextFile": "apply",
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
 }

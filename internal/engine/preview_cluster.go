@@ -505,6 +505,9 @@ func (c *clusterRead) linkCA() error {
 	case errors.Is(err, errUnfinishedSwitch):
 		c.add(connector.ChangeUpdate, name, "the switch to the next link root, which an earlier run began, is finished")
 		return nil
+	case errors.Is(err, errUnfinishedReplacement):
+		c.add(connector.ChangeUpdate, name, "the replacement of the link root, which an earlier run began, is finished")
+		return nil
 	case err != nil && !client.answered:
 		return err
 	case err != nil:

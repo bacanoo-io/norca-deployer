@@ -68,6 +68,9 @@ type linkCADirFiles struct {
 	rotateRootWhenLeft func(lifetime time.Duration) time.Duration
 	// readOnly: ca_dir is not written (LinkCAOptions.Plan).
 	readOnly bool
+	// replaces: the caller replaces the root at once, also one that an earlier run made
+	// and did not move into place.
+	replaces bool
 }
 
 // linkCADir returns the files of the AUTO_GENERATE link root of a plan, and
@@ -94,9 +97,10 @@ func linkCADir(p *config.DeploymentPlan) (linkCADirFiles, bool) {
 }
 
 // readRotation reads the rotation of ca_dir and its next root; the zero
-// rotation and nil without one. It finishes a switch that stopped between
-// the state and the files, after which root is the new one, and refuses files
-// that do not agree with the state. The vault is for the key of such a switch.
+// rotation and nil without one. It finishes a switch or a replacement at once
+// that stopped between the state and the files, after which root is the new
+// one, and refuses files that do not agree with the state. The vault is for
+// the key of the new root.
 func (f linkCADirFiles) readRotation(root *linkRoot, vault *crypto.Vault) (linkRotation, *linkRoot, error) {
 	var rot linkRotation
 	data, err := os.ReadFile(f.rotation)
@@ -108,6 +112,9 @@ func (f linkCADirFiles) readRotation(root *linkRoot, vault *crypto.Vault) (linkR
 		if err := json.Unmarshal(data, &rot); err != nil {
 			return rot, nil, fmt.Errorf("the link root rotation %s: %w", f.rotation, err)
 		}
+	}
+	if err := f.finishReplacement(rot, root, vault); err != nil {
+		return rot, nil, err
 	}
 	// The state of a switch that is written, whose files can still have their places.
 	switching := rot.NextFingerprint == "" && root != nil && strings.EqualFold(rot.PreviousFingerprint, root.fingerprint)
@@ -145,6 +152,86 @@ func (f linkCADirFiles) readRotation(root *linkRoot, vault *crypto.Vault) (linkR
 			"keep the files of one ca_dir together", f.nextCert, next.fingerprint, f.rotation, rot.NextFingerprint)
 	}
 	return rot, next, nil
+}
+
+// finishReplacement does the steps of replaceRoot that a run began and left: the root or
+// the next root of ca_dir is one that the state calls replaced. Each step can be the last
+// one of that run, and of this one.
+func (f linkCADirFiles) finishReplacement(rot linkRotation, root *linkRoot, vault *crypto.Vault) error {
+	if root == nil {
+		return nil
+	}
+	if rot.replaced(root.fingerprint) && !noLocalFile(f.newCert) {
+		created, err := f.newRoot(vault)
+		switch {
+		case err != nil && f.replaces:
+			// The caller makes another one.
+		case err != nil:
+			return fmt.Errorf("pki rotate-link-root --immediately stopped before it replaced the link root, and this run cannot finish it: %w; "+
+				"to give up the new root of that run, run that command again", err)
+		case f.readOnly:
+			return errUnfinishedReplacement
+		default:
+			if created.keyPath != f.key {
+				if err := f.moveNewKey(); err != nil {
+					return err
+				}
+			}
+			if err := f.moveNewCert(); err != nil {
+				return err
+			}
+			created.keyPath = f.key
+			// The caller goes on with the root that the files have now.
+			*root = *created
+		}
+	}
+
+	if !f.nextReplaced(rot) {
+		return nil
+	}
+	if f.readOnly {
+		// An apply goes on with the key of the root.
+		if _, err := root.key(vault); err != nil {
+			return err
+		}
+		return errUnfinishedReplacement
+	}
+	if err := f.dropNextKey(); err != nil {
+		return err
+	}
+	return f.dropNextCert()
+}
+
+// nextReplaced reports whether the next root of ca_dir is one that a replacement gave up.
+// The certificate alone says it, as its key goes first. What else can be wrong with it is
+// for readRotation.
+func (f linkCADirFiles) nextReplaced(rot linkRotation) bool {
+	if rot.NextFingerprint != "" {
+		return false
+	}
+	data, err := os.ReadFile(f.nextCert)
+	if err != nil {
+		return false
+	}
+	fingerprint, err := linkca.RootFingerprint(data)
+	return err == nil && rot.replaced(fingerprint)
+}
+
+// newRoot is the new root of a replacement that stopped. Its key can be in the place of
+// the key of the root already.
+func (f linkCADirFiles) newRoot(vault *crypto.Vault) (*linkRoot, error) {
+	key := f.newKey
+	if noLocalFile(key) {
+		key = f.key
+	}
+	created, err := readLinkRoot(f.newCert, key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := created.key(vault); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
 // nextWithMovedKey is the next root of a switch that stopped after it moved the key. The
@@ -281,12 +368,13 @@ func RotateLinkRoot(p *config.DeploymentPlan, vault *crypto.Vault, immediately b
 	if root == nil {
 		return res, fmt.Errorf("%s holds no link root to rotate: apply creates the first one", f.dir)
 	}
+	f.replaces = immediately
 	rot, next, err := f.readRotation(root, vault)
 	if err != nil {
 		return res, err
 	}
 	if immediately {
-		return f.replaceRoot(rot, root, next, vault, now)
+		return f.replaceRoot(rot, root, vault, now)
 	}
 	switch {
 	case next != nil:
@@ -307,7 +395,7 @@ func RotateLinkRoot(p *config.DeploymentPlan, vault *crypto.Vault, immediately b
 
 // replaceRoot is the one-step rotation of RotateLinkRoot: a new root in
 // place of the root, the next root given up.
-func (f linkCADirFiles) replaceRoot(rot linkRotation, root, next *linkRoot, vault *crypto.Vault, now time.Time) (LinkRootRotation, error) {
+func (f linkCADirFiles) replaceRoot(rot linkRotation, root *linkRoot, vault *crypto.Vault, now time.Time) (LinkRootRotation, error) {
 	var res LinkRootRotation
 	replaced := slices.Clone(rot.Replaced)
 	for _, fp := range []string{root.fingerprint, rot.NextFingerprint, rot.PreviousFingerprint} {
@@ -321,25 +409,47 @@ func (f linkCADirFiles) replaceRoot(rot linkRotation, root, next *linkRoot, vaul
 	if err != nil {
 		return res, fmt.Errorf("creating the new link root: %w", err)
 	}
-	// The state first: a stop after it leaves the old root in place, and
-	// the next run of this command makes another new root.
-	if err := f.writeRotation(linkRotation{Replaced: replaced}); err != nil {
-		return res, err
-	}
-	if err := os.Rename(f.newKey, f.key); err != nil {
-		return res, fmt.Errorf("moving the new link root key to %s: %w", f.key, err)
-	}
-	if err := os.Rename(f.newCert, f.cert); err != nil {
-		return res, fmt.Errorf("moving the new link root to %s: %w", f.cert, err)
-	}
-	if next != nil {
-		for _, path := range []string{f.nextKey, f.nextCert} {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return res, fmt.Errorf("removing the next link root: %w", err)
-			}
+	for _, step := range f.replacement(replaced) {
+		if err := step(); err != nil {
+			return res, err
 		}
 	}
 	res.Fingerprint, res.Replaced = created.fingerprint, replaced
 	res.Files = []string{f.cert, f.key, f.rotation}
 	return res, nil
+}
+
+// replacement are the steps of replaceRoot once the new root is made. finishReplacement
+// goes on after a stop between any two of them: the state is first, and each key goes
+// before its certificate.
+func (f linkCADirFiles) replacement(replaced []string) []func() error {
+	return []func() error{
+		func() error { return f.writeRotation(linkRotation{Replaced: replaced}) },
+		f.moveNewKey, f.moveNewCert,
+		f.dropNextKey, f.dropNextCert,
+	}
+}
+
+func (f linkCADirFiles) moveNewKey() error {
+	if err := os.Rename(f.newKey, f.key); err != nil {
+		return fmt.Errorf("moving the new link root key to %s: %w", f.key, err)
+	}
+	return nil
+}
+
+func (f linkCADirFiles) moveNewCert() error {
+	if err := os.Rename(f.newCert, f.cert); err != nil {
+		return fmt.Errorf("moving the new link root to %s: %w", f.cert, err)
+	}
+	return nil
+}
+
+func (f linkCADirFiles) dropNextKey() error  { return dropNextFile(f.nextKey) }
+func (f linkCADirFiles) dropNextCert() error { return dropNextFile(f.nextCert) }
+
+func dropNextFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing the next link root: %w", err)
+	}
+	return nil
 }

@@ -411,6 +411,10 @@ GitHub release.
   of the new root into place and then stopped with `the link root key ... is not the key of its certificate`, before
   the ACL policies and all that follows them. Only the `apply` after it worked. `gitops daemon` used the old root for
   one pass, and `pki rotate-link-root --immediately` did not list the new root as replaced.
+- An `apply` after a `pki rotate-link-root --immediately` that was cut finishes it, and the region moves to the new root.
+  Depending on the place of the cut, `apply` kept the old root without a word, or it failed with `the link root key ... is
+  not the key of its certificate` or `... is not the one the rotation ... names`. When a next root was prepared before, the
+  command itself failed in the same way. `gitops daemon` finishes it too.
 - An apt repository with a `pin_priority` above 1000 takes an installed package without a `version` down to its version,
   as the documentation says. `apply` failed there with `Packages were downgraded and -y was used without
   --allow-downgrades`.
