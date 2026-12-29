@@ -349,6 +349,26 @@ func TestLogin_WaitsForItsTurn(t *testing.T) {
 	}
 }
 
+// The error of a login is about the last try, as an agent that was away can come back and be
+// full then.
+func TestLogin_FullAfterARefusal(t *testing.T) {
+	_, addr := sshtest.ListenSocket(t)
+	t.Setenv("SSH_AUTH_SOCK", addr)
+	dial := dialUnix
+	t.Cleanup(func() { dialUnix = dial })
+	errno := errnoRefused
+	dialUnix = func(context.Context, string) (net.Conn, error) {
+		defer func() { errno = errnoFull }()
+		return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errno)}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := Login{User: "deploy", Agent: true}.Check(ctx, time.Now())
+	if errno != errnoFull || !errors.Is(err, errAgentFull) || errors.Is(err, errAgentRefuses) {
+		t.Errorf("got %v", err)
+	}
+}
+
 // An agent whose queue is full is there: its error is not that of an agent that is away.
 func TestLogin_FullAgent(t *testing.T) {
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()})
