@@ -58,7 +58,9 @@ func newPlanCmd() *cobra.Command {
 		Long: `plan connects to the nodes of the plan as apply does, compares them with the plan
 and shows what an apply would change: the files, packages and commands of each node,
 which agents restart, and the objects of the cluster. It changes nothing on a node, in
-the cluster or beside the plan. Only the cache of the downloads can get new files.
+the cluster or beside the plan, with two exceptions. The cache of the downloads can get
+new files. Private files, with the token of the requests to the servers, are on the first
+server for the moment of a request.
 
 The sign before a change:
   +  something new
@@ -81,7 +83,10 @@ Exit codes with --detailed-exitcode:
      line that plan cannot use, which prints an error
   3  an apply would stop, for example because a server was not reached
 Without the flag, a plan that ran to its end has the exit code 0. An interrupt prints
-what was read until then and ends with 130.
+the nodes that were compared until then and ends with 130. The nodes are compared after
+all of them answered or failed to, so an early interrupt shows no change.
+
+With -o json an error has a document too, which has the key error.
 
 With --offline, plan connects to nothing. It shows the content of the plan and the nodes
 that earlier applies installed.`,

@@ -18,7 +18,10 @@ func newApplyCmd() *cobra.Command {
 		Use:   "apply",
 		Short: "Apply configuration and provision cluster nodes idempotently",
 		Long: `apply brings the nodes and the cluster to the state of the plan. It changes only what
-differs, and restarts an agent only when its program, configuration or service changed.
+differs. An agent restarts when one of these changes: its program, its certificate, its
+configuration, its service, the files of the admission webhooks or the key that signs the
+backups. It restarts too for a restart that an earlier apply left open and with
+--force-restart, and an agent that does not run starts.
 
 The command plan shows before what an apply would change. What each apply does without a
 comparison, such as a script with always, runs again.`,

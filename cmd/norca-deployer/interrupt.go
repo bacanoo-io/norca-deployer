@@ -61,7 +61,7 @@ func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Con
 		select {
 		case <-sig:
 			release()
-			fmt.Fprintln(stderr, "Interrupted: the reading ends, and what was read is printed. Press Ctrl-C again to end at once.")
+			fmt.Fprintln(stderr, "Interrupted: the command ends, and prints what was done until now. Press Ctrl-C again to end at once.")
 			cancel()
 		case <-done:
 		}

@@ -101,7 +101,8 @@ func TestInterruptReading(t *testing.T) {
 		t.Errorf("the signals were given back %d times", released)
 	}
 	stop()
-	if !strings.HasPrefix(stderr.String(), "Interrupted: ") {
+	// Not more than what is true: a node that was not done has no result.
+	if stderr.String() != "Interrupted: the command ends, and prints what was done until now. Press Ctrl-C again to end at once.\n" {
 		t.Errorf("stderr = %q", stderr.String())
 	}
 

@@ -628,6 +628,29 @@ func TestPlanText_ManyNodes(t *testing.T) {
 	}
 }
 
+// The help promises only what the commands do.
+func TestPlan_Help(t *testing.T) {
+	for _, tt := range []struct {
+		command string
+		want    []string
+	}{
+		{"plan", []string{
+			"An interrupt prints the nodes that were compared until then",
+			"Private files, with the token of the requests to the servers, are on the first server for the moment of a request.",
+			"\n  *  a command that runs, or what each apply does anew without a comparison\n",
+		}},
+		{"apply", []string{"a restart that an earlier apply left open", "an agent that does not run", "--force-restart"}},
+	} {
+		_, stdout, _ := execute(t, tt.command, "--help")
+		text := strings.Join(strings.Fields(stdout), " ")
+		for _, want := range tt.want {
+			if !strings.Contains(text, strings.Join(strings.Fields(want), " ")) {
+				t.Errorf("%s: no %q in:\n%s", tt.command, want, stdout)
+			}
+		}
+	}
+}
+
 // Each part of what the engine found is in the text and in the document.
 func TestPlanText_Notes(t *testing.T) {
 	var keys []engine.NewHostKey
