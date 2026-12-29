@@ -425,6 +425,7 @@ func TestVariablesOf_Errors(t *testing.T) {
 		{"written null, yaml", FormatYAML, "variables:\n  net: ~\n", []string{"variables.net (line 2): ", "no value"}},
 		{"null in a list, yaml", FormatYAML, "variables:\n  net: [a, null]\n", []string{"variables.net[1] (line 2): ", "no value"}},
 		{"null, json", FormatJSON, `{"variables": {"net": null}}`, []string{"variables.net (line 1): ", "no value"}},
+		{"password that is a tag, yaml", FormatYAML, "variables:\n  net: !!s3cret\n", []string{"variables.net (line 2): the value has the tag of another format"}},
 		{"other variable, yaml", FormatYAML, "variables:\n  net: \"x ${var.b}\"\n", []string{"variables.net (line 2): ", "cannot use another variable"}},
 		{"name, yaml", FormatYAML, "variables:\n  1a: x\n", []string{`"1a"`, "a letter or _"}},
 		{"name with a space, yaml", FormatYAML, "variables:\n  a b: x\n", []string{"variables (line 2): " + notShown, "a letter or _"}},

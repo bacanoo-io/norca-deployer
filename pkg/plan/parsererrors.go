@@ -138,13 +138,16 @@ var yamlReasons = []string{
 	"map merge requires", "mapping keys are not", "mapping values are not", "unexpected low surrogate",
 }
 
+// yamlTags are the tags that YAML has. Another one is a text of the file.
+var yamlTags = []string{"!!binary", "!!bool", "!!float", "!!int", "!!map", "!!merge", "!!null", "!!seq", "!!str", "!!timestamp"}
+
 var (
 	yamlLineRe   = regexp.MustCompile(`^line \d+: `)
 	yamlAnchorRe = regexp.MustCompile(`(?s)^unknown anchor '(.*)' referenced$`)
-	yamlTagRe    = regexp.MustCompile("(?s)^cannot decode .*` as a (!![a-z]+)$")
+	yamlTagRe    = regexp.MustCompile("(?s)^cannot decode .*` as a (" + strings.Join(yamlTags, "|") + ")$")
 	// The value is before the last "into", with up to ten signs. The tag can be
 	// one of the file too.
-	yamlTypeRe  = regexp.MustCompile(`(?s)^cannot unmarshal (?:(!!(?:binary|bool|float|int|map|merge|null|seq|str|timestamp)) )?.*into ([\w.\[\]*{} ]+)$`)
+	yamlTypeRe  = regexp.MustCompile(`(?s)^cannot unmarshal (?:(` + strings.Join(yamlTags, "|") + `) )?.*into ([\w.\[\]*{} ]+)$`)
 	yamlTwiceRe = regexp.MustCompile(`(?s)^mapping key (.*) already defined at (line \d+)$`)
 )
 

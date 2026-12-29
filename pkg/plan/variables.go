@@ -378,8 +378,8 @@ func variableScalar(n *yaml.Node, at string) (*yaml.Node, error) {
 		}
 	}
 
-	// Any other tag can be the start of an unquoted password.
-	if !strings.HasPrefix(tag, "!!") {
+	// Any other tag can be a password without quotes.
+	if !slices.Contains(yamlTags, tag) {
 		tag = "of another format"
 	}
 
