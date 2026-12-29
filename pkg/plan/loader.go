@@ -47,7 +47,13 @@ func LoadFromFile(path string) (*DeploymentPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read configuration file (%s): %w", path, err)
 	}
-	return parse(data, FormatOf(path), filepath.Dir(path), path)
+	plan, err := parse(data, FormatOf(path), filepath.Dir(path), path)
+	if err != nil {
+		return nil, err
+	}
+	plan.sources.file = path
+	plan.sources.add(path, data)
+	return plan, nil
 }
 
 // Parse reads a plan from memory, applies the defaults and validates it:

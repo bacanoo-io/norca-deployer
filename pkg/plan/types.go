@@ -84,6 +84,9 @@ type DeploymentPlan struct {
 	// script paths are resolved against it.
 	baseDir string
 
+	// sources are the files that the plan was made of (SourceChanged).
+	sources planSources
+
 	// hasPacksKey notes that the loaded plan has the packs key, the section
 	// of the pack manager Norca no longer has. Validate refuses such a plan.
 	hasPacksKey bool

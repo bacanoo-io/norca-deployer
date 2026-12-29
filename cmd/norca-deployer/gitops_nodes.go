@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -36,12 +37,28 @@ func nodeCheck(plan *config.DeploymentPlan) (func(context.Context) (gitops.NodeC
 		return nil, fmt.Errorf("gitops: node_drift_interval: the daemon cannot compare the nodes with the plan: %w", err)
 	}
 	return func(ctx context.Context) (gitops.NodeCheckResult, error) {
+		if err := planUnchanged(plan); err != nil {
+			return gitops.NodeCheckResult{}, err
+		}
 		found, err := checker.Check(ctx)
+		if err == nil {
+			err = planUnchanged(plan) // a check can take hours
+		}
 		if err != nil {
 			return gitops.NodeCheckResult{}, err
 		}
 		return nodeCheckResult(&found), nil
 	}, nil
+}
+
+// planUnchanged is an error when the files of the plan are not those that the daemon
+// loaded: after an apply of a new plan each healthy node would differ from the old one.
+func planUnchanged(plan *config.DeploymentPlan) error {
+	changed, err := plan.SourceChanged()
+	if err == nil && changed {
+		err = errors.New("the plan changed since the daemon started; restart the daemon")
+	}
+	return err
 }
 
 // nodeCheckResult is what the daemon tells of a check. The warnings of the plan stay out:

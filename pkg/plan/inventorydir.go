@@ -380,6 +380,8 @@ func (r *inventoryReader) read(file string, t reflect.Type) (*yaml.Node, error) 
 		return nil, fmt.Errorf("%s: %w", r.shown(file), err)
 	}
 
+	r.plan.sources.add(r.path(file), data)
+
 	return readDocument(data, FormatOf(file), r.shown(file), t)
 }
 

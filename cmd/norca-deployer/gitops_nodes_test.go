@@ -447,6 +447,76 @@ func TestNodeCheck_ManyChecks(t *testing.T) {
 	waitFor(t, "end of the goroutines", func() bool { return runtime.NumGoroutine() <= goroutines })
 }
 
+// The daemon has the plan of its start. When the files of the plan are others, as after an
+// apply of a new one, each healthy node would differ: the check fails and says why, without
+// a connection. A plan that is as before again ends it.
+func TestNodeCheck_PlanChanged(t *testing.T) {
+	c := appliedPlan(t, 1)
+	c.watchNodes(startHooks(t))
+	plan, err := config.LoadFromFile(c.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	var during atomic.Pointer[func()]
+	c.nodes["c1"].set(func(cmd string) (string, uint32, bool) {
+		asked.Add(1)
+		if f := during.Swap(nil); f != nil {
+			(*f)()
+		}
+		return "", 0, false
+	})
+	check, err := nodeCheck(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(when string, fails bool) {
+		t.Helper()
+		asked.Store(0)
+		res, err := check(t.Context())
+		const want = "the plan changed since the daemon started; restart the daemon"
+		if fails && (err == nil || err.Error() != want || len(res.Nodes) != 0) || !fails && (err != nil || len(res.Nodes) != 2) {
+			t.Errorf("%s: %d nodes, %v", when, len(res.Nodes), err)
+		}
+	}
+	text, err := os.ReadFile(c.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(more string) {
+		if err := os.WriteFile(c.plan, append(slices.Clone(text), more...), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	run("as at the start", false)
+	if asked.Load() == 0 {
+		t.Error("the node was not asked")
+	}
+	change("# another plan\n")
+	run("changed", true)
+	run("still changed", true)
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d commands on the node", n)
+	}
+	change("")
+	run("taken back", false)
+
+	during.Store(new(func() { change("# another plan\n") }))
+	run("changed during the check", true)
+	change("")
+	run("taken back", false)
+
+	if err := os.Remove(c.plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(c.plan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "the plan cannot be read: ") {
+		t.Errorf("a plan that cannot be read: %v", err)
+	}
+}
+
 // The digest of a node is another one when its differences are, and only then.
 func TestNodeDifferences(t *testing.T) {
 	file := engine.PlanChange{Kind: string(connector.ChangeUpdate), What: "/x", Diff: []engine.DiffLine{{Op: "+", Text: "a"}}}
