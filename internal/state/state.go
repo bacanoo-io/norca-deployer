@@ -80,6 +80,9 @@ func (s *Store) mayMake(what string) error {
 	return nil
 }
 
+// HasMasterKey says whether the store can encrypt a secret.
+func (s *Store) HasMasterKey() bool { return s.vault != nil }
+
 // ReadOnly is the same directory open for reading, as OpenReadOnly opens it.
 func (s *Store) ReadOnly() *Store {
 	return &Store{Dir: s.Dir, vault: s.vault, readOnly: true, Out: s.Out}

@@ -938,13 +938,12 @@ func (r *Runner) protectCAKey(store *state.Store, keyPath string, ca *pki.Certif
 	if strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix) {
 		return nil
 	}
-	plain, err := store.WriteSecret(keyPath, string(ca.KeyPEM))
-	if err != nil {
-		return fmt.Errorf("failed to encrypt the CA key: %w", err)
-	}
-	if plain {
+	if !store.HasMasterKey() {
 		r.warnPlainCAKey(true, keyPath)
 		return nil
+	}
+	if _, err := store.WriteSecret(keyPath, string(ca.KeyPEM)); err != nil {
+		return fmt.Errorf("failed to encrypt the CA key: %w", err)
 	}
 	r.printf("    CA key %s encrypted with the master key\n", keyPath)
 	return nil

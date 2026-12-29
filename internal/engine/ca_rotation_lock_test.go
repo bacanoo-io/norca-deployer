@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
 // shortCALock makes the wait for the lock of the CA short.
@@ -222,5 +224,28 @@ func TestHoldCA_BrokenState(t *testing.T) {
 	defer r.releaseCA()
 	if err := r.loadPKI(); err == nil {
 		t.Error("the broken state is no error")
+	}
+}
+
+// Without a master key there is nothing to do with a key in plain text. An apply of another region
+// can read it now, so nobody writes it again.
+func TestLoadPKI_PlainKeyStays(t *testing.T) {
+	for _, step := range []caStep{"", caIssue} {
+		c := newRotationCase(t, nil, false)
+		if step != "" {
+			c.at(t, step)
+		}
+		key := c.path("certs/norca-ca-key.pem")
+		text := readFile(t, key) + "\n\n" // a run that writes the key drops them
+		writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca-key.pem": text})
+		c.loaded(t)
+		if readFile(t, key) != text {
+			t.Errorf("%q: the key file was written again", step)
+		}
+		c.vault = testVault(t)
+		c.loaded(t)
+		if !strings.HasPrefix(readFile(t, key), crypto.EncryptedPrefix) {
+			t.Errorf("%q: the key file is not encrypted with the master key", step)
+		}
 	}
 }
