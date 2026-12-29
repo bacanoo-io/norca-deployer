@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
@@ -318,12 +319,16 @@ func (r *Runner) riggerValues(rc *config.RiggerConfig, vars []module.Variable) (
 	return out, sensitive, nil
 }
 
-// textsOf are the texts in a value of a variable.
+// textsOf are the texts and the numbers in a value of a variable.
 func textsOf(v any) []string {
 	var res []string
 	switch t := v.(type) {
 	case string:
 		res = append(res, t)
+	case float64:
+		res = append(res, strconv.FormatFloat(t, 'f', -1, 64))
+	case int, int64, uint64, json.Number:
+		res = append(res, fmt.Sprint(t))
 	case []any:
 		for _, e := range t {
 			res = append(res, textsOf(e)...)

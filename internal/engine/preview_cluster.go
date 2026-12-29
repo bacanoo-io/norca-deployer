@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -92,19 +93,26 @@ type rightError struct{ right string }
 
 func (e *rightError) Error() string { return "the token has no right " + e.right }
 
-// rightAPI is the API of the cluster for a request that needs a right.
+// rightAPI is the API of the cluster for a request that needs a right. An answer
+// that is an error has no secret when it leaves here, so whoever cuts it later does
+// not leave a part of one.
 type rightAPI struct {
 	gitops.APIClient
 
 	right string
+	out   func() *redactor
 }
 
 func (a rightAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
-	status, out, err := a.APIClient.API(ctx, method, path, body)
-	if err == nil && status == http.StatusForbidden {
+	status, answer, err := a.APIClient.API(ctx, method, path, body)
+	switch {
+	case err == nil && status == http.StatusForbidden:
 		return status, "", &rightError{a.right}
+	case err != nil || status != http.StatusOK:
+		out := a.out()
+		return status, out.text(answer), out.err(err)
 	}
-	return status, out, err
+	return status, answer, nil
 }
 
 // clusterRead compares the cluster with the plan.
@@ -114,6 +122,10 @@ type clusterRead struct {
 	ctx     context.Context
 	client  gitops.APIClient
 	changes []ClusterChange
+	// stackTexts are the texts of the values of the stack. The servers get all of
+	// them, and nobody has to say which is a secret, so they count as such in what
+	// the servers answer.
+	stackTexts []string
 }
 
 func (c *clusterRead) add(kind connector.ChangeKind, name, detail string) {
@@ -132,7 +144,9 @@ func (c *clusterRead) unknown(name string, err error) {
 	c.add(connector.ChangeUnknown, name, notCompared+why)
 }
 
-func (c *clusterRead) api(right string) gitops.APIClient { return rightAPI{c.client, right} }
+func (c *clusterRead) api(right string) gitops.APIClient {
+	return rightAPI{c.client, right, func() *redactor { return newRedactor(slices.Concat(c.knownSecrets(), c.stackTexts)) }}
+}
 
 // get reads path into v, and says whether it is there.
 func (c *clusterRead) get(path, right string, v any) (bool, error) {
@@ -414,6 +428,11 @@ func (c *clusterRead) stack() error {
 	stack, err := c.loadRiggerStack(c.ctx)
 	if err != nil {
 		return err
+	}
+	for _, text := range textsOf(stack.values) {
+		if utf8.RuneCountInString(text) >= minSecretPart {
+			c.stackTexts = append(c.stackTexts, text)
+		}
 	}
 	name := "Rigger stack " + stack.Name()
 	if err := c.compareStack(name, stack); err != nil {

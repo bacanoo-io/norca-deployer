@@ -225,8 +225,10 @@ func (rd *reading) keepSecret(values ...string) {
 	}
 }
 
-// redactor knows every secret that the run has read until now.
-func (r *Runner) redactor() *redactor {
+// redactor takes out every secret that the run has read until now.
+func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets()) }
+
+func (r *Runner) knownSecrets() []string {
 	secrets := planSecrets(r.plan)
 	if r.installed != nil {
 		secrets = append(secrets, planSecrets(r.installed.Nodes)...)
@@ -249,7 +251,7 @@ func (r *Runner) redactor() *redactor {
 		secrets = append(secrets, rd.secrets...)
 		rd.mu.Unlock()
 	}
-	return newRedactor(secrets)
+	return secrets
 }
 
 // dockerSecrets are the credentials in a config.json of Docker.

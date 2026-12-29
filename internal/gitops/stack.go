@@ -244,7 +244,9 @@ func originSigner(name string) string {
 	return clip(name, maxSignerBytes)
 }
 
-// clip cuts a text to at most n bytes, at a character.
+// clip cuts a text to at most n bytes, at a character. Whoever takes the secrets out
+// of a text does it before: of a secret that lies over the cut its beginning stays,
+// which nobody finds any more.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
