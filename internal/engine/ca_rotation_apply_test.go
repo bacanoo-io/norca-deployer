@@ -533,6 +533,139 @@ func TestApplyRotation_NotReady(t *testing.T) {
 	c.want(caTrust)
 }
 
+// previewed are the nodes with changes in the command plan, and the reasons why an apply stops.
+func (c *caCluster) previewed(limit ...string) (changed, refusals []string) {
+	c.t.Helper()
+	r, _ := c.newRun()
+	r.AcceptRelease = true
+	if len(limit) > 0 {
+		r.Selection = selected(c.t, c.plan, limit...)
+	}
+	nodes, err := c.previewWith(c.t, r)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, n := range nodes {
+		if n.Error != "" {
+			c.t.Errorf("%s: %s", n.Key, n.Error)
+		}
+		if len(counted(n)) > 0 {
+			changed = append(changed, n.Key)
+		}
+	}
+	for _, refusal := range r.Notes().Refusals {
+		refusals = append(refusals, refusal.Reason)
+	}
+	return changed, refusals
+}
+
+// The command plan shows the changes of the next step, and it changes nothing. A check of the
+// daemon compares the nodes with the step of now.
+func TestApplyRotation_Preview(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	everyNode := []string{"s1", "s2", "s3", "c1", "c2"}
+	for _, step := range []caStep{caPrepared, caTrust, caIssue} {
+		c.want(step)
+		for _, h := range c.hosts {
+			h.writes = 0
+		}
+		if changed, refusals := c.previewed(); !slices.Equal(changed, everyNode) || refusals != nil {
+			t.Errorf("%s: plan has changes on %q and says %q", step, changed, refusals)
+		}
+		if changed, refusals := c.previewed("c1"); changed != nil || refusals != nil {
+			t.Errorf("%s: plan --limit has changes on %q and says %q", step, changed, refusals)
+		}
+		for _, n := range c.check(t, c.checker(nil)).Nodes {
+			if len(counted(n)) > 0 {
+				t.Errorf("%s: the daemon finds %q on %s", step, counted(n), n.Key)
+			}
+		}
+		c.applied()
+	}
+
+	// The step waits for the other region, so the plan does nothing.
+	c = newCACluster(t)
+	us := c.beside(caPlanUS)
+	c.rotate(RotateCAOptions{})
+	c.applied()
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	if changed, refusals := c.previewed(); changed != nil || refusals != nil {
+		t.Errorf("plan has changes on %q and says %q", changed, refusals)
+	}
+	us.applied()
+	if changed, _ := c.previewed(); !slices.Equal(changed, everyNode) {
+		t.Errorf("after the other region: plan has changes on %q", changed)
+	}
+
+	// A machine came back with older files, so the plan shows them, and not the next step.
+	c = newCACluster(t)
+	restore := c.saved("10.0.0.12")
+	c.to(caTrust)
+	restore()
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	if changed, refusals := c.previewed(); !slices.Equal(changed, []string{"c2"}) || refusals != nil {
+		t.Errorf("a restored machine: plan has changes on %q and says %q", changed, refusals)
+	}
+
+	// Every node has the last step, and only the end of the rotation is left. It changes no node.
+	c.applied()
+	c.applied()
+	c.want(caIssue)
+	host := c.hosts["10.0.0.12"]
+	answer := host.answer
+	var other func()
+	host.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			other = (&rotationCase{plan: c.plan}).held(t, true)
+		}
+		return answer(cmd)
+	}
+	c.applied()
+	other()
+	c.want(caDrop)
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	if changed, refusals := c.previewed(); changed != nil || refusals != nil {
+		t.Errorf("before the end: plan has changes on %q and says %q", changed, refusals)
+	}
+	c.want(caDrop)
+}
+
+// An apply writes its progress while a check of the daemon runs. The check keeps its result.
+func TestNodeCheck_DuringAnApply(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	host := c.hosts["10.0.0.12"]
+	host.writes = 0
+	rot := readRotation(t, c.plan, nil)
+	f := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	host.before = func(string) {
+		if err := f.writeRegion("eu", rot.newRegion()); err != nil {
+			t.Error(err)
+		}
+	}
+	res, err := c.checker(nil).Check(t.Context())
+	if err != nil || len(res.ChangedFiles) > 0 || len(res.Nodes) != 5 {
+		t.Errorf("%d nodes, changed files %q, %v", len(res.Nodes), res.ChangedFiles, err)
+	}
+	host.before = func(string) { // the step itself is another matter
+		if rot.Step == caTrust {
+			if err := f.advance(rot, caIssue); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if res, err = c.checker(nil).Check(t.Context()); err != nil || len(res.ChangedFiles) == 0 {
+		t.Errorf("after a change of the step: changed files %q, %v", res.ChangedFiles, err)
+	}
+}
+
 // The deployer waits for the people who unseal a server, before it restarts the next one.
 func TestApplyRotation_SealedServers(t *testing.T) {
 	quickPolls(t)
@@ -981,6 +1114,9 @@ func TestApplyRotation_LostKey(t *testing.T) {
 	c.addNode("10.0.0.13", "c3")
 	for _, h := range c.hosts {
 		h.writes = 0
+	}
+	if _, refusals := c.previewed(); len(refusals) != 1 || !strings.Contains(refusals[0], "norca-ca-key.pem") {
+		t.Errorf("the plan refuses %q", refusals)
 	}
 	if _, err := c.run(); !errors.Is(err, errNoCAKey) {
 		t.Errorf("a new node at the step trust: %v", err)

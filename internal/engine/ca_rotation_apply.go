@@ -70,6 +70,39 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 	return r.checkNextSigner(all, began)
 }
 
+// previewRotation is planRotation for a run that only reads: the nodes are compared with the files
+// of the step that the next apply gives them. The disk keeps its step.
+func (r *Runner) previewRotation(all []*target) error {
+	if r.caSet == nil {
+		return nil
+	}
+	was := r.caSet.Step
+	if r.Selection == nil {
+		if err := r.previewStep(all); err != nil {
+			return err
+		}
+	}
+	return r.checkNextSigner(all, was)
+}
+
+func (r *Runner) previewStep(all []*target) error {
+	if err := r.syncProgress(all); err != nil {
+		return err
+	}
+	to, err := r.nextCAStep(all)
+	if err != nil || to == "" || to == caEnded { // the end changes no node
+		return err
+	}
+	next := *r.rotation
+	next.Step = to
+	set, err := r.caRotationFiles().set(&next, false)
+	if err != nil {
+		return err
+	}
+	r.rotation, r.caSet, r.ca, r.reading.noCAKey = &next, set, set.Signer, set.NoKey
+	return nil
+}
+
 // signerOpen says that a check before planRotation cannot tell which CA signs in this run: after
 // the step trust it can be the next one. A check of the daemon compares with the step of now.
 func (r *Runner) signerOpen() bool {

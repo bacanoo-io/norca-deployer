@@ -228,6 +228,11 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			r.reading.refuse(err)
 		}
 	}
+	if r.check == nil { // a check of the daemon compares with the step of now
+		if err := r.previewRotation(all); err != nil && ctx.Err() == nil {
+			r.reading.refuse(err)
+		}
+	}
 	if err := r.loadGossipKey(); err != nil {
 		return nil, nil, err
 	}
