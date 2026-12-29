@@ -113,7 +113,9 @@ func TestLineDiff_Large(t *testing.T) {
 			for _, l := range got {
 				size += len(l.Text)
 			}
-			if d := time.Since(start); d > 5*time.Second || len(got) == 0 || len(got) > maxDiffLines || size > maxDiffLines*2*maxDiffText {
+			// 2.5 s with -race on a free machine, and the CI is slower. Comparing each line with
+			// each one takes minutes.
+			if d := time.Since(start); d > 30*time.Second || len(got) == 0 || len(got) > maxDiffLines || size > maxDiffLines*2*maxDiffText {
 				t.Errorf("%d lines with %d bytes in %s", len(got), size, d)
 			}
 		})
