@@ -76,8 +76,8 @@ func newRotateCACmd() *cobra.Command {
 			}
 			switch {
 			case res.Ended:
-				fmt.Fprintf(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA (%q), and its files are removed.\n",
-					res.Next.Name)
+				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA, and its files are removed.")
+				printCA(out, "next CA:", res.Next)
 				return nil
 			case o.Cancel:
 				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is given up. The next apply takes the next CA from the nodes.")
@@ -85,9 +85,6 @@ func newRotateCACmd() *cobra.Command {
 				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
 			}
 			printCARotation(out, res)
-			for _, w := range res.Warnings {
-				fmt.Fprintf(out, "[WARN] %s\n", w)
-			}
 			if !o.Cancel {
 				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
 				fmt.Fprintln(out, "[WARN] This version of norca-deployer cannot do the steps of a rotation yet: apply stops until "+
@@ -118,13 +115,8 @@ func immediatelyQuestion(plan *config.DeploymentPlan) string {
 }
 
 func printCARotation(out io.Writer, res *engine.CARotationReport) {
-	for _, ca := range []struct {
-		name string
-		info engine.CAInfo
-	}{{"old CA: ", res.Old}, {"next CA:", res.Next}} {
-		fmt.Fprintf(out, "  %s %q, valid until %s\n           SHA-256 fingerprint %s\n",
-			ca.name, ca.info.Name, ca.info.NotAfter.Format(time.DateOnly), ca.info.Fingerprint)
-	}
+	printCA(out, "old CA: ", res.Old)
+	printCA(out, "next CA:", res.Next)
 	fmt.Fprintf(out, "  regions: %s\n", strings.Join(res.Regions, ", "))
 	if res.Immediately {
 		fmt.Fprintln(out, "  all steps in one apply (--immediately)")
@@ -133,7 +125,7 @@ func printCARotation(out io.Writer, res *engine.CARotationReport) {
 		fmt.Fprintln(out, "  the key of the old CA is lost (--lost-key): no node can be added until the next CA signs")
 	}
 	if res.Configured {
-		fmt.Fprintln(out, "  the plan names the old CA (security.pki.ca_cert_path), and its files are never changed")
+		fmt.Fprintln(out, "  a plan names the files of the CA (security.pki.ca_cert_path), and they are never changed")
 	}
 	for _, f := range res.Files {
 		fmt.Fprintf(out, "  %s\n", f)
@@ -141,4 +133,11 @@ func printCARotation(out io.Writer, res *engine.CARotationReport) {
 	if res.PlainKey {
 		fmt.Fprintln(out, "[WARN] The key of the next CA is stored UNENCRYPTED (create a master key with 'secret create-key')")
 	}
+	for _, w := range res.Warnings {
+		fmt.Fprintf(out, "[WARN] %s\n", w)
+	}
+}
+
+func printCA(out io.Writer, name string, ca engine.CAInfo) {
+	fmt.Fprintf(out, "  %s %q, valid until %s\n           SHA-256 fingerprint %s\n", name, ca.Name, ca.NotAfter.Format(time.DateOnly), ca.Fingerprint)
 }

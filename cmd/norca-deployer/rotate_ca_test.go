@@ -87,6 +87,18 @@ func TestPkiRotateCA(t *testing.T) {
 		t.Fatalf("show: exit %d", code)
 	}
 	wantText(t, "show", stdout, append(facts, "prepared", time.Now().Format(time.DateOnly), "UNENCRYPTED")...)
+	nextKey := filepath.Join(dir, "certs", "norca-ca-next-key.pem")
+	if err := os.Rename(nextKey, nextKey+".away"); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ = execute(t, "pki", "rotate-ca", "-c", plan, "--show")
+	if code != exitOK {
+		t.Fatalf("show without the key: exit %d", code)
+	}
+	wantText(t, "show", stdout, "\n[WARN] The key of the next CA is missing ("+nextKey+")")
+	if err := os.Rename(nextKey+".away", nextKey); err != nil {
+		t.Fatal(err)
+	}
 
 	code, _, stderr = execute(t, "pki", "rotate-ca", "-c", plan)
 	if code != exitError {
@@ -98,7 +110,7 @@ func TestPkiRotateCA(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("cancel: exit %d, %q", code, stderr)
 	}
-	wantText(t, "cancel", stdout, "[OK]", "cancelled", next, "removed")
+	wantText(t, "cancel", stdout, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "removed")
 	if _, err := os.Stat(filepath.Join(dir, "certs", "norca-ca-next-key.pem")); !os.IsNotExist(err) {
 		t.Errorf("the key of the next CA is still there: %v", err)
 	}

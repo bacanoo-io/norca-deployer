@@ -54,8 +54,7 @@ type CARotationReport struct {
 	PlainKey bool
 	// Ended: the rotation was given up, and no node knows about it. It has no files any more.
 	Ended bool
-	// Warnings are what a user should know before an apply begins the rotation. Only a
-	// rotation that was just prepared has them.
+	// Warnings are what can stop the rotation or make it of little use.
 	Warnings []string
 }
 
@@ -75,16 +74,44 @@ func (f caRotationFiles) report(rot *caRotation) *CARotationReport {
 		Configured: rot.Configured, Immediately: rot.Immediately, LostKey: rot.LostKey,
 		Regions: slices.Sorted(maps.Keys(rot.Regions)),
 	}
-	for _, path := range []string{f.state, f.nextCert, f.nextKey} {
+	for _, path := range []string{f.state, f.nextCert, f.nextKey, f.newKey(rot)} {
 		if !noLocalFile(path) {
 			res.Files = append(res.Files, path)
 		}
 	}
-	if !noLocalFile(f.nextKey) {
-		encrypted, err := beginsEncrypted(f.nextKey)
-		res.PlainKey = err == nil && !encrypted
+	for _, path := range []string{f.nextKey, f.newKey(rot)} {
+		if !noLocalFile(path) {
+			encrypted, err := beginsEncrypted(path)
+			res.PlainKey = res.PlainKey || err == nil && !encrypted
+		}
+	}
+	if path := f.missingNextKey(rot); path != "" {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("The key of the next CA is missing (%s), and the rotation cannot go on "+
+			"without it. Restore the file from a backup%s", path, rot.cancelHint()))
+	}
+	if rot.other {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("This plan has another CA (%s), so its nodes have no part in the rotation", f.planCert))
 	}
 	return res
+}
+
+// missingNextKey is the path of the key of the next CA when the rotation needs it and it is not
+// there.
+func (f caRotationFiles) missingNextKey(rot *caRotation) string {
+	paths := []string{f.nextKey, f.newKey(rot)}
+	switch {
+	case rot.Step == caCancel, rot.Step == caDrop && rot.Configured && rot.other: // nobody knows its path
+		return ""
+	case rot.Step == caDrop:
+		_, key := f.ofTheCA(rot)
+		paths = []string{key, f.nextKey}
+	}
+	for _, path := range paths {
+		if !noLocalFile(path) {
+			return ""
+		}
+	}
+	return paths[0]
 }
 
 // ShowCARotation returns the rotation of the cluster CA, nil when there is none. It changes
@@ -172,7 +199,7 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, err
 	}
 	res := files.report(rot)
-	res.Warnings = rot.warnings(now)
+	res.Warnings = append(res.Warnings, rot.warnings(now)...)
 	return res, nil
 }
 

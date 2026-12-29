@@ -618,6 +618,82 @@ func TestRotateCA_Cancel(t *testing.T) {
 	}
 }
 
+// What stops a rotation is in its report: a key that is missing, and a plan with another CA.
+func TestShowCARotation_Warns(t *testing.T) {
+	const nextKey, key = "certs/norca-ca-next-key.pem", "certs/norca-ca-key.pem"
+	for _, tt := range []struct {
+		name       string
+		configured bool
+		step       caStep
+		gone       string // the file that is missing
+		want       []string
+	}{
+		{"prepared", false, caPrepared, nextKey, []string{nextKey, "backup", "--cancel"}},
+		{"trust", true, caTrust, nextKey, []string{nextKey, "backup", "--cancel"}},
+		{"issue", false, caIssue, nextKey, []string{nextKey, "backup"}},
+		{"issue without the old key", false, caIssue, key, nil},
+		{"drop", false, caDrop, key, []string{key, "backup"}},
+		{"drop with a CA of the user", true, caDrop, nextCAKey, []string{nextCAKey, "backup"}},
+		{"cancel", false, caCancel, nextKey, nil},
+	} {
+		c := newRotationCase(t, nil, tt.configured).at(t, tt.step)
+		show := func() *CARotationReport {
+			t.Helper()
+			res, err := ShowCARotation(c.plan, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", tt.name, err)
+			}
+			return res
+		}
+		if w := show().Warnings; w != nil {
+			t.Errorf("%s: warnings without a reason: %q", tt.name, w)
+		}
+		if err := os.Remove(c.path(tt.gone)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		warnings := show().Warnings
+		if len(warnings) != min(len(tt.want), 1) {
+			t.Fatalf("%s: got %q", tt.name, warnings)
+		}
+		for _, w := range tt.want {
+			if !strings.Contains(warnings[0], filepath.FromSlash(w)) {
+				t.Errorf("%s: %s\nwants %q", tt.name, warnings[0], w)
+			}
+		}
+		if len(tt.want) > 0 && slices.Contains(tt.want, "--cancel") != strings.Contains(warnings[0], "--cancel") {
+			t.Errorf("%s: a cancel is possible or not: %s", tt.name, warnings[0])
+		}
+	}
+
+	c := newRotationCase(t, nil, false).at(t, caPrepared)
+	newKey := c.files().newKey(c.rot)
+	if err := os.Rename(c.path(nextKey), newKey); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ShowCARotation(c.plan, nil)
+	if err != nil || res.Warnings != nil || !slices.Contains(res.Files, newKey) || !res.PlainKey {
+		t.Errorf("a key that the next run moves: %+v, %v", res, err)
+	}
+	c = newRotationCase(t, nil, false).at(t, caDrop)
+	if err := os.Rename(c.path(key), c.path(nextKey)); err != nil { // the step stopped before this move
+		t.Fatal(err)
+	}
+	if res, err := ShowCARotation(c.plan, nil); err != nil || res.Warnings != nil {
+		t.Errorf("a key that the next run moves to the CA: %+v, %v", res, err)
+	}
+
+	for _, step := range []caStep{caPrepared, caDrop} {
+		c = newRotationCase(t, nil, true).at(t, step)
+		other, _ := testCA(t, func(*x509.Certificate) {})
+		writeFiles(t, c.plan.BaseDir(), map[string]string{"own/other.pem": other}) // its key is of no interest here
+		c.nameCA("own/other.pem", "own/other-key.pem")
+		res, err = ShowCARotation(c.plan, nil)
+		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "another CA") || !strings.Contains(res.Warnings[0], c.path("own/other.pem")) {
+			t.Errorf("a plan with another CA: %+v, %v", res, err)
+		}
+	}
+}
+
 // A cancel can stop after the state was written, when another program has a file open. The second
 // one ends the rotation and says so, and a new rotation can begin at once too.
 func TestRotateCA_AfterACancelThatStopped(t *testing.T) {
