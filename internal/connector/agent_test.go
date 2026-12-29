@@ -172,15 +172,19 @@ func (c *silentCard) round(t *testing.T, run func(*testing.T)) {
 func (c *silentCard) login(ctx context.Context, patience time.Duration) error {
 	ctx, giveUp := context.WithCancelCause(ctx)
 	defer giveUp(nil)
-	l := &agentLine{ctx: ctx, patience: patience, giveUp: func() { giveUp(context.DeadlineExceeded) }}
+	l := &agentLine{ctx: ctx, queue: agentQueue, patience: patience, giveUp: func() { giveUp(context.DeadlineExceeded) }}
 	_, err := l.keys()
 	if err == nil {
 		_, err = (&agentSigner{line: l, key: c.key}).Sign(rand.Reader, []byte("data"))
 	}
-	if err == nil {
+	switch {
+	case err == nil:
 		return errors.New("the agent signed")
+	case ctx.Err() == nil:
+		return err
+	default:
+		return l.silent(context.Cause(ctx))
 	}
-	return l.silent(context.Cause(ctx))
 }
 
 var errRoundIsOver = errors.New("the round is over")
@@ -249,6 +253,40 @@ func TestAgentLine_AllGiveUpAtOnce(t *testing.T) {
 	}
 }
 
+// An agent that ended refuses each connection, and only a few logins ask it at the same time. A
+// login that waits for its turn all the time has the same reason as those that were refused. A
+// refusal is no answer, so it does not wait longer for them.
+func TestAgentLine_RefusesAll(t *testing.T) {
+	const logins, limit = 40, 10 * time.Second
+	_, addr := sshtest.ListenSocket(t) // the file of the socket is there
+	t.Setenv("SSH_AUTH_SOCK", addr)
+	dial := dialUnix
+	t.Cleanup(func() { dialUnix = dial })
+	dialUnix = func(context.Context, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errnoRefused)}
+	}
+	inVirtualTime(t, func(t *testing.T) {
+		start := time.Now()
+		faults := make(chan error, logins)
+		for range logins {
+			go func() { faults <- (&silentCard{}).login(t.Context(), limit) }()
+		}
+		var late int
+		for range logins {
+			err := <-faults
+			if !errors.Is(err, errAgentRefuses) || errors.Is(err, errAgentFull) {
+				t.Errorf("got %v", err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				late++
+			}
+		}
+		if took := time.Since(start); took != limit || late == 0 {
+			t.Errorf("%d logins gave up, the last one after %s", late, took)
+		}
+	})
+}
+
 // An agent can answer others and never this login, for example when it asks a person for one of
 // its keys. The login ends all the same, after the time that the questions before it can take.
 func TestAgentLine_AnswersOnlyOthers(t *testing.T) {
@@ -261,7 +299,7 @@ func TestAgentLine_AnswersOnlyOthers(t *testing.T) {
 		defer close(stop)
 		wg.Go(func() {
 			for {
-				if _, err := (&agentLine{ctx: t.Context()}).keys(); err != nil {
+				if _, err := newAgentLine(t.Context()).keys(); err != nil {
 					t.Errorf("another login: %v", err)
 				}
 				select {
@@ -377,8 +415,9 @@ func TestQuestions_WaitsFor(t *testing.T) {
 		time.Sleep(limit)
 		check("nobody has a connection", first, errAgentFull)
 		check("nobody has a connection, and it has no turn", second, errAgentFull)
-		q.refuses(first, errAgentRefuses)
+		q.refuses(errAgentRefuses)
 		check("the socket refuses", first, errAgentRefuses)
+		check("the socket refuses another login, and it has no turn", second, errAgentRefuses)
 		q.asks(first)
 		check("at the agent", first, errAgentWaits)
 		check("no connection, and another question is at the agent", second, errAgentBusy)
@@ -437,8 +476,8 @@ func TestQuestions_Patience(t *testing.T) {
 		q.asks(first)
 		q.ended(first, true)
 		check("after an answer to another login", second, 10*time.Second)
-		check("without a question", first, 10*time.Second)
 		time.Sleep(10 * time.Second)
+		check("a question that has just ended", first, 10*time.Second)
 		check("the agent is silent", second, 0)
 		if waited, reason := q.waitsFor(second, false); !errors.Is(reason, errAgentFull) || waited != 10*time.Second {
 			t.Errorf("it ended for %v after %s", reason, waited)
@@ -492,7 +531,7 @@ func TestLogin_OneTouchIsMissing(t *testing.T) {
 func TestAgentLine_TimeAtTheAgent(t *testing.T) {
 	inVirtualTime(t, func(t *testing.T) {
 		ctx, giveUp := context.WithCancel(t.Context())
-		l := &agentLine{ctx: ctx, patience: 10 * time.Second, giveUp: giveUp}
+		l := &agentLine{ctx: ctx, queue: agentQueue, patience: 10 * time.Second, giveUp: giveUp}
 		others := time.NewTicker(3 * time.Second)
 		defer others.Stop()
 		go func() {
@@ -539,13 +578,16 @@ func TestAgentLine_TimeAtTheAgent(t *testing.T) {
 // A wait that another limit ended names the agent when it was waited for. An answer of the
 // machine and the end of the run have nothing to do with the agent.
 func TestAgentLine_CutShort(t *testing.T) {
-	refusal, waits := errors.New("the login was refused"), &agentLine{}
+	refusal, waits := errors.New("the login was refused"), newAgentLine(t.Context())
 	agentQueue.begins(waits)
 	agentQueue.asks(waits)
 	defer agentQueue.ended(waits, false)
 	named := waits.cutShort(context.DeadlineExceeded)
 	if got := named.Error(); got != "the SSH agent did not answer: context deadline exceeded" || !errors.Is(named, context.DeadlineExceeded) || Silent(named) {
 		t.Errorf("got %q", got)
+	}
+	if got := waits.silent(context.DeadlineExceeded).Error(); got != named.Error() {
+		t.Errorf("its patience is not over, and it says %q", got)
 	}
 	for _, tt := range []struct {
 		name  string
@@ -555,7 +597,7 @@ func TestAgentLine_CutShort(t *testing.T) {
 		{"named already", waits, fmt.Errorf("the login: %w", named)},
 		{"a refusal", waits, refusal},
 		{"the end of the run", waits, context.Canceled},
-		{"no question", &agentLine{}, context.DeadlineExceeded},
+		{"no question", newAgentLine(t.Context()), context.DeadlineExceeded},
 	} {
 		if got := tt.line.cutShort(tt.cause); got.Error() != tt.cause.Error() {
 			t.Errorf("%s: %v", tt.name, got)
@@ -571,7 +613,7 @@ func TestAgentLine_LimitWasOver(t *testing.T) {
 	over := make(chan struct{})
 	limit.start(func() { close(over) })
 	<-over
-	l := &agentLine{ctx: t.Context(), limits: []*Countdown{nil, limit}}
+	l := &agentLine{ctx: t.Context(), queue: agentQueue, limits: []*Countdown{nil, limit}}
 	_, err := l.keys()
 	if _, blamed := errors.AsType[*agentFault](err); blamed || !errors.Is(err, context.DeadlineExceeded) || l.waitsFor() != nil {
 		t.Errorf("got %v, and the login waits for %v", err, l.waitsFor())
@@ -612,7 +654,7 @@ func takeTurns(t *testing.T) (release func()) {
 	t.Helper()
 	others := make([]*agentLine, agentQuestions)
 	for i := range others {
-		others[i] = &agentLine{ctx: t.Context()}
+		others[i] = newAgentLine(t.Context())
 		agentQueue.begins(others[i])
 		agentQueue.takeTurn(others[i])
 		agentQueue.asks(others[i])
@@ -773,7 +815,7 @@ func TestLogin_UnknownKeyInTheAgent(t *testing.T) {
 // SHA-1, which servers of today refuse.
 func TestAgentSigner_Algorithms(t *testing.T) {
 	useAgent(t, newRSAKey(t))
-	keys, err := (&agentLine{ctx: t.Context()}).keys()
+	keys, err := newAgentLine(t.Context()).keys()
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("%d keys, %v", len(keys), err)
 	}
@@ -819,7 +861,7 @@ func TestLogin_AgentHangsUp(t *testing.T) {
 // not name the agent.
 func TestAgentLine_WaitsFor(t *testing.T) {
 	useAgent(t, sshtest.NewPrivateKey(t))
-	line := &agentLine{ctx: t.Context()}
+	line := newAgentLine(t.Context())
 	keys, err := line.keys()
 	if err != nil || len(keys) != 1 || line.waitsFor() != nil {
 		t.Fatalf("%d keys, %v, waits for %v", len(keys), err, line.waitsFor())

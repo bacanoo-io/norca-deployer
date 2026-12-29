@@ -66,7 +66,7 @@ type LoginCheck struct {
 
 // NewLoginCheck returns a check for the logins at a time. ctx ends the question to the agent.
 func NewLoginCheck(ctx context.Context, now time.Time) *LoginCheck {
-	return &LoginCheck{now: now, agent: &agentLine{ctx: ctx}}
+	return &LoginCheck{now: now, agent: newAgentLine(ctx)}
 }
 
 // Login says why a login cannot work: a file is not there, a passphrase does not fit, the agent
@@ -297,7 +297,10 @@ type offeredCertificate struct {
 	cert *ssh.Certificate
 }
 
-func (c *credentials) attempt() *attempt { return &attempt{credentials: c, line: &agentLine{}} }
+// attempt is a login, which gets its context with its connection.
+func (c *credentials) attempt() *attempt {
+	return &attempt{credentials: c, line: &agentLine{queue: agentQueue}}
+}
 
 // methods are the SSH authentications. The library tries each method only once, and
 // certificates and keys are all the method "publickey", so one callback has all of them.

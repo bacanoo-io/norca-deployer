@@ -51,6 +51,8 @@ type questions struct {
 	left    time.Time
 	// answered is when the agent gave its last answer.
 	answered time.Time
+	// refused is why the last try to connect to the agent failed, nil after one that worked.
+	refused error
 }
 
 func newQuestions() *questions { return &questions{turns: make(chan struct{}, agentQuestions)} }
@@ -60,7 +62,7 @@ func (q *questions) begins(l *agentLine) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	l.began, l.refused = time.Now(), errAgentFull
+	l.began = time.Now()
 }
 
 // asks says that the question of l has its connection.
@@ -68,7 +70,7 @@ func (q *questions) asks(l *agentLine) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	l.asked = time.Now()
+	l.asked, q.refused = time.Now(), nil
 	q.atAgent = append(q.atAgent, l)
 }
 
@@ -93,12 +95,13 @@ func (q *questions) ended(l *agentLine, answered bool) {
 	}
 }
 
-// refuses notes why the question of l has no connection.
-func (q *questions) refuses(l *agentLine, err error) {
+// refuses notes why the agent takes no connection. That is the same for each login that has none,
+// also for one that still waits for its turn.
+func (q *questions) refuses(err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	l.refused = err
+	q.refused = err
 }
 
 // takeTurn waits until fewer than agentQuestions questions are open, and says whether it is the
@@ -144,8 +147,10 @@ func (q *questions) keeps(l *agentLine, d time.Duration) error {
 		return errAgentBusy
 	case place == 0:
 		return errAgentWaits
-	default:
-		return l.refused
+	case q.refused != nil:
+		return q.refused
+	default: // the connection is open for all of the time, as with a pipe of Windows that is busy
+		return errAgentFull
 	}
 }
 
@@ -210,18 +215,20 @@ type agentLine struct {
 	patience time.Duration
 	giveUp   func()
 
-	// agentQueue guards the rest. began is when the open question began, and asked when it got its
-	// connection, zero without one. refused is why it has none.
+	// queue has the open questions of this process, and guards the rest. began is when the open
+	// question of the login began, and asked when it got its connection, zero without one.
+	queue        *questions
 	began, asked time.Time
-	refused      error
 	// reason is what the login waited for when it ended, and waited the time that the agent had
 	// then, 0 when another limit was over.
 	reason error
 	waited time.Duration
 }
 
+func newAgentLine(ctx context.Context) *agentLine { return &agentLine{ctx: ctx, queue: agentQueue} }
+
 func (l *agentLine) waitsFor() error {
-	_, reason := agentQueue.waitsFor(l, false)
+	_, reason := l.queue.waitsFor(l, false)
 
 	return reason
 }
@@ -229,7 +236,7 @@ func (l *agentLine) waitsFor() error {
 // silent is the error of a login that waited for the agent until its patience was over, with the
 // cause. Only a login whose question was the one that the agent had can lack a touch.
 func (l *agentLine) silent(cause error) error {
-	waited, wait := agentQueue.waitsFor(l, false)
+	waited, wait := l.queue.waitsFor(l, false)
 
 	switch {
 	case waited == 0:
@@ -275,7 +282,7 @@ func (l *agentLine) ask(question func(agent.ExtendedAgent) error) error {
 }
 
 func (l *agentLine) tryAsk(question func(agent.ExtendedAgent) error) error {
-	agentQueue.begins(l)
+	l.queue.begins(l)
 
 	if l.patience > 0 {
 		done := make(chan struct{})
@@ -284,17 +291,17 @@ func (l *agentLine) tryAsk(question func(agent.ExtendedAgent) error) error {
 		go l.watch(done)
 	}
 
-	if !agentQueue.takeTurn(l) {
+	if !l.queue.takeTurn(l) {
 		return l.late()
 	}
-	defer agentQueue.giveTurn()
+	defer l.queue.giveTurn()
 
 	conn, err := l.dial()
 	if err == nil {
 		defer conn.Close()
 		defer context.AfterFunc(l.ctx, func() { _ = conn.Close() })()
 
-		agentQueue.asks(l)
+		l.queue.asks(l)
 		// The client gets no Close: it would start a goroutine for more questions.
 		err = question(agent.NewClient(struct{ io.ReadWriter }{conn}))
 	}
@@ -303,15 +310,15 @@ func (l *agentLine) tryAsk(question func(agent.ExtendedAgent) error) error {
 		return l.late()
 	}
 
-	agentQueue.ended(l, conn != nil)
+	l.queue.ended(l, conn != nil)
 
 	return err
 }
 
 // late ends a question whose login ended.
 func (l *agentLine) late() error {
-	_, reason := agentQueue.waitsFor(l, true)
-	agentQueue.ended(l, false)
+	_, reason := l.queue.waitsFor(l, true)
+	l.queue.ended(l, false)
 
 	return fmt.Errorf("%w: %w", reason, context.Cause(l.ctx))
 }
@@ -331,7 +338,7 @@ func (l *agentLine) watch(done <-chan struct{}) {
 		case <-timer.C:
 		}
 
-		if left := agentQueue.patience(l); left > 0 {
+		if left := l.queue.patience(l); left > 0 {
 			timer.Reset(left)
 
 			continue
@@ -355,9 +362,9 @@ func (l *agentLine) dial() (net.Conn, error) {
 		case err == nil:
 			return conn, nil
 		case errors.Is(err, errAgentFull):
-			agentQueue.refuses(l, errAgentFull)
+			l.queue.refuses(errAgentFull)
 		case errors.Is(err, errAgentRefuses):
-			agentQueue.refuses(l, errAgentRefuses)
+			l.queue.refuses(errAgentRefuses)
 
 			if refused.IsZero() {
 				refused = time.Now()
