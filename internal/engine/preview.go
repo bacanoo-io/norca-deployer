@@ -18,9 +18,9 @@ func (t *target) preview() *connector.PreviewConn {
 }
 
 // packageChangeRe finds the changes that the package managers tell of
-// (internal/platform/packages): "package NAME 1.0 is installed" and "package
-// NAME 1.0 becomes 1.1".
-var packageChangeRe = regexp.MustCompile(`^package (\S+) (?:.* )?(is installed|becomes)\b`)
+// (internal/platform/packages): "package NAME 1.0 is installed", "package
+// NAME 1.0 becomes 1.1" and "package NAME 1.0 may change, ...".
+var packageChangeRe = regexp.MustCompile(`^package (\S+) (?:.* )?(is installed|becomes|may change)\b`)
 
 // pendingPackage returns the recorded change of a package of names that the run
 // installs, "" for none. What the package brings is not on the node yet, so a

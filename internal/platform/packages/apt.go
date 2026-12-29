@@ -180,11 +180,14 @@ func aptAdded(names, optional []string) string {
 // autoremove leaves them. apt-mark changes no version. It reports a change
 // only when it marks one.
 func aptMarkManualStep(names []string) step.Step {
-	return decide(step.Step{Name: "apt packages marked manual", Lines: true},
-		"for apt_p in $(apt-mark showauto "+quoteNames(names)+"); do\n"+
+	list := "$(apt-mark showauto " + quoteNames(names)
+	s := decide(step.Step{Name: "apt packages marked manual", Lines: true},
+		"for apt_p in "+list+"); do\n"+
 			write+"  apt-mark manual \"$apt_p\"\n"+
 			"  log \"package $apt_p marked as installed by hand (it came as a dependency)\"\n"+
 			"  echo \"changed $apt_p\"\ndone")
+	s.Preview = strings.Replace(s.Preview, list, list+" "+aptNoCache, 1)
+	return s
 }
 
 // quoteNames returns names shell-quoted and joined by spaces.
@@ -385,6 +388,11 @@ func InstallCommand(targets []string, lockTimeout int) string {
 	return strings.Join(args, " ")
 }
 
+// aptNoCache keeps the programs of apt from writing their cache, for a command
+// that must only read: an empty name turns a cache off (apt.conf). It comes
+// after the arguments, so that nothing can be taken for its value.
+const aptNoCache = "-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache="
+
 // aptFunctions are the shell functions of the apt steps.
 const aptFunctions = `# installed_version NAME prints the version of an installed Debian package.
 installed_version() {
@@ -440,20 +448,49 @@ is_held() {
   apt-mark showhold | grep -qxF -- "$1"
 }
 
+# apt_offers NAME is apt_candidate for a plan: apt-cache writes no cache.
+apt_offers() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" ` + aptNoCache + ` 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+
+# apt_plan_held NAME is is_held for a plan: apt-mark writes no cache.
+apt_plan_held() {
+  apt-mark showhold ` + aptNoCache + ` | grep -qxF -- "$1"
+}
+
+# apt_unread is true when the node has no index of a repository.
+apt_unread() {
+  for apt_f in /var/lib/apt/lists/*_Packages*; do
+    if [ -e "$apt_f" ]; then return 1; fi
+  done
+}
+
 # apt_current NAME is true when the package is installed at its candidate, or
-# has none: what an install without a version ends at.
+# has none: what an install without a version ends at. The candidate is not
+# known when a repository changes before.
 apt_current() {
   apt_v=$(installed_version "$1")
-  [ -n "$apt_v" ] || return 1
-  ! apt_candidate "$1" || [ "$apt_v" = "$apt_c" ]
+  [ -n "$apt_v" ] && [ -z "$plan_after" ] || return 1
+  ! apt_offers "$1" || [ "$apt_v" = "$apt_c" ]
 }
 
 # apt_plan NAME VERSION says in a plan what the install does with a package
 # that is not as it must be.
 apt_plan() {
   apt_to=$2
-  if [ -z "$apt_to" ] && [ -z "$repo_new" ] && apt_candidate "$1"; then apt_to=$apt_c; fi
+  if [ -z "$apt_to" ] && [ -z "$plan_after" ] && apt_offers "$1"; then apt_to=$apt_c; fi
   plan_package "$1" "$(installed_version "$1")" "$apt_to"
+}
+
+# apt_plan_optional NAME is apt_plan for a missing package that is installed
+# only when a repository has it.
+apt_plan_optional() {
+  if apt_offers "$1"; then
+    apt_plan "$1" ''
+  elif [ -n "$plan_after" ]; then
+    plan_open "package $1 is installed if the repositories have it" "$plan_after"
+  fi
 }
 ` + planFunctions
 
@@ -498,11 +535,13 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 	q := connector.ShellQuote
 	updates := hp.UpdateCache == nil || *hp.UpdateCache
+	repos := make([]repositoryCheck, 0, len(sel.Repositories))
 	for i := range sel.Repositories {
 		s, err := repositoryStep(c, &sel.Repositories[i])
 		if err != nil {
 			return nil, err
 		}
+		repos = append(repos, aptRepositoryCheck(&sel.Repositories[i], s.Files))
 		if !updates {
 			// Without update_cache nothing else reads the index of a new
 			// or changed repository: read it when its files changed, and
@@ -519,11 +558,10 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
-	sources := make([]string, 0, len(sel.Repositories))
-	for i := range sel.Repositories {
-		sources = append(sources, hasFile(SourcePath(&sel.Repositories[i])))
+	after := planAfter(repos)
+	if updates {
+		after = strings.Replace(after, "\n", "\n! apt_unread || plan_after='the indexes are read'\n", 1)
 	}
-	repoNew := newRepository(sources)
 	// plan are the lines of the preview, one per package: a condition, which
 	// is that of the check where it can be, and what is said without it.
 	var targets, has, expect, heldOnce, added, plan []string
@@ -535,7 +573,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			if slices.Contains(c.Optional, p.Name) {
 				// Only when apt has it.
 				has = append(has, "{ apt_has "+q(p.Name)+" '' || ! apt_candidate "+q(p.Name)+"; }")
-				plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" ''")
+				plan = append(plan, "apt_has "+q(p.Name)+" '' || apt_plan_optional "+q(p.Name))
 				expect = append(expect, "if apt_has "+q(p.Name)+" '' || apt_candidate "+q(p.Name)+"; then expect_package "+q(p.Name)+" ''; fi")
 				continue
 			}
@@ -596,8 +634,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		targets = append(targets, remote)
 		// The version of the file is the one to find installed.
 		has = append(has, "apt_has "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
-		plan = append(plan, planFile(p.Name, p.Version, remote, sum, has[len(has)-1],
-			"apt_has "+q(p.Name)+" "+q(p.Version)+" || apt_plan "+q(p.Name)+" "+q(p.Version)))
+		plan = append(plan, planFile("apt_has", "apt_plan", p, remote, sum, has[len(has)-1]))
 		expect = append(expect, "expect_package "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
 	}
 
@@ -618,7 +655,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			install = aptAdded(added, c.Optional) + install + " $apt_added"
 		}
 		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install,
-			Preview: repoNew + strings.Join(plan, "\n")}
+			Preview: after + strings.Join(plan, "\n")}
 		if !updates {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
@@ -635,7 +672,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Name: "apt package " + name + " (held)", Functions: aptFunctions,
 			Check:   "apt_has " + q(name) + " ''",
 			Apply:   update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout),
-			Preview: repoNew + "apt_has " + q(name) + " '' || apt_plan " + q(name) + " ''",
+			Preview: after + "apt_has " + q(name) + " '' || apt_plan " + q(name) + " ''",
 		})
 	}
 
@@ -652,8 +689,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			fmt.Fprintf(&holds, "if is_held %[1]s; then\n"+write+"  apt-mark unhold %[1]s >/dev/null\n  log \"package %[2]s released\"\nfi\n", q(p.Name), p.Name)
 		}
 	}
-	steps = append(steps,
-		decide(step.Step{Name: "apt holds", Functions: aptFunctions}, holds.String()),
+	held := decide(step.Step{Name: "apt holds", Functions: aptFunctions}, holds.String())
+	held.Preview = strings.ReplaceAll(held.Preview, "is_held ", "apt_plan_held ")
+	steps = append(steps, held,
 		step.Step{Name: "apt versions", Functions: aptFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil
@@ -703,6 +741,21 @@ func repositoryStep(c Context, repo *config.AptRepository) (step.Step, error) {
 	s.Dirs = append(s.Dirs, step.Dir{Path: AuthDir, Mode: 0o755})
 	s.Files = append(s.Files, step.File{Path: AuthPath(repo), Mode: 0o600, Content: []byte(RenderAuth(repo, password))})
 	return s, nil
+}
+
+// aptRepositoryCheck asks for the source and the pin among the files of a
+// repository. They decide which versions the repository offers.
+func aptRepositoryCheck(repo *config.AptRepository, files []step.File) repositoryCheck {
+	var same []string
+	for _, f := range files {
+		if f.Path == SourcePath(repo) || f.Path == PreferencesPath(repo) {
+			same = append(same, sameContent("plan_same", f.Path, f.Content))
+		}
+	}
+	if repo.PinPriority == 0 {
+		same = append(same, "! "+hasFile(PreferencesPath(repo)))
+	}
+	return repositoryCheck{has: hasFile(SourcePath(repo)), same: "{ " + strings.Join(same, " && ") + "; }"}
 }
 
 // stampIndexes makes s, a step that writes the files of repositories,

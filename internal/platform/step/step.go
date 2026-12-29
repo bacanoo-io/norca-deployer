@@ -54,6 +54,9 @@ type Step struct {
 	//
 	// In a step without Lines each log line is one change in the plan. In a
 	// step with Lines it is a remark, as the log of Apply is.
+	//
+	// Only a Preview prints "open WHAT<tab>CHANGE": the earlier change of the
+	// run decides whether WHAT happens.
 	Preview string
 	// EveryTime says that Apply runs at each apply and is no change: a test of
 	// the node, or a command that repeats what is there (the SELinux labels).

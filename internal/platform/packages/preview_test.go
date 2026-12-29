@@ -42,13 +42,14 @@ func newPkgNode(t *testing.T, shell []string, stubs map[string]string) *pkgNode 
 	t.Helper()
 	n := &pkgNode{t: t, root: t.TempDir(), shell: shell, modes: map[string]os.FileMode{}}
 	posix := shelltest.Path(n.root)
-	n.fix = strings.NewReplacer("/etc/", posix+"/etc/", "/var/lib/norca-deployer", posix+"/deployer", "/lib/apk/", posix+"/lib/apk/")
+	n.fix = strings.NewReplacer("/etc/", posix+"/etc/", "/var/lib/norca-deployer", posix+"/deployer", "/lib/apk/", posix+"/lib/apk/",
+		"/var/lib/apt/", posix+"/apt/")
 	bodies := map[string]string{}
 	for name, body := range stubs {
 		bodies[name] = "DB='" + posix + "/db'\n" + n.fix.Replace(body)
 	}
 	n.bin = shelltest.Commands(t, bodies)
-	for _, d := range []string{"etc", "deployer", "db/installed", "db/candidate", "db/next", "db/held", "db/auto"} {
+	for _, d := range []string{"etc", "deployer", "apt/lists", "db/installed", "db/candidate", "db/next", "db/held", "db/auto"} {
 		if err := os.MkdirAll(filepath.Join(n.root, d), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -60,6 +61,8 @@ func newPkgNode(t *testing.T, shell []string, stubs map[string]string) *pkgNode 
 func (n *pkgNode) disk(path string) string {
 	if rest, ok := strings.CutPrefix(path, "/var/lib/norca-deployer"); ok {
 		path = "/deployer" + rest
+	} else if rest, ok := strings.CutPrefix(path, "/var/lib/apt"); ok {
+		path = "/apt" + rest
 	}
 	return filepath.Join(n.root, filepath.FromSlash(path))
 }
@@ -139,10 +142,9 @@ func (n *pkgNode) tree() string {
 	return b.String()
 }
 
-// preview runs the steps over a preview, which must leave the node as it is,
-// and returns the changes of the commands: those of the files are the
-// Executor's, which its package tests.
-func (n *pkgNode) preview(steps []step.Step) []string {
+// changes runs the steps over a preview, which must leave the node as it is,
+// and returns every change that it recorded.
+func (n *pkgNode) changes(steps []step.Step) []connector.NodeChange {
 	n.t.Helper()
 	before := n.tree()
 	p := connector.Preview(n)
@@ -153,13 +155,52 @@ func (n *pkgNode) preview(steps []step.Step) []string {
 	if after := n.tree(); after != before {
 		n.t.Errorf("the preview changed the node:\n%s\nbefore:\n%s", after, before)
 	}
+	return p.Changes()
+}
+
+// line is a change as the tests compare it.
+func line(c connector.NodeChange) string {
+	s := string(c.Kind) + " " + c.What
+	if c.DependsOn != "" {
+		s += " [depends on: " + c.DependsOn + "]"
+	}
+	return s
+}
+
+// preview returns the changes of the commands, and of the files that the node
+// has. checkAll compares the others too.
+func (n *pkgNode) preview(steps []step.Step) []string {
+	n.t.Helper()
 	var res []string
-	for _, c := range p.Changes() {
+	for _, c := range n.changes(steps) {
 		if !c.EveryTime && !c.Dir && c.Kind != connector.ChangeCreate {
-			res = append(res, string(c.Kind)+" "+c.What)
+			res = append(res, line(c))
 		}
 	}
 	return res
+}
+
+// checkAll compares everything that a preview records, also what is new and
+// what runs every time.
+func (n *pkgNode) checkAll(steps []step.Step, want ...string) {
+	n.t.Helper()
+	var got []string
+	for _, c := range n.changes(steps) {
+		s := line(c)
+		if c.Dir {
+			s = "dir " + s
+		}
+		if c.EveryTime {
+			s = "every time " + s
+		}
+		if c.AfterMode != 0 {
+			s += fmt.Sprintf(" %#o", c.AfterMode)
+		}
+		got = append(got, s)
+	}
+	if !slices.Equal(got, want) {
+		n.t.Errorf("the preview records:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 // check compares a preview with want, applies the steps, and then a preview
@@ -179,6 +220,14 @@ func (n *pkgNode) check(steps []step.Step, want ...string) string {
 	return out.String()
 }
 
+// aptCache is the begin of the stubs that open the cache of apt: they write it
+// unless both of its files are switched off.
+const aptCache = `case " $* " in
+*' -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= '*) ;;
+*) echo x >>"$DB/pkgcache" ;;
+esac
+`
+
 // aptStubs are apt and dpkg on the files of db. An update gives the packages
 // of next a candidate; a .deb file has its name and version as text.
 var aptStubs = map[string]string{
@@ -186,8 +235,8 @@ var aptStubs = map[string]string{
 if [ -f "$DB/installed/$name" ]; then echo "install ok installed $(cat "$DB/installed/$name")"; fi`,
 	"dpkg-deb": `read -r name version <"$2" || exit 1
 case $3 in Package) echo "$name" ;; *) echo "$version" ;; esac`,
-	"apt-cache": `if [ -f "$DB/candidate/$2" ]; then echo "$2:"; echo "  Candidate: $(cat "$DB/candidate/$2")"; fi`,
-	"apt-mark": `do=$1; shift
+	"apt-cache": aptCache + `if [ -f "$DB/candidate/$2" ]; then echo "$2:"; echo "  Candidate: $(cat "$DB/candidate/$2")"; fi`,
+	"apt-mark": aptCache + `do=$1; shift
 case $do in
 showhold) ls "$DB/held" ;;
 hold) : >"$DB/held/$1" ;;
@@ -198,6 +247,8 @@ esac`,
 	"apt-get": `do=$1; shift
 if [ "$do" = update ]; then
   for f in "$DB/next"/*; do if [ -f "$f" ]; then cp "$f" "$DB/candidate/"; fi; done
+  : >/var/lib/apt/lists/example_InRelease
+  : >/var/lib/apt/lists/example_main_binary-amd64_Packages.lz4
   exit 0
 fi
 while [ $# -gt 0 ]; do
@@ -281,8 +332,107 @@ func TestAptPreview_Added(t *testing.T) {
 		n.put("/db/candidate/libvirt0", "10.0\n")
 		n.check(aptSteps(t, &config.HostPackages{Apt: &config.AptPackages{}},
 			Context{Added: []string{"qemu", "libvirt0", "lock"}, Optional: []string{"lock"}, Candidates: []Candidate{{"libvirt0", "main"}}}),
-			"run package libvirt0 10.0 is installed",
+			"run package libvirt0 is installed, version known after the indexes are read",
+			"run package lock is installed if the repositories have it [depends on: the indexes are read]",
 			"update apt packages marked manual: qemu")
+
+		// The indexes are there: a package without a candidate stays away.
+		n.put("/db/next/libvirt0", "10.1\n")
+		n.put("/db/candidate/swtpm", "0.7\n")
+		n.check(aptSteps(t, &config.HostPackages{Apt: &config.AptPackages{}},
+			Context{Added: []string{"qemu", "swtpm", "lock"}, Optional: []string{"lock"}}),
+			"run package swtpm 0.7 is installed")
+
+		// A new repository can have it.
+		n.put("/db/next/lock", "9\n")
+		hp := &config.HostPackages{Apt: &config.AptPackages{Repositories: testHostPackages().Apt.Repositories}}
+		out := n.check(aptSteps(t, hp, Context{Added: []string{"lock"}, Optional: []string{"lock"}}),
+			"run package lock is installed if the repositories have it [depends on: the repository is added]")
+		if !strings.Contains(out, "package lock 9") {
+			t.Errorf("the apply did not install it:\n%s", out)
+		}
+	})
+}
+
+// The candidates are those of the repositories before the run. When the run
+// adds or changes one, they say nothing about the version that apply installs,
+// and an installed package can get another one.
+func TestAptPreview_RepositoriesChange(t *testing.T) {
+	const mayChange = "run package jq %s may change, version known after the repository is %s [depends on: the repository is %[2]s]"
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		hp := testHostPackages()
+		hp.Apt.Install = []config.HostPackage{{Name: "jq"}, {Name: "curl"}}
+		n := newPkgNode(t, shell, aptStubs)
+		n.put("/var/lib/apt/lists/debian_Packages", "")
+		for _, name := range []string{"jq", "curl"} {
+			n.put("/db/installed/"+name, "1.6\n")
+			n.put("/db/candidate/"+name, "1.6\n")
+		}
+		n.put("/db/next/jq", "1.7-1\n")
+		out := n.check(aptSteps(t, hp, Context{}), fmt.Sprintf(mayChange, "1.6", "added"),
+			"run package curl 1.6 may change, version known after the repository is added [depends on: the repository is added]")
+		if !strings.Contains(out, "package jq 1.7-1") {
+			t.Errorf("the apply did not upgrade it:\n%s", out)
+		}
+
+		repo := &hp.Apt.Repositories[0]
+		hp.Apt.Install = append(hp.Apt.Install[:1], config.HostPackage{Name: "tree"})
+		n.put("/db/candidate/tree", "2.1\n")
+		version := "1.7-1"
+		change := func(next string, want ...string) {
+			t.Helper()
+			n.put("/db/next/jq", next+"\n")
+			n.check(aptSteps(t, hp, Context{}), append(want, fmt.Sprintf(mayChange, version, "changed"),
+				"run package tree 2.1 may change, version known after the repository is changed [depends on: the repository is changed]")...)
+			version = next
+		}
+		repo.Suite = "other"
+		n.put("/db/next/jq", "1.8\n")
+		n.check(aptSteps(t, hp, Context{}), "update "+SourcePath(repo), fmt.Sprintf(mayChange, version, "changed"),
+			"run package tree is installed, version known after the repository is changed")
+		version = "1.8"
+		repo.PinPriority = 900
+		change("1.9") // the pin is a new file
+		repo.PinPriority = 500
+		change("2.0", "update "+PreferencesPath(repo))
+		repo.PinPriority = 0
+		change("2.1", "delete "+PreferencesPath(repo))
+
+		// Without update_cache an installed package stays as it is.
+		off := false
+		hp.UpdateCache = &off
+		n.check(aptSteps(t, hp, Context{}), "run apt repository internal")
+		repo.Suite = "third"
+		n.put("/db/next/jq", "3.0\n")
+		n.check(aptSteps(t, hp, Context{}), "update "+SourcePath(repo), "run apt repository internal")
+	})
+}
+
+// A node that never read an index knows no version yet.
+func TestAptPreview_NoIndexes(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newPkgNode(t, shell, aptStubs)
+		n.put("/db/installed/jq", "1.6\n")
+		n.put("/db/candidate/jq", "1.6\n")
+		n.put("/db/next/jq", "1.7\n")
+		n.check(aptSteps(t, &config.HostPackages{Apt: &config.AptPackages{Install: []config.HostPackage{{Name: "jq"}}}}, Context{}),
+			"run package jq 1.6 may change, version known after the indexes are read [depends on: the indexes are read]")
+	})
+}
+
+// Everything that the preview of a new repository records.
+func TestAptPreview_All(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		hp := testHostPackages()
+		n := newPkgNode(t, shell, aptStubs)
+		n.checkAll(aptSteps(t, hp, Context{}),
+			"dir create /etc/apt/keyrings 0755",
+			"create /etc/apt/keyrings/norca-internal.asc 0644",
+			"create /etc/apt/sources.list.d/norca-internal.sources 0644",
+			"run package norca-redis 8.0.2-1norca1 is installed",
+			"run package jq is installed, version known after the repository is added",
+			"run package norca-redis held",
+			"every time run apt versions")
 	})
 }
 
@@ -309,13 +459,18 @@ func testLocalFilePreview(t *testing.T, stubs map[string]string, steps func(t *t
 			t.Fatal(err)
 		}
 		n.check(steps(t, config.HostPackage{Name: "one", File: file, Version: "1.0"})) // the copy alone
+		if err := os.RemoveAll(n.disk("/var/lib/norca-deployer")); err != nil {
+			t.Fatal(err)
+		}
+		// Without a version in the plan only the file can tell.
+		const unless = "run package one 1.0 may change, version known after the file one.pkg is copied [depends on: the file one.pkg is copied]"
+		n.check(steps(t, config.HostPackage{Name: "one", File: file}), unless)
 
 		// Another content under the same name.
 		if err := os.WriteFile(file, []byte("one 2.0\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		n.check(steps(t, config.HostPackage{Name: "one", File: file}), "update "+n.fileDir(steps(t, config.HostPackage{Name: "one", File: file}))+"/one.pkg",
-			"run package one is installed from the file one.pkg")
+		n.check(steps(t, config.HostPackage{Name: "one", File: file}), "update "+n.fileDir(steps(t, config.HostPackage{Name: "one", File: file}))+"/one.pkg", unless)
 		if err := os.WriteFile(file, []byte("one 3.0\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -434,6 +589,49 @@ func TestDnfPreview(t *testing.T) {
 	})
 }
 
+// A changed file of a repository: its metadata are not those that the node has.
+// Another password is no change of the repository.
+func TestDnfPreview_RepositoryChanges(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		hp := &config.HostPackages{Dnf: &config.DnfPackages{Repositories: []config.DnfRepository{{
+			Name: "docker", BaseURL: "https://rpm.example.com/9", Key: testDnfPackages().Dnf.Repositories[0].Key,
+			Auth: &config.RepositoryAuth{Username: "reader", Password: "one"},
+		}}}}
+		n := newPkgNode(t, shell, dnfNodeStubs)
+		n.check(dnfSteps(t, hp, Context{}), "run dnf repository docker (with credentials)")
+		n.put("/db/candidate/tree", "2.1.0-1.el9\n")
+		n.put("/db/next/tree", "2.1.0-1.el9\n")
+		hp.Dnf.Install = []config.HostPackage{{Name: "tree"}}
+		file := RepoFilePath(&hp.Dnf.Repositories[0])
+		hp.Dnf.Repositories[0].Auth.Password = "two"
+		if got, want := n.preview(dnfSteps(t, hp, Context{})), []string{"update " + file, "run dnf repository docker (with credentials)",
+			"run package tree 2.1.0-1.el9 is installed"}; !slices.Equal(got, want) {
+			t.Errorf("another password: %q", got)
+		}
+		hp.Dnf.Repositories[0].BaseURL = "https://rpm.example.com/10"
+		n.check(dnfSteps(t, hp, Context{}), "update "+file, "run dnf repository docker (with credentials)",
+			"run package tree is installed, version known after the repository is changed")
+	})
+}
+
+func TestDnfPreview_All(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newPkgNode(t, shell, dnfNodeStubs)
+		n.checkAll(dnfSteps(t, testDnfPackages(), Context{}),
+			"dir create /etc/pki/rpm-gpg 0755",
+			"dir create /etc/yum.repos.d 0755",
+			"dir create /var/lib/norca-deployer/dnf-index 0700",
+			"create /etc/pki/rpm-gpg/norca-docker.asc 0644",
+			"create /etc/yum.repos.d/norca-docker.repo 0644",
+			"run dnf repository docker",
+			"run package containerd.io 1.7.27-3.1.el9 is installed",
+			"run package docker-ce 3:27.3.1-1.el9 is installed",
+			"run package jq is installed, version known after the repository is added",
+			"run package containerd.io held",
+			"every time run dnf versions")
+	})
+}
+
 func TestDnfPreview_Added(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newPkgNode(t, shell, dnfNodeStubs)
@@ -474,9 +672,13 @@ install() {
 }
 case $do in
 update) update ;;
-search) if [ -f "$DB/candidate/$2" ]; then echo "$2-$(cat "$DB/candidate/$2")"; fi ;;
+search)
+  case " $* " in *' --no-network '*) ;; *) echo x >>"$DB/indexes" ;; esac
+  for name in "$@"; do :; done
+  if [ -f "$DB/candidate/$name" ]; then echo "$name-$(cat "$DB/candidate/$name")"; fi ;;
 info) for f in "$@"; do :; done; [ -f "$DB/owned/${f##*/}" ] ;;
 add)
+  case " $* " in *' --no-network '*) ;; *) echo x >>"$DB/indexes" ;; esac
   for a in "$@"; do
     case $a in
     -s) simulate=1 ;;
@@ -552,6 +754,24 @@ func TestApkPreview(t *testing.T) {
 		n.check(apkSteps(t, hp, Context{}),
 			"update "+ApkRepositoriesFile, "run apk repositories",
 			"run package extra is installed, version known after the repository is added")
+	})
+}
+
+func TestApkPreview_All(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newApkNode(t, shell)
+		n.checkAll(apkSteps(t, testApkPackages(), Context{}),
+			"dir create /etc/apk/keys 0755",
+			"dir create /etc/apk/repositories.d 0755",
+			"dir create /var/lib/norca-deployer/apk-index 0700",
+			"create /etc/apk/keys/packager-6b0763be.rsa.pub 0644",
+			"create /etc/apk/repositories.d/norca.list 0644",
+			"run apk repositories",
+			"run package containerd 2.0-r0 becomes 1.7.27-r0",
+			"run package norca-agent 0.3.0-r1 is installed",
+			"run package jq is installed, version known after the repository is added",
+			"run package tree: its entry in /etc/apk/world becomes tree",
+			"every time run apk versions")
 	})
 }
 

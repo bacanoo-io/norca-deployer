@@ -236,12 +236,18 @@ dnf_unlock() {
   dnf -q --disablerepo='*' versionlock delete "$1" >/dev/null
 }
 
+# dnf_same_repo FILE SHA256 is true when the node has a repository file with
+# this content, whatever its login is.
+dnf_same_repo() {
+  case $(grep -v -e '^username=' -e '^password=' -- "$1" 2>/dev/null | sha256sum) in "$2 "*) ;; *) return 1 ;; esac
+}
+
 # dnf_plan NAME VERSION says in a plan what the install does with a package
 # that is not as it must be. The version of the repositories comes from the
 # metadata that the node has: a plan downloads none.
 dnf_plan() {
   dnf_to=$2
-  if [ -z "$dnf_to" ] && [ -z "$repo_new" ]; then
+  if [ -z "$dnf_to" ] && [ -z "$plan_after" ]; then
     dnf_to=$(dnf -C -q repoquery --latest-limit 1 --qf '%{evr}\n' "$1" 2>/dev/null | sed -n '/./{p;q;}')
   fi
   plan_package "$1" "$(rpm_versions "$1" | sed '1!d;s/^0://')" "$dnf_to"
@@ -329,9 +335,14 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	// word of the version to find installed, and the quoted target of a
 	// package with a version (a file has one), which is downgraded to it.
 	type install struct{ name, version, downgrade string }
-	files := make([]string, 0, len(sel.DnfRepositories))
+	repos := make([]repositoryCheck, 0, len(sel.DnfRepositories))
 	for i := range sel.DnfRepositories {
-		files = append(files, hasFile(RepoFilePath(&sel.DnfRepositories[i])))
+		// Another login leaves the packages of a repository as they are, and
+		// the password belongs into no command.
+		repo := sel.DnfRepositories[i]
+		file := RepoFilePath(&repo)
+		repo.Auth = nil
+		repos = append(repos, repositoryCheck{has: hasFile(file), same: sameContent("dnf_same_repo", file, []byte(RenderRepoFile(&repo, "")))})
 	}
 	// plan are the lines of the preview, one per package: the condition of the
 	// check, and what is said without it.
@@ -395,8 +406,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		// The version of the file is the one to find installed.
 		version := `"$(rpm_field ` + q(remote) + ` '%{EPOCHNUM}:%{VERSION}-%{RELEASE}')"`
 		has = append(has, "rpm_has "+q(p.Name)+" "+version)
-		plan = append(plan, planFile(p.Name, p.Version, remote, sum, has[len(has)-1],
-			"rpm_has "+q(p.Name)+" "+q(p.Version)+" || dnf_plan "+q(p.Name)+" "+q(p.Version)))
+		plan = append(plan, planFile("rpm_has", "dnf_plan", p, remote, sum, has[len(has)-1]))
 		expect = append(expect, "dnf_expect "+q(p.Name)+" "+version)
 		installs = append(installs, install{name: q(p.Name), version: version, downgrade: q(remote)})
 	}
@@ -445,7 +455,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// at its version.
 			Check:   strings.Join(has, " &&\n  "),
 			Apply:   apply.String(),
-			Preview: newRepository(files) + strings.Join(plan, "\n"),
+			Preview: planAfter(repos) + strings.Join(plan, "\n"),
 		})
 	}
 

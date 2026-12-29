@@ -202,9 +202,7 @@ func (e *Executor) preview(p *connector.PreviewConn, s *Step, res *Result) (*Res
 	}
 	changes := lines.changes
 	if !s.Lines {
-		for _, l := range lines.logs {
-			changes = append(changes, connector.NodeChange{Kind: connector.ChangeRun, What: l})
-		}
+		changes = lines.withLogs
 	}
 	if len(changes) == 0 && s.Check != "" && res.Changed {
 		changes = append(changes, connector.NodeChange{Kind: connector.ChangeRun, What: s.Name})
@@ -384,26 +382,39 @@ func scriptCommand(kind string, s *Step, script string) string {
 type lines struct {
 	logs, warnings, errors []string
 	changes                []connector.NodeChange
+	// withLogs are the changes with each log line as one, in their order.
+	withLogs []connector.NodeChange
 }
 
 func parseLines(out string) lines {
 	var res lines
 	for line := range strings.SplitSeq(out, "\n") {
 		kind, rest, _ := strings.Cut(strings.TrimRight(line, "\r"), " ")
+		c := connector.NodeChange{Kind: connector.ChangeRun, What: rest}
 		switch kind {
 		case "log":
 			res.logs = append(res.logs, rest)
+			res.withLogs = append(res.withLogs, c)
+			continue
 		case "warn":
 			res.warnings = append(res.warnings, rest)
+			continue
 		case "error":
 			res.errors = append(res.errors, rest)
+			continue
 		case "changed":
-			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeUpdate, What: rest})
+			c.Kind = connector.ChangeUpdate
 		case "removed":
-			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeDelete, What: rest})
+			c.Kind = connector.ChangeDelete
 		case "restarted":
-			res.changes = append(res.changes, connector.NodeChange{Kind: connector.ChangeRun, What: rest + " restarts"})
+			c.What += " restarts"
+		case "open":
+			c.What, c.DependsOn, _ = strings.Cut(rest, "\t")
+		default:
+			continue
 		}
+		res.changes = append(res.changes, c)
+		res.withLogs = append(res.withLogs, c)
 	}
 	return res
 }

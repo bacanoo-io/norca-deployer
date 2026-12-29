@@ -44,6 +44,9 @@ func brief(p *connector.PreviewConn) []string {
 		if c.EveryTime {
 			s += " every time"
 		}
+		if c.DependsOn != "" {
+			s += " after " + c.DependsOn
+		}
 		res = append(res, s)
 	}
 	return res
@@ -136,6 +139,8 @@ func TestExecutor_PreviewScript(t *testing.T) {
 	}{
 		{"result lines", Step{Lines: true, Restart: true}, lines,
 			[]string{"update /etc/a", "delete /etc/b", "run dnsmasq restarts"}, true, false},
+		{"what an earlier change decides", Step{}, "log package a is installed\nopen package jq may change\tthe repository is added\nlog package b held\n",
+			[]string{"run package a is installed", "run package jq may change after the repository is added", "run package b held"}, false, false},
 		{"result lines without a change", Step{Lines: true, Restart: true}, "unchanged /etc/c\nlog a remark\n", nil, false, false},
 		// Without Lines the log of Apply is what tells of its changes. Apply is
 		// no change of the step then.

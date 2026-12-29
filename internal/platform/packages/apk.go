@@ -147,11 +147,12 @@ apk_require() {
 }
 
 # apk_plan NAME VERSION says in a plan what the install does with a package
-# that is not as it must be.
+# that is not as it must be. The version comes from the indexes that the node
+# has: a plan loads none.
 apk_plan() {
   apk_to=$2
-  if [ -z "$apk_to" ] && [ -z "$repo_new" ]; then
-    apk_to=$(apk search -x "$1" 2>/dev/null | sed -n '/./{p;q;}')
+  if [ -z "$apk_to" ] && [ -z "$plan_after" ]; then
+    apk_to=$(apk search --no-network -x "$1" 2>/dev/null | sed -n '/./{p;q;}')
     apk_to=${apk_to#"$1"-}
   fi
   plan_package "$1" "$(apk_version "$1")" "$apk_to"
@@ -280,11 +281,10 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	}
 
 	// The repositories are lines of one file.
-	lines := make([]string, 0, len(sel.ApkRepositories))
+	lines := make([]repositoryCheck, 0, len(sel.ApkRepositories))
 	for i := range sel.ApkRepositories {
-		lines = append(lines, "grep -qxF -- "+q(apkRepositoryLine(&sel.ApkRepositories[i]))+" "+ApkRepositoriesFile+" 2>/dev/null")
+		lines = append(lines, repositoryCheck{has: "grep -qxF -- " + q(apkRepositoryLine(&sel.ApkRepositories[i])) + " " + ApkRepositoriesFile + " 2>/dev/null"})
 	}
-	repoNew := newRepository(lines)
 	var pkgs []apkPackage
 	var files, fileHas, expect, added, filePlan []string
 	for i := range sel.Packages {
@@ -331,8 +331,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		// The version of the file is the one to find installed.
 		version := `"$(apk_field ` + q(remote) + ` pkgver)"`
 		fileHas = append(fileHas, "apk_has "+q(p.Name)+" "+version)
-		filePlan = append(filePlan, planFile(p.Name, p.Version, remote, sum, fileHas[len(fileHas)-1],
-			"apk_has "+q(p.Name)+" "+q(p.Version)+" || apk_plan "+q(p.Name)+" "+q(p.Version)))
+		filePlan = append(filePlan, planFile("apk_has", "apk_plan", p, remote, sum, fileHas[len(fileHas)-1]))
 		expect = append(expect, "apk_expect "+q(p.Name)+" "+version)
 	}
 
@@ -385,7 +384,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// missing, not at its version, or without its world entry.
 			Check:   strings.Join(check, " &&\n  "),
 			Apply:   apply,
-			Preview: repoNew + strings.Join(plan, "\n"),
+			Preview: planAfter(lines) + strings.Join(plan, "\n"),
 		})
 	}
 	if len(added) > 0 {
@@ -402,7 +401,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// dependencies of the files come from the repositories in the
 			// step before.
 			Apply:   apk + " add -q --allow-untrusted --no-network " + strings.Join(files, " "),
-			Preview: "repo_new=\n" + strings.Join(filePlan, "\n"),
+			Preview: "plan_after=\n" + strings.Join(filePlan, "\n"),
 		})
 	}
 	steps = append(steps, step.Step{Name: "apk versions", Functions: apkFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")})
@@ -433,11 +432,12 @@ func apkAdded(names []string) string {
 // be replaced); otherwise a warning says why the package stays without an
 // entry. It reports a change only when it adds one.
 func apkWorldStep(names []string, apk string) step.Step {
-	return decide(step.Step{Name: "apk world entries of the added packages", Lines: true, Functions: apkFunctions},
+	simulate := apk + " add -s"
+	s := decide(step.Step{Name: "apk world entries of the added packages", Lines: true, Functions: apkFunctions},
 		"for apk_p in "+quoteNames(names)+"; do\n"+
 			"  apk_has \"$apk_p\" '' || continue\n"+
 			"  if apk_listed \"$apk_p\"; then\n    continue\n  fi\n"+
-			"  if ! apk_s=$("+apk+" add -s \"$apk_p\" 2>&1); then\n"+
+			"  if ! apk_s=$("+simulate+" \"$apk_p\" 2>&1); then\n"+
 			"    warn \"package $apk_p is installed as a dependency only and stays so: apk add -s $apk_p failed: $apk_s\"\n"+
 			"    continue\n  fi\n"+
 			"  apk_c=$(printf '%s\\n' \"$apk_s\" | grep '^(' || true)\n"+
@@ -447,6 +447,9 @@ func apkWorldStep(names []string, apk string) step.Step {
 			write+"  "+apk+" add -q \"$apk_p\"\n"+
 			"  log \"package $apk_p added to /etc/apk/world (it came as a dependency)\"\n"+
 			"  echo \"changed $apk_p\"\ndone")
+	// apk can load an old index again, and a plan writes none.
+	s.Preview = strings.ReplaceAll(s.Preview, simulate, simulate+" --no-network")
+	return s
 }
 
 // apkCandidateCheck stops unless every package is installed or found in

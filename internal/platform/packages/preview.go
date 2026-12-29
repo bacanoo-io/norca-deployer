@@ -4,11 +4,14 @@
 package packages
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // write marks a line of a script that changes the node.
@@ -33,18 +36,22 @@ func decide(s step.Step, script string) step.Step {
 // planFunctions are the shell functions of the previews of every package
 // manager.
 const planFunctions = `
+# plan_open WHAT CHANGE says in a plan that an earlier change of the run decides
+# what happens.
+plan_open() { printf 'open %s\t%s\n' "$1" "$2"; }
+
 # plan_package NAME OLD NEW says in a plan that a package is installed (OLD is
-# '') or gets another version. The version can be unknown (NEW is '').
-# repo_new is 1 when this run adds a repository.
+# '') or gets another version. The version can be unknown (NEW is ''): plan_after
+# is what the run does before it is known.
 plan_package() {
   if [ -n "$2" ] && [ -n "$3" ]; then
     log "package $1 $2 becomes $3"
   elif [ -n "$3" ]; then
     log "package $1 $3 is installed"
-  elif [ -n "$repo_new" ]; then
-    log "package $1 is installed, version known after the repository is added"
+  elif [ -n "$2" ]; then
+    plan_open "package $1 $2 may change, version known after $plan_after" "$plan_after"
   else
-    log "package $1 is installed, version known after the indexes are read"
+    log "package $1 is installed, version known after ${plan_after:-the indexes are read}"
   fi
 }
 
@@ -54,13 +61,23 @@ plan_same() {
 }
 `
 
-// newRepository sets repo_new for plan_package: a condition per repository is
-// true when the node has it.
-func newRepository(has []string) string {
+// repositoryCheck are two conditions of a repository of the plan: the node has
+// it, and has it as the plan wants it.
+type repositoryCheck struct{ has, same string }
+
+// planAfter sets plan_after of plan_package. The versions that the node offers
+// now are those of its repositories before the run: with a new or a changed one
+// they say nothing about what apply installs.
+func planAfter(repos []repositoryCheck) string {
 	var b strings.Builder
-	b.WriteString("repo_new=\n")
-	for _, h := range has {
-		b.WriteString(h + " || repo_new=1\n")
+	b.WriteString("plan_after=\n")
+	for _, r := range repos {
+		if r.same != "" {
+			b.WriteString(r.same + " || plan_after='the repository is changed'\n")
+		}
+	}
+	for _, r := range repos {
+		b.WriteString(r.has + " || plan_after='the repository is added'\n")
 	}
 	return b.String()
 }
@@ -68,15 +85,29 @@ func newRepository(has []string) string {
 // hasFile is the condition that the node has a file.
 func hasFile(p string) string { return "[ -e " + connector.ShellQuote(p) + " ]" }
 
-// planFile is the line of a preview for a package of a local file. The node
+// sameContent is the condition that the node has a file with this content,
+// which must hold no secret: a digest is on the command line.
+func sameContent(function, p string, content []byte) string {
+	sum := sha256.Sum256(content)
+	return function + " " + connector.ShellQuote(p) + " " + hex.EncodeToString(sum[:])
+}
+
+// planFile are the lines of a preview for a package of a local file. The node
 // gets the file only in the apply. So the version is the one that the plan
-// names (say), or that of the same file when the node has it already (has
-// reads it there).
-func planFile(name, version, remote, sum, has, say string) string {
+// names, or that of the same file when the node has it already: atFile is the
+// condition that the package is installed at it. has and plan are the functions
+// of the package manager with the arguments NAME VERSION.
+func planFile(has, plan string, p *config.HostPackage, remote, sum, atFile string) string {
 	q := connector.ShellQuote
-	if version != "" {
-		return say
+	args := " " + q(p.Name) + " " + q(p.Version)
+	if p.Version != "" {
+		return has + args + " || " + plan + args
 	}
-	return "{ plan_same " + q(remote) + " " + q(sum) + " && " + has + "; } || log " +
-		q("package "+name+" is installed from the file "+filepath.Base(remote))
+	file := filepath.Base(remote)
+	say := "log " + q("package "+p.Name+" is installed from the file "+file)
+	return "if plan_same " + q(remote) + " " + q(sum) + "; then\n  " + atFile + " || " + say + "\n" +
+		"elif " + has + args + "; then\n" +
+		// It is changed only if it is not at the version of the file.
+		"  (plan_after=" + q("the file "+file+" is copied") + "; " + plan + args + ")\n" +
+		"else\n  " + say + "\nfi"
 }

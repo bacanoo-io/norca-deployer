@@ -381,12 +381,13 @@ func TestPreview_RemovedTLSFiles(t *testing.T) {
 func TestPendingPackage(t *testing.T) {
 	p := connector.Preview(connector.NewFakeConnector())
 	for _, what := range []string{"package jq 1.6 becomes 1.7", "package nftables 1.0.6 is installed", "package docker-ce is installed, version known after the repository is added",
-		"package norca is installed from the file norca.deb", "package curl is held"} {
+		"package norca is installed from the file norca.deb", "package curl is held",
+		"package iptables 1.8 may change, version known after the file iptables.deb is copied"} {
 		p.Record(connector.NodeChange{Kind: connector.ChangeRun, What: what})
 	}
 	for name, want := range map[string]string{
 		"jq": "", "nftables": "package nftables 1.0.6 is installed", "norca": "package norca is installed from the file norca.deb",
-		"docker-ce": "package docker-ce is installed, version known after the repository is added", "curl": "", "nft": "",
+		"docker-ce": "package docker-ce is installed, version known after the repository is added", "curl": "", "nft": "", "iptables": "",
 	} {
 		if got := pendingPackage(p, false, name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
@@ -394,6 +395,9 @@ func TestPendingPackage(t *testing.T) {
 	}
 	if got := pendingPackage(p, true, "jq"); got != "package jq 1.6 becomes 1.7" {
 		t.Errorf("with versions: %q", got)
+	}
+	if got := pendingPackage(p, true, "iptables"); !strings.Contains(got, "iptables 1.8 may change") {
+		t.Errorf("with a version that is not known: %q", got)
 	}
 	if got := pendingPackage(nil, true, "jq"); got != "" {
 		t.Errorf("an apply: %q", got)
