@@ -462,6 +462,13 @@ func TestLocalPrograms(t *testing.T) {
 	if got := state(); got != "file program "+second+" other -" {
 		t.Errorf("a file that users can write: %s", got)
 	}
+	names := func(d string) string { return strings.ReplaceAll(n.must(t, n.call("dir_names", d)), "\r", "") }
+	if got := names(dir); got != "dir there\nname tool.exe\n" {
+		t.Errorf("the names of the directory: %q", got)
+	}
+	if got := names(dir + "none"); got != "" {
+		t.Errorf("the names of no directory: %q", got)
+	}
 	n.must(t, n.call("remove", dir, "tool"), n.call("remove_dir", dir))
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the empty directory is left: %v", err)

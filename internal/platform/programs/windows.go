@@ -60,6 +60,9 @@ var windowsFunctions = []windowsdir.Function{
   }
 }`},
 	{Name: "dir_state", Text: `function dir_state($d) { if (item $d) { 'dir ok' } else { 'dir none' } }`},
+	{Name: "dir_names", Text: `function dir_names($d) {
+  if (item $d) { 'dir there'; Get-ChildItem -Force -LiteralPath $d | ForEach-Object { "name $($_.Name)" } }
+}`},
 	{Name: "file_state", Text: `function file_state($d, $n) {
   $f = "$d\$n.exe"; $i = item $f; $h = '-'; $r = '-'
   $o = if (item "$f.old") { 'old' } else { '-' }

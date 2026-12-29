@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs/programstest"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
 // host is a fake node that gets programs.
@@ -114,7 +115,7 @@ func (h *host) preview(t *testing.T) (changed, changes []string) {
 	h.unchanged(t, before)
 	for _, c := range h.node.Calls {
 		switch name, _, _ := strings.Cut(c, " "); name {
-		case "real_dir", "system_dirs", "dir_state", "file_state", "check_record":
+		case "real_dir", "system_dirs", "dir_state", "dir_names", "file_state", "check_record":
 		default:
 			t.Errorf("the preview called %s", c)
 		}
@@ -220,7 +221,9 @@ func TestSync(t *testing.T) {
 	})
 }
 
-// A new programs_dir takes the programs along.
+// A preview names each file and directory that the sync and the removal then
+// make, write and delete. The directory of the programs goes when the deployer
+// made it and nothing stays in it.
 func TestSync_Preview(t *testing.T) {
 	both(t, func(t *testing.T, windows bool) {
 		h := newHost(t, windows)
@@ -239,16 +242,95 @@ func TestSync_Preview(t *testing.T) {
 		h.sync(t)
 		want()
 
-		p := connector.Preview(h)
-		if err := Remove(t.Context(), p, windows); err != nil {
-			t.Fatal(err)
+		removal := func(changes ...string) {
+			t.Helper()
+			files, dirs := len(h.Files), len(h.node.Dirs)
+			p := connector.Preview(h)
+			if err := Remove(t.Context(), p, windows); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, c := range p.Changes() {
+				got = append(got, string(c.Kind)+" "+c.What)
+			}
+			if !slices.Equal(got, changes) || len(h.Files) != files || len(h.node.Dirs) != dirs {
+				t.Errorf("the removal: %q, want %q, files %d", got, changes, len(h.Files))
+			}
 		}
-		if got := p.Changes(); len(got) != 2 || got[0].Kind != connector.ChangeDelete || got[1].What != h.path("three") || len(h.Files) != 3 {
-			t.Errorf("the removal: %+v, files %d", got, len(h.Files))
+		// What a cut upload left goes with the program.
+		h.Files[(&node{windows: windows}).join(entry{Name: "one", Dir: h.spec.Dir}, uploadSuffix)] = []byte("cut")
+		removal("delete "+h.path("one"), "delete "+h.path("three"), "delete "+h.spec.Dir)
+		none := h.spec
+		h.want(t)
+		want("delete "+h.path("one"), "delete "+h.path("three"), "delete "+h.spec.Dir)
+		// A file of somebody else keeps the directory.
+		h.Files[h.path("mine")] = []byte("mine")
+		want("delete "+h.path("one"), "delete "+h.path("three"))
+		removal("delete "+h.path("one"), "delete "+h.path("three"))
+		delete(h.Files, h.path("mine"))
+
+		// Another programs_dir: the old one goes.
+		h.spec = none
+		old := h.spec.Dir
+		first, third := h.path("one"), h.path("three")
+		h.spec.Dir = map[bool]string{false: "/srv/programs", true: `D:\programs`}[windows]
+		want("create "+h.spec.Dir, "create "+h.path("one"), "create "+h.path("three"), "delete "+first, "delete "+third, "delete "+old)
+		h.sync(t)
+		if h.node.Dirs[old] || !h.node.Dirs[h.spec.Dir] {
+			t.Errorf("directories %v", h.node.Dirs)
 		}
 	})
 }
 
+// A directory that the deployer did not make stays.
+func TestSync_PreviewOfAForeignDirectory(t *testing.T) {
+	both(t, func(t *testing.T, windows bool) {
+		h := newHost(t, windows)
+		h.node.Dirs[h.spec.Dir] = true
+		h.want(t, "one", "1")
+		h.sync(t)
+		h.want(t)
+		if _, got := h.preview(t); !slices.Equal(got, []string{"delete " + h.path("one")}) {
+			t.Errorf("changes %q", got)
+		}
+	})
+}
+
+// The names of a directory in each shell, also hidden ones.
+func TestDirNames(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		root := t.TempDir()
+		names := func(dir string) string {
+			t.Helper()
+			out, err := shelltest.Run(t, shell, "", "set -eu\n"+posixFunctions+"dir_names "+connector.ShellQuote(shelltest.Path(root)+dir)+"\n")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			return out
+		}
+		if err := os.Mkdir(filepath.Join(root, "empty"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"one", ".two.norca-new", "..x", "a b"} {
+			if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := names("/none"); got != "" {
+			t.Errorf("no directory: %q", got)
+		}
+		if got := names("/empty"); got != "dir there\n" {
+			t.Errorf("empty: %q", got)
+		}
+		got := answers(names(""), "name")
+		slices.Sort(got)
+		if want := []string{"..x", ".two.norca-new", "a b", "empty", "one"}; !slices.Equal(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+// A new programs_dir takes the programs along.
 func TestSync_OtherDirectory(t *testing.T) {
 	both(t, func(t *testing.T, windows bool) {
 		h := newHost(t, windows)

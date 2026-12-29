@@ -149,8 +149,15 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 		delete(n.Files, upload)
 		n.erase(file + ".old")
 		return "log program " + file + " deleted\nremove done", true, true
+	case "dir_names":
+		if !n.Dirs[args[0]] {
+			return "", true, true
+		}
+		return strings.Join(append([]string{"dir there"}, n.names(args[0]+sep)...), "\nname "), true, true
 	case "remove_dir":
-		delete(n.Dirs, args[0])
+		if len(n.names(args[0]+sep)) == 0 {
+			delete(n.Dirs, args[0])
+		}
 	case "remove_record":
 		delete(n.Files, args[0])
 	case "move_record":
@@ -167,6 +174,17 @@ func (n *Node) call(name string, args []string) (line string, ok, known bool) {
 		return "", false, false
 	}
 	return "", true, true
+}
+
+// names are the names of the files in a directory, which ends with a separator.
+func (n *Node) names(dir string) []string {
+	var res []string
+	for f := range n.Files {
+		if name, ok := strings.CutPrefix(f, dir); ok {
+			res = append(res, name)
+		}
+	}
+	return res
 }
 
 func (n *Node) erase(file string) {

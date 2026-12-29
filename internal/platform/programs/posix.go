@@ -60,6 +60,14 @@ dir_state() {
     *) echo 'dir other' ;;
   esac
 }
+# dir_names prints the names of what a directory has.
+dir_names() {
+  if [ ! -d "$1" ]; then return; fi
+  echo 'dir there'
+  for file in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [ -e "$file" ] || [ -L "$file" ]; then printf 'name %s\n' "${file##*/}"; fi
+  done
+}
 file_state() {
   if [ -L "$1/$2" ]; then
     echo 'file link - - -'

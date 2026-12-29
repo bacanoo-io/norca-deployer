@@ -121,7 +121,7 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 	}
 
 	if p, ok := conn.(*connector.PreviewConn); ok {
-		return n.preview(p, dir, dirOK, states, want, place, clean, remove)
+		return n.preview(p, dir, dirOK, states, want, place, clean, remove, rec.MadeDirs)
 	}
 	if spec.Begin != nil {
 		if err := spec.Begin(); err != nil {
@@ -187,7 +187,7 @@ func Sync(ctx context.Context, conn connector.Connector, spec Spec) (changed []s
 // plan: it says only what the programs say already. That Windows keeps a
 // program that still runs shows only when it is deleted.
 func (n *node) preview(p *connector.PreviewConn, dir string, dirOK bool, states map[entry]state, want map[entry]Program,
-	place, clean, remove []entry) (changed []string, err error) {
+	place, clean, remove []entry, made []string) (changed []string, err error) {
 	if !dirOK && len(want) > 0 {
 		kind := connector.ChangeCreate
 		if there, err := p.FileExists(dir); err != nil {
@@ -214,7 +214,38 @@ func (n *node) preview(p *connector.PreviewConn, dir string, dirOK bool, states 
 			changed = append(changed, e.Name)
 		}
 	}
-	return changed, nil
+	unused := slices.DeleteFunc(slices.Clone(made), func(d string) bool {
+		return slices.ContainsFunc(sorted(want), func(e entry) bool { return n.sameDir(e.Dir, d) })
+	})
+	return changed, n.previewDirs(p, unused, remove)
+}
+
+// previewDirs records the deletion of those of the directories in which nothing
+// stays without the programs of remove, as removeDirs deletes them.
+func (n *node) previewDirs(p *connector.PreviewConn, dirs []string, remove []entry) error {
+	for _, d := range dirs {
+		out, err := n.read("programs directory", n.call("dir_names", d))
+		if err != nil {
+			return err
+		}
+		stays := slices.ContainsFunc(answers(out, "name"), func(name string) bool {
+			return !slices.ContainsFunc(remove, func(e entry) bool { return n.sameDir(e.Dir, d) && n.goesWith(e, name) })
+		})
+		if len(answers(out, "dir")) > 0 && !stays {
+			p.Record(connector.NodeChange{Kind: connector.ChangeDelete, What: d, Dir: true})
+		}
+	}
+	return nil
+}
+
+// goesWith says whether a file in the directory of a program is deleted with it:
+// the program, what a cut upload left, and the file that Windows renamed.
+func (n *node) goesWith(e entry, name string) bool {
+	program := n.join(entry{Name: e.Name}, "")[1:]
+	if n.windows {
+		name, program = strings.ToLower(name), strings.ToLower(program)
+	}
+	return name == program || strings.HasPrefix(name, "."+program+uploadSuffix) || n.windows && name == program+".old"
 }
 
 // Remove deletes the programs of the record, and the record, from a node
@@ -239,7 +270,7 @@ func Remove(ctx context.Context, conn connector.Connector, windows bool) error {
 				p.Record(connector.NodeChange{Kind: connector.ChangeDelete, What: n.join(e, "")})
 			}
 		}
-		return nil
+		return n.previewDirs(p, rec.MadeDirs, old)
 	}
 	kept, err := n.remove(old)
 	if err != nil {
