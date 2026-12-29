@@ -450,13 +450,13 @@ is_held() {
 
 # apt_offers NAME is apt_candidate for a plan: apt-cache writes no cache.
 apt_offers() {
-  apt_c=$(LC_ALL=C apt-cache policy "$1" ` + aptNoCache + ` 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  apt_c=$(LC_ALL=C apt-cache policy "$1" ` + aptNoCache + ` 2>/dev/null | awk '$1 == "Candidate:" && !n++ { print $2 }')
   case $apt_c in '' | '(none)') return 1 ;; esac
 }
 
 # apt_plan_held NAME is is_held for a plan: apt-mark writes no cache.
 apt_plan_held() {
-  apt-mark showhold ` + aptNoCache + ` | grep -qxF -- "$1"
+  apt-mark showhold ` + aptNoCache + ` | grep -xF -- "$1" >/dev/null
 }
 
 # apt_unread is true when the node has no index of a repository.
@@ -481,6 +481,22 @@ apt_plan() {
   apt_to=$2
   if [ -z "$apt_to" ] && [ -z "$plan_after" ] && apt_offers "$1"; then apt_to=$apt_c; fi
   plan_package "$1" "$(installed_version "$1")" "$apt_to"
+}
+
+# apt_along NAME is apt_plan for a package without a version, where nothing is
+# installed while no package of the plan is missing. An install names all of
+# them, so it takes also an installed one to its candidate. plan_install says
+# whether there is one: it is '' for no, yes, or what the run does before that is
+# known.
+apt_along() {
+  if apt_has "$1" ''; then
+    if [ -z "$plan_install" ] || apt_current "$1"; then return 0; fi
+    if [ "$plan_install" != yes ] && [ -z "$plan_after" ]; then
+      plan_open "package $1 $(installed_version "$1") may change, version known after $plan_install" "$plan_install"
+      return 0
+    fi
+  fi
+  apt_plan "$1" ''
 }
 
 # apt_plan_optional NAME is apt_plan for a missing package that is installed
@@ -536,6 +552,13 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	q := connector.ShellQuote
 	updates := hp.UpdateCache == nil || *hp.UpdateCache
 	repos := make([]repositoryCheck, 0, len(sel.Repositories))
+	// unread are the conditions that the node has read the indexes; without
+	// them the preview knows no version.
+	const read = " || plan_after='the indexes are read'\n"
+	unread := ""
+	if updates {
+		unread = "! apt_unread" + read
+	}
 	for i := range sel.Repositories {
 		s, err := repositoryStep(c, &sel.Repositories[i])
 		if err != nil {
@@ -550,6 +573,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// is not forgotten once the files are in place.
 			stampIndexes(&s, AptIndexDir, sel.Repositories[i].Name, fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d", lockTimeout),
 				"repository "+sel.Repositories[i].Name+": indexes read")
+			unread += s.Check + read
 		}
 		steps = append(steps, s)
 	}
@@ -558,13 +582,15 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
-	after := planAfter(repos)
-	if updates {
-		after = strings.Replace(after, "\n", "\n! apt_unread || plan_after='the indexes are read'\n", 1)
+	kept := make([]string, 0, 2*len(sel.Repositories))
+	for i := range sel.Repositories {
+		kept = append(kept, path.Base(SourcePath(&sel.Repositories[i])), path.Base(PreferencesPath(&sel.Repositories[i])))
 	}
+	after := planAfter(unread+planDropped([]string{SourcesDir + "/norca-*.sources", PreferencesDir + "/norca-*.pref"}, kept), repos)
 	// plan are the lines of the preview, one per package: a condition, which
 	// is that of the check where it can be, and what is said without it.
-	var targets, has, expect, heldOnce, added, plan []string
+	// installs are the lines that set plan_install of apt_along.
+	var targets, has, expect, heldOnce, added, plan, installs []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
 		if slices.Contains(c.Added, p.Name) {
@@ -574,11 +600,13 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 				// Only when apt has it.
 				has = append(has, "{ apt_has "+q(p.Name)+" '' || ! apt_candidate "+q(p.Name)+"; }")
 				plan = append(plan, "apt_has "+q(p.Name)+" '' || apt_plan_optional "+q(p.Name))
+				installs = append(installs, "apt_has "+q(p.Name)+" '' || { [ -z \"$plan_after\" ] && ! apt_offers "+q(p.Name)+"; } || plan_install=yes")
 				expect = append(expect, "if apt_has "+q(p.Name)+" '' || apt_candidate "+q(p.Name)+"; then expect_package "+q(p.Name)+" ''; fi")
 				continue
 			}
 			has = append(has, "apt_has "+q(p.Name)+" ''")
 			plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" ''")
+			installs = append(installs, has[len(has)-1]+" || plan_install=yes")
 			expect = append(expect, "expect_package "+q(p.Name)+" ''")
 			continue
 		}
@@ -596,11 +624,15 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			}
 			targets = append(targets, spec)
 			has = append(has, "apt_has "+q(p.Name)+" "+q(p.Version))
-			if updates && p.Version == "" {
+			installs = append(installs, has[len(has)-1]+" || plan_install=yes")
+			switch {
+			case p.Version != "":
+				plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" "+q(p.Version))
+			case updates:
 				// The install of every apply follows the candidate.
 				plan = append(plan, "apt_current "+q(p.Name)+" || apt_plan "+q(p.Name)+" ''")
-			} else {
-				plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" "+q(p.Version))
+			default:
+				plan = append(plan, "apt_along "+q(p.Name))
 			}
 			expect = append(expect, "expect_package "+q(p.Name)+" "+q(p.Version))
 			continue
@@ -635,6 +667,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		// The version of the file is the one to find installed.
 		has = append(has, "apt_has "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
 		plan = append(plan, planFile("apt_has", "apt_plan", p, remote, sum, has[len(has)-1]))
+		installs = append(installs, planFileInstall("apt_has", p, remote, sum, has[len(has)-1]))
 		expect = append(expect, "expect_package "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
 	}
 
@@ -660,6 +693,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
 			s.Check = strings.Join(has, " &&\n  ")
+			s.Preview = after + "plan_install=\n" + strings.Join(installs, "\n") + "\n" + strings.Join(plan, "\n")
 		}
 		steps = append(steps, s)
 	}

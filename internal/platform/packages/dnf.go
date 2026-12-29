@@ -248,7 +248,7 @@ dnf_same_repo() {
 dnf_plan() {
   dnf_to=$2
   if [ -z "$dnf_to" ] && [ -z "$plan_after" ]; then
-    dnf_to=$(dnf -C -q repoquery --latest-limit 1 --qf '%{evr}\n' "$1" 2>/dev/null | sed -n '/./{p;q;}')
+    dnf_to=$(dnf -C -q repoquery --latest-limit 1 --qf '%{evr}\n' "$1" 2>/dev/null | awk 'NF && !n++')
   fi
   plan_package "$1" "$(rpm_versions "$1" | sed '1!d;s/^0://')" "$dnf_to"
 }
@@ -336,12 +336,14 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	// package with a version (a file has one), which is downgraded to it.
 	type install struct{ name, version, downgrade string }
 	repos := make([]repositoryCheck, 0, len(sel.DnfRepositories))
+	kept := make([]string, 0, len(sel.DnfRepositories))
 	for i := range sel.DnfRepositories {
 		// Another login leaves the packages of a repository as they are, and
 		// the password belongs into no command.
 		repo := sel.DnfRepositories[i]
 		file := RepoFilePath(&repo)
 		repo.Auth = nil
+		kept = append(kept, path.Base(file))
 		repos = append(repos, repositoryCheck{has: hasFile(file), same: sameContent("dnf_same_repo", file, []byte(RenderRepoFile(&repo, "")))})
 	}
 	// plan are the lines of the preview, one per package: the condition of the
@@ -455,7 +457,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// at its version.
 			Check:   strings.Join(has, " &&\n  "),
 			Apply:   apply.String(),
-			Preview: planAfter(repos) + strings.Join(plan, "\n"),
+			Preview: planAfter(planDropped([]string{RepoDir + "/norca-*.repo"}, kept), repos) + strings.Join(plan, "\n"),
 		})
 	}
 

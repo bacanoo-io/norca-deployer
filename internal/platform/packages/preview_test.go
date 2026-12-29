@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -398,7 +399,8 @@ func TestAptPreview_RepositoriesChange(t *testing.T) {
 		repo.PinPriority = 0
 		change("2.1", "delete "+PreferencesPath(repo))
 
-		// Without update_cache an installed package stays as it is.
+		// Without update_cache nothing is installed while no package is missing, so
+		// an installed one stays as it is.
 		off := false
 		hp.UpdateCache = &off
 		n.check(aptSteps(t, hp, Context{}), "run apt repository internal")
@@ -406,6 +408,134 @@ func TestAptPreview_RepositoriesChange(t *testing.T) {
 		n.put("/db/next/jq", "3.0\n")
 		n.check(aptSteps(t, hp, Context{}), "update "+SourcePath(repo), "run apt repository internal")
 	})
+}
+
+// A repository that the plan drops takes its versions and its pin along: a pin
+// can have held a package back, and a candidate can be gone.
+func TestAptPreview_RepositoryDropped(t *testing.T) {
+	const mayChange = "run package jq 1.6 may change, version known after a repository is removed [depends on: a repository is removed]"
+	for name, tt := range map[string]struct {
+		file, candidate, next, want string
+	}{
+		"its pin held the package back":       {PreferencesDir + "/norca-old.pref", "1.6", "1.7", "package jq 1.7"},
+		"it alone had the version offered":    {SourcesDir + "/norca-old.sources", "9", "1.6", "package jq 1.6"},
+		"only its login and its key are left": {AuthDir + "/norca-old.conf", "1.6", "1.6", "package jq 1.6"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				n := newPkgNode(t, shell, aptStubs)
+				n.put("/var/lib/apt/lists/debian_Packages", "")
+				n.put(tt.file, "")
+				n.put("/db/installed/jq", "1.6\n")
+				n.put("/db/candidate/jq", tt.candidate+"\n")
+				n.put("/db/next/jq", tt.next+"\n")
+				want := []string{"delete " + tt.file}
+				if !strings.HasPrefix(tt.file, AuthDir) {
+					want = append(want, mayChange)
+				}
+				hp := &config.HostPackages{Apt: &config.AptPackages{Install: []config.HostPackage{{Name: "jq"}}}}
+				if out := n.check(aptSteps(t, hp, Context{}), want...); !strings.Contains(out, tt.want+"\n") {
+					t.Errorf("not %q in the apply:\n%s", tt.want, out)
+				}
+			})
+		})
+	}
+}
+
+// Without update_cache one missing package makes apt install all of the plan,
+// which takes an installed one without a version to its candidate.
+func TestAptPreview_InstalledAlongWithAMissing(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		off := false
+		hp := &config.HostPackages{UpdateCache: &off, Apt: &config.AptPackages{}}
+		n := newPkgNode(t, shell, aptStubs)
+		n.put("/var/lib/apt/lists/debian_Packages", "")
+		for _, p := range []string{"jq", "curl"} {
+			n.put("/db/installed/"+p, "1.6\n")
+			n.put("/db/candidate/"+p, "1.6\n")
+		}
+		n.put("/db/candidate/jq", "1.7\n") // the lists have a newer one already
+		n.put("/db/candidate/tree", "2.1\n")
+		hp.Apt.Install = []config.HostPackage{{Name: "jq"}, {Name: "curl"}}
+		n.check(aptSteps(t, hp, Context{})) // none is missing
+
+		hp.Apt.Install = append(hp.Apt.Install, config.HostPackage{Name: "tree"})
+		n.check(aptSteps(t, hp, Context{}), "run package jq 1.6 becomes 1.7", "run package tree 2.1 is installed")
+
+		// Another version of one of them counts too.
+		n.put("/db/candidate/jq", "1.8\n")
+		hp.Apt.Install[2].Version = "2.0"
+		n.check(aptSteps(t, hp, Context{}), "run package jq 1.7 becomes 1.8", "run package tree 2.1 becomes 2.0")
+
+		// So do a package of the libvirt block, and an optional one that a
+		// repository has.
+		n.put("/db/candidate/jq", "1.9\n")
+		n.check(aptSteps(t, hp, Context{Added: []string{"swtpm"}, Optional: []string{"swtpm"}}))
+		n.put("/db/candidate/swtpm", "0.7\n")
+		n.check(aptSteps(t, hp, Context{Added: []string{"swtpm"}, Optional: []string{"swtpm"}}),
+			"run package jq 1.8 becomes 1.9", "run package swtpm 0.7 is installed")
+
+		// A new repository, whose indexes are read when its files are there.
+		hp.Apt.Repositories = testHostPackages().Apt.Repositories
+		n.put("/db/next/jq", "2.0\n")
+		n.put("/db/next/less", "643\n")
+		hp.Apt.Install = append(hp.Apt.Install, config.HostPackage{Name: "less"})
+		const added = "version known after the repository is added"
+		n.check(aptSteps(t, hp, Context{}), "run apt repository internal",
+			"run package jq 1.9 may change, "+added+" [depends on: the repository is added]",
+			"run package curl 1.6 may change, "+added+" [depends on: the repository is added]",
+			"run package less is installed, "+added)
+
+		// The indexes were not read after the last change of the files.
+		if err := os.Remove(n.disk(AptIndexDir + "/internal")); err != nil {
+			t.Fatal(err)
+		}
+		n.put("/db/next/jq", "2.1\n")
+		n.put("/db/next/nano", "8\n")
+		hp.Apt.Install = append(hp.Apt.Install, config.HostPackage{Name: "nano"})
+		const read = "version known after the indexes are read"
+		n.check(aptSteps(t, hp, Context{}), "run apt repository internal",
+			"run package jq 2.0 may change, "+read+" [depends on: the indexes are read]",
+			"run package curl 1.6 may change, "+read+" [depends on: the indexes are read]",
+			"run package less 643 may change, "+read+" [depends on: the indexes are read]",
+			"run package nano is installed, "+read)
+
+		// Only the copied file tells whether its package is another one.
+		n.put("/db/candidate/jq", "2.2\n")
+		file := localFile(t, "one", "1.0")
+		n.put("/db/installed/one", "0.9\n")
+		hp.Apt.Install = append(hp.Apt.Install, config.HostPackage{Name: "one", File: file})
+		const copied = "may change, version known after the file one.pkg is copied [depends on: the file one.pkg is copied]"
+		n.check(aptSteps(t, hp, Context{}), "run package jq 2.1 "+copied, "run package one 0.9 "+copied)
+	})
+}
+
+// With pipefail a pipe fails when its reader ends before the writer. What only a
+// preview runs has no such reader.
+func TestPreviews_ReadAllOfAPipe(t *testing.T) {
+	early := regexp.MustCompile(`\|\s*(head|grep( -\w+)* -\w*q|sed [^|]*q[;}]|awk [^|]*\bexit\b)`)
+	for name, steps := range map[string][]step.Step{
+		"apt": aptSteps(t, testHostPackages(), Context{Added: []string{"swtpm"}, Optional: []string{"swtpm"}}),
+		"dnf": dnfSteps(t, testDnfPackages(), Context{Added: []string{"swtpm"}}),
+		"apk": apkSteps(t, testApkPackages(), Context{Added: []string{"swtpm"}}),
+	} {
+		apply := map[string]bool{}
+		for i := range steps {
+			for line := range strings.SplitSeq(step.ApplyCommand(&steps[i])+"\n"+step.CheckCommand(&steps[i]), "\n") {
+				apply[line] = true
+			}
+		}
+		for i := range steps {
+			if steps[i].Preview == "" {
+				continue
+			}
+			for line := range strings.SplitSeq(step.PreviewCommand(&steps[i]), "\n") {
+				if !apply[line] && early.MatchString(line) {
+					t.Errorf("%s: %s", name, line)
+				}
+			}
+		}
+	}
 }
 
 // A node that never read an index knows no version yet.
@@ -611,6 +741,13 @@ func TestDnfPreview_RepositoryChanges(t *testing.T) {
 		hp.Dnf.Repositories[0].BaseURL = "https://rpm.example.com/10"
 		n.check(dnfSteps(t, hp, Context{}), "update "+file, "run dnf repository docker (with credentials)",
 			"run package tree is installed, version known after the repository is changed")
+
+		// A dropped one: what it offers is gone.
+		hp.Dnf.Repositories = nil
+		hp.Dnf.Install = append(hp.Dnf.Install, config.HostPackage{Name: "less"})
+		n.put("/db/candidate/less", "643-1.el9\n")
+		n.check(dnfSteps(t, hp, Context{}), "delete "+file, "delete "+RPMKeyDir+"/norca-docker.asc",
+			"run package less is installed, version known after a repository is removed")
 	})
 }
 
@@ -754,6 +891,19 @@ func TestApkPreview(t *testing.T) {
 		n.check(apkSteps(t, hp, Context{}),
 			"update "+ApkRepositoriesFile, "run apk repositories",
 			"run package extra is installed, version known after the repository is added")
+
+		// One less, then none.
+		n.put("/db/candidate/nano", "8-r0\n")
+		n.put("/db/candidate/file", "5-r0\n")
+		hp.Apk.Repositories = hp.Apk.Repositories[:len(hp.Apk.Repositories)-1]
+		hp.Apk.Install = append(hp.Apk.Install, config.HostPackage{Name: "nano"})
+		n.check(apkSteps(t, hp, Context{}), "update "+ApkRepositoriesFile, "run apk repositories",
+			"run package nano is installed, version known after a repository is removed")
+		n.put("/etc/apk/world", "containerd\n") // no package of a tagged repository
+		hp.Apk.Repositories = nil
+		hp.Apk.Install = []config.HostPackage{{Name: "file"}}
+		n.check(apkSteps(t, hp, Context{}), "delete "+ApkRepositoriesFile, "delete "+ApkKeyDir+"/packager-6b0763be.rsa.pub",
+			"run package file is installed, version known after a repository is removed")
 	})
 }
 

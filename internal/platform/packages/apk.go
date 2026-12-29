@@ -152,7 +152,7 @@ apk_require() {
 apk_plan() {
   apk_to=$2
   if [ -z "$apk_to" ] && [ -z "$plan_after" ]; then
-    apk_to=$(apk search --no-network -x "$1" 2>/dev/null | sed -n '/./{p;q;}')
+    apk_to=$(apk search --no-network -x "$1" 2>/dev/null | awk 'NF && !n++')
     apk_to=${apk_to#"$1"-}
   fi
   plan_package "$1" "$(apk_version "$1")" "$apk_to"
@@ -384,7 +384,7 @@ func (Apk) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// missing, not at its version, or without its world entry.
 			Check:   strings.Join(check, " &&\n  "),
 			Apply:   apply,
-			Preview: planAfter(lines) + strings.Join(plan, "\n"),
+			Preview: planAfter(apkPlanDropped(sel.ApkRepositories), lines) + strings.Join(plan, "\n"),
 		})
 	}
 	if len(added) > 0 {
@@ -491,6 +491,19 @@ func apkRepositoriesStep(c Context, repos []config.ApkRepository, apk string) (s
 	s.Files = append(s.Files, step.File{Path: ApkRepositoriesFile, Mode: 0o644, Content: []byte(RenderApkRepositories(repos))})
 	stampIndexes(&s, ApkIndexDir, "repositories", apk+" update >/dev/null", "repositories: indexes read")
 	return s, names, nil
+}
+
+// apkPlanDropped are the lines for planAfter that look for a repository which the
+// plan drops: a line of the file of the deployer that is none of the plan.
+func apkPlanDropped(keep []config.ApkRepository) string {
+	others := []string{"grep '^[^#]' " + ApkRepositoriesFile + " 2>/dev/null"}
+	if len(keep) > 0 {
+		others = append(others, "| grep -vxF")
+		for i := range keep {
+			others = append(others, "-e "+connector.ShellQuote(apkRepositoryLine(&keep[i])))
+		}
+	}
+	return "[ -z \"$(" + strings.Join(others, " ") + ")\" ] || " + planRemoved + "\n"
 }
 
 // droppedKeysStep removes the keys that an earlier plan installed and this

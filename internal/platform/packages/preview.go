@@ -66,11 +66,12 @@ plan_same() {
 type repositoryCheck struct{ has, same string }
 
 // planAfter sets plan_after of plan_package. The versions that the node offers
-// now are those of its repositories before the run: with a new or a changed one
-// they say nothing about what apply installs.
-func planAfter(repos []repositoryCheck) string {
+// now are those of its repositories before the run: with a new, a changed or a
+// dropped one they say nothing about what apply installs. first are the lines for
+// what counts less than a new or a changed one, as planDropped.
+func planAfter(first string, repos []repositoryCheck) string {
 	var b strings.Builder
-	b.WriteString("plan_after=\n")
+	b.WriteString("plan_after=\n" + first)
 	for _, r := range repos {
 		if r.same != "" {
 			b.WriteString(r.same + " || plan_after='the repository is changed'\n")
@@ -81,6 +82,20 @@ func planAfter(repos []repositoryCheck) string {
 	}
 	return b.String()
 }
+
+// planDropped are the lines for planAfter that look for a repository which the
+// plan drops: a file of the patterns that is none of keep.
+func planDropped(patterns, keep []string) string {
+	var b strings.Builder
+	b.WriteString("for plan_f in " + strings.Join(patterns, " ") + "; do\n  [ -e \"$plan_f\" ] || continue\n")
+	if len(keep) > 0 {
+		b.WriteString("  case ${plan_f##*/} in " + strings.Join(keep, " | ") + ") continue ;; esac\n")
+	}
+	b.WriteString("  " + planRemoved + "\ndone\n")
+	return b.String()
+}
+
+const planRemoved = "plan_after='a repository is removed'"
 
 // hasFile is the condition that the node has a file.
 func hasFile(p string) string { return "[ -e " + connector.ShellQuote(p) + " ]" }
@@ -110,4 +125,18 @@ func planFile(has, plan string, p *config.HostPackage, remote, sum, atFile strin
 		// It is changed only if it is not at the version of the file.
 		"  (plan_after=" + q("the file "+file+" is copied") + "; " + plan + args + ")\n" +
 		"else\n  " + say + "\nfi"
+}
+
+// planFileInstall sets plan_install for a package of a local file, with the
+// arguments of planFile.
+func planFileInstall(has string, p *config.HostPackage, remote, sum, atFile string) string {
+	q := connector.ShellQuote
+	args := " " + q(p.Name) + " " + q(p.Version)
+	if p.Version != "" {
+		return has + args + " || plan_install=yes"
+	}
+	return "if plan_same " + q(remote) + " " + q(sum) + "; then\n  " + atFile + " || plan_install=yes\n" +
+		"elif " + has + args + "; then\n" +
+		"  [ -n \"$plan_install\" ] || plan_install=" + q("the file "+filepath.Base(remote)+" is copied") + "\n" +
+		"else\n  plan_install=yes\nfi"
 }
