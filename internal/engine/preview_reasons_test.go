@@ -4,11 +4,15 @@
 package engine
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // samePrefixes compares lines with the beginnings of the lines that are wanted.
@@ -54,6 +58,81 @@ func TestPreviewCluster_ChangeThatTheServersRefuse(t *testing.T) {
 			r := c.planStacks()
 			r.Adopt = tt.adopt
 			sameLines(t, clusterOf(t, c, r, ""), tt.want)
+		})
+	}
+}
+
+// The servers know nothing yet of what the same apply writes before the stack. So their
+// error is a refusal only when it writes nothing before.
+func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
+	const (
+		says    = `the servers refuse the Job web of the release platform/cache: job "web" is in nonexistent node pool "big"`
+		unknown = "unknown Rigger stack platform: not compared: " + says + "; an apply writes this before it, which can repair that: "
+		pools   = "  - {name: gpu, description: with a GPU}"
+	)
+	replace := func(from, to string) func(*testing.T, *readCluster, *clusterAPI) {
+		return func(t *testing.T, c *readCluster, _ *clusterAPI) {
+			t.Helper()
+			changePlan(t, c, from, to)
+		}
+	}
+	halt := func(host string) func(*testing.T, *readCluster, *clusterAPI) {
+		return func(_ *testing.T, c *readCluster, _ *clusterAPI) {
+			answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
+				return "", errors.New("exit status 3"), strings.HasPrefix(cmd, "systemctl is-active --quiet norca")
+			})
+		}
+	}
+	fail := func(host string) func(*testing.T, *readCluster, *clusterAPI) {
+		return func(_ *testing.T, c *readCluster, _ *clusterAPI) {
+			c.hosts[host].fail = "# check: norca service enabled"
+		}
+	}
+	for name, tt := range map[string]struct {
+		set  func(*testing.T, *readCluster, *clusterAPI)
+		take bool // a release of another owner too
+		want []string
+	}{
+		"nothing before":               {func(*testing.T, *readCluster, *clusterAPI) {}, false, []string{"refused Rigger stack platform: an apply stops here: " + says}},
+		"a client that is not reached": {func(*testing.T, *readCluster, *clusterAPI) {}, false, []string{"refused Rigger stack platform: an apply stops here: " + says}},
+		"a node pool":                  {replace(pools, pools+"\n  - {name: big}"), false, []string{"create node pool big: ", unknown + "node pool big"}},
+		"a namespace":                  {replace("  - {name: shop, ", "  - {name: lab}\n  - {name: shop, "), false, []string{"create namespace lab: ", unknown + "namespace lab"}},
+		"many":                         {replace(pools, pools+strings.Join([]string{"", "a", "b", "c", "d", "e", "f}"}, "}\n  - {name: ")[1:]), false, nil},
+		"one not compared": {func(_ *testing.T, _ *readCluster, f *clusterAPI) {
+			f.answers["GET /v1/secrets"] = "< HTTP/1.1 500 x\nno"
+		}, false, []string{"unknown secret ", unknown + "secret default/db/app"}},
+		"a server starts":      {halt("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
+		"a client starts":      {halt("10.0.0.4"), false, []string{unknown + "the agent of c1"}},
+		"a server fails":       {fail("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
+		"a script of a client": {replace("rigger:\n", "scripts:\n  - {name: s, phase: post_install, roles: [client], inline: 'true', env: {A: '!enc:v1:aes-gcm:xx'}}\nrigger:\n"), false, []string{unknown + "the agent of c1"}},
+		"a registry":           {replace("  stack_dir: stack\n", "  stack_dir: stack\n  sync_registries: [acme]\n"), false, []string{"run registry acme: ", "refused Rigger stack platform: an apply stops here: " + says}},
+		"a take-over stays":    {replace(pools, pools+"\n  - {name: big}"), true, []string{"create node pool big: ", "refused Rigger stack platform: an apply stops here: the release platform/db is of ops/other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			tt.set(t, c, f)
+			releases := `{"release":{"namespace":"platform","name":"cache"},"action":"upgrade","changes":[{"kind":"Job","name":"web","action":"update","error":"job \"web\" is in nonexistent node pool \"big\""}]}`
+			if tt.take {
+				releases += `,{"release":{"namespace":"platform","name":"db"},"action":"upgrade","takes_over":"ops/other"}`
+			}
+			f.answers[stackCheckCall] = stackAnswer("send", "values")
+			f.answers[stackPlanCall] = answer200 + `{"Plan":{"stack":"platform","region":"eu","outputs":[],"releases":[` + releases + "]}}"
+			r := c.planStacks()
+			if name == "a client that is not reached" {
+				next := r.connect
+				r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+					if n.Host == "10.0.0.4" {
+						return nil, errors.New("no route")
+					}
+					return next(n)
+				}
+			}
+			got := clusterOf(t, c, r, "")
+			if name == "many" {
+				got = got[len(got)-1:]
+				tt.want = []string{unknown + "node pool a, node pool b, node pool c and 3 more"}
+			}
+			samePrefixes(t, got, tt.want)
 		})
 	}
 }

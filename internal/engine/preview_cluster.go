@@ -602,6 +602,23 @@ func (c *clusterRead) stack() error {
 	return nil
 }
 
+// before names what an apply does before the stack and the servers know nothing of yet: the
+// agents that start, the changes of the cluster, and what of both was not compared.
+func (c *clusterRead) before() []string {
+	res := slices.Clone(c.reading.agents)
+	for _, ch := range c.changes {
+		if ch.Kind != string(connector.ChangeRun) {
+			res = append(res, ch.Name)
+		}
+	}
+	const shown = 3
+	if more := len(res) - shown; more > 0 {
+		res[shown-1] += fmt.Sprintf(" and %d more", more)
+		res = res[:shown]
+	}
+	return res
+}
+
 func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 	run := stack.run(c.Runner)
 	run.ConflictWait = stackConflictWait
@@ -635,9 +652,16 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 	if err != nil {
 		return err
 	}
-	if err := run.Refusal(plan); err != nil {
-		c.refused(name, err)
+	refusal, fault, before := run.Refusal(plan), plan.ServersError(), c.before()
+	if fault != nil && len(before) == 0 {
+		refusal = fault
+	}
+	if refusal != nil {
+		c.refused(name, refusal)
 		return nil
+	}
+	if fault != nil {
+		return fmt.Errorf("%w; an apply writes this before it, which can repair that: %s", fault, strings.Join(before, ", "))
 	}
 	switch what := plan.Summary(run.Prune); what {
 	case "":

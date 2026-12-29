@@ -1560,10 +1560,10 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 	}
 }
 
-// Refusal is why an apply of the plan p stops before its first change, nil when it
-// does not.
-func (run *StackRun) Refusal(p *StackPlan) error {
-	// The servers look at this first, over all releases, also over one that stays.
+// ServersError is the first change of the plan p that the servers would not take, over all
+// releases, also over one that stays. They refuse an apply of the whole plan for it. What
+// changes in the cluster until then can cure it.
+func (p *StackPlan) ServersError() error {
 	for _, rp := range p.Releases {
 		for _, c := range rp.Changes {
 			if c.Error != "" {
@@ -1571,6 +1571,12 @@ func (run *StackRun) Refusal(p *StackPlan) error {
 			}
 		}
 	}
+	return nil
+}
+
+// Refusal is why an apply of the plan p stops before its first change without the word of
+// the run (Adopt, PurgeSecrets), nil when it does not.
+func (run *StackRun) Refusal(p *StackPlan) error {
 	if err := run.checkTakeOver(p); err != nil {
 		return err
 	}

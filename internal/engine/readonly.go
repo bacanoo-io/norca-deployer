@@ -90,6 +90,10 @@ type reading struct {
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 
+	// agents names the agents that an apply (re)starts, or that may be ones: the agent
+	// of a node that was not compared to the end.
+	agents []string
+
 	mu    sync.Mutex
 	notes Notes
 	// secrets are what the run decrypted or read (keepSecret).
@@ -161,6 +165,11 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			t.compared = ctx.Err() == nil
 		}
 	})
+	for _, t := range all {
+		if r.reading.reached[t.node] && (t.err != nil || r.needsRestart(t)) {
+			r.reading.agents = append(r.reading.agents, "the agent of "+config.NodeKey(t.node))
+		}
+	}
 	r.warnLibvirtVersions(all)
 	if ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
 		if err := r.checkNoServerReplacement(); err != nil {
